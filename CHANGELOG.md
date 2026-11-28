@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Security
 
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
 - Phren no longer uses a store found in a parent folder until you accept it with `phren store accept`.
 
 ## [0.4.2] - 2026-11-28
