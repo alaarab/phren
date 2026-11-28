@@ -7,6 +7,7 @@ import { dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
 import { isLocalComputer } from "./dispatch-hosts.js";
 import { DRAFT_REASON, WATCH_MS, workerReaders, workerStates } from "./dispatch-returns.js";
 import { paneChatState, recentServers, snapshot } from "./herdr.js";
+import { storeSyncAuthFinding } from "./machine-health.js";
 import { inboxTargetSchema, type InboxItem, type InboxSnapshot, type InboxSource } from "./owner-inbox.js";
 import { hookPeers, peerRequest, type HookPeer } from "./peers.js";
 import { ownerQuestion } from "./schedule-watch.js";
@@ -26,16 +27,22 @@ export function isOwnerInboxPushSource(item: Pick<InboxItem, "kind" | "source" |
     case "prompt": // This Hook's own panes and sessions.
     case "housekeeping": // This Hook's housekeeping and machine-health warnings.
     case "store-sync": // Conflicts in this computer's checkout.
+    case "store-sync-auth": // Credential failures on this computer.
       return true;
     default: // Unclassified sources are list-only.
       return false;
   }
 }
 
-export function storeSyncInboxSources(primary: string): InboxSource[] {
+export function storeSyncInboxSources(primary: string, now = Date.now()): InboxSource[] {
   const sources: InboxSource[] = [];
   for (const store of resolveAllStores(primary, { migrateAttachments: false })) {
     if (store.available === false) continue;
+    const auth = storeSyncAuthFinding(store, now);
+    if (auth) sources.push({
+      source: auth.id, kind: "blocked", computer: getMachineName(),
+      title: clean(`${auth.title}. ${auth.fix}`),
+    });
     const count = getRuntimeHealth(store.path).lastSync?.conflictFiles?.length;
     if (!count) continue;
     sources.push({
