@@ -235,7 +235,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const accountUsage = options.accountUsage ?? new AccountUsageReader();
   // A Claude launch that names no account runs under the one with the most room (account-choice.ts).
   setChoiceReaders({ usage: () => accountUsage.limits(true) });
-  const resources = new ResourceMonitor();
+  const scheduleStore = defaultPhrenPath();
+  const resources = new ResourceMonitor({ primaryStore: scheduleStore });
   // Housekeeping (housekeeping/): a report every 15 minutes and on a fresh low-disk or stressed edge.
   housekeeper = new Housekeeper({ computer: hostname(), resources: () => resources.read(), processes: () => liveProcessCwds(),
     panes: async () => (await allPaneSessions()).map(session => ({ pane: session.pane, cwd: session.cwd, title: session.title })),
@@ -258,7 +259,6 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       }))).flat().filter(row => row.role === "conductor").map(row => `${row.pane.target.server}/${row.pane.target.pane}`)) } });
   const tabActivity = new TabActivityStore();
   const codexQuestions = new CodexQuestions(undefined, codexServers);
-  const scheduleStore = defaultPhrenPath();
   const scheduler = modules.has("schedules") ? new Scheduler({ now: () => new Date(), store: scheduleStore, runsFile: scheduleRunsFile(),
     aliases: [computerID],
     // A schedule starts in its project's folder, which the Hook resolved itself.
