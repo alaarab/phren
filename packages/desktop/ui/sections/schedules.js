@@ -5,7 +5,7 @@ import { harnessLabel } from "../harness.js";
 // runs. Ports the phone's Schedules screen (Features/Schedules) and the Hook's
 // schedule-format.ts: the five timing forms, next-run maths, the small
 // schedules.yaml surface and capability-gated schedule merges.
-import { hookGet, hookPost } from "../api.js";
+import { hookPost } from "../api.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { store } from "../shell/store.js";
 import { readAhead } from "../shell/read-ahead.js";
@@ -627,10 +627,14 @@ export function mountSchedules(root) {
    * was opened (`original`), then uploads with the file's previous sha.
    */
   async function persistSchedule(project, id, schedule, preferred, original = null) {
-    const computer = storeComputer(preferred);
+    const computer = storeComputer(displayName(preferred));
     if (!computer) { setError("No computer is online to save schedules."); return false; }
     setError("");
     try {
+      if (schedule && !original && (await store.capabilities(computer)).scheduleApproval) {
+        await hookPost(computer, "/v1/schedules/create", { project, schedule });
+        return true;
+      }
       const res = await fetch(`/api/memory/${encodeURIComponent(computer)}/schedules`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Phren-Desktop": "1" },

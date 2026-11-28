@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- The Hook runs a schedule only after it was approved on that computer: schedules you create or edit from the phone, desktop or `phren schedule` there are approved automatically; one that arrives by store sync waits in the Inbox (`phren schedule approve`).
+
 ## [0.4.2] - 2026-11-28
 
 ### Fixed

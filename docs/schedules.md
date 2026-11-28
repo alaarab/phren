@@ -62,6 +62,7 @@ phren schedule add acme --name "Nightly test sweep" --harness codex --computer D
 phren schedule remove acme 7f3a2c1d
 phren schedule enable acme 7f3a2c1d
 phren schedule disable acme 7f3a2c1d
+phren schedule approve 7f3a2c1d acme
 phren schedule run acme 7f3a2c1d
 phren schedule history [project] [--id 7f3a2c1d] [--limit 100]
 ```
@@ -69,6 +70,17 @@ phren schedule history [project] [--id 7f3a2c1d] [--limit 100]
 `add` also accepts `--prompt-file <path>`, `--projects api,website` and `--session reuse`. Enable/disable edits preserve the targets and the session option. Weekly schedules use `--days mon,tue`; interval, once, and cron schedules use `--interval 6h`, `--once 2026-09-21T09:00:00`, and `--cron "0 7 * * 1-5"` respectively.
 
 `run` and `history` call the local Phren Hook. They report a clear error when the Hook is not running. The other commands edit the store file directly.
+
+## Local approval
+
+The assigned computer must approve a schedule before its Hook launches it from a timer or an event.
+An owner save through that computer's Hook or local `phren schedule` approves the saved definition there.
+An owner **Run now** on that computer approves and runs the current definition.
+When a new or changed definition arrives by store sync, the assigned Hook skips automatic launches and lists it in the owner Inbox. The Inbox names the changed fields when an earlier approval exists. Select **Approve** in the desktop Inbox or run `phren schedule approve <id> [project]` on the assigned computer. Supply the project if several projects use the same ID.
+
+Approval covers the prompt, harness, model, account, computer, project targets, session behavior, configured project source paths, event trigger and filters, and any additional launch fields. Changes to the display name, clock timing, enabled state, or notifications alone preserve existing approval. A switch between a clock and an event trigger requires approval.
+
+On first use, the Hook or local schedule command that writes an approval records the schedules already present on that computer and logs the migration once. Later restarts keep the saved approvals. The Hook stores SHA-256 fingerprints and per-field hashes in a private file under `<bridge>/schedule-approvals/`, one file per local store. These files stay on the computer.
 
 ## Execution and local state
 
@@ -118,9 +130,12 @@ All schedule routes are JSON `POST` requests on the authenticated Hook connectio
 | --- | --- |
 | `/v1/schedules` | All store schedules with project, local `nextRun`, aggregated latest batch as `lastRun`, its child rows as `lastRuns`, and running state across all children. `nextRun` is null for schedules owned by another computer. `problems` (when present) says why a schedule can never fire: a computer that is not in `machines.yaml`, or, on the owning computer, a target project with no source directory or one that is gone. `phren schedule list` prints them with `!`, and `phren schedule add` refuses a schedule with one. |
 | `/v1/schedules/update` | Merges `{ project, id, expectedUpdatedAt, changes }` under the schedule file lock. Returns `{ ok: true, schedule }`; 409 returns `{ error, schedule }` with the current stored schedule; 400 rejects invalid edits; 404 means the project or schedule is missing. |
-| `/v1/schedules/run` | Runs `{ project, id, expectedUpdatedAt? }` now. Returns `{ ok, run, runs }`, with `run` the first child for older clients and `runs` in target order. HTTP 200 with `ok: false` exposes partial or total launch failures through each child's `status` and `reason`. Returns 404 for an unknown owner/schedule/target and 409 for overlap, another computer, or unavailable sources. |
+| `/v1/schedules/create` | Owner-only. Saves `{ project, schedule }` with fresh timestamps and approves it if assigned here. Returns `{ ok: true, schedule }`. |
+| `/v1/schedules/approve` | Owner-only. Approves the current local definition when `{ project, id, fingerprint }` matches. A changed fingerprint returns 409. The Inbox provides the project and ID in `source` (`schedule-approval:<project>:<id>`), the fingerprint in `actionId`, and the destination Hook in `inboxComputer`. |
+| `/v1/schedules/run` | Approves and runs `{ project, id, expectedUpdatedAt? }` now. Returns `{ ok, run, runs }`, with `run` the first child for older clients and `runs` in target order. HTTP 200 with `ok: false` exposes partial or total launch failures through each child's `status` and `reason`. Returns 404 for an unknown owner/schedule/target and 409 for overlap, another computer, or unavailable sources. |
 | `/v1/schedules/history` | Returns newest-first local runs. Accepts optional `project`, `id`, and `limit` (default 50, maximum 500). Each row carries its status (including `needs-you` with the owner question as `reason`) and, when the run was recorded blocked at startup, the `blockedStartupPrompt` text the pane showed. |
 
+The Hook advertises `capabilities.scheduleApproval: true` for the create and approve routes. A client that saves through the generic store-file route leaves the definition waiting for approval on the assigned computer.
 The Hook advertises `capabilities.scheduleProjects: true` when the schedules
 module is enabled. Clients should require this capability before offering
 multiple targets. The `project` in schedule rows, Run now requests and history
@@ -254,7 +269,7 @@ not external worker startup. Accepted response rows initially have
 preparation failure is recorded separately as `status: failed`,
 `outcome: accepted`, with a capped, credential-redacted `reason`, and processing continues
 with the remaining schedules. Its row identifies the owning project because no
-target worker was launched. Events run only schedules owned by the receiving computer;
+target worker was launched. Events run only schedules owned and approved by the receiving computer;
 they are not forwarded to other computers.
 
 On the existing optional `/gitboy/push` HTTP listener, GitHub deliveries use
