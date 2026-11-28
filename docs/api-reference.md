@@ -2140,31 +2140,19 @@ omit collapsed directories and untracked binaries by default, and label skipped
 items. Explicit row actions can confirm the selection. Unstage and discard keep
 their 64-path limit; discard does not recursively remove untracked directories.
 
-All twelve write routes (`stage`, `unstage`, `discard`, `commit`, `push`, `pr`,
-`pr/merge`, `host-token`, `checkout` including branch creation, `fetch`, `pull`, `apply`)
-accept optional `expectedRepository`: the last observed status `repository`, an
-absolute string of at most 4096 characters without NUL. After resolving the
-current pane/child/worktree, Hook compares its canonical Git root with that
-value. A mismatch returns 409 `git-checkout-changed` before any write; refresh
-Changes before retrying. This field is a precondition, never a selector for the
-checkout. Older callers may currently omit it. It detects a move between checkouts, not
-concurrent edits or a branch switch inside the same checkout.
+The Git write routes `stage`, `unstage`, `discard`, `commit`, `push`, `pr`,
+`pr/merge`, `host-token`, `checkout` (including branch creation), `fetch`, `pull`
+and `apply` require `expectedRepository`. Send the last observed status
+`repository` as an absolute string of at most 4096 characters without NUL. The
+Hook selects the checkout through the request's pane, child or worktree and
+compares its canonical Git root with that value. A mismatch returns 409
+`git-checkout-changed` before any write. Refresh Changes before retrying. Edits
+and branch switches can still occur within the same checkout.
 
-Current iOS, Android and desktop already send `expectedRepository`. During the
-compatibility window, omitted fields still allow the write, but the Hook logs
-one warning per client and route per run. `GET /v1/health/details` exposes
-`gitWrites` rows with `client`, `count`, and the message
-`N git writes without expectedRepository from <client>`. Counts include every
-omission and reset when the Hook restarts. Identity uses available
-`X-Phren-Client`, `X-Phren-App-Version` or `X-Phren-Client-Version`, and
-`User-Agent` headers; absent identity is `unknown client`. The raw SSH pipe does
-not expose the paired key label. These headers are diagnostic hints.
-
-Hooks will start refusing these writes without `expectedRepository` no earlier
-than the first Hook release on or after **2026-11-15**, once warning counts show
-no older clients. The release switch is off by default; when enabled, omission
-returns HTTP 400 with
+Omitting `expectedRepository` returns HTTP 400 with
 `{ "error": "This app is too old to change Git safely. Update it.", "code": "expected-repository-required" }`.
+See [Hook health details](phren-hook.md#health-and-the-canary) for rejection
+counts by client.
 
 `POST /v1/diff` adds `repository`, `observedAt`, `totalFiles` and `truncated`.
 Each repository listing is capped at 500 paths and one million patch characters;
@@ -2204,9 +2192,9 @@ beyond the existing Hook/Git module.
 
 All three routes use `POST`, JSON bodies, the same owner authentication and module
 scope as the Git write routes, and the full session `target` (server, workspace,
-tab, pane, source, session). They accept `expectedRepository` with the existing
-Git write semantics; clients should always send the absolute `repository` returned
-by the latest Changes/list/preview response. `child` and `worktree` selectors are
+tab, pane, source, session). The read-only list works with the session target
+alone. Preview and restore require `expectedRepository` from the latest
+Changes, list or preview response. `child` and `worktree` selectors are
 400: checkpoints belong to this pane's own checkout and provider/conversation.
 A checkpoint id from another checkout/conversation is 404. No client-supplied
 filesystem path or Git ref is accepted.
@@ -2300,7 +2288,7 @@ the retention limit.
 ### Commit, push and pull request
 
 Each takes the session's full target, optional `child` or `worktree`, and the
-optional `expectedRepository` precondition described above, like the other
+`expectedRepository` precondition described above, like the other
 `/v1/git/*` write routes, and answers `{ok: true, ...}` or, when Git or gh
 refused, `{ok: false, output}` with the output exactly as printed (stdout and
 stderr interleaved, at most 64 KiB). Input errors are ordinary 400/409 errors.
@@ -2313,8 +2301,8 @@ stderr interleaved, at most 64 KiB). Input errors are ordinary 400/409 errors.
 
 ### Commit detail, branches and sync
 
-`POST /v1/git/show` reads, so it takes no `expectedRepository`; the other three
-are writes and accept it. All four take `child` or `worktree` like the routes above.
+`POST /v1/git/show` reads commit details. Checkout, fetch and pull require
+`expectedRepository`. All four take `child` or `worktree` like the routes above.
 
 | Route | Body | Answer |
 | --- | --- | --- |
@@ -2324,7 +2312,7 @@ are writes and accept it. All four take `child` or `worktree` like the routes ab
 | `POST /v1/git/pull` | none | `{ok, branch, upstream, commits, output?}`. `git pull --ff-only --no-rebase` from the upstream; `commits` is how many arrived. A branch without an upstream or a detached HEAD is 409; a diverged branch is Git's refusal as `{ok: false, output}`. Never a merge commit or a rebase. |
 
 | `POST /v1/git/file` | `ref` (`HEAD`, `INDEX` or a commit hash), `path` | `{path, ref, size, text}`; `missing: true` when that side has no such file, `binary: true` for bytes with a NUL, `tooLarge: true` past 2 MB, each with empty `text`. A diff editor compares whole files with it. |
-| `POST /v1/git/apply` | `patch` (one file's text hunks), `reverse?: true`, `expectedRepository?` | `{ok, path, staged}`. `git apply --cached` (with `reverse`, `-R`): stages or unstages those hunks in the index only, never the working tree. Rename, mode and binary patches and patches spanning files are 400; a hunk that no longer applies is `{ok: false, output}`. |
+| `POST /v1/git/apply` | `patch` (one file's text hunks), `reverse?: true`, `expectedRepository` | `{ok, path, staged}`. `git apply --cached` (with `reverse`, `-R`): stages or unstages those hunks in the index only, never the working tree. Rename, mode and binary patches and patches spanning files are 400; a hunk that no longer applies is `{ok: false, output}`. |
 | `POST /v1/git/session-changes` | none | `{root, calls, files, totalFiles, others, additions, deletions}`: this conversation's recorded edits in its repository, newest file first, each `{path, status, added, removed, redacted, binary, edits: [{toolUseId, status, added, removed, patch, truncated?}]}` (50 edits and 200 KB per patch at most). `others` counts edits in other repositories. |
 
 #### Git hosts
@@ -2372,8 +2360,8 @@ host reports them: `reviewDecision` (`APPROVED`, `REVIEW_REQUIRED` or `CHANGES_R
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `POST /v1/git/pr/merge` | `number`, `method?` (`merge`, `squash` or `rebase`; default `merge`), `expectedHeadSha?`, `deleteBranch?`, `expectedRepository?`, `expectedRemote?` | `{ok: true, number, method, ...}`, or `{ok: false, reason, message}`. `reason: "blocked"` is the host's own refusal: failing checks, missing approvals, conflicts, or a head that moved past `expectedHeadSha`. `expectedRemote` is the pulls listing's `remote` the card came from; when the checkout's remote now names another repository, the merge is refused with 409 `git-remote-changed` before the host is asked (and the cached listing dropped, so a refresh reads it again); when the host's tool cannot say which repository it would merge in (gh signed out or offline), the answer is `{ok: false, reason: "failed"}` and nothing is merged. GitHub merges with `gh pr merge --match-head-commit` and never deletes the local branch; GitLab merges by the project's own method (squash per request). |
-| `POST /v1/git/host-token` | `token` (empty disconnects), `expectedRepository?` | `{ok, kind, domain, user?, agent?}`. Connects this repository's GitLab or gitboy host: the token is checked against the host's current-user API, then stored with that account in the Hook's `git-hosts.json` (mode 600, never the store). A gitboy `gba_` agent token also reports `agent_token: {name, repo_ids, expires_at}`; `agent: true` is stored and returned. A token the host refuses is `{ok: false, reason: "auth"}`; GitHub answers `reason: "unsupported"` (it uses `gh auth login`). |
+| `POST /v1/git/pr/merge` | `number`, `method?` (`merge`, `squash` or `rebase`; default `merge`), `expectedHeadSha?`, `deleteBranch?`, `expectedRepository`, `expectedRemote?` | `{ok: true, number, method, ...}`, or `{ok: false, reason, message}`. `reason: "blocked"` is the host's own refusal: failing checks, missing approvals, conflicts, or a head that moved past `expectedHeadSha`. `expectedRemote` is the pulls listing's `remote` the card came from; when the checkout's remote now names another repository, the merge is refused with 409 `git-remote-changed` before the host is asked (and the cached listing dropped, so a refresh reads it again); when the host's tool cannot say which repository it would merge in (gh signed out or offline), the answer is `{ok: false, reason: "failed"}` and nothing is merged. GitHub merges with `gh pr merge --match-head-commit` and never deletes the local branch; GitLab merges by the project's own method (squash per request). |
+| `POST /v1/git/host-token` | `token` (empty disconnects), `expectedRepository` | `{ok, kind, domain, user?, agent?}`. Connects this repository's GitLab or gitboy host: the token is checked against the host's current-user API, then stored with that account in the Hook's `git-hosts.json` (mode 600, never the store). A gitboy `gba_` agent token also reports `agent_token: {name, repo_ids, expires_at}`; `agent: true` is stored and returned. A token the host refuses is `{ok: false, reason: "auth"}`; GitHub answers `reason: "unsupported"` (it uses `gh auth login`). |
 
 `phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` does the same from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
 

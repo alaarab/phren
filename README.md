@@ -222,4 +222,4 @@ See [sync conflicts across computers](docs/sync-conflicts.md) for the full rules
 
 ---
 
-MIT License. Made by [Ala Arab](https://github.com/alaarab).
+MIT License. Phren is by [Alastack](https://alastack.com), made by [Ala Arab](https://github.com/alaarab).
