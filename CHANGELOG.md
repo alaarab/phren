@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+
 ### Fixed
 
 - The Hook marks interrupted `phren fanout run` workers as gone once both the launcher and provider have exited on Linux or macOS. (#973)
