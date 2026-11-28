@@ -107,9 +107,9 @@ node -e '
 const [manifest, expected] = process.argv.slice(1);
 try {
   const { version } = JSON.parse(require("node:fs").readFileSync(manifest, "utf8"));
-  if (version !== expected) throw new Error(`expected ${expected}, found ${version}`);
+  if (version !== expected) throw new Error("expected " + expected + ", found " + version);
 } catch (error) {
-  require("node:fs").writeSync(2, `::error::Could not verify the installed package version: ${error.message}\n`);
+  require("node:fs").writeSync(2, "::error::Could not verify the installed package version: " + error.message + "\n");
   process.exitCode = 1;
 }
 ' "$install_dir/node_modules/$name/package.json" "$version"
