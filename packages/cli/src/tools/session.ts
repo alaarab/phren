@@ -18,7 +18,7 @@ import {
 } from "../session/artifacts.js";
 import {
   debugError, scanSessionFiles,
-  type SessionState, runtimeSessionsDir, isSessionId, sessionFileForId,
+  type SessionState, runtimeSessionsDir, isSessionId, sessionFileForId, GENERATED_SESSION_ID,
   readSessionStateFile, writeSessionStateFile,
 } from "../session/utils.js";
 import { getRuntimeHealth } from "../governance/policy.js";
@@ -398,7 +398,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     description: "Mark the end of a session and save a summary for the next session to pick up. Call this before ending a conversation to preserve context. Pass the sessionId returned by session_start, or a stable connectionId bound at session_start.",
     inputSchema: z.object({
       summary: z.string().optional().describe("What was accomplished this session. Shown at the start of the next session."),
-      sessionId: z.string().optional().describe("Session ID to end (returned by session_start)."),
+      sessionId: z.string().regex(GENERATED_SESSION_ID).optional().describe("Session ID to end (returned by session_start)."),
       connectionId: z.string().optional().describe("Connection ID passed to session_start. Used to resolve the session when sessionId is not provided."),
     }),
   }, async ({ summary, sessionId, connectionId }) => {
@@ -463,7 +463,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     title: "◆ phren · session context",
     description: "Get the current session context -- active project, session duration, findings added, and prior session summary. Pass the sessionId returned by session_start, or a stable connectionId bound at session_start.",
     inputSchema: z.object({
-      sessionId: z.string().optional().describe("Session ID to query (returned by session_start)."),
+      sessionId: z.string().regex(GENERATED_SESSION_ID).optional().describe("Session ID to query (returned by session_start)."),
       connectionId: z.string().optional().describe("Connection ID passed to session_start. Used to resolve the session when sessionId is not provided."),
     }),
   }, async ({ sessionId, connectionId }) => {
@@ -495,14 +495,14 @@ export function register(server: McpServer, ctx: McpContext): void {
     description: "List past sessions with their duration, findings count, and summary. Optionally drill into a specific session to see all artifacts created during it.",
     inputSchema: z.object({
       limit: z.number().optional().describe("Max sessions to return (default 20)."),
-      sessionId: z.string().optional().describe("If provided, return full session artifacts for this session instead of listing all sessions."),
+      sessionId: z.string().regex(GENERATED_SESSION_ID).optional().describe("If provided, return full session artifacts for this session instead of listing all sessions."),
       project: z.string().optional().describe("Filter sessions and artifacts by project."),
     }),
   }, async ({ limit, sessionId: targetSessionId, project }) => {
     if (targetSessionId) {
       // Drill into a specific session
       const sessions = listAllSessions(phrenPath, 200);
-      const session = sessions.find(s => s.sessionId === targetSessionId || s.sessionId.startsWith(targetSessionId));
+      const session = sessions.find(s => s.sessionId === targetSessionId);
       if (!session) return mcpResponse({ ok: false, error: `Session ${targetSessionId} not found.` });
 
       const findings = getSessionFindings(phrenPath, session.sessionId, project);
