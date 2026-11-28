@@ -61,8 +61,7 @@ describe("housekeeping git gate", () => {
 });
 
 describe("checkout blockers", () => {
-  // Windows: git cannot remove a worktree a test process still holds open, and paths differ; housekeeping targets macOS and Linux (phren task).
-  it.skipIf(process.platform === "win32")("finds nothing to lose in a clean, pushed worktree, and removes it without force", async () => {
+  it("finds nothing to lose in a clean, pushed worktree, and removes it without force", async () => {
     const { worktree, root, git } = await pushedRepository();
     expect(await checkoutBlockers(worktree, "worktree", idle)).toEqual([]);
     expect(await removeWorktreeSafely(worktree, idle)).toEqual({ removed: true, blockers: [] });
@@ -83,15 +82,14 @@ describe("checkout blockers", () => {
     expect((await stat(worktree)).isDirectory()).toBe(true);
   });
 
-  // Windows: git cannot remove a worktree a test process still holds open, and paths differ; housekeeping targets macOS and Linux (phren task).
-  it.skipIf(process.platform === "win32")("keeps a repository whose only unpushed work is on a branch that is not checked out", async () => {
+  it("keeps a repository whose only unpushed work is on a branch that is not checked out", async () => {
     const { root, worktree, git } = await pushedRepository();
-    await git(root, "worktree", "remove", worktree);
+    await git(root, "worktree", "remove", process.platform === "win32" ? worktree.replaceAll(path.sep, "/") : worktree);
     await git(root, "branch", "side");
     await git(root, "worktree", "add", "-q", worktree, "side");
     await writeFile(path.join(worktree, "c.txt"), "c\n");
     await git(worktree, "add", "."); await git(worktree, "commit", "-qm", "side work");
-    await git(root, "worktree", "remove", worktree);
+    await git(root, "worktree", "remove", process.platform === "win32" ? worktree.replaceAll(path.sep, "/") : worktree);
     expect(codes(await checkoutBlockers(root, "repository", idle))).toEqual(["unpushed-commits"]);
   });
 
@@ -142,7 +140,7 @@ describe("checkout blockers", () => {
     expect(codes(await checkoutBlockers(root, "worktree", idle))).toEqual(["main-checkout"]);
     expect(codes(await checkoutBlockers(root, "repository", idle))).toEqual(["linked-worktrees"]);
     const link = path.join(base, "link");
-    await symlink(worktree, link);
+    await symlink(worktree, link, process.platform === "win32" ? "junction" : "dir");
     expect(codes(await checkoutBlockers(link, "worktree", idle))).toEqual(["symlink"]);
     const plain = path.join(base, "plain"); await mkdir(plain);
     expect(codes(await checkoutBlockers(plain, "worktree", idle))).toEqual(["inspection-failed"]);
@@ -184,7 +182,7 @@ describe("cache allowlist", () => {
     const precious = await old(path.join(home, "Projects/app"));
     await writeFile(path.join(precious, "work.swift"), "x");
     const link = path.join(derived, "Trap");
-    await symlink(precious, link);
+    await symlink(precious, link, process.platform === "win32" ? "junction" : "dir");
     expect(await cacheDecision(link, context)).toMatchObject({ verdict: "keep", reason: "symlink" });
     expect((await removeCacheEntry(link, context)).removed).toBe(false);
     expect((await stat(path.join(precious, "work.swift"))).isFile()).toBe(true);
