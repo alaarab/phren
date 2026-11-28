@@ -43,7 +43,7 @@ import { readInstallPreferences } from "../init/preferences.js";
 import { logger } from "../logger.js";
 import { CONTEXT_COST_LIMITS, medianHookInjectionTokens, storeWeight } from "../store-weight.js";
 import { resolveMcpProfile } from "../mcp/profile.js";
-import { activeStoreAuthFailure, isGitAuthFailure, recordStoreAuthFailure, storeAuthDetail, storeSyncRemote } from "../sync/auth.js";
+import { activeStoreAuthFailure, isGitAuthFailure, recordStoreAuthFailure, storeAuthDoctorDetail, storeSyncRemote } from "../sync/auth.js";
 import { storeCredentialCheck, type ConfirmStoreRemoval } from "../sync/auth-doctor.js";
 import { describeAutoSave } from "../sync/outcome.js";
 
@@ -121,7 +121,7 @@ export function wrapperCheck(tool: string, state: WrapperState): { name: string;
 
 function gitRemoteStatus(phrenPath: string, syncIntent?: "sync" | "local"): { ok: boolean; detail: string } {
   const auth = activeStoreAuthFailure(phrenPath);
-  if (auth) return { ok: false, detail: storeAuthDetail(auth) };
+  if (auth) return { ok: false, detail: storeAuthDoctorDetail(auth) };
   try {
     execFileSync("git", ["-C", phrenPath, "rev-parse", "--is-inside-work-tree"], {
       env: nonInteractiveGitEnv(),
@@ -165,7 +165,7 @@ function gitRemoteStatus(phrenPath: string, syncIntent?: "sync" | "local"): { ok
     return { ok: true, detail: `${remoteName}=${remote}` };
   } catch (err: unknown) {
     if (isGitAuthFailure(err)) {
-      return { ok: false, detail: storeAuthDetail(recordStoreAuthFailure(phrenPath, remoteName, remote)) };
+      return { ok: false, detail: storeAuthDoctorDetail(recordStoreAuthFailure(phrenPath, remoteName, remote, Date.now(), err)) };
     }
     if (syncIntent === "sync") {
       return { ok: false, detail: `${remoteName}=${remote} (unreachable); check your network or SSH keys` };
