@@ -193,6 +193,11 @@ Linux is the primary validation path. macOS and Windows are supported, with expl
 
 Skill resolution precedence is project scope over global scope. Disabled skills remain on disk but are hidden from active mirrors. Alias/command collisions are flagged and left unregistered in generated command outputs.
 
+Edits submitted through MCP or the VS Code skill editor wait for owner approval.
+Run `phren skills pending` to find and review the proposal file, then
+`phren skills approve <name>` to apply it or `phren skills reject <name>` to
+discard it. Add `--project <name>` for project skills.
+
 Generated skill artifacts:
 - `.claude/skill-manifest.json`
 - `.claude/skill-commands.json`

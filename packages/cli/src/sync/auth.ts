@@ -1,27 +1,43 @@
 /** Machine-local credential failures shared by session hooks, polling and doctor. */
 import * as fs from "fs";
+import { createHash } from "node:crypto";
 import { atomicWriteText, runtimeFile } from "../phren-paths.js";
 import { tryFileLock, withFileLock } from "../governance/locks.js";
 import { runGit } from "../utils-helpers.js";
 import type { RunStoreGit } from "./store-merge.js";
 import { healStoreAuth } from "./auth-heal.js";
+import { gitAuthEnvironment, gitAuthErrorText, scrubGitAuthText } from "./auth-diagnostics.js";
+import { appendSyncLog } from "./outcome.js";
 
 export const AUTH_BACKOFF_INITIAL_MS = 60 * 60 * 1000;
-export const AUTH_BACKOFF_MAX_MS = 24 * AUTH_BACKOFF_INITIAL_MS;
-export const AUTH_UNREGISTER_AFTER_MS = 7 * AUTH_BACKOFF_MAX_MS;
+export const AUTH_BACKOFF_MAX_MS = AUTH_BACKOFF_INITIAL_MS;
+export const AUTH_UNREGISTER_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface StoreAuthFailure {
   remote: string;
   remoteName: string;
+  remoteFingerprint?: string;
   firstFailedAt: number;
   lastFailedAt: number;
   failures: number;
   retryAt: number;
+  firstError?: string;
+  environment?: string;
+}
+
+function remoteIdentity(remote: string): Pick<StoreAuthFailure, "remote" | "remoteFingerprint"> {
+  const safe = scrubGitAuthText(remote);
+  return safe === remote ? { remote } : { remote: safe, remoteFingerprint: createHash("sha256").update(remote).digest("hex") };
+}
+
+function matchesRemote(state: StoreAuthFailure, current: { remote: string; remoteName: string }): boolean {
+  const identity = remoteIdentity(current.remote);
+  return state.remoteName === current.remoteName && state.remote === identity.remote && state.remoteFingerprint === identity.remoteFingerprint;
 }
 
 export function isGitAuthFailure(error: unknown): boolean {
-  const value = error as { message?: unknown; stderr?: unknown } | null;
-  const message = [typeof error === "string" ? error : value?.message, value?.stderr].filter(Boolean).join("\n");
+  const value = error as { message?: unknown; stderr?: unknown; error?: unknown } | null;
+  const message = [typeof error === "string" ? error : value?.message, value?.stderr, value?.error].filter(Boolean).join("\n");
   return /could not read (?:Username|Password)|authentication failed|terminal prompts disabled|permission denied \(publickey\)|could not (?:read|get) (?:a )?password/i.test(message)
     || /\b(?:HTTP(?:\/[\d.]+)?|(?:returned )?error|status(?: code)?)[:\s]+(?:401|403)\b|\b(?:401 Unauthorized|403 Forbidden)\b|^(?:401|403)$/im.test(message);
 }
@@ -32,7 +48,13 @@ export function readStoreAuthFailure(cwd: string): StoreAuthFailure | undefined 
     if (typeof state?.remote !== "string" || !state.remote || typeof state.remoteName !== "string" || !state.remoteName) return;
     if (![state.firstFailedAt, state.lastFailedAt, state.retryAt, state.failures].every(Number.isFinite)) return;
     if (state.firstFailedAt < 0 || state.lastFailedAt < state.firstFailedAt || state.retryAt < state.lastFailedAt || state.failures < 1) return;
-    return state;
+    return {
+      ...state,
+      ...remoteIdentity(state.remote),
+      retryAt: Math.min(state.retryAt, state.lastFailedAt + AUTH_BACKOFF_MAX_MS),
+      firstError: typeof state.firstError === "string" ? gitAuthErrorText(state.firstError) : undefined,
+      environment: typeof state.environment === "string" ? state.environment : undefined,
+    };
   } catch { return; }
 }
 
@@ -52,11 +74,10 @@ export function storeSyncRemote(cwd: string, name?: string, push = false): { rem
 }
 
 /** Changing the configured remote immediately releases the old credential block. */
-export function activeStoreAuthFailure(cwd: string): StoreAuthFailure | undefined {
-  const state = readStoreAuthFailure(cwd);
+export function activeStoreAuthFailure(cwd: string, state = readStoreAuthFailure(cwd)): StoreAuthFailure | undefined {
   if (!state) return;
   const current = storeSyncRemote(cwd);
-  return current?.remote === state.remote && current.remoteName === state.remoteName ? state : undefined;
+  return current && matchesRemote(state, current) ? state : undefined;
 }
 
 export function authBackoffActive(state: StoreAuthFailure | undefined, now = Date.now()): boolean {
@@ -67,18 +88,27 @@ export function storeAuthDetail(state: StoreAuthFailure): string {
   return `needs credentials: ${state.remote}; next retry ${new Date(state.retryAt).toISOString()}`;
 }
 
-export function recordStoreAuthFailure(cwd: string, remoteName: string, remote: string, now = Date.now()): StoreAuthFailure {
+export function storeAuthDoctorDetail(state: StoreAuthFailure): string {
+  return [storeAuthDetail(state), state.environment, state.firstError].filter(Boolean).join("\n");
+}
+
+export function recordStoreAuthFailure(cwd: string, remoteName: string, remote: string, now = Date.now(), error?: unknown): StoreAuthFailure {
   return withFileLock(runtimeFile(cwd, "sync-auth-state"), () => {
     const previous = readStoreAuthFailure(cwd);
-    const sameRemote = previous?.remote === remote && previous.remoteName === remoteName;
+    const sameRemote = previous && matchesRemote(previous, { remoteName, remote });
     const failures = sameRemote ? Math.min(previous.failures + 1, 32) : 1;
+    const firstError = (sameRemote ? previous.firstError : undefined) ?? gitAuthErrorText(error);
+    const environment = (sameRemote ? previous.environment : undefined) ?? gitAuthEnvironment(cwd);
     const state: StoreAuthFailure = {
-      remote, remoteName, failures,
+      ...remoteIdentity(remote), remoteName, failures, firstError, environment,
       firstFailedAt: sameRemote ? previous.firstFailedAt : now,
       lastFailedAt: now,
-      retryAt: now + Math.min(AUTH_BACKOFF_INITIAL_MS * 2 ** (failures - 1), AUTH_BACKOFF_MAX_MS),
+      retryAt: now + AUTH_BACKOFF_MAX_MS,
     };
     atomicWriteText(runtimeFile(cwd, "sync-auth.json"), JSON.stringify(state) + "\n");
+    if (firstError && (!sameRemote || !previous.firstError)) {
+      appendSyncLog(cwd, "auth", `${storeAuthDetail(state)} (${environment})\n${firstError}`);
+    }
     return state;
   });
 }
@@ -95,34 +125,34 @@ export function withStoreAuthBackoff(git: RunStoreGit, now: () => number = Date.
     if (!release) return { ok: false, output: "", error: "Store remote check deferred: another sync is running." };
     try {
       const previous = readStoreAuthFailure(cwd);
-      const sameRemote = previous?.remote === remote.remote && previous.remoteName === remote.remoteName;
-      let healDetail = "";
-      if (sameRemote && authBackoffActive(previous, now())) {
-        // A GitHub SSH remote may still heal through gh (rate-limited on its own).
-        const healed = await healStoreAuth(cwd, remote.remoteName, remote.remote, git, now());
-        if (!healed.healed) return { ok: false, output: "", error: `${storeAuthDetail(previous)}${healed.detail ? `. ${healed.detail}` : ""}` };
-        healDetail = healed.detail;
+      const block = previous && matchesRemote(previous, remote) ? previous : undefined;
+      if (block && authBackoffActive(block, now())) {
+        return { ok: false, output: "", error: storeAuthDetail(block) };
       }
-      let result = await git(cwd, args);
-      if (!result.ok && isGitAuthFailure(result.error) && !healDetail) {
-        const healed = await healStoreAuth(cwd, remote.remoteName, remote.remote, git, now());
-        healDetail = healed.detail;
-        // The remote now points somewhere else, so any old block no longer applies.
-        if (healed.healed) result = await git(cwd, args);
+
+      // An existing ls-remote is already cheap and its caller needs the requested refs.
+      const probe = Boolean(block) && args[0] !== "ls-remote";
+      const checked = await git(cwd, probe ? ["ls-remote", "--quiet", "--", remote.remoteName, "HEAD"] : args);
+      const authFailed = !checked.ok && isGitAuthFailure(checked);
+      const healed = authFailed ? await healStoreAuth(cwd, remote.remoteName, remote.remote, git, now()) : undefined;
+      const resume = healed?.healed || (probe && checked.ok);
+      // A non-auth failure also stops the block from aging toward unregister.
+      if (block && (resume || !authFailed)) clearStoreAuthFailure(cwd);
+
+      const result = resume ? await git(cwd, args) : checked;
+      if (result.ok) return result;
+      if (!isGitAuthFailure(result)) {
+        return probe ? { ok: false, output: "", error: gitAuthErrorText(result) } : result;
       }
+      const healDetail = healed?.detail;
       // A push-only permission failure must not disable otherwise readable stores.
-      if (args[0] === "push") return !result.ok && healDetail ? { ...result, error: `${result.error ?? "push failed"}\n${healDetail}` } : result;
-      if (result.ok) {
-        if (sameRemote) clearStoreAuthFailure(cwd);
-      } else if (isGitAuthFailure(result.error)) {
-        const current = storeSyncRemote(cwd, remote.remoteName) ?? remote;
-        const state = recordStoreAuthFailure(cwd, current.remoteName, current.remote, now());
-        return { ...result, error: `${storeAuthDetail(state)}${healDetail ? `. ${healDetail}` : ""}` };
-      } else if (sameRemote) {
-        // The last failure was not authentication; do not age it toward removal.
-        clearStoreAuthFailure(cwd);
+      if (args[0] === "push" && (!probe || resume)) {
+        const error = gitAuthErrorText(result) ?? "push failed";
+        return { ok: false, output: result.output, error: healDetail ? `${error}\n${healDetail}` : error };
       }
-      return result;
+      const current = storeSyncRemote(cwd, remote.remoteName) ?? remote;
+      const state = recordStoreAuthFailure(cwd, current.remoteName, current.remote, now(), authFailed ? checked : result);
+      return { ok: false, output: "", error: `${storeAuthDetail(state)}${healDetail ? `. ${healDetail}` : ""}` };
     } finally { release(); }
   };
 }

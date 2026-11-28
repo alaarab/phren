@@ -9,7 +9,7 @@ import { errorMessage, runGit } from "../utils.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { withFileLock } from "../governance/locks.js";
 import { runtimeFile } from "../phren-paths.js";
-import { mergeStoreUpstream, type RunStoreGit } from "../sync/store-merge.js";
+import { mergeStoreUpstream, type GitResult, type RunStoreGit } from "../sync/store-merge.js";
 import { aheadBehind, logSyncOutcome, type AheadBehind } from "../sync/outcome.js";
 import { activeStoreAuthFailure, authBackoffActive, isGitAuthFailure, storeAuthDetail, withStoreAuthBackoff } from "../sync/auth.js";
 
@@ -51,7 +51,7 @@ function shouldRetryGitCommand(args: string[]): boolean {
   return cmd === "push" || cmd === "pull" || cmd === "fetch";
 }
 
-async function runBestEffortGitCommand(args: string[], cwd: string): Promise<{ ok: boolean; output: string; error?: string }> {
+async function runBestEffortGitCommand(args: string[], cwd: string): Promise<GitResult> {
   const retries = shouldRetryGitCommand(args) ? 2 : 0;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
@@ -71,7 +71,8 @@ async function runBestEffortGitCommand(args: string[], cwd: string): Promise<{ o
         await new Promise((resolve) => setTimeout(resolve, delayMs));
         continue;
       }
-      return { ok: false, output: "", error: message };
+      const stderr = (err as { stderr?: unknown } | null)?.stderr;
+      return { ok: false, output: "", error: message, stderr: typeof stderr === "string" ? stderr : undefined };
     }
   }
   return { ok: false, output: "", error: "git command failed" };
@@ -147,10 +148,7 @@ export async function countUnsyncedCommits(cwd: string): Promise<number> {
   return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-const runSessionStoreGit: RunStoreGit = async (cwd, args) => {
-  const result = await runBestEffortGitCommand(args, cwd);
-  return { ok: result.ok, output: result.output ?? "", error: result.error };
-};
+const runSessionStoreGit: RunStoreGit = (cwd, args) => runBestEffortGitCommand(args, cwd);
 
 /** Startup pulls share the store's Git lock and never rewrite local commits. */
 export async function pullAtSessionStart(cwd: string, git: RunStoreGit = runSessionStoreGit, now = Date.now()): Promise<{ ok: boolean; output?: string; error?: string; counts?: AheadBehind }> {

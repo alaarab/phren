@@ -1,6 +1,6 @@
 # MCP API Reference
 
-Phren exposes 82 MCP tools across 18 modules, through two presentation profiles. Runtime availability is controlled by the seven built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
+Phren exposes 81 MCP tools across 18 modules, through two presentation profiles. Runtime availability is controlled by the seven built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
 
 
 ## Core profile
@@ -1239,7 +1239,7 @@ Record a single insight to a project's FINDINGS.md. Call this the moment you dis
 | `project` | string | yes | Project name. |
 | `finding` | string or string[] | yes | The insight, as a single bullet point (or an array of bullet points for batch capture). Be specific enough to act on without extra context. |
 | `citation` | object | no | Optional source citation: `{ file?, line?, repo?, commit?, name? }`. `name` links the finding to a function, type or variable; the older `symbol` spelling is accepted until 0.3.1. |
-| `sessionId` | string | no | Optional session ID from `session_start`. Pass it if you want session metrics to include this write. |
+| `sessionId` | string | no | Full Phren session UUID from `session_start`. Pass it to include this write in session metrics. |
 | `findingType` | enum | no | Prefix the finding inline with a type tag. One of: `decision`, `pitfall`, `pattern`, `bug`. |
 | `scope` | string | no | Optional memory scope label (defaults to `shared`; for example `researcher` or `builder`). |
 
@@ -1468,6 +1468,8 @@ Find fragments that appear in multiple projects. Useful for discovering shared p
 
 ## Session Management
 
+Pass the full Phren session UUID whenever supplying a `sessionId` to an MCP tool.
+
 ### `session_start`
 
 Mark the start of a session. Returns prior summary, recent findings and project preferences. Designed for agents without native lifecycle hooks.
@@ -1485,7 +1487,7 @@ Mark the end of a session and save a summary for the next session. Reports durat
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `summary` | string | no | Free-text summary of what was accomplished. |
-| `sessionId` | string | no | Session ID returned by `session_start`. Required unless you pass `connectionId`. |
+| `sessionId` | string | no | Full Phren session UUID returned by `session_start`. Required unless you pass `connectionId`. |
 | `connectionId` | string | no | Stable client identifier previously passed to `session_start`. Required unless you pass `sessionId`. |
 
 ### `session_context`
@@ -1494,7 +1496,7 @@ Get the current session state including project, duration, and findings added so
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `sessionId` | string | no | Session ID returned by `session_start`. Required unless you pass `connectionId`. |
+| `sessionId` | string | no | Full Phren session UUID returned by `session_start`. Required unless you pass `connectionId`. |
 | `connectionId` | string | no | Stable client identifier previously passed to `session_start`. Required unless you pass `sessionId`. |
 
 ### `session_history`
@@ -1504,7 +1506,7 @@ List recent sessions, or drill into one session to return artifacts (findings) l
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `limit` | number | no | Max sessions to return (default 20). |
-| `sessionId` | string | no | If provided, returns detailed artifacts for that session. |
+| `sessionId` | string | no | Full Phren session UUID for detailed artifacts. |
 | `project` | string | no | Optional project filter for listing or artifact drill-down. |
 
 ---
@@ -1531,7 +1533,15 @@ Read the full content of a skill file including parsed frontmatter.
 
 ### `write_skill`
 
-Create or update a skill file.
+Submit a skill change for owner approval. A successful response has
+`ok: true`, `pending: true`, and the CLI approval command. Use
+`phren skills pending` to find the local proposal file and review its contents.
+Run `phren skills approve <name>` to apply it or `phren skills reject <name>`
+to discard it. Add `--project <name>` for a project skill. After approving a new
+skill, run `phren skills sync <project|global>` if you use a managed skill mirror.
+Only one version can
+be pending per skill. To submit a different version, resolve the current
+proposal first.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1550,7 +1560,7 @@ Delete a skill file.
 
 ### `toggle_skill`
 
-Enable or disable a skill without deleting its file.
+Enable or disable an installed skill without deleting its file. Pending changes require CLI approval.
 Choices are stored in the synced `.config/skill-preferences.json` (schema 1,
 `enabledSkills` keys `<source-scope>:<lowercase-name>`). An explicit shared
 choice takes precedence over legacy machine-local `disabledSkills`; absent
@@ -1576,6 +1586,10 @@ Skill resolution behavior:
 
 ## Hooks Management
 
+Add custom hooks from the CLI with `phren hooks add-custom <event> <command>`.
+For a webhook, use `phren hooks add-custom <event> --webhook <url>` with optional
+`--secret <secret>` and `--timeout <ms>`.
+
 ### `list_hooks`
 
 Show hook enable/disable status for all tools (claude, copilot, cursor, codex), custom hooks, and config paths.
@@ -1598,18 +1612,6 @@ Enable or disable hooks globally, for a specific tool, or for a tracked project.
 | `tool` | string | no | Specific tool to toggle (e.g. "claude", "cursor"). Omit for global toggle. |
 | `project` | string | no | Tracked project name for project-level lifecycle hook overrides. |
 | `event` | string | no | Optional lifecycle event for a project override: `UserPromptSubmit`, `Stop`, `SessionStart`, `PostToolUse`. Requires `project`. |
-
-### `add_custom_hook`
-
-Add a custom integration hook that runs on phren events.
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `event` | string | yes | Hook event (e.g. "pre-finding", "post-finding", "pre-save", "post-save"). |
-| `command` | string | no | Shell command to execute (use this or `webhook`, but not both). |
-| `webhook` | string | no | HTTP POST URL for async webhook delivery (use this or `command`, but not both). |
-| `secret` | string | no | Optional HMAC signing secret for webhook hooks (`X-Phren-Signature`). |
-| `timeout` | number | no | Timeout in milliseconds. |
 
 ### `remove_custom_hook`
 
@@ -1725,7 +1727,7 @@ Update configuration for a specific domain. Unified setter for all config domain
 - **findingSensitivity**: `{ level: "minimal"|"conservative"|"balanced"|"aggressive" }`
 - **retention**: `{ ttlDays?, retentionDays?, autoAcceptThreshold?, minInjectConfidence?, decay?: { d30?, d60?, d90?, d120? }, budgets?: { reviewEntries?, runtimeMB?, fanoutArchiveMB?, runtimeAgeOut?, runtimeAgeOutDays? } }`. With `project`, only `budgets.reviewEntries` is written.
 - **workflow**: `{ lowConfidenceThreshold?, riskySections?, findingSensitivity? }`
-- **index**: `{ includeGlobs?, excludeGlobs?, includeHidden? }`
+- **index**: `{ includeGlobs?, excludeGlobs?, includeHidden? }`. Use relative patterns of at most 1024 characters without `..`, backslashes, or control characters.
 - **topic**: `{ topics: [{ slug, label, description?, keywords? }], domain? }`
 - **dreaming**: `{ enabled?, mode?: "propose"|"apply", cadence?: "nightly"|"idle"|"weekly"|"manual", window?: "HH:MM-HH:MM", idleMinutes?, lookbackHours?, maxChanges?, injectBudgetKB?, phases?: ("capture"|"correct"|"organize"|"prune")[], model?, clear?: string[] }`. Global values live in `.config/dreaming.json`, a project's in `config.dreaming` of its `phren.project.yaml`; `clear` (with `project`) removes that project's override of the named keys so they inherit again. Off by default; see [Dreaming](dreaming.md).
 

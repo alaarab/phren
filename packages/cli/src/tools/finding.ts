@@ -1,3 +1,4 @@
+import { GENERATED_SESSION_ID } from "../session/utils.js";
 import { editFinding as editFindingCore, parseFindingsContent, FINDINGS_FILENAME } from "../data/access.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -841,7 +842,7 @@ export function register(server: McpServer, ctx: McpContext): void {
           symbol: z.string().optional().describe("Deprecated: use name. Accepted until @phren/cli 0.3.1."),
           supersedes: z.string().optional().describe("First 60 chars of the old finding this one replaces. The old entry will be marked as superseded."),
         }).optional().describe("Optional source citation for traceability (only used when finding is a single string)."),
-        sessionId: z.string().optional().describe("Optional session ID from session_start. Pass this if you want session metrics to include this write."),
+        sessionId: z.string().regex(GENERATED_SESSION_ID).optional().describe("Optional session ID from session_start. Pass this if you want session metrics to include this write."),
         findingType: z.enum(FINDING_TYPES)
           .optional()
           .describe("Classify this finding: 'decision' (architectural choice with rationale), 'pitfall' (bug or failure mode to avoid), 'pattern' (reusable approach that works well), 'bug' (confirmed defect or failure)."),

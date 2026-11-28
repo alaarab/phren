@@ -8,11 +8,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Security
 
 - Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+- Agents can no longer add custom hooks over MCP. Use `phren hooks add-custom`. Skills written by agents over MCP wait for `phren skills approve`.
 - Phren no longer uses a store found in a parent folder until you accept it with `phren store accept`.
 
 ### Changed
 
 - Recurring schedules created with `phren schedule add` continue the same agent session by default. Use `--session new` to start fresh each time or `phren schedule update <project> <id> --session reuse|new` to change an existing schedule. (#970)
+
+### Fixed
+
+- Store sync retries credential failures hourly with a lightweight remote check. After an hour, the phone shows the block in machine health and the owner Inbox. Doctor keeps the first Git error with credentials removed. (#972)
 
 ## [0.4.2] - 2026-11-28
 

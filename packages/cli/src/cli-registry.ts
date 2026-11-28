@@ -165,13 +165,16 @@ const SKILLS_SUBCOMMANDS: Subcommand[] = [
   { name: "enable", usage: "phren skills enable <project|global> <name>", summary: "Enable a disabled skill" },
   { name: "disable", usage: "phren skills disable <project|global> <name>", summary: "Disable a skill without deleting" },
   { name: "remove", usage: "phren skills remove <project> <name>", summary: "Remove a skill" },
+  { name: "pending", usage: "phren skills pending", summary: "List skill proposals for review" },
+  { name: "approve", usage: "phren skills approve <name> [--project <name>]", summary: "Apply a pending skill proposal" },
+  { name: "reject", usage: "phren skills reject <name> [--project <name>]", summary: "Discard a pending skill proposal" },
 ];
 
 const HOOKS_SUBCOMMANDS: Subcommand[] = [
   { name: "list", usage: "phren hooks list [--project <name>]", summary: "Show hook status per tool" },
   { name: "enable", usage: "phren hooks enable <tool>", summary: "Enable hooks for a tool" },
   { name: "disable", usage: "phren hooks disable <tool>", summary: "Disable hooks for a tool" },
-  { name: "add-custom", usage: "phren hooks add-custom <event> <cmd>", summary: "Add a custom hook" },
+  { name: "add-custom", usage: "phren hooks add-custom <event> <cmd|--webhook url>", summary: "Add a custom hook" },
   { name: "remove-custom", usage: "phren hooks remove-custom <event>", summary: "Remove custom hooks" },
   { name: "errors", usage: "phren hooks errors [--limit <n>]", summary: "Show recent hook errors" },
 ];

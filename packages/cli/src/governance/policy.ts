@@ -887,8 +887,8 @@ function patchedWorkflowPolicy(current: WorkflowPolicy, patch: Partial<WorkflowP
  * relative, with no `..` and no backslash (an escape in a glob, a separator
  * on Windows). Blank entries are not globs. */
 export function isProjectGlob(glob: unknown): glob is string {
-  return typeof glob === "string" && glob.trim().length > 0
-    && !/^([/~]|[A-Za-z]:)/.test(glob.trim()) && !glob.includes("..") && !glob.includes("\\");
+  return typeof glob === "string" && glob.length <= 1024 && !/\p{Cc}/u.test(glob)
+    && glob.trim().length > 0 && !/^([/~]|[A-Za-z]:)/.test(glob.trim()) && !glob.includes("..") && !glob.includes("\\");
 }
 
 export function getIndexPolicy(phrenPath: string): IndexPolicy {
@@ -896,17 +896,23 @@ export function getIndexPolicy(phrenPath: string): IndexPolicy {
   const merged = withDefaults(parsed, DEFAULT_INDEX_POLICY);
   // The file syncs with the store, so what it holds is checked on every read.
   merged.includeGlobs = merged.includeGlobs.filter(isProjectGlob);
-  merged.excludeGlobs = merged.excludeGlobs.filter((glob) => typeof glob === "string" && glob.trim().length > 0);
+  merged.excludeGlobs = merged.excludeGlobs.filter(isProjectGlob);
   if (!merged.includeGlobs.length) merged.includeGlobs = DEFAULT_INDEX_POLICY.includeGlobs;
   if (!merged.excludeGlobs.length) merged.excludeGlobs = DEFAULT_INDEX_POLICY.excludeGlobs;
   return merged;
 }
 
 export function updateIndexPolicy(phrenPath: string, patch: Partial<IndexPolicy>): PhrenResult<IndexPolicy> {
-  const outside = Array.isArray(patch.includeGlobs)
-    ? patch.includeGlobs.filter(glob => typeof glob === "string" && glob.trim().length > 0 && !isProjectGlob(glob)) : [];
-  if (outside.length) {
-    return phrenErr(`Index globs are matched inside each project folder: use a relative pattern with no ".." or backslash. Not accepted: ${outside.join(", ")}`, PhrenError.VALIDATION_ERROR);
+  for (const key of ["includeGlobs", "excludeGlobs"] as const) {
+    const globs = patch[key];
+    if (globs !== undefined && (!Array.isArray(globs) || !globs.every((glob: unknown) =>
+      isProjectGlob(glob) || (typeof glob === "string" && /^ *$/.test(glob) && glob.length <= 1024)
+    ))) {
+      return phrenErr(`Invalid ${key}. Use relative index globs of at most 1024 characters without "..", backslashes, or control characters.`, PhrenError.VALIDATION_ERROR);
+    }
+  }
+  if (patch.includeHidden !== undefined && typeof patch.includeHidden !== "boolean") {
+    return phrenErr("includeHidden must be a boolean.", PhrenError.VALIDATION_ERROR);
   }
   const file = govFile(phrenPath, "index-policy");
   const next = withFileLock(file, () => {

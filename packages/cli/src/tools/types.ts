@@ -116,6 +116,7 @@ export function resolveStoreForProject(
  */
 interface McpToolResult {
   ok: boolean;
+  pending?: boolean;
   data?: unknown;
   error?: string;
   errorCode?: string;
