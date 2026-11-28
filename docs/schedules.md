@@ -67,7 +67,7 @@ phren schedule run acme 7f3a2c1d
 phren schedule history [project] [--id 7f3a2c1d] [--limit 100]
 ```
 
-`add` sets `session: reuse` by default for recurring schedules. Pass `--session new` to start a fresh session on each firing. A schedule created with `--every once` omits the field by default and accepts `--session new`. Use `phren schedule update <project> <id> --session reuse|new` to change an existing schedule's session mode.
+`add` sets `session: reuse` by default for recurring schedules. Pass `--session new` to start a fresh session on each firing. A schedule created with `--every once` omits the field by default. Use `phren schedule update <project> <id> --session reuse|new` to change an existing schedule's session mode.
 
 `add` also accepts `--prompt-file <path>` and `--projects api,website`. Enable/disable edits preserve the targets and the session option. Weekly schedules use `--days mon,tue`; interval, once, and cron schedules use `--interval 6h`, `--once 2026-09-21T09:00:00`, and `--cron "0 7 * * 1-5"` respectively.
 

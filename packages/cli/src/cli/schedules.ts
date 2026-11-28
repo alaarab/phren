@@ -86,7 +86,6 @@ async function add(store: string, args: string[]): Promise<void> {
   if (!SCHEDULE_HARNESSES.includes(harness)) throw new Error(`--harness must be one of: ${SCHEDULE_HARNESSES.join(", ")}.`);
   if (!SCHEDULE_EVERY.includes(every)) throw new Error(`--every must be one of: ${SCHEDULE_EVERY.join(", ")}.`);
   const session = sessionOption(args) ?? (every === "once" ? undefined : "reuse");
-  if (every === "once" && session === "reuse") throw new Error("--session reuse requires a recurring schedule.");
   const machines = listMachines(store);
   if (!machines.ok) throw new Error(machines.error);
   const computer = Object.keys(machines.data).find(machine => canonicalComputer(machine) === canonicalComputer(requestedComputer));
