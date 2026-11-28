@@ -150,6 +150,8 @@ export interface RuntimeHealth {
     /** The last failure of a store sync in plain words, cleared by the next full success. */
     lastError?: string;
     lastErrorAt?: string;
+    /** Unresolved paths from the last store merge, cleared once upstream is integrated. */
+    conflictFiles?: string[];
   };
 }
 
@@ -501,6 +503,9 @@ function normalizeRuntimeHealth(data: Record<string, unknown>): RuntimeHealth {
     if (isFiniteNumber(data.lastSync.behind)) normalized.lastSync.behind = data.lastSync.behind;
     if (typeof data.lastSync.lastError === "string") normalized.lastSync.lastError = data.lastSync.lastError;
     if (typeof data.lastSync.lastErrorAt === "string") normalized.lastSync.lastErrorAt = data.lastSync.lastErrorAt;
+    if (Array.isArray(data.lastSync.conflictFiles)) {
+      normalized.lastSync.conflictFiles = data.lastSync.conflictFiles.filter((file): file is string => typeof file === "string");
+    }
   }
   return normalized;
 }

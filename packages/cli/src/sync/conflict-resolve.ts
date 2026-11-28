@@ -1,9 +1,8 @@
 /**
  * Resolves the content conflicts a store merge can settle without a person:
- * daily notes by note ID against the merge base, generated summaries from the incoming side, and the
- * append-only record files (findings, journal, review queue, topic archives)
- * as a union of both sides. Everything else stays conflicted so the caller
- * aborts and names it.
+ * daily notes by note ID against the merge base, generated summaries from the incoming side, and
+ * append-only records using both sides. Dream markers keep the newest run
+ * and retired tasks take upstream. Unresolved paths are reported to the caller.
  *
  * Any file left unresolved aborts the whole merge, and every later auto-save
  * then commits locally and fails to push, so a store drifts further from its
@@ -24,7 +23,7 @@ import { NOTE_HEADING_RE } from "../data/notes.js";
 
 export interface ConflictResolution { resolved: string[]; unresolved: string[] }
 
-type Strategy = "findings" | "topic" | "summary" | "notes" | "union" | "theirs" | null;
+type Strategy = "findings" | "topic" | "summary" | "notes" | "union" | "theirs" | "dream-marker" | "retired-tasks" | null;
 
 export function conflictStrategy(relFile: string): Strategy {
   const file = relFile.replace(/\\/g, "/");
@@ -35,6 +34,8 @@ export function conflictStrategy(relFile: string): Strategy {
   if (name === "review.md" || name === "truths.md") return "union";
   // Coordination state Phren rewrites itself (maintenance-writer.ts): the remote's copy holds.
   if (file === ".config/maintenance-writer.json") return "theirs";
+  if (/^[^/]+\/dreams\/last-run\.json$/i.test(file)) return "dream-marker";
+  if (/^(?:[^/]+\/)?tasks\.md$/i.test(file)) return "retired-tasks";
   if (/(^|\/)notes\/[^/]+\.md$/i.test(file)) return "notes";
   if (/(^|\/)journal\/[^/]+\.md$/i.test(file)) return "union";
   return null;
@@ -170,7 +171,21 @@ function orUnion(merge: () => string | null, base: string, ours: string, theirs:
   return after(unionText(base, ours, theirs));
 }
 
-function resolveContent(strategy: Exclude<Strategy, null>, base: string, ours: string, theirs: string): string | null {
+function dreamTime(content: string): number {
+  try {
+    const marker = JSON.parse(content);
+    // A marker without a usable watermark is ignored by the dream reader.
+    if (typeof marker?.to !== "string" || !Number.isFinite(Date.parse(marker.to))) return -Infinity;
+    for (const value of [marker.finishedAt, marker.at, marker.to]) {
+      if (typeof value !== "string") continue;
+      const time = Date.parse(value);
+      if (Number.isFinite(time)) return time;
+    }
+  } catch { return -Infinity; }
+  return -Infinity;
+}
+
+function resolveContent(strategy: Exclude<Strategy, "retired-tasks" | null>, base: string, ours: string, theirs: string): string | null {
   switch (strategy) {
     // When a smarter merge refuses, a line union still keeps every record of
     // both sides.
@@ -187,6 +202,7 @@ function resolveContent(strategy: Exclude<Strategy, null>, base: string, ours: s
     }
     case "union": return unionText(base, ours, theirs);
     case "theirs": return theirs;
+    case "dream-marker": return dreamTime(ours) > dreamTime(theirs) ? ours : theirs;
   }
 }
 
@@ -194,7 +210,7 @@ function resolveContent(strategy: Exclude<Strategy, null>, base: string, ours: s
 export function resolveStoreConflicts(cwd: string): ConflictResolution {
   let conflicted: string[];
   try {
-    conflicted = git(cwd, ["diff", "--name-only", "--diff-filter=U"]).split("\n").map((line) => line.trim()).filter(Boolean);
+    conflicted = git(cwd, ["diff", "--name-only", "--diff-filter=U", "-z"]).split("\0").filter(Boolean);
   } catch (err: unknown) {
     debugLog(`resolveStoreConflicts: cannot list conflicts: ${errorMessage(err)}`);
     return { resolved: [], unresolved: [] };
@@ -205,6 +221,16 @@ export function resolveStoreConflicts(cwd: string): ConflictResolution {
     const strategy = conflictStrategy(relFile);
     if (!strategy) { unresolved.push(relFile); continue; }
     try {
+      if (strategy === "retired-tasks") {
+        // Git restore cannot stage a deletion from an unmerged index entry.
+        const incoming = git(cwd, ["--literal-pathspecs", "ls-tree", "MERGE_HEAD", "--", relFile]);
+        const resolve = incoming
+          ? ["restore", "--source=MERGE_HEAD", "--staged", "--worktree", "--ignore-skip-worktree-bits"]
+          : ["rm", "--quiet", "--force", "--sparse"];
+        git(cwd, ["--literal-pathspecs", ...resolve, "--", relFile]);
+        resolved.push(relFile);
+        continue;
+      }
       const base = stage(cwd, 1, relFile) ?? "";
       const ours = stage(cwd, 2, relFile);
       const theirs = stage(cwd, 3, relFile);

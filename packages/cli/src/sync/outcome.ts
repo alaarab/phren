@@ -9,6 +9,10 @@ type RunGit = (cwd: string, args: string[]) => Promise<{ ok: boolean; output?: s
 
 export interface AheadBehind { ahead: number; behind: number }
 
+export function syncConflictSummary(count: number): string {
+  return `Store sync stopped: ${count} ${count === 1 ? "file conflicts" : "files conflict"}`;
+}
+
 /** Commits on each side of the upstream, from the last fetched tracking ref. Undefined without an upstream. */
 export async function aheadBehind(cwd: string, git: RunGit): Promise<AheadBehind | undefined> {
   try {

@@ -728,7 +728,7 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
         synced = `${outcome.status}: ${outcome.detail}${outcome.cleaned.length ? ` (${outcome.cleaned.join("; ")})` : ""}`;
       }
       const state = await storeSyncState(store.name, store.path);
-      if (!state.upstream && !synced) continue;
+      if (!state.upstream && !synced && !state.conflicts) continue;
       const healthy = !state.diverged && !state.stale && !state.error;
       checks.push({
         name: `store-sync:${store.name}`,
@@ -736,7 +736,8 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
         detail: [
           healthy ? `in sync${state.lastSyncedAt ? `, last synced ${state.lastSyncedAt}` : ""}` : state.warning ?? "not in sync",
           synced && `doctor --fix: ${synced}`,
-          !healthy && !fix ? "run `phren doctor --fix` to reconcile" : "",
+          state.conflicts ? "resolve the listed files in the store, then run `phren doctor --fix` to retry"
+            : !healthy && !fix ? "run `phren doctor --fix` to reconcile" : "",
         ].filter(Boolean).join("; "),
       });
     }

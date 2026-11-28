@@ -11,7 +11,7 @@ import { tryFileLock } from "../governance/locks.js";
 import { getRuntimeHealth, updateRuntimeHealth, type SyncStatus } from "../governance/policy.js";
 import { runtimeFile } from "../phren-paths.js";
 import { isGitAuthFailure, withStoreAuthBackoff } from "./auth.js";
-import { aheadBehind, firstLine, logSyncOutcome, type AheadBehind } from "./outcome.js";
+import { aheadBehind, firstLine, logSyncOutcome, syncConflictSummary, type AheadBehind } from "./outcome.js";
 import { periodicPullEnabled, runGitWithin, runPollGit } from "./pull.js";
 import { resolveAllStores } from "../store-registry.js";
 import { debugLog } from "../shared.js";
@@ -173,7 +173,7 @@ export function lastSyncedAt(sync: SyncStatus | undefined): string | undefined {
 
 export interface StoreSyncState {
   name: string; upstream?: string; ahead?: number; behind?: number; lastSyncedAt?: string;
-  diverged: boolean; stale: boolean; error?: string; warning?: string;
+  diverged: boolean; stale: boolean; error?: string; warning?: string; conflicts?: string[];
 }
 
 /** Where a store stands against its last-fetched upstream and its sync record; nothing is fetched. */
@@ -184,6 +184,10 @@ export async function storeSyncState(name: string, store: string, git: RunStoreG
   const synced = lastSyncedAt(sync);
   if (synced) state.lastSyncedAt = synced;
   if (sync?.lastError) state.error = sync.lastError;
+  if (sync?.conflictFiles?.length) {
+    state.conflicts = sync.conflictFiles;
+    state.error = `${syncConflictSummary(state.conflicts.length)} (${state.conflicts.join(", ")})`;
+  }
   if (upstream.ok && upstream.output) {
     state.upstream = upstream.output;
     const counts = await aheadBehind(store, git);

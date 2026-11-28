@@ -1,6 +1,10 @@
-import { resolveStoreConflicts } from "./conflict-resolve.js";
-import { gitOperationRecovery, inProgressGitOperation, storeAutoCommitBlocker } from "./git-state.js";
+import { getRuntimeHealth, updateRuntimeHealth } from "../governance/policy.js";
 import { storeCommitMessage } from "../machine-identity.js";
+import { debugLog } from "../shared.js";
+import { errorMessage } from "../utils.js";
+import { conflictStrategy, resolveStoreConflicts } from "./conflict-resolve.js";
+import { gitOperationRecovery, inProgressGitOperation, storeAutoCommitBlocker } from "./git-state.js";
+import { appendSyncLog } from "./outcome.js";
 
 export interface GitResult { ok: boolean; output: string; error?: string }
 export type RunStoreGit = (cwd: string, args: string[]) => Promise<GitResult>;
@@ -46,8 +50,22 @@ async function commitLocalStoreWrites(cwd: string, git: RunStoreGit, message: st
 }
 
 async function conflictedPaths(cwd: string, git: RunStoreGit): Promise<string[]> {
-  const result = await git(cwd, ["diff", "--name-only", "--diff-filter=U"]);
-  return result.ok ? result.output.split("\n").map((entry) => entry.trim()).filter(Boolean) : [];
+  const result = await git(cwd, ["diff", "--name-only", "--diff-filter=U", "-z"]);
+  return result.ok ? result.output.split("\0").filter(Boolean) : [];
+}
+
+const ABORTED_CONFLICT = "Merge aborted; manual resolution is required for: ";
+
+function recordMergeConflicts(cwd: string, conflictFiles?: string[]): void {
+  try {
+    const previous = getRuntimeHealth(cwd).lastSync;
+    if (JSON.stringify(previous?.conflictFiles) === JSON.stringify(conflictFiles)) return;
+    const clearLastError = !conflictFiles && previous?.lastError?.startsWith(ABORTED_CONFLICT);
+    updateRuntimeHealth(cwd, { lastSync: {
+      conflictFiles,
+      ...(clearLastError ? { lastError: undefined, lastErrorAt: undefined } : {}),
+    } });
+  } catch (err) { debugLog(`store merge conflict status: ${errorMessage(err)}`); }
 }
 
 async function abortMerge(cwd: string, git: RunStoreGit): Promise<boolean> {
@@ -60,9 +78,9 @@ async function abortMerge(cwd: string, git: RunStoreGit): Promise<boolean> {
 
 /**
  * Fetch and integrate a store's configured upstream without rebasing local
- * commits. Conflicts in generated summary and topic blocks and findings resolve
- * automatically (see conflict-resolve.ts). Any other conflict aborts the
- * merge and names its files.
+ * commits. Known store files are resolved by conflict-resolve.ts. A conflict
+ * that needs a person aborts the merge and stays visible until a later retry
+ * integrates the upstream.
  */
 export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions): Promise<StoreMergeResult> {
   const { git } = options;
@@ -105,6 +123,7 @@ export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions
   if (!target.ok || !target.output) return { status: "error", detail: "Cannot read the fetched tracking branch.", committedLocalWrites };
 
   if ((await git(cwd, ["merge-base", "--is-ancestor", target.output, "HEAD"])).ok) {
+    recordMergeConflicts(cwd);
     return {
       status: "unchanged",
       detail: committedLocalWrites ? "Committed local store writes; the store already contains the remote changes." : "The store already contains the remote changes.",
@@ -126,6 +145,7 @@ export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions
     ? ["merge", "--ff-only", target.output]
     : ["-c", "commit.gpgsign=false", "merge", "--no-edit", target.output]);
   if (merged.ok) {
+    recordMergeConflicts(cwd);
     return {
       status: "updated",
       detail: canFastForward ? "Store fast-forwarded to the remote." : "Store merged with the remote.",
@@ -142,22 +162,30 @@ export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions
       committedLocalWrites,
     };
   }
+  let mergeError = merged.error;
   if (initialConflicts.length > 0 && resolveStoreConflicts(cwd).unresolved.length === 0) {
     const commit = await git(cwd, ["-c", "commit.gpgsign=false", "commit", "--no-edit"]);
     if (commit.ok) {
+      recordMergeConflicts(cwd);
+      const retired: string[] = [], other: string[] = [];
+      for (const file of initialConflicts) {
+        (conflictStrategy(file) === "retired-tasks" ? retired : other).push(file);
+      }
+      if (retired.length) appendSyncLog(cwd, "store-merge", `resolved retired tasks using upstream: ${retired.join(", ")}`);
       return {
         status: "updated",
-        detail: `Store merged with the remote; resolved conflicts in ${initialConflicts.join(", ")}.`,
+        detail: other.length ? `Store merged with the remote; resolved conflicts in ${other.join(", ")}.` : "Store merged with the remote.",
         conflicts: initialConflicts,
         committedLocalWrites,
         ...(backupRef ? { backupRef } : {}),
       };
     }
+    mergeError = commit.error;
   }
 
-  const unresolvedConflicts = await conflictedPaths(cwd, git);
-  const conflicts = unresolvedConflicts.length > 0 ? unresolvedConflicts : initialConflicts;
+  const conflicts = await conflictedPaths(cwd, git);
   const cleaned = await abortMerge(cwd, git);
+  if (conflicts.length > 0) recordMergeConflicts(cwd, conflicts);
   if (!cleaned) {
     return {
       status: "error",
@@ -169,14 +197,14 @@ export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions
   if (conflicts.length > 0) {
     return {
       status: "conflict",
-      detail: `Merge aborted; manual resolution is required for: ${conflicts.join(", ")}`,
+      detail: ABORTED_CONFLICT + conflicts.join(", "),
       conflicts,
       committedLocalWrites,
     };
   }
   return {
     status: "error",
-    detail: `Merge failed and was aborted: ${merged.error || "unknown Git error"}`,
+    detail: `Merge failed and was aborted: ${mergeError || "unknown Git error"}`,
     committedLocalWrites,
   };
 }

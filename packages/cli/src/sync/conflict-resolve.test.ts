@@ -2,10 +2,13 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { OwnerInbox } from "../bridge/owner-inbox.js";
+import { storeSyncInboxSources } from "../bridge/owner-inbox-sources.js";
 import { pullAtSessionStart, recoverPushConflict } from "../cli/session-git.js";
 import { runtimeFile } from "../phren-paths.js";
 import { makeTempDir, writeFile } from "../test-helpers.js";
 import { conflictStrategy } from "./conflict-resolve.js";
+import { storeSyncState, syncStore } from "./store-sync.js";
 
 // Real Git: each test runs dozens of git processes, which take 10-25x longer
 // on the Windows runners than on Linux (as store-sync.test.ts sizes it).
@@ -73,6 +76,52 @@ describe("conflictStrategy", () => {
 });
 
 describe("store sync conflict resolution with two clones and a bare remote", () => {
+  it("keeps the later dream markers and takes incoming retired tasks, including deletion", async () => {
+    const marker = (day: number, runId: string) => {
+      const date = `2026-11-${day}`;
+      const at = `${date}T02:00:00.000Z`;
+      return JSON.stringify({ runId, trigger: "scheduled", mode: "apply", status: "empty",
+        startedAt: `${date}T01:59:00.000Z`, finishedAt: at, to: `${date}T01:50:00.000Z`, at }, null, 2) + "\n";
+    };
+    const localMarker = "demo/dreams/last-run.json";
+    const remoteMarker = "other/dreams/last-run.json";
+    const { local, writer, commit } = fixture({
+      [localMarker]: marker(25, "base"),
+      [remoteMarker]: marker(25, "base"),
+      "demo/tasks.md": tasks([A]),
+      "global/tasks.md": tasks([A]),
+    });
+    commit(local, {
+      [localMarker]: marker(28, "local"),
+      [remoteMarker]: marker(26, "local"),
+      "demo/tasks.md": tasks([B]),
+      "global/tasks.md": tasks([B]),
+      "demo/local.md": "local change\n",
+    }, "local scheduled runs and legacy tasks");
+    git(writer, "rm", "global/tasks.md");
+    commit(writer, {
+      [localMarker]: marker(26, "remote"),
+      [remoteMarker]: marker(28, "remote"),
+      "demo/tasks.md": tasks([C]),
+      "demo/remote.md": "remote change\n",
+    }, "remote scheduled runs and legacy tasks");
+    git(writer, "push");
+
+    const result = await pullAtSessionStart(local);
+
+    expect(result.ok, result.error).toBe(true);
+    expect(read(local, localMarker)).toBe(marker(28, "local"));
+    expect(read(local, remoteMarker)).toBe(marker(28, "remote"));
+    expect(read(local, "demo/tasks.md")).toBe(tasks([C]));
+    expect(fs.existsSync(path.join(local, "global/tasks.md"))).toBe(false);
+    expect(read(local, "demo/remote.md")).toBe("remote change\n");
+    expect((await recoverPushConflict(local)).ok).toBe(true);
+    git(writer, "pull", "--ff-only");
+    expect(read(writer, "demo/local.md")).toBe("local change\n");
+    const log = fs.readFileSync(runtimeFile(local, "background-sync.log"), "utf8");
+    expect(log.match(/demo\/tasks\.md/g)).toHaveLength(1);
+  });
+
   it("takes the incoming generated blocks", async () => {
     const { local, writer, commit } = fixture({
       "demo/reference/topics/sync.md": topic("2026-09-20T00:00:00Z", ["- Base bullet"]),
@@ -223,10 +272,11 @@ describe("store sync conflict resolution with two clones and a bare remote", () 
     for (const bullet of ["- Base bullet", "- Local bullet", "- Remote bullet"]) expect(merged).toContain(bullet);
   });
 
-  it("aborts on any other conflicted file and logs every conflicted path", async () => {
+  it("reports a blocked merge once in the inbox and retries when the upstream conflict is resolved", async () => {
     const { local, writer, commit } = fixture({ "demo/notes.md": "base\n" });
+    const inbox = new OwnerInbox(async () => storeSyncInboxSources(local), runtimeFile(local, "owner-inbox.json"));
     commit(local, { "demo/notes.md": "local\n" }, "local");
-    commit(writer, { "demo/notes.md": "remote\n" }, "remote");
+    commit(writer, { "demo/notes.md": "remote\n", "demo/remote.md": "unrelated remote change\n" }, "remote");
     const localHead = git(local, "rev-parse", "HEAD");
     git(writer, "push");
 
@@ -240,5 +290,18 @@ describe("store sync conflict resolution with two clones and a bare remote", () 
     const log = fs.readFileSync(runtimeFile(local, "background-sync.log"), "utf8");
     expect(log).toMatch(/session-start-pull: failed Merge aborted; manual resolution is required for: .*demo\/notes\.md/);
     expect(log).toContain("(ahead 1, behind 1)");
+    expect((await storeSyncState("personal", local)).warning).toContain("Store sync stopped: 1 file conflicts (demo/notes.md)");
+    const first = (await inbox.run({})).items;
+    expect(first).toMatchObject([{ kind: "blocked", live: true, title: expect.stringContaining("Store sync stopped: 1 file conflicts") }]);
+
+    expect((await syncStore(local, { source: "hook-sync" })).status).toBe("conflict");
+    expect((await inbox.run({})).items).toEqual(first);
+
+    commit(writer, { "demo/notes.md": "local\n" }, "resolve the upstream conflict");
+    git(writer, "push");
+    expect((await syncStore(local, { source: "hook-sync" })).status).toBe("pushed");
+    expect(read(local, "demo/remote.md")).toBe("unrelated remote change\n");
+    expect((await storeSyncState("personal", local)).warning).toBeUndefined();
+    expect((await inbox.run({})).items).toEqual([]);
   });
 });

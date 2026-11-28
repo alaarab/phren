@@ -1,3 +1,7 @@
+import { getRuntimeHealth } from "../governance/policy.js";
+import { getMachineName } from "../machine-identity.js";
+import { resolveAllStores } from "../store-registry.js";
+import { syncConflictSummary } from "../sync/outcome.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import { dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
 import { isLocalComputer } from "./dispatch-hosts.js";
@@ -21,10 +25,25 @@ export function isOwnerInboxPushSource(item: Pick<InboxItem, "kind" | "source" |
       return item.computer === undefined;
     case "prompt": // This Hook's own panes and sessions.
     case "housekeeping": // This Hook's housekeeping and machine-health warnings.
+    case "store-sync": // Conflicts in this computer's checkout.
       return true;
     default: // Unclassified sources are list-only.
       return false;
   }
+}
+
+export function storeSyncInboxSources(primary: string): InboxSource[] {
+  const sources: InboxSource[] = [];
+  for (const store of resolveAllStores(primary, { migrateAttachments: false })) {
+    if (store.available === false) continue;
+    const count = getRuntimeHealth(store.path).lastSync?.conflictFiles?.length;
+    if (!count) continue;
+    sources.push({
+      source: `store-sync:${store.id}`, kind: "blocked", computer: getMachineName(),
+      title: clean(`${syncConflictSummary(count)} in ${store.name}. Run phren doctor for the file list.`),
+    });
+  }
+  return sources;
 }
 
 /** Read the actual panes and pending asks, never a stored inbox's live flag.
