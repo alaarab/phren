@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- The Hook clears old, unused entries from allow-listed caches daily and when free disk space drops below 20 GiB. Housekeeping shows how many entries it removed and how much space the volume gained. (#975)
+
 ## [0.4.2] - 2026-11-28
 
 ### Fixed

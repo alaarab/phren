@@ -10,7 +10,7 @@ This page holds the safety rules and the `GET /v1/housekeeping` contract that th
 |---|---|---|
 | 1 | Safety rules (`bridge/housekeeping/safety.ts`) | built |
 | 2 | Report model, store, `GET /v1/housekeeping`, approve/dismiss/restore, overview badge, `phren housekeeping`, owner-inbox entries | built; warnings from machine health; approve runs `remove-worktree` and `delete-path` |
-| 3 | Safe cache auto-clean (the disk-janitor's rules, daily and below 20 GB free) | planned |
+| 3 | Safe cache auto-clean (the disk-janitor's rules, daily and below 20 GB free) | shipped |
 | 4 | Worktree and `/tmp` audit (suggest only) | planned |
 | 5 | Idle panes, orphan jobs, simulators, docker | planned |
 | 6 | Sustained load and memory watch | planned |
@@ -24,9 +24,15 @@ These are enforced in one module, `packages/cli/src/bridge/housekeeping/safety.t
 
 1. **Never delete work.** A worktree or repository is kept when it has uncommitted tracked changes, untracked files that aren't ignored, commits on no remote branch (HEAD for a worktree; HEAD and every local branch for a repository), any stash, a rebase, merge, cherry-pick, revert or bisect in progress, a dirty or unpushed submodule, a live process or a pane whose folder is inside it, or a lock. A repository with linked worktrees is kept too. If any of these can't be inspected, it is kept.
 2. **Never discard with git.** Housekeeping runs git only through `housekeepingGit`. It allows read-only commands plus `git worktree remove` (never `--force`) and `git worktree prune`. It refuses `reset`, `checkout`, `restore`, `switch`, `clean`, `push`, `branch`, stash changes, `update-ref`, `gc`, any `--force` and any global option. If git refuses a removal, the item stays a suggestion.
-3. **Suggest by default.** Only an entry inside an allow-listed cache root (`~/phren-ci-builds` older than 7 days, npm `_cacache` 30 d, `XCTestDevices` 2 d, `DerivedData` 14 d, `iOS DeviceSupport` 90 d, the SwiftPM cache 30 d) that has no process or pane in it can be removed without the owner. Nothing under a protected root is ever touched: `~/Library/Developer/CoreDevice` (DeviceFS is a live view of booted simulators), docker volumes, `~/.phren`, `~/Projects`, `~/Sites` and `~/.ssh`. Symlinks are never followed. Beyond the caches, the owner (never the Hook by itself) may approve deleting a scratch folder they own that has been untouched for a day and is not a checkout, or a checkout's top-level `node_modules` while nothing runs in that checkout. Each removal decides again, against fresh state, just before it acts.
+3. **Suggest by default.** Only an entry inside an allow-listed cache root (`~/phren-ci-builds` older than 7 days, npm `_cacache` 30 d, `XCTestDevices` 2 d, `DerivedData` 14 d, `iOS DeviceSupport` 90 d, the SwiftPM cache 30 d) that has no process or pane in it can be removed without the owner. Nothing under a protected root is ever touched: `~/Library/Developer/CoreDevice` (DeviceFS is a live view of booted simulators), docker volumes, `~/.phren`, `~/Projects`, `~/Sites` and `~/.ssh`. Symlinks are never followed. Beyond the caches, the owner (never the Hook by itself) may approve deleting a scratch folder they own that has been untouched for a day and is not a checkout, or a checkout's top-level `node_modules` while nothing runs in that checkout. Each removal decides again, against fresh state, just before it acts. On Windows the inventory remains available, and actions that require process working directories are kept when the Hook cannot read them.
 
 A report's items are clamped the same way: only a cache may be cleaned without the owner, so any other item proposed as automatic becomes a suggestion.
+
+## Automatic cache cleanup
+
+The Hook checks the direct entries of the allow-listed cache roots on its regular tick when 24 hours have elapsed since the last cleanup pass. It also checks when free space first falls below 20 GiB, provided at least an hour has elapsed since the last cleanup pass. The Hook saves the last run time in its housekeeping state directory, so restarting it preserves both cooldowns. Each pass logs per-root removal, keep and error counts. When entries are removed, `cleaned` records the count and the measured gain in free space on that cache's volume.
+
+This takes over the cache cleanup previously performed by the launchd and systemd disk janitors. Set `PHREN_HOUSEKEEPING_AUTOCLEAN=off` in the Hook's environment to disable automatic cleanup.
 
 ## `GET /v1/housekeeping`
 
@@ -58,7 +64,7 @@ interface Suggestion { id: string; area: Area; kind: string; title: string; targ
   sizeBytes?: number; actionLabel: string; since: string; pane?: PaneLink; session?: string; dispatch?: string }
 interface Kept { id: string; area: Area; title: string; target: Target; reason: string }
 interface Cleaned { id: string; at: string; area: Area; kind: string; title: string; target: Target;
-  freedBytes: number; reportedBytes?: number; by: "auto" | "phone" | "conductor" | "cli" }
+  freedBytes: number; reportedBytes?: number; removedEntries?: number; by: "auto" | "phone" | "conductor" | "cli" }
 interface Dismissed { id: string; section: "warnings" | "suggestions" | "kept"; area: Area; title: string; dismissedAt: string }
 interface Target { path?: string; repo?: string; branch?: string; pid?: number; udid?: string; name?: string }
 ```
