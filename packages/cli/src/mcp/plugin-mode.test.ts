@@ -4,6 +4,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { acceptWalkUpStore } from "../phren-paths.js";
 import { makeTempDir } from "../test-helpers.js";
 import { pluginSetupReason, type PluginSetupReason } from "./plugin-mode.js";
 
@@ -30,6 +31,7 @@ describe("phren mcp plugin mode", () => {
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
     vi.stubEnv("PHREN_PATH", "");
+    vi.stubEnv("XDG_CONFIG_HOME", path.join(home, ".config"));
     process.chdir(home);
   });
 
@@ -119,9 +121,11 @@ describe("phren mcp plugin mode", () => {
       null,
     ],
     [
-      "finds a store in an ancestor .phren while serving the full server",
+      "serves the full server for an accepted ancestor store",
       () => {
-        writeStore(path.join(home, "project", ".phren"));
+        const store = path.join(home, "project", ".phren");
+        writeStore(store);
+        acceptWalkUpStore(store);
         const nested = path.join(home, "project", "sub");
         fs.mkdirSync(nested, { recursive: true });
         process.chdir(nested);

@@ -166,13 +166,16 @@ const SKILLS_SUBCOMMANDS: Subcommand[] = [
   { name: "enable", usage: "phren skills enable <project|global> <name>", summary: "Enable a disabled skill" },
   { name: "disable", usage: "phren skills disable <project|global> <name>", summary: "Disable a skill without deleting" },
   { name: "remove", usage: "phren skills remove <project> <name>", summary: "Remove a skill" },
+  { name: "pending", usage: "phren skills pending", summary: "List skill proposals for review" },
+  { name: "approve", usage: "phren skills approve <name> [--project <name>]", summary: "Apply a pending skill proposal" },
+  { name: "reject", usage: "phren skills reject <name> [--project <name>]", summary: "Discard a pending skill proposal" },
 ];
 
 const HOOKS_SUBCOMMANDS: Subcommand[] = [
   { name: "list", usage: "phren hooks list [--project <name>]", summary: "Show hook status per tool" },
   { name: "enable", usage: "phren hooks enable <tool>", summary: "Enable hooks for a tool" },
   { name: "disable", usage: "phren hooks disable <tool>", summary: "Disable hooks for a tool" },
-  { name: "add-custom", usage: "phren hooks add-custom <event> <cmd>", summary: "Add a custom hook" },
+  { name: "add-custom", usage: "phren hooks add-custom <event> <cmd|--webhook url>", summary: "Add a custom hook" },
   { name: "remove-custom", usage: "phren hooks remove-custom <event>", summary: "Remove custom hooks" },
   { name: "errors", usage: "phren hooks errors [--limit <n>]", summary: "Show recent hook errors" },
 ];
@@ -205,7 +208,9 @@ const MAINTAIN_SUBCOMMANDS: Subcommand[] = [
 ];
 
 const STORE_SUBCOMMANDS: Subcommand[] = [
-  { name: "list", usage: "phren store list", summary: "List registered stores" },
+  { name: "list", usage: "phren store list", summary: "List registered and accepted stores" },
+  { name: "accept", usage: "phren store accept [path]", summary: "Accept a walk-up store on this computer" },
+  { name: "forget", usage: "phren store forget <path>", summary: "Revoke acceptance on this computer" },
   { name: "identity", usage: "phren store identity [--create]", summary: "Read or explicitly register this store's portable identity" },
   { name: "add", usage: "phren store add <name> --remote <url>", summary: "Add a team store" },
   { name: "remove", usage: "phren store remove <name>", summary: "Remove a store (local only)" },
@@ -243,9 +248,10 @@ export const REGISTRY: Command[] = [
     },
   },
   {
-    name: "bridge", topic: "setup", usage: "phren bridge <install|status|doctor|update|rollback|uninstall|enroll-computer|accounts|discover|link|fanouts archive|git-host|git-credential|speech-key set|speech-voice|speech-model|speech-region>",
+    name: "bridge", topic: "setup", usage: "phren bridge <install|status|busy|doctor|update|rollback|uninstall|enroll-computer|accounts|discover|link|fanouts archive|git-host|git-credential|speech-key set|speech-voice|speech-model|speech-region>",
     summary: "Install Phren Hook and enroll phone or computer connections",
     subcommands: [
+      { name: "busy", usage: "phren bridge busy", summary: "Report interactive agent activity and pressure for a local CI runner" },
       { name: "enroll-computer", usage: "phren bridge enroll-computer <name> [--accept <public-key-file>]", summary: "Print or accept a restricted computer dispatch key" },
       { name: "accounts", usage: "phren bridge accounts [add <slug> [--label <name>] | label <id> <label> | credit <id> [--amount <usd> [--expires <date>] [--label <name>] | --remove <credit>] | pool <id> <pool>|--clear | role <id> helpers|last-resort|off|--clear | allowed-pools [--project <name>] [<pool>... | --clear]]", summary: "List this computer's harnesses and Claude accounts, add a Claude account home, label one, enter an API credit for a Console login, or set account pools and roles" },
       { name: "discover", usage: "phren bridge discover", summary: "List computers you already reach over ssh that run Phren Hook and are not linked" },

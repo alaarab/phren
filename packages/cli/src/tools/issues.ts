@@ -77,7 +77,7 @@ function issueMessage(issue: Issue): string {
 }
 
 const repoField = z.string().optional().describe("Repository: owner/name, domain/owner/name, or a URL. Omit when project is given.");
-const projectField = z.string().optional().describe("Phren project whose issue repository to use: its issues: setting, else its checkout's origin.");
+const projectField = z.string().optional().describe("Phren project whose issue repository to use. For the current walk-up project, use the checkout's remote; otherwise use the issues setting or the project's checkout.");
 const numberField = z.number().int().min(1).describe("Issue number.");
 
 const issueRefShape = {

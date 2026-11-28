@@ -3,6 +3,7 @@ import { lstat, mkdir, readdir, readFile, statfs, unlink } from "node:fs/promise
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
+import { tryFileLock } from "../../governance/locks.js";
 import type { HealthCheck } from "../machine-health.js";
 import type { InboxSource } from "../owner-inbox.js";
 import { atomicInPrivateDir, bridgeRoot } from "../protocol.js";
@@ -12,19 +13,19 @@ import {
   type ActionKind, type ApproveResult, type Area, type Badge, badgeOf, type InventoryView, buildReport, type Cleaned, healthOf, type HousekeepingView,
   type ItemDraft, type StoredItem, type StoredReport, type Trigger, viewOf,
 } from "./report.js";
-import { type Inventory, type InventoryOptions, type InventorySession, type InventorySpace, type InventoryWorktree, scanInventory } from "./inventory.js";
+import { actionId, type Inventory, type InventoryOptions, type InventorySession, type InventorySpace, type InventoryWorktree, scanInventory } from "./inventory.js";
 import { endProcess, type InventoryProcess, listProcesses, type ProcessSources } from "./processes.js";
 
-import { type DeletionContext, type InUseSources, type PaneDispatch, paneCloseBlock, plainReason, removeApprovedPath, removeWorktreeSafely } from "./safety.js";
+import { cacheRules, type DeletionContext, type InUseSources, type PaneDispatch, paneCloseBlock, plainReason, protectedRoots, removeApprovedPath, removeCacheEntry, removeWorktreeSafely } from "./safety.js";
 
 
 /**
  * The Hook's housekeeping pass: every TICK_MS, and at once when free disk
  * drops below the floor or the computer becomes stressed, run each check,
  * store the report for RETAIN_DAYS, and serve the phone's view of it. Checks
- * only observe and propose. Acting happens in `approve` (the owner) or, in a
- * later slice, for allow-listed caches; both go through safety.ts against
- * fresh state, never the stored report.
+ * only observe and propose. The cache cleaner acts on allow-listed entries
+ * daily and on fresh low-disk edges. Every other action requires approval.
+ * Both paths go through safety.ts against fresh state.
  */
 
 export const TICK_MS = 15 * 60_000;
@@ -42,6 +43,7 @@ const STALE_MS = 2 * SCAN_MS;
 const MAX_REPORTS = 2000;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const DAY = 86_400_000;
+const LOW_DISK_CLEAN_MIN_MS = 60 * 60_000;
 
 /** The overview badge, bounded: one read at a time, and a read slower than `waitMs` falls back to the last good badge. */
 export function boundedBadge(read: () => Promise<Badge | undefined>, waitMs = BADGE_WAIT_MS): () => Promise<Badge | undefined> {
@@ -170,7 +172,7 @@ export interface HousekeeperOptions extends InUseSources {
   store?: HousekeepingStore;
   now?: () => number;
   /** Free bytes on the volume actions free space on; statfs of the home folder by default. */
-  freeBytes?: () => Promise<number>;
+  freeBytes?: (volume: string) => Promise<number>;
   /** Inventory sources beyond processes and panes (sessions, dispatches, simulators, docker, roots). */
   inventory?: Omit<InventoryOptions, "processes" | "panes">;
   /** Close a pane through the terminal provider. */
@@ -208,7 +210,14 @@ export class Housekeeper {
 
   /** One pass. Concurrent callers share the pass in flight. */
   run(trigger: Trigger = "tick", persist = true): Promise<StoredReport> {
-    if (this.running) return this.running;
+    const report = () => this.running ?? this.runReport(trigger, persist);
+    if (!persist || (trigger !== "tick" && trigger !== "low-disk") || process.env.PHREN_HOUSEKEEPING_AUTOCLEAN === "off") return report();
+    return this.serial(() => this.cleanCaches(trigger)).catch(error => {
+      logger.warn("housekeeping", "Automatic cache cleanup failed", { error: String(error) });
+    }).then(report);
+  }
+
+  private runReport(trigger: Trigger, persist: boolean): Promise<StoredReport> {
     const pass = this.pass(trigger, persist).finally(() => { this.running = undefined; });
     this.running = pass;
     return pass;
@@ -287,7 +296,7 @@ export class Housekeeper {
   /** Called with each resource read: a fresh drop below the disk floor or a
    * fresh stressed state runs a pass now rather than at the next tick. */
   observe(resources: ComputerResources): Promise<StoredReport> | undefined {
-    const lowDisk = !!resources.disk && resources.disk.freeBytes < DISK_FLOOR_BYTES;
+    const lowDisk = resources.disk ? resources.disk.freeBytes < DISK_FLOOR_BYTES : this.lastEdge.lowDisk;
     const stressed = resources.level === "stressed";
     const edge = lowDisk && !this.lastEdge.lowDisk ? "low-disk" : stressed && !this.lastEdge.stressed ? "high-load" : undefined;
     this.lastEdge = { lowDisk, stressed };
@@ -359,15 +368,70 @@ export class Housekeeper {
         acted ||= outcome.status === "done";
         results.push(outcome.status === "done" ? { id, status: "done", freedBytes: outcome.freedBytes } : { id, status: outcome.status, reason: outcome.reason });
       }
-      if (later.length) void (async () => { for (const item of later) await this.apply(item, by); await this.run("approve"); })().catch(() => {});
+      if (later.length) void this.serial(async () => { for (const item of later) await this.apply(item, by); await this.run("approve"); }).catch(() => {});
       if (acted) await this.run("approve");
       return { results, revision: (await this.view())?.revision ?? "" };
     });
   }
 
-  private async freeBytes(): Promise<number> {
-    if (this.options.freeBytes) return this.options.freeBytes();
-    const stats = await statfs(homedir());
+  private async cleanCaches(trigger: "tick" | "low-disk"): Promise<void> {
+    const inv = this.options.inventory;
+    const rules = inv?.rules ?? cacheRules(inv?.home, inv?.platform);
+    if (!rules.length) return;
+    const state = path.join(this.store.dir, "cache-last-run.json");
+    await mkdir(this.store.dir, { recursive: true, mode: 0o700 });
+    const release = tryFileLock(state);
+    if (!release) return;
+    try {
+      const started = this.now();
+      const last = await readJson<number | null>(state, null);
+      if (typeof last === "number" && started - last < (trigger === "tick" ? DAY : LOW_DISK_CLEAN_MIN_MS)) return;
+      // Reserve the run before deleting so a restart after partial cleanup honors the same cooldown.
+      await atomicInPrivateDir(state, started);
+      const sources = { processes: this.options.processes, panes: this.options.panes, protected: protectedRoots(inv?.home) };
+      const counts: Array<{ rule: string; removed: number; kept: number; failed: number; freedBytes?: number }> = [];
+      for (const rule of rules) {
+        const count: typeof counts[number] = { rule: rule.id, removed: 0, kept: 0, failed: 0 };
+        counts.push(count);
+        const context = { ...sources, rules: [rule] };
+        try {
+          const root = await lstat(rule.root);
+          if (!root.isDirectory() || root.isSymbolicLink()) continue;
+          const names = await readdir(rule.root);
+          if (!names.length) continue;
+          const before = await this.freeBytes(rule.root);
+          for (const name of names) {
+            try {
+              const { removed } = await removeCacheEntry(path.join(rule.root, name), { ...context, now: this.now() });
+              if (removed) count.removed++;
+              else count.kept++;
+            } catch {
+              count.failed++;
+            }
+          }
+          if (!count.removed) continue;
+          const after = await this.freeBytes(rule.root);
+          count.freedBytes = Math.max(0, after - before);
+          await this.store.addCleaned({
+            id: actionId("delete-path", rule.root, started), at: new Date(this.now()).toISOString(),
+            area: rule.id === "xctest-devices" ? "simulators" : "disk", kind: "cache",
+            title: `${rule.id} (${count.removed} removed)`, target: { path: rule.root, name: rule.id },
+            removedEntries: count.removed, freedBytes: count.freedBytes, by: "auto",
+          }, this.now());
+          this.cachedView = undefined;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") count.failed++;
+        }
+      }
+      logger.info("housekeeping", "Automatic cache cleanup finished", { trigger, counts });
+    } finally {
+      release();
+    }
+  }
+
+  private async freeBytes(volume = homedir()): Promise<number> {
+    if (this.options.freeBytes) return this.options.freeBytes(volume);
+    const stats = await statfs(volume);
     return Number(stats.bavail) * Number(stats.bsize);
   }
 
@@ -376,7 +440,8 @@ export class Housekeeper {
     let outcome: Outcome;
     // The same roots the scan used, so a row is judged at approval by the rules that listed it.
     const inv = this.options.inventory;
-    const context = { processes: this.options.processes, panes: this.options.panes, ...(inv?.rules ? { rules: inv.rules } : {}), ...(inv?.tmpRoots ? { tmpRoots: inv.tmpRoots } : {}) };
+    const context = { processes: this.options.processes, panes: this.options.panes, rules: inv?.rules ?? cacheRules(inv?.home, inv?.platform),
+      protected: protectedRoots(inv?.home), ...(inv?.tmpRoots ? { tmpRoots: inv.tmpRoots } : {}) };
     try { outcome = await EXECUTORS[item.action!]!(item, context, this.fresh()); }
     catch (error) { outcome = { status: "failed", reason: error instanceof Error ? error.message.slice(0, 300) : String(error) }; }
     if (outcome.status !== "done") return outcome;

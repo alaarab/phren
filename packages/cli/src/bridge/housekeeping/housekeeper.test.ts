@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -9,7 +9,7 @@ import type { HealthFinding } from "../machine-health.js";
 import { OwnerInbox } from "../owner-inbox.js";
 import type { ComputerResources } from "../resources.js";
 import { createRouteHandler } from "../server-routes.js";
-import { type Check, boundedBadge, Housekeeper, HousekeepingStore, healthCheck } from "./housekeeper.js";
+import { type Check, boundedBadge, Housekeeper, type HousekeeperOptions, HousekeepingStore, healthCheck } from "./housekeeper.js";
 import { approveResultSchema, type Badge, type ItemDraft, viewSchema } from "./report.js";
 
 const GB = 1024 ** 3;
@@ -35,10 +35,10 @@ function scripted() {
   return { check, set: (drafts: ItemDraft[]) => { next = drafts; } };
 }
 
-async function keeper(options: { checks?: Check[]; read?: () => ComputerResources; now?: () => number; dir?: string } = {}) {
+async function keeper(options: { checks?: Check[]; read?: () => ComputerResources; now?: () => number; dir?: string; inventory?: HousekeeperOptions["inventory"]; freeBytes?: HousekeeperOptions["freeBytes"] } = {}) {
   const store = new HousekeepingStore(options.dir ?? await temp());
   const housekeeper = new Housekeeper({ computer: "mini", resources: async () => (options.read ?? (() => resources()))(),
-    processes: async () => [], panes: async () => [], checks: options.checks ?? [], store, freeBytes: async () => 0,
+    processes: async () => [], panes: async () => [], checks: options.checks ?? [], store, freeBytes: options.freeBytes ?? (async () => 0), inventory: options.inventory ?? { rules: [] },
     ...(options.now ? { now: options.now } : {}) });
   return { housekeeper, store };
 }
@@ -123,6 +123,79 @@ describe("housekeeping reports", () => {
     expect(names[0]).not.toContain(old.id);
     await writeFile(path.join(store.reports, `20991231T000000Z-${"a".repeat(12)}.json`), "{\"torn");
     expect((await store.latest())?.id).toBe(kept.id);
+  });
+});
+
+describe("automatic cache cleanup", () => {
+  const hour = 3_600_000;
+  const day = 24 * hour;
+
+  async function fixture() {
+    const home = await temp();
+    let now = Date.now();
+    const root = path.join(home, "phren-ci-builds");
+    const stale = async (dir: string) => {
+      await mkdir(dir, { recursive: true });
+      const old = (now - 10 * day) / 1000;
+      await utimes(dir, old, old);
+      return dir;
+    };
+    await mkdir(root);
+    return { home, root, stale, now: () => now, advance: (ms: number) => { now += ms; } };
+  }
+
+  it("clears only old allow-listed entries and records the measured free space by rule", async () => {
+    const { home, root, stale, now } = await fixture();
+    const old = await stale(path.join(root, "old"));
+    const young = path.join(root, "young");
+    await mkdir(young);
+    const protectedRoot = path.join(home, "Projects");
+    const protectedEntry = await stale(path.join(protectedRoot, "project"));
+    const outside = await stale(path.join(home, "outside"));
+    const link = path.join(root, "link");
+    await symlink(outside, link, process.platform === "win32" ? "junction" : "dir");
+    const rules = [
+      { id: "phren-ci-builds", root, minAgeDays: 7 },
+      { id: "protected", root: protectedRoot, minAgeDays: 7 },
+    ];
+    const { housekeeper } = await keeper({ now, inventory: { home, rules },
+      freeBytes: async volume => volume === root && !await stat(old).catch(() => undefined) ? 5 * GB : GB });
+    await housekeeper.run();
+
+    await expect(stat(old)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const kept of [young, protectedEntry, outside, link]) expect((await stat(kept)).isDirectory()).toBe(true);
+    expect(viewSchema.parse(await housekeeper.view()).cleaned).toEqual([expect.objectContaining({
+      by: "auto", kind: "cache", target: { path: root, name: "phren-ci-builds" }, removedEntries: 1, freedBytes: 4 * GB,
+    })]);
+  });
+
+  it("persists the daily schedule across restarts, with one pass per fresh low-disk edge and an hourly cooldown", async () => {
+    const { home, root, stale, now, advance } = await fixture();
+    const dir = await temp();
+    const restart = async () => (await keeper({ dir, now, inventory: { home } })).housekeeper;
+    await (await restart()).run();
+    const second = await stale(path.join(root, "after-first-pass"));
+    advance(day - 1);
+    const housekeeper = await restart();
+    await housekeeper.run();
+    expect((await stat(second)).isDirectory()).toBe(true);
+    advance(1);
+    await housekeeper.run();
+    await expect(stat(second)).rejects.toMatchObject({ code: "ENOENT" });
+
+    const third = await stale(path.join(root, "after-daily-pass"));
+    await housekeeper.observe(resources({ freeGB: 15 }));
+    expect((await stat(third)).isDirectory()).toBe(true);
+    advance(hour);
+    expect(housekeeper.observe(resources({ freeGB: 15 }))).toBeUndefined();
+    housekeeper.observe(resources());
+    await housekeeper.observe(resources({ freeGB: 15 }));
+    await expect(stat(third)).rejects.toMatchObject({ code: "ENOENT" });
+    const fourth = await stale(path.join(root, "after-low-disk-pass"));
+    advance(hour);
+    expect(housekeeper.observe(resources({ freeGB: 15 }))).toBeUndefined();
+    await housekeeper.run();
+    expect((await stat(fourth)).isDirectory()).toBe(true);
   });
 });
 
@@ -219,8 +292,7 @@ describe("approving", () => {
     return { tree, git };
   }
 
-  // Windows: git cannot remove a worktree a test process still holds open, and paths differ; housekeeping targets macOS and Linux (phren task).
-  it.skipIf(process.platform === "win32")("re-checks safety against the disk, not the report, and records what it did", async () => {
+  it("re-checks safety against the disk, not the report, and records what it did", async () => {
     const { tree, git } = await pushedWorktree();
     const other = (await pushedWorktree()).tree;
     const { check, set } = scripted();

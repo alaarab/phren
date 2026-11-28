@@ -56,8 +56,15 @@ Runtime path resolution order:
 
 1. explicit CLI path argument
 2. `PHREN_PATH`
-3. nearest ancestor `.phren` containing `phren.root.yaml`
-4. shared root at `~/.phren` only if it contains `phren.root.yaml`
+3. nearest ancestor `.phren` containing `phren.root.yaml`, if accepted on this computer
+4. shared root at `~/.phren` if it contains `phren.root.yaml` or legacy install markers
+
+If the nearest ancestor store has yet to be accepted, Phren falls back to the
+shared root and prints one notice to stderr. Run `phren store accept` from
+within the checkout or pass the store directory to `phren store accept <path>`.
+`phren store list` shows accepted paths and `phren store forget <path>` revokes
+acceptance. `phren init --mode project-local` accepts newly created stores on
+the computer that runs it.
 
 ## End-to-End Runtime Loop
 

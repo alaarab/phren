@@ -167,6 +167,7 @@ export interface RouteContext {
 
 /** How long the overview waits for per-tab git and transcript reads; the phone gives up at 20 s. */
 export const OVERVIEW_ENRICH_BUDGET_MS = 5_000;
+const OVERVIEW_CHILD_STOP_WAIT_MS = 100;
 
 type StatusRow = { workspace: unknown; tab: unknown; status: unknown };
 /** How long activity sampling may spend resolving background work before it
@@ -344,11 +345,14 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
     // inside the budget, so a stuck disk cannot hold the overview either.
     const recordEnrichment: Array<() => Promise<void>> = [];
     const turnPhases = new Map<Json, TurnPhase>();
+    const turnReads = new Map<Json, Promise<TurnRecord | undefined>>();
     const records = Promise.all(tabs.map(async ({ group, tab }) => {
       const agents = agentsByTab.get(JSON.stringify([group.id, tab.id])) ?? [];
       const pane = agents.length === 1 ? agents[0] : undefined;
       const session = pane ? object(tab.target).session : undefined;
-      const record = typeof session === "string" && pane ? await paneTurnRecord(server, pane, session).catch(() => undefined) : undefined;
+      const turnRead = typeof session === "string" && pane ? paneTurnRecord(server, pane, session).catch(() => undefined) : undefined;
+      if (turnRead) turnReads.set(tab, turnRead);
+      const record = await turnRead;
       if (expired) return;
       const phase = record ? turnPhase(record) : undefined;
       if (phase) turnPhases.set(tab, phase);
@@ -376,7 +380,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
         if (!expired && entry !== undefined) completion.entry = entry;
       });
       recordEnrichment.push(async () => {
-        const evidence = pane && typeof session === "string" ? await effectivePaneEvidence(server, pane, session, agentHooks, undefined, record) : undefined;
+        const evidence = pane && typeof session === "string" ? await effectivePaneEvidence(server, pane, session, agentHooks, undefined, record ?? null) : undefined;
         const background = evidence ? liveWork(record, evidence.final, evidence.runningChildren) ?? provisionalWork(evidence) : undefined;
         if (expired) return;
         if (evidence) {
@@ -426,13 +430,15 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
         const branch = await repositoryBranch(tab.cwd);
         if (!expired && branch !== undefined) tab.branch = branch;
       }),
-      // Child decoration must not wait for record I/O, final-turn reads or
-      // dialogs. Share the resolver's cached trees, but publish ready counts
-      // independently while the overview still owns this response.
+      // Use the pane's Stop when ready. Fall back to transcript evidence if
+      // the record is slow so child counts still fit inside the overview budget.
       eachTab(async ({ group, tab }) => {
         const identity = identified(group, tab);
         if (!identity) return;
-        const children = await childActivity(identity.source, identity.session).catch(() => undefined);
+        const turnRead = turnReads.get(tab);
+        const record = turnRead && await within(OVERVIEW_CHILD_STOP_WAIT_MS, turnRead);
+        if (expired) return;
+        const children = await childActivity(identity.source, identity.session, record).catch(() => undefined);
         if (expired || !children) return;
         Object.assign(tab, children);
         markBackground(tab, children.runningChildren);

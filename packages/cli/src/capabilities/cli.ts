@@ -17,7 +17,7 @@ export const cliManifest: CapabilityManifest = {
     "hook.list": { implemented: true, handler: "cli-actions.ts:handleHooks list" },
     "hook.toggle": { implemented: true, handler: "cli-actions.ts:handleHooks enable/disable" },
     "hook.toggle_per_project": { implemented: false, reason: "Per-project hook toggle not exposed in CLI" },
-    "hook.custom_crud": { implemented: false, reason: "Custom hooks CRUD not exposed in CLI" },
+    "hook.custom_crud": { implemented: true, handler: "cli/namespaces-skills.ts:handleHooksNamespace" },
     "hook.errors": { implemented: false, reason: "Hook errors not exposed in CLI" },
 
     // Search

@@ -85,6 +85,14 @@ capture nor restore changes the user's index, HEAD, branch or stash refs.
 - `~/.local/state/phren/reap-samples.json`: CPU times `phren reap` saw last, so
   the next report can say how long each leftover has been idle.
 
+### Walk-up store acceptance
+
+- `$XDG_CONFIG_HOME/phren/accepted-stores.json` (default
+  `~/.config/phren/accepted-stores.json`) records the real paths of stores
+  accepted on this computer. `phren store accept`, `phren store forget` and
+  project-local init write it atomically with mode 0600. It lives outside the
+  store and does not sync with it.
+
 ### Store (all presets)
 - `~/.phren/`, the store: projects, `global/`, `profiles/`, `.config/`,
   `.runtime/`, `.sessions/`, `.env` (feature flags), `machines.yaml`,
@@ -111,6 +119,9 @@ capture nor restore changes the user's index, HEAD, branch or stash refs.
   file and its text without metadata comments. Never synced; entries unchecked for 30 days
   are dropped, and it holds at most 5000. Store health reads it for citation
   coverage, and the prompt hook and `search_knowledge` for each citation's state.
+
+- `.runtime/skill-proposals/<scope>/<name>.md` holds local MCP skill proposals
+  until the owner approves or rejects them. `phren skills pending` lists their paths.
 
 ### Agent settings (all presets: when MCP/hooks enabled)
 - `~/.claude/settings.json`, `~/.claude.json`, `mcpServers.phren` and the

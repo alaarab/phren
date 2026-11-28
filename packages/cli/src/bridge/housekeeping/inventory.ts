@@ -5,8 +5,8 @@ import path from "node:path";
 import { execProbe as exec } from "../probe-processes.js";
 import type { ActionKind, Area, PaneLink } from "./report.js";
 import {
-  type BoundPane, cacheRules, deletionDecision, housekeepingGit, inspectCheckout, type InUseSources, type LiveProcess, paneCloseBlock,
-  type PaneDispatch, parseWorktreeList, plainReason, tmpRoots,
+  type BoundPane, cacheRules, deletionDecision, housekeepingGit, inside, inspectCheckout, type InUseSources, type LiveProcess, paneCloseBlock,
+  type PaneDispatch, parseWorktreeList, pathKey, plainReason, protectedRoots, tmpRoots,
 } from "./safety.js";
 
 /**
@@ -100,6 +100,23 @@ const CONFIRM: Partial<Record<SpaceKind, string>> = {
 };
 
 export async function duBytes(target: string): Promise<number | undefined> {
+  if (process.platform === "win32") {
+    // Windows has no du. Measure logical file sizes without visiting junctions.
+    const root = await lstat(target).catch(() => undefined);
+    if (!root) return undefined;
+    let bytes = 0;
+    const pending = [target];
+    while (pending.length) {
+      const entry = pending.pop()!;
+      const info = await lstat(entry).catch(() => undefined);
+      if (!info || info.isSymbolicLink() || info.dev !== root.dev) continue;
+      if (info.isFile()) bytes += info.size;
+      if (info.isDirectory()) {
+        for (const name of await readdir(entry).catch(() => [] as string[])) pending.push(path.join(entry, name));
+      }
+    }
+    return bytes;
+  }
   try {
     // -x: one file system; nice: a background scan never competes with builds.
     const { stdout } = await exec("nice", ["-n", "15", "du", "-sk", "-x", target], { timeout: 120_000, maxBuffer: 1024 * 1024 });
@@ -121,8 +138,12 @@ const has = async (p: string) => Boolean(await lstat(p).catch(() => undefined));
 
 /** Checkouts under the roots (their direct children, plus each repo's linked worktrees and .claude/worktrees). */
 export async function findCheckouts(roots: string[], limit = 400): Promise<string[]> {
-  const found = new Set<string>();
-  const add = async (dir: string) => { if (found.size < limit) found.add(await realpath(dir).catch(() => dir)); };
+  const found = new Map<string, string>();
+  const add = async (dir: string) => {
+    if (found.size >= limit) return;
+    const resolved = await realpath(dir).catch(() => dir);
+    found.set(pathKey(resolved), resolved);
+  };
   for (const root of roots) {
     const scanned = path.basename(root) === ".cache" ? (await children(root)).filter(p => path.basename(p).startsWith("fanout-")) : [root];
     for (const base of scanned) for (const dir of await children(base)) {
@@ -134,14 +155,12 @@ export async function findCheckouts(roots: string[], limit = 400): Promise<strin
       for (const entry of parseWorktreeList(listed)) if (!entry.bare && !entry.prunable && await isDir(entry.path)) await add(entry.path);
     }
   }
-  return [...found].sort();
+  return [...found.values()].sort();
 }
 
 export function defaultRoots(home = homedir(), platform: NodeJS.Platform = process.platform): string[] {
   return [path.join(home, "Projects"), path.join(home, "Sites"), path.join(home, ".cache"), ...tmpRoots(platform)];
 }
-
-const inside = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
 
 export async function scanInventory(options: InventoryOptions): Promise<Inventory> {
   const started = Date.now();
@@ -151,11 +170,17 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
   const errors: Inventory["errors"] = [];
   const sizeOf = options.sizeOf ?? duBytes;
   // One process and pane listing for the whole scan.
-  const [processes, panes] = await Promise.all([options.processes(), options.panes()]);
-  const sources: InUseSources = { processes: async () => processes, panes: async () => panes };
+  const processList = options.processes();
+  const paneList = options.panes();
+  const [processes] = await Promise.all([
+    processList.catch(error => { errors.push({ check: "processes", message: String(error) }); return []; }),
+    paneList.catch(error => { errors.push({ check: "panes", message: String(error) }); }),
+  ]);
+  // Preserve inspection failures for the safety decisions while still showing inventory.
+  const sources: InUseSources = { processes: () => processList, panes: () => paneList };
   const sessionRows = await (options.sessions?.() ?? Promise.resolve([] as SessionRow[])).catch(error => { errors.push({ check: "sessions", message: String(error) }); return [] as SessionRow[]; });
-  const context = { ...sources, ...(options.rules ? { rules: options.rules } : {}), tmpRoots: options.tmpRoots ?? tmpRoots(platform), now,
-    protected: undefined };
+  const context = { ...sources, rules: options.rules ?? cacheRules(home, platform), tmpRoots: options.tmpRoots ?? tmpRoots(platform), now,
+    protected: protectedRoots(home) };
 
   // Worktrees.
   const worktrees: InventoryWorktree[] = [];
@@ -196,17 +221,19 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
       ...(decision ? { action: action("delete-path", target, [size, info.mtimeMs], decision.allowed ? undefined : decision.reason, kind === "node_modules" ? "Delete node_modules" : kind === "tmp" ? "Delete folder" : "Clear cache", CONFIRM[kind]) } : {}) });
   };
   const KINDS: Record<string, SpaceKind> = { "derived-data": "derived-data", "xctest-devices": "xctest-devices", "ios-device-support": "device-support" };
-  for (const rule of options.rules ?? cacheRules(home, platform)) {
+  for (const rule of context.rules) {
     try {
       if (["npm-cacache", "swiftpm-cache"].includes(rule.id)) { await pathRow("cache", "disk", rule.root, `${rule.id === "npm-cacache" ? "npm" : "SwiftPM"} cache`, false); continue; }
       for (const entry of await children(rule.root)) await pathRow(KINDS[rule.id] ?? "cache", rule.id === "xctest-devices" ? "simulators" : "disk", entry, `${path.basename(rule.root)}/${path.basename(entry)}`);
     } catch (error) { errors.push({ check: `space:${rule.id}`, message: String(error) }); }
   }
-  for (const root of options.tmpRoots ?? tmpRoots(platform)) {
+  const checkoutPaths = new Set(checkouts.map(pathKey));
+  const uid = process.getuid?.();
+  for (const root of context.tmpRoots) {
     for (const entry of await children(root)) {
-      if (checkouts.includes(await realpath(entry).catch(() => entry))) continue; // listed as a worktree
+      if (checkoutPaths.has(pathKey(await realpath(entry).catch(() => entry)))) continue; // listed as a worktree
       const info = await lstat(entry).catch(() => undefined);
-      if (!info?.isDirectory() || info.uid !== process.getuid?.()) continue;
+      if (!info?.isDirectory() || (uid !== undefined && info.uid !== uid)) continue;
       await pathRow("tmp", "disk", entry, entry);
     }
   }

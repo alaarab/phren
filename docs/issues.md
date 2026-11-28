@@ -4,6 +4,10 @@ Phren's issue layer reads and updates work in GitHub and gitboy repositories. It
 
 Use a repository reference such as `github.com/example/widgets` or a repository URL. To select a project's issue repository explicitly, set `issues: github.com/example/widgets` in its store's `phren.project.yaml`. Otherwise Phren looks at the project's local checkout, using the same search as the code index. A gitboy origin takes precedence. With a GitHub origin, Phren uses a gitboy repository if the checkout has a `gitboy` remote pointing to one. A bare `owner/name` defaults to GitHub. In the project's `issues` setting, it inherits the forge domain from the checkout when available.
 
+When Phren discovers an accepted store above the working directory, it uses
+the current checkout's Git remotes for that checkout's project. An explicit
+repository reference still takes precedence.
+
 GitHub uses the local `gh` sign-in. Fine-grained GitHub tokens need Issues read permission for listing and viewing issues and Issues write permission for changes.
 
 Gitboy uses the Hook's host credentials or the `GITBOY_HOST` and `GITBOY_TOKEN` pair. Give the token `read:issue` for reading, plus `write:issue` for writes and `read:user` for claiming or listing issues assigned to the signed-in user. Label and assignee changes also require repository write access.

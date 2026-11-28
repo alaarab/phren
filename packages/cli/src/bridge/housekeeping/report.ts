@@ -47,7 +47,7 @@ export const suggestionSchema = z.object({
 export const keptSchema = z.object({ id: z.string(), area, title: z.string(), target: targetSchema, reason: z.string() });
 export const cleanedSchema = z.object({
   id: z.string(), at: iso, area, kind: z.string(), title: z.string(), target: targetSchema,
-  freedBytes: z.number(), reportedBytes: z.number().optional(), by: z.enum(["auto", "phone", "conductor", "cli"]),
+  freedBytes: z.number(), reportedBytes: z.number().optional(), removedEntries: z.number().int().positive().optional(), by: z.enum(["auto", "phone", "conductor", "cli"]),
 });
 export const dismissedSchema = z.object({ id: z.string(), section: z.enum(["warnings", "suggestions", "kept"]), area, title: z.string(), dismissedAt: iso });
 const actionSchema = z.object({ id: z.string(), kind: z.string(), label: z.string(), allowed: z.boolean(), reason: z.string().optional(), confirm: z.string().optional() });

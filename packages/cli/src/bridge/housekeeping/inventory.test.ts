@@ -47,7 +47,7 @@ async function computer() {
   await old(path.join(scratch, "train-old"));
   await mkdir(path.join(scratch, "train-new"));
   await writeFile(path.join(scratch, "train-new", "f"), "x".repeat(10_000));
-  await symlink(projects, path.join(scratch, "link-to-projects"));
+  await symlink(projects, path.join(scratch, "link-to-projects"), process.platform === "win32" ? "junction" : "dir");
   const tmpCheckout = path.join(scratch, "checkout");
   await git(app, "worktree", "add", "-q", "-b", "tmp-work", tmpCheckout); await git(tmpCheckout, "push", "-q", "origin", "tmp-work");
   await old(tmpCheckout);
@@ -61,10 +61,9 @@ async function computer() {
 }
 
 describe("inventory", () => {
-  // Windows: git cannot remove a worktree a test process still holds open, and paths differ; housekeeping targets macOS and Linux (phren task).
-  it.skipIf(process.platform === "win32")("lists every worktree with what it holds and whether it may go", async () => {
+  it("lists every worktree with what it holds and whether it may go", async () => {
     const { app, clean, ahead, tmpCheckout, options } = await computer();
-    const inventory = await scanInventory({ ...options, sessions: async () => [{ pane: { target: { server: "default", pane: "p1" }, label: "ios" }, agent: "claude", cwd: ahead }] });
+    const inventory = await scanInventory({ ...options, sessions: async () => [{ pane: { target: { server: "default", pane: "p1" }, label: "ios" }, agent: "claude", cwd: process.platform === "win32" ? ahead.toUpperCase().replaceAll(path.sep, "/") : ahead }] });
     const rows = Object.fromEntries(inventory.worktrees.map(row => [row.path, row]));
     expect(Object.keys(rows).sort()).toEqual([app, clean, ahead, tmpCheckout].sort());
     expect(rows[app]).toMatchObject({ main: true, branch: "main", action: { allowed: false, reason: "It is the repository's main checkout." } });
@@ -75,8 +74,7 @@ describe("inventory", () => {
     expect(Date.parse(rows[clean].lastCommitAt!)).toBeGreaterThan(Date.now() - 3_600_000);
   });
 
-  // Windows: git cannot remove a worktree a test process still holds open, and paths differ; housekeeping targets macOS and Linux (phren task).
-  it.skipIf(process.platform === "win32")("ranks the space users and says which may be cleared", async () => {
+  it("ranks the space users and says which may be cleared", async () => {
     const { app, derived, scratch, options } = await computer();
     const inventory = await scanInventory(options);
     const rows = Object.fromEntries(inventory.space.map(row => [row.path, row]));
@@ -132,15 +130,14 @@ describe("handling inventory rows", () => {
       inventory: options, ...extra });
   }
 
-  // Windows: git cannot remove a worktree a test process still holds open, and paths differ; housekeeping targets macOS and Linux (phren task).
-  it.skipIf(process.platform === "win32")("approves rows by action id, re-checks each live, and drops what it handled", async () => {
+  it("approves rows by action id, re-checks each live, and drops what it handled", async () => {
     const machine = await computer();
     let status = "idle";
     const closed: string[] = [];
     const housekeeper = await keeper({ ...machine.options,
       sessions: async () => [{ pane: { target: { server: "default", pane: "p1" } }, agent: "claude", status }], dispatches: async () => [] },
       { closePane: async (_server: string, pane: string) => { closed.push(pane); } });
-    await housekeeper.run();
+    await housekeeper.run("manual");
     await housekeeper.scan();
     const inventory = async () => viewSchema.parse(await housekeeper.view(false, true)).inventory!;
     const id = (rows: Array<{ path?: string; action?: { id: string } }>, p: string) => rows.find(row => row.path === p)!.action!.id;

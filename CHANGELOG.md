@@ -5,18 +5,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- `phren bridge busy` reports interactive agent activity and machine pressure for a runner on the same computer. (#788)
+- The Hook clears old, unused entries from allow-listed caches daily and when free disk space drops below 20 GiB. Housekeeping shows how many entries it removed and how much space the volume gained. (#975)
+
 ### Security
 
 - Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+- Agents can no longer add custom hooks over MCP. Use `phren hooks add-custom`. Skills written by agents over MCP wait for `phren skills approve`.
+- Phren no longer uses a store found in a parent folder until you accept it with `phren store accept`.
 - The Hook runs a schedule only after it was approved on that computer: schedules you create or edit from the phone, desktop or `phren schedule` there are approved automatically; one that arrives by store sync waits in the Inbox (`phren schedule approve`).
 
 ### Changed
 
 - Recurring schedules created with `phren schedule add` continue the same agent session by default. Use `--session new` to start fresh each time or `phren schedule update <project> <id> --session reuse|new` to change an existing schedule. (#970)
+- The npm release workflow supports trusted publishing and keeps the token fallback during setup. It verifies that each exact package version installs before continuing, and resumes partial releases from the same commit. (#974)
 
 ### Fixed
 
 - Store sync retries credential failures hourly with a lightweight remote check. After an hour, the phone shows the block in machine health and the owner Inbox. Doctor keeps the first Git error with credentials removed. (#972)
+- The Hook marks interrupted `phren fanout run` workers as gone once both the launcher and provider have exited on Linux or macOS. (#973)
+- Cancelling a fan-out job stops providers that ignore SIGTERM and records the job as cancelled with exit code 130. (#973)
+- The session overview uses the latest recorded Stop when counting running children, including after a Hook restart. (#973)
 
 ## [0.4.2] - 2026-11-28
 

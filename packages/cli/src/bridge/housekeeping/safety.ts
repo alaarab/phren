@@ -1,5 +1,5 @@
 import { lstat, readdir, readlink, realpath, rm, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { execProbe as exec } from "../probe-processes.js";
 import { git as runGit } from "../projects.js";
@@ -110,7 +110,21 @@ export interface InUseSources {
 
 const IN_PROGRESS = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
 
-const inside = (child: string, parent: string) => child === parent || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+export function pathKey(file: string): string {
+  const absolute = path.resolve(file);
+  return process.platform === "win32" ? absolute.toLowerCase() : absolute;
+}
+
+export function inside(child: string, parent: string): boolean {
+  const relative = path.relative(pathKey(parent), pathKey(child));
+  return !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(".." + path.sep);
+}
+
+function heldPath(error: unknown): boolean {
+  return process.platform === "win32" && error instanceof Error &&
+    (["EBUSY", "EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "") ||
+      /permission denied|access is denied|being used by another process/i.test(error.message));
+}
 const exists = (p: string) => lstat(p).then(() => true, () => false);
 
 async function canonical(p: string): Promise<string> { return realpath(p).catch(() => path.resolve(p)); }
@@ -118,6 +132,8 @@ async function canonical(p: string): Promise<string> { return realpath(p).catch(
 /** Processes and panes whose folder is `dir` or inside it. */
 export async function inUseBlockers(dir: string, sources: InUseSources): Promise<Blocker[]> {
   const blockers: Blocker[] = [];
+  if (process.platform === "win32" && inside(await canonical(process.cwd()), dir))
+    blockers.push({ code: "in-use", detail: "The Hook is running inside this folder." });
   const [processes, panes] = await Promise.all([sources.processes(), sources.panes()]);
   for (const proc of processes) {
     if (proc.pid === process.pid) continue;
@@ -154,6 +170,7 @@ export type CheckoutTarget = "worktree" | "repository";
 
 /** What a checkout holds, as the inventory shows it. */
 export interface CheckoutFacts {
+  commonDir: string;
   main: boolean;
   branch?: string;
   /** The repository's main checkout (for a linked worktree, the one it belongs to). */
@@ -185,18 +202,18 @@ export async function inspectCheckout(dir: string, target: CheckoutTarget, sourc
   let facts: CheckoutFacts | undefined;
   try {
     const top = await canonical((await housekeepingGit(abs, "rev-parse", "--show-toplevel")).trim());
-    if (top !== abs) return { blockers: [{ code: "not-a-checkout", detail: `${dir} is inside ${top}, not a checkout root` }] };
+    if (pathKey(top) !== pathKey(abs)) return { blockers: [{ code: "not-a-checkout", detail: `${dir} is inside ${top}, not a checkout root` }] };
     const gitDir = await canonical(path.resolve(abs, (await housekeepingGit(abs, "rev-parse", "--git-dir")).trim()));
     const commonDir = await canonical(path.resolve(abs, (await housekeepingGit(abs, "rev-parse", "--git-common-dir")).trim()));
-    const isMain = gitDir === commonDir;
+    const isMain = pathKey(gitDir) === pathKey(commonDir);
 
     const worktrees = parseWorktreeList(await housekeepingGit(abs, "worktree", "list", "--porcelain"));
     if (target === "worktree" && isMain) blockers.push({ code: "main-checkout", detail: "this is the repository's main checkout, not a linked worktree" });
     if (target === "repository") {
-      const linked = worktrees.filter(w => w.path !== abs && !w.prunable);
+      const linked = worktrees.filter(w => pathKey(w.path) !== pathKey(abs) && !w.prunable);
       if (linked.length) blockers.push({ code: "linked-worktrees", detail: `${linked.length} linked worktree(s) depend on it: ${linked.map(w => w.path).slice(0, 5).join(", ")}` });
     }
-    const self = worktrees.find(w => w.path === abs);
+    const self = worktrees.find(w => pathKey(w.path) === pathKey(abs));
     if (self?.locked !== undefined) blockers.push({ code: "locked", detail: `worktree is locked${self.locked ? `: ${self.locked}` : ""}` });
 
     const status = (await housekeepingGit(abs, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=none")).split("\0").filter(Boolean);
@@ -230,8 +247,8 @@ export async function inspectCheckout(dir: string, target: CheckoutTarget, sourc
       }
     }
     blockers.push(...await submoduleBlockers(abs));
-    const mainPath = worktrees[0] && !worktrees[0].bare ? worktrees[0].path : undefined;
-    facts = { main: isMain, ...(self?.branch ? { branch: self.branch } : {}), ...(mainPath ? { repo: mainPath } : {}),
+    const mainPath = worktrees[0] && !worktrees[0].bare ? await canonical(worktrees[0].path) : undefined;
+    facts = { commonDir, main: isMain, ...(self?.branch ? { branch: self.branch } : {}), ...(mainPath ? { repo: mainPath } : {}),
       dirty: tracked, untracked, unpushed, stashes: stashes.length, inProgress, locked: self?.locked !== undefined, ...(lastCommitAt ? { lastCommitAt } : {}) };
   } catch (error) {
     // Fail closed: what could not be inspected is kept.
@@ -252,7 +269,7 @@ export interface WorktreeEntry { path: string; branch?: string; locked?: string;
 export function parseWorktreeList(porcelain: string): WorktreeEntry[] {
   const out: WorktreeEntry[] = [];
   let current: WorktreeEntry | undefined;
-  for (const line of porcelain.split("\n")) {
+  for (const line of porcelain.split(/\r?\n/)) {
     if (line.startsWith("worktree ")) { current = { path: line.slice(9) }; out.push(current); continue; }
     if (!current) continue;
     if (line.startsWith("branch ")) current.branch = line.slice(7).replace(/^refs\/heads\//, "");
@@ -264,13 +281,20 @@ export function parseWorktreeList(porcelain: string): WorktreeEntry[] {
 }
 
 /** Remove a linked worktree only if it has no blockers right now, re-checked
- * against fresh state, and only with plain `git worktree remove`. A refusal
- * from git leaves the worktree where it is; nothing retries with force. */
+ * against fresh state, and only with plain `git worktree remove`. A failed
+ * removal is never retried with force. */
 export async function removeWorktreeSafely(dir: string, sources: InUseSources): Promise<{ removed: boolean; blockers: Blocker[] }> {
-  const blockers = await checkoutBlockers(dir, "worktree", sources);
-  if (blockers.length) return { removed: false, blockers };
+  const { facts, blockers } = await inspectCheckout(dir, "worktree", sources);
+  if (!facts || blockers.length) return { removed: false, blockers };
   const abs = await canonical(dir);
-  await housekeepingGit(abs, "worktree", "remove", "--", abs);
+  try {
+    // On Windows the git process itself would pin the target if started inside it.
+    const target = process.platform === "win32" ? abs.replaceAll(path.sep, "/") : abs;
+    await housekeepingGit(facts.commonDir, "worktree", "remove", "--", target);
+  } catch (error) {
+    if (!heldPath(error)) throw error;
+    return { removed: false, blockers: [{ code: "in-use", detail: "Windows denied removal while the worktree was in use." }] };
+  }
   return { removed: true, blockers: [] };
 }
 
@@ -338,21 +362,28 @@ export async function cacheDecision(target: string, context: CacheContext): Prom
   if (!info) return { verdict: "keep", reason: "missing" };
   if (info.isSymbolicLink()) return { verdict: "keep", reason: "symlink" };
   // Resolve the parent, not the target, so a link at the target is never followed.
-  const abs = path.join(await canonical(path.dirname(target)), path.basename(target));
+  const parent = await realpath(path.dirname(target)).catch(() => undefined);
+  if (!parent) return { verdict: "keep", reason: "unresolved-parent" };
+  const abs = path.join(parent, path.basename(target));
   for (const root of context.protected ?? protectedRoots()) {
     const real = await canonical(root);
     if (inside(abs, real) || inside(real, abs)) return { verdict: "keep", reason: "protected-path" };
   }
   let matched: CacheRule | undefined;
   for (const rule of context.rules ?? cacheRules()) {
-    const root = await canonical(rule.root);
-    if (abs !== root && inside(abs, root)) { matched = rule; break; }
+    if (!inside(target, rule.root)) continue;
+    const root = await realpath(rule.root).catch(() => undefined);
+    if (root && pathKey(root) === pathKey(rule.root) && pathKey(abs) !== pathKey(root) && inside(abs, root)) { matched = rule; break; }
   }
   if (!matched) return { verdict: "suggest", reason: "outside-allowlist" };
   const ageDays = ((context.now ?? Date.now()) - info.mtimeMs) / 86_400_000;
-  if (ageDays < matched.minAgeDays) return { verdict: "suggest", rule: matched.id, reason: "too-recent" };
   const blockers = await inUseBlockers(abs, context).catch(error => [{ code: "inspection-failed" as const, detail: String(error) }]);
   if (blockers.length) return { verdict: "keep", rule: matched.id, reason: "in-use", blockers };
+  const fresh = await lstat(target).catch(() => undefined);
+  const freshParent = await realpath(path.dirname(target)).catch(() => undefined);
+  if (!fresh || fresh.isSymbolicLink() || fresh.dev !== info.dev || fresh.ino !== info.ino || fresh.mtimeMs !== info.mtimeMs ||
+    !freshParent || pathKey(freshParent) !== pathKey(parent)) return { verdict: "keep", reason: "changed" };
+  if (ageDays < matched.minAgeDays) return { verdict: "suggest", rule: matched.id, reason: "too-recent" };
   return { verdict: "auto", rule: matched.id };
 }
 
@@ -364,7 +395,7 @@ export async function removeCacheEntry(target: string, context: CacheContext, ow
   const decision = await cacheDecision(target, context);
   const approvedRecent = ownerApproved && decision.verdict === "suggest" && decision.reason === "too-recent";
   if (decision.verdict !== "auto" && !approvedRecent) return { removed: false, decision };
-  await rm(target, { recursive: true, force: false, maxRetries: 0 });
+  if (!await removePath(target)) return { removed: false, decision: { verdict: "keep", reason: "in-use" } };
   return { removed: true, decision };
 }
 
@@ -373,7 +404,7 @@ export async function removeCacheEntry(target: string, context: CacheContext, ow
 
 /** Scratch roots whose direct children the owner may delete. */
 export function tmpRoots(platform: NodeJS.Platform = process.platform): string[] {
-  return platform === "darwin" ? ["/private/tmp"] : ["/tmp"];
+  return platform === "win32" ? [tmpdir()] : platform === "darwin" ? ["/private/tmp"] : ["/tmp"];
 }
 
 const TMP_MIN_AGE_MS = 24 * 3_600_000;
@@ -419,7 +450,7 @@ export async function deletionDecision(target: string, context: DeletionContext)
   if (cache.verdict === "keep") return { allowed: false, reason: "It is under a folder Phren never touches." };
 
   for (const root of context.tmpRoots ?? tmpRoots()) {
-    if (parent !== await canonical(root)) continue;
+    if (pathKey(parent) !== pathKey(await canonical(root))) continue;
     if (info.uid !== (context.uid ?? process.getuid?.() ?? info.uid)) return { allowed: false, reason: "Another user owns it." };
     if ((context.now ?? Date.now()) - info.mtimeMs < TMP_MIN_AGE_MS) return { allowed: false, reason: "It was changed in the last day." };
     if (info.isDirectory() && await exists(path.join(abs, ".git"))) return { allowed: false, reason: "It is a git checkout; remove it as a worktree." };
@@ -432,8 +463,18 @@ export async function deletionDecision(target: string, context: DeletionContext)
 export async function removeApprovedPath(target: string, context: DeletionContext): Promise<{ removed: boolean; decision: PathDecision }> {
   const decision = await deletionDecision(target, context);
   if (!decision.allowed) return { removed: false, decision };
-  await rm(target, { recursive: true, force: false, maxRetries: 0 });
+  if (!await removePath(target)) return { removed: false, decision: { allowed: false, reason: PLAIN["in-use"] } };
   return { removed: true, decision };
+}
+
+async function removePath(target: string): Promise<boolean> {
+  try {
+    await rm(target, { recursive: true, force: false, maxRetries: 0 });
+    return true;
+  } catch (error) {
+    if (heldPath(error)) return false;
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -468,6 +509,7 @@ export function allowedVerdict(kind: string, proposed: "auto" | "suggest" | "kee
 /** Every process's working directory this user can see: `lsof` on macOS,
  * `/proc/<pid>/cwd` on Linux. A failure throws, so callers fail closed. */
 export async function liveProcessCwds(platform: NodeJS.Platform = process.platform): Promise<LiveProcess[]> {
+  if (platform === "win32") throw new Error("Windows process working directories are unavailable.");
   if (platform === "linux") {
     const out: LiveProcess[] = [];
     for (const entry of await readdir("/proc")) {

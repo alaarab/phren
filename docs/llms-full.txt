@@ -62,7 +62,7 @@ MCP Tools (78 across 17 catalog modules):
   Skills management:
     list_skills(project?) - list all installed skills with metadata
     read_skill(name, project?) - read full skill file content and parsed frontmatter
-    write_skill(name, content, scope) - create or update a skill (scope: 'global' or project name)
+    write_skill(name, content, scope) - propose a skill change for CLI approval (scope: 'global' or project name)
     remove_skill(name, project?) - delete a skill file
     toggle_skill(name, enabled, project) - enable or disable a skill without deleting its file
     resolution model:
@@ -74,7 +74,6 @@ MCP Tools (78 across 17 catalog modules):
   Hooks management:
     list_hooks(project?) - show hook status for all tools + custom hooks + config paths, optionally including project overrides
     toggle_hooks(enabled, tool?, project?, event?) - enable/disable hooks globally, per tool, or per tracked project/event
-    add_custom_hook(event, command?, webhook?, secret?, timeout?) - add a custom integration hook (command or webhook)
     remove_custom_hook(event, command?) - remove custom hooks by event/command match
 
   Health and review:
@@ -131,6 +130,9 @@ CLI Commands:
     phren skills disable <project|global> <name> - disable skill
     phren skills remove <project> <name>  - remove project skill
     phren skills resolve <project|global> - print resolved skill manifest
+    phren skills pending - list local proposals and their file paths
+    phren skills approve <name> [--project <name>] - apply a skill proposal
+    phren skills reject <name> [--project <name>] - discard a skill proposal
     phren skills doctor <project|global>  - diagnose skill visibility
     phren skills sync <project|global>    - regenerate resolved mirror
     phren skill-list                      - alias for skills list
@@ -143,6 +145,7 @@ CLI Commands:
     phren hooks enable <tool>             - enable hooks for tool
     phren hooks disable <tool>            - disable hooks for tool
     phren hooks add-custom <event> <command> - add custom hook
+    phren hooks add-custom <event> --webhook <url> [--secret <secret>] [--timeout <ms>] - add webhook hook
     phren hooks remove-custom <event> [<command>] - remove custom hooks
     phren hooks errors [--limit <n>]      - show recent hook errors
 

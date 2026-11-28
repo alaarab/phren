@@ -7,7 +7,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir } from "../test-helpers.js";
 import { withFileLock } from "../governance/locks.js";
-import { findNearestPhrenPath, writeRootManifest } from "../phren-paths.js";
+import { findNearestPhrenPath } from "../phren-paths.js";
 import { resolvePreferredHomeDir } from "../init/setup.js";
 
 const cleanups: Array<() => void> = [];
@@ -56,15 +56,6 @@ describe("findNearestPhrenPath: cwd walk requires the root manifest", () => {
     fs.mkdirSync(nested, { recursive: true });
 
     expect(findNearestPhrenPath(nested)).toBeNull();
-  });
-
-  it("still resolves a .phren dir with a manifest", () => {
-    const repo = tmp("phren-real-repo-");
-    const phrenDir = path.join(repo, ".phren");
-    fs.mkdirSync(phrenDir, { recursive: true });
-    writeRootManifest(phrenDir, { version: 1, installMode: "shared", syncMode: "managed-git" });
-
-    expect(findNearestPhrenPath(path.join(repo))).toBe(phrenDir);
   });
 });
 
