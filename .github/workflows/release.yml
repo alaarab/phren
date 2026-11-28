@@ -39,15 +39,13 @@ jobs:
           registry-url: "https://registry.npmjs.org"
 
       - name: Ensure npm supports trusted publishing
-        env:
-          NPM_MIN_VERSION: 11.5.1
         run: |
           if ! node -e '
-            const fs = require("node:fs");
-            const npm = require("node:module").createRequire(fs.realpathSync(process.argv[1]));
-            process.exitCode = Number(!npm("semver").gte(process.argv[2], process.env.NPM_MIN_VERSION));
-          ' "$(command -v npm)" "$(npm --version)"; then
-            npm install -g "npm@^${NPM_MIN_VERSION}"
+            const [major, minor, patch] = process.argv[1].split(".").map(Number);
+            const supported = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
+            process.exitCode = supported ? 0 : 1;
+          ' "$(npm --version)"; then
+            npm install -g "npm@^11.5.1"
           fi
           npm --version
 
