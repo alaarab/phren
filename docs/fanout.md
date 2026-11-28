@@ -152,7 +152,7 @@ Each job is a directory under the store's private runtime root:
 ```
 <store>/.runtime/agent-fanouts/<job id>/
   manifest.json    # schemaVersion, id, parent, provider, taskLabel, worktree, eventLog, status, ...
-  liveness.json    # the store launchers' pid liveness sidecar (see below)
+  liveness.json    # launcher and provider process identities (see below)
   events.jsonl     # the worker's projected event log
   stderr.log       # bounded tail inspected for OpenCode refusals
   exit.txt         # the launcher's recorded exit code
@@ -172,20 +172,17 @@ writes `exit.txt`. If its process disappears before Stop, the reader reports
 the worker as gone. No usage routing or wrapper permission policy applies to
 workers started directly with `claude -p`.
 
-The store's wrapper scripts record a `liveness.json` sidecar with `v: 1`, the
-computer id, the wrapper and provider PIDs, their `ps` start times in the C
-locale and UTC, and the manifest round (`startedAt`). Older Hooks can still
+On Linux and macOS, `phren fanout run` records a private `liveness.json` sidecar
+with `v: 1`, the computer id (or `null` when unknown), the launcher and
+provider PIDs, their `ps` start times in the C locale and UTC, and the
+manifest round (`startedAt`). Older Hooks can still
 read the manifest. The Hook reports a `queued` or `running` worker as `gone`
 when the version 1 sidecar matches the local computer and current round and
 both processes have exited. Reused PIDs and zombies count as exited. This is
 a read-only status in the Hook response.
 
-The store's launcher scripts that write the sidecar are not shipped yet, so
-today no job has one and every job reads as before.
-
-Known gaps include capacity accounting and archival for workers reported
-as `gone`, which still use the on-disk manifest and exit stamp, and
-`phren fanout run`'s launcher, which does not write the sidecar.
+Capacity accounting and archival for workers reported as `gone` still use the
+on-disk manifest and exit stamp.
 
 Claude's background `Task` and `Agent` children count as finished when the
 parent records a successful, matching `TaskStop` result or a task notification

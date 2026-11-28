@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { atomicWriteText } from "../phren-paths.js";
-import { manifestSchema, type FanoutManifest } from "../bridge/fanouts.js";
+import { livenessSchema, localComputerID, manifestSchema, type FanoutManifest } from "../bridge/fanouts.js";
 import { codex } from "./adapters/codex.js";
 import { opencode } from "./adapters/opencode.js";
 import { claude } from "./adapters/claude.js";
@@ -70,8 +70,23 @@ export function createJob(options: JobOptions, env: NodeJS.ProcessEnv = process.
   writeManifest(job, manifest);
   return { job, manifest };
 }
+
+function writeLiveness(job: string, round: string, computer: string | null, childPid: number): void {
+  const start = (pid: number) => execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+    encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: 2_000, maxBuffer: 4_096,
+  }).trim().replace(/\s+/g, " ");
+  try {
+    const sidecar = livenessSchema.parse({
+      v: 1, computer, round, wrapperPid: process.pid, wrapperStart: start(process.pid), childPid, childStart: start(childPid),
+    });
+    atomicWriteText(path.join(job, "liveness.json"), JSON.stringify(sidecar) + "\n", { mode: 0o600 });
+  } catch { /* Start evidence is optional: the provider may already have exited. */ }
+}
+
 export async function launch(options: JobOptions, reservation = createJob(options)): Promise<number> {
   const { job, manifest } = reservation, adapter = adapters[options.provider];
+  const posix = process.platform !== "win32";
+  const computer = posix ? await localComputerID(process.env) ?? null : null;
   console.log(job);
   const out = fs.openSync(path.join(job, manifest.eventLog), "a"), err = fs.openSync(path.join(job, "stderr.log"), "a");
   // A served harness answers only with this password, so another local
@@ -80,8 +95,9 @@ export async function launch(options: JobOptions, reservation = createJob(option
   const child = spawn("nice", ["-n", "15", adapter.command, ...adapter.argv({ ...options, job })], {
     cwd: manifest.worktree, env: { ...process.env, PHREN_FANOUT_JOB: manifest.id, PHREN_FANOUT_DIR: job,
       ...(adapter.drive ? { PHREN_FANOUT_APPROVALS: "1", OPENCODE_SERVER_USERNAME: "opencode", OPENCODE_SERVER_PASSWORD: password } : {}) },
-    stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32",
+    stdio: ["pipe", "pipe", "pipe"], detached: posix,
   });
+  if (posix && child.pid !== undefined) writeLiveness(job, manifest.startedAt, computer, child.pid);
   let pending = "", stderr = "", cancelled = false;
   let refused: { type: string; pattern: string; message: string } | undefined;
   const watchdog = new LoopWatchdog();

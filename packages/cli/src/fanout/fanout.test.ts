@@ -1,6 +1,9 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fanoutChildren } from "../bridge/fanouts.js";
 import { makeTempDir } from "../test-helpers.js";
 import { defaultPolicy, pick } from "./picker.js";
 import { parseProviderErrors } from "./usage.js";
@@ -10,6 +13,73 @@ const now = Date.parse("2026-09-21T12:00:00Z");
 const base = { policy: defaultPolicy, tier: "narrow" as const, usage: [], errors: [], running: [], swiftBuilds: 0, needsSwift: false, now };
 let temp: ReturnType<typeof makeTempDir> | undefined;
 afterEach(() => { temp?.cleanup(); vi.unstubAllEnvs(); });
+
+async function startFakeWorker() {
+  temp = makeTempDir("fanout-process-");
+  const root = temp.path;
+  const computer = "11111111-1111-4111-8111-111111111111";
+  const parent = "22222222-2222-4222-8222-222222222222";
+  const env = { ...process.env, PHREN_BRIDGE_HOME: root, PHREN_PATH: root, PATH: `${root}${path.delimiter}${process.env.PATH}` };
+  const ready = path.join(root, "provider.pid");
+  fs.writeFileSync(path.join(root, "computer-id"), computer + "\n");
+  fs.writeFileSync(path.join(root, "codex"), `#!/bin/sh
+exec "${process.execPath}" "${path.join(root, "provider.cjs")}"
+`, { mode: 0o700 });
+  fs.writeFileSync(path.join(root, "provider.cjs"), `
+    process.on("SIGTERM", () => {});
+    setInterval(() => {}, 1000);
+    require("node:fs").writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+  `);
+  const options = { store: root, provider: "codex" as const, model: "test", label: "worker", worktree: root, prompt: "brief", reason: "test" };
+  const reservation = createJob(options, { CODEX_THREAD_ID: parent });
+  const launcher = new URL("./launcher.ts", import.meta.url).href;
+  const wrapper = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { launch } from ${JSON.stringify(launcher)};
+    process.exitCode = await launch(${JSON.stringify(options)}, ${JSON.stringify(reservation)});
+  `], { env, stdio: "ignore" });
+  const closed = once(wrapper, "close");
+  const cleanup = async () => {
+    wrapper.kill("SIGKILL");
+    if (fs.existsSync(ready)) {
+      try { process.kill(-Number(fs.readFileSync(ready, "utf8")), "SIGKILL"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    await closed;
+  };
+  try {
+    const pid = await vi.waitFor(() => {
+      const value = Number(fs.readFileSync(ready, "utf8"));
+      expect(value).toBeGreaterThan(1);
+      return value;
+    }, { timeout: 5_000 });
+    return { ...reservation, wrapper, pid, closed, cleanup, env, parent };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
+it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed launcher and provider", async () => {
+  const { job, manifest, wrapper, pid, closed, cleanup, env, parent } = await startFakeWorker();
+  try {
+    const file = path.join(job, "liveness.json");
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toMatchObject({
+      v: 1, computer: fs.readFileSync(path.join(env.PHREN_BRIDGE_HOME, "computer-id"), "utf8").trim(),
+      wrapperPid: wrapper.pid, childPid: pid, round: manifest.startedAt,
+    });
+    expect(await fanoutChildren("codex", parent, env)).toMatchObject([{ state: "running" }]);
+    wrapper.kill("SIGKILL");
+    await closed;
+    expect(await fanoutChildren("codex", parent, env)).toMatchObject([{ state: "running" }]);
+    process.kill(-pid, "SIGKILL");
+    await vi.waitFor(async () => {
+      expect(await fanoutChildren("codex", parent, env)).toMatchObject([{ state: "gone" }]);
+    });
+  } finally {
+    await cleanup();
+  }
+}, 10_000);
 describe("fan-out routing", () => {
   it("skips exhausted model windows and records the reason", () => {
     const chosen = pick({ ...base, usage: [{ source: "opencode-go", windows: [{ id: "opencode-go:mimo_v2_flash:5h", name: "mimo flash 5h", usedPercent: 100 }] }] });
