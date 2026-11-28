@@ -204,7 +204,7 @@ const MAX_LIVENESS_BYTES = 4 * 1024;
 /** The sidecar the store launchers write beside the manifest: their pids, the
  * start identity of each and this computer's id. It stays out of the manifest
  * so a Hook on an older version keeps reading every job. */
-const livenessSchema = z.object({
+export const livenessSchema = z.object({
   v: z.literal(1),
   computer: z.string().min(1).max(200).nullable(),
   wrapperPid: z.number().int().positive(),
@@ -216,7 +216,7 @@ const livenessSchema = z.object({
 
 /** This Hook's own computer id, read the way the bridge writes it at startup.
  * A synced store holds other computers' jobs, whose pids mean nothing here. */
-async function localComputerID(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+export async function localComputerID(env: NodeJS.ProcessEnv): Promise<string | undefined> {
   const root = env.PHREN_BRIDGE_HOME || path.join(homedir(), ".local/share/phren/bridge");
   return (await readFile(path.join(root, "computer-id"), "utf8").catch(() => "")).trim() || undefined;
 }

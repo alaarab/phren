@@ -19,6 +19,7 @@ import { childTranscriptBelongsTo, codeModeOutputCall, directChildAgents, findCo
   rewriteProjectedOutput, visibleCodexEvent } from "./transcript-codex.js";
 import { visibleCopilotEvent } from "./transcript-copilot.js";
 import { visibleOpencodeEvent } from "./transcript-opencode.js";
+import type { TurnRecord } from "./turn-records.js";
 
 export { isNarration, unwrapPastedContent } from "./transcript-claude.js";
 export { codeToolCalls, projectCodexRow, type CodeToolCall } from "./transcript-codex.js";
@@ -58,7 +59,8 @@ export interface LocalChildAgentRelation extends ChildAgentRelation {
 /** Provider-neutral child-agent discovery. Codex currently supplies explicit
  * SubAgentActivity links; other providers return no children until their
  * public transcript format exposes an equivalent relationship. */
-export async function childAgentTree(source: Provider, session: string, depth = 0, seen = new Set<string>(), computer = "local"): Promise<ChildAgentRelation[]> {
+export async function childAgentTree(source: Provider, session: string, depth = 0, seen = new Set<string>(), computer = "local",
+  stop?: TurnRecord["stop"]): Promise<ChildAgentRelation[]> {
   const identity = `${computer}\0${source}\0${session}`;
   if (depth >= 4 || seen.size >= 128 || seen.has(identity)) return [];
   seen.add(identity);
@@ -77,7 +79,7 @@ export async function childAgentTree(source: Provider, session: string, depth = 
   // A lead whose transcript is not found still has its workers (#909).
   const file = await transcriptPath(source, session).catch(error => { if (fanouts.length) return undefined; throw error; });
   if (!file) return fanouts;
-  if (source === "claude") return [...await claudeChildAgents(file, session), ...fanouts];
+  if (source === "claude") return [...await claudeChildAgents(file, session, stop), ...fanouts];
   const relations = await directChildAgents(file), verified: ChildAgentRelation[] = [];
   for (const relation of relations) {
     const childFile = await transcriptPath(source, relation.session).catch(() => undefined);

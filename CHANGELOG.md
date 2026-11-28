@@ -23,6 +23,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - Store sync retries credential failures hourly with a lightweight remote check. After an hour, the phone shows the block in machine health and the owner Inbox. Doctor keeps the first Git error with credentials removed. (#972)
+- The Hook marks interrupted `phren fanout run` workers as gone once both the launcher and provider have exited on Linux or macOS. (#973)
+- Cancelling a fan-out job stops providers that ignore SIGTERM and records the job as cancelled with exit code 130. (#973)
+- The session overview uses the latest recorded Stop when counting running children, including after a Hook restart. (#973)
 
 ### Added
 

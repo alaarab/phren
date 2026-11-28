@@ -7,7 +7,7 @@ import { classifyClaudeInput } from "./input-classification.js";
 import { object, objects, type Json } from "./protocol.js";
 import { claudePromptEntryId } from "./prompt-identity.js";
 import type { ChildAgentRelation } from "./transcripts.js";
-import { latestStopTasks, type StopTasks } from "./turn-records.js";
+import { latestStopTasks, type StopTasks, type TurnRecord } from "./turn-records.js";
 
 /** Claude Code's transcript reader: Task sidechains and named teammates as
  * child agents, and the public rows of a conversation. */
@@ -123,10 +123,12 @@ async function withClaudeChildModels(relations: ChildAgentRelation[]): Promise<C
  * last Stop behind, and an agent of it that never finished must not run forever. */
 export const CLAUDE_STOP_TRUST_MS = 4 * 60 * 60 * 1000;
 
-export async function claudeChildAgents(file: string, session: string): Promise<ChildAgentRelation[]> {
+export async function claudeChildAgents(file: string, session: string, knownStop?: TurnRecord["stop"]): Promise<ChildAgentRelation[]> {
   const metadata = await stat(file), parent = `${metadata.dev}:${metadata.ino}:${metadata.size}:${metadata.mtimeMs}`;
   // The parent's latest Stop lists its background tasks as Claude itself counts them.
-  const listed = await latestStopTasks("claude", session).catch(() => undefined);
+  const listed = knownStop
+    ? knownStop.tasks && { seq: knownStop.seq, at: knownStop.at, ...knownStop.tasks }
+    : await latestStopTasks("claude", session).catch(() => undefined);
   const stop = listed && Date.now() - Date.parse(listed.at) < CLAUDE_STOP_TRUST_MS ? listed : undefined;
   const signature = `${parent}:${stop ? `${stop.seq}@${stop.at}` : "-"}`;
   const cached = claudeRelationCache.get(file);

@@ -53,7 +53,9 @@ sandbox and worktree; a review prompt cannot change that inherited sandbox.
 
 Every 30 seconds, the watchdog checks the last 60 OpenCode tool calls. Two or
 fewer distinct inputs produce `looped.txt` and `blocked.json` and stop the worker.
-Signals finalize cancellation; refusals override an otherwise successful exit.
+Cancellation sends SIGTERM to the provider's process group on Linux and macOS,
+then SIGKILL if it has not closed after five seconds. Cancelled jobs exit with
+code 130. Refusals override an otherwise successful exit.
 The existing external store scripts remain usable and are not removed.
 
 ## Computer budget
@@ -152,7 +154,7 @@ Each job is a directory under the store's private runtime root:
 ```
 <store>/.runtime/agent-fanouts/<job id>/
   manifest.json    # schemaVersion, id, parent, provider, taskLabel, worktree, eventLog, status, ...
-  liveness.json    # the store launchers' pid liveness sidecar (see below)
+  liveness.json    # launcher and provider process identities (see below)
   events.jsonl     # the worker's projected event log
   stderr.log       # bounded tail inspected for OpenCode refusals
   exit.txt         # the launcher's recorded exit code
@@ -172,20 +174,17 @@ writes `exit.txt`. If its process disappears before Stop, the reader reports
 the worker as gone. No usage routing or wrapper permission policy applies to
 workers started directly with `claude -p`.
 
-The store's wrapper scripts record a `liveness.json` sidecar with `v: 1`, the
-computer id, the wrapper and provider PIDs, their `ps` start times in the C
-locale and UTC, and the manifest round (`startedAt`). Older Hooks can still
+On Linux and macOS, `phren fanout run` records a private `liveness.json` sidecar
+with `v: 1`, the computer id (or `null` when unknown), the launcher and
+provider PIDs, their `ps` start times in the C locale and UTC, and the
+manifest round (`startedAt`). Older Hooks can still
 read the manifest. The Hook reports a `queued` or `running` worker as `gone`
 when the version 1 sidecar matches the local computer and current round and
 both processes have exited. Reused PIDs and zombies count as exited. This is
 a read-only status in the Hook response.
 
-The store's launcher scripts that write the sidecar are not shipped yet, so
-today no job has one and every job reads as before.
-
-Known gaps include capacity accounting and archival for workers reported
-as `gone`, which still use the on-disk manifest and exit stamp, and
-`phren fanout run`'s launcher, which does not write the sidecar.
+Capacity accounting and archival for workers reported as `gone` still use the
+on-disk manifest and exit stamp.
 
 Claude's background `Task` and `Agent` children count as finished when the
 parent records a successful, matching `TaskStop` result or a task notification
@@ -195,6 +194,10 @@ A stop request, failed stop, unknown status or missing child transcript is not
 evidence of completion. For launcher-managed fanouts, the manifest's terminal
 states remain `completed`, `failed` and `cancelled`; failed and cancelled jobs
 appear as `completed` with `failed: true` in the public child tree.
+
+The session overview uses the background task list from the pane's latest
+recorded Claude Stop to count its running children. The Hook keeps the Stop on
+disk and reads it again after a restart.
 
 ## Environment the launcher sets
 
