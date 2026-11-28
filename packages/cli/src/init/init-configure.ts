@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
 import type { ProactivityLevel } from "../proactivity.js";
+import { acceptWalkUpStore, rootManifestPath } from "../phren-paths.js";
 import { getProjectOwnershipDefault } from "../project-config.js";
 import {
   atomicWriteText,
@@ -344,6 +345,7 @@ export async function runProjectLocalInit(opts: InitOptions = {}): Promise<void>
 
   const workspaceRoot = path.resolve(detectedRoot);
   const phrenPath = path.join(workspaceRoot, ".phren");
+  const hadManifest = fs.existsSync(rootManifestPath(phrenPath));
   const existingManifest = readRootManifest(phrenPath);
   if (existingManifest && existingManifest.installMode !== "project-local") {
     throw new Error(`Refusing to reuse non-local phren root at ${phrenPath}`);
@@ -423,6 +425,8 @@ export async function runProjectLocalInit(opts: InitOptions = {}): Promise<void>
   log(`  Sync mode: workspace-git`);
   log(`  Hooks: off (unsupported in project-local mode)`);
   log(`  VS Code MCP: ${mcpEnabled ? "workspace on" : "workspace off"}`);
+
+  if (!hadManifest) acceptWalkUpStore(phrenPath);
 
   const verify = runPostInitVerify(phrenPath);
   log(`\nVerifying setup...`);

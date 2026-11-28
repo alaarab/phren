@@ -14,6 +14,7 @@ import {
   type IssueRef,
   type RepoRef,
 } from "../forge/issues.js";
+import { repoForCheckout, walkUpIssueCheckout } from "../forge/repositories.js";
 import { getProjectDirs } from "../phren-paths.js";
 import { detectProject } from "../shared/index.js";
 
@@ -145,7 +146,14 @@ export async function listRepos(options: { repo: string[]; project?: string; sto
     return [...new Set(repos)];
   }
   if (options.project) return [await requireProjectRepo(options.project, options.store)];
-  const current = detectProject(options.store, options.cwd ?? process.cwd(), options.profile);
+  const cwd = options.cwd ?? process.cwd();
+  const checkout = await walkUpIssueCheckout(options.store, cwd);
+  if (checkout) {
+    const repo = await repoForCheckout(checkout);
+    if (!repo) throw new UsageError("The current checkout has no supported issue remote. Pass --repo.");
+    return [repo];
+  }
+  const current = detectProject(options.store, cwd, options.profile);
   if (current) {
     const repo = await repoForProject(current, options.store);
     if (repo) return [repo];

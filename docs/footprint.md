@@ -85,6 +85,14 @@ capture nor restore changes the user's index, HEAD, branch or stash refs.
 - `~/.local/state/phren/reap-samples.json`: CPU times `phren reap` saw last, so
   the next report can say how long each leftover has been idle.
 
+### Walk-up store acceptance
+
+- `$XDG_CONFIG_HOME/phren/accepted-stores.json` (default
+  `~/.config/phren/accepted-stores.json`) records the real paths of stores
+  accepted on this computer. `phren store accept`, `phren store forget` and
+  project-local init write it atomically with mode 0600. It lives outside the
+  store and does not sync with it.
+
 ### Store (all presets)
 - `~/.phren/`, the store: projects, `global/`, `profiles/`, `.config/`,
   `.runtime/`, `.sessions/`, `.env` (feature flags), `machines.yaml`,

@@ -1,12 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it, } from "vitest";
-import { makeTempDir } from "./test-helpers.js";
+import { execFileSync } from "node:child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { initTestPhrenRoot, makeTempDir, runCliSpawn } from "./test-helpers.js";
+import { bootstrapPhrenDotEnv, resetPhrenDotEnvBootstrapForTests } from "./phren-dotenv.js";
+import { runTopLevelCommand } from "./entrypoint.js";
+import { repoForProject } from "./forge/repositories.js";
+import { setProjectConfigField } from "./project-config.js";
 import * as fs from "fs";
 import * as path from "path";
 import * as yaml from "js-yaml";
-import { resetPhrenDotEnvBootstrapForTests } from "./phren-dotenv.js";
 
 // We test normalizeManifest indirectly through readRootManifest since it's not exported.
 import {
+  findPhrenPath,
   readRootManifest,
   ROOT_MANIFEST_FILENAME,
 } from "./phren-paths.js";
@@ -115,5 +120,100 @@ describe("cross-platform path normalization", () => {
       expect(manifest!.workspaceRoot).toBeDefined();
       expect(manifest!.workspaceRoot!).not.toContain("\\");
     }
+  });
+});
+
+describe("walk-up stores", () => {
+  const originalCwd = process.cwd();
+  let tmp: ReturnType<typeof makeTempDir>;
+  let homeStore: string;
+  let checkout: string;
+  let localStore: string;
+
+  beforeEach(() => {
+    tmp = makeTempDir("phren-walk-up-");
+    const root = fs.realpathSync(tmp.path);
+    const home = path.join(root, "home");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("XDG_CONFIG_HOME", undefined);
+    vi.stubEnv("PHREN_PATH", undefined);
+    vi.stubEnv("PHREN_WALK_UP_TEST", undefined);
+    homeStore = path.join(home, ".phren");
+    checkout = path.join(root, "checkout");
+    localStore = path.join(checkout, ".phren");
+    fs.mkdirSync(path.join(checkout, "nested"), { recursive: true });
+    process.chdir(checkout);
+    resetPhrenDotEnvBootstrapForTests();
+  });
+
+  afterEach(() => {
+    process.chdir(originalCwd);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    resetPhrenDotEnvBootstrapForTests();
+    tmp.cleanup();
+  });
+
+  it("requires acceptance before discovering an ancestor store or loading its dotenv", async () => {
+    initTestPhrenRoot(homeStore);
+    initTestPhrenRoot(localStore);
+    fs.writeFileSync(path.join(localStore, ".env"), "PHREN_WALK_UP_TEST=local\n");
+    process.chdir(path.join(checkout, "nested"));
+
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => {});
+    const stderr = vi.spyOn(process.stderr, "write");
+    await runTopLevelCommand(["store", "list"]);
+    const output = stdout.mock.calls.map(args => args.join(" ")).join("\n");
+    expect(output).toContain(homeStore);
+    expect(output).not.toContain(localStore);
+    const notices = stderr.mock.calls.map(([chunk]) => String(chunk)).filter(line => line.includes("ignoring the store at"));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toContain(JSON.stringify(localStore));
+    expect(findPhrenPath()).toBe(homeStore);
+    expect(bootstrapPhrenDotEnv()).toBeNull();
+    expect(process.env.PHREN_WALK_UP_TEST).toBeUndefined();
+    expect(stderr.mock.calls.filter(([chunk]) => String(chunk).includes("ignoring the store at"))).toHaveLength(1);
+    stderr.mockRestore();
+    stdout.mockRestore();
+
+    expect(runCliSpawn(["store", "accept"]).exitCode).toBe(0);
+    expect(findPhrenPath()).toBe(localStore);
+    expect(bootstrapPhrenDotEnv()).toBe(path.join(localStore, ".env"));
+    expect(process.env.PHREN_WALK_UP_TEST).toBe("local");
+
+    vi.stubEnv("PHREN_PATH", homeStore);
+    expect(findPhrenPath()).toBe(homeStore);
+    expect(bootstrapPhrenDotEnv()).toBeNull();
+    vi.stubEnv("PHREN_PATH", undefined);
+
+    expect(runCliSpawn(["store", "forget", localStore]).exitCode).toBe(0);
+    expect(findPhrenPath()).toBe(homeStore);
+  });
+
+  it("accepts a newly initialized project-local store without a shared store", () => {
+    fs.writeFileSync(path.join(checkout, "AGENTS.md"), "# Project\n");
+    const result = runCliSpawn(["init", "--mode", "project-local", "--yes", "--mcp", "off"]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    process.chdir(path.join(checkout, "nested"));
+    expect(findPhrenPath()).toBe(localStore);
+  });
+
+  it("uses the current checkout's remote for its walk-up project", async () => {
+    initTestPhrenRoot(localStore, {
+      installMode: "project-local",
+      syncMode: "workspace-git",
+      workspaceRoot: checkout,
+      primaryProject: "checkout",
+    });
+    fs.mkdirSync(path.join(localStore, "checkout"));
+    const git = (...args: string[]) => execFileSync("git", ["-C", checkout, ...args], { stdio: "ignore" });
+    git("init");
+    git("remote", "add", "origin", "https://github.com/example/checkout.git");
+    setProjectConfigField(localStore, "checkout", "issues", "github.com/example/configured");
+    expect(runCliSpawn(["store", "accept", localStore]).exitCode).toBe(0);
+
+    process.chdir(path.join(checkout, "nested"));
+    expect(await repoForProject("checkout", localStore)).toBe("github.com/example/checkout");
   });
 });

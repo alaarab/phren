@@ -8,6 +8,15 @@ import { homeDir } from "./home-paths.js";
 import { PhrenError, isRecord, loadYamlDocument, RESERVED_PROJECT_DIR_NAMES } from "./phren-core.js";
 import { errorMessage, isValidProjectName, safeProjectPath } from "./utils.js";
 import { FINDINGS_FILENAME } from "./filenames.js";
+import {
+  findNearestPhrenPath,
+  findWalkUpCandidate,
+  isAcceptedWalkUpStore,
+  readWalkUpAllowlist,
+  ROOT_MANIFEST_FILENAME,
+  walkUpAllowlistPath,
+} from "./walk-up-store.js";
+import { withFileLock } from "./governance/locks.js";
 
 bootstrapPhrenDotEnv();
 
@@ -28,9 +37,7 @@ export interface InstallContext extends PhrenRootManifest {
   phrenPath: string;
 }
 
-export const ROOT_MANIFEST_FILENAME = "phren.root.yaml";
-
-export { homeDir };
+export { findNearestPhrenPath, homeDir, ROOT_MANIFEST_FILENAME };
 
 export function homePath(...parts: string[]): string {
   return path.join(homeDir(), ...parts);
@@ -224,55 +231,57 @@ function isPhrenRootCandidate(candidate: string): boolean {
   return hasRootManifest(candidate) || hasInstallMarkers(candidate);
 }
 
-export function findNearestPhrenPath(startDir: string = process.cwd()): string | null {
-  let current = path.resolve(startDir);
-  while (true) {
-    const localCandidate = path.join(current, ".phren");
-    // Only a manifest counts on the cwd walk. Loose install markers are
-    // enough for the user's own ~/.phren or an explicit PHREN_PATH, but a
-    // cloned repo could ship `.phren/global/` and become the store — with
-    // its `.env` loaded — just by being cd'd into.
-    if (hasRootManifest(localCandidate)) return localCandidate;
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
+export function acceptWalkUpStore(input?: string): string {
+  const candidate = input === undefined ? findWalkUpCandidate() : path.resolve(expandHomePath(input));
+  if (!candidate) throw new Error("No Phren store found above this folder.");
+  const resolved = fs.realpathSync(candidate);
+  if (!hasRootManifest(resolved)) throw new Error(`No Phren root manifest at ${resolved}`);
+  updateWalkUpAllowlist(stores => {
+    if (stores.has(resolved)) return false;
+    stores.add(resolved);
+    return true;
+  });
+  lazyPhrenPath = undefined;
+  return resolved;
+}
+
+export function forgetWalkUpStore(input: string): boolean {
+  const requested = path.resolve(expandHomePath(input));
+  let resolved = requested;
+  try { resolved = fs.realpathSync(requested); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  return null;
+  const removed = updateWalkUpAllowlist(stores => stores.delete(requested) || stores.delete(resolved));
+  lazyPhrenPath = undefined;
+  return removed;
+}
+
+function updateWalkUpAllowlist(update: (stores: Set<string>) => boolean): boolean {
+  const file = walkUpAllowlistPath();
+  ensurePrivateDir(path.dirname(file));
+  return withFileLock(file, () => {
+    const stores = new Set(readWalkUpAllowlist(file));
+    if (!update(stores)) return false;
+    atomicWriteText(file, JSON.stringify([...stores].sort(), null, 2) + "\n", { mode: 0o600 });
+    return true;
+  });
 }
 
 function sharedRootCandidate(): string {
   return homePath(".phren");
 }
 
-let cachedPhrenPath: string | null | undefined;
-let cachedPhrenPathKey: string | undefined;
-
 export function findPhrenPath(): string | null {
-  const cacheKey = [
-    ((process.env.PHREN_PATH) ?? ""),
-    process.env.HOME ?? "",
-    process.env.USERPROFILE ?? "",
-    process.cwd(),
-  ].join("|");
-  if (cachedPhrenPath !== undefined && cachedPhrenPathKey === cacheKey) return cachedPhrenPath;
-  cachedPhrenPathKey = cacheKey;
-
-  const envVal = (process.env.PHREN_PATH)?.trim();
+  const envVal = process.env.PHREN_PATH?.trim();
   if (envVal) {
     const resolved = path.resolve(expandHomePath(envVal));
-    cachedPhrenPath = isPhrenRootCandidate(resolved) ? resolved : null;
-    return cachedPhrenPath;
+    return isPhrenRootCandidate(resolved) ? resolved : null;
   }
-
   const nearest = findNearestPhrenPath();
-  if (nearest) {
-    cachedPhrenPath = nearest;
-    return nearest;
-  }
-
+  if (nearest) return nearest;
   const shared = sharedRootCandidate();
-  cachedPhrenPath = isPhrenRootCandidate(shared) ? shared : null;
-  return cachedPhrenPath;
+  return isPhrenRootCandidate(shared) ? shared : null;
 }
 
 export function ensurePhrenPath(): string {
@@ -285,13 +294,6 @@ export function ensurePhrenPath(): string {
     installMode: "shared",
     syncMode: "managed-git",
   });
-  cachedPhrenPath = defaultPath;
-  cachedPhrenPathKey = [
-    ((process.env.PHREN_PATH) ?? ""),
-    process.env.HOME ?? "",
-    process.env.USERPROFILE ?? "",
-    process.cwd(),
-  ].join("|");
   return defaultPath;
 }
 
@@ -778,14 +780,15 @@ export function computePhrenLiveStateToken(phrenPath: string): string {
   return parts.sort().join("|");
 }
 
-let lazyPhrenPath: { path: string; override: string | undefined } | undefined;
+let lazyPhrenPath: { path: string; override: string | undefined; walkUp: boolean } | undefined;
 
 export function getPhrenPath(): string {
   const override = process.env.PHREN_PATH;
-  if (!lazyPhrenPath || lazyPhrenPath.override !== override) {
+  if (!lazyPhrenPath || lazyPhrenPath.override !== override
+      || (lazyPhrenPath.walkUp && !isAcceptedWalkUpStore(lazyPhrenPath.path))) {
     const existing = findPhrenPath();
     if (!existing) throw new Error(`${PhrenError.NOT_FOUND}: phren root not found. Run 'phren init'.`);
-    lazyPhrenPath = { path: existing, override };
+    lazyPhrenPath = { path: existing, override, walkUp: !override?.trim() && existing !== sharedRootCandidate() };
   }
   return lazyPhrenPath.path;
 }

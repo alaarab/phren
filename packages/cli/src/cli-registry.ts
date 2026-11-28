@@ -207,7 +207,9 @@ const MAINTAIN_SUBCOMMANDS: Subcommand[] = [
 ];
 
 const STORE_SUBCOMMANDS: Subcommand[] = [
-  { name: "list", usage: "phren store list", summary: "List registered stores" },
+  { name: "list", usage: "phren store list", summary: "List registered and accepted stores" },
+  { name: "accept", usage: "phren store accept [path]", summary: "Accept a walk-up store on this computer" },
+  { name: "forget", usage: "phren store forget <path>", summary: "Revoke acceptance on this computer" },
   { name: "identity", usage: "phren store identity [--create]", summary: "Read or explicitly register this store's portable identity" },
   { name: "add", usage: "phren store add <name> --remote <url>", summary: "Add a team store" },
   { name: "remove", usage: "phren store remove <name>", summary: "Remove a store (local only)" },
