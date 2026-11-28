@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+
 ### Changed
 
 - Recurring schedules created with `phren schedule add` continue the same agent session by default. Use `--session new` to start fresh each time or `phren schedule update <project> <id> --session reuse|new` to change an existing schedule. (#970)
