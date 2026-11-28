@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Security
 
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
 - The Hook runs a schedule only after it was approved on that computer: schedules you create or edit from the phone, desktop or `phren schedule` there are approved automatically; one that arrives by store sync waits in the Inbox (`phren schedule approve`).
 
 ## [0.4.2] - 2026-11-28
