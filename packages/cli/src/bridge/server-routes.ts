@@ -166,6 +166,7 @@ export interface RouteContext {
 
 /** How long the overview waits for per-tab git and transcript reads; the phone gives up at 20 s. */
 export const OVERVIEW_ENRICH_BUDGET_MS = 5_000;
+const OVERVIEW_CHILD_STOP_WAIT_MS = 100;
 
 type StatusRow = { workspace: unknown; tab: unknown; status: unknown };
 /** How long activity sampling may spend resolving background work before it
@@ -426,12 +427,13 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
         const branch = await repositoryBranch(tab.cwd);
         if (!expired && branch !== undefined) tab.branch = branch;
       }),
-      // Each row uses its own Stop, independently of other rows' record reads
-      // and its own final-turn and dialog reads.
+      // Use the pane's Stop when ready. Fall back to transcript evidence if
+      // the record is slow so child counts still fit inside the overview budget.
       eachTab(async ({ group, tab }) => {
         const identity = identified(group, tab);
         if (!identity) return;
-        const record = await turnReads.get(tab);
+        const turnRead = turnReads.get(tab);
+        const record = turnRead && await within(OVERVIEW_CHILD_STOP_WAIT_MS, turnRead);
         if (expired) return;
         const children = await childActivity(identity.source, identity.session, record).catch(() => undefined);
         if (expired || !children) return;
