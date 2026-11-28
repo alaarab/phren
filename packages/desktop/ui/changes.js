@@ -356,11 +356,11 @@ export function openChanges(el, ctx) {
     } finally { state.busy = null; render(); }
   }
 
-  async function doPullRequest(draft, fields) {
-    if (state.busy) return;
+  async function doPullRequest(draft, fields, repository) {
+    if (state.busy || !repository) return;
     state.busy = "pr";
     try {
-      const body = scopeBody({ draft: !!draft, ...(fields || {}) });
+      const body = scopeBody({ draft: !!draft, ...fields, expectedRepository: repository });
       const res = await hookPost(computer, "/v1/git/pr", body);
       const t = hostTerms(res && res.host);
       if (res && res.ok && res.url) state.notice = { title: res.existing ? `This branch already has a ${t.long}` : `${capitalize(t.long)} opened`, message: res.url, url: res.url, site: t.name };
@@ -392,11 +392,11 @@ export function openChanges(el, ctx) {
   }
 
   async function checkout(request) {
-    if (state.busy) return;
+    if (state.busy || !request.repository) return;
     state.busy = "checkout"; state.confirm = null; render();
     try {
       const res = await hookPost(computer, "/v1/git/checkout", scopeBody({ branch: request.branch, ...(request.create ? { create: true } : {}),
-        ...(request.startPoint ? { startPoint: request.startPoint } : {}), ...(request.carry ? { carryChanges: true } : {}), expectedRepository: repo() }));
+        ...(request.startPoint ? { startPoint: request.startPoint } : {}), ...(request.carry ? { carryChanges: true } : {}), expectedRepository: request.repository }));
       if (res && res.ok === false) state.notice = { title: "Git refused the switch", message: res.output || "git switch failed." };
       else {
         state.landed = res.created ? `Created and switched to ${res.branch}` : `Switched to ${res.branch}`;
@@ -420,8 +420,9 @@ export function openChanges(el, ctx) {
     return (e && e.message) || String(e);
   }
 
-  function openBranchSheet(startPoint) {
-    state.sheet = { kind: "branch", name: startPoint ? localForRemote(startPoint) : "", startPoint: startPoint || null, error: "" };
+  function openBranchSheet(startPoint, repository) {
+    if (!repository) return;
+    state.sheet = { kind: "branch", repository, name: startPoint ? localForRemote(startPoint) : "", startPoint: startPoint || null, error: "" };
     render();
     el.querySelector(".chg-sheet input[data-key=name]")?.focus();
   }
@@ -471,9 +472,9 @@ export function openChanges(el, ctx) {
       b.title = act.kind === "pull" ? `Fast-forward ${s.branch} to ${s.upstream}` : `Fetch ${s.upstream ? s.upstream.split("/")[0] : "origin"} and update ahead/behind`;
       bar.appendChild(b);
     }
-    const nb = button("+ Branch", "chg-bb-btn", () => openBranchSheet(null));
+    const nb = button("+ Branch", "chg-bb-btn", () => openBranchSheet(null, s.repository));
     nb.title = "Create a branch here and switch to it";
-    nb.disabled = !!state.busy;
+    nb.disabled = !!state.busy || !s.repository;
     nb.dataset.act = "new-branch";
     bar.appendChild(nb);
     return bar;
@@ -826,7 +827,7 @@ export function openChanges(el, ctx) {
       if (existing) window.open(plan.pull.url, "_blank", "noopener");
       else if (plan.pull && plan.pull.open) openPrSheet(s);
     });
-    prBtn.disabled = !plan.pull || !!state.busy;
+    prBtn.disabled = !plan.pull || !!state.busy || (!existing && !s.repository);
     if (!plan.pull) prBtn.title = prReason(s, t.long);
     actions.appendChild(prBtn);
     foot.appendChild(actions);
@@ -841,7 +842,7 @@ export function openChanges(el, ctx) {
   }
 
   function openPrSheet(s) {
-    state.sheet = { title: "", body: "", base: s.defaultBranch || "main", head: s.branch || "" };
+    state.sheet = { title: "", body: "", repository: s.repository, base: s.defaultBranch || "main", head: s.branch || "" };
     render();
   }
 
@@ -1054,21 +1055,22 @@ export function openChanges(el, ctx) {
     row.appendChild(track);
     row.dataset.branch = b.name;
     const isCurrent = !isRemote && b.name === current;
+    const repository = state.branches?.repository ?? repo();
     if (isCurrent) row.title = `${b.name} is checked out`;
     else if (isRemote) row.title = `Check out ${b.name} as a local branch`;
     else row.title = `Switch to ${b.name}`;
     row.onclick = () => {
-      if (isCurrent) return;
+      if (isCurrent || !repository) return;
       if (isRemote) {
         const local = localForRemote(b.name);
         const exists = (state.branches?.local || []).some((l) => l.name === local);
-        state.confirm = exists ? { kind: "switch", branch: local } : { kind: "track", branch: local, startPoint: b.name };
-      } else state.confirm = { kind: "switch", branch: b.name };
+        state.confirm = exists ? { kind: "switch", branch: local, repository } : { kind: "track", branch: local, repository, startPoint: b.name };
+      } else state.confirm = { kind: "switch", branch: b.name, repository };
       render();
     };
     row.appendChild(icon("⧉", "Copy " + b.name, () => copy(b.name, b.name)));
     row.appendChild(icon("⟲", "History of " + b.name, () => { state.logRef = b.name; state.view = "history"; state.commit = null; refresh(); }));
-    if (!isRemote) row.appendChild(icon("+", "New branch from " + b.name, () => openBranchSheet(b.name)));
+    if (!isRemote && repository) row.appendChild(icon("+", "New branch from " + b.name, () => openBranchSheet(b.name, repository)));
     return row;
   }
 
@@ -1080,10 +1082,10 @@ export function openChanges(el, ctx) {
       row.appendChild(button("Switch with changes", "chg-btn commit", () => checkout({ ...c.request, carry: true })));
     } else if (c.kind === "track") {
       row.appendChild(span("", `Check out ${c.startPoint} as ${c.branch}, tracking it?`));
-      row.appendChild(button("Check out", "chg-btn commit", () => checkout({ branch: c.branch, create: true, startPoint: c.startPoint })));
+      row.appendChild(button("Check out", "chg-btn commit", () => checkout({ branch: c.branch, repository: c.repository, create: true, startPoint: c.startPoint })));
     } else {
       row.appendChild(span("", `Switch to ${c.branch}?`));
-      row.appendChild(button("Switch", "chg-btn commit", () => checkout({ branch: c.branch })));
+      row.appendChild(button("Switch", "chg-btn commit", () => checkout({ branch: c.branch, repository: c.repository })));
     }
     row.appendChild(button("Cancel", "chg-btn stage", () => { state.confirm = null; render(); }));
     return row;
@@ -1143,7 +1145,7 @@ export function openChanges(el, ctx) {
     const line = account && account.user ? `@${account.user}${via ? ` · ${via}` : ""}` : via;
     if (line || (account && account.source === "file")) {
       const sub = div("chg-host-sub", line);
-      if (account && account.source === "file") { const out = button("Disconnect", "chg-host-link", () => doConnect("", { ...host })); sub.appendChild(out); }
+      if (account?.source === "file" && res.repository) { const out = button("Disconnect", "chg-host-link", () => doConnect("", { ...host }, res.repository)); sub.appendChild(out); }
       who.appendChild(sub);
     }
     bar.appendChild(who);
@@ -1152,7 +1154,7 @@ export function openChanges(el, ctx) {
   }
 
   function renderConnect(res) {
-    const c = state.connect || (state.connect = { token: "", error: "", host: { ...res.host } });
+    const c = state.connect || (state.connect = { token: "", error: "", host: { ...res.host }, repository: res.repository });
     // A refresh may replace state.pulls before it finishes. Keep a typed token
     // bound to the destination the visible card told the owner about.
     if (!c.token && state.busy !== "connect") c.host = { ...res.host };
@@ -1183,9 +1185,11 @@ export function openChanges(el, ctx) {
     input.type = "password"; input.className = "chg-connect-input"; input.placeholder = host.kind === "gitlab" ? "glpat-…" : "gbp_…";
     input.autocomplete = "off"; input.spellcheck = false; input.value = c.token;
     input.oninput = () => { c.token = input.value; c.error = ""; };
-    input.onkeydown = (e) => { if (e.key === "Enter") doConnect(c.token, host); };
+    input.onkeydown = (e) => { if (e.key === "Enter") doConnect(c.token, host, c.repository); };
     twoBody.appendChild(input);
-    twoBody.appendChild(button(state.busy === "connect" ? "Checking…" : "Connect", "chg-btn commit", () => doConnect(c.token, host)));
+    const connect = button(state.busy === "connect" ? "Checking…" : "Connect", "chg-btn commit", () => doConnect(c.token, host, c.repository));
+    connect.disabled = !c.repository || !!state.busy;
+    twoBody.appendChild(connect);
     steps.appendChild(two);
     card.appendChild(steps);
     if (c.error) card.appendChild(div("chg-error", c.error));
@@ -1193,11 +1197,11 @@ export function openChanges(el, ctx) {
     return card;
   }
 
-  async function doConnect(token, host) {
-    if (state.busy) return;
+  async function doConnect(token, host, repository) {
+    if (state.busy || !repository) return;
     state.busy = "connect"; render();
     try {
-      const res = await hookPost(computer, "/v1/git/host-token", scopeBody({ token: String(token || "").trim(), expectedRepository: repo(), expectedHost: host.apiHost ?? host.domain }));
+      const res = await hookPost(computer, "/v1/git/host-token", scopeBody({ token: String(token || "").trim(), expectedRepository: repository, expectedHost: host.apiHost ?? host.domain }));
       if (res && res.ok) {
         state.connect = null;
         toast(res.disconnected ? `Disconnected ${res.domain}` : `Connected${res.user ? ` as @${res.user}` : ""}`);
@@ -1372,21 +1376,22 @@ export function openChanges(el, ctx) {
   function renderMergeBar(p, host, avail) {
     const m = state.merge && state.merge.number === p.number ? state.merge : (state.merge = { number: p.number, method: mergeMethods(host)[0][0], confirm: false });
     const bar = div("chg-merge");
-    if (!avail.enabled) { bar.appendChild(div("chg-log-meta", avail.why)); return bar; }
+    const repository = state.pulls?.repository;
+    if (!avail.enabled || !repository) { bar.appendChild(div("chg-log-meta", avail.why || "Refresh to identify the checkout.")); return bar; }
     const methodLabel = (mergeMethods(host).find(([k]) => k === m.method) || [, "Merge"])[1];
     if (m.confirm) {
       const sha = p.headSha ? p.headSha.slice(0, 7) : "";
       bar.appendChild(div("chg-merge-ask", `${methodLabel} ${terms().ref}${p.number}${sha ? ` at ${sha}` : ""} into ${p.base || "its base"}?`));
       const row = div("chg-merge-row");
       row.appendChild(button("Cancel", "chg-btn stage", () => { m.confirm = false; render(); }));
-      row.appendChild(button(state.busy === "merge" ? "Merging…" : "Confirm merge", "chg-btn merge", () => doMerge(p)));
+      row.appendChild(button(state.busy === "merge" ? "Merging…" : "Confirm merge", "chg-btn merge", () => doMerge(p, repository)));
       bar.appendChild(row);
       return bar;
     }
-    if (isArmed(computer, repo(), p.number)) {
+    if (isArmed(computer, repository, p.number)) {
       const row = div("chg-merge-row");
       row.appendChild(div("chg-merge-armed", `${methodLabel} when checks pass`));
-      row.appendChild(button("Cancel", "chg-btn stage", () => disarmMerge(computer, repo(), p.number)));
+      row.appendChild(button("Cancel", "chg-btn stage", () => disarmMerge(computer, repository, p.number)));
       bar.appendChild(row);
       bar.appendChild(div("chg-log-meta", "While this app is open. New commits or a failing check cancel it."));
       return bar;
@@ -1401,7 +1406,7 @@ export function openChanges(el, ctx) {
     bar.appendChild(row);
     if (!avail.ready && p.checks !== "failing" && state.pulls?.current?.number === p.number) {
       bar.appendChild(button("Merge when checks pass", "chg-btn stage chg-merge-later", () => armMerge({
-        computer, scope: scopeBody(), number: p.number, method: m.method, headSha: p.headSha, repository: repo(),
+        computer, scope: scopeBody(), number: p.number, method: m.method, headSha: p.headSha, repository,
         ref: terms().ref, title: p.title || "", project: projectOf(ctx.child),
       })));
     }
@@ -1409,12 +1414,12 @@ export function openChanges(el, ctx) {
     return bar;
   }
 
-  async function doMerge(p) {
-    if (state.busy) return;
+  async function doMerge(p, repository) {
+    if (state.busy || !repository) return;
     state.busy = "merge"; render();
     const m = state.merge;
     try {
-      const res = await hookPost(computer, "/v1/git/pr/merge", scopeBody({ number: p.number, method: m.method, ...(p.headSha ? { expectedHeadSha: p.headSha } : {}), expectedRepository: repo() }));
+      const res = await hookPost(computer, "/v1/git/pr/merge", scopeBody({ number: p.number, method: m.method, ...(p.headSha ? { expectedHeadSha: p.headSha } : {}), expectedRepository: repository }));
       if (res && res.ok) { state.merge = null; noteOwnAction({ number: p.number, url: p.url, project: projectOf(ctx.child) }); toast(`Merged ${terms().ref}${p.number}`); state.landed = `merged-${p.number}`; }
       else state.notice = { title: res && res.reason === "blocked" ? `${terms().ref}${p.number} can't be merged yet` : "The merge was refused", message: (res && res.message) || "The host refused the merge." };
       m.confirm = false;
@@ -1540,7 +1545,7 @@ export function openChanges(el, ctx) {
   function submitPr(card, draft) {
     const fields = { title: "", body: "", base: "", head: (state.sheet && state.sheet.head) || "" };
     for (const el of card.querySelectorAll("[data-key]")) fields[el.dataset.key] = el.value;
-    doPullRequest(draft, fields);
+    doPullRequest(draft, fields, state.sheet?.repository);
   }
 
   function renderBranchSheet(sheet) {
@@ -1557,7 +1562,7 @@ export function openChanges(el, ctx) {
       problem.textContent = why || s.error || "";
       create.disabled = !s.name || !!why || !!state.busy;
     };
-    const submit = () => { check(); if (!create.disabled) { s.error = ""; checkout({ branch: s.name, create: true, startPoint: s.startPoint || undefined }); } };
+    const submit = () => { check(); if (!create.disabled) { s.error = ""; checkout({ branch: s.name, repository: s.repository, create: true, startPoint: s.startPoint || undefined }); } };
     input.addEventListener("input", () => { s.error = ""; check(); });
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); if (e.key === "Escape") { state.sheet = null; render(); } });
     card.appendChild(field);

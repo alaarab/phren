@@ -174,7 +174,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
         additions: files.reduce((n, f) => n + Number(f.additions), 0), deletions: files.reduce((n, f) => n + Number(f.deletions), 0), truncated: false });
     },
     "POST /v1/git/branches": () => ok({
-      current: branch,
+      current: branch, repository: "/Users/you/phren",
       local: [...branches.entries()].map(([name, t]) => ({ name, ...(t.upstream ? { upstream: t.upstream } : {}), ahead: t.ahead, behind: t.behind, date: ago(name === "main" ? 2 : 30) })),
       remote: [{ name: "origin/main", date: ago(2) }, { name: "origin/feat/login", date: ago(30) }, { name: "origin/agent/parser", date: ago(5) }],
     }),
@@ -212,15 +212,19 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       gitlabConnected = true;
       return ok({ ok: true, user: "sam", kind: "gitlab", domain: host.domain, host });
     },
+    "POST /v1/git/pr": (_req, body) => {
+      record("pr", body);
+      return ok({ ok: true, host, url: "https://github.com/sam/phren/pull/50" });
+    },
     "POST /v1/git/pr/merge": (_req, body) => {
       record("pr/merge", body);
       if (options.host === "gitlab") { gitlabMerged = true; return ok({ ok: true, number: 12, method: (body as { method?: string }).method, state: "MERGED", host }); }
       return ok({ ok: false, reason: "blocked", message: "Required status check \"unit (ubuntu)\" is failing.", host });
     },
     "POST /v1/git/pulls": () => options.host === "gitlab" ? ok(!gitlabConnected ? {
-      available: false, reason: "auth", message: "Phren has no GitLab token for gitlab.example.com.", pulls: [], current: null, branch, host,
+      available: false, reason: "auth", message: "Phren has no GitLab token for gitlab.example.com.", pulls: [], current: null, branch, host, repository: "/Users/you/phren",
     } : {
-      available: true, branch, host, account: { source: "file", user: "sam" },
+      available: true, branch, host, repository: "/Users/you/phren", account: { source: "file", user: "sam" },
       pulls: gitlabMerged ? [] : [{ number: 12, title: "Login: keep the signed-in user", head: branch, base: "main", author: "sam", url: "https://gitlab.example.com/team/phren/-/merge_requests/12", draft: false, state: "OPEN", updated: ago(2) }],
       current: {
         number: 12, title: "Login: keep the signed-in user", url: "https://gitlab.example.com/team/phren/-/merge_requests/12", head: branch, base: "main", author: "sam",
@@ -237,7 +241,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
         }),
       },
     }) : ok({
-      available: true, branch, host,
+      available: true, branch, host, repository: "/Users/you/phren",
       pulls: [
         { number: 42, title: "Login: keep the signed-in user", head: "feat/login", base: "main", author: "sam", url: "https://github.com/sam/phren/pull/42", draft: false, state: "OPEN", updated: ago(1) },
         { number: 37, title: "Draft: parser rewrite", head: "agent/parser", base: "main", author: "codex", url: "https://github.com/sam/phren/pull/37", draft: true, state: "OPEN", updated: ago(5) },

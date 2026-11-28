@@ -65,7 +65,7 @@ function changeSummary(old, fresh) {
 function readPreview(value) {
   const p = {...value,dirty:value?.dirty || [],untracked:value?.untracked || 0,submodules:value?.submodules || [],sessions:value?.sessions || []};
   const size = text => typeof text === 'string' ? new TextEncoder().encode(text).length : Infinity;
-  if (!p.token || size(p.token)>4096 || !p.path || size(p.path)>4096 || (p.branch != null && size(p.branch)>1000)
+  if ((p.repository != null && (!p.repository || size(p.repository)>4096)) || !p.token || size(p.token)>4096 || !p.path || size(p.path)>4096 || (p.branch != null && size(p.branch)>1000)
       || !Array.isArray(p.dirty) || p.dirty.length>500 || p.dirty.some(path => !path || size(path)>4096 || path.includes('\0'))
       || !Number.isInteger(p.untracked) || p.untracked<0 || !Array.isArray(p.submodules) || p.submodules.length>100
       || p.submodules.some(s => !s.path || size(s.path)>4096 || !Number.isInteger(s.unpushedCommits) || s.unpushedCommits<0)
@@ -101,7 +101,7 @@ export function removalSheet(computer, target, w, done, onClose = () => {}) {
     if (busy || !preview?.removable || !preview.token || preview.sessions?.length) return;
     busy = true; draw();
     try {
-      const res = await hookPost(computer,'/v1/git/worktrees/remove',{...body,token:preview.token});
+      const res = await hookPost(computer,'/v1/git/worktrees/remove',{...body,token:preview.token,expectedRepository:preview.repository});
       if (res.removed !== true) throw new Error(res.error || 'The computer did not confirm the checkout was removed.');
       sheet.remove(); onClose(); done();
     } catch (e) {

@@ -318,7 +318,17 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
   await expect(page.locator(".chg-confirm")).toContainText("Check out origin/agent/parser as agent/parser");
   await page.locator(".chg-confirm").getByRole("button", { name: "Check out" }).click();
   await expect(page.locator(".chg-branchbar")).toContainText("agent/parser");
-  expect(git.calls.filter((c) => c.route === "checkout").at(-1)?.body).toMatchObject({ branch: "agent/parser", create: true, startPoint: "origin/agent/parser" });
+  expect(git.calls.filter((c) => c.route === "checkout").at(-1)?.body).toMatchObject({
+    branch: "agent/parser", create: true, startPoint: "origin/agent/parser", expectedRepository: "/Users/you/phren",
+  });
+
+  await page.locator('.chg-seg[data-view="changes"]').click();
+  await page.getByRole("button", { name: "Create PR", exact: true }).click();
+  await page.getByRole("button", { name: "Open as draft", exact: true }).click();
+  await expect(page.locator(".chg-notice")).toContainText("Pull request opened");
+  expect(git.calls.find((c) => c.route === "pr")?.body).toMatchObject({
+    draft: true, expectedRepository: "/Users/you/phren", head: "agent/parser",
+  });
 });
 
 test("the Session view lists what this agent changed, edit by edit", async ({ page }) => {

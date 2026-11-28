@@ -675,9 +675,10 @@ read reports `available: false`, `reason: "auth"` for GitLab or gitboy, it shows
 Connect only when `store.capabilities(computer).projectHostToken` is true.
 The project sheet shows the displayed host domain and “Sends the token to <api host>”, links to the same token page
 as Changes and accepts a password field, clearing it on submission or close.
-`project-host-token.js` exports `projectHostTokenRequest(project, host, token)`,
-`connectProjectHost(computer, project, host, token)` and `hostTokenError(error)`.
-Connect posts `{ token, expectedHost: host.apiHost ?? host.domain }` to
+`project-host-token.js` exports `projectHostTokenRequest(project, host, repository, token)`,
+`connectProjectHost(computer, project, host, repository, token)` and `hostTokenError(error)`.
+Connect posts the displayed checkout as `expectedRepository` with the token and
+the displayed host as `expectedHost` to
 `/v1/projects/:project/git/host-token` on the selected computer, without a pane.
 Success refreshes the Code block; `host-changed` says "The project's remote
 changed. Reopen to review the new host." and disables retry in that sheet.
@@ -1015,7 +1016,8 @@ only enabled for non-main rows with `worktreeRemove`; older Hooks show a disable
 control with an update reason. Its dialog reads
 `POST /v1/git/worktrees/remove/preview {server,pane,worktree}`, shows the phone's
 loss warnings and open sessions, and confirms through
-`POST /v1/git/worktrees/remove {...,token}`. Missing permission/token and open
+`POST /v1/git/worktrees/remove {...,token,expectedRepository}` with the checkout
+from the preview. Missing permission/token and open
 sessions block confirmation. A `409 worktree-changed` replaces the preview and
 requires another confirmation; a successful result must say `removed:true`.
 Refresh rereads the preview. The branch stays. No Hook changes or route stubs.
