@@ -9,9 +9,6 @@ import { afterEach, expect, it, vi } from "vitest";
 // Only terminal identity is supplied: checkout resolution and all Git operations
 // use real linked worktrees through the same route the phone calls.
 const pane = vi.hoisted(() => ({ cwd: "", foreground_cwd: "" }));
-const policy = vi.hoisted(() => ({ required: false }));
-vi.mock("./git-write-policy.js", async original => ({ ...await original<object>(),
-  get EXPECTED_REPOSITORY_REQUIRED() { return policy.required; } }));
 vi.mock("./herdr.js", async original => ({ ...await original<object>(), validateTarget: async () => pane }));
 vi.mock("./health.js", async original => ({ ...await original<object>(), healthDetails: async () => ({ product: "phren-hook" }) }));
 import { paneRoute, type PaneRouteContext } from "./server-pane-routes.js";
@@ -21,7 +18,7 @@ import { gitStatus } from "./git.js";
 const exec = promisify(execFile);
 let base: string | undefined;
 afterEach(async () => {
-  policy.required = false; vi.restoreAllMocks();
+  vi.restoreAllMocks();
   if (base) await rm(base, { recursive: true, force: true }); base = undefined;
 });
 const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "claude", session: "11111111-1111-4111-8111-111111111111" };
@@ -64,9 +61,6 @@ it("refuses all writes after the pane moves, then stages only the refreshed chec
   await expect(route("stage", { expectedRepository: refreshed.repository, paths: ["file.txt"] })).resolves.toEqual({ ok: true });
   expect((await git(worker, "diff", "--cached", "--name-only")).trim()).toBe("file.txt");
   expect(await git(root, "diff", "--cached", "--name-only")).toBe("");
-  // Older callers remain compatible when the optional guard is absent.
-  await expect(route("unstage", { paths: ["file.txt"] })).resolves.toEqual({ ok: true });
-  expect(await git(worker, "diff", "--cached", "--name-only")).toBe("");
 }, process.platform === "win32" ? 60_000 : 15_000);
 
 function client() {
@@ -82,47 +76,46 @@ function client() {
   };
 }
 
+const repositoryRequired = {
+  status: 400,
+  body: { error: "This app is too old to change Git safely. Update it.", code: "expected-repository-required" },
+};
+
 it.each([
-  ["stage", {}], ["unstage", {}], ["discard", {}], ["commit", {}], ["push", {}], ["pr", {}],
-  ["pr/merge", {}], ["host-token", {}], ["checkout", {}], ["checkout", { create: true }],
-  ["fetch", {}], ["pull", {}], ["apply", {}],
-])("rejects %s without expectedRepository when the release switch is on (%j)", async (action, data) => {
-  policy.required = true;
+  "unstage", "discard", "commit", "push", "pr", "pr/merge", "host-token", "checkout", "fetch", "pull", "apply",
+  "checkpoints/preview", "checkpoints/restore",
+])("rejects %s without expectedRepository", async action => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  expect(await client()(action as string, data as Record<string, unknown>)).toEqual({ status: 400,
-    body: { error: "This app is too old to change Git safely. Update it.", code: "expected-repository-required" } });
+  expect(await client()(action)).toEqual(repositoryRequired);
 });
 
-it("keeps older writes working, warns once per client and route, and reports every omission for this Hook run", async () => {
-  const { root, git } = await checkout();
-  await writeFile(path.join(root, "file.txt"), "edit\n");
+it("refuses staging before the index changes and reports missing repositories in health", async () => {
+  const { worker, git } = await checkout();
+  pane.cwd = pane.foreground_cwd = worker;
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const send = client(), headers = { "x-phren-client": "ios", "x-phren-app-version": "0.1.0", "user-agent": "Phren/0.1.0" };
   const stage = { paths: ["file.txt"] };
-  for (let i = 0; i < 3; i++) expect(await send("stage", stage, headers)).toEqual({ status: 200, body: { ok: true } });
-  expect((await git(root, "diff", "--cached", "--name-only")).trim()).toBe("file.txt");
+  for (let i = 0; i < 2; i++) expect(await send("stage", stage, headers)).toEqual(repositoryRequired);
+  expect(await git(worker, "diff", "--cached", "--name-only")).toBe("");
   expect(warn).toHaveBeenCalledTimes(1);
   expect(warn.mock.calls[0][0]).toContain("/v1/git/stage");
-  expect(warn.mock.calls[0][0]).toContain("ios / 0.1.0 / Phren/0.1.0");
-  for (let i = 0; i < 2; i++) expect(await send("unstage", stage, headers)).toEqual({ status: 200, body: { ok: true } });
-  expect(await git(root, "diff", "--cached", "--name-only")).toBe("");
-  expect(warn).toHaveBeenCalledTimes(2);
-  expect(await send("stage", stage, { "x-phren-client": "desktop" })).toEqual({ status: 200, body: { ok: true } });
-  expect(warn).toHaveBeenCalledTimes(3);
-  expect(await send("unstage", stage)).toEqual({ status: 200, body: { ok: true } });
-  expect(warn).toHaveBeenCalledTimes(4);
   expect((await send("/v1/health/details", {}, {}, "GET")).body.gitWrites).toEqual([
-    { client: "ios / 0.1.0 / Phren/0.1.0", count: 5, warning: "5 git writes without expectedRepository from ios / 0.1.0 / Phren/0.1.0" },
-    { client: "desktop", count: 1, warning: "1 git writes without expectedRepository from desktop" },
-    { client: "unknown client", count: 1, warning: "1 git writes without expectedRepository from unknown client" },
+    { client: "ios / 0.1.0 / Phren/0.1.0", count: 2, warning: "2 git writes without expectedRepository from ios / 0.1.0 / Phren/0.1.0" },
   ]);
-  policy.required = true;
-  expect((await send("status")).status).toBe(200);
-  expect(await send("stage", { ...stage, expectedRepository: root }, headers)).toEqual({ status: 200, body: { ok: true } });
-  expect(warn).toHaveBeenCalledTimes(4);
-  policy.required = false;
-  const restarted = client();
-  expect((await restarted("/v1/health/details", {}, {}, "GET")).body.gitWrites).toEqual([]);
-  expect(await restarted("stage", stage, headers)).toEqual({ status: 200, body: { ok: true } });
-  expect(warn).toHaveBeenCalledTimes(5);
+  expect(await send("stage", { ...stage, expectedRepository: worker }, headers)).toEqual({ status: 200, body: { ok: true } });
+  expect((await git(worker, "diff", "--cached", "--name-only")).trim()).toBe("file.txt");
+  expect((await client()("/v1/health/details", {}, {}, "GET")).body.gitWrites).toEqual([]);
+}, process.platform === "win32" ? 60_000 : 15_000);
+
+it("lists checkpoints without expectedRepository or write diagnostics and still refuses peers", async () => {
+  const { worker } = await checkout();
+  pane.cwd = pane.foreground_cwd = worker;
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const send = client();
+  expect(await send("checkpoints")).toMatchObject({
+    status: 200, body: { state: "ready", repository: worker, checkpoints: [] },
+  });
+  expect((await send("checkpoints", {}, { "x-phren-origin": "peer" })).status).toBe(403);
+  expect((await send("/v1/health/details", {}, {}, "GET")).body.gitWrites).toEqual([]);
+  expect(warn).not.toHaveBeenCalled();
 }, process.platform === "win32" ? 60_000 : 15_000);

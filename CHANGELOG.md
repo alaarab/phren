@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+
 ### Changed
 
 - The npm release workflow supports trusted publishing and keeps the token fallback during setup. It verifies that each exact package version installs before continuing, and resumes partial releases from the same commit. (#974)
