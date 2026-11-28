@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Changed
 
+- Recurring schedules created with `phren schedule add` continue the same agent session by default. Use `--session new` to start fresh each time or `phren schedule update <project> <id> --session reuse|new` to change an existing schedule. (#970)
 - The npm release workflow supports trusted publishing and keeps the token fallback during setup. It verifies that each exact package version installs before continuing, and resumes partial releases from the same commit. (#974)
 
 ## [0.4.2] - 2026-11-28
