@@ -2,11 +2,12 @@ import { readFile } from "node:fs/promises";
 import { serve } from "./server.js";
 import { dispatch, health } from "./transport.js";
 import { install, rollback, uninstall } from "./install.js";
-import { servers } from "./herdr.js";
+import { servers, serversStrict, sharedSnapshot } from "./herdr.js";
+import { hookRequest } from "./client.js";
 import { describeTerminal, terminalHealth } from "./health.js";
 import { agentHook } from "./agent-hooks.js";
 import { askpass } from "./sudo.js";
-import { object, provider, socketPath, type Json } from "./protocol.js";
+import { object, objects, provider, socketPath, type Json } from "./protocol.js";
 import { apnsSetupSteps } from "./push.js";
 import { speechKeyFile, speechKeyStatus, writeSpeechKey } from "./speech-key.js";
 import { gitHostsFile, listHostTokens, writeHostToken } from "./git-host-auth.js";
@@ -238,6 +239,16 @@ export async function runBridge(args: string[], version: string): Promise<number
     case "uninstall": await uninstall(); break;
     case "rollback": await rollback(); break;
     case "status": console.log(JSON.stringify(await health(), null, 2)); break;
+    case "busy": {
+      if (args.length !== 1) throw new Error("Usage: phren bridge busy");
+      const [response, live] = await Promise.all([hookRequest("/v1/resources", undefined, undefined, 3_000), serversStrict()]);
+      const resources = object(response.resources);
+      if (!resources.pressure || typeof resources.level !== "string") throw new Error("Phren Hook did not report machine pressure.");
+      const snapshots = await Promise.all(live.map(server => sharedSnapshot(String(server.session))));
+      const working = snapshots.some(snapshot => objects(snapshot.panes).some(pane => pane.agent && pane.agent_status === "working"));
+      console.log(JSON.stringify({ working, pressure: resources.pressure, level: resources.level }));
+      break;
+    }
     case "doctor": {
       const helper = await health(), muxes = await servers(), terminal = await terminalHealth();
       const push = approvalPushCheck(helper), speech = await speechKeyStatus(), voice = await resolveSpeechVoice().catch(() => undefined), model = await resolveSpeechModel(), region = await resolveSpeechRegion();
@@ -254,7 +265,7 @@ export async function runBridge(args: string[], version: string): Promise<number
       if (push.warning) console.error(`warning: ${push.warning}`);
       break;
     }
-    default: throw new Error("Usage: phren bridge <install|status|doctor|usage|update|rollback|uninstall|enroll-computer|accounts|discover|link|fanouts archive|git-host|git-credential|speech-key set|speech-voice|speech-model|speech-region>");
+    default: throw new Error("Usage: phren bridge <install|status|busy|doctor|usage|update|rollback|uninstall|enroll-computer|accounts|discover|link|fanouts archive|git-host|git-credential|speech-key set|speech-voice|speech-model|speech-region>");
   }
   return 0;
 }

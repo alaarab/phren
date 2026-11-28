@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- `phren bridge busy` reports interactive agent activity and machine pressure for a runner on the same computer. (#788)
+
 ### Security
 
 - Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.

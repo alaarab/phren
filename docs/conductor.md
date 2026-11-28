@@ -14,6 +14,18 @@ phren bridge update
 Restart Hook and MCP after enabling the module. Full MCP exposes these tools;
 core MCP reaches them through `phren_admin`.
 
+## Local CI runner activity
+
+Run `phren bridge busy` on the Hook computer under the same local account.
+It reads machine pressure from the Hook's private socket and checks the
+local terminal servers for working agent sessions. No forge or pairing
+credentials are needed.
+
+The command prints JSON with `working` (whether any interactive agent is
+working), `pressure` (the Hook's CPU, memory, disk, and overall values),
+and `level` (`ok`, `busy`, or `stressed`). A failed probe exits nonzero.
+A CI runner can poll every 30 seconds and defer work when `working` is true.
+
 ## Enroll computers
 
 The Hook connects only to peers already configured in its private
