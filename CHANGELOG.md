@@ -5,10 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-11-28
+
 ### Fixed
 
 - Claude and Codex launches from the owner's phone pretrust the resolved folder the owner chose, so startup can get past the harness's folder-trust screen. `PHREN_PRETRUST=off` still disables this.
-- Treat `tasks` as a retired module name in `.config/modules.yaml`: it is ignored without the "unknown module" warning, and every write by phren drops it, so computers still on 0.3.x can no longer bring the warning back.
 - Store sync keeps the newest dream last-run marker and takes the upstream version or deletion of conflicting retired `tasks.md` files. It logs the retired-file resolutions once per merge.
 - Doctor and the owner inbox report unresolved store conflicts while automatic sync keeps retrying. The inbox item closes when the store integrates the upstream changes.
 
@@ -16,6 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Treat `tasks` as a retired module name in `.config/modules.yaml`: it is ignored without the "unknown module" warning, and every write by phren drops it, so computers still on 0.3.x can no longer bring the warning back.
 - Publish `@phren/code` 0.2.15 to npm: its package now names the repository, which npm's provenance check requires, so the 0.4.0 release stopped before it.
 
 ## [0.4.0] - 2026-11-28
