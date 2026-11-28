@@ -2052,7 +2052,7 @@ Opening a directory does not collect diff statistics or upstream history.
 id) and optional `server` and `pane`, or the full session target. It resolves
 the id exactly as the listing does, against the requesting pane's repository,
 and only a linked worktree qualifies: the main checkout and the pane's own
-checkout answer 409 `worktree-not-removable`. The reply is `{token, path,
+checkout answer 409 `worktree-not-removable`. The reply is `{token, repository, path,
 branch, dirty, untracked, submodules, sessions, removable, reason?}`. `dirty`
 lists up to 50 changed paths (rename pairs count once), `untracked` counts the
 untracked paths Git reports (a collapsed directory once), and `submodules` is `[{path, unpushedCommits}]` for
@@ -2065,9 +2065,10 @@ false` with `reason: "initialized-submodules"` because Git refuses that removal
 without force, which a clean worktree never gets. `token` is an opaque digest
 of that exact preview state.
 
-`POST /v1/git/worktrees/remove` takes the same `worktree` plus `token`. Hook
-recomputes the preview: a different token answers 409 `worktree-changed` with
-`preview: {…new preview}` and removes nothing. A matching token runs `git
+`POST /v1/git/worktrees/remove` takes the same `worktree`, `token`, and the preview's
+absolute `repository` as `expectedRepository`. The Hook verifies the checkout
+and recomputes the preview. A different token answers 409 `worktree-changed`
+with `preview: {…new preview}` and leaves the checkout in place. A matching token runs `git
 worktree remove`, with `--force` only when the preview showed dirty or
 untracked files, and answers `{removed: true, branch}`. It never deletes the
 branch. A live session in the worktree, a locked worktree, or a clean worktree
@@ -2202,8 +2203,8 @@ filesystem path or Git ref is accepted.
 | Route | Additional request fields | Success response (HTTP 200) |
 | --- | --- | --- |
 | `/v1/git/checkpoints` | none | `{state: "ready", repository, limit: 50, checkpoints: [...], skippedCaptures: [...]}`, newest first; or `{state: "not-isolated", limit: 50, checkpoints: []}` outside a linked worktree. |
-| `/v1/git/checkpoints/preview` | `checkpointId` (UUID string) | `{state: "ready", repository, checkpointId, files: [{path, status}], token}`. `status` is `A` (would create), `M` (would replace bytes, mode or type), or `D` (would delete), relative to the **current** working tree. Renames appear as delete/add. `files: []` means no change. |
-| `/v1/git/checkpoints/restore` | `checkpointId`, `token` (the opaque preview string) | `{ok: true, checkpointId, recoveryId, files: [{path, status}]}`. `recoveryId` identifies the pre-restore tree, for Undo restore. |
+| `/v1/git/checkpoints/preview` | `checkpointId` (UUID string), `expectedRepository` | `{state: "ready", repository, checkpointId, files: [{path, status}], token}`. `status` is `A` (would create), `M` (would replace bytes, mode or type), or `D` (would delete), relative to the **current** working tree. Renames appear as delete/add. `files: []` means no change. |
+| `/v1/git/checkpoints/restore` | `checkpointId`, `token` (the opaque preview string), `expectedRepository` | `{ok: true, checkpointId, recoveryId, files: [{path, status}]}`. `recoveryId` identifies the pre-restore tree, for Undo restore. |
 
 Every checkpoint row has these required fields:
 
@@ -2308,8 +2309,8 @@ stderr interleaved, at most 64 KiB). Input errors are ordinary 400/409 errors.
 | --- | --- | --- |
 | `POST /v1/git/show` | `sha` (4 to 64 hex characters) | `{sha, short, subject, body, author, authorEmail, date, committer, committed, parents, refs, files, totalFiles, additions, deletions, truncated}`. Each file is `{path, oldPath?, status, additions, deletions, binary, countsComplete, sections: [{id, kind: "commit", binary, loadState, patch, truncated}]}`, compared with the first parent (the empty tree for a root commit), renames detected. At most 300 files carry a patch, 200 KB per file and 1 MB in all; past that `truncated` is true. An unknown commit is 404. |
 | `POST /v1/git/checkout` | `branch`, `create?: true`, `startPoint?`, `carryChanges?: true` | `{ok, branch, previous, changed, created?, upstream?, carried?}` through `git switch --no-guess`. With `create`, a new branch from `startPoint` (a local or remote-tracking branch; a remote one becomes its upstream) or HEAD; 409 `git-branch-exists` when it exists. Without it, an existing local branch; 404 otherwise. Uncommitted tracked edits are 409 `git-dirty` (with `changes`) unless `carryChanges` is true, and Git still refuses anything it would overwrite (`{ok: false, output}`). |
-| `POST /v1/git/fetch` | none | `{ok, remote, output?}`. `git fetch --prune --no-tags` of the current branch's upstream remote, else `origin`; 409 `git-no-remote` without one. |
-| `POST /v1/git/pull` | none | `{ok, branch, upstream, commits, output?}`. `git pull --ff-only --no-rebase` from the upstream; `commits` is how many arrived. A branch without an upstream or a detached HEAD is 409; a diverged branch is Git's refusal as `{ok: false, output}`. Never a merge commit or a rebase. |
+| `POST /v1/git/fetch` | `expectedRepository` | `{ok, remote, output?}`. `git fetch --prune --no-tags` of the current branch's upstream remote, else `origin`; 409 `git-no-remote` without one. |
+| `POST /v1/git/pull` | `expectedRepository` | `{ok, branch, upstream, commits, output?}`. `git pull --ff-only --no-rebase` from the upstream; `commits` is how many arrived. A branch without an upstream or a detached HEAD is 409; a diverged branch is Git's refusal as `{ok: false, output}`. Never a merge commit or a rebase. |
 
 | `POST /v1/git/file` | `ref` (`HEAD`, `INDEX` or a commit hash), `path` | `{path, ref, size, text}`; `missing: true` when that side has no such file, `binary: true` for bytes with a NUL, `tooLarge: true` past 2 MB, each with empty `text`. A diff editor compares whole files with it. |
 | `POST /v1/git/apply` | `patch` (one file's text hunks), `reverse?: true`, `expectedRepository` | `{ok, path, staged}`. `git apply --cached` (with `reverse`, `-R`): stages or unstages those hunks in the index only, never the working tree. Rename, mode and binary patches and patches spanning files are 400; a hunk that no longer applies is `{ok: false, output}`. |

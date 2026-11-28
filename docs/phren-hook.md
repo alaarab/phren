@@ -503,8 +503,9 @@ checkout this computer recorded for the project, else the first folder
 `code: "no-checkout"`. It needs the `git` module. Phren desktop's Projects page
 shows it as the project's Code block.
 
-`POST /v1/projects/:project/git/host-token` takes `{ token, expectedHost }`
-(both required), using exactly the same checkout lookup and `404` with
+`POST /v1/projects/:project/git/host-token` takes `{ token, expectedHost, expectedRepository }`,
+all required. Use the `directory` from the project Git read as `expectedRepository`.
+The route uses the same checkout lookup and returns `404` with
 `code: "no-checkout"` as that GET. It needs the `git` module and is advertised
 by `capabilities.projectHostToken: true`. No chat pane is needed.
 

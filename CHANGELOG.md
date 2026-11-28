@@ -11,7 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Security
 
-- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it. Worktree removal uses the checkout from its preview, and project host connections use the checkout shown in Projects.
 - Agents can no longer add custom hooks over MCP. Use `phren hooks add-custom`. Skills written by agents over MCP wait for `phren skills approve`.
 - Phren no longer uses a store found in a parent folder until you accept it with `phren store accept`.
 

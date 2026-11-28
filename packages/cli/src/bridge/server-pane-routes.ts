@@ -1,7 +1,7 @@
 import { checkpointRoute } from "./checkpoints.js";
 import { turnQueueRoute, type TurnQueue } from "./turn-queue.js";
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
-import { isGitWriteRoute, type GitWriteDiagnostics } from "./git-write-policy.js";
+import { checkpointAction, isGitWriteRoute, requireGitCheckout, requireGitWrite, type GitWriteDiagnostics } from "./git-write-policy.js";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -437,12 +437,9 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   // discarding or force-removing work directly, past the agents' permission modes.
   // Keep the checkpoint list owner-only as well.
   const gitWrite = isGitWriteRoute(url.pathname);
-  if (headers["x-phren-origin"] === "peer" && (gitWrite || url.pathname === "/v1/git/worktrees/remove" || url.pathname === "/v1/git/checkpoints"))
-    throw new BridgeError(403, "Another computer can't change Git or remove worktrees here.");
-  if (gitWrite && data.expectedRepository === undefined) {
-    ctx.gitWrites?.record(url.pathname, headers);
-    throw new BridgeError(400, "This app is too old to change Git safely. Update it.", { code: "expected-repository-required" });
-  }
+  if (gitWrite) requireGitWrite(url.pathname, data.expectedRepository, headers, ctx.gitWrites);
+  if (headers["x-phren-origin"] === "peer" && checkpointAction(url.pathname) === "list")
+    throw new BridgeError(403, "Another computer can't read checkpoints here.");
   if (["/v1/diff", "/v1/git/status", "/v1/git/worktrees"].includes(url.pathname)) {
     return withGitReadDeadline(() => paneRouteOnce(ctx, url, data, response, () => {}, headers));
   }
@@ -467,7 +464,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     const worktree = z.string().max(64).parse(data.worktree);
     const { cwd, paneRoot, sessions } = await worktreeRemovalContext(data);
     if (url.pathname.endsWith("/preview")) result = await previewWorktreeRemoval(cwd, worktree, { paneRoot, sessions });
-    else result = await removeWorktree(cwd, worktree, z.string().min(1).max(128).parse(data.token), { paneRoot, sessions });
+    else result = await removeWorktree(cwd, worktree, z.string().min(1).max(128).parse(data.token), data.expectedRepository, { paneRoot, sessions });
   } else if (url.pathname === "/v1/keys" && object(data.target).starting === true) {
     // A folder-trust or login prompt comes before the agent has a
     // conversation; the phone answers it on the starting binding.
@@ -807,16 +804,11 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
   else if (url.pathname.startsWith("/v1/git/")) {
     // Git routes read the pane's repository, or a spawned child's own
     // worktree, exactly as /v1/diff resolves it.
-    const checkpoint = url.pathname.startsWith("/v1/git/checkpoints");
+    const checkpoint = checkpointAction(url.pathname);
     if (checkpoint && (data.child !== undefined || data.worktree !== undefined)) throw new BridgeError(400, "Checkpoints belong to the pane checkout; child and worktree selectors are unsupported.");
     let cwd = await gitRepository(pane, target, data.child, data.worktree);
-    if (isGitWriteRoute(url.pathname)) {
-      const expected = z.string().min(1).max(4096).refine(value => path.isAbsolute(value) && !value.includes("\0"), "Expected an absolute repository path.").parse(data.expectedRepository);
-      const root = await gitRoot(cwd);
-      if (root !== expected) throw new BridgeError(409, "This pane's checkout changed. Refresh Changes before writing.", { code: "git-checkout-changed" });
-      cwd = root; // Execute in the validated root, never a path selected by the client.
-    }
-    if (checkpoint) result = await checkpointRoute(cwd, target, url.pathname === "/v1/git/checkpoints" ? "list" : url.pathname.slice("/v1/git/checkpoints/".length), data,
+    if (isGitWriteRoute(url.pathname)) cwd = requireGitCheckout(await gitRoot(cwd), data.expectedRepository);
+    if (checkpoint) result = await checkpointRoute(cwd, target, checkpoint, data,
       async () => {
         const current = await validateTarget(target, false, true);
         if (await gitRoot(await trustedDirectory(current)) !== await gitRoot(cwd)) throw new BridgeError(409, "This pane’s checkout changed. Refresh Changes before writing.", { code: "git-checkout-changed" });

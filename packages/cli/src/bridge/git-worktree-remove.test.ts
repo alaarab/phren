@@ -94,7 +94,7 @@ describe("safe worktree removal", () => {
     const { root, beside } = await submoduleRepository();
     const preview = await previewWorktreeRemoval(root, worktreeId(beside));
     expect(preview).toMatchObject({ dirty: [], untracked: 0, submodules: [], removable: false, reason: "initialized-submodules" });
-    await expect(removeWorktree(root, worktreeId(beside), preview.token))
+    await expect(removeWorktree(root, worktreeId(beside), preview.token, preview.repository))
       .rejects.toMatchObject({ status: 409, details: { code: "worktree-not-removable", reason: "initialized-submodules" } });
     expect((await stat(beside)).isDirectory()).toBe(true);
   });
@@ -104,7 +104,7 @@ describe("safe worktree removal", () => {
     await git(root, "worktree", "lock", "--reason", "held by a worker", beside);
     const preview = await previewWorktreeRemoval(root, worktreeId(beside));
     expect(preview).toMatchObject({ removable: false, reason: "locked" });
-    await expect(removeWorktree(root, worktreeId(beside), preview.token))
+    await expect(removeWorktree(root, worktreeId(beside), preview.token, preview.repository))
       .rejects.toMatchObject({ status: 409, details: { code: "worktree-not-removable", reason: "locked" } });
     expect((await stat(beside)).isDirectory()).toBe(true);
   });
@@ -122,7 +122,7 @@ describe("safe worktree removal", () => {
     const preview = await previewWorktreeRemoval(root, worktreeId(beside));
     await writeFile(path.join(beside, "root.txt"), "changed\n");
     let failure: unknown;
-    try { await removeWorktree(root, worktreeId(beside), preview.token); }
+    try { await removeWorktree(root, worktreeId(beside), preview.token, preview.repository); }
     catch (error) { failure = error; }
     expect(failure).toBeInstanceOf(BridgeError);
     const details = (failure as BridgeError).details ?? {};
@@ -136,7 +136,11 @@ describe("safe worktree removal", () => {
   it("removes a worktree on a matching token and keeps its branch", async () => {
     const { root, beside, git } = await repository();
     const preview = await previewWorktreeRemoval(root, worktreeId(beside));
-    expect(await removeWorktree(root, worktreeId(beside), preview.token)).toEqual({ removed: true, branch: "fanout/review" });
+    expect(preview.repository).toBe(await realpath(beside));
+    await expect(removeWorktree(root, worktreeId(beside), preview.token, root))
+      .rejects.toMatchObject({ status: 409, details: { code: "git-checkout-changed" } });
+    expect((await stat(beside)).isDirectory()).toBe(true);
+    expect(await removeWorktree(root, worktreeId(beside), preview.token, preview.repository)).toEqual({ removed: true, branch: "fanout/review" });
     await expect(stat(beside)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await git(root, "worktree", "list", "--porcelain")).not.toContain(beside);
     expect((await git(root, "branch", "--list", "fanout/review")).trim()).toBe("fanout/review");
@@ -148,7 +152,7 @@ describe("safe worktree removal", () => {
     await writeFile(path.join(beside, "new.txt"), "new\n");
     const preview = await previewWorktreeRemoval(root, worktreeId(beside));
     expect(preview.dirty).toContain("root.txt");
-    expect(await removeWorktree(root, worktreeId(beside), preview.token)).toEqual({ removed: true, branch: "fanout/review" });
+    expect(await removeWorktree(root, worktreeId(beside), preview.token, preview.repository)).toEqual({ removed: true, branch: "fanout/review" });
     await expect(stat(beside)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await git(root, "branch", "--list", "fanout/review")).trim()).toBe("fanout/review");
   });
@@ -164,7 +168,7 @@ describe("safe worktree removal", () => {
     expect(preview.sessions).toEqual([{ pane: "p1", title: "Review bridge" }, { pane: "p3", title: "Nested worker" }]);
     expect(preview.removable).toBe(false);
     expect(preview.reason).toBe("sessions-open");
-    await expect(removeWorktree(root, worktreeId(beside), preview.token, { sessions }))
+    await expect(removeWorktree(root, worktreeId(beside), preview.token, preview.repository, { sessions }))
       .rejects.toMatchObject({ status: 409, details: { code: "worktree-not-removable", reason: "sessions-open" } });
     expect((await stat(beside)).isDirectory()).toBe(true);
   });

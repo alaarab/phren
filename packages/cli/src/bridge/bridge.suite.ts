@@ -3494,8 +3494,8 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
       const tree = await api("/v1/git/tree", { target });
       expect(tree.status).toBe(200);
       expect(Array.isArray(tree.data.entries)).toBe(true);
-      expect((await api("/v1/git/stage", { target, paths: ["../x"] })).status).toBe(400);
-      expect((await api("/v1/git/stage", { target, paths: ["/etc/passwd"] })).status).toBe(400);
+      expect((await api("/v1/git/stage", { target, expectedRepository: status.data.repository, paths: ["../x"] })).status).toBe(400);
+      expect((await api("/v1/git/stage", { target, expectedRepository: status.data.repository, paths: ["/etc/passwd"] })).status).toBe(400);
     });
 
     it("opens a commit, switches branches and checks the repository precondition through the routes", async () => {
@@ -3512,8 +3512,8 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
       const created = await api("/v1/git/checkout", { target, branch: "next", create: true, expectedRepository: repository });
       expect(created.status, JSON.stringify(created.data)).toBe(200);
       expect(created.data).toMatchObject({ ok: true, branch: "next", previous: "main" });
-      expect((await api("/v1/git/fetch", { target })).status).toBe(409);
-      expect((await api("/v1/git/pull", { target })).status).toBe(409);
+      expect((await api("/v1/git/fetch", { target, expectedRepository: repository })).status).toBe(409);
+      expect((await api("/v1/git/pull", { target, expectedRepository: repository })).status).toBe(409);
       const head = await api("/v1/git/file", { target, ref: "HEAD", path: "base.txt" });
       expect(head.status, JSON.stringify(head.data)).toBe(200);
       expect(head.data).toMatchObject({ text: "one\n" });
@@ -3565,21 +3565,23 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
       await writeFile(path.join(worker, "base.txt"), "one\ntwo\n");
       try {
         const row = (await api("/v1/git/worktrees", { target })).data.worktrees.find((item: any) => item.path === ".claude/worktrees/agent-y");
-        expect((await api("/v1/git/commit", { target, worktree: row.id, message: "Worker change" })).status).toBe(409);
-        expect((await api("/v1/git/stage", { target, worktree: row.id, paths: ["base.txt"] })).status).toBe(200);
-        expect((await api("/v1/git/commit", { target, worktree: row.id, message: "" })).status).toBe(400);
-        const commit = await api("/v1/git/commit", { target, worktree: row.id, message: "Worker change" });
+        const selected = (await api("/v1/git/status", { target, worktree: row.id })).data.repository;
+        const paneRepository = (await api("/v1/git/status", { target })).data.repository;
+        expect((await api("/v1/git/commit", { target, expectedRepository: selected, worktree: row.id, message: "Worker change" })).status).toBe(409);
+        expect((await api("/v1/git/stage", { target, expectedRepository: selected, worktree: row.id, paths: ["base.txt"] })).status).toBe(200);
+        expect((await api("/v1/git/commit", { target, expectedRepository: selected, worktree: row.id, message: "" })).status).toBe(400);
+        const commit = await api("/v1/git/commit", { target, expectedRepository: selected, worktree: row.id, message: "Worker change" });
         expect(commit.data, JSON.stringify(commit.data)).toMatchObject({ ok: true, subject: "Worker change", branch: "worktree-agent-y" });
         // The pane's own checkout is untouched; the commit is on the worker's branch.
         expect((await git("log", "-1", "--format=%s", "main")).stdout.trim()).toBe("start");
-        const push = await api("/v1/git/push", { target, worktree: row.id });
+        const push = await api("/v1/git/push", { target, expectedRepository: selected, worktree: row.id });
         expect(push.data, JSON.stringify(push.data)).toMatchObject({ ok: true, upstream: "origin/worktree-agent-y", setUpstream: true });
         expect((await execFileAsync("git", ["--git-dir", remote, "log", "-1", "--format=%s", "worktree-agent-y"])).stdout.trim()).toBe("Worker change");
         // The pane itself is on main, the default branch: refused without the confirm flag.
-        const refused = await api("/v1/git/push", { target });
+        const refused = await api("/v1/git/push", { target, expectedRepository: paneRepository });
         expect(refused.status).toBe(409);
         expect(refused.data.error).toMatch(/default branch/);
-        expect((await api("/v1/git/push", { target, worktree: "f".repeat(32) })).status).toBe(404);
+        expect((await api("/v1/git/push", { target, expectedRepository: selected, worktree: "f".repeat(32) })).status).toBe(404);
       } finally {
         for (const entry of [".git", ".claude", "remote.git", "base.txt"]) await rm(path.join(root, entry), { recursive: true, force: true });
       }
