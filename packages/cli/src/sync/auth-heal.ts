@@ -9,7 +9,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { promisify } from "util";
 import { atomicWriteText, runtimeFile } from "../phren-paths.js";
-import { appendSyncLog } from "./outcome.js";
+import { appendSyncLog, firstLine } from "./outcome.js";
+import { gitAuthErrorText } from "./auth-diagnostics.js";
 import type { RunStoreGit } from "./store-merge.js";
 
 const exec = promisify(execFile);
@@ -71,7 +72,7 @@ export async function healStoreAuth(cwd: string, remoteName: string, remote: str
   // An empty helper first drops inherited ones (a stale keychain entry would answer before gh).
   const probe = await git(cwd, ["-c", "credential.helper=", "-c", `credential.helper=${helper}`, "ls-remote", "--quiet", "--", https, "HEAD"]);
   if (!probe.ok) {
-    return fail(`GitHub refused this computer's SSH key for ${remote}, and HTTPS through gh failed too: ${(probe.error ?? "").split("\n").find(Boolean)?.slice(0, 200) ?? "unknown error"}`);
+    return fail(`GitHub refused this computer's SSH key for ${remote}, and HTTPS through gh failed too: ${firstLine(gitAuthErrorText(probe)) || "unknown error"}`);
   }
   const steps = [
     ["config", "--local", "--replace-all", "credential.https://github.com.helper", ""],
@@ -80,7 +81,7 @@ export async function healStoreAuth(cwd: string, remoteName: string, remote: str
   ];
   for (const step of steps) {
     const result = await git(cwd, step);
-    if (!result.ok) return fail(`Could not switch ${remoteName} to HTTPS: ${(result.error ?? "").split("\n").find(Boolean)?.slice(0, 200) ?? "git config failed"}`);
+    if (!result.ok) return fail(`Could not switch ${remoteName} to HTTPS: ${firstLine(gitAuthErrorText(result)) || "git config failed"}`);
   }
   fs.rmSync(runtimeFile(cwd, "sync-auth-heal.json"), { force: true });
   const detail = `GitHub refused this computer's SSH key for ${remote}; switched ${remoteName} to ${https} with gh as its credential helper.`;
