@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { promisify } from "util";
 import { tryFileLock } from "../governance/locks.js";
-import { updateRuntimeHealth } from "../governance/policy.js";
+import { getRuntimeHealth, updateRuntimeHealth } from "../governance/policy.js";
 import { resolveManagementCapabilities } from "../init/management-preset.js";
 import { readInstallPreferences } from "../init/preferences.js";
 import { atomicWriteText, readRootManifest, runtimeFile } from "../phren-paths.js";
@@ -159,7 +159,9 @@ export async function pollStore(phrenPath: string, seconds: number, git: RunGit 
     if (!status.ok) return failed("Cannot read the store's working tree state.");
     const remoteUnchanged = remoteHead === head.output;
     // The common poll (clean tree, remote already at HEAD) needs no lock.
-    if (remoteUnchanged && !status.output) return finish({ status: "unchanged", detail: "Remote is unchanged." }, true);
+    if (remoteUnchanged && !status.output && !getRuntimeHealth(phrenPath).lastSync?.conflictFiles?.length) {
+      return finish({ status: "unchanged", detail: "Remote is unchanged." }, true);
+    }
 
     const releaseGit = tryFileLock(runtimeFile(phrenPath, "git-op"));
     if (!releaseGit) return deferred("Periodic pull deferred: another Phren Git operation is running.");

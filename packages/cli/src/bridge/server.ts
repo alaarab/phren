@@ -6,7 +6,7 @@ import { StorePulls } from "./store-pull.js";
 import { GitboyWebhooks } from "./gitboy-webhooks.js";
 import { setChoiceReaders } from "./account-choice.js";
 import { AccountFailover } from "./account-failover.js";
-import { ownerInboxSources } from "./owner-inbox-sources.js";
+import { ownerInboxSources, storeSyncInboxSources } from "./owner-inbox-sources.js";
 import { OwnerInbox } from "./owner-inbox.js";
 import { OwnerInboxPushSweep } from "./owner-inbox-push.js";
 import { ownerInboxDone } from "./owner-inbox-done.js";
@@ -160,7 +160,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   let housekeeper: Housekeeper | undefined;
   const inbox = dispatches ? new OwnerInbox(async () => {
     const observed = await ownerInboxSources(agentHooks);
-    return { ...observed, sources: [...observed.sources, ...housekeeper?.inboxSources() ?? []] };
+    return { ...observed, sources: [...observed.sources, ...storeSyncInboxSources(scheduleStore), ...housekeeper?.inboxSources() ?? []] };
   }, path.join(root, "owner-inbox.json"), items => ownerInboxDone(items)) : undefined;
   // Inbox alerts ride the inbox's own reconciliation: the sweep sees the same
   // open snapshot regardless of whether the phone ever reads the list.

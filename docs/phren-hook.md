@@ -985,9 +985,13 @@ pull-only store only pulls.
 When both sides moved, the pre-merge HEAD is kept as `refs/phren/backup/<ms>`
 and the merge resolves findings and notes by stable ID. Generated parts take the remote's copy and are
 regenerated: summary.md's "What phren knows" block and the topic `## Now`
-blocks. Only a file a person writes (AGENTS.md, CLAUDE.md, a skill) changed on
-both sides stops the merge; it is aborted, named in the store's health, the
-sync log and the next session's start, and `phren doctor --fix` retries. One
+blocks. Conflicting `dreams/last-run.json` files keep the newer record.
+Conflicting retired `tasks.md` files take the upstream version, including a
+deletion, and sync logs the resolution once per merge. A conflict that needs
+manual resolution aborts the merge and is listed by `phren doctor` and in the
+sync log. The owner inbox shows the affected store and file count until sync
+recovers. The next scheduled pass retries, and `phren doctor --fix` can
+retry immediately. Other stores continue to sync on schedule. One
 computer at a time, the holder of `.config/maintenance-writer.json` (renewed
 daily, taken over after three idle days), rewrites generated files in
 background maintenance, so two computers do not regenerate the same lines.
