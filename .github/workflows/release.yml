@@ -38,6 +38,19 @@ jobs:
           node-version: 26
           registry-url: "https://registry.npmjs.org"
 
+      - name: Ensure npm supports trusted publishing
+        env:
+          NPM_MIN_VERSION: 11.5.1
+        run: |
+          if ! node -e '
+            const fs = require("node:fs");
+            const npm = require("node:module").createRequire(fs.realpathSync(process.argv[1]));
+            process.exitCode = Number(!npm("semver").gte(process.argv[2], process.env.NPM_MIN_VERSION));
+          ' "$(command -v npm)" "$(npm --version)"; then
+            npm install -g "npm@^${NPM_MIN_VERSION}"
+          fi
+          npm --version
+
       - name: Ensure version matches packages/cli and packages/agent
         # @phren/agent is version-locked to @phren/cli: it imports the CLI's
         # internal subpath exports, so it pins the exact CLI version it was
@@ -118,27 +131,23 @@ jobs:
             ' "$(command -v npm)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      # A second dispatch of a version that already shipped (0.3.59 was dispatched
-      # twice on 2026-10-28) must not fail on npm's "cannot publish over" refusal
-      # or tag the release twice. Each publish step asks npm first: the version
-      # published from this commit is skipped with a notice, one published from
-      # another commit fails, and anything else is published as before.
-      - name: Publish CLI package
+      # Each step verifies the exact version from the public registry, including
+      # versions reused on a rerun. Keep the token scoped to these steps as a
+      # fallback until trusted publishing is configured and NPM_TOKEN is deleted.
+      # An absent secret is empty, so npm authenticates with OIDC alone.
+      - name: Publish and verify CLI package
         working-directory: packages/cli
-        # The publish token is scoped to this step only. At job level it was
-        # visible to install/build/lint/test, so any dependency script could
-        # have used it to publish.
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: bash ../../scripts/release-publish.sh "@phren/cli" .
 
-      - name: Publish agent package
-        # After @phren/cli, whose exact version it depends on.
+      - name: Publish and verify agent package
+        # The exact @phren/cli version must install before the agent is published.
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: bash scripts/release-publish.sh "@phren/agent" "$RUNNER_TEMP/phren-agent-$INPUT_VERSION.tgz"
 
-      - name: Publish code package
+      - name: Publish and verify code package
         # Code has its own version. Later CLI releases reuse published code.
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

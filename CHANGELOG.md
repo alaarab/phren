@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- The npm release workflow supports trusted publishing and keeps the token fallback during setup. It verifies that each exact package version installs before continuing, and resumes partial releases from the same commit. (#974)
+
 ## [0.4.2] - 2026-11-28
 
 ### Fixed
