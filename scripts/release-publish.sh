@@ -27,10 +27,10 @@ lookup_release() {
   const entry = typeof found === "string" ? { version: found } : found;
   if (entry && typeof entry === "object" && !Array.isArray(entry) && entry.error) {
     if (entry.error.code === "E404") { console.log("absent"); process.exit(0); }
-    console.error("npm view failed: " + text); process.exit(1);
+    require("node:fs").writeSync(2, "npm view failed: " + text + "\n"); process.exit(1);
   }
   if (entry === undefined || entry === null || Array.isArray(entry) && !entry.length || typeof entry === "object" && !Array.isArray(entry) && !Object.keys(entry).length) { console.log("absent"); process.exit(0); }
-  if (Array.isArray(entry) || entry.version !== process.env.PACKAGE_VERSION) { console.error("npm answered for another version: " + text); process.exit(1); }
+  if (Array.isArray(entry) || entry.version !== process.env.PACKAGE_VERSION) { require("node:fs").writeSync(2, "npm answered for another version: " + text + "\n"); process.exit(1); }
   console.log("present " + (typeof entry.gitHead === "string" ? entry.gitHead : ""));
 '
 }
@@ -110,7 +110,7 @@ try {
   if (version !== expected) throw new Error(`expected ${expected}, found ${version}`);
 } catch (error) {
   console.error(`::error::Could not verify the installed package version: ${error.message}`);
-  process.exit(1);
+  process.exitCode = 1;
 }
 JS
 echo "$publication Verified that $spec resolves and installs from npm." >> "$GITHUB_STEP_SUMMARY"
