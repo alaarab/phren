@@ -10,6 +10,7 @@ import { claude } from "./adapters/claude.js";
 import { uuid, type LaunchOptions, type Provider } from "./adapters/types.js";
 import { LoopWatchdog, stderrRefusal } from "./watchdog.js";
 export const adapters = { codex, opencode, claude };
+const TERMINATION_GRACE_MS = 5_000;
 export interface JobOptions extends Omit<LaunchOptions, "job"> { store: string; provider: Provider; label: string; reason: string; prompt: string }
 export function jobsRoot(store: string): string { return path.join(store, ".runtime", "agent-fanouts"); }
 export function readJob(store: string, id: string): FanoutManifest {
@@ -101,7 +102,19 @@ export async function launch(options: JobOptions, reservation = createJob(option
   let pending = "", stderr = "", cancelled = false;
   let refused: { type: string; pattern: string; message: string } | undefined;
   const watchdog = new LoopWatchdog();
-  const kill = () => { try { if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM"); else child.kill("SIGTERM"); } catch { /* Already exited. */ } };
+  let childClosed = false;
+  let escalation: ReturnType<typeof setTimeout> | undefined;
+  const signalChild = (signal: NodeJS.Signals) => {
+    try {
+      if (posix && child.pid) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch { /* Already exited. */ }
+  };
+  const kill = () => {
+    if (childClosed || escalation) return;
+    signalChild("SIGTERM");
+    escalation = setTimeout(() => signalChild("SIGKILL"), TERMINATION_GRACE_MS);
+  };
   const cancel = () => { cancelled = true; kill(); };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, cancel);
   const record = (session: string | undefined) => { if (session && !manifest.session) { manifest.session = session; writeManifest(job, manifest); } };
@@ -118,7 +131,18 @@ export async function launch(options: JobOptions, reservation = createJob(option
   child.stderr?.on("data", (chunk: Buffer) => { fs.writeSync(err, chunk); stderr = (stderr + chunk.toString("utf8")).slice(-16_384); });
   child.stdin?.on("error", () => {});
   child.stdin?.end(adapter.drive ? undefined : options.prompt);
-  const closed = new Promise<number>(resolve => { child.once("error", error => { fs.writeSync(err, `${error.message}\n`); resolve(127); }); child.once("close", code => resolve(cancelled ? 130 : code ?? 1)); });
+  const closed = new Promise<number>(resolve => {
+    let spawnFailed = false;
+    child.once("error", error => {
+      fs.writeSync(err, `${error.message}\n`);
+      spawnFailed = true;
+    });
+    child.once("close", code => {
+      childClosed = true;
+      clearTimeout(escalation);
+      resolve(cancelled ? 130 : spawnFailed ? 127 : code ?? 1);
+    });
+  });
   const timer = setInterval(() => {
     const reason = watchdog.reason();
     if (!reason) return;
@@ -146,7 +170,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
   const blocked = fs.existsSync(blockedFile);
   if (blocked) console.error(`blocked: ${fs.readFileSync(blockedFile, "utf8").slice(0, 4000)}`);
   fs.writeFileSync(path.join(job, "exit.txt"), `${exitCode}\n`, { mode: 0o600 });
-  writeManifest(job, { ...manifest, status: blocked ? "failed" : cancelled ? "cancelled" : exitCode === 0 ? "completed" : "failed",
+  writeManifest(job, { ...manifest, status: cancelled ? "cancelled" : blocked || exitCode !== 0 ? "failed" : "completed",
     exitCode, updatedAt: new Date().toISOString(), finishedAt: new Date().toISOString() });
   return blocked && exitCode === 0 ? 1 : exitCode;
 }

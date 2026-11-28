@@ -53,7 +53,9 @@ sandbox and worktree; a review prompt cannot change that inherited sandbox.
 
 Every 30 seconds, the watchdog checks the last 60 OpenCode tool calls. Two or
 fewer distinct inputs produce `looped.txt` and `blocked.json` and stop the worker.
-Signals finalize cancellation; refusals override an otherwise successful exit.
+Cancellation sends SIGTERM to the provider's process group on Linux and macOS,
+then SIGKILL if it has not closed after five seconds. Cancelled jobs exit with
+code 130. Refusals override an otherwise successful exit.
 The existing external store scripts remain usable and are not removed.
 
 ## Computer budget

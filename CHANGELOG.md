@@ -8,6 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - The Hook marks interrupted `phren fanout run` workers as gone once both the launcher and provider have exited on Linux or macOS. (#973)
+- Cancelling a fan-out job stops providers that ignore SIGTERM and records the job as cancelled with exit code 130. (#973)
 
 ## [0.4.2] - 2026-11-28
 

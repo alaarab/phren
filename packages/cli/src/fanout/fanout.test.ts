@@ -80,6 +80,20 @@ it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed
     await cleanup();
   }
 }, 10_000);
+
+it.skipIf(process.platform === "win32")("cancels a worker whose provider ignores SIGTERM", async () => {
+  const { job, manifest, wrapper, pid, closed, cleanup, env } = await startFakeWorker();
+  try {
+    wrapper.kill("SIGTERM");
+    await vi.waitFor(() => expect(wrapper.exitCode).toBe(130), { timeout: 8_000 });
+    await closed;
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(fs.readFileSync(path.join(job, "exit.txt"), "utf8")).toBe("130\n");
+    expect(readJob(env.PHREN_PATH, manifest.id)).toMatchObject({ status: "cancelled", exitCode: 130 });
+  } finally {
+    await cleanup();
+  }
+}, 15_000);
 describe("fan-out routing", () => {
   it("skips exhausted model windows and records the reason", () => {
     const chosen = pick({ ...base, usage: [{ source: "opencode-go", windows: [{ id: "opencode-go:mimo_v2_flash:5h", name: "mimo flash 5h", usedPercent: 100 }] }] });
