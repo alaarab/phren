@@ -8,18 +8,20 @@ import { turnPhase, type TurnRecord } from "./turn-records.js";
 const CHILD_ACTIVITY_CACHE_MS = 5_000;
 const CHILD_ACTIVITY_PENDING_MS = 30_000;
 interface ChildActivity { runningChildren: number; childProviders: Provider[] }
-const childActivityCache = new Map<string, { at: number; startedAt: number; pending: boolean; result: Promise<ChildActivity> }>();
+const childActivityCache = new Map<string, { at: number; startedAt: number; stopKey: string; pending: boolean; result: Promise<ChildActivity> }>();
 
-export async function childActivity(source: Provider, session: string, since = 0): Promise<ChildActivity> {
-  const key = `${source}\0${session}`, now = Date.now(), cached = childActivityCache.get(key);
-  // A pending tree answers any caller for 30 s (a slower one is retried and its late answer dropped),
-  // a settled or failed one for 5 s; one begun before `since` cannot speak for the Stop that named it.
-  if (cached && cached.startedAt >= since && (cached.pending ? now - cached.startedAt < CHILD_ACTIVITY_PENDING_MS : now - cached.at < CHILD_ACTIVITY_CACHE_MS)) return cached.result;
-  const result = childAgentTree(source, session).then(tree => {
+export async function childActivity(source: Provider, session: string, record?: TurnRecord): Promise<ChildActivity> {
+  const key = `${bridgeRoot()}\0${source}\0${session}`, now = Date.now(), cached = childActivityCache.get(key);
+  const stop = record?.stop;
+  const stopKey = stop ? JSON.stringify([record?.terminal, stop.seq, stop.at, !!stop.tasks]) : "";
+  // Share pending or settled evidence only for the same Stop. A newer Stop
+  // can arrive in the same millisecond or while a prior lookup is in flight.
+  if (cached && cached.stopKey === stopKey && (cached.pending ? now - cached.startedAt < CHILD_ACTIVITY_PENDING_MS : now - cached.at < CHILD_ACTIVITY_CACHE_MS)) return cached.result;
+  const result = childAgentTree(source, session, 0, new Set(), "local", stop).then(tree => {
     const running = runningChildAgents(tree);
     return { runningChildren: running.length, childProviders: [...new Set(running.map(child => child.provider))].sort() };
   });
-  const entry = { at: now, startedAt: now, pending: true, result };
+  const entry = { at: now, startedAt: now, stopKey, pending: true, result };
   // A failure is held for 5 s like an answer, as a backoff, so a missing transcript is not rescanned every tick.
   const settle = () => { entry.at = Date.now(); entry.pending = false; };
   void result.then(settle, settle);
@@ -57,19 +59,17 @@ function finalEvidence(record: TurnRecord): ReturnType<typeof readFinalTurn> {
 /** Every caller gets the same guarded foreground evidence, with whatever
  * enrichment is ready inside one bounded window. Late work never mutates it. */
 export async function effectivePaneEvidence(server: string, pane: Json, session: string,
-  hooks?: AgentHooks, questions?: CodexQuestions, knownRecord?: TurnRecord): Promise<EffectiveStatusInput & { children?: ChildActivity; childrenPending: boolean }> {
-  const record = knownRecord ?? await bounded(paneRecord(server, pane, session));
+  hooks?: AgentHooks, questions?: CodexQuestions, knownRecord?: TurnRecord | null): Promise<EffectiveStatusInput & { children?: ChildActivity; childrenPending: boolean }> {
+  const record = knownRecord === undefined ? await bounded(paneRecord(server, pane, session)) : knownRecord ?? undefined;
   const phase = record ? turnPhase(record) : undefined;
   const target: Target = { server, pane: String(pane.pane_id), workspace: String(pane.workspace_id), tab: String(pane.tab_id), source: pane.agent as Provider, session };
   let children: ChildActivity | undefined, final: Awaited<ReturnType<typeof readFinalTurn>>;
   const source = provider.safeParse(pane.agent);
-  // Child evidence must describe the world after the record's latest Stop.
-  const since = record?.stop ? Date.parse(record.stop.at) : 0;
   let question = false;
   await bounded(Promise.all([
     record && phase?.phase === "ended" ? finalEvidence(record).then(value => { final = value; }) : undefined,
     // A failed lookup leaves children pending without cutting the other reads short.
-    source.success ? childActivity(source.data, session, since).then(value => { children = value; }, () => undefined) : undefined,
+    source.success ? childActivity(source.data, session, record).then(value => { children = value; }, () => undefined) : undefined,
     hooks?.syncTerminalDialog?.(target, ["blocked", "waiting"].includes(String(pane.agent_status)) || phase?.phase === "working"),
     pane.agent === "codex" ? questions?.pending(target).then(value => { question = !!value?.length; }) : undefined,
   ]));

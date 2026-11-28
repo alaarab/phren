@@ -195,6 +195,10 @@ evidence of completion. For launcher-managed fanouts, the manifest's terminal
 states remain `completed`, `failed` and `cancelled`; failed and cancelled jobs
 appear as `completed` with `failed: true` in the public child tree.
 
+The session overview uses the background task list from the pane's latest
+recorded Claude Stop to count its running children. The Hook keeps the Stop on
+disk and reads it again after a restart.
+
 ## Environment the launcher sets
 
 | Variable | Meaning |
