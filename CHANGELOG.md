@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+
 ### Added
 
 - The Hook clears old, unused entries from allow-listed caches daily and when free disk space drops below 20 GiB. Housekeeping shows how many entries it removed and how much space the volume gained. (#975)

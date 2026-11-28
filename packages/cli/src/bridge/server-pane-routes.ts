@@ -1,7 +1,7 @@
 import { checkpointRoute } from "./checkpoints.js";
 import { turnQueueRoute, type TurnQueue } from "./turn-queue.js";
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
-import { EXPECTED_REPOSITORY_REQUIRED, isGitWriteRoute, type GitWriteDiagnostics } from "./git-write-policy.js";
+import { isGitWriteRoute, type GitWriteDiagnostics } from "./git-write-policy.js";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -435,11 +435,13 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   // A linked computer reaches this Hook through its peer key, and no Hook-to-Hook
   // flow changes Git or removes worktrees here. Refusing them keeps a peer from
   // discarding or force-removing work directly, past the agents' permission modes.
-  if (headers["x-phren-origin"] === "peer" && (isGitWriteRoute(url.pathname) || url.pathname === "/v1/git/worktrees/remove"))
+  // Keep the checkpoint list owner-only as well.
+  const gitWrite = isGitWriteRoute(url.pathname);
+  if (headers["x-phren-origin"] === "peer" && (gitWrite || url.pathname === "/v1/git/worktrees/remove" || url.pathname === "/v1/git/checkpoints"))
     throw new BridgeError(403, "Another computer can't change Git or remove worktrees here.");
-  if (isGitWriteRoute(url.pathname) && data.expectedRepository === undefined) {
+  if (gitWrite && data.expectedRepository === undefined) {
     ctx.gitWrites?.record(url.pathname, headers);
-    if (EXPECTED_REPOSITORY_REQUIRED) throw new BridgeError(400, "This app is too old to change Git safely. Update it.", { code: "expected-repository-required" });
+    throw new BridgeError(400, "This app is too old to change Git safely. Update it.", { code: "expected-repository-required" });
   }
   if (["/v1/diff", "/v1/git/status", "/v1/git/worktrees"].includes(url.pathname)) {
     return withGitReadDeadline(() => paneRouteOnce(ctx, url, data, response, () => {}, headers));
@@ -808,8 +810,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     const checkpoint = url.pathname.startsWith("/v1/git/checkpoints");
     if (checkpoint && (data.child !== undefined || data.worktree !== undefined)) throw new BridgeError(400, "Checkpoints belong to the pane checkout; child and worktree selectors are unsupported.");
     let cwd = await gitRepository(pane, target, data.child, data.worktree);
-    if (isGitWriteRoute(url.pathname)
-      && data.expectedRepository !== undefined) {
+    if (isGitWriteRoute(url.pathname)) {
       const expected = z.string().min(1).max(4096).refine(value => path.isAbsolute(value) && !value.includes("\0"), "Expected an absolute repository path.").parse(data.expectedRepository);
       const root = await gitRoot(cwd);
       if (root !== expected) throw new BridgeError(409, "This pane's checkout changed. Refresh Changes before writing.", { code: "git-checkout-changed" });
