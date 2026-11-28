@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+
 ## [0.4.2] - 2026-11-28
 
 ### Fixed
