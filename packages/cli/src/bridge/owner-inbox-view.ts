@@ -27,6 +27,10 @@ export function compactInboxItem(item: Json, reconcile = false, issues = false):
   const compact: Json = {};
   for (const field of COMPACT_FIELDS) if (wire[field] !== undefined) compact[field] = wire[field];
   if (reconcile) for (const field of RECONCILE_FIELDS) if (wire[field] !== undefined) compact[field] = wire[field];
+  if (typeof wire.source === "string" && wire.source.startsWith("schedule-approval:")) {
+    compact.source = wire.source;
+    compact.actionId = wire.actionId;
+  }
   if (issues && wire.issue !== undefined) compact.issue = wire.issue;
   return compact;
 }

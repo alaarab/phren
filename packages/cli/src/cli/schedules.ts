@@ -23,7 +23,7 @@ import { object, socketPath, type Json } from "../bridge/protocol.js";
 import { listMachines } from "../profile-store.js";
 import { getProjectDirs } from "../shared.js";
 import { scheduleProblems } from "../bridge/schedule-problems.js";
-import { localNames } from "../bridge/computer-names.js";
+import { localScheduleNames, ScheduleApprovals } from "../bridge/schedule-approvals.js";
 
 function option(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
@@ -35,7 +35,7 @@ function option(args: string[], name: string): string | undefined {
 
 /** Whether this computer is the one the schedule names. */
 function ownsHere(schedule: Schedule): boolean {
-  return localNames().some(name => computerMatches(schedule.computer, name));
+  return localScheduleNames().some(name => computerMatches(schedule.computer, name));
 }
 
 function projectDirectory(store: string, name: string): string {
@@ -111,6 +111,7 @@ async function add(store: string, args: string[]): Promise<void> {
   // Append to the file as it is now, under the lock every schedules.yaml writer takes.
   await withScheduleLock(directory, async () => {
     const current = await readScheduleDocument(directory);
+    new ScheduleApprovals(store).saveLocal(path.basename(directory), validated);
     await writeScheduleDocument(directory, [...current.schedules, validated], current.document);
   });
   console.log(`Added schedule ${validated.id} to ${path.basename(directory)}.`);
@@ -125,9 +126,30 @@ async function mutate(store: string, action: "remove" | "enable" | "disable", pr
     if (!existing) throw new Error(`Schedule "${id}" was not found in ${path.basename(directory)}.`);
     const schedules = action === "remove" ? file.schedules.filter(schedule => schedule.id !== id)
       : file.schedules.map(schedule => schedule.id === id ? { ...schedule, enabled: action === "enable", updatedAt: new Date().toISOString() } : schedule);
+    if (action !== "remove") new ScheduleApprovals(store).saveLocal(path.basename(directory), existing);
     await writeScheduleDocument(directory, schedules, file.document);
   });
   console.log(`${action === "remove" ? "Removed" : action === "enable" ? "Enabled" : "Disabled"} schedule ${id}.`);
+}
+
+async function approve(store: string, id?: string, projectName?: string): Promise<void> {
+  if (!id || !/^[a-f0-9]{8}$/.test(id)) throw new Error("Usage: phren schedule approve <id> [project]");
+  const directories = projectName ? [projectDirectory(store, projectName)] : getProjectDirs(store);
+  const matches = [];
+  for (const directory of directories) {
+    if ((await readScheduleDocument(directory)).schedules.some(schedule => schedule.id === id)) matches.push(directory);
+  }
+  if (matches.length > 1) throw new Error(`Schedule "${id}" exists in multiple projects. Specify the project.`);
+  const directory = matches[0];
+  if (!directory) throw new Error(`Schedule "${id}" was not found.`);
+  const project = path.basename(directory);
+  await withScheduleLock(directory, async () => {
+    const schedule = (await readScheduleDocument(directory)).schedules.find(item => item.id === id);
+    if (!schedule) throw new Error(`Schedule "${id}" was not found in ${project}.`);
+    if (!ownsHere(schedule)) throw new Error(`${schedule.computer} owns this schedule; approve it from that computer.`);
+    new ScheduleApprovals(store).saveLocal(project, schedule);
+  });
+  console.log(`Approved schedule ${id} in ${project} on this computer.`);
 }
 
 async function hookPost(route: string, data: Json): Promise<Json> {
@@ -174,8 +196,9 @@ export async function handleScheduleCommand(args: string[], store: string): Prom
   if (!action || action === "list") await list(store, args[1]);
   else if (action === "add") await add(store, args);
   else if (action === "remove" || action === "enable" || action === "disable") await mutate(store, action, args[1], args[2]);
+  else if (action === "approve") await approve(store, args[1], args[2]);
   else if (action === "run") await runNow(args[1], args[2]);
   else if (action === "history") await history(args);
-  else throw new Error("Usage: phren schedule <list|add|remove|enable|disable|run|history>");
+  else throw new Error("Usage: phren schedule <list|add|remove|enable|disable|approve|run|history>");
   return 0;
 }
