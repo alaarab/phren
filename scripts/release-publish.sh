@@ -94,7 +94,7 @@ if "$publish_conflict"; then
   check_existing_release "$answer"
 fi
 
-install_dir=$(mktemp -d)
+install_dir=$(mktemp -d "${TMPDIR:-/tmp}/phren-npm-verify.XXXXXXXX")
 trap 'rm -rf "$install_dir"' EXIT
 printf '{"private":true}\n' > "$install_dir/package.json"
 if ! (

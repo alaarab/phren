@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const script = path.resolve("scripts/release-publish.sh");
@@ -15,7 +15,7 @@ function run(
 ) {
   const version = args[2] ?? "1.2.3";
   mkdirSync(scratch, { recursive: true });
-  const dir = mkdtempSync(path.join(scratch, "release-publish-"));
+  const dir = realpathSync(mkdtempSync(path.join(scratch, "release-publish-")));
   dirs.push(dir);
   writeFileSync(path.join(dir, "view.json"), viewOutput);
   writeFileSync(path.join(dir, "npm"), `#!/usr/bin/env bash
@@ -92,7 +92,7 @@ describe.skipIf(process.platform === "win32")("release-publish.sh", () => {
   it("publishes a version npm answers E404 for", () => {
     const answer = JSON.stringify({ error: { code: "E404", summary: "No match found for version 1.2.3" } });
     const result = run(answer, 1);
-    expect(result.status).toBe(0);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.published).toContain("publish . --access public --provenance");
   });
 
@@ -112,7 +112,7 @@ describe.skipIf(process.platform === "win32")("release-publish.sh", () => {
       publishError: "npm error 403 You cannot publish over the previously published versions: 1.2.3.",
       visibility: "delayed",
     });
-    expect(result.status).toBe(0);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
   it("fails on another npm error without publishing", () => {
@@ -124,7 +124,7 @@ describe.skipIf(process.platform === "win32")("release-publish.sh", () => {
 
   it("skips a version already published from this commit", () => {
     const result = run(JSON.stringify({ version: "1.2.3", gitHead: "abc" }));
-    expect(result.status).toBe(0);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.published).toBeUndefined();
   });
 
@@ -132,18 +132,18 @@ describe.skipIf(process.platform === "win32")("release-publish.sh", () => {
     const result = run('{"version":"1.2.3","gitHead":"abc"}', 0, undefined, { installedVersion: "1.2.4" });
     expect(result.published).toBeUndefined();
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("expected 1.2.3, found 1.2.4");
+    expect(result.stderr, result.stdout + result.stderr).toContain("expected 1.2.3, found 1.2.4");
   });
 
   it("publishes an unpublished optional package at its own version", () => {
     const result = run('{"error":{"code":"E404"}}', 1, ["@phren/code", "phren-code-0.2.15.tgz", "0.2.15"]);
-    expect(result.status).toBe(0);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.published).toContain("publish phren-code-0.2.15.tgz --access public --provenance");
   });
 
   it("reuses an independent version from an earlier CLI release", () => {
     const result = run('{"version":"0.2.15","gitHead":"def"}', 0, ["@phren/code", "phren-code-0.2.15.tgz", "0.2.15"]);
-    expect(result.status).toBe(0);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.published).toBeUndefined();
   });
 
