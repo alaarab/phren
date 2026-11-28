@@ -59,7 +59,8 @@ export async function runGitWithin(timeout: number, cwd: string, args: string[],
     });
     return { ok: true, output: stdout.trim() };
   } catch (err: unknown) {
-    return { ok: false, output: "", error: errorMessage(err) };
+    const stderr = (err as { stderr?: unknown } | null)?.stderr;
+    return { ok: false, output: "", error: errorMessage(err), stderr: typeof stderr === "string" ? stderr : undefined };
   }
 }
 
@@ -116,7 +117,7 @@ export async function pollStore(phrenPath: string, seconds: number, git: RunGit 
     const previous = readPollState(phrenPath);
     const failures = Math.min(10, Math.max(0, Number(previous.failures) || 0));
     const delay = Math.min(seconds * 2 ** failures, Math.max(seconds, 1800)) * 1000;
-    if (!immediate && typeof previous.checkedAt === "number" && now >= previous.checkedAt && now - previous.checkedAt < delay) return skipped;
+    if (!immediate && !auth && typeof previous.checkedAt === "number" && now >= previous.checkedAt && now - previous.checkedAt < delay) return skipped;
 
     const finish = async (result: PullResult, verifiedRemote = false): Promise<PullResult> => {
       atomicWriteText(runtimeFile(phrenPath, "pull-poll.json"), JSON.stringify({

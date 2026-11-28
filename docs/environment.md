@@ -28,6 +28,8 @@ Unchanged checks do not glob, read document contents, or reload the database.
 
 The first remote check runs after the configured interval. MCP clients sharing a store coordinate one check per interval using local locks and `.runtime/pull-poll.json`. A check reads the upstream's advertised commit with `git ls-remote`; only changed refs trigger a fetch. Updates require a clean worktree and fast-forward history. Dirty stores, diverged histories, and in-progress Git operations are left for the existing sync/recovery flows, with the reason recorded in runtime sync status. Failed network checks back off exponentially, capped at 30 minutes or the configured interval if longer.
 
+Store credential failures have a shared one-hour retry interval. The next eligible `git ls-remote` checks whether regular sync can resume. A block that lasts an hour appears in the Hook's machine health and owner Inbox.
+
 The Phren Hook reconciles stores on its own schedule, diverged history included; see [Store sync](phren-hook.md#store-sync).
 
 | Variable | Values | Default | Effect |

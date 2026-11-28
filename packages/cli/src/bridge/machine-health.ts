@@ -1,4 +1,8 @@
 import path from "node:path";
+import { getMachineName } from "../machine-identity.js";
+import { resolveAllStores, type StoreEntry } from "../store-registry.js";
+import { activeStoreAuthFailure, AUTH_BACKOFF_INITIAL_MS, readStoreAuthFailure } from "../sync/auth.js";
+import { firstLine } from "../sync/outcome.js";
 import type { ComputerResources, ProcessRow } from "./resources.js";
 
 /**
@@ -11,7 +15,7 @@ import type { ComputerResources, ProcessRow } from "./resources.js";
  */
 
 export type HealthSeverity = "info" | "warn" | "high";
-export type HealthCheck = "swap" | "disk" | "load" | "memory-hog" | "memory-leak" | "orphan" | "simulator-clones" | "uptime"
+export type HealthCheck = "swap" | "disk" | "load" | "memory-hog" | "memory-leak" | "orphan" | "simulator-clones" | "uptime" | "store-sync-auth"
   // Slow platform probes (machine-probes.ts).
   | "restart-loop" | "failed-units" | "backup" | "os-updates" | "crashes" | "oom" | "journal" | "gpu" | "stale-lock";
 
@@ -168,12 +172,30 @@ export function assessHealth(value: ComputerResources, rows: readonly ProcessRow
   return out.sort((a, b) => rank[a.severity] - rank[b.severity]);
 }
 
-/** Keeps the sample history and assesses each read, adding the slow probes' cached findings. */
+/** Shared by machine health and the owner Inbox so both use the same threshold and store ID. */
+export function storeSyncAuthFinding(store: StoreEntry, now: number): HealthFinding | undefined {
+  if (store.available === false) return;
+  const state = readStoreAuthFailure(store.path);
+  if (!state || now - state.firstFailedAt < AUTH_BACKOFF_INITIAL_MS || !activeStoreAuthFailure(store.path, state)) return;
+  const error = firstLine(state.firstError, 400);
+  return {
+    id: `store-sync-auth:${store.id}`,
+    check: "store-sync-auth",
+    severity: "warn",
+    title: `Store sync needs credentials: ${store.name}`,
+    detail: error ? `${state.remote}. ${error}` : state.remote,
+    fix: `Run phren doctor on ${getMachineName()} and check Git credentials for ${state.remote}.`,
+  };
+}
+
+/** Keeps the sample history and adds store auth blocks and cached platform findings. */
 export class MachineHealth {
   private history: HealthSample[] = [];
-  constructor(private readonly probes?: { current(): HealthFinding[] }) {}
+  constructor(private readonly probes?: { current(): HealthFinding[] }, private readonly primaryStore?: string) {}
   assess(value: ComputerResources, rows: readonly ProcessRow[], now: number): HealthFinding[] {
-    const findings = [...assessHealth(value, rows, this.history, now), ...(this.probes?.current() ?? [])]
+    const stores = this.primaryStore ? resolveAllStores(this.primaryStore, { migrateAttachments: false }) : [];
+    const authFindings = stores.flatMap(store => storeSyncAuthFinding(store, now) ?? []);
+    const findings = [...assessHealth(value, rows, this.history, now), ...(this.probes?.current() ?? []), ...authFindings]
       .sort((a, b) => rank[a.severity] - rank[b.severity]);
     const last = this.history.at(-1);
     if (!last || now - last.at >= SAMPLE_EVERY_MS) {
