@@ -13,6 +13,10 @@ symlinks into `~/.claude`, installs wrappers, and self-heals every session;
 MCP server only. See [footprint.md](footprint.md) for a full path-by-path table
 and precedence rules. `phren status` shows the active preset and what it touches.
 
+## Housekeeping
+
+Set `PHREN_HOUSEKEEPING_AUTOCLEAN=off` in the Hook's environment to disable automatic cache cleanup. By default, the Hook checks allow-listed caches daily and when free disk space drops below 20 GiB. See [Housekeeping](housekeeping.md#automatic-cache-cleanup).
+
 ## Periodic Git checks
 
 | Variable | Values | Default | Effect |

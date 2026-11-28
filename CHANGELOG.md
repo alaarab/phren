@@ -22,6 +22,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - Store sync retries credential failures hourly with a lightweight remote check. After an hour, the phone shows the block in machine health and the owner Inbox. Doctor keeps the first Git error with credentials removed. (#972)
 
+### Added
+
+- The Hook clears old, unused entries from allow-listed caches daily and when free disk space drops below 20 GiB. Housekeeping shows how many entries it removed and how much space the volume gained. (#975)
+
 ## [0.4.2] - 2026-11-28
 
 ### Fixed
