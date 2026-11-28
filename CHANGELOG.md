@@ -10,6 +10,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
 - The Hook runs a schedule only after it was approved on that computer: schedules you create or edit from the phone, desktop or `phren schedule` there are approved automatically; one that arrives by store sync waits in the Inbox (`phren schedule approve`).
 
+### Changed
+
+- Recurring schedules created with `phren schedule add` continue the same agent session by default. Use `--session new` to start fresh each time or `phren schedule update <project> <id> --session reuse|new` to change an existing schedule. (#970)
+
 ## [0.4.2] - 2026-11-28
 
 ### Fixed

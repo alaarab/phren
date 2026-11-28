@@ -33,6 +33,12 @@ function option(args: string[], name: string): string | undefined {
   return value;
 }
 
+function sessionOption(args: string[]): ScheduleSession | undefined {
+  const session = option(args, "--session") as ScheduleSession | undefined;
+  if (session !== undefined && !SCHEDULE_SESSIONS.includes(session)) throw new Error(`--session must be one of: ${SCHEDULE_SESSIONS.join(", ")}.`);
+  return session;
+}
+
 /** Whether this computer is the one the schedule names. */
 function ownsHere(schedule: Schedule): boolean {
   return localScheduleNames().some(name => computerMatches(schedule.computer, name));
@@ -79,8 +85,7 @@ async function add(store: string, args: string[]): Promise<void> {
   if (!name || !harness || !requestedComputer || !every) throw new Error("--name, --harness, --computer, and --every are required.");
   if (!SCHEDULE_HARNESSES.includes(harness)) throw new Error(`--harness must be one of: ${SCHEDULE_HARNESSES.join(", ")}.`);
   if (!SCHEDULE_EVERY.includes(every)) throw new Error(`--every must be one of: ${SCHEDULE_EVERY.join(", ")}.`);
-  const session = option(args, "--session") as ScheduleSession | undefined;
-  if (session !== undefined && !SCHEDULE_SESSIONS.includes(session)) throw new Error(`--session must be one of: ${SCHEDULE_SESSIONS.join(", ")}.`);
+  const session = sessionOption(args) ?? (every === "once" ? undefined : "reuse");
   const machines = listMachines(store);
   if (!machines.ok) throw new Error(machines.error);
   const computer = Object.keys(machines.data).find(machine => canonicalComputer(machine) === canonicalComputer(requestedComputer));
@@ -115,6 +120,28 @@ async function add(store: string, args: string[]): Promise<void> {
     await writeScheduleDocument(directory, [...current.schedules, validated], current.document);
   });
   console.log(`Added schedule ${validated.id} to ${path.basename(directory)}.`);
+}
+
+async function update(store: string, args: string[]): Promise<void> {
+  const [, projectName, id, flag] = args;
+  if (!projectName || projectName.startsWith("--") || !id || id.startsWith("--") || flag !== "--session" || args.length > 5) {
+    throw new Error("Usage: phren schedule update <project> <id> --session reuse|new");
+  }
+  const session = sessionOption(args);
+  const directory = projectDirectory(store, projectName);
+  await withScheduleLock(directory, async () => {
+    const { document } = await readScheduleDocument(directory);
+    // Preserve the stored fields as written, before the reader normalizes them.
+    const schedules = (document.schedules as Schedule[] | undefined) ?? [];
+    const index = schedules.findIndex(schedule => schedule.id === id);
+    if (index < 0) throw new Error(`Schedule "${id}" was not found in ${path.basename(directory)}.`);
+    const existing = schedules[index];
+    const updatedAt = new Date(Math.max(Date.now(), Date.parse(existing.updatedAt) + 1)).toISOString();
+    schedules[index] = { ...existing, session, updatedAt };
+    await writeScheduleDocument(directory, schedules, document);
+    new ScheduleApprovals(store).saveLocal(path.basename(directory), schedules[index]);
+  });
+  console.log(`Updated schedule ${id}.`);
 }
 
 async function mutate(store: string, action: "remove" | "enable" | "disable", projectName: string | undefined, id: string | undefined): Promise<void> {
@@ -195,10 +222,11 @@ export async function handleScheduleCommand(args: string[], store: string): Prom
   const action = args[0];
   if (!action || action === "list") await list(store, args[1]);
   else if (action === "add") await add(store, args);
+  else if (action === "update") await update(store, args);
   else if (action === "remove" || action === "enable" || action === "disable") await mutate(store, action, args[1], args[2]);
   else if (action === "approve") await approve(store, args[1], args[2]);
   else if (action === "run") await runNow(args[1], args[2]);
   else if (action === "history") await history(args);
-  else throw new Error("Usage: phren schedule <list|add|remove|enable|disable|approve|run|history>");
+  else throw new Error("Usage: phren schedule <list|add|update|remove|enable|disable|approve|run|history>");
   return 0;
 }
