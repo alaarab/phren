@@ -142,7 +142,7 @@ describe("findPhrenPath", () => {
     process.env.HOME = tmp.path;
     process.chdir(tmp.path);
     try {
-      expect(findPhrenPath()).toBe(fs.realpathSync(dotPhren));
+      expect(findPhrenPath()).toBe(dotPhren);
     } finally {
       process.chdir(origCwd);
       process.env.HOME = origHome;
