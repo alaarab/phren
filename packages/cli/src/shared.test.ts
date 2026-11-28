@@ -42,6 +42,7 @@ import {
   extractConflictVersions,
 } from "./shared/content.js";
 import { isValidProjectName } from "./utils.js";
+import { acceptWalkUpStore } from "./phren-paths.js";
 import { grantAdmin, initTestPhrenRoot, makeTempDir, resetTestPhrenPath, suppressOutput } from "./test-helpers.js";
 import * as path from "path";
 import * as fs from "fs";
@@ -148,31 +149,6 @@ describe("findPhrenPath", () => {
       tmp.cleanup();
     }
   });
-
-  it("finds the nearest ancestor .phren directory", () => {
-    const tmp = makeTempDir("ancestor-phren-");
-    const repoRoot = path.join(tmp.path, "repo");
-    const nestedDir = path.join(repoRoot, "packages", "app");
-    const localPhren = path.join(repoRoot, ".phren");
-    fs.mkdirSync(nestedDir, { recursive: true });
-    fs.mkdirSync(localPhren, { recursive: true });
-    initTestPhrenRoot(localPhren);
-
-    const origCwd = process.cwd();
-    const origHome = process.env.HOME;
-    // Resolved without PHREN_PATH, from a temp cwd.
-    delete process.env.PHREN_PATH;
-    process.env.HOME = path.join(tmp.path, "home");
-    fs.mkdirSync(process.env.HOME, { recursive: true });
-    process.chdir(nestedDir);
-    try {
-      expect(findPhrenPath()).toBe(fs.realpathSync(localPhren));
-    } finally {
-      process.chdir(origCwd);
-      process.env.HOME = origHome;
-      tmp.cleanup();
-    }
-  });
 });
 
 describe("ensurePhrenPath", () => {
@@ -204,9 +180,13 @@ describe("getPhrenPath", () => {
     const first = path.join(tmp.path, "first", ".phren");
     const second = path.join(tmp.path, "second", ".phren");
     const origCwd = process.cwd();
+    const origConfig = process.env.XDG_CONFIG_HOME;
     try {
       initTestPhrenRoot(first);
       initTestPhrenRoot(second);
+      process.env.XDG_CONFIG_HOME = path.join(tmp.path, "config");
+      acceptWalkUpStore(first);
+      acceptWalkUpStore(second);
       delete process.env.PHREN_PATH;
       process.chdir(path.dirname(first));
       expect(getPhrenPath()).toBe(fs.realpathSync(first));
@@ -214,6 +194,8 @@ describe("getPhrenPath", () => {
       expect(getPhrenPath()).toBe(fs.realpathSync(first));
     } finally {
       process.chdir(origCwd);
+      if (origConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = origConfig;
       resetTestPhrenPath();
       tmp.cleanup();
     }

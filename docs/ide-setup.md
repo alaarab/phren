@@ -153,7 +153,10 @@ Example:
 }
 ```
 
-That keeps the install repo-local and avoids any home-directory writes.
+Project-local init accepts a newly created store on this computer and records
+the acceptance in your [local Phren config](footprint.md#walk-up-store-acceptance).
+In an existing checkout, run `phren store accept` to enable CLI discovery of
+its `.phren` store.
 
 ## Codex (OpenAI)
 

@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- Phren no longer uses a store found in a parent folder until you accept it with `phren store accept`.
+
 ## [0.4.2] - 2026-11-28
 
 ### Fixed

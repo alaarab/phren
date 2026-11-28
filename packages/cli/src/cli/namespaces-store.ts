@@ -2,7 +2,9 @@ import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import * as fs from "fs";
 import * as path from "path";
 import { execFileSync } from "child_process";
-import { getPhrenPath } from "../shared.js";
+import { acceptWalkUpStore, forgetWalkUpStore } from "../phren-paths.js";
+import { findPhrenPath, getPhrenPath } from "../shared.js";
+import { readWalkUpAllowlist } from "../walk-up-store.js";
 import { isValidProjectName, errorMessage, getOptionValue } from "../utils.js";
 import {
   resolveAllStores,
@@ -22,7 +24,9 @@ import { permissionDeniedError } from "../governance/rbac.js";
 
 function printStoreUsage() {
   console.log("Usage:");
-  console.log("  phren store list                        List registered stores");
+  console.log("  phren store list                        List registered and accepted stores");
+  console.log("  phren store accept [path]               Accept a walk-up store on this computer");
+  console.log("  phren store forget <path>               Revoke acceptance on this computer");
   console.log("  phren store identity [--create]         Read or explicitly register this store's portable identity");
   console.log("  phren store add <name> --remote <url>   Add a team store");
   console.log("  phren store remove <name>               Remove a store (local only)");
@@ -113,7 +117,33 @@ export async function handleStoreNamespace(args: string[]) {
     return;
   }
 
-  const phrenPath = getPhrenPath();
+  if (subcommand === "accept") {
+    if (args.length > 2 || args[1]?.startsWith("-")) throw new Error("Usage: phren store accept [path]");
+    console.log(`Accepted walk-up store on this computer: ${acceptWalkUpStore(args[1])}`);
+    return;
+  }
+
+  if (subcommand === "forget") {
+    const target = args[1];
+    if (args.length !== 2 || !target || target.startsWith("-")) throw new Error("Usage: phren store forget <path>");
+    if (!forgetWalkUpStore(target)) throw new Error(`No accepted walk-up store at ${target}`);
+    console.log(`Forgot walk-up store: ${target}`);
+    return;
+  }
+
+  if (subcommand === "list") {
+    const accepted = readWalkUpAllowlist();
+    console.log("Walk-up stores accepted on this computer:");
+    if (!accepted.length) console.log("  (none)");
+    for (const store of accepted) console.log(`  ${store}`);
+    console.log();
+  }
+
+  const phrenPath = subcommand === "list" ? findPhrenPath() : getPhrenPath();
+  if (!phrenPath) {
+    console.log("No stores registered.");
+    return;
+  }
 
   if (subcommand === "identity") {
     if (args.length > 2 || (args[1] !== undefined && args[1] !== "--create")) {
