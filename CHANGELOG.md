@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- Agents can no longer add custom hooks over MCP. Use `phren hooks add-custom`. Skills written by agents over MCP wait for `phren skills approve`.
+
 ## [0.4.2] - 2026-11-28
 
 ### Fixed

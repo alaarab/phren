@@ -1,8 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir, grantAdmin } from "../test-helpers.js";
 import { register } from "../tools/skills.js";
+import { register as registerConfig } from "../tools/config.js";
+import { register as registerFinding } from "../tools/finding.js";
+import { register as registerHooks } from "../tools/hooks.js";
+import { register as registerSession } from "../tools/session.js";
+import { handleSkillsNamespace } from "../cli/namespaces-skills.js";
+import { createToolGate } from "../mcp/profile.js";
+import { getIndexPolicy } from "../governance/policy.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { McpContext } from "../tools/types.js";
 
 type ToolHandler = (args: Record<string, unknown>) => Promise<{ content: { type: string; text: string }[] }>;
@@ -28,6 +38,7 @@ function parseResult(res: { content: { type: string; text: string }[] }) {
 describe("mcp-skills", () => {
   let tmp: { path: string; cleanup: () => void };
   let server: ReturnType<typeof makeMockServer>;
+  let ctx: McpContext;
 
   beforeEach(() => {
     tmp = makeTempDir("mcp-skills-");
@@ -41,7 +52,7 @@ describe("mcp-skills", () => {
       "---\nname: helper\ndescription: test helper\n---\nbody\n"
     );
 
-    const ctx: McpContext = {
+    ctx = {
       phrenPath: tmp.path,
       profile: "work",
       db: () => { throw new Error("unused"); },
@@ -53,7 +64,8 @@ describe("mcp-skills", () => {
   });
 
   afterEach(() => {
-    delete process.env.PHREN_ACTOR;
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     tmp.cleanup();
   });
 
@@ -91,15 +103,85 @@ describe("mcp-skills", () => {
     expect(res.data.skills.some((skill: { name: string; source: string }) => skill.name === "humanize" && skill.source === "global")).toBe(true);
   });
 
-  it("writes project skills into the canonical project skills directory", async () => {
-    const res = parseResult(await server.call("write_skill", {
-      name: "local-review",
-      scope: "demo",
-      content: "---\nname: local-review\ndescription: local review helper\n---\nbody\n",
-    }));
+  it("stages skill changes and activates only the proposal the owner approves", async () => {
+    const live = path.join(tmp.path, "demo", "skills", "helper.md");
+    const prior = fs.readFileSync(live, "utf8");
+    const content = prior.replace("\nbody", "\nreviewed update");
+    const args = { name: "helper", scope: "demo", content };
+    expect(parseResult(await server.call("write_skill", args))).toMatchObject({
+      ok: true, pending: true, message: expect.stringContaining("phren skills approve helper --project demo"),
+    });
+    expect(parseResult(await server.call("write_skill", { ...args, content: content + "different" })).ok).toBe(false);
+    expect(fs.readFileSync(live, "utf8")).toBe(prior);
 
-    expect(res.ok).toBe(true);
-    expect(fs.existsSync(path.join(tmp.path, "demo", "skills", "local-review.md"))).toBe(true);
+    vi.stubEnv("PHREN_PATH", tmp.path);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    handleSkillsNamespace(["pending"], "work");
+    const pending = path.join(tmp.path, ".runtime", "skill-proposals", "demo", "helper.md");
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(pending));
+    expect(fs.readFileSync(pending, "utf8")).toBe(content);
+
+    const newSkill = { name: "new-helper", scope: "demo", content: content.replace("name: helper", "name: new-helper") };
+    expect(parseResult(await server.call("write_skill", newSkill)).pending).toBe(true);
+    expect(parseResult(await server.call("toggle_skill", { project: "demo", name: newSkill.name, enabled: true })).ok).toBe(false);
+    handleSkillsNamespace(["reject", newSkill.name, "--project", "demo"], "work");
+
+    handleSkillsNamespace(["approve", "helper", "--project", "demo"], "work");
+    expect(fs.readFileSync(live, "utf8")).toBe(content);
+    expect(fs.existsSync(pending)).toBe(false);
+    expect(fs.existsSync(path.join(tmp.path, "demo", "skills", "new-helper.md"))).toBe(false);
+    handleSkillsNamespace(["pending"], "work");
+    expect(log).toHaveBeenLastCalledWith("No pending skills.");
+  });
+
+  it("keeps custom hook creation off MCP and rejects unsafe index globs and session IDs", async () => {
+    const mcp = new McpServer({ name: "security-test", version: "1" });
+    const gate = createToolGate({
+      profile: "full",
+      register: (name, config, handler) => mcp.registerTool(name, config as never, handler as never),
+    });
+    for (const registerTools of [registerHooks, registerConfig, registerSession, registerFinding]) {
+      registerTools(gate as unknown as McpServer, ctx);
+    }
+    gate.finish();
+
+    const client = new Client({ name: "test-client", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await mcp.connect(serverTransport);
+    try {
+      await client.connect(clientTransport);
+      const { tools } = await client.listTools();
+      expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(["list_hooks", "remove_custom_hook"]));
+      expect(tools.map(tool => tool.name)).not.toContain("add_custom_hook");
+      const hook = await client.callTool({ name: "phren_admin", arguments: { action: "add_custom_hook" } });
+      expect(JSON.stringify(hook.content)).toContain("Unknown tool");
+
+      const previousPolicy = getIndexPolicy(tmp.path);
+      for (const key of ["includeGlobs", "excludeGlobs"]) {
+        for (const pattern of ["/notes/*.md", "C:/notes/*.md", "notes/../*.md", "bad\0*.md", "bad\n*.md", "a".repeat(1025)]) {
+          const result = await client.callTool({
+            name: "set_config",
+            arguments: { domain: "index", settings: { [key]: ["notes/**/*.md", pattern] } },
+          });
+          expect(JSON.stringify(result.content)).toContain(`Invalid ${key}`);
+        }
+      }
+      expect(getIndexPolicy(tmp.path)).toEqual(previousPolicy);
+
+      for (const name of ["session_end", "session_context", "session_history", "add_finding"]) {
+        for (const sessionId of ["../outside", "ordinary-name"]) {
+          const result = await client.callTool({
+            name,
+            arguments: { sessionId, ...(name === "add_finding" ? { project: "demo", finding: ["A finding"] } : {}) },
+          });
+          expect(result.isError).toBe(true);
+          expect(JSON.stringify(result.content)).toContain("sessionId");
+        }
+      }
+    } finally {
+      await client.close();
+      await mcp.close();
+    }
   });
 
   it("write_skill rejects a skill name containing path traversal sequences", async () => {

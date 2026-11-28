@@ -4,7 +4,7 @@ import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
 import { readInstallPreferences, updateInstallPreferences, type InstallPreferences } from "../init/preferences.js";
-import { readCustomHooks, getHookTarget, HOOK_EVENT_VALUES, validateCustomHookCommand, validateCustomWebhookUrl, type CustomHookEntry, type CommandHookEntry, type WebhookHookEntry } from "../hooks.js";
+import { readCustomHooks, getHookTarget, HOOK_EVENT_VALUES, type CustomHookEntry } from "../hooks.js";
 import { hookConfigPath } from "../shared.js";
 import { patchJsonFile, upsertCustomPrePromptSiblings, type HookMap } from "../init/config.js";
 import { isRecord } from "../shared.js";
@@ -20,7 +20,7 @@ const VALID_CUSTOM_EVENTS = HOOK_EVENT_VALUES;
 /**
  * Sync pre-prompt custom hooks into Claude's settings.json as siblings.
  * Best-effort: errors are logged but do not fail the calling MCP tool.
- * Called after add_custom_hook and remove_custom_hook update prefs so that
+ * Called after remove_custom_hook updates preferences so that
  * the live Claude config reflects the new state without requiring `phren init`.
  */
 function syncPrePromptSiblingsBestEffort(phrenPath: string): void {
@@ -223,58 +223,6 @@ export function register(server: McpServer, ctx: McpContext): void {
 
       updateInstallPreferences(phrenPath, () => ({ hooksEnabled: enabled }));
       return mcpResponse({ ok: true, message: `${enabled ? "Enabled" : "Disabled"} hooks globally.`, data: { global: true, enabled } });
-    }
-  );
-
-  // ── add_custom_hook ──────────────────────────────────────────────────────
-
-  server.registerTool(
-    "add_custom_hook",
-    {
-      title: "◆ phren · add custom hook",
-      description:
-        "Add a custom integration hook. Valid events: " +
-        VALID_CUSTOM_EVENTS.join(", ") + ". " +
-        "Provide either command (shell) or webhook (HTTP POST URL), not both.",
-      inputSchema: z.object({
-        event: z.enum(VALID_CUSTOM_EVENTS).describe("Hook event name."),
-        command: z.string().optional().describe("Shell command to execute."),
-        webhook: z.string().optional().describe("HTTP POST URL to call asynchronously (webhook hook)."),
-        secret: z.string().optional().describe("HMAC-SHA256 signing secret for webhook hooks. Sent as X-Phren-Signature header."),
-        timeout: z.number().int().min(1).optional().describe("Timeout in ms (default 5000)."),
-      }),
-    },
-    async ({ event, command, webhook, secret, timeout }) => {
-      if (!command && !webhook) return mcpResponse({ ok: false, error: "Provide either command or webhook." });
-      if (command && webhook) return mcpResponse({ ok: false, error: "Provide command or webhook, not both." });
-
-      let newHook: CustomHookEntry;
-      if (webhook) {
-        const trimmed = webhook.trim();
-        const webhookErr = validateCustomWebhookUrl(trimmed);
-        if (webhookErr) return mcpResponse({ ok: false, error: webhookErr });
-        newHook = { event, webhook: trimmed, ...(secret ? { secret } : {}), ...(timeout !== undefined ? { timeout } : {}) } satisfies WebhookHookEntry;
-      } else {
-        const cmdErr = validateCustomHookCommand(command!);
-        if (cmdErr) return mcpResponse({ ok: false, error: cmdErr });
-        newHook = { event, command: command!, ...(timeout !== undefined ? { timeout } : {}) } satisfies CommandHookEntry;
-      }
-
-      return ctx.withWriteQueue(async () => {
-        let totalAfter = 0;
-        updateInstallPreferences(phrenPath, (prefs) => {
-          const existing: CustomHookEntry[] = Array.isArray(prefs.customHooks) ? prefs.customHooks : [];
-          totalAfter = existing.length + 1;
-          return { customHooks: [...existing, newHook] };
-        });
-        // Mirror the new hook (if pre-prompt) into Claude's settings.json
-        // immediately, so users don't have to re-run `phren init` for the
-        // sibling-hook fix to take effect.
-        if (event === "pre-prompt" && "command" in newHook) {
-          syncPrePromptSiblingsBestEffort(phrenPath);
-        }
-        return mcpResponse({ ok: true, message: `Added custom hook for "${event}": ${"webhook" in newHook ? "[webhook] " : ""}${getHookTarget(newHook)}`, data: { hook: newHook, total: totalAfter } });
-      });
     }
   );
 

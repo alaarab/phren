@@ -112,6 +112,9 @@ capture nor restore changes the user's index, HEAD, branch or stash refs.
   are dropped, and it holds at most 5000. Store health reads it for citation
   coverage, and the prompt hook and `search_knowledge` for each citation's state.
 
+- `.runtime/skill-proposals/<scope>/<name>.md` holds local MCP skill proposals
+  until the owner approves or rejects them. `phren skills pending` lists their paths.
+
 ### Agent settings (all presets: when MCP/hooks enabled)
 - `~/.claude/settings.json`, `~/.claude.json`, `mcpServers.phren` and the
   phren hook entries (sibling non-phren entries are preserved).
