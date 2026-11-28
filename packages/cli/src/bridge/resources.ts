@@ -512,9 +512,9 @@ export class ResourceMonitor {
   private generation = 0;
   private readonly deps: ResourceDeps;
   private readonly registry: JobSource;
-  constructor(deps: Partial<ResourceDeps> = {}, private maxAgeMs = RESOURCES_MAX_AGE_MS) {
+  constructor(deps: Partial<ResourceDeps> & { primaryStore?: string } = {}, private maxAgeMs = RESOURCES_MAX_AGE_MS) {
     this.registry = deps.jobs ?? new JobRegistry();
-    const health = new MachineHealth(process.env.PHREN_HEALTH_PROBES === "off" ? undefined : new PlatformProbes());
+    const health = new MachineHealth(process.env.PHREN_HEALTH_PROBES === "off" ? undefined : new PlatformProbes(), deps.primaryStore);
     this.deps = { platform: process.platform, now: Date.now, home: homeDir, processes: processTable, owners: paneOwners, panes: livePanes,
       health: (value, rows) => health.assess(value, rows, this.deps.now()), budget: pressure => agentBudget(pressure, this.deps.now()), ...deps, jobs: this.registry };
   }

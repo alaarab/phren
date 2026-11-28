@@ -998,8 +998,13 @@ background maintenance, so two computers do not regenerate the same lines.
 
 If GitHub refuses this computer's SSH key for a `git@github.com:` remote and
 `gh` is signed in, the store switches that remote to HTTPS with `gh` as its
-credential helper and says so in `background-sync.log`; when `gh` cannot help
-either, the store's health names both failures.
+credential helper and says so in `background-sync.log`. A store blocked on
+credentials is checked hourly with `git ls-remote`. When the check succeeds,
+normal sync resumes. After an hour, the phone shows a warning in machine
+health and a blocked item in the owner Inbox. Both clear when the block clears.
+`phren doctor` and `background-sync.log` show the first Git error with
+credentials removed, whether `SSH_AUTH_SOCK` was set, and a summary of the
+configured credential helper.
 
 ### Health and the canary
 
