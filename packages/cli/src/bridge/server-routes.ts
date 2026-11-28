@@ -99,7 +99,7 @@ import { conductorAnswer, linkSetMember, nameSet, readSets } from "./conductor-s
 import { conductorPane } from "./conductor-role.js";
 import type { TranscriptStreams } from "./server-stream.js";
 import { hookMetrics } from "./metrics.js";
-import { GitWriteDiagnostics } from "./git-write-policy.js";
+import { GitWriteDiagnostics, requireGitWrite } from "./git-write-policy.js";
 import { SPEECH_FORMATS, streamSpeech } from "./speech.js";
 import { readSpeechKey } from "./speech-key.js";
 import { DEFAULT_SPEECH_VOICE, listSpeechVoices, resolveSpeechVoice } from "./speech-voice.js";
@@ -561,9 +561,11 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         const [, project, tokenRoute] = PROJECT_GIT_ROUTE.exec(url.pathname)!;
         if (request.method !== (tokenRoute ? "POST" : "GET")) throw new BridgeError(405, "Unsupported request method.");
         if (!modules.has("git")) throw new BridgeError(404, disabledHint("git"));
-        result = tokenRoute
-          ? await projectHostToken(modules.store, project, await journal.recent(), await body(request))
-          : await projectGit(modules.store, project, await journal.recent());
+        if (tokenRoute) {
+          const data = await body(request);
+          requireGitWrite("/v1/projects/:project/git/host-token", data.expectedRepository, request.headers ?? {}, gitWrites);
+          result = await projectHostToken(modules.store, project, await journal.recent(), data);
+        } else result = await projectGit(modules.store, project, await journal.recent());
       } else if (url.pathname === "/v1/store/directory" || url.pathname === "/v1/tasks/stores") {
         if (request.method !== "GET") throw new BridgeError(405, "Unsupported request method.");
         result = await storeDirectory(modules.store);

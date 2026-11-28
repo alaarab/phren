@@ -11,7 +11,7 @@ export function createDialogs(ctx) {
   const loadForge = (options) => ctx.loadForge(options);
   const renderDetail = () => ctx.renderDetail();
 
-  function openHostConnect(detail, displayedHost) {
+  function openHostConnect(detail, displayedHost, repository) {
     const host = { ...displayedHost };
     const { bodyEl, footer } = openSheet(`Connect ${host.name}`);
     const sheet = current();
@@ -42,11 +42,11 @@ export function createDialogs(ctx) {
       busy = true; connect.disabled = true; connect.textContent = "Checking…";
       setNotice(notice, "", false);
       try {
-        await connectProjectHost(detail.computer, detail.name, host, input.value);
+        await connectProjectHost(detail.computer, detail.name, host, repository, input.value);
         if (current() === sheet) closeSheet();
         if (state.detail === detail) await loadForge({ force: true });
       } catch (error) {
-        changed = error?.code === "host-changed";
+        changed = ["host-changed", "git-checkout-changed"].includes(error?.code);
         setNotice(notice, hostTokenError(error), true);
         if (changed && state.detail === detail) await loadForge({ force: true });
       } finally {

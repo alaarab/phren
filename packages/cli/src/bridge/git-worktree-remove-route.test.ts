@@ -85,10 +85,10 @@ describe("worktree removal routes", () => {
     terminal.panes = { one: [{ pane_id: "p1", cwd: root, foreground_cwd: root }] };
     const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
     try {
-      const preview = await call("/v1/git/worktrees/remove/preview", { server: "one", worktree: worktreeId(beside) }) as { token: string };
+      const preview = await call("/v1/git/worktrees/remove/preview", { server: "one", worktree: worktreeId(beside) }) as { token: string; repository: string };
       terminal.fail = failure === "snapshot fails";
       if (!terminal.fail) terminal.panes.one.push({ pane_id: "p2" });
-      await expect(call("/v1/git/worktrees/remove", { server: "one", worktree: worktreeId(beside), token: preview.token }))
+      await expect(call("/v1/git/worktrees/remove", { server: "one", worktree: worktreeId(beside), token: preview.token, expectedRepository: preview.repository }))
         .rejects.toThrow(terminal.fail ? "terminal unavailable" : "Could not determine a live pane's directory.");
       expect((await stat(beside)).isDirectory()).toBe(true);
     } finally { cwd.mockRestore(); }
@@ -100,9 +100,9 @@ describe("worktree removal routes", () => {
     terminal.panes = { one: [{ pane_id: "p1", cwd: root, foreground_cwd: root }] };
     const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
     try {
-      const preview = await call("/v1/git/worktrees/remove/preview", { server: "one", worktree: worktreeId(beside) }) as { token: string };
+      const preview = await call("/v1/git/worktrees/remove/preview", { server: "one", worktree: worktreeId(beside) }) as { token: string; repository: string };
       terminal.discoveryFail = true;
-      await expect(call("/v1/git/worktrees/remove", { server: "one", worktree: worktreeId(beside), token: preview.token }))
+      await expect(call("/v1/git/worktrees/remove", { server: "one", worktree: worktreeId(beside), token: preview.token, expectedRepository: preview.repository }))
         .rejects.toThrow("server discovery failed");
       expect((await stat(beside)).isDirectory()).toBe(true);
     } finally { cwd.mockRestore(); }

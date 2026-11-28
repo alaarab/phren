@@ -9,13 +9,13 @@ import { createRouteHandler } from "./server-routes.js";
 
 let store: string, work: string, cleanups: (() => void)[] = [];
 
-async function hookGet(url: string, { git = true, activity = [] as unknown[], data = undefined as unknown } = {}): Promise<{ status: number; body: any }> {
+async function hookGet(url: string, { git = true, activity = [] as unknown[], data = undefined as unknown, headers = {} } = {}): Promise<{ status: number; body: any }> {
   const handler = createRouteHandler({ modules: { has: (name: string) => name !== "git" || git, store }, info: {}, streams: {},
     agentHooks: { overview: { renew() {} }, pendingPanes: () => new Set() }, journal: { record: async () => {}, recent: async () => activity },
     tabActivity: { observe: async () => ({ generation: 0, stamps: new Map() }), recordStatus: async () => new Map() }, contextUsage: { read: async () => new Map() } } as never);
   let result = "";
   const response = { statusCode: 200, setHeader() {}, end(value: string) { result = value; } };
-  await handler({ url, method: data === undefined ? "GET" : "POST", headers: {}, [Symbol.asyncIterator]: async function* () { if (data !== undefined) yield Buffer.from(JSON.stringify(data)); } } as unknown as IncomingMessage, response as unknown as ServerResponse);
+  await handler({ url, method: data === undefined ? "GET" : "POST", headers, [Symbol.asyncIterator]: async function* () { if (data !== undefined) yield Buffer.from(JSON.stringify(data)); } } as unknown as IncomingMessage, response as unknown as ServerResponse);
   return { status: response.statusCode, body: JSON.parse(result) };
 }
 
@@ -85,13 +85,13 @@ describe("GET /v1/projects/:project/git", () => {
 describe("POST /v1/projects/:project/git/host-token", () => {
   it("uses the same checkout lookup and no-checkout refusal, with the git module required", async () => {
     register("forge-missing", "/nowhere/forge-missing");
-    const data = { token: "private-test-token", expectedHost: "gitlab.example.com" };
+    const data = { token: "private-test-token", expectedHost: "gitlab.example.com", expectedRepository: path.join(work, "missing") };
     expect(await hookGet("/v1/projects/forge-missing/git/host-token", { data }))
       .toEqual({ status: 404, body: { error: "No checkout of this project on this computer.", code: "no-checkout" } });
     expect((await hookGet("/v1/projects/forge-missing/git/host-token", { data, git: false })).status).toBe(404);
   });
 
-  it("checks the fresh host before contacting it, saves only a matching token, and keeps secrets out of replies and logs", async () => {
+  it("checks the checkout and host before storing a token and keeps secrets out of replies and logs", async () => {
     const repo = checkout("forge-connect");
     register("forge-connect", "/nowhere/forge-connect");
     execFileSync("git", ["-C", repo, "remote", "set-url", "origin", "https://gitlab.example.com/me/forge.git"]);
@@ -103,24 +103,29 @@ describe("POST /v1/projects/:project/git/host-token", () => {
     const route = "/v1/projects/forge-connect/git/host-token";
     const activity = [{ directory: path.join(repo, "src"), at: "2026-10-12T00:00:00Z" }];
     const file = path.join(work, "bridge", "git-hosts.json");
-    const mismatch = await hookGet(route, { activity, data: { token, expectedHost: "gitlab.old.example.com" } });
+    const data = { token, expectedHost: "gitlab.example.com", expectedRepository: repo };
+    const peer = await hookGet(route, { activity, data, headers: { "x-phren-origin": "peer" } });
+    expect(peer.status).toBe(403);
+    const moved = await hookGet(route, { activity, data: { ...data, expectedRepository: path.join(work, "old-checkout") } });
+    expect(moved).toMatchObject({ status: 409, body: { code: "git-checkout-changed" } });
+    const mismatch = await hookGet(route, { activity, data: { ...data, expectedHost: "gitlab.old.example.com" } });
     expect(mismatch).toEqual({ status: 409, body: { error: "The project's remote changed. Reopen to review the new host.", code: "host-changed" } });
     expect(fetchHost).not.toHaveBeenCalled();
     expect(fs.existsSync(file)).toBe(false);
-    const missingHost = await hookGet(route, { activity, data: { token } });
+    const missingHost = await hookGet(route, { activity, data: { token, expectedRepository: repo } });
     expect(missingHost.status).toBe(400);
     expect(fetchHost).not.toHaveBeenCalled();
-    const success = await hookGet(route, { activity, data: { token, expectedHost: "gitlab.example.com" } });
+    const success = await hookGet(route, { activity, data });
     expect(success).toMatchObject({ status: 200, body: { ok: true, domain: "gitlab.example.com", user: "sam" } });
     expect(fetchHost).toHaveBeenCalledTimes(1);
     expect(fetchHost.mock.calls[0][1].headers["PRIVATE-TOKEN"]).toBe(token);
     expect(JSON.parse(fs.readFileSync(file, "utf8")).hosts["gitlab.example.com"].token).toBe(token);
     fetchHost.mockResolvedValue(new Response(JSON.stringify({ message: `invalid token ${token}` }), { status: 500 }));
-    const refused = await hookGet(route, { activity, data: { token, expectedHost: "gitlab.example.com" } });
+    const refused = await hookGet(route, { activity, data });
     expect(refused).toMatchObject({ status: 200, body: { ok: false, reason: "failed" } });
     fetchHost.mockResolvedValue(new Response(JSON.stringify({ username: token })));
-    const echoed = await hookGet(route, { activity, data: { token, expectedHost: "gitlab.example.com" } });
+    const echoed = await hookGet(route, { activity, data });
     expect(echoed).toMatchObject({ status: 200, body: { ok: true, user: "[redacted]" } });
-    expect(JSON.stringify([mismatch, missingHost, success, refused, echoed, ...logs.map(log => log.mock.calls)])).not.toContain(token);
+    expect(JSON.stringify([peer, moved, mismatch, missingHost, success, refused, echoed, ...logs.map(log => log.mock.calls)])).not.toContain(token);
   });
 });

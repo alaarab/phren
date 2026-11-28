@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
+import { requireGitCheckout } from "./git-write-policy.js";
 import { git, withGitReadDeadline } from "./projects.js";
 import { BridgeError, type Json } from "./protocol.js";
 import { displayPath, resolveWorktreeEntry } from "./git-worktrees.js";
@@ -15,6 +16,7 @@ export interface WorktreeRemovalSession { pane: string; title: string }
 export interface WorktreeRemovalSubmodule { path: string; unpushedCommits: number }
 export interface WorktreeRemovalPreview {
   token: string;
+  repository: string;
   path: string;
   branch: string | null;
   dirty: string[];
@@ -97,12 +99,12 @@ async function sessionsIn(abs: string, sessions: WorktreeRemovalLiveSession[]): 
 
 function tokenFor(preview: Omit<WorktreeRemovalPreview, "token">): string {
   return createHash("sha256").update(JSON.stringify([
-    preview.path, preview.branch, preview.dirty, preview.untracked,
+    preview.repository, preview.path, preview.branch, preview.dirty, preview.untracked,
     preview.submodules, preview.sessions, preview.removable, preview.reason ?? null,
   ])).digest("hex");
 }
 
-async function computePreview(cwd: string, worktree: unknown, context: WorktreeRemovalContext): Promise<WorktreeRemovalPreview> {
+async function computePreview(cwd: string, worktree: unknown, context: WorktreeRemovalContext): Promise<{ root: string; preview: WorktreeRemovalPreview }> {
   const { abs, branch, main, root, locked } = await resolveWorktreeEntry(cwd, worktree);
   if (abs === main) throw new BridgeError(409, "The main checkout cannot be removed as a worktree.", { code: "worktree-not-removable" });
   if (context.paneRoot) {
@@ -121,6 +123,7 @@ async function computePreview(cwd: string, worktree: unknown, context: WorktreeR
     : undefined;
   const removable = reason === undefined;
   const state = {
+    repository: abs,
     path: displayPath(abs, [root, ...(main && main !== root ? [main] : [])]),
     branch,
     dirty,
@@ -130,21 +133,22 @@ async function computePreview(cwd: string, worktree: unknown, context: WorktreeR
     removable,
     ...(reason ? { reason } : {}),
   };
-  return { token: tokenFor(state), ...state };
+  return { root, preview: { token: tokenFor(state), ...state } };
 }
 
 /** Preview a removal: what the worktree is, what it would lose, and whether
  * anything live is using it. A main or current checkout is refused outright. */
 export function previewWorktreeRemoval(cwd: string, worktree: unknown, context: WorktreeRemovalContext = {}): Promise<WorktreeRemovalPreview> {
-  return withGitReadDeadline(() => computePreview(cwd, worktree, context));
+  return withGitReadDeadline(async () => (await computePreview(cwd, worktree, context)).preview);
 }
 
 /** Remove a worktree after its preview token matches the state recomputed now.
  * Dirty or untracked files the preview showed let the removal use `--force`;
  * a token for a clean worktree never does. The branch is left in place. */
-export async function removeWorktree(cwd: string, worktree: unknown, token: unknown, context: WorktreeRemovalContext = {}): Promise<Json> {
+export async function removeWorktree(cwd: string, worktree: unknown, token: unknown, expectedRepository: unknown, context: WorktreeRemovalContext = {}): Promise<Json> {
   if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) throw new BridgeError(400, "Invalid removal token.");
-  const preview = await computePreview(cwd, worktree, context);
+  const { root, preview } = await computePreview(cwd, worktree, context);
+  requireGitCheckout(preview.repository, expectedRepository);
   if (preview.token !== token) {
     throw new BridgeError(409, "The worktree changed since the preview.", { code: "worktree-changed", preview });
   }
@@ -154,8 +158,7 @@ export async function removeWorktree(cwd: string, worktree: unknown, token: unkn
       : "This worktree has initialized submodules; a clean worktree is never removed with force.";
     throw new BridgeError(409, message, { code: "worktree-not-removable", reason: preview.reason, preview });
   }
-  const { abs, branch, root } = await resolveWorktreeEntry(cwd, worktree);
   const force = preview.dirty.length > 0 || preview.untracked > 0;
-  await git(root, "worktree", "remove", ...(force ? ["--force"] : []), "--", abs);
-  return { removed: true, branch };
+  await git(root, "worktree", "remove", ...(force ? ["--force"] : []), "--", preview.repository);
+  return { removed: true, branch: preview.branch };
 }

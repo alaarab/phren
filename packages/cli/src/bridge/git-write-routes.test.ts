@@ -83,7 +83,7 @@ const repositoryRequired = {
 
 it.each([
   "unstage", "discard", "commit", "push", "pr", "pr/merge", "host-token", "checkout", "fetch", "pull", "apply",
-  "checkpoints/preview", "checkpoints/restore",
+  "checkpoints/preview", "checkpoints/restore", "worktrees/remove", "/v1/projects/example/git/host-token",
 ])("rejects %s without expectedRepository", async action => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   expect(await client()(action)).toEqual(repositoryRequired);

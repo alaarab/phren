@@ -109,10 +109,10 @@ export function createForge(ctx) {
     }
     list.append(branch);
     if (res.available === false) {
-      if (res.reason === "auth" && forge.projectHostToken && tokenPage(host)) {
+      if (res.reason === "auth" && forge.projectHostToken && res.directory && tokenPage(host)) {
         const connect = el("button", "pj-btn primary", "Connect");
         const detail = state.detail;
-        connect.addEventListener("click", () => openHostConnect(detail, host));
+        connect.addEventListener("click", () => openHostConnect(detail, host, res.directory));
         list.append(connect);
       }
       list.append(el("div", "pj-empty slim", res.message || `${capitalize(terms.long)}s are not available from this computer.`));

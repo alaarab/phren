@@ -8,10 +8,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - `phren bridge busy` reports interactive agent activity and machine pressure for a runner on the same computer. (#788)
+- The Hook clears old, unused entries from allow-listed caches daily and when free disk space drops below 20 GiB. Housekeeping shows how many entries it removed and how much space the volume gained. (#975)
 
 ### Security
 
-- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it. Worktree removal uses the checkout from its preview, and project host connections use the checkout shown in Projects.
 - Agents can no longer add custom hooks over MCP. Use `phren hooks add-custom`. Skills written by agents over MCP wait for `phren skills approve`.
 - Phren no longer uses a store found in a parent folder until you accept it with `phren store accept`.
 
@@ -26,10 +27,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - The Hook marks interrupted `phren fanout run` workers as gone once both the launcher and provider have exited on Linux or macOS. (#973)
 - Cancelling a fan-out job stops providers that ignore SIGTERM and records the job as cancelled with exit code 130. (#973)
 - The session overview uses the latest recorded Stop when counting running children, including after a Hook restart. (#973)
-
-### Added
-
-- The Hook clears old, unused entries from allow-listed caches daily and when free disk space drops below 20 GiB. Housekeeping shows how many entries it removed and how much space the volume gained. (#975)
 
 ## [0.4.2] - 2026-11-28
 

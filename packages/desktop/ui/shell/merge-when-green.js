@@ -37,6 +37,7 @@ export function isArmed(computer, repository, number) {
 /** Arm a request. `scope` is the /v1/git body that finds its branch
  *  ({ target, worktree? }); `headSha` pins the commit that may be merged. */
 export function armMerge({ computer, scope, number, method, headSha, repository, ref = "#", title = "", project = "" }) {
+  if (!repository) return;
   const key = keyOf(computer, repository, number);
   armed.set(key, { key, computer, scope, number, method, headSha, repository, ref, title, project });
   changed();
@@ -60,7 +61,7 @@ export function startMergeWhenGreen({ notify }) {
   async function look(arm) {
     const body = await hookPost(arm.computer, "/v1/git/pulls", arm.scope).catch(() => null);
     if (!body || !armed.has(arm.key)) return; // a failed read waits for the next look
-    const decision = mergeDecision(arm, body.current);
+    const decision = body.repository === arm.repository ? mergeDecision(arm, body.current) : { stop: "the checkout changed" };
     if (decision === "wait") return;
     armed.delete(arm.key);
     changed();
@@ -68,7 +69,7 @@ export function startMergeWhenGreen({ notify }) {
     const res = await hookPost(arm.computer, "/v1/git/pr/merge", {
       ...arm.scope, number: arm.number, method: arm.method,
       ...(arm.headSha ? { expectedHeadSha: arm.headSha } : {}),
-      ...(arm.repository ? { expectedRepository: arm.repository } : {}),
+      expectedRepository: arm.repository,
     }).catch((e) => ({ ok: false, message: e?.message }));
     tell(arm, res && res.ok ? "merged" : `not merged: ${(res && res.message) || "the host refused it"}`);
   }

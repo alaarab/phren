@@ -245,7 +245,7 @@ export async function gitBranches(cwd: string): Promise<Json> {
       local.push({ name: short, ...(upstream && !gone ? { upstream } : {}), ahead, behind, date });
     }
   }
-  return { current, local, remote };
+  return { current, local, remote, repository: root };
 }
 
 // An auth or not-found refusal means access was lost: it replaces a cached success at once.
