@@ -1,6 +1,7 @@
+import path from "node:path";
 import { parseRemoteUrl } from "../bridge/git-hosts.js";
-import { git } from "../bridge/projects.js";
-import { findPhrenPath } from "../phren-paths.js";
+import { git, gitRoot } from "../bridge/projects.js";
+import { findNearestPhrenPath, findPhrenPath, projectSlugFromPath, readRootManifest } from "../phren-paths.js";
 import { getProjectSourcePath, isGitRepository, projectCheckoutCandidates, readProjectConfig } from "../project-config.js";
 import { parseStoreQualified, resolveProject } from "../store-routing.js";
 import { isValidProjectName } from "../utils-paths.js";
@@ -58,6 +59,20 @@ async function checkoutRepo(directory: string, remote: string): Promise<ReturnTy
   }
 }
 
+export async function walkUpIssueCheckout(store: string, cwd = process.cwd()): Promise<string | undefined> {
+  if (process.env.PHREN_PATH?.trim() || findNearestPhrenPath(cwd) !== path.resolve(store)) return undefined;
+  return gitRoot(cwd);
+}
+
+export async function repoForCheckout(directory: string): Promise<RepoRef | undefined> {
+  const origin = await checkoutRepo(directory, "origin");
+  if (origin?.kind === "github") {
+    const gitboy = await checkoutRepo(directory, "gitboy");
+    if (gitboy?.kind === "gitboy") return gitboy.repo;
+  }
+  return origin?.repo;
+}
+
 export async function repoForProject(project: string, store?: string): Promise<RepoRef | undefined> {
   let root = store ?? findPhrenPath();
   if (!root) return undefined;
@@ -68,6 +83,13 @@ export async function repoForProject(project: string, store?: string): Promise<R
     catch { return undefined; }
   }
   const config = readProjectConfig(root, projectName);
+  const source = getProjectSourcePath(root, projectName, config);
+  const currentCheckout = storeName ? undefined : await walkUpIssueCheckout(root);
+  if (currentCheckout && (projectName === projectSlugFromPath(currentCheckout)
+    || projectName === readRootManifest(root)?.primaryProject || source === currentCheckout)) {
+    return repoForCheckout(currentCheckout);
+  }
+
   const override = config.issues;
   if (override !== undefined && override !== null && typeof override !== "string") {
     throw new ForgeError("invalid", "The project's issues setting must be a repository reference.");
@@ -75,14 +97,7 @@ export async function repoForProject(project: string, store?: string): Promise<R
   const configured = override?.trim();
   if (configured && !isShorthand(configured)) return repoParts(configured).repo;
 
-  const directory = projectCheckoutCandidates(projectName, getProjectSourcePath(root, projectName, config)).find(isGitRepository);
-  let checkout: Awaited<ReturnType<typeof checkoutRepo>>;
-  if (directory) {
-    checkout = await checkoutRepo(directory, "origin");
-    if (checkout?.kind === "github") {
-      const gitboy = await checkoutRepo(directory, "gitboy");
-      if (gitboy?.kind === "gitboy") checkout = gitboy;
-    }
-  }
-  return configured ? parseRepo(configured, checkout?.domain) : checkout?.repo;
+  const directory = projectCheckoutCandidates(projectName, source).find(isGitRepository);
+  const checkout = directory ? await repoForCheckout(directory) : undefined;
+  return configured ? parseRepo(configured, checkout?.split("/")[0]) : checkout;
 }
