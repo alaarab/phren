@@ -6,7 +6,7 @@ import { conflictStrategy, resolveStoreConflicts } from "./conflict-resolve.js";
 import { gitOperationRecovery, inProgressGitOperation, storeAutoCommitBlocker } from "./git-state.js";
 import { appendSyncLog } from "./outcome.js";
 
-export interface GitResult { ok: boolean; output: string; error?: string }
+export interface GitResult { ok: boolean; output: string; error?: string; stderr?: string }
 export type RunStoreGit = (cwd: string, args: string[]) => Promise<GitResult>;
 
 export type StoreMergeStatus = "unchanged" | "updated" | "conflict" | "busy" | "error";
