@@ -63,7 +63,7 @@ it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed
   const { job, manifest, wrapper, pid, closed, cleanup, env, parent } = await startFakeWorker();
   try {
     const file = path.join(job, "liveness.json");
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    await vi.waitFor(() => expect(fs.statSync(file).mode & 0o777).toBe(0o600));
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toMatchObject({
       v: 1, computer: fs.readFileSync(path.join(env.PHREN_BRIDGE_HOME, "computer-id"), "utf8").trim(),
       wrapperPid: wrapper.pid, childPid: pid, round: manifest.startedAt,
