@@ -3,9 +3,10 @@ import { type McpContext, mcpResponse } from "./types.js";
 import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
-import { isValidProjectName, safeProjectPath } from "../utils.js";
+import { errorMessage, isValidProjectName } from "../utils.js";
 import { parseSkillFrontmatter, validateSkillFrontmatter } from "../link/skills.js";
 import { removeSkillPath, setSkillEnabledAndSync } from "../skill/files.js";
+import { proposeSkill } from "../skill/proposals.js";
 import { buildSkillManifest, findLocalSkill, findSkill, getAllSkills } from "../skill/registry.js";
 
 export function register(server: McpServer, ctx: McpContext): void {
@@ -124,7 +125,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     "write_skill",
     {
       title: "◆ phren · write skill",
-      description: "Create or update a skill file with frontmatter validation. Scope: 'global' or a project name.",
+      description: "Propose a skill change for owner approval. Scope: 'global' or a project name.",
       inputSchema: z.object({
         name: z.string().describe("Skill name (without .md)."),
         content: z.string().describe("Full skill content including YAML frontmatter."),
@@ -132,51 +133,18 @@ export function register(server: McpServer, ctx: McpContext): void {
       }),
     },
     async ({ name, content, scope }) => {
-      if (scope.toLowerCase() !== "global" && !isValidProjectName(scope)) {
-        return mcpResponse({ ok: false, error: `Invalid scope: "${scope}". Use 'global' or a project name.` });
-      }
-
-      // Validate name is a safe basename: no path separators, no .. segments
-      const safeName = name.replace(/\.md$/i, "");
-      if (!safeName || safeName.includes("/") || safeName.includes("\\") || safeName.includes("..") || path.basename(safeName) !== safeName) {
-        return mcpResponse({ ok: false, error: `Invalid skill name: "${name}". Must be a simple filename with no path separators or traversal sequences.` });
-      }
-
-      const { valid, errors } = validateSkillFrontmatter(content);
-      if (!valid) {
-        return mcpResponse({ ok: false, error: `Invalid frontmatter: ${errors.join("; ")}` });
-      }
-
       return withWriteQueue(async () => {
-        const destDir = scope.toLowerCase() === "global"
-          ? path.join(phrenPath, "global", "skills")
-          : path.join(phrenPath, scope, "skills");
-
-        if (scope.toLowerCase() !== "global" && !fs.existsSync(path.join(phrenPath, scope))) {
-          return mcpResponse({ ok: false, error: `Project "${scope}" not found.` });
-        }
-
-        fs.mkdirSync(destDir, { recursive: true });
-        const existing = findLocalSkill(phrenPath, scope, safeName);
-        const dest = existing
-          ? safeProjectPath(destDir, path.relative(destDir, existing.path))
-          : safeProjectPath(destDir, `${safeName}.md`);
-        if (!dest) {
-          return mcpResponse({ ok: false, error: "Skill path escapes phren store." });
-        }
         try {
-          if (fs.existsSync(dest) && fs.lstatSync(dest).isSymbolicLink()) {
-            return mcpResponse({ ok: false, error: "Refusing to write through a symlinked skill path." });
-          }
-        } catch {
-          return mcpResponse({ ok: false, error: "Skill path escapes phren store." });
+          const proposal = proposeSkill(phrenPath, scope, name, content);
+          const projectFlag = proposal.scope === "global" ? "" : ` --project ${proposal.scope}`;
+          return mcpResponse({
+            ok: true,
+            pending: true,
+            message: `Skill proposal is waiting for owner approval.\nphren skills approve ${proposal.name}${projectFlag}`,
+          });
+        } catch (error) {
+          return mcpResponse({ ok: false, error: errorMessage(error) });
         }
-        const existed = Boolean(existing) || fs.existsSync(dest);
-
-        fs.writeFileSync(dest, content);
-        updateFileInIndex(dest);
-
-        return mcpResponse({ ok: true, message: `${existed ? "Updated" : "Created"} skill "${name}" in ${scope}.`, data: { path: dest, created: !existed } });
       });
     }
   );
@@ -220,7 +188,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     "toggle_skill",
     {
       title: "◆ phren · toggle skill",
-      description: "Enable or disable a skill without deleting its file.",
+      description: "Enable or disable an installed skill without deleting its file. Pending proposals require CLI approval.",
       inputSchema: z.object({
         name: z.string().describe("Skill name (without .md)."),
         enabled: z.boolean().describe("true to enable, false to disable."),

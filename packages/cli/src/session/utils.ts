@@ -35,6 +35,8 @@ export function runtimeSessionsDir(phrenPath: string): string {
   return dir;
 }
 
+export const GENERATED_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 /** A session id is one plain name. phren's own are UUIDs; one handed in by a
  * tool call is used only in this shape, so the file it names is always
  * inside the sessions folder. */

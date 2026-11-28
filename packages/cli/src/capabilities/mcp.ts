@@ -17,7 +17,7 @@ export const mcpManifest: CapabilityManifest = {
     "hook.list": { implemented: true, handler: "index.ts:list_hooks" },
     "hook.toggle": { implemented: true, handler: "index.ts:toggle_hooks" },
     "hook.toggle_per_project": { implemented: true, handler: "index.ts:toggle_hooks (project param)" },
-    "hook.custom_crud": { implemented: true, handler: "index.ts:add_custom_hook, remove_custom_hook" },
+    "hook.custom_crud": { implemented: false, reason: "MCP can list and remove custom hooks. Use the CLI to add them." },
     "hook.errors": { implemented: true, handler: "index.ts:list_hook_errors" },
 
     // Search

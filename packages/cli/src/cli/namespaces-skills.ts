@@ -10,12 +10,13 @@ import {
 import { isValidProjectName, errorMessage, getOptionValue, safeProjectPath } from "../utils.js";
 import { logger } from "../logger.js";
 import { statFileOrDirectory } from "../phren-paths.js";
-import { readInstallPreferences, writeInstallPreferences, type InstallPreferences } from "../init/preferences.js";
+import { readInstallPreferences, updateInstallPreferences, writeInstallPreferences, type InstallPreferences } from "../init/preferences.js";
 import { buildSkillManifest, findLocalSkill, findSkill, getAllSkills, skillMirrorPath } from "../skill/registry.js";
 import { detectSkillCollisions } from "../link/skills.js";
 import { setSkillEnabledAndSync, syncSkillLinksForScope } from "../skill/files.js";
+import { listSkillProposals, resolveSkillProposal } from "../skill/proposals.js";
 import { findProjectDir } from "../project-locator.js";
-import { readCustomHooks, getHookTarget, HOOK_EVENT_VALUES, validateCustomHookCommand, type CustomHookEntry } from "../hooks.js";
+import { readCustomHooks, getHookTarget, HOOK_EVENT_VALUES, validateCustomHookCommand, validateCustomWebhookUrl, type CustomHookEntry } from "../hooks.js";
 import { runtimeFile } from "../shared.js";
 import {
   readProjectConfig,
@@ -39,6 +40,9 @@ function printSkillsUsage() {
   console.log("  phren skills enable <project|global> <name>");
   console.log("  phren skills disable <project|global> <name>");
   console.log("  phren skills remove <project> <name>");
+  console.log("  phren skills pending");
+  console.log("  phren skills approve <name> [--project <name>]");
+  console.log("  phren skills reject <name> [--project <name>]");
 }
 
 function printHooksUsage() {
@@ -49,6 +53,7 @@ function printHooksUsage() {
   console.log("  phren hooks enable <tool>");
   console.log("  phren hooks disable <tool>");
   console.log("  phren hooks add-custom <event> <command>");
+  console.log("  phren hooks add-custom <event> --webhook <url> [--secret <secret>] [--timeout <ms>]");
   console.log("  phren hooks remove-custom <event> [<command>]");
   console.log("  phren hooks errors [--limit <n>]");
   console.log("  tools: claude|copilot|cursor|codex");
@@ -142,6 +147,32 @@ export function handleSkillsNamespace(args: string[], profile: string) {
   const subcommand = args[0];
   if (!subcommand || subcommand === "--help" || subcommand === "-h") {
     printSkillsUsage();
+    return;
+  }
+
+  if (subcommand === "pending") {
+    const proposals = listSkillProposals(getPhrenPath());
+    if (!proposals.length) console.log("No pending skills.");
+    for (const { scope, name, file } of proposals) console.log(`${scope}  ${name}  ${file}`);
+    return;
+  }
+
+  if (subcommand === "approve" || subcommand === "reject") {
+    const [, name, projectFlag, project] = args;
+    if (!name || (args.length !== 2 && (args.length !== 4 || projectFlag !== "--project" || !project))) {
+      printSkillsUsage();
+      process.exit(1);
+    }
+    const phrenPath = getPhrenPath();
+    const scope = project ?? "global";
+    const approve = subcommand === "approve";
+    try {
+      resolveSkillProposal(phrenPath, scope, name, approve);
+    } catch (error) {
+      console.error(errorMessage(error));
+      process.exit(1);
+    }
+    console.log(`${approve ? "Approved" : "Rejected"} skill "${name}" in ${scope}.`);
     return;
   }
 
@@ -417,17 +448,41 @@ export function handleHooksNamespace(args: string[]) {
       console.error(`Invalid event "${event}". Valid events: ${HOOK_EVENT_VALUES.join(", ")}`);
       process.exit(1);
     }
-    const commandErr = validateCustomHookCommand(command);
-    if (commandErr) {
-      console.error(commandErr);
-      process.exit(1);
+    const hookEvent = event as typeof HOOK_EVENT_VALUES[number];
+    let newHook: CustomHookEntry;
+    if (args[2] === "--webhook") {
+      const webhookArgs = args.slice(2);
+      const webhook = webhookArgs[1]?.trim() ?? "";
+      const webhookError = validateCustomWebhookUrl(webhook);
+      const options = new Map<string, string>();
+      for (let i = 2; i < webhookArgs.length; i += 2) {
+        const [flag, value] = webhookArgs.slice(i, i + 2);
+        if (!["--secret", "--timeout"].includes(flag) || !value || options.has(flag)) {
+          console.error("Usage: phren hooks add-custom <event> --webhook <url> [--secret <secret>] [--timeout <ms>]");
+          process.exit(1);
+        }
+        options.set(flag, value);
+      }
+      const timeoutArg = options.get("--timeout");
+      const timeout = timeoutArg === undefined ? undefined : Number(timeoutArg);
+      if (webhookError || (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1))) {
+        console.error(webhookError ?? "Timeout must be a positive integer in milliseconds.");
+        process.exit(1);
+      }
+      const secret = options.get("--secret");
+      newHook = { event: hookEvent, webhook, ...(secret ? { secret } : {}), ...(timeout !== undefined ? { timeout } : {}) };
+    } else {
+      const commandError = validateCustomHookCommand(command);
+      if (commandError) {
+        console.error(commandError);
+        process.exit(1);
+      }
+      newHook = { event: hookEvent, command };
     }
-    const phrenPath = getPhrenPath();
-    const prefs = readInstallPreferences(phrenPath);
-    const existing: CustomHookEntry[] = Array.isArray(prefs.customHooks) ? prefs.customHooks : [];
-    const newHook: CustomHookEntry = { event: event as typeof HOOK_EVENT_VALUES[number], command };
-    writeInstallPreferences(phrenPath, { ...prefs, customHooks: [...existing, newHook] });
-    console.log(`Added custom hook for "${event}": ${command}`);
+    updateInstallPreferences(getPhrenPath(), (prefs) => ({
+      customHooks: [...(Array.isArray(prefs.customHooks) ? prefs.customHooks : []), newHook],
+    }));
+    console.log(`Added custom hook for "${event}": ${getHookTarget(newHook)}`);
     return;
   }
 

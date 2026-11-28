@@ -23,7 +23,7 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
         "session_start", "session_end", "session_context", "session_history",
         "add_project", "health_check", "doctor_fix", "list_hook_errors", "get_review_queue", "manage_review_item",
         "list_skills", "read_skill", "write_skill", "remove_skill", "toggle_skill",
-        "list_hooks", "toggle_hooks", "add_custom_hook", "remove_custom_hook", "get_config", "set_config",
+        "list_hooks", "toggle_hooks", "remove_custom_hook", "get_config", "set_config",
         "get_notes", "add_note", "edit_note", "remove_note", "promote_note", "get_topic_summaries", "set_topic_summary",
         "dream_run", "dream_status", "dream_log", "dream_apply",
         "create_issue", "update_issue", "claim_issue", "comment_issue", "close_issue",

@@ -70,7 +70,7 @@ Team stores sync independently via git. Findings and notes in a team store are v
 
 Destructive maintenance commands (`prune` and `consolidate`) should be run with `--dry-run` first. On write paths that rewrite `FINDINGS.md`, phren creates/updates `FINDINGS.md.bak` and reports changed backup paths (for example, `Updated backups (1): <project>/FINDINGS.md.bak`). `--dry-run` previews changes without creating backups.
 
-## MCP Tools (82)
+## MCP Tools (81)
 
 ### Search and Browse
 
@@ -162,7 +162,7 @@ Notes are explicitly searchable but excluded from automatic hook context, findin
 |------|-----------|-------------|
 | `list_skills` | `project?` | List all installed skills with metadata. |
 | `read_skill` | `name`, `project?` | Read full skill file content and parsed frontmatter. |
-| `write_skill` | `name`, `content`, `scope` | Create or update a skill (`scope`: `'global'` or project name). |
+| `write_skill` | `name`, `content`, `scope` | Propose a skill change for CLI approval (`scope`: `'global'` or project name). |
 | `remove_skill` | `name`, `project?` | Delete a skill file. |
 | `toggle_skill` | `name`, `enabled`, `project` | Enable or disable a skill without deleting its file. |
 
@@ -178,7 +178,6 @@ Skill system behavior:
 |------|-----------|-------------|
 | `list_hooks` | `project?` | Show hook status for all tools + custom hooks + config paths, optionally including project overrides. |
 | `toggle_hooks` | `enabled`, `tool?`, `project?`, `event?` | Enable/disable hooks globally, per tool, or per tracked project/event. |
-| `add_custom_hook` | `event`, `command?`, `webhook?`, `secret?`, `timeout?` | Add a custom integration hook (command or webhook). |
 | `remove_custom_hook` | `event`, `command?` | Remove custom hooks by event/command match. |
 
 ### Health and Review

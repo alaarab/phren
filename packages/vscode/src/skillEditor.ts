@@ -23,8 +23,11 @@ export async function showSkillEditor(client: PhrenClient, skillName: string, sk
     onMessage: async (msg: Record<string, unknown>) => {
       if (msg.type === "save" && typeof msg.content === "string") {
         try {
-          await client.writeSkill(skillName, msg.content as string, skillSource);
-          vscode.window.showInformationMessage(`Skill "${skillName}" saved.`);
+          const result = asRecord(await client.writeSkill(skillName, msg.content, skillSource));
+          const message = result?.pending
+            ? asString(result.message) ?? `Skill "${skillName}" is pending CLI approval.`
+            : `Skill "${skillName}" saved.`;
+          vscode.window.showInformationMessage(message);
         } catch (error) {
           vscode.window.showErrorMessage(`Failed to save skill: ${error instanceof Error ? error.message : String(error)}`);
         }
