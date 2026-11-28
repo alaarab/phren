@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -37,6 +37,46 @@ async function post(body: unknown, route = "/v1/schedules/update") {
   return { status: response.statusCode, body: JSON.parse(payload) };
 }
 const input = (changes: unknown) => ({ project: "demo", id: original.id, expectedUpdatedAt: original.updatedAt, changes });
+
+describe("CLI schedule session mode", () => {
+  it.each([
+    { name: "recurring default", args: ["--every", "daily", "--at", "07:30"], session: "reuse" },
+    { name: "recurring opt-out", args: ["--every", "daily", "--at", "07:30", "--session", "new"], session: "new" },
+    { name: "one-time default", args: ["--every", "once", "--once", "2099-01-01T07:30:00"], session: undefined },
+  ])("writes the $name session mode on add", async ({ args, session }) => {
+    await writeFile(path.join(store, "machines.yaml"), "Desk: work\n");
+    await handleScheduleCommand(["add", "demo", "--name", "New sweep", "--harness", "codex", "--computer", "Desk",
+      "--prompt", "Run the tests.", ...args], store);
+    const { schedules } = await readScheduleDocument(project);
+    expect(schedules[0]).toEqual(original);
+    expect(schedules[2]).toMatchObject({ name: "New sweep" });
+    if (session === undefined) expect(schedules[2]).not.toHaveProperty("session");
+    else expect(schedules[2].session).toBe(session);
+  });
+
+  it("changes an existing schedule's session mode in both directions and advances its revision", async () => {
+    const before = (await readScheduleDocument(project)).document;
+    let previousRevision = original.updatedAt;
+    for (const session of ["reuse", "new"]) {
+      await handleScheduleCommand(["update", "demo", original.id, "--session", session], store);
+      const { document, schedules: [updated] } = await readScheduleDocument(project);
+      expect(document).toEqual({ ...before, schedules: [
+        { ...original, session, updatedAt: updated.updatedAt }, (before.schedules as Schedule[])[1],
+      ] });
+      expect(Date.parse(updated.updatedAt)).toBeGreaterThan(Date.parse(previousRevision));
+      previousRevision = updated.updatedAt;
+    }
+  });
+
+  it.each([
+    { id: original.id, session: "invalid", error: /--session must be one of/ },
+    { id: "abcdef99", session: "reuse", error: /Schedule "abcdef99" was not found/ },
+  ])("rejects invalid updates without writing ($id, $session)", async ({ id, session, error }) => {
+    const before = await readFile(file, "utf8");
+    await expect(handleScheduleCommand(["update", "demo", id, "--session", session], store)).rejects.toThrow(error);
+    expect(await readFile(file, "utf8")).toBe(before);
+  });
+});
 
 describe("Hook schedule updates", () => {
   it("merges edits, removes optional fields, and preserves unknown fields and sibling bytes", async () => {

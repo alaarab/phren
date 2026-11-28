@@ -27,7 +27,7 @@ schedules:
 
 The `id` is eight lowercase hexadecimal characters and does not change. Names are 1 to 80 characters, prompts are 1 to 8000 characters, and a project may have at most 64 schedules. `model` is optional; without it, the selected harness uses its default. `account` is optional: a Claude account id (`default` or a slug) the run uses; a Herdr run launches under it and a headless Claude run gets its `CLAUDE_CONFIG_DIR`. `phren schedule add ... --account <id>` sets it. `notify` is an optional list containing `start`, `finish`, and `failure`. When it is absent, Phren notifies on finish and failure.
 
-`session` is optional: `new` (the default) starts a fresh agent session for every firing; `reuse` continues the schedule's last session instead (see [Continuing one session](#continuing-one-session)). `phren schedule add ... --session reuse` sets it.
+When the stored `session` field is absent or set to `new`, each firing starts a fresh agent session. Set it to `reuse` to [continue the schedule's last session](#continuing-one-session).
 
 `every` selects one timing form:
 
@@ -59,6 +59,7 @@ store-directory fallback when no source is configured or discovered.
 phren schedule list [project]
 phren schedule add acme --name "Nightly test sweep" --harness codex --computer Desk \
   --model gpt-5.6-sol --every daily --at 07:30 --prompt "Run the test suite."
+phren schedule update acme 7f3a2c1d --session new
 phren schedule remove acme 7f3a2c1d
 phren schedule enable acme 7f3a2c1d
 phren schedule disable acme 7f3a2c1d
@@ -66,9 +67,11 @@ phren schedule run acme 7f3a2c1d
 phren schedule history [project] [--id 7f3a2c1d] [--limit 100]
 ```
 
-`add` also accepts `--prompt-file <path>`, `--projects api,website` and `--session reuse`. Enable/disable edits preserve the targets and the session option. Weekly schedules use `--days mon,tue`; interval, once, and cron schedules use `--interval 6h`, `--once 2026-09-21T09:00:00`, and `--cron "0 7 * * 1-5"` respectively.
+`add` sets `session: reuse` by default for recurring schedules. Pass `--session new` to start a fresh session on each firing. A schedule created with `--every once` omits the field by default. Use `phren schedule update <project> <id> --session reuse|new` to change an existing schedule's session mode.
 
-`run` and `history` call the local Phren Hook. They report a clear error when the Hook is not running. The other commands edit the store file directly.
+`add` also accepts `--prompt-file <path>` and `--projects api,website`. Enable/disable edits preserve the targets and the session option. Weekly schedules use `--days mon,tue`; interval, once, and cron schedules use `--interval 6h`, `--once 2026-09-21T09:00:00`, and `--cron "0 7 * * 1-5"` respectively.
+
+`run` and `history` call the local Phren Hook. They report a clear error when the Hook is not running. The other commands access the store file directly.
 
 ## Execution and local state
 
