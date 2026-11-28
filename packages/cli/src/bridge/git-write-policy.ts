@@ -1,10 +1,6 @@
 import type { IncomingHttpHeaders } from "node:http";
 
-// Require this no earlier than the first Hook release on or after 2026-11-15,
-// once the warning counts show no older clients (owner-approved 2026-10-14).
-export const EXPECTED_REPOSITORY_REQUIRED = false;
-
-const WRITE_ROUTES = new Set(["checkpoints", "checkpoints/preview", "checkpoints/restore", "stage", "unstage", "discard", "commit", "push", "pr", "pr/merge", "host-token", "checkout", "fetch", "pull", "apply"]
+const WRITE_ROUTES = new Set(["checkpoints/preview", "checkpoints/restore", "stage", "unstage", "discard", "commit", "push", "pr", "pr/merge", "host-token", "checkout", "fetch", "pull", "apply"]
   .map(action => `/v1/git/${action}`));
 
 export const isGitWriteRoute = (route: string): boolean => WRITE_ROUTES.has(route);
@@ -32,7 +28,7 @@ export class GitWriteDiagnostics {
     entry.count++;
     if (!entry.routes.has(route)) {
       entry.routes.add(route);
-      console.warn(`[phren-hook] ${route}: git write without expectedRepository from ${client}; update the app before the compatibility window ends.`);
+      console.warn(`[phren-hook] ${route}: refused git write without expectedRepository from ${client}. Update the app.`);
     }
   }
 

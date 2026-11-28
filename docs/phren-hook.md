@@ -1008,24 +1008,19 @@ configured credential helper.
 
 ### Health and the canary
 
-Current iOS, Android and desktop send `expectedRepository` on Git writes so the
-Hook can refuse a write after the pane moves to another checkout. During the
-compatibility window, older requests without it still run. The Hook logs one
-warning per client and write route per run and counts every omission in
+The Hook requires `expectedRepository` on Git write requests so it can catch a
+pane moving to another checkout. Requests that omit it get HTTP 400 with code
+`expected-repository-required`. Update phone or desktop builds that omit the
+field. The read-only checkpoint list works without it. See the full
+[Git route contract](api-reference.md#commit-push-and-pull-request).
+
+The Hook logs one warning per client and write route per run and counts refused
+requests that omit `expectedRepository` in
 `GET /v1/health/details` as `gitWrites` rows (`client`, `count`, `warning`):
 `N git writes without expectedRepository from <client>`. Counts reset at Hook
 restart. Available client/version and user-agent headers identify the request;
 the raw SSH pipe does not expose the paired key label. Missing identity is
 reported as `unknown client`.
-
-Hooks will start refusing Git writes without `expectedRepository` no earlier
-than the first Hook release on or after **2026-11-15**, once warning counts show
-no older clients. The release switch remains off by default. When enabled, it
-returns HTTP 400 with
-`{ "error": "This app is too old to change Git safely. Update it.", "code": "expected-repository-required" }`.
-This covers stage, unstage, discard, commit, push, opening and merging a PR,
-host-token, checkout (including branch creation), fetch, pull and apply; see
-the [Git route contract](api-reference.md#commit-push-and-pull-request).
 
 `GET /v1/health/details` answers whether phren is healthy on this computer, and
 the phone's Settings → Health (or Health on a computer's page in Agents) shows one
@@ -1051,8 +1046,8 @@ It reports:
   shows; it is null for a Hook too old to say.
 - `push`: whether direct APNs is configured (`apns.json`).
 - `canary`: the last `canary.json`.
-- `gitWrites`: counts and warnings for writes without `expectedRepository`, per
-  client for this Hook run, empty when every write supplies it.
+- `gitWrites`: counts and warnings for requests refused for missing
+  `expectedRepository`, per client for this Hook run.
 
 Nothing in it is a secret, a file's contents or a store path.
 

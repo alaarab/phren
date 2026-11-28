@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+
+- Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it.
+
 ### Fixed
 
 - Store sync retries credential failures hourly with a lightweight remote check. After an hour, the phone shows the block in machine health and the owner Inbox. Doctor keeps the first Git error with credentials removed. (#972)
