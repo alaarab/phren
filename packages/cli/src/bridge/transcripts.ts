@@ -623,6 +623,52 @@ export async function historicalImage(file: string, line: number, block: number,
   return bytes;
 }
 
+function shellInputs(raw: Json, source: Provider): Json[] {
+  const payload = object(raw.payload), data = object(raw.data);
+  const calls = source === "codex" ? (["function_call", "custom_tool_call"].includes(String(payload.type)) ? [payload] : [])
+    : source === "copilot" ? (raw.type === "tool.execution_start" ? [data] : [])
+    : objects(object(source === "phren" || source === "opencode" ? data.message : raw.message).content).filter(b => b.type === "tool_use");
+  return calls.filter(call => SHELL_TOOLS.has(String(call.name ?? call.toolName))).flatMap(call => {
+    const args = call.arguments ?? call.input;
+    try { return [typeof args === "string" ? object(JSON.parse(args)) : object(args)]; }
+    catch { return []; }
+  });
+}
+
+/** The latest recorded shell working folders in this conversation. */
+export async function conversationWorkingFolders(file: string, source: Provider): Promise<string[]> {
+  return withTranscriptIndex(file, async (handle, index) => {
+    const folders = new Set<string>();
+    const add = (folder: unknown) => {
+      if (typeof folder === "string" && path.isAbsolute(folder)) folders.add(folder);
+    };
+    const recent = Math.max(0, index.lines - 200);
+    for await (const row of index.rows(handle, index.lines, recent, undefined, 64 * 1024)) {
+      try {
+        if (!row.bytes) continue;
+        const raw = object(JSON.parse(row.bytes.toString()));
+        const payload = object(raw.payload);
+        if (source === "codex" && ["session_meta", "turn_context"].includes(String(raw.type))) add(payload.cwd);
+        if (source === "claude" && raw.isSidechain !== true) add(raw.cwd);
+        for (const projected of projectTranscriptRows(raw, source).rows) {
+          const visible = visibleEvent(projected, source);
+          if (visible) for (const input of shellInputs(visible, source)) add(input.workdir ?? input.cwd);
+        }
+        if (folders.size >= 16) break;
+      } catch { /* Ignore malformed transcript rows. */ }
+    }
+    if (recent > 0 && folders.size < 16 && source === "codex") {
+      for await (const row of index.rows(handle, 1, 0, undefined, 64 * 1024)) {
+        try {
+          const raw = object(JSON.parse(row.bytes?.toString() ?? ""));
+          if (raw.type === "session_meta") add(object(raw.payload).cwd);
+        } catch { /* A missing header supplies no folder. */ }
+      }
+    }
+    return [...folders].slice(0, 16);
+  });
+}
+
 /** Derive optional diff scope from local tool-call rows, never phone commands. */
 export async function conversationNamedPaths(file: string, source: Provider, cwd: string, signal?: AbortSignal): Promise<string[]> {
   return withTranscriptIndex(file, async (handle, index) => {
@@ -632,14 +678,7 @@ export async function conversationNamedPaths(file: string, source: Provider, cwd
       try {
         const raw = row.bytes && visibleEvent(object(JSON.parse(row.bytes.toString())), source);
         if (!raw) continue;
-        const payload = object(raw.payload), data = object(raw.data);
-        const calls = source === "codex" ? (["function_call", "custom_tool_call"].includes(String(payload.type)) ? [payload] : [])
-          : source === "copilot" ? (raw.type === "tool.execution_start" ? [data] : [])
-          : objects(object(source === "phren" || source === "opencode" ? data.message : raw.message).content).filter(b => b.type === "tool_use");
-        for (const call of calls) {
-          if (!SHELL_TOOLS.has(String(call.name ?? call.toolName))) continue;
-          const args = call.arguments ?? call.input;
-          const input = typeof args === "string" ? object(JSON.parse(args)) : object(args);
+        for (const input of shellInputs(raw, source)) {
           const command = input.command ?? input.cmd;
           if (typeof command !== "string") continue;
           const base = [input.workdir, input.cwd, raw.cwd, cwd].find(v => typeof v === "string" && path.isAbsolute(v)) as string;

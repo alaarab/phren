@@ -13,14 +13,7 @@ function beneath(root: string, file: string): boolean {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
-/** Resolve a chat reference in a server-selected repository. Cwd-relative
- * names win over root-relative ones. Never turn an outside absolute path
- * into an unrelated in-repository suffix match. Metadata is checked by the
- * same no-symlink reader that will subsequently serve the file's bytes.
- * Outside the repository, or with none, only media in a media root resolves
- * (`home-media.ts`), as `~/<path>` or `~root/<root>/<path>`. A literal
- * `~/...` names the Hook user's home. */
-export async function resolveFilePath(root: string | undefined, cwd: string, requested: string) {
+export function normalizeFileReference(requested: string): string {
   // Native Windows references use backslashes; walk the same components as
   // slash-form chat links. On POSIX a backslash remains an invalid reference.
   // A lower-case drive (`c:/`) names the same file as `C:/`.
@@ -31,6 +24,18 @@ export async function resolveFilePath(root: string | undefined, cwd: string, req
     throw new BridgeError(400, "Invalid file path.");
   }
   if (requested.startsWith("~/")) requested = upperDrive(slashed(path.resolve(homedir()))) + requested.slice(1);
+  return requested;
+}
+
+/** Resolve a chat reference in a server-selected repository. Cwd-relative
+ * names win over root-relative ones. Never turn an outside absolute path
+ * into an unrelated in-repository suffix match. Metadata is checked by the
+ * same no-symlink reader that will subsequently serve the file's bytes.
+ * Outside the repository, or with none, only media in a media root resolves
+ * (`home-media.ts`), as `~/<path>` or `~root/<root>/<path>`. A literal
+ * `~/...` names the Hook user's home. */
+export async function resolveFilePath(root: string | undefined, cwd: string, requested: string, allowMedia = true) {
+  requested = normalizeFileReference(requested);
   if (root === undefined) {
     const media = await resolveMedia(requested, cwd);
     if (!media) throw new BridgeError(409, "This pane is not in a project repository.");
@@ -43,9 +48,11 @@ export async function resolveFilePath(root: string | undefined, cwd: string, req
   const roots = [base, path.resolve(root), path.resolve(cwd, path.relative(folder, base))]
     .map(value => upperDrive(slashed(value)));
   const absolute = path.isAbsolute(requested);
-  const alias = roots.find(candidate => requested === candidate || requested.startsWith(candidate + "/"));
+  const comparable = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
+  const alias = roots.find(candidate => comparable(requested) === comparable(candidate) ||
+    comparable(requested).startsWith(comparable(candidate) + "/"));
   if (absolute && !alias) {
-    const media = await resolveMedia(requested, undefined);
+    const media = allowMedia ? await resolveMedia(requested, undefined) : undefined;
     if (!media) throw new BridgeError(403, "This file is outside the repository.");
     return media;
   }
