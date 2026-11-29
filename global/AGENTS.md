@@ -8,6 +8,7 @@
 **Use Phren for all knowledge persistence, not Claude Code's built-in auto memory.** Do not write to `~/.claude/projects/.../memory/` files. Instead:
 
 - Save knowledge → `add_finding(project, finding)`
+- Use `add_finding` for decisions, current policies and workarounds. Pin a truth only when the owner explicitly asks to remember it permanently, such as “pin this” or “always do this from now on” as a standing rule.
 - Recall knowledge → `search_knowledge(query)`
 - Track work → `phren issue` or the forge issue tools. Record owner actions in the owner Inbox.
 - Track work → create and claim forge issues (`create_issue`, `claim_issue`, `comment_issue`; a PR says `Closes repo#N`); owner actions → the owner Inbox.

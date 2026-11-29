@@ -6,6 +6,7 @@ import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, type Target, ta
 import { deliveryIdSchema } from "./prompt-once.js";
 import { agentNotReady } from "./terminal.js";
 import type { DeliveryStatus } from "./prompt-deliveries.js";
+import { ciFailureSchema, type CiFailure } from "./ci-failure-contract.js";
 
 export const queuedHandOffSchema = z.object({
   target: targetSchema, text: z.string().min(1).max(32768).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t)),
@@ -16,6 +17,7 @@ const rowSchema = queuedHandOffSchema.extend({
   state: z.enum(["queued", "attempting", "delivered", "uncertain", "failed"]),
   createdAt: z.string().datetime(), updatedAt: z.string().datetime(), error: z.string().max(500).optional(),
   notified: z.boolean().optional(),
+  ciFailure: ciFailureSchema.optional(),
 });
 type Row = z.infer<typeof rowSchema>;
 export interface QueueOptions {
@@ -42,6 +44,7 @@ export interface QueueOptions {
   root?: string;
 }
 const DAY = 86_400_000;
+const MAX_QUEUED_CI_FAILURES = 32;
 /** Settled rows (and notice tombstones) are kept this long, so a late retry of
  * an old delivery id still replays instead of typing again. */
 export const HAND_OFF_RETENTION_MS = 7 * DAY;
@@ -138,20 +141,51 @@ export class HandOffQueue {
       const data = queuedHandOffSchema.parse(input), id = data.deliveryId ?? randomUUID().replaceAll("-", "");
       const prior = await this.read(id);
       if (prior) {
-        if (!samePane(prior.target, data.target) || prior.text !== data.text) throw new BridgeError(409, "This message id was already used for a different message.");
+        if (prior.ciFailure || !samePane(prior.target, data.target) || prior.text !== data.text) throw new BridgeError(409, "This message id was already used for a different message.");
         return { ...this.reply(prior), replayed: true };
       }
-      const row = { ...data, deliveryId: id } as Row;
-      const pane = await this.validate(row);
-      if (typeof pane.terminal_id !== "string") throw new BridgeError(409, "This agent has no terminal binding.");
-      const at = new Date(this.now()).toISOString();
-      Object.assign(row, { terminal: pane.terminal_id, state: "queued", createdAt: at, updatedAt: at });
-      await this.save(row);
-      // Older queued messages take precedence even if this one arrives at idle.
-      const ahead = (await this.prune(await this.rows())).some(other => other.deliveryId !== id && samePane(other.target, row.target) && other.state === "queued");
-      if (!ahead) await this.attempt(row, pane);
-      return this.reply(row);
+      return this.enqueueNew({ ...data, deliveryId: id });
     });
+  }
+  async enqueueCiFailure(ciFailure: CiFailure, deliveryId: string, text: string, resolve: () => Promise<Target>): Promise<Json> {
+    const replay = async () => {
+      const prior = await this.read(deliveryId);
+      if (!prior) return undefined;
+      if (!prior.ciFailure || prior.text !== text) throw new BridgeError(409, "This message id was already used for a different message.");
+      // The forge only needs a receipt. Keep terminal addresses and delivery errors on the Hook.
+      return { deliveryId, state: prior.state, replayed: true };
+    };
+    const prior = await this.serial(replay);
+    if (prior) return prior;
+    const target = await resolve();
+    return this.serial(async () => {
+      const existing = await replay();
+      if (existing) return existing;
+      if ((await this.rows()).filter(row => row.ciFailure && row.state === "queued").length >= MAX_QUEUED_CI_FAILURES) {
+        throw new BridgeError(429, "The CI hand-off queue is full. Retry later.", { code: "ci-queue-full" });
+      }
+      const result = await this.enqueueNew({ target, text, deliveryId, ciFailure });
+      return { deliveryId, state: result.state };
+    });
+  }
+  ciFailures(target: Target): Promise<Json> {
+    return this.serial(async () => ({
+      failures: (await this.rows()).reverse()
+        .filter(row => row.ciFailure && row.target.source === target.source && row.target.session === target.session)
+        .slice(0, 20).map(row => ({ ...row.ciFailure, deliveryId: row.deliveryId, state: row.state, createdAt: row.createdAt })),
+    }));
+  }
+  private async enqueueNew(data: Omit<Row, "terminal" | "createdAt" | "updatedAt" | "state">): Promise<Json> {
+    const row = { ...data } as Row;
+    const pane = await this.validate(row);
+    if (typeof pane.terminal_id !== "string") throw new BridgeError(409, "This agent has no terminal binding.");
+    const at = new Date(this.now()).toISOString();
+    Object.assign(row, { terminal: pane.terminal_id, state: "queued", createdAt: at, updatedAt: at });
+    await this.save(row);
+    // Older queued messages take precedence even if this one arrives at idle.
+    const ahead = (await this.prune(await this.rows())).some(other => other.deliveryId !== row.deliveryId && samePane(other.target, row.target) && other.state === "queued");
+    if (!ahead) await this.attempt(row, pane);
+    return this.reply(row);
   }
   /**
    * Runs `action` only while the message `id` for `target` has not been typed: its row is still queued,
@@ -193,7 +227,7 @@ export class HandOffQueue {
    * that is no longer there. Saved by the caller's next state change. */
   private async validate(row: Row): Promise<Json> {
     try { return await this.options.validate(row.target); } catch (error) {
-      if (!(error instanceof BridgeError) || error.status !== 409 || !this.options.current) throw error;
+      if (row.ciFailure || !(error instanceof BridgeError) || error.status !== 409 || !this.options.current) throw error;
       const now = await this.options.current(row.target).catch(() => undefined);
       if (!now || now.session === row.target.session || (row.terminal && now.terminal !== row.terminal)) throw error;
       row.target = { ...row.target, session: now.session };

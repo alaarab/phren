@@ -20,7 +20,7 @@ export const PHASE_OPS: Record<DreamPhase, DreamOp[]> = {
 const PHASE_PURPOSE: Record<DreamPhase, string> = {
   capture: "Capture: knowledge the sessions produced that a future session would otherwise have to rediscover (decisions and their reasons, pitfalls, working fixes, conventions the owner stated) and that is not already saved.",
   correct: "Correct: saved findings that the sessions, the code or the git history now contradict or make outdated. Supersede when there is a newer truth, edit when the wording is wrong but the point stands, retract when it was simply wrong.",
-  organize: "Organize: one subject per page, duplicates merged, findings filed under the right topic, fragments linked, and the few facts every session truly needs promoted to truths.",
+  organize: "Organize: one subject per page, duplicates merged, findings filed under the right topic, and fragments linked.",
   prune: "Prune: what no longer earns its place. Retract the obsolete, merge the repetitive, and demote truths when the always-injected layer is over its budget.",
 };
 
@@ -48,6 +48,7 @@ export interface DreamPromptOptions {
   phases: DreamPhase[];
   maxChanges: number;
   now: Date;
+  mode?: "apply" | "propose";
 }
 
 function section(title: string, body: string): string {
@@ -57,7 +58,8 @@ function section(title: string, body: string): string {
 export function buildDreamPrompt(inputs: DreamInputs, options: DreamPromptOptions): string {
   inputs = sanitizeDream(inputs);
   const phases = options.phases.length ? options.phases : [...DREAM_PHASES];
-  const allowed = [...new Set(phases.flatMap(phase => PHASE_OPS[phase]))];
+  const allowed = [...new Set(phases.flatMap(phase => PHASE_OPS[phase]))]
+    .filter(op => options.mode !== "apply" || op !== "promote_truth");
   const budget = inputs.budget;
   const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
   const budgetLine = budget.over
@@ -78,7 +80,7 @@ Coding agents start every session knowing nothing. This memory is what lets the 
 What good memory looks like:
 - It records what the environment can't show. Code, file listings, git history and current screen state can be read fresh at any time and go stale when copied; the reasons behind them, decisions, dead ends and the owner's preferences cannot.
 - It is true. A wrong note does more harm than a missing one, because agents trust it. The transcripts below are what actually happened; where they, the code or git contradict a saved finding, the transcript is the better witness, and the finding should be corrected.
-- The always-injected layer (truths) is small. Everything in it reaches every session, including its errors, so it holds only what nearly every session needs.
+- Truths reach every session and never decay. Save decisions, current policies and workarounds as findings. A truth promotion is allowed only in propose mode and only for a standing rule the owner explicitly asked to remember permanently. Cite that request.
 - One page per subject beats a long shared file. Related findings belong together under a topic or on a page that links to the others.
 - It does not bloat. Merging two notes into one better note is progress; restating what is already saved is not.
 

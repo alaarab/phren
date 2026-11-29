@@ -1,3 +1,4 @@
+import { CI_FAILURE_BODY_CAP, CI_FAILURE_PATH, CI_FAILURE_SCOPE, ciFailureSchema } from "./ci-failure-contract.js";
 import { hookPeers } from "./peers.js";
 import { peerFingerprint } from "./dispatch-hosts.js";
 import { type PeerIdentity } from "./request-origin.js";
@@ -18,10 +19,10 @@ import {
 // reach the socket, so extra headers, query keys, JSON fields, pipelined
 // requests and upgrades cannot widen the scope.
 
-export const GATEWAY_SCOPES = ["gitboy-read", "gitboy-write"] as const;
+export const GATEWAY_SCOPES = ["gitboy-read", "gitboy-write", CI_FAILURE_SCOPE] as const;
 export type GatewayScope = typeof GATEWAY_SCOPES[number];
 /** The authorized_keys comment each scope's key carries. */
-export const SCOPE_KEY_COMMENT: Record<GatewayScope, string> = { "gitboy-read": "phren-gitboy", "gitboy-write": "phren-gitboy-write" };
+export const SCOPE_KEY_COMMENT: Record<GatewayScope, string> = { "gitboy-read": "phren-gitboy", "gitboy-write": "phren-gitboy-write", [CI_FAILURE_SCOPE]: "phren-gitboy-ci" };
 /** The only SSH command a scoped key may send, the same one the phone's pipe uses. */
 export const SCOPED_COMMAND = "phren-hook v1 pipe";
 
@@ -31,7 +32,7 @@ const MAX_HEADER_LINE = 8192;
 const MAX_HEADERS = 32;
 const READ_TIMEOUT_MS = 10_000;
 /** How long the Hook may go quiet on an admitted request: every scoped route is
- * a store read or one finding write (whose file lock waits at most 5 s),
+ * bounded by its own I/O limits,
  * so a minute of silence means it is stuck, not slow. */
 const ANSWER_IDLE_MS = 60_000;
 const PROJECT = PROJECT_NAME.source.slice(1, -1);
@@ -68,11 +69,15 @@ const RULES: Record<GatewayScope, Rule[]> = {
   "gitboy-write": [
     { method: "POST", path: new RegExp(`^/v1/projects/${PROJECT}/findings$`), body: { max: MAX_FINDING_BODY, schema: findingWriteSchema } },
   ],
+  [CI_FAILURE_SCOPE]: [
+    { method: "POST", path: new RegExp(`^${CI_FAILURE_PATH}$`), body: { max: CI_FAILURE_BODY_CAP, schema: ciFailureSchema } },
+  ],
 };
 
-const DESCRIBE: Record<GatewayScope, string> = {
+export const SCOPE_ROUTES: Record<GatewayScope, string> = {
   "gitboy-read": "GET /v1/projects/<project>/memory, /memory/files, /memory/search",
   "gitboy-write": "POST /v1/projects/<project>/findings",
+  [CI_FAILURE_SCOPE]: `POST ${CI_FAILURE_PATH}`,
 };
 
 export function isGatewayScope(value: string): value is GatewayScope {
@@ -129,7 +134,7 @@ export function admitScopedRequest(scope: GatewayScope, rawHead: string, rest: B
   if ("ok" in head) return head;
   const rule = findRule(scope, head);
   if (!rule && head.path === "/v1/sessions/move") return refuse(403, "Only the owner can move the conductor.");
-  if (!rule) return refuse(403, `This key only permits ${DESCRIBE[scope]}.`);
+  if (!rule) return refuse(403, `This key only permits ${SCOPE_ROUTES[scope]}.`);
   let target = head.path;
   if (rule.query) {
     if (head.query === null) return refuse(400, "This route needs its query parameters.");
@@ -151,7 +156,8 @@ export function admitScopedRequest(scope: GatewayScope, rawHead: string, rest: B
   const checked = rule.body.schema.safeParse(parsed);
   if (!checked.success) return refuse(400, `Invalid body: ${checked.error.issues.map(issue => `${issue.path.join(".") || "body"} ${issue.message}`).join("; ").slice(0, 300)}`);
   const body = JSON.stringify(checked.data);
-  return { ok: true, request: `${rule.method} ${target} HTTP/1.1\r\nHost: phren.local\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}` };
+  const origin = scope === CI_FAILURE_SCOPE ? `X-Phren-Origin: ${CI_FAILURE_SCOPE}\r\n` : "";
+  return { ok: true, request: `${rule.method} ${target} HTTP/1.1\r\nHost: phren.local\r\n${origin}Content-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}` };
 }
 
 /** A computer key's forced scope rebuilds the HTTP envelope. Client headers
@@ -227,7 +233,7 @@ export async function scopedDispatch(scope: string, command: string, io: ScopedI
     scope = "peer";
   }
   if (scope !== "peer" && !isGatewayScope(scope)) throw new BridgeError(403, "Unknown key scope.");
-  if (command !== SCOPED_COMMAND) throw new BridgeError(403, `This SSH key only permits \`${SCOPED_COMMAND}\` with ${scope === "peer" ? "Hook API requests" : DESCRIBE[scope]}.`);
+  if (command !== SCOPED_COMMAND) throw new BridgeError(403, `This SSH key only permits \`${SCOPED_COMMAND}\` with ${scope === "peer" ? "Hook API requests" : SCOPE_ROUTES[scope]}.`);
   const read = await readRequest(scope, io.input);
   const admission = "head" in read ? (scope === "peer" ? admitPeerRequest(read.head, read.rest, identity) : admitScopedRequest(scope, read.head, read.rest)) : refuse(read.status, read.error);
   if (!admission.ok) {
