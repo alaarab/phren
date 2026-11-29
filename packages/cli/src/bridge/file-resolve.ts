@@ -61,8 +61,7 @@ export async function resolveRepositoryFile(root: string, cwd: string, requested
   const roots = [base, path.resolve(root), path.resolve(cwd, path.relative(folder, base))]
     .map(value => upperDrive(slashed(value)));
   const absolute = path.isAbsolute(requested);
-  const compare = (value: string) => process.platform === "win32" ? value.toLowerCase() : value;
-  const alias = roots.find(candidate => compare(requested) === compare(candidate) || compare(requested).startsWith(compare(candidate + "/")));
+  const alias = roots.find(candidate => requested === candidate || requested.startsWith(candidate + "/"));
   if (absolute && !alias) return undefined;
   const candidates = absolute ? [{ start: base, name: requested.slice(alias!.length) }]
     : [...new Set([folder, base])].map(start => ({ start, name: requested }));

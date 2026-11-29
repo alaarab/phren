@@ -1992,6 +1992,7 @@ route returns `{files, truncated}` and an empty list for a missing file.
 It tries the usual resolution first. A bare filename can also match files in
 recent Git checkouts from the selected conversation, and an absolute or
 `~/` reference can open a file at its exact path in one of those checkouts.
+Windows drive paths on WSL resolve through the drive's mount.
 Use `search=1` for a case-insensitive filename substring search. Results can
 include a checkout label and a `fileToken`. Pass that token with the returned
 path and the same session target to `/v1/files/range`. Tokens are scoped to

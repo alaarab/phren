@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { normalizeFileReference, resolveFilePath, resolveRepositoryFile } from "./file-resolve.js";
 import { readFileRange } from "./file-range.js";
+import { wslDriveReference } from "./home-media.js";
 import { git, gitRoot } from "./projects.js";
 import { BridgeError, object, type Target } from "./protocol.js";
 
@@ -31,7 +32,8 @@ export async function recentChatFolders(file: string): Promise<string[]> {
     if (offset) rows.shift();
     const folders = new Set<string>();
     const offer = (value: unknown) => {
-      if (typeof value === "string" && path.isAbsolute(value) && value.length <= 4096) folders.add(value);
+      if (typeof value === "string" && value.length <= 4096 && (path.isAbsolute(value)
+        || /^[A-Za-z]:[/\\]/.test(value))) folders.add(value);
     };
     for (const row of rows.reverse()) {
       if (folders.size >= MAX_FOLDERS) break;
@@ -67,7 +69,9 @@ async function checkouts(root: string | undefined, cwd: string, recent: string[]
   for (const batch of Array.from({ length: Math.ceil(directories.length / 4) }, (_, i) => directories.slice(i * 4, i * 4 + 4))) {
     const resolved = await Promise.all(batch.map(async value => {
       try {
-        const dir = await realpath(value);
+        const local = await wslDriveReference(value) ?? value;
+        if (!path.isAbsolute(local)) return undefined;
+        const dir = await realpath(local);
         const folder = (await stat(dir)).isDirectory() ? dir : path.dirname(dir);
         if (folder === home || path.dirname(folder) === folder) return undefined;
         const repo = await gitRoot(folder);
@@ -118,6 +122,9 @@ export class ChatFiles {
   }
 
   async resolve(target: Target, root: string | undefined, cwd: string, input: string, search: boolean, recent: () => Promise<string[]>) {
+    const drive = await wslDriveReference(input);
+    if (drive?.includes(":")) throw new BridgeError(400, "Invalid file path.");
+    input = drive ?? input;
     const requested = normalizeFileReference(input);
     const absolute = path.isAbsolute(requested);
     const basename = requested.replace(/^\.\//, "");
