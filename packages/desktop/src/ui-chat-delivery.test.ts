@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatTranscriptPreparation } from "../../desktop-kit/src/index.js";
+import { readFileSync } from "node:fs";
+import { ChatTranscriptPreparation, matchesCompletionAnchor, readTranscriptFrame } from "../../desktop-kit/src/index.js";
 // @ts-expect-error Plain browser ESM.
 import { openChat } from "../ui/chat.js";
 // @ts-expect-error Plain browser ESM.
@@ -75,6 +76,20 @@ function chat(backlogLoaded = true) {
   const send = async (text: string) => { el.find("pc-input")!.value = text; el.find("pc-input")!.fire("keydown"); await vi.advanceTimersByTimeAsync(0); };
   return { el, socket, echoes, send, handle: views.at(-1)! };
 }
+
+it("matches the Hook overview's numeric anchor to its transcript block", () => {
+  const { overview, transcript } = JSON.parse(readFileSync(new URL(
+    "../../cli/fixtures/conformance/session-completion.json", import.meta.url), "utf8"));
+  const anchor = overview.groups[0].children[0].completion.entry;
+  const frame = readTranscriptFrame(transcript, "claude");
+  const prepared = new ChatTranscriptPreparation();
+  prepared.update(frame.messages);
+  const matches = (value: string) => prepared.entries.flatMap(row => row.messages)
+    .filter(message => matchesCompletionAnchor(message, value)).map(message => message.id);
+  expect(matches(anchor)).toEqual(["1:0"]);
+  expect(matches("1:0")).toEqual(["1:0"]);
+  expect(matches("1:1")).toEqual([]);
+});
 
 it("places the quota card host between transcript interactions and the composer", () => {
   const c = chat();

@@ -15,6 +15,7 @@
 // the dispatch id (PHREN_DISPATCH_ID) its SessionStart or first prompt named,
 // so a dispatch placed on this computer is matched by id as well as by pane
 // and conversation.
+import { createHash } from "node:crypto";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -220,10 +221,39 @@ export function noteTurn(server: string, pane: string, event: TurnEvent): Promis
   const run = writes.then(async () => {
     const file = turnPath(server, pane);
     const next = nextTurn(await readRecord(file), event);
-    if (next) await atomicInPrivateDir(file, turnRecordSchema.parse(next));
+    if (next) {
+      await atomicInPrivateDir(file, turnRecordSchema.parse(next));
+      if (event.event === "Stop") await rememberCompletedTurn(next).catch(() => undefined);
+    }
     return next;
   });
   writes = run.catch(() => undefined);
+  return run;
+}
+
+function completionPath(source: string, session: string): string {
+  const key = createHash("sha256").update(JSON.stringify([source, session])).digest("hex");
+  return path.join(bridgeRoot(), "turns", "completed", key + ".json");
+}
+
+export async function readCompletedTurn(source: string, session: string): Promise<TurnRecord | undefined> {
+  return readRecord(completionPath(source, session));
+}
+
+let completionWrites: Promise<unknown> = Promise.resolve();
+
+/** Keep the last completed turn through pane replacement and the next prompt. */
+export function rememberCompletedTurn(record: TurnRecord): Promise<TurnRecord | undefined> {
+  const stop = record.stop;
+  if (!record.prompt || !stop || stop.seq <= record.prompt.seq) return Promise.resolve(undefined);
+  const run = completionWrites.then(async () => {
+    const previous = await readCompletedTurn(record.source, record.session);
+    if (previous?.stop && (previous.stop.at > stop.at
+      || (previous.stop.at === stop.at && previous.stop.seq >= stop.seq))) return previous;
+    await atomicInPrivateDir(completionPath(record.source, record.session), record);
+    return record;
+  });
+  completionWrites = run.catch(() => undefined);
   return run;
 }
 

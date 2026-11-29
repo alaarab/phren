@@ -10,6 +10,7 @@ import { z } from "zod";
 import { execProbe } from "./probe-processes.js";
 import { paneChatState, snapshot } from "./herdr.js";
 import { paneTurnRecord, turnCompletion } from "./session-activity.js";
+import { readCompletedTurn, rememberCompletedTurn, type TurnRecord } from "./turn-records.js";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, id, type Json, object, objects, serverName } from "./protocol.js";
 
 const completion = z.string().min(1).max(256).refine(value => !/[\x00-\x1f\x7f]/.test(value));
@@ -44,6 +45,11 @@ function conversationPath(completionId: string): string | undefined {
 
 export function tmuxCompletion(source: string, session: string, at: string, seq: number): string {
   return `tmux:${digest(JSON.stringify([source, session]))}:${Date.parse(at)}:${seq}`;
+}
+
+export async function tmuxCompletedTurn(source: string, session: string, record?: TurnRecord): Promise<TurnRecord | undefined> {
+  if (record && turnCompletion(record)) return rememberCompletedTurn(record);
+  return readCompletedTurn(source, session);
 }
 
 export async function readSessionSeen(server: string, pane: string, current?: string, previousId?: string): Promise<string | undefined> {
@@ -94,22 +100,36 @@ export interface SeenDeps {
   snapshot(server: string): Promise<Json>;
 }
 
+// All Phren clients of this Core go through the Hook. Keep the fresh
+// turn check inside the same queue as the label mutation.
+let coreSeenWrites: Promise<unknown> = Promise.resolve();
+
+async function markCoreSeen(server: string, pane: string, completionId: string, unread: boolean, deps: SeenDeps): Promise<Json> {
+  const run = coreSeenWrites.then(async () => {
+    const target = objects((await deps.snapshot(server)).panes).find(value => value.pane_id === pane);
+    const state = target && herdrTurn(target);
+    if (!target || state?.id !== completionId) throw new BridgeError(409, "The Herdr turn changed. Refresh before marking the reply.");
+    await setHerdrLabel(String(target.terminal_id), "herdr.seen", String(state.turn - (unread ? 1 : 0)));
+    return { ok: true };
+  });
+  coreSeenWrites = run.catch(() => undefined);
+  return run;
+}
+
 /** `POST /v1/sessions/seen`: stores what the client sent (last writer wins),
  * or clears `seenCompletion` when `unread: true` and the stored mark equals
  * the completion sent. */
 export async function markSessionSeen(data: Json, deps: SeenDeps = { snapshot }): Promise<Json> {
   const { server, pane, completion: completionId, unread } = seenRequest.parse(data);
+  if (completionId.startsWith("herdr:")) return markCoreSeen(server, pane, completionId, unread === true, deps);
   const s = await deps.snapshot(server);
   const target = objects(s.panes).find(value => value.pane_id === pane);
   if (!target) throw new BridgeError(404, "No pane with that id on this computer.");
-  if (completionId.startsWith("herdr:")) {
-    const state = herdrTurn(target);
-    if (state?.id === completionId) {
-      await setHerdrLabel(String(target.terminal_id), "herdr.seen", String(state.turn - (unread ? 1 : 0)));
-    }
-  } else if (conversationPath(completionId)) {
+  if (conversationPath(completionId)) {
     const chat = s.kind === "tmux" ? await paneChatState(server, target, { tokenWhenIdentified: false }) : undefined;
-    const record = typeof chat?.sessionId === "string" ? await paneTurnRecord(server, target, chat.sessionId) : undefined;
+    const record = typeof chat?.sessionId === "string" && typeof target.agent === "string"
+      ? await tmuxCompletedTurn(target.agent, chat.sessionId, await paneTurnRecord(server, target, chat.sessionId))
+      : undefined;
     if (record?.stop && turnCompletion(record) && tmuxCompletion(record.source, record.session, record.stop.at, record.stop.seq) === completionId) {
       await setSessionSeen(server, pane, completionId, unread === true);
     }

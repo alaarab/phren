@@ -302,9 +302,11 @@ describe("session rows on a computer with background work and dispatched workers
     await turn("w1P:p2", terminal, [["UserPromptSubmit", { at }]]);
     expect(tabOf(await read(snapshot), "w1P:p2", snapshot)).not.toHaveProperty("completion");
     await turn("w1P:p2", terminal, [["Stop", { at: at + 1_000, reply: "First answer" }]]);
-    expect(tabOf(await read(snapshot), "w1P:p2", snapshot).completion).toEqual({ id: `${sessions["w1P:p2"]}:2`, at: new Date(at + 1_000).toISOString(), entry: "1" });
-    expect((await new TranscriptReader(file, "claude").read()).entries).toContainEqual({ line: 1,
-      raw: { type: "assistant", timestamp: new Date(at + 800).toISOString(), message: { role: "assistant", content: "First answer", stop_reason: "end_turn" } } });
+    const fixture = JSON.parse(readFileSync(new URL("../../fixtures/conformance/session-completion.json", import.meta.url), "utf8"));
+    expect(tabOf(await read(snapshot), "w1P:p2", snapshot).completion).toEqual(fixture.overview.groups[0].children[0].completion);
+    expect(await new TranscriptReader(file, "claude").read()).toMatchObject({
+      entries: fixture.transcript.entries, totalLines: fixture.transcript.totalLines,
+    });
     // A later row must not be attributed to the old Stop during a hook race.
     await appendFile(file, row(2_100, "user", "Second prompt") + row(2_800, "assistant", "Second answer"));
     expect(tabOf(await read(snapshot), "w1P:p2", snapshot).completion).toMatchObject({ entry: "1" });
@@ -418,10 +420,20 @@ describe("session rows on a computer with background work and dispatched workers
       sharedPin: { pane: "w1P:p2", terminal: "desk/t1b", pinned: true }, seenCompletion: object(row.completion).id });
     expect(row.labels).not.toHaveProperty("unrelated");
 
+    // A legacy Stop and its transcript are still present when Core advances.
+    const at = Date.parse("2026-10-31T10:00:00Z");
+    const folder = path.join(root, "claude", "projects", "project");
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, `${sessions["w1P:p2"]}.jsonl`), JSON.stringify({
+      type: "assistant", timestamp: new Date(at + 500).toISOString(),
+      message: { role: "assistant", content: "Previous reply", stop_reason: "end_turn" },
+    }) + "\n");
+    await turn("w1P:p2", String(pane.terminal_id), [["UserPromptSubmit", { at }], ["Stop", { at: at + 1_000 }]]);
     pane.turn = 5;
     const next = tabOf(await read(snapshot), "w1P:p2", snapshot);
     expect(object(next.completion).id).not.toBe(object(row.completion).id);
     expect(next).not.toHaveProperty("seenCompletion");
+    expect(next.completion).toEqual({ id: object(next.completion).id });
   });
 
   it("reads the same tmux conversation mark after a pane move and rejects an older completion", async () => {
@@ -443,6 +455,12 @@ describe("session rows on a computer with background work and dispatched workers
     moved.agent = "claude";
     sessions["w1S:p1"] = sessions["w1P:p2"];
     try {
+      expect(tabOf(await read(snapshot), "w1S:p1", snapshot)).toMatchObject({ completion: { id: completion }, seenCompletion: completion });
+      await markSessionSeen({ server: "default", pane: moved.pane_id, completion, unread: true }, deps);
+      const unread = tabOf(await read(snapshot), "w1S:p1", snapshot);
+      expect(unread.completion).toMatchObject({ id: completion });
+      expect(unread).not.toHaveProperty("seenCompletion");
+      await markSessionSeen({ server: "default", pane: moved.pane_id, completion }, deps);
       await turn("w1S:p1", String(moved.terminal_id), [["UserPromptSubmit", { at: first + 2_000 }], ["Stop", { at: first + 3_000 }]]);
       const next = tabOf(await read(snapshot), "w1S:p1", snapshot);
       const nextId = object(next.completion).id;
