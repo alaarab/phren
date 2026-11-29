@@ -1829,10 +1829,9 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
         <details class="ref-card"><summary><span class="ref-card-name">push_changes</span><span class="ref-card-desc">Commit and push phren changes</span></summary><div class="ref-card-details"><div class="ref-card-params">(message?)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">auto_extract_findings</span><span class="ref-card-desc">Extract findings from text with a local Ollama model (<code>git</code> module)</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, text, model?, dryRun?)</div></div></details>
 
-        <h2 id="mcp-memory">Memory Quality <span class="cat-badge cat-memory">4 tools</span> <a href="#mcp-memory" class="anchor-link">#</a></h2>
+        <h2 id="mcp-memory">Memory Quality <span class="cat-badge cat-memory">3 tools</span> <a href="#mcp-memory" class="anchor-link">#</a></h2>
 
-        <details class="ref-card"><summary><span class="ref-card-name">pin_memory</span><span class="ref-card-desc">Pin a permanent rule at the owner’s explicit request</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, memory, ownerRequested: true)</div></div></details>
-        <details class="ref-card"><summary><span class="ref-card-name">unpin_memory</span><span class="ref-card-desc">Remove a truth by exact text</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, memory)</div></div></details>
+        <details class="ref-card"><summary><span class="ref-card-name">pin_memory</span><span class="ref-card-desc">Write canonical pinned memory entries</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, memory)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">memory_feedback</span><span class="ref-card-desc">Record helpful/reprompt/regression outcomes</span></summary><div class="ref-card-details"><div class="ref-card-params">(key, feedback)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">get_truths</span><span class="ref-card-desc">Read a project's pinned truths</span></summary><div class="ref-card-details"><div class="ref-card-params">(project)</div></div></details>
 

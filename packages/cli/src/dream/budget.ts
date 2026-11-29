@@ -13,7 +13,6 @@
  */
 
 import * as fs from "fs";
-import { parseTruths, type Truth } from "../content/truths.js";
 import { readKnowsBlock } from "../content/summarize.js";
 import { lookupEventsLogFile } from "../phren-paths.js";
 import { storeAwareProjectPath } from "../store-routing.js";
@@ -22,6 +21,17 @@ import { storeAwareProjectPath } from "../store-routing.js";
 const KNOWS_INJECT_CHARS = 520;
 /** Read at most this much of the lookup log's tail when looking for citations. */
 const LOOKUP_TAIL_BYTES = 4 * 1024 * 1024;
+const ADDED_RE = /\s*_\(added (\d{4}-\d{2}-\d{2})\)_\s*$/;
+
+export interface Truth {
+  /** The truth as written, without the leading "- " and the "_(added …)_" stamp. */
+  text: string;
+  /** The full bullet line as stored, for an exact demote. */
+  line: string;
+  added?: string;
+  /** Bytes this line costs in the injected file (line plus newline). */
+  bytes: number;
+}
 
 export interface InjectedSize {
   project: string;
@@ -65,6 +75,17 @@ function byteLength(text: string): number {
 
 function normalize(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+export function parseTruths(content: string): Truth[] {
+  const truths: Truth[] = [];
+  for (const line of content.split("\n")) {
+    if (!line.startsWith("- ")) continue;
+    const raw = line.slice(2);
+    const added = raw.match(ADDED_RE)?.[1];
+    truths.push({ text: raw.replace(ADDED_RE, "").trim(), line, added, bytes: byteLength(line) + 1 });
+  }
+  return truths;
 }
 
 function truthsPath(store: string, project: string): string | null {
@@ -155,6 +176,37 @@ export function overBudget(store: string, project: string, budgetKB: number, opt
     freed += truth.bytes;
   }
   return { project, budgetBytes, bytes: size.bytes, over: excessBytes > 0, excessBytes, candidates, ranking };
+}
+
+/**
+ * Bytes a new truth costs once `upsertCanonical` has written it: a new file is
+ * the header plus "- text _(added YYYY-MM-DD)_\n"; an existing one gets the
+ * line plus a blank-line separator inserted under "## Truths".
+ */
+export function truthCost(project: string, text: string, fileExists: boolean): number {
+  const line = byteLength(`- ${text.replace(/^- /, "")} _(added 0000-00-00)_`);
+  return fileExists ? line + 2 : byteLength(`# ${project} Truths\n\n## Truths\n\n`) + line + 1;
+}
+
+export interface PromotionCheck {
+  fits: boolean;
+  bytesBefore: number;
+  bytesAfter: number;
+  budgetBytes: number;
+}
+
+/**
+ * Whether promoting `text` to a truth keeps the injected layer under budget,
+ * counting the truths the same changeset demotes. `apply` refuses a
+ * promote_truth that does not fit.
+ */
+export function checkPromotion(store: string, project: string, budgetKB: number, text: string, demoted: string[] = []): PromotionCheck {
+  const size = injectedSize(store, project);
+  const budgetBytes = Math.max(0, Math.floor(budgetKB * 1024));
+  const gone = new Set(demoted.map((d) => normalize(d.replace(/^- /, "").replace(ADDED_RE, ""))));
+  const freed = size.truths.filter((t) => gone.has(normalize(t.text))).reduce((sum, t) => sum + t.bytes, 0);
+  const bytesAfter = size.bytes - freed + truthCost(project, text, size.truthsBytes > 0);
+  return { fits: bytesAfter <= budgetBytes, bytesBefore: size.bytes, bytesAfter, budgetBytes };
 }
 
 /** One line for the dreaming prompt: where the injected layer stands. */

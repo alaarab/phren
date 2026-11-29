@@ -1,12 +1,15 @@
 ---
 name: phren
-description: Recall project knowledge and save findings in Phren. Use when a session needs prior context, produces a durable finding, or the owner asks to pin or unpin a standing rule.
+description: Recall project knowledge and save findings or explicitly requested standing rules in Phren.
+license: MIT
 ---
 
 # Phren memory
 
-Recall with `search_knowledge` and read the full entry with `get_memory_detail`. Save decisions and their reasons, current policies, workarounds, and other reusable knowledge with `add_finding`. Findings can decay, be superseded, or be retracted.
+Use injected context first. Look up project knowledge with `search_knowledge` and fetch a matching entry with `get_memory_detail`.
 
-Pin a truth only when the owner explicitly asks you to remember it permanently. “Pin this” and “always do this from now on” as a standing rule are explicit requests. Use `revise_finding` with `action: "pin"` and `ownerRequested: true` for that permanent rule. Truths are injected every session and never decay. Save dated or temporary knowledge as a finding.
+Use `add_finding` for decisions, current policies and workarounds. Pin a truth only when the owner explicitly asks to remember it permanently, such as “pin this” or “always do this from now on” as a standing rule.
 
-Use `revise_finding` with `action: "unpin"` and the exact truth text to remove a pin at the owner's direction. Run `phren maintain review-truths` to bring old or temporary-looking truths to the owner for review. If the owner wants to keep the knowledge as a finding, save it with `add_finding` before unpinning.
+Use `revise_finding(action: "pin", project, memory)` for that request. Truths are injected every session and never decay. Save time-limited instructions as findings, even if the owner wants them recorded.
+
+Use `revise_finding(action: "unpin", project, memory)` to remove an exact truth at the owner's request. To demote it, save the text as a finding, confirm the save, then unpin it. Use `phren maintain review-truths` to list candidates for the owner to review.

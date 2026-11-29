@@ -6,7 +6,7 @@ Quick start:
   This creates ~/.phren, registers MCP for detected agents, sets up lifecycle hooks, and registers your machine.
   Open a prompt in your project directory. Context injection starts immediately.
 
-MCP Tools (78 across 17 catalog modules):
+MCP Tools (82 across 18 catalog modules):
 
   Search and browse:
     search_knowledge(query, type?, limit?, project?, tag?, since?, status?, include_history?, synthesize?) - FTS5 search with synonym expansion, filterable by tag/date/lifecycle
@@ -49,8 +49,8 @@ MCP Tools (78 across 17 catalog modules):
     session_history(limit?, sessionId?, project?) - list past sessions or drill into a specific session
 
   Memory quality:
-    pin_memory(project, memory, ownerRequested: true) - pin a permanent rule at the owner’s explicit request
-    unpin_memory(project, memory) - remove a truth by exact text
+    pin_memory(project, memory) - pin a standing rule the owner explicitly asked to remember permanently
+    unpin_memory(project, memory) - remove an exact pinned truth
     get_truths(project) - read all pinned truths for a project
     memory_feedback(key, feedback) - record helpful/reprompt/regression outcomes
 
@@ -109,7 +109,9 @@ CLI Commands:
 
   Finding management:
     phren add-finding <project> "..."   - append a finding
-    phren pin <project> "..."           - pin a truth (canonical memory)
+    phren pin <project> "..."           - pin an explicitly requested standing rule
+    phren unpin <project> "..."         - remove an exact pinned truth
+    phren maintain review-truths [project] [--days <n>] - list old or temporary truths
     phren review [project]              - show review queue items
     phren consolidation-status [project]- check if findings need consolidation
     phren finding add <project> "<text>"         - add finding

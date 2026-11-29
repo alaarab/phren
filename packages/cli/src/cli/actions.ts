@@ -5,8 +5,9 @@ import {
   recordFeedback,
   flushEntryScores,
 } from "../shared/governance.js";
-import { upsertCanonical } from "../shared/content.js";
-import { removeTruth } from "../content/truths.js";
+import { unpinCanonical, upsertCanonical } from "../content/truths.js";
+import { resolveProject } from "../store-routing.js";
+import { permissionDeniedError } from "../governance/rbac.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
 import { logger } from "../logger.js";
 import { addFinding as addFindingCore } from "../core/finding.js";
@@ -80,12 +81,20 @@ export async function handleUnpinCanonical(project: string, memory: string) {
     console.error('Usage: phren unpin <project> "<exact truth>"');
     process.exit(1);
   }
-  const result = removeTruth(getPhrenPath(), project, memory);
-  if (!result.ok) {
-    console.error(result.error);
+  try {
+    const { store, projectName } = resolveProject(getPhrenPath(), project, undefined, { includeGlobal: true });
+    if (store.role === "readonly" || store.sync === "pull-only") {
+      throw new Error(`Store "${store.name}" is read-only.`);
+    }
+    const denied = permissionDeniedError(store.path, "remove_finding", projectName);
+    if (denied) throw new Error(denied);
+    const result = unpinCanonical(store.path, projectName, memory);
+    if (!result.ok) throw new Error(result.error);
+    console.log(result.data);
+  } catch (err) {
+    console.error(errorMessage(err));
     process.exit(1);
   }
-  console.log(result.data);
 }
 
 export async function handleTruths(project: string) {
@@ -98,7 +107,7 @@ export async function handleTruths(project: string) {
   const truthsPath = path.join(storePath, project, "truths.md");
   if (!fs.existsSync(truthsPath)) {
     console.log(`No truths pinned for "${project}" yet.`);
-    console.log(`\nFor an owner-requested permanent rule: phren pin ${project} "your truth here"`);
+    console.log(`\nPin one: phren pin ${project} "your truth here"`);
     return;
   }
   const content = fs.readFileSync(truthsPath, "utf8");

@@ -1,6 +1,6 @@
 import { execFileSync } from "child_process";
 import { getStoreProjectDirs, resolveAllStores } from "../store-registry.js";
-import { storeAwareProjectPath } from "../store-routing.js";
+import { listAllProjects, resolveProject, storeAwareProjectPath } from "../store-routing.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import {
   appendAuditLog,
@@ -29,10 +29,10 @@ import { logger } from "../logger.js";
 import { compactFindingJournals } from "../finding/journal.js";
 import { resolveRuntimeProfile } from "../runtime-profile.js";
 import { summarizeProject } from "../content/summarize.js";
-import { looksTemporary, parseTruths, readTruthFile } from "../content/truths.js";
 import { claimMaintenanceWriter } from "../sync/maintenance-writer.js";
 import { recordStoreHealth } from "../governance/store-health.js";
 import { citationStateKey, sweepCitationStates } from "../content/citation-states.js";
+import { readTruthEntries, temporaryTruthMarker } from "../content/truths.js";
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 
@@ -397,9 +397,9 @@ Subcommands:
   phren maintain consolidate [project] [--dry-run]
                                          Deduplicate FINDINGS.md bullets. Run after a burst of work
                                          when findings feel repetitive, or monthly to keep things clean.
+  phren maintain review-truths [project] [--days <n>]
+                                         List old or temporary truths for review (default: 90 days).
   phren maintain extract [project]      Mine git/GitHub signals into memory candidates
-  phren maintain review-truths [project] [--days N]
-                                         List old or temporary-looking truths for owner review
   phren maintain restore [project]      List and restore from .bak files
   phren maintain gc [--dry-run]         Run git gc and prune session files and runtime logs older
                                          than 30 days. Pruning also runs daily in background maintenance`);
@@ -416,43 +416,39 @@ function handleReviewTruths(args: string[]) {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === "--days" || arg.startsWith("--days=")) {
-      const value = (arg === "--days" ? args[++i] : arg.slice("--days=".length)) ?? "";
+      const value = arg === "--days" ? args[++i] : arg.slice("--days=".length);
       days = Number(value);
-      if (/^\d+$/.test(value) && Number.isSafeInteger(days)) continue;
+      if (value && /^\d+$/.test(value) && Number.isSafeInteger(days)) continue;
     } else if (!arg.startsWith("-") && !project) {
       project = arg;
       continue;
     }
-    console.error("Usage: phren maintain review-truths [project] [--days N], where N is a nonnegative integer.");
+    console.error("Usage: phren maintain review-truths [project] [--days <nonnegative integer>]");
     process.exit(1);
   }
 
-  const phrenPath = getPhrenPath();
-  const projects = project
-    ? [project]
-    : [...new Set(["global", ...getProjectDirs(phrenPath).map((dir) => path.basename(dir))])].sort();
-  const dayMs = 86_400_000;
-  const today = Math.floor(Date.now() / dayMs);
+  const primary = getPhrenPath();
+  const options = { includeGlobal: true };
+  const targets = project ? [resolveProject(primary, project, undefined, options)] : listAllProjects(primary, undefined, options);
+  const millisecondsPerDay = 86_400_000;
+  const cutoff = (Math.floor(Date.now() / millisecondsPerDay) - days) * millisecondsPerDay;
   let count = 0;
-  for (const name of projects) {
-    const file = storeAwareProjectPath(phrenPath, name, "truths.md");
-    if (!file || (project && !fs.existsSync(path.dirname(file)))) {
-      console.error(`Project "${name}" not found in phren.`);
-      process.exit(1);
-    }
-    for (const truth of parseTruths(readTruthFile(file) ?? "")) {
-      const added = truth.added ? Date.parse(truth.added) : NaN;
-      const reasons: string[] = [];
-      if (today - added / dayMs > days) reasons.push(`older than ${days} days`);
-      if (looksTemporary(truth.text)) reasons.push("dated or temporary wording");
-      if (reasons.length === 0) continue;
-      console.log(`${name}: ${truth.line.trimEnd()} (${reasons.join(", ")})`);
+  for (const { store, projectName, projectDir } of targets) {
+    const label = store.role === "primary" ? projectName : `${store.name}/${projectName}`;
+    for (const truth of readTruthEntries(path.join(projectDir, "truths.md"))) {
+      const reason: string[] = [];
+      if (truth.added && Date.parse(truth.added) < cutoff) reason.push(`pinned ${truth.added}`);
+      const marker = temporaryTruthMarker(truth.text);
+      if (marker) reason.push(`temporary wording "${marker}"`);
+      if (!reason.length) continue;
+      console.log(`- ${label} [${reason.join(", ")}] ${truth.text}`);
       count++;
     }
   }
-  console.log(`${count} truth(s) flagged for review.`);
-  if (count > 0) {
-    console.log('Keep a truth as is, or demote it by saving a finding with phren add-finding before running phren unpin <project> "<exact truth>".');
+  if (count === 0) {
+    console.log("No old or temporary truths found.");
+  } else {
+    console.log(`${count} truth(s) to review. To demote one, save it with phren add-finding before removing it with phren unpin.`);
   }
 }
 

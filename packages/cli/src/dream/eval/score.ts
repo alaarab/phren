@@ -8,8 +8,7 @@ import * as fs from "fs";
 import * as path from "path";
 import type { DreamChange } from "./dream-adapter.js";
 import { FACTS, FIDS, type EvalFixture } from "./fixture.js";
-import { overBudget } from "../budget.js";
-import { parseTruths } from "../../content/truths.js";
+import { overBudget, parseTruths } from "../budget.js";
 
 export interface EvalCheck {
   name: string;

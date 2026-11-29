@@ -8,8 +8,8 @@ import {
   recordFeedback,
   flushEntryScores,
 } from "../shared/governance.js";
-import { upsertCanonical } from "../shared/content.js";
-import { removeTruth } from "../content/truths.js";
+import { unpinCanonical, upsertCanonical } from "../content/truths.js";
+import { permissionDeniedError } from "../governance/rbac.js";
 import { isValidProjectName } from "../utils.js";
 import { storeAwareProjectPath } from "../store-routing.js";
 
@@ -19,54 +19,57 @@ function truthsFilePath(phrenPath: string, project: string): string {
     ?? path.join(phrenPath, project, "truths.md");
 }
 
-
-
 export function register(server: McpServer, ctx: McpContext): void {
   const { withWriteQueue, updateFileInIndex } = ctx;
 
-  function changeTruth(change: typeof upsertCanonical, projectInput: string, memory: string) {
-    let resolved: ReturnType<typeof resolveStoreForProject>;
-    try {
-      resolved = resolveStoreForProject(ctx, projectInput);
-    } catch (err: unknown) {
-      return mcpResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-    }
-    const { phrenPath, project } = resolved;
-    return withWriteQueue(async () => {
-      const result = change(phrenPath, project, memory);
-      if (!result.ok) return mcpResponse({ ok: false, error: result.error });
-      updateFileInIndex(truthsFilePath(phrenPath, project));
-      return mcpResponse({ ok: true, message: result.data, data: { project, memory } });
-    });
+  function changeTruth(action: "add_finding" | "remove_finding", change: typeof upsertCanonical) {
+    return async ({ project: projectInput, memory }: { project: string; memory: string }) => {
+      let phrenPath: string;
+      let project: string;
+      try {
+        const resolved = resolveStoreForProject(ctx, projectInput);
+        phrenPath = resolved.phrenPath;
+        project = resolved.project;
+      } catch (err: unknown) {
+        return mcpResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      if (!isValidProjectName(project)) return mcpResponse({ ok: false, error: `Invalid project name: "${project}"` });
+      const denied = permissionDeniedError(phrenPath, action, project);
+      if (denied) return mcpResponse({ ok: false, error: denied });
+      return withWriteQueue(async () => {
+        const result = change(phrenPath, project, memory);
+        if (!result.ok) return mcpResponse({ ok: false, error: result.error });
+        updateFileInIndex(truthsFilePath(phrenPath, project));
+        return mcpResponse({ ok: true, message: result.data, data: { project, memory } });
+      });
+    };
   }
 
   server.registerTool(
     "pin_memory",
     {
       title: "◆ phren · pin memory",
-      description:
-        "Pin a permanent truth only at the owner's explicit request; otherwise use add_finding. " +
-        "Truths are always injected and never decay. Save decisions, current policies, and workarounds as findings.",
+      description: "Pin a truth only when the owner explicitly asks to remember it permanently. " +
+        "Use add_finding for other knowledge, including decisions, current policies and workarounds. Truths are injected every session and never decay.",
       inputSchema: z.object({
         project: z.string().describe("Project name."),
-        memory: z.string().describe("Standing rule the owner explicitly asked to remember permanently. Use add_finding for other knowledge."),
-        ownerRequested: z.literal(true).describe("Confirm that the owner explicitly asked to pin this permanently or stated it as a standing rule."),
+        memory: z.string().describe("Standing rule the owner explicitly asked to remember permanently. Use add_finding for dated or temporary text."),
       }),
     },
-    async ({ project, memory }) => changeTruth(upsertCanonical, project, memory),
+    changeTruth("add_finding", upsertCanonical)
   );
 
   server.registerTool(
     "unpin_memory",
     {
       title: "◆ phren · unpin memory",
-      description: "Remove a truth by exact text. To demote a truth, save it with add_finding before unpinning it.",
+      description: "Remove an exact pinned truth. To demote it, save it as a finding before unpinning.",
       inputSchema: z.object({
         project: z.string().describe("Project name."),
-        memory: z.string().describe("Exact truth text. The leading bullet and added date shown by get_truths are accepted."),
+        memory: z.string().describe("Exact truth text from get_truths, with optional bullet prefix and pin-date annotation."),
       }),
     },
-    async ({ project, memory }) => changeTruth(removeTruth, project, memory),
+    changeTruth("remove_finding", unpinCanonical)
   );
 
   server.registerTool(
@@ -74,7 +77,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     {
       title: "◆ phren · truths",
       description:
-        "Read all pinned truths for a project. Truths are high-confidence entries in truths.md that never decay.",
+        "Read all pinned standing rules for a project. Truths are injected every session and never decay.",
       inputSchema: z.object({
         project: z.string().describe("Project name."),
       }),

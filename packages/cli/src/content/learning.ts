@@ -38,7 +38,6 @@ import {
   withoutTypeTag,
 } from "./metadata.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
-import { looksTemporary, parseTruths } from "./truths.js";
 
 /** Default cap for active findings before auto-archiving is triggered. */
 const DEFAULT_FINDINGS_CAP = 20;
@@ -371,39 +370,7 @@ function insertFindingIntoContent(content: string, today: string, bullet: string
   return content.trimEnd() + `\n\n## ${today}\n\n${bullet}\n${citationComment}\n`;
 }
 
-export function upsertCanonical(phrenPath: string, project: string, memory: string): PhrenResult<string> {
-  if (!isValidProjectName(project)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
-  const text = memory.trim().replace(/^-\s+/, "");
-  if (!text || /[\r\n]/.test(memory)) return phrenErr("A truth must be a single non-empty line.", PhrenError.VALIDATION_ERROR);
-  if (looksTemporary(text)) {
-    return phrenErr("This truth appears dated or temporary. Save it with add_finding (CLI: phren add-finding) instead.", PhrenError.VALIDATION_ERROR);
-  }
-  const resolvedDir = storeAwareProjectPath(phrenPath, project);
-  if (!resolvedDir || !fs.existsSync(resolvedDir)) return phrenErr(`Project "${project}" not found in phren.`, PhrenError.PROJECT_NOT_FOUND);
-  const canonicalPath = path.join(resolvedDir, "truths.md");
-  const today = new Date().toISOString().slice(0, 10);
-  const bullet = `- ${text}`;
-  withFileLock(canonicalPath, () => {
-    if (!fs.existsSync(canonicalPath)) {
-      fs.writeFileSync(canonicalPath, `# ${project} Truths\n\n## Truths\n\n${bullet} _(added ${today})_\n`);
-    } else {
-      const existing = fs.readFileSync(canonicalPath, "utf8");
-      const line = `${bullet} _(added ${today})_`;
-      if (!parseTruths(existing).some((truth) => truth.text === text)) {
-        const updated = existing.includes("## Truths")
-          ? existing.replace("## Truths", () => `## Truths\n\n${line}`)
-          : `${existing.trimEnd()}\n\n## Truths\n\n${line}\n`;
-        const content = updated.endsWith("\n") ? updated : updated + "\n";
-        const tmpPath = canonicalPath + `.tmp-${crypto.randomUUID()}`;
-        fs.writeFileSync(tmpPath, content);
-        renameOverSync(tmpPath, canonicalPath);
-      }
-    }
-  });
-
-  appendAuditLog(phrenPath, "pin_memory", `project=${project} memory=${JSON.stringify(memory)}`);
-  return phrenOk(`Truth saved in ${project}.`);
-}
+export { upsertCanonical } from "./truths.js";
 
 export function addFindingToFile(
   phrenPath: string,

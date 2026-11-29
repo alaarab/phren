@@ -124,8 +124,8 @@ Notes are explicitly searchable but excluded from automatic hook context, findin
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
-| `pin_memory` | `project`, `memory`, `ownerRequested: true` | Pin a permanent rule at the owner’s explicit request. |
-| `unpin_memory` | `project`, `memory` | Remove a truth by exact text. |
+| `pin_memory` | `project`, `memory` | Pin a standing rule the owner explicitly asked to remember permanently. |
+| `unpin_memory` | `project`, `memory` | Remove an exact pinned truth. |
 | `get_truths` | `project` | Read all pinned truths for a project. |
 | `memory_feedback` | `key`, `feedback` | Record whether an injected memory was `helpful`, a `reprompt`, or a `regression`. |
 
@@ -324,7 +324,7 @@ Topics that are frequently queried within a session get up to 30% more of the to
 
 ### Truth Locks
 
-Entries in `truths.md` are protected from pruning and decay. Use `pin_memory` only when the owner explicitly asks to remember a permanent rule. Save decisions, current policies, and workarounds with `add_finding`.
+Entries in `truths.md` are protected from pruning and decay. Use `pin_memory` only when the owner explicitly asks to remember a standing rule permanently. Use `add_finding` for other knowledge.
 
 ### Audit Trail
 

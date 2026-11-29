@@ -7,13 +7,13 @@ dependencies:
 ---
 # phren-discover - Phren health check
 
+Use `add_finding` for decisions, current policies and workarounds. Pin a truth only when the owner explicitly asks to remember it permanently, such as “pin this” or “always do this from now on” as a standing rule.
+
 > Audit your phren repo and tell you exactly what needs attention.
 
 Scans your phren directory for missing files, stale content and skill gaps. Outputs a concrete, prioritized action list.
 
 **Works standalone.** Just needs a phren directory.
-
-Save decisions, current policies, and workarounds as findings. Pin a permanent truth only when the owner explicitly asks you to remember it permanently.
 
 ## When to run
 

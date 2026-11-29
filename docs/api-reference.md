@@ -1330,22 +1330,21 @@ Finding lifecycle and impact scoring notes:
 
 ### `pin_memory`
 
-Pin a permanent truth only when the owner explicitly asks to remember it. Truths for the detected project are always injected and never decay. Save decisions, current policies, and workarounds with `add_finding`. Pinning rejects wording that looks dated or temporary. The core profile exposes this as `revise_finding(action: "pin")`.
+Pin a standing rule only when the owner explicitly asks to remember it permanently. Truths are injected every session and never decay. Use `add_finding` for other knowledge, including decisions, current policies and workarounds. The pin action rejects text that looks dated or temporary.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
-| `memory` | string | yes | The permanent rule the owner asked to pin. |
-| `ownerRequested` | literal `true` | yes | Confirm the owner explicitly asked for a permanent truth. |
+| `memory` | string | yes | The standing rule the owner explicitly asked to remember permanently. |
 
 ### `unpin_memory`
 
-Remove a truth using its exact text. Use `get_truths` to look up the text. To demote a truth, save it as a finding before unpinning. The core profile exposes this as `revise_finding(action: "unpin")`.
+Remove an exact truth from the project. In the core profile use `revise_finding(action: "unpin")`. To keep the text as a finding, save the finding before unpinning.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
-| `memory` | string | yes | Exact truth text. The leading bullet and added date shown by `get_truths` or `phren truths` are accepted. |
+| `memory` | string | yes | Exact truth text, with optional bullet prefix and pin-date annotation. |
 
 ### `get_truths`
 
@@ -1987,6 +1986,18 @@ Only a missing cwd-relative file permits a root-relative fallback. The reply
 is `{path, size, contentType, version}`, with a repository-relative path that
 can be passed to `/v1/files/range` with the same target/worktree. No file bytes
 or absolute server paths are returned. Hook advertises `fileResolution`.
+
+Hook also advertises `chatFileCandidates`. With `candidates=1`, the resolve
+route returns `{files, truncated}` and an empty list for a missing file.
+It tries the usual resolution first. A bare filename can also match files in
+recent Git checkouts from the selected conversation, and an absolute or
+`~/` reference can open a file at its exact path in one of those checkouts.
+Windows drive paths on WSL resolve through the drive's mount.
+Use `search=1` for a case-insensitive filename substring search. Results can
+include a checkout label and a `fileToken`. Pass that token with the returned
+path and the same session target to `/v1/files/range`. Tokens are scoped to
+the selected file and can expire. Requests without `candidates=1` retain the
+single-file reply.
 
 Pictures, audio and video (an `image/`, `audio/` or `video/` content type by
 extension) also resolve outside the repository when they are in a media root:

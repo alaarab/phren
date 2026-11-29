@@ -62,7 +62,9 @@ Every finding has a confidence score. The score degrades over time in four steps
 
 Entries below 0.35 are suppressed entirely and move to the review queue instead of being injected. Entries with file/line/commit citations hold their score longer than uncited ones. A cited entry is one whose citation names a repo, file or symbol; a finding saved with only its `created_at` time counts as uncited.
 
-Pin a truth only when the owner explicitly asks to remember a permanent rule. Truths live in `truths.md`, are injected every session, and never decay. Use `add_finding` for decisions, current policies, and workarounds. Review old or temporary-looking truths with `phren maintain review-truths [project] [--days N]`. The default threshold is 90 days. Keep any truth as is, or save it as a finding before removing the pin with `phren unpin <project> "<exact truth>"`.
+Pin a truth only when the owner explicitly asks to remember a standing rule permanently. Truths are injected every session and never decay. Save decisions, current policies and workarounds with `add_finding`. Use `phren truths <project>` or `get_truths` to list pins.
+
+Run `phren maintain review-truths [project] [--days <n>]` to list pins older than 90 days by default, plus text that looks dated or temporary. Entries with no recorded pin date are checked for temporary wording. Review leaves the store intact. To demote a truth, save its text with `phren add-finding` and confirm the save before running `phren unpin <project> "<exact truth>"`.
 
 All thresholds are configurable via `phren config policy`.
 

@@ -2,7 +2,7 @@ import { briefLabel } from "./launch-brief.js";
 import { screenDialogState } from "./pane-status.js";
 import { type Json, provider } from "./protocol.js";
 import type { FinalTurn } from "./schedule-watch.js";
-import { backgroundLeft, readTurn, turnPhase, type TurnRecord } from "./turn-records.js";
+import { backgroundLeft, opencodeTurn, readTurn, turnPhase, type TurnRecord } from "./turn-records.js";
 
 /**
  * What a live session's row says about itself beyond Herdr's own status and
@@ -36,6 +36,15 @@ export function ownRecord(record: TurnRecord | undefined, pane: Json, source: un
 export async function paneRecord(server: string, pane: Json, session: string | undefined): Promise<TurnRecord | undefined> {
   if (!session || pane.agent === "opencode" || !provider.safeParse(pane.agent).success) return undefined;
   return ownRecord(await readTurn(server, String(pane.pane_id)).catch(() => undefined), pane, pane.agent, session);
+}
+
+/** OpenCode reports its turn per foreground process rather than through lifecycle hooks. */
+export async function paneTurnRecord(server: string, pane: Json, session: string): Promise<TurnRecord | undefined> {
+  if (pane.agent !== "opencode") return paneRecord(server, pane, session);
+  if (typeof pane.terminal_id !== "string") return undefined;
+  const { terminalProvider } = await import("./terminal.js");
+  const pids = (await terminalProvider().processes(server, String(pane.pane_id))).foregroundPids;
+  return ownRecord(await opencodeTurn(pids, pane.terminal_id, session), pane, "opencode", session);
 }
 
 /** How long after its Stop a background count may keep a row working. A task

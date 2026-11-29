@@ -202,7 +202,7 @@ const MAINTAIN_SUBCOMMANDS: Subcommand[] = [
   { name: "prune", usage: "phren maintain prune [project]", summary: "Delete expired entries" },
   { name: "consolidate", usage: "phren maintain consolidate [project]", summary: "Deduplicate findings" },
   { name: "summarize", usage: "phren maintain summarize [project] [--llm] [--force]", summary: "Write what each topic archive amounts to, and what phren knows per project" },
-  { name: "review-truths", usage: "phren maintain review-truths [project] [--days N]", summary: "List old or temporary-looking truths for review" },
+  { name: "review-truths", usage: "phren maintain review-truths [project] [--days <n>]", summary: "List old or temporary truths for review (default: 90 days)" },
   { name: "extract", usage: "phren maintain extract [project]", summary: "Mine git/GitHub signals" },
   { name: "gc", usage: "phren maintain gc [--dry-run]", summary: "Run git gc and prune old session files and logs; pruning also runs daily" },
 ];
@@ -239,8 +239,8 @@ export const REGISTRY: Command[] = [
     run: async args => { const { runUnpair } = await import("./bridge/unpair.js"); return runUnpair(args); },
   },
   {
-    name: "pair", topic: "setup", usage: "phren pair [--minutes <1-30>] [--port <n>] [--no-install] | phren pair --scope gitboy-read|gitboy-write --key <public-key-file|->",
-    summary: "Connect your phone with a pairing QR code, or authorize a scoped key for gitboy (gitboy-read: project memory; gitboy-write: save findings)",
+    name: "pair", topic: "setup", usage: "phren pair [--minutes <1-30>] [--port <n>] [--no-install] | phren pair --scope gitboy-read|gitboy-write|gitboy-ci --key <public-key-file|->",
+    summary: "Connect your phone with a pairing QR code, or authorize a scoped key for gitboy (gitboy-read: project memory; gitboy-write: save findings, gitboy-ci: report CI failures)",
     run: async args => {
       const { runPair } = await import("./bridge/pair.js");
       const { VERSION } = await import("./package-metadata.js");
@@ -552,7 +552,7 @@ export const REGISTRY: Command[] = [
     name: "pin",
     topic: "core",
     usage: 'phren pin <project> "<truth>"',
-    summary: "Pin an owner-requested permanent rule. Use add-finding for other knowledge.",
+    summary: "Pin an explicitly requested standing rule",
     run: async (args) => {
       const { handlePinCanonical } = await import("./cli/actions.js");
       await handlePinCanonical(args[0], args.slice(1).join(" "));
@@ -562,7 +562,7 @@ export const REGISTRY: Command[] = [
     name: "unpin",
     topic: "core",
     usage: 'phren unpin <project> "<exact truth>"',
-    summary: "Remove a pinned truth by exact text",
+    summary: "Remove an exact pinned truth",
     run: async (args) => {
       const { handleUnpinCanonical } = await import("./cli/actions.js");
       await handleUnpinCanonical(args[0], args.slice(1).join(" "));

@@ -37,7 +37,7 @@ The MCP `get_config` / `set_config` actions take `domain: "dreaming"`.
 | `idleMinutes` | `45` | For the `idle` cadence: start after this many minutes with no live agent session in the project. |
 | `lookbackHours` | `24` | How far back to read transcripts. A dream reads from the last run's marker when there is one, otherwise this many hours. |
 | `maxChanges` | `25` | The most changes one dream may make. Extra changes are dropped and recorded. |
-| `injectBudgetKB` | `8` | Cap on truths plus always-injected context, in KB. The dream demotes truths to stay under it. |
+| `injectBudgetKB` | `8` | Cap on truths plus always-injected context, in KB. The dream demotes truths to stay under it and refuses a promotion that would go over without a matching demotion. |
 | `phases` | `["capture","correct","organize","prune"]` | Which kinds of work the dream may do. Unknown values are ignored. |
 | `model` | `""` | Model for the dream. Empty uses the project's helper model. |
 
@@ -92,6 +92,7 @@ Each change in a dream's changeset is one of:
 | `edit` | Rewrites a finding in place, keeping its history. |
 | `merge` | Folds several findings into one. |
 | `move_topic` | Files a finding under another topic. |
+| `promote_truth` | Proposes a truth in propose mode. Apply its single index only if the owner explicitly asks to pin it. The injected budget still applies. |
 | `demote_truth` | Removes a truth from the always-injected layer. |
 | `write_page` | Writes `reference/pages/<slug>.md`. |
 | `link` | Links a finding to a fragment (a library, tool or concept). |
@@ -121,7 +122,7 @@ In **propose** mode (the default), `add_finding` changes go to the ordinary revi
 
 Additions approved through the review queue are not counted. The acceptance trial covers the `correct` and `prune` phases.
 
-Every other operation stays in `dreams/<runId>.json`, with its zero-based index and `proposed` outcome. Inspect the changes and evidence in that file, then apply all pending structured proposals or select indices:
+Every other operation stays in `dreams/<runId>.json`, with its zero-based index and `proposed` outcome. Inspect the changes and evidence in that file, then apply pending structured proposals or select indices. Bulk apply leaves truth promotions pending. Apply a truth promotion by its single index when the owner explicitly asks to pin the rule.
 
 ```bash
 phren dream apply <runId> --project my-app
@@ -133,7 +134,7 @@ The MCP admin action `dream_apply` takes `project`, `runId`, optional `only: [0,
 
 Apply saves a local intent before changing memory. Retry an interrupted apply on the same computer. A completed receipt or a verified result lets the retry record the decision without repeating the mutation. If the affected records have changed and the result cannot be verified, apply stops and asks you to inspect the change.
 
-In **apply** mode the changes are applied straight away and logged.
+In **apply** mode the changes are applied straight away and logged. Truth promotions are dropped.
 
 ## Proposal acceptance
 
