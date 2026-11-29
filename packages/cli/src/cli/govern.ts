@@ -434,7 +434,7 @@ function handleReviewTruths(args: string[]) {
   const cutoff = (Math.floor(Date.now() / millisecondsPerDay) - days) * millisecondsPerDay;
   let count = 0;
   for (const { store, projectName, projectDir } of targets) {
-    const label = store.role === "primary" ? projectName : `${store.name}/${projectName}`;
+    const label = `${store.name}/${projectName}`;
     for (const truth of readTruthEntries(path.join(projectDir, "truths.md"))) {
       const reason: string[] = [];
       if (truth.added && Date.parse(truth.added) < cutoff) reason.push(`pinned ${truth.added}`);

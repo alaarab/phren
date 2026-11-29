@@ -18,12 +18,13 @@ import { debugLog, EXEC_TIMEOUT_MS } from "../shared.js";
 import { errorMessage } from "../utils.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { mergeFindings } from "../content/validate.js";
+import { parseTruthEntries, withoutTruthEntries, type Truth } from "../content/truths.js";
 import { cleanBlock, KNOWS_END, KNOWS_START, NOW_END, NOW_START, upsertBlock } from "../content/summarize.js";
 import { NOTE_HEADING_RE } from "../data/notes.js";
 
 export interface ConflictResolution { resolved: string[]; unresolved: string[] }
 
-type Strategy = "findings" | "topic" | "summary" | "notes" | "union" | "theirs" | "dream-marker" | "retired-tasks" | null;
+type Strategy = "findings" | "topic" | "summary" | "notes" | "truths" | "union" | "theirs" | "dream-marker" | "retired-tasks" | null;
 
 export function conflictStrategy(relFile: string): Strategy {
   const file = relFile.replace(/\\/g, "/");
@@ -31,7 +32,8 @@ export function conflictStrategy(relFile: string): Strategy {
   if (name === "findings.md") return "findings";
   if (/(^|\/)reference\/topics\/[^/]+\.md$/i.test(file)) return "topic";
   if (name === "summary.md") return "summary";
-  if (name === "review.md" || name === "truths.md") return "union";
+  if (name === "review.md") return "union";
+  if (name === "truths.md") return "truths";
   // Coordination state Phren rewrites itself (maintenance-writer.ts): the remote's copy holds.
   if (file === ".config/maintenance-writer.json") return "theirs";
   if (/^[^/]+\/dreams\/last-run\.json$/i.test(file)) return "dream-marker";
@@ -92,6 +94,53 @@ function unionText(base: string, ours: string, theirs: string): string | null {
 }
 
 const DELETED_FILE = Symbol("deleted");
+
+/** Suppress unchanged copies of any base pin that either side removed, then
+ * merge the remaining text and independent additions. A changed pin has a
+ * different body and remains eligible to merge.
+ */
+function mergeTruths(base: string, ours: string | null, theirs: string | null): string | typeof DELETED_FILE | null {
+  const baseEntries = parseTruthEntries(base);
+  const unpinned = withoutTruthEntries(base, baseEntries);
+  const local = ours ?? unpinned;
+  const incoming = theirs ?? unpinned;
+  const localEntries = parseTruthEntries(local);
+  const incomingEntries = parseTruthEntries(incoming);
+  if ([baseEntries, localEntries, incomingEntries].some((entries) => entries.some((entry) => entry.ambiguous))) {
+    // A plain merge can still resolve disjoint changes around legacy prose.
+    // Unioning ambiguous entries could restore a removed pin or part of one.
+    return mergeText(base, ours ?? "", theirs ?? "");
+  }
+
+  const key = (entry: Truth) => entry.line.replace(/\r\n/g, "\n");
+  const counts = (entries: Truth[]) => {
+    const result = new Map<string, number>();
+    for (const entry of entries) {
+      const id = key(entry);
+      result.set(id, (result.get(id) ?? 0) + 1);
+    }
+    return result;
+  };
+  const baseCounts = counts(baseEntries);
+  const localCounts = counts(localEntries);
+  const incomingCounts = counts(incomingEntries);
+  const surviving = new Map<string, number>();
+  for (const [id, count] of baseCounts) {
+    surviving.set(id, Math.min(count, localCounts.get(id) ?? 0, incomingCounts.get(id) ?? 0));
+  }
+  const prune = (text: string, entries: Truth[]) => {
+    const seen = new Map<string, number>();
+    const removed = entries.filter((entry) => {
+      const id = key(entry);
+      const ordinal = (seen.get(id) ?? 0) + 1;
+      seen.set(id, ordinal);
+      return ordinal <= (baseCounts.get(id) ?? 0) && ordinal > (surviving.get(id) ?? 0);
+    });
+    return withoutTruthEntries(text, removed);
+  };
+  const result = unionText(prune(base, baseEntries), prune(local, localEntries), prune(incoming, incomingEntries));
+  return result === unpinned && (ours === null || theirs === null) ? DELETED_FILE : result;
+}
 
 /** A daily notes file split into its header and one block per note id; null when an id repeats. */
 function noteBlocks(content: string): { header: string; notes: Map<string, string> } | null {
@@ -185,7 +234,7 @@ function dreamTime(content: string): number {
   return -Infinity;
 }
 
-function resolveContent(strategy: Exclude<Strategy, "retired-tasks" | null>, base: string, ours: string, theirs: string): string | null {
+function resolveContent(strategy: Exclude<Strategy, "retired-tasks" | "truths" | null>, base: string, ours: string, theirs: string): string | null {
   switch (strategy) {
     // When a smarter merge refuses, a line union still keeps every record of
     // both sides.
@@ -236,15 +285,16 @@ export function resolveStoreConflicts(cwd: string): ConflictResolution {
       const theirs = stage(cwd, 3, relFile);
       const fullPath = path.join(cwd, relFile);
       if (ours === null && theirs === null) { unresolved.push(relFile); continue; }
-      // Removed on one side and edited on the other: keep the edited file,
-      // except daily notes, whose deletion can mean their last note was removed.
-      const notesMerge = strategy === "notes" && (ours === null || theirs === null) ? mergeNotes(base, ours, theirs) : null;
-      if (notesMerge === DELETED_FILE) {
+      // For notes and truths, deleting the file also removes its entries.
+      const entryMerge = strategy === "truths" ? mergeTruths(base, ours, theirs)
+        : strategy === "notes" && (ours === null || theirs === null) ? mergeNotes(base, ours, theirs) : null;
+      if (entryMerge === DELETED_FILE) {
         git(cwd, ["rm", "--quiet", "--force", "--ignore-unmatch", "--", relFile]);
         resolved.push(relFile);
         continue;
       }
-      const merged = notesMerge ?? (ours === null ? theirs : theirs === null ? ours : resolveContent(strategy, base, ours, theirs));
+      const merged = strategy === "truths" ? entryMerge
+        : entryMerge ?? (ours === null ? theirs : theirs === null ? ours : resolveContent(strategy, base, ours, theirs));
       if (merged === null) { unresolved.push(relFile); continue; }
       const tmp = `${fullPath}.tmp-${crypto.randomUUID()}`;
       fs.mkdirSync(path.dirname(fullPath), { recursive: true });

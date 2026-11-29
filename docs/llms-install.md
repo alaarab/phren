@@ -124,7 +124,7 @@ Notes are explicitly searchable but excluded from automatic hook context, findin
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
-| `pin_memory` | `project`, `memory` | Pin a standing rule the owner explicitly asked to remember permanently. |
+| `pin_memory` | `project`, `memory`, `ownerRequested: true` | Pin a standing rule the owner explicitly asked to remember permanently. |
 | `unpin_memory` | `project`, `memory` | Remove an exact pinned truth. |
 | `get_truths` | `project` | Read all pinned truths for a project. |
 | `memory_feedback` | `key`, `feedback` | Record whether an injected memory was `helpful`, a `reprompt`, or a `regression`. |

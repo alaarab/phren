@@ -217,9 +217,10 @@ export function registerFindingCommands(ctx: ExtensionContext): vscode.Disposabl
     if (!trimmedMemoryText) return;
 
     try {
-      await phrenClient.pinMemory(project, trimmedMemoryText);
+      const result = asRecord(await phrenClient.pinMemory(project, trimmedMemoryText));
       treeDataProvider.refresh();
-      await vscode.window.showInformationMessage(`Memory pinned in ${project}`);
+      const message = typeof result?.message === "string" ? result.message : `Memory pinned in ${project}`;
+      await vscode.window.showInformationMessage(message);
     } catch (error) {
       await vscode.window.showErrorMessage(`Failed to pin memory: ${toErrorMessage(error)}`);
     }

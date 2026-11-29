@@ -335,7 +335,7 @@ export class PhrenClient {
 
 
   async pinMemory(project: string, memory: string): Promise<unknown> {
-    return this.callTool("pin_memory", { project, memory });
+    return this.callTool("pin_memory", { project, memory, ownerRequested: true });
   }
 
   async getTruths(project: string): Promise<unknown> {
