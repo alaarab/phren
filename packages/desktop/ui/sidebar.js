@@ -1,3 +1,4 @@
+import { toast } from "./chat/talk.js";
 import { waitBadge } from "./chat/wait-clock.js";
 import { el as h, el } from "./dom.js";
 import { handoffRow } from "./shell/handoff.js";
@@ -121,11 +122,12 @@ function readPinned() {
   return Array.isArray(value) ? value.filter((k) => typeof k === "string") : [];
 }
 
-function isPinned(sb, key) { return sb.pinned.includes(key); }
+function isPinned(sb, computer, child) { return child.sharedPin?.pinned ?? sb.pinned.includes(keyOf(computer, child)); }
 
 // Done/idle rows changed since last opened. A never-opened session only counts
 // while its change is fresh, so a first run does not light up the whole list.
 function isUnread(sb, computer, child, kind) {
+  if (child.completion?.id) return child.completion.id !== child.seenCompletion;
   if (kind !== "done" && kind !== "idle") return false;
   const changed = Date.parse(child.lastChangedAt);
   if (Number.isNaN(changed)) return false;
@@ -136,7 +138,7 @@ function isUnread(sb, computer, child, kind) {
 }
 
 function markSeen(sb, computer, child) {
-  if (!child.lastChangedAt) return;
+  if (child.completion?.id || !child.lastChangedAt) return;
   const key = keyOf(computer, child);
   if (sb.seen[key] === child.lastChangedAt) return;
   sb.seen[key] = child.lastChangedAt;
@@ -145,7 +147,15 @@ function markSeen(sb, computer, child) {
   writeJSON(SEEN_KEY, sb.seen);
 }
 
-function togglePin(sb, desc) {
+async function togglePin(sb, desc) {
+  const pin = desc.child.sharedPin;
+  if (pin && desc.child.target?.server) {
+    await hookPost(desc.computer, "/v1/sessions/pin", {
+      server: desc.child.target.server, pane: pin.pane, terminal: pin.terminal, pinned: !pin.pinned,
+    });
+    return;
+  }
+  if (pin) return;
   const key = keyOf(desc.computer, desc.child);
   const at = sb.pinned.indexOf(key);
   if (at >= 0) sb.pinned.splice(at, 1); else sb.pinned.push(key);
@@ -223,7 +233,7 @@ function buildModel(sb) {
   const groups = { needs: [], working: [], error: [], unknown: [], idle: [], done: [] };
   const pinned = [];
   for (const row of rows) {
-    if (isPinned(sb, keyOf(row.computer, row.child))) pinned.push(row);
+    if (isPinned(sb, row.computer, row.child)) pinned.push(row);
     else groups[kindOf(row.child)].push(row);
   }
   pinned.sort(newestFirst);
@@ -257,7 +267,7 @@ function buildCompactModel(sb, rows) {
   const pinned = [];
   const rest = [];
   for (const row of rows) {
-    if (isPinned(sb, keyOf(row.computer, row.child))) pinned.push(row);
+    if (isPinned(sb, row.computer, row.child)) pinned.push(row);
     else rest.push(row);
   }
   pinned.sort(newestFirst);
@@ -475,7 +485,7 @@ function rowSig(sb, desc) {
   const approval = sb.approvals.get(keyOf(desc.computer, c));
   return [desc.computer, c.id, kindOf(c), c.title, c.cwd, c.branch, c.lastChangedAt, c.statusSince, c.lastReply ?? "", c.stalled ? c.stalledSince : "", c.backgroundTasks ?? "",
     JSON.stringify(rowHandoff(sb, desc)), c.approvalPending === true, desc.pr, approval?.actionId || "", sb.rows,
-    isPinned(sb, keyOf(desc.computer, c)) ? "p" : "",
+    isPinned(sb, desc.computer, c) ? "p" : "",
     isUnread(sb, desc.computer, c, kindOf(c)) ? "u" : "",
     snoozes.until({ key: keyOf(desc.computer, c), child: c }) ?? "",
     muted.has(keyOf(desc.computer, c)) ? "m" : "",
@@ -678,14 +688,13 @@ function rowMenu(sb, desc) {
     input.focus();
     input.select();
   });
-  const pinned = isPinned(sb, keyOf(desc.computer, desc.child));
+  const pinned = isPinned(sb, desc.computer, desc.child);
   const pin = el("button", null, pinned ? "Unpin" : "Pin");
   pin.type = "button";
   pin.addEventListener("click", (event) => {
     event.stopPropagation();
     hideMenus();
-    togglePin(sb, desc);
-    requestRender(sb);
+    void togglePin(sb, desc).then(() => requestRender(sb), () => toast("Could not update pin", { tone: "danger" }));
   });
   // A Claude chat switches account (other agents and computers are behind it,
   // in the sheet); any other chat continues in another harness (Hook sessionMove).
@@ -697,7 +706,22 @@ function rowMenu(sb, desc) {
     hideMenus();
     void (claude ? openSwitchAccountSheet : openMoveSheet)({ computer: desc.computer, child: desc.child });
   });
-  menu.append(openTerminal, pin, rename, move, input);
+  menu.append(openTerminal, pin, rename, move);
+  const { completion, seenCompletion, target } = desc.child;
+  if (completion?.id && target?.server && target?.pane) {
+    const unread = completion.id === seenCompletion;
+    const mark = el("button", null, unread ? "Mark unread" : "Mark seen");
+    mark.type = "button";
+    mark.addEventListener("click", (event) => {
+      event.stopPropagation();
+      hideMenus();
+      void hookPost(desc.computer, "/v1/sessions/seen", {
+        server: target.server, pane: target.pane, completion: completion.id, ...(unread ? { unread: true } : {}),
+      }).catch(() => toast("Could not update reply status", { tone: "danger" }));
+    });
+    menu.append(mark);
+  }
+  menu.append(input);
   return menu;
 }
 
