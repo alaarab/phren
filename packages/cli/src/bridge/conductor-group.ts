@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { disabledHint } from "../modules/registry.js";
 import { ownHostKey } from "./health.js";
@@ -120,7 +121,22 @@ export interface SetComputer {
   error?: string;
   code?: string;
   hint?: string;
+  /** Its pinned SSH host key as OpenSSH prints it (`SHA256:...`), for a member this Hook dials. A client that
+   * saved the same computer under another name recognises it by this, also while the computer is off and
+   * reports no id. */
+  sshFingerprint?: string;
 }
+
+/** `SHA256:<base64, unpadded>` of a host key line's key blob, as `ssh-keygen -lf` prints it. */
+export function sshFingerprint(hostKey: string): string | undefined {
+  const blob = hostKey.trim().split(/\s+/)[1];
+  if (!blob || !/^[A-Za-z0-9+/]+=*$/.test(blob)) return undefined;
+  return "SHA256:" + createHash("sha256").update(Buffer.from(blob, "base64")).digest("base64").replace(/=+$/, "");
+}
+const pinned = (peer: HookPeer): { sshFingerprint?: string } => {
+  const value = sshFingerprint(peer.hostKey);
+  return value ? { sshFingerprint: value } : {};
+};
 export interface ComputerSet {
   id: string;
   name?: string;
@@ -174,10 +190,10 @@ export function buildSets(input: {
   const computers: SetComputer[] = [{ name: selfName, ...(local.id ? { id: local.id } : {}), local: true, reachable: true, link: "self",
     ...(local.conductor ? { conductor: local.conductor } : {}) }];
   for (const answer of members) {
-    if (answer.ok) computers.push({ name: answer.peer.name, ...(answer.id ? { id: answer.id } : {}), reachable: true,
+    if (answer.ok) computers.push({ name: answer.peer.name, ...(answer.id ? { id: answer.id } : {}), ...pinned(answer.peer), reachable: true,
       link: answer.knowsCaller === true ? "two-way" : "unknown", ...(answer.conductor ? { conductor: answer.conductor } : {}),
       ...(answer.knowsCaller === undefined ? { hint: "Its Hook cannot say whether it links back. Update it with phren bridge update." } : {}) });
-    else computers.push({ name: answer.peer.name, reachable: !!answer.disabled, link: "unknown", error: answer.error, ...(answer.code ? { code: answer.code } : {}) });
+    else computers.push({ name: answer.peer.name, ...pinned(answer.peer), reachable: !!answer.disabled, link: "unknown", error: answer.error, ...(answer.code ? { code: answer.code } : {}) });
   }
   const indirect = indirectMembers(answers, selfNames);
   for (const name of indirect) computers.push({ name, link: "indirect", hint: linkHint(name) });
@@ -188,7 +204,7 @@ export function buildSets(input: {
   const others: ComputerSet[] = answers.flatMap(answer => {
     if (!answer.ok || !oneWay(answer)) return [];
     return [{ id: setId([answer.id], answer.peer.name), ...(answer.set?.name ? { name: answer.set.name, namedAt: answer.set.namedAt } : {}), local: false,
-      computers: [{ name: answer.peer.name, ...(answer.id ? { id: answer.id } : {}), reachable: true, link: "one-way" as const,
+      computers: [{ name: answer.peer.name, ...(answer.id ? { id: answer.id } : {}), ...pinned(answer.peer), reachable: true, link: "one-way" as const,
         ...(answer.conductor ? { conductor: answer.conductor } : {}), hint: oneWayHint(answer.peer.name) }],
       ...conductorOf([{ computer: answer.peer.name, conductor: answer.conductor }]) }];
   });

@@ -93,7 +93,7 @@ All under the `conductor` module.
     "computers": [
       { "name": "Workstation", "id": "...", "local": true, "reachable": true, "link": "self" },
       { "name": "Mini", "id": "...", "reachable": true, "link": "two-way", "conductor": { "target": { "server": "default", "workspace": "w1", "tab": "w1:t1", "pane": "w1:p1", "source": "claude", "session": "..." } } },
-      { "name": "Desk", "reachable": false, "link": "unknown", "error": "..." },
+      { "name": "Desk", "sshFingerprint": "SHA256:...", "reachable": false, "link": "unknown", "error": "..." },
       { "name": "Old", "reachable": true, "link": "unknown", "hint": "Its Hook cannot say whether it links back. Update it with phren bridge update." },
       { "name": "Server", "reachable": true, "link": "indirect", "hint": "Link it with phren bridge link Server." }
     ],
@@ -107,6 +107,12 @@ All under the `conductor` module.
   "unlinked": [{ "name": "server.example.com", "aliases": [], "profile": "server" }]
 }
 ```
+
+A member this Hook dials carries `sshFingerprint`, the SSH host key pinned for
+it in hooks.yaml as `ssh-keygen -lf` prints it. Each Hook names its peers in
+its own words, and a computer that is off reports no `id`, so the fingerprint
+is how a client tells that "Mini" here is the computer it saved as "Squid's
+Mac mini".
 
 `conductors` above 1 means two conductors were started before the sets met
 (for example, two groups linked later); the view shows both and the owner
