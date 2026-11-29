@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import path from "node:path";
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from "node:http";
@@ -15,10 +15,13 @@ import { paneRoute, type PaneRouteContext } from "./server-pane-routes.js";
 import { createRouteHandler, type RouteContext } from "./server-routes.js";
 import { gitStatus } from "./git.js";
 
+import { noteTurn } from "./turn-records.js";
+import * as transcripts from "./transcripts.js";
+
 const exec = promisify(execFile);
 let base: string | undefined;
 afterEach(async () => {
-  vi.restoreAllMocks();
+  vi.restoreAllMocks(); vi.unstubAllEnvs();
   if (base) await rm(base, { recursive: true, force: true }); base = undefined;
 });
 const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "claude", session: "11111111-1111-4111-8111-111111111111" };
@@ -64,7 +67,7 @@ it("refuses all writes after the pane moves, then stages only the refreshed chec
 }, process.platform === "win32" ? 60_000 : 15_000);
 
 function client() {
-  const handler = createRouteHandler({ modules: { has: () => true }, streams: {}, agentHooks: { push: { status: { configured: false } } } } as unknown as RouteContext);
+  const handler = createRouteHandler({ modules: { has: () => true }, streams: {}, agentHooks: { changes: { recordedPaths: async () => [] }, push: { status: { configured: false } } } } as unknown as RouteContext);
   return async (action: string, data: Record<string, unknown> = {}, headers: IncomingHttpHeaders = {}, method = "POST") => {
     const request = Object.assign(Readable.from([Buffer.from(JSON.stringify({ target, ...data }))]), {
       method, url: action.startsWith("/") ? action : `/v1/git/${action}`, headers,
@@ -118,4 +121,54 @@ it("lists checkpoints without expectedRepository or write diagnostics and still 
   expect((await send("checkpoints", {}, { "x-phren-origin": "peer" })).status).toBe(403);
   expect((await send("/v1/health/details", {}, {}, "GET")).body.gitWrites).toEqual([]);
   expect(warn).not.toHaveBeenCalled();
+}, process.platform === "win32" ? 60_000 : 15_000);
+
+it("requires session-bound terminal checkout evidence for file tokens and distinguishes clone labels", async () => {
+  await checkout();
+  const home = path.join(base!, "home"), alias = path.join(base!, "alias");
+  const clones = [path.join(base!, "one", "game"), path.join(base!, "two", "game")];
+  await mkdir(home);
+  for (const clone of clones) {
+    await mkdir(clone, { recursive: true });
+    await exec("git", ["init", "-q", clone]);
+    await writeFile(path.join(clone, "Match.cs"), path.basename(path.dirname(clone)));
+  }
+  await symlink(path.dirname(clones[0]), alias, process.platform === "win32" ? "junction" : "dir");
+  vi.stubEnv("PHREN_BRIDGE_HOME", home);
+  vi.stubEnv("GIT_CEILING_DIRECTORIES", base!);
+  Object.assign(pane, { cwd: home, foreground_cwd: home, terminal_id: "term-1" });
+  const transcript = path.join(base!, "transcript.jsonl");
+  await writeFile(transcript, JSON.stringify({ message: { content: [{ type: "tool_use", input: { workdir: clones[0] } }] } }));
+  const discover = vi.spyOn(transcripts, "targetTranscriptPath").mockResolvedValue(transcript);
+  const send = client();
+  const query = (name: string, fields: Record<string, string>) =>
+    send(`/v1/files/${name}?${new URLSearchParams({ ...target, ...fields })}`, {}, {}, "GET");
+  const lookup = () => query("resolve", { path: "Match.cs", candidates: "1" });
+  const lookupMatches = () => query("resolve", { path: "Match.cs", matches: "1" });
+  const observe = (observedDirectory: string, terminal = "term-1") => noteTurn(target.server, target.pane, {
+    event: "SessionStart", terminal, source: "claude", session: target.session, observedDirectory,
+  });
+
+  await observe(clones[0], "old-terminal");
+  expect(await lookup()).toEqual({ status: 200, body: { files: [], truncated: false } });
+  expect(await lookupMatches()).toEqual({ status: 200, body: { matches: [] } });
+  expect(discover).not.toHaveBeenCalled();
+  await observe(path.join(alias, "game"));
+  expect((await lookup()).body.files).toEqual([]);
+  expect((await lookupMatches()).body.matches).toEqual([]);
+
+  for (const clone of clones) await observe(clone);
+  const result = await lookup();
+  expect(result.status).toBe(200);
+  expect(result.body.files.map((file: { checkout: string; path: string }) => [file.checkout, file.path]))
+    .toEqual([["1. game · two", "Match.cs"], ["2. game · one", "Match.cs"]]);
+  const [first, second] = result.body.files;
+  expect(first.fileToken).toEqual(expect.stringMatching(/^[a-f0-9]{64}$/));
+  expect(first.fileToken).not.toBe(second.fileToken);
+  expect(await query("range", { path: second.path, fileToken: second.fileToken, length: "3" }))
+    .toMatchObject({ status: 200, body: { data: Buffer.from("one").toString("base64") } });
+  const { body: { matches } } = await lookupMatches();
+  expect(matches).toHaveLength(2);
+  expect(await query("range", { path: matches[1].path, recentRoot: matches[1].recentRoot, length: "3" }))
+    .toMatchObject({ status: 200, body: { data: Buffer.from("one").toString("base64") } });
 }, process.platform === "win32" ? 60_000 : 15_000);

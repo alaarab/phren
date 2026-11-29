@@ -57,17 +57,17 @@ import { hookPeers, optionalHookPeers, peerRequest } from "./peers.js";
 import { candidateRepos, enrollProject } from "./enroll.js";
 import { browseFiles } from "./files.js";
 import { MAX_FILE_RANGE, rangeInteger, readFileRange } from "./file-range.js";
-import { chatFileMatches, paneWorkingFolders, readRecentChatFile, recentFileRepositories } from "./chat-file-matches.js";
+import { chatFileMatches, readRecentChatFile, recentFileRepositories } from "./chat-file-matches.js";
 import { resolveFilePath } from "./file-resolve.js";
-import { ChatFiles, recentChatFolders } from "./chat-files.js";
+import { ChatFiles } from "./chat-files.js";
 import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
 import { availablePaneEvidence, childActivity, effectivePaneEvidence } from "./session-evidence.js";
-import { liveWork, markBackground, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
+import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
 import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
-import { truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
+import { readTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
 import { paneAccountField, paneChatState, panes, rpc, servers, snapshot, validateTarget, workspaceSnapshot } from "./herdr.js";
 import type { LaunchLimiter } from "./limits.js";
 import { locateProject } from "./locate.js";
@@ -78,7 +78,7 @@ import type { CodexQuestions } from "./questions.js";
 import { bootedSimulators, type SimulatorAction, simulatorAct, simulatorApps, simulatorDevices, simulatorScreenshot } from "./simulators.js";
 import { macWindowsAct, macWindowsList, macWindowsOwnerOnly, macWindowsRefusal, macWindowsRequestPermission, macWindowsSnapshot, macWindowsSupported } from "./mac-windows.js";
 import { panesByTab, tabActivityKey, type TabActivityStore } from "./tab-activity.js";
-import { childAgentTree, completionEntry, conversationWorkingFolders, historicalImage, publicChildAgents, refreshTranscript, targetTranscriptPath, transcriptPath, TranscriptReader } from "./transcripts.js";
+import { childAgentTree, completionEntry, historicalImage, publicChildAgents, refreshTranscript, targetTranscriptPath, transcriptPath, TranscriptReader } from "./transcripts.js";
 import { conversationSearch } from "./conversation-search.js";
 import { listUploads, removeUpload, saveUpload, uploadImage } from "./uploads.js";
 import type { ModelCatalog } from "./models.js";
@@ -219,12 +219,13 @@ export const ownerInboxCloseSchema = z.object({
   decision: z.enum(["resolve", "dismiss"]),
 }).strict();
 
-async function chatRepositories(target: Target, journal: ActivityJournal) {
-  const [folders, activity] = await Promise.all([
-    targetTranscriptPath(target).then(file => conversationWorkingFolders(file, target.source)).catch(() => []),
-    journal.recent(),
-  ]);
-  return recentFileRepositories([...folders, ...paneWorkingFolders(activity, target)]);
+async function observedChatFolders(target: Target, pane: Json): Promise<string[]> {
+  const record = ownRecord(await readTurn(target.server, target.pane).catch(() => undefined), pane, target.source, target.session);
+  return record?.observedDirectories ?? [];
+}
+
+async function chatRepositories(target: Target, pane: Json) {
+  return recentFileRepositories(await observedChatFolders(target, pane));
 }
 
 export const capabilities = { browsers: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
@@ -820,19 +821,13 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             if (url.searchParams.get("candidates") !== "1") {
               result = url.searchParams.get("matches") === "1"
                 ? await withGitReadDeadline(async () => chatFileMatches(await gitRoot(cwd), cwd, requested,
-                  () => child || worktree ? Promise.resolve(new Map()) : chatRepositories(target, journal)))
+                  () => child || worktree ? Promise.resolve(new Map()) : chatRepositories(target, pane)))
                 : await resolveFilePath(await gitRoot(cwd), cwd, requested);
               break;
             }
             result = await withGitReadDeadline(async () => chatFiles.resolve(target, await gitRoot(cwd), cwd, requested,
-              url.searchParams.get("search") === "1", async () => {
-                if (child || worktree) return [];
-                const [folders, changes] = await Promise.all([
-                  targetTranscriptPath(target).then(recentChatFolders).catch(() => []),
-                  agentHooks.changes.recordedPaths(`${target.source}:${target.session}`).catch(() => []),
-                ]);
-                return [...folders, ...changes.reverse()];
-              }));
+              url.searchParams.get("search") === "1", () => child || worktree
+                ? Promise.resolve([]) : observedChatFolders(target, pane)));
             break;
           }
           case "/v1/files/range": {
@@ -855,7 +850,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
                 if (url.searchParams.has("child") || url.searchParams.has("worktree")) throw new BridgeError(400, "Choose one checkout.");
                 const [offset, length] = range();
                 result = await withGitReadDeadline(async () =>
-                  readRecentChatFile(await chatRepositories(target, journal), recentRoot, requested, offset, length, version));
+                  readRecentChatFile(await chatRepositories(target, pane), recentRoot, requested, offset, length, version));
                 break;
               }
               const repository = await gitRoot(cwd);

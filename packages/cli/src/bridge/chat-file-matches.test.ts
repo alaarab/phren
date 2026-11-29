@@ -1,10 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { chatFileMatches, readRecentChatFile, recentFileRepositories } from "./chat-file-matches.js";
 import { git } from "./projects.js";
-import { conversationWorkingFolders } from "./transcripts.js";
 
 const fixture = vi.hoisted(() => ({ home: undefined as string | undefined }));
 vi.mock("node:os", async load => {
@@ -13,7 +12,7 @@ vi.mock("node:os", async load => {
 });
 
 it("finds a bare name from home in the conversation's working repositories and opens the chosen checkout", async () => {
-  const scratch = await mkdtemp(path.join(tmpdir(), "phren-chat-files-"));
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), "phren-chat-files-")));
   const home = path.join(scratch, "home");
   // Windows can resolve the real profile independently of process.env.
   fixture.home = home;
@@ -25,13 +24,7 @@ it("finds a bare name from home in the conversation's working repositories and o
       await writeFile(path.join(checkout, "src", "MatchPresentation.cs"), contents);
     }
     await writeFile(path.join(home, "MatchPresentation.cs"), "private");
-    const transcript = path.join(scratch, "session.jsonl");
-    const rows = [first, second].map(workdir => JSON.stringify({ type: "response_item", payload: {
-      type: "function_call", name: "exec_command", call_id: "call", arguments: JSON.stringify({ cmd: "git status", workdir })
-    } }));
-    await writeFile(transcript, rows.join("\n") + "\n");
-    const directories = await conversationWorkingFolders(transcript, "codex");
-    const roots = await recentFileRepositories([home, ...directories]);
+    const roots = await recentFileRepositories([home, second, first]);
     const resolve = (name: string) => chatFileMatches(undefined, home, name, async () => roots);
     const { matches } = await resolve("MatchPresentation.cs");
     expect(matches.map(match => match.path)).toEqual(["src/MatchPresentation.cs", "src/MatchPresentation.cs"]);

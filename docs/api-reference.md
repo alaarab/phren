@@ -1990,19 +1990,20 @@ or absolute server paths are returned. Hook advertises `fileResolution`.
 Hook also advertises `chatFileCandidates`. With `candidates=1`, the resolve
 route returns `{files, truncated}` and an empty list for a missing file.
 It tries the usual resolution first. A bare filename can also match files in
-recent Git checkouts from the selected conversation, and an absolute or
+recent Git checkouts observed by the terminal provider for the selected
+session, and an absolute or
 `~/` reference can open a file at its exact path in one of those checkouts.
 Windows drive paths on WSL resolve through the drive's mount.
 Use `search=1` for a case-insensitive filename substring search. Results can
 include a checkout label and a `fileToken`. Pass that token with the returned
 path and the same session target to `/v1/files/range`. Tokens are scoped to
-the selected file and can expire. Requests without either lookup flag retain the single-file
-reply.
+the selected file and can expire. The Hook verifies recorded directories and
+rejects symlinked checkout history. Requests without either lookup flag retain
+the single-file reply.
 
 A chat client can also add `matches=1` to receive `{matches: [...]}` with up to 12
 results. Exact hits in the pane's checkout still open directly. On a miss,
-Hook looks in the conversation's recent recorded working folders and their
-Git checkouts. Bare filenames can match tracked and unignored files below a
+the Hook looks in the same terminal-observed checkouts. Bare filenames can match tracked and unignored files below a
 checkout root. Absolute paths, including Windows drive paths and expanded home
 paths, are looked up exactly. An empty array means no match. A result outside
 the pane's checkout includes `recentRoot`, the checkout path with forward

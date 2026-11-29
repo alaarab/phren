@@ -635,40 +635,6 @@ function shellInputs(raw: Json, source: Provider): Json[] {
   });
 }
 
-/** The latest recorded shell working folders in this conversation. */
-export async function conversationWorkingFolders(file: string, source: Provider): Promise<string[]> {
-  return withTranscriptIndex(file, async (handle, index) => {
-    const folders = new Set<string>();
-    const add = (folder: unknown) => {
-      if (typeof folder === "string" && path.isAbsolute(folder)) folders.add(folder);
-    };
-    const recent = Math.max(0, index.lines - 200);
-    for await (const row of index.rows(handle, index.lines, recent, undefined, 64 * 1024)) {
-      try {
-        if (!row.bytes) continue;
-        const raw = object(JSON.parse(row.bytes.toString()));
-        const payload = object(raw.payload);
-        if (source === "codex" && ["session_meta", "turn_context"].includes(String(raw.type))) add(payload.cwd);
-        if (source === "claude" && raw.isSidechain !== true) add(raw.cwd);
-        for (const projected of projectTranscriptRows(raw, source).rows) {
-          const visible = visibleEvent(projected, source);
-          if (visible) for (const input of shellInputs(visible, source)) add(input.workdir ?? input.cwd);
-        }
-        if (folders.size >= 16) break;
-      } catch { /* Ignore malformed transcript rows. */ }
-    }
-    if (recent > 0 && folders.size < 16 && source === "codex") {
-      for await (const row of index.rows(handle, 1, 0, undefined, 64 * 1024)) {
-        try {
-          const raw = object(JSON.parse(row.bytes?.toString() ?? ""));
-          if (raw.type === "session_meta") add(object(raw.payload).cwd);
-        } catch { /* A missing header supplies no folder. */ }
-      }
-    }
-    return [...folders].slice(0, 16);
-  });
-}
-
 /** Derive optional diff scope from local tool-call rows, never phone commands. */
 export async function conversationNamedPaths(file: string, source: Provider, cwd: string, signal?: AbortSignal): Promise<string[]> {
   return withTranscriptIndex(file, async (handle, index) => {

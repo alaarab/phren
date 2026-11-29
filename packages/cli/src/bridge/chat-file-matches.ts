@@ -1,44 +1,17 @@
-import { realpath } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
+import { recentChatCheckouts } from "./chat-files.js";
 import { normalizeFileReference, resolveFilePath, resolveRepositoryFile } from "./file-resolve.js";
 import { readFileRange } from "./file-range.js";
-import { git, gitRoot } from "./projects.js";
-import { BridgeError, type Json, type Target } from "./protocol.js";
+import { git } from "./projects.js";
+import { BridgeError } from "./protocol.js";
 
-const MAX_REPOS = 8;
 const MAX_MATCHES = 12;
 const wireRoot = (root: string) => root.split(path.sep).join("/");
 const isStatus = (error: unknown, ...statuses: number[]) => error instanceof BridgeError && statuses.includes(error.status);
 
-export function paneWorkingFolders(activity: Json[], target: Target): string[] {
-  return [...activity].reverse().flatMap(event =>
-    event.server === target.server && event.workspace === target.workspace && event.tab === target.tab &&
-    event.pane === target.pane && event.provider === target.source && event.session === target.session && typeof event.directory === "string"
-      ? [event.directory] : []);
-}
-
-/** Only repository roots reached from Hook-recorded working folders qualify. */
 export async function recentFileRepositories(folders: string[]): Promise<Map<string, string[]>> {
-  const home = await realpath(homedir()).catch(() => homedir());
-  const roots = new Map<string, string[]>();
-  const unique = [...new Set(folders.filter(folder => path.isAbsolute(folder)))].slice(0, 16);
-  const canonical = await Promise.all(unique.map(folder => realpath(folder).catch(() => undefined)));
-  for (const [index, recorded] of unique.entries()) {
-    const folder = canonical[index];
-    if (!folder || folder === home) continue;
-    const root = await gitRoot(folder).catch(() => undefined);
-    if (!root) continue;
-    const relativeHome = path.relative(root, home);
-    // A home-directory dotfiles repository (or a drive root) must not grant cross-repository reads.
-    if (!path.isAbsolute(relativeHome) && relativeHome !== ".." && !relativeHome.startsWith(".." + path.sep)) continue;
-    // Keep the recorded cwd spelling for absolute aliases such as macOS /var.
-    // The checkout still uses its canonical path for all reads.
-    const previous = roots.get(root);
-    if (previous) previous.push(recorded);
-    else if (roots.size < MAX_REPOS) roots.set(root, [recorded]);
-  }
-  return roots;
+  const checkouts = await recentChatCheckouts(folders);
+  return new Map(checkouts.map(({ root, folders }) => [root, folders]));
 }
 
 type Match = Awaited<ReturnType<typeof resolveFilePath>> & { recentRoot?: string };
