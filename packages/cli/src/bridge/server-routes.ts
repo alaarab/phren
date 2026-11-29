@@ -56,6 +56,7 @@ import { hookPeers, optionalHookPeers, peerRequest } from "./peers.js";
 import { candidateRepos, enrollProject } from "./enroll.js";
 import { browseFiles } from "./files.js";
 import { MAX_FILE_RANGE, rangeInteger, readFileRange } from "./file-range.js";
+import { chatFileMatches, paneWorkingFolders, readRecentChatFile, recentFileRepositories } from "./chat-file-matches.js";
 import { resolveFilePath } from "./file-resolve.js";
 import { ChatFiles, recentChatFolders } from "./chat-files.js";
 import { isMediaPath, readMedia } from "./home-media.js";
@@ -76,7 +77,7 @@ import type { CodexQuestions } from "./questions.js";
 import { bootedSimulators, type SimulatorAction, simulatorAct, simulatorApps, simulatorDevices, simulatorScreenshot } from "./simulators.js";
 import { macWindowsAct, macWindowsList, macWindowsOwnerOnly, macWindowsRefusal, macWindowsRequestPermission, macWindowsSnapshot, macWindowsSupported } from "./mac-windows.js";
 import { panesByTab, tabActivityKey, type TabActivityStore } from "./tab-activity.js";
-import { childAgentTree, completionEntry, historicalImage, publicChildAgents, refreshTranscript, targetTranscriptPath, transcriptPath, TranscriptReader } from "./transcripts.js";
+import { childAgentTree, completionEntry, conversationWorkingFolders, historicalImage, publicChildAgents, refreshTranscript, targetTranscriptPath, transcriptPath, TranscriptReader } from "./transcripts.js";
 import { conversationSearch } from "./conversation-search.js";
 import { listUploads, removeUpload, saveUpload, uploadImage } from "./uploads.js";
 import type { ModelCatalog } from "./models.js";
@@ -216,6 +217,14 @@ export const ownerInboxCloseSchema = z.object({
   ifUpdatedAt: z.string().min(1).max(64),
   decision: z.enum(["resolve", "dismiss"]),
 }).strict();
+
+async function chatRepositories(target: Target, journal: ActivityJournal) {
+  const [folders, activity] = await Promise.all([
+    targetTranscriptPath(target).then(file => conversationWorkingFolders(file, target.source)).catch(() => []),
+    journal.recent(),
+  ]);
+  return recentFileRepositories([...folders, ...paneWorkingFolders(activity, target)]);
+}
 
 export const capabilities = { browsers: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
@@ -802,7 +811,10 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             const cwd = await gitRepository(pane, target, child, worktree);
             const requested = url.searchParams.get("path") ?? "";
             if (url.searchParams.get("candidates") !== "1") {
-              result = await resolveFilePath(await gitRoot(cwd), cwd, requested);
+              result = url.searchParams.get("matches") === "1"
+                ? await withGitReadDeadline(async () => chatFileMatches(await gitRoot(cwd), cwd, requested,
+                  () => child || worktree ? Promise.resolve(new Map()) : chatRepositories(target, journal)))
+                : await resolveFilePath(await gitRoot(cwd), cwd, requested);
               break;
             }
             result = await withGitReadDeadline(async () => chatFiles.resolve(target, await gitRoot(cwd), cwd, requested,
@@ -831,6 +843,14 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             } else if (url.searchParams.has("session")) {
               const target = targetFromURL(url), pane = await validateTarget(target);
               const cwd = await gitRepository(pane, target, url.searchParams.get("child") ?? undefined, url.searchParams.get("worktree") ?? undefined);
+              const recentRoot = url.searchParams.get("recentRoot");
+              if (recentRoot !== null) {
+                if (url.searchParams.has("child") || url.searchParams.has("worktree")) throw new BridgeError(400, "Choose one checkout.");
+                const [offset, length] = range();
+                result = await withGitReadDeadline(async () =>
+                  readRecentChatFile(await chatRepositories(target, journal), recentRoot, requested, offset, length, version));
+                break;
+              }
               const repository = await gitRoot(cwd);
               // `~/<path>` and `~root/<root>/<path>` are media from /v1/files/resolve; a repository's own folder of that name still wins.
               if (isMediaPath(requested)) {

@@ -1996,8 +1996,20 @@ Windows drive paths on WSL resolve through the drive's mount.
 Use `search=1` for a case-insensitive filename substring search. Results can
 include a checkout label and a `fileToken`. Pass that token with the returned
 path and the same session target to `/v1/files/range`. Tokens are scoped to
-the selected file and can expire. Requests without `candidates=1` retain the
-single-file reply.
+the selected file and can expire. Requests without either lookup flag retain the single-file
+reply.
+
+A chat client can also add `matches=1` to receive `{matches: [...]}` with up to 12
+results. Exact hits in the pane's checkout still open directly. On a miss,
+Hook looks in the conversation's recent recorded working folders and their
+Git checkouts. Bare filenames can match tracked and unignored files below a
+checkout root. Absolute paths, including Windows drive paths and expanded home
+paths, are looked up exactly. An empty array means no match. A result outside
+the pane's checkout includes `recentRoot`, the checkout path with forward
+slashes. Pass it along with the session target and relative `path` to
+`/v1/files/range`. Hook rechecks the checkout against that conversation before
+serving bytes. Explicit child and worktree lookups stay in the selected checkout.
+When both flags are set, `candidates=1` takes precedence.
 
 Pictures, audio and video (an `image/`, `audio/` or `video/` content type by
 extension) also resolve outside the repository when they are in a media root:
@@ -2026,7 +2038,7 @@ reads either form from its root in the usual bounded ranges (a repository's own
 No name part beneath the root may start with `.` (`~/.ssh`, `~/.config`), and
 symlinks, `..` and other files are refused with the errors above (403 outside
 the repository, 409 with no repository). Other files are never served from a
-media root, so a bare `Main.cs` from a pane in home stays 409.
+media root. A bare `Main.cs` can resolve from a recent checkout with `matches=1`.
 
 `POST /v1/files/write` saves one text file in the session's repository for the
 desktop editor. It takes the full session target, optional `child` or `worktree`

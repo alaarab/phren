@@ -21,8 +21,8 @@ export function fileContentType(file: string): string {
 }
 
 /** A file's identity and content stamp; any write, rename or replacement changes it. */
-export function fileVersion(stat: Stats): string {
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+export function fileVersion(stat: Stats, device = stat.dev): string {
+  return `${device}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
 }
 
 export function rangeInteger(value: string | null, fallback: number): number {
@@ -57,7 +57,10 @@ export async function readFileRange(root: string, requested: string, offset: num
     try {
       const current = await handle.stat();
       // Recheck the name after opening, including parent directory replacements.
-      if (!current.isFile() || fileVersion(current) !== fileVersion(metadata) || await realpath(file) !== resolved) {
+      // Windows path stats can omit the volume ID that handle stats report.
+      // Keep the open handle's device ID in the version used by later ranges.
+      const device = process.platform === "win32" && metadata.dev === 0 ? current.dev : metadata.dev;
+      if (!current.isFile() || fileVersion(current) !== fileVersion(metadata, device) || await realpath(file) !== resolved) {
         throw new BridgeError(409, "The file changed. Open it again.");
       }
       const revision = fileVersion(current);
