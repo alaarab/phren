@@ -1,0 +1,21 @@
+{
+  "cliTerminal": {
+    "address": "vps/t7",
+    "state": "live",
+    "where": "Remote editor",
+    "status": "working",
+    "agent": "codex"
+  },
+  "preview": {
+    "kind": "herdr-core",
+    "coreEndpoint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "computer": "vps",
+    "server": "default",
+    "pane": "vps/t7",
+    "tab": "",
+    "workspace": "",
+    "title": "Remote editor",
+    "agent": "codex",
+    "status": "working"
+  }
+}

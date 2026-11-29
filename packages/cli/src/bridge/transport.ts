@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { BridgeError, object, PROTOCOL, serverName, socketPath, bridgeRoot, atomic, type Json } from "./protocol.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
+import { coreTerminalEndpoint, isCoreAddress, liveCoreTerminal } from "./terminal-core.js";
 import { tmuxAttach } from "./terminal-tmux.js";
 import { launchDirectory } from "./projects.js";
 
@@ -124,8 +125,19 @@ export async function dispatch(command: string): Promise<void> {
     await attach("herdr", ["--session", server, "terminal", "attach", terminalID], { env: shellEnvironment() }, "The pane's terminal disconnected.");
     return;
   }
+  const core = /^phren-hook v1 core-terminal (\S+) ([0-9a-f]{64})$/.exec(command);
+  if (core?.[0] === command && isCoreAddress(core[1])) {
+    requireHook();
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Request an SSH terminal first.");
+    const [, address, expectedEndpoint] = core;
+    const { id, env } = await coreTerminalEndpoint(shellEnvironment());
+    if (id !== expectedEndpoint) throw new BridgeError(409, "The Herdr Core endpoint changed. Open the terminal preview again.");
+    await liveCoreTerminal(address, env);
+    await attach("hc", ["attach", address], { env }, "The Herdr Core terminal disconnected.");
+    return;
+  }
   const terminal = /^phren-hook v1 terminal ([A-Za-z0-9_.-]{1,100})$/.exec(command);
-  if (!terminal || terminal[0] !== command) throw new BridgeError(403, "This SSH key only permits Phren Hook, loopback web previews, project shells, and existing Herdr or tmux terminals and panes.");
+  if (!terminal || terminal[0] !== command) throw new BridgeError(403, "This SSH key only permits Phren Hook, loopback web previews, project shells, and existing terminals and panes.");
   requireHook();
   const server = serverName.parse(terminal[1]);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Request an SSH terminal first.");
