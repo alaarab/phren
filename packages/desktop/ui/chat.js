@@ -167,6 +167,7 @@ export function openChat(el, computerName, child, opts = {}) {
   header.append(ring, dot, title, mutedBell, sub, moreWrap, trailing);
 
   const handoffs = node("div", "chat-handoffs");
+  const view = document.defaultView;
   let overviewRow = child;
   let seenFrame = 0;
   let sentCompletion;
@@ -341,8 +342,8 @@ export function openChat(el, computerName, child, opts = {}) {
   }
 
   function checkSeen() {
-    if (closed || seenFrame || !overviewRow?.completion?.entry) return;
-    seenFrame = requestAnimationFrame(() => {
+    if (closed || !view || seenFrame || !overviewRow?.completion?.entry) return;
+    seenFrame = view.requestAnimationFrame(() => {
       seenFrame = 0;
       const { completion, seenCompletion, target: live } = overviewRow ?? {};
       if (closed || !completion?.entry || completion.id === seenCompletion || completion.id === sentCompletion
@@ -1119,7 +1120,7 @@ export function openChat(el, computerName, child, opts = {}) {
   render();
 
   el.addEventListener("scroll", checkSeen, true);
-  window.addEventListener("focus", checkSeen);
+  view?.addEventListener("focus", checkSeen);
   document.addEventListener("visibilitychange", checkSeen);
   const stopWatchingShown = watchShown(el, () => {
     checkSeen();
@@ -1138,9 +1139,9 @@ export function openChat(el, computerName, child, opts = {}) {
     focus() { composer.focus(); },
     close() {
       closed = true;
-      if (seenFrame) cancelAnimationFrame(seenFrame);
+      if (seenFrame) view?.cancelAnimationFrame(seenFrame);
       el.removeEventListener("scroll", checkSeen, true);
-      window.removeEventListener("focus", checkSeen);
+      view?.removeEventListener("focus", checkSeen);
       document.removeEventListener("visibilitychange", checkSeen);
       paneAbort.abort();
       find.destroy();
