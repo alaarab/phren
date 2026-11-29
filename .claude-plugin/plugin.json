@@ -30,6 +30,7 @@
     "./packages/cli/starter/global/skills/phren-discover",
     "./packages/cli/starter/global/skills/phren-consolidate",
     "./packages/cli/starter/global/skills/phren-summarize",
+    "./packages/cli/starter/global/skills/phren",
     "./packages/cli/starter/global/skills/phren-profiles"
   ],
   "mcpServers": {

@@ -70,7 +70,7 @@ Team stores sync independently via git. Findings and notes in a team store are v
 
 Destructive maintenance commands (`prune` and `consolidate`) should be run with `--dry-run` first. On write paths that rewrite `FINDINGS.md`, phren creates/updates `FINDINGS.md.bak` and reports changed backup paths (for example, `Updated backups (1): <project>/FINDINGS.md.bak`). `--dry-run` previews changes without creating backups.
 
-## MCP Tools (81)
+## MCP Tools (82)
 
 ### Search and Browse
 
@@ -124,7 +124,8 @@ Notes are explicitly searchable but excluded from automatic hook context, findin
 
 | Tool | Parameters | Description |
 |------|-----------|-------------|
-| `pin_memory` | `project`, `memory` | Write a truth into truths.md. Never decays, always prepended to context. |
+| `pin_memory` | `project`, `memory` | Pin a standing rule the owner explicitly asked to remember permanently. |
+| `unpin_memory` | `project`, `memory` | Remove an exact pinned truth. |
 | `get_truths` | `project` | Read all pinned truths for a project. |
 | `memory_feedback` | `key`, `feedback` | Record whether an injected memory was `helpful`, a `reprompt`, or a `regression`. |
 
@@ -323,7 +324,7 @@ Topics that are frequently queried within a session get up to 30% more of the to
 
 ### Truth Locks
 
-Entries in `truths.md` are protected from pruning and decay. Use `pin_memory` to save high-value findings that should persist indefinitely.
+Entries in `truths.md` are protected from pruning and decay. Use `pin_memory` only when the owner explicitly asks to remember a standing rule permanently. Use `add_finding` for other knowledge.
 
 ### Audit Trail
 

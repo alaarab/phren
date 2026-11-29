@@ -375,6 +375,22 @@ describe("review regressions", () => {
   ] }) });
   const decisionsDir = (runId: string, root = store) => path.join(root, PROJECT, "dreams", "decisions", runId);
 
+  it("pins a dream promotion only when applied as a single selected proposal", async () => {
+    const runner: DreamRunner = async () => ({ ok: true, output: JSON.stringify({ changes: [
+      { op: "promote_truth", findingId: "aaaa1111", text: "Builds use npm", evidence: EVIDENCE },
+    ] }) });
+    const before = fs.readFileSync(truthsFile(), "utf8");
+    const automatic = await run({ runner, config: { enabled: true, mode: "apply", phases: ["organize"] } });
+    expect(automatic.dropped).toMatchObject([{ op: "promote_truth", reason: expect.stringContaining("explicit owner") }]);
+    expect(fs.readFileSync(truthsFile(), "utf8")).toBe(before);
+    fs.unlinkSync(path.join(store, PROJECT, "dreams", "last-run.json"));
+    const proposal = await run({ runner, config: { enabled: true, mode: "propose", phases: ["organize"] } });
+    expect((await applyDreamProposals(store, PROJECT, proposal.runId!)).outcomes[0].status).toBe("proposed");
+    expect(fs.readFileSync(truthsFile(), "utf8")).toBe(before);
+    expect((await applyDreamProposals(store, PROJECT, proposal.runId!, [0])).outcomes[0].status).toBe("applied");
+    expect(fs.readFileSync(truthsFile(), "utf8")).toContain("- Builds use npm");
+  });
+
   it("retries a deferred addition through the release review path and excludes it from acceptance", async () => {
     fs.mkdirSync(path.join(store, ".config"), { recursive: true });
     fs.writeFileSync(path.join(store, ".config", "retention-policy.json"), JSON.stringify({ schemaVersion: 1, budgets: { reviewEntries: 1 } }));
