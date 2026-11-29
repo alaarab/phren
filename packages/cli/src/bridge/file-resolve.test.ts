@@ -1,9 +1,11 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MAX_FILE_RANGE } from "./file-range.js";
 import { resolveFilePath } from "./file-resolve.js";
 import { readMedia } from "./home-media.js";
+import { ChatFiles, recentChatFolders } from "./chat-files.js";
 
 let scratch: string, root: string, cwd: string;
 beforeEach(async () => {
@@ -160,4 +162,37 @@ it.runIf(process.platform === "win32")("matches a lower-case Windows drive lette
   const lower = (file: string) => file.replace(/^[A-Z]:/, drive => drive.toLowerCase());
   expect(await resolveFilePath(root, cwd, lower(path.join(cwd, "Main.swift")))).toHaveProperty("path", "apps/ios/Main.swift");
   expect(await resolveFilePath(root, cwd, lower(path.join(home, "clip.mp4")))).toHaveProperty("path", "~/clip.mp4");
+});
+
+it("finds, disambiguates, and reads source files from a session whose pane stays in home", async () => {
+  const home = path.join(scratch, "home"), checkout = path.join(home, "Projects", "game");
+  const code = path.join(checkout, "Game", "MatchPresentation.cs"), test = path.join(checkout, "Tests", "MatchPresentation.cs");
+  vi.stubEnv("HOME", home); vi.stubEnv("USERPROFILE", home);
+  await mkdir(path.dirname(code), { recursive: true }); await mkdir(path.dirname(test), { recursive: true });
+  execFileSync("git", ["init", "--quiet", checkout]);
+  await writeFile(code, "class MatchPresentation {}\n");
+  await writeFile(test, "class MatchPresentationTests {}\n");
+  await writeFile(path.join(home, "outside.cs"), "private");
+  const transcript = path.join(scratch, "conversation.jsonl");
+  await writeFile(transcript, JSON.stringify({ type: "response_item", payload: {
+    type: "function_call", name: "exec_command", arguments: JSON.stringify({ workdir: path.dirname(code) }),
+  } }) + "\n");
+  const target = { server: "desktop", workspace: "workspace", tab: "tab", pane: "pane", source: "codex" as const, session: "session" };
+  const files = new ChatFiles();
+  const lookup = (name: string, search = false) => files.resolve(target, undefined, home, name, search, () => recentChatFolders(transcript));
+
+  await expect(resolveFilePath(undefined, home, "MatchPresentation.cs")).rejects.toMatchObject({ status: 409 });
+  const matches = await lookup("MatchPresentation.cs");
+  expect(matches.files.map(file => file.path)).toEqual(["Game/MatchPresentation.cs", "Tests/MatchPresentation.cs"]);
+  const [picked] = matches.files;
+  expect(picked).toMatchObject({ checkout: "game", contentType: "text/plain", fileToken: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  await expect(files.read(target, picked.fileToken!, picked.path, 6, 5)).resolves.toMatchObject({ data: Buffer.from("Match").toString("base64") });
+  await expect(files.read({ ...target, session: "other" }, picked.fileToken!, picked.path, 0, 0)).rejects.toMatchObject({ status: 404 });
+  await expect(files.read(target, picked.fileToken!, "Tests/MatchPresentation.cs", 0, 0)).rejects.toMatchObject({ status: 404 });
+  await expect(lookup("~/Projects/game/Game/MatchPresentation.cs")).resolves.toMatchObject({ files: [picked] });
+  const absolute = process.platform === "win32" ? code.replace(/^[A-Z]:/, drive => drive.toLowerCase()) : code;
+  await expect(lookup(absolute)).resolves.toMatchObject({ files: [picked] });
+  await expect(lookup("Missing.cs")).resolves.toEqual({ files: [], truncated: false });
+  await expect(lookup("presentation", true)).resolves.toEqual(matches);
+  await expect(lookup("~/outside.cs")).resolves.toEqual({ files: [], truncated: false });
 });
