@@ -132,7 +132,7 @@ describe("the tmux snapshot", () => {
   it("answers an empty hidden server before its first launch, and refuses a stopped default one", async () => {
     const { BridgeError } = await import("./protocol.js");
     ({ restore } = fakeTmux({ fail: args => args[0] === "list-panes" ? new BridgeError(503, "tmux is not running on this computer.", { code: "not_running" }) : undefined }));
-    expect(await tmuxSnapshot("tmux-phren")).toEqual({ workspaces: [], tabs: [], panes: [], agents: [] });
+    expect(await tmuxSnapshot("tmux-phren")).toEqual({ kind: "tmux", workspaces: [], tabs: [], panes: [], agents: [] });
     await expect(tmuxSnapshot("tmux")).rejects.toThrow(/not running/);
   });
 });

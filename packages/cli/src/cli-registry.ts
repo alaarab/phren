@@ -202,6 +202,7 @@ const MAINTAIN_SUBCOMMANDS: Subcommand[] = [
   { name: "prune", usage: "phren maintain prune [project]", summary: "Delete expired entries" },
   { name: "consolidate", usage: "phren maintain consolidate [project]", summary: "Deduplicate findings" },
   { name: "summarize", usage: "phren maintain summarize [project] [--llm] [--force]", summary: "Write what each topic archive amounts to, and what phren knows per project" },
+  { name: "review-truths", usage: "phren maintain review-truths [project] [--days <n>]", summary: "List old or temporary truths for review (default: 90 days)" },
   { name: "extract", usage: "phren maintain extract [project]", summary: "Mine git/GitHub signals" },
   { name: "gc", usage: "phren maintain gc [--dry-run]", summary: "Run git gc and prune old session files and logs; pruning also runs daily" },
 ];
@@ -551,10 +552,20 @@ export const REGISTRY: Command[] = [
     name: "pin",
     topic: "core",
     usage: 'phren pin <project> "<truth>"',
-    summary: "Save a truth (always-inject, never decays)",
+    summary: "Pin an explicitly requested standing rule",
     run: async (args) => {
       const { handlePinCanonical } = await import("./cli/actions.js");
       await handlePinCanonical(args[0], args.slice(1).join(" "));
+    },
+  },
+  {
+    name: "unpin",
+    topic: "core",
+    usage: 'phren unpin <project> "<exact truth>"',
+    summary: "Remove an exact pinned truth",
+    run: async (args) => {
+      const { handleUnpinCanonical } = await import("./cli/actions.js");
+      await handleUnpinCanonical(args[0], args.slice(1).join(" "));
     },
   },
   {

@@ -57,14 +57,15 @@ import { candidateRepos, enrollProject } from "./enroll.js";
 import { browseFiles } from "./files.js";
 import { MAX_FILE_RANGE, rangeInteger, readFileRange } from "./file-range.js";
 import { resolveFilePath } from "./file-resolve.js";
+import { ChatFiles, recentChatFolders } from "./chat-files.js";
 import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
 import { availablePaneEvidence, childActivity, effectivePaneEvidence } from "./session-evidence.js";
-import { liveWork, markBackground, ownRecord, paneRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
-import { markSessionSeen, readSessionSeen } from "./session-seen.js";
-import { opencodeTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
+import { liveWork, markBackground, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
+import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletion } from "./session-seen.js";
+import { truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
 import { paneAccountField, paneChatState, panes, rpc, servers, snapshot, validateTarget, workspaceSnapshot } from "./herdr.js";
 import type { LaunchLimiter } from "./limits.js";
 import { locateProject } from "./locate.js";
@@ -217,7 +218,7 @@ export const ownerInboxCloseSchema = z.object({
 
 export const capabilities = { browsers: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
-  files: true, repositoryFiles: true, fileResolution: true, subagents: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 1, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
+  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 1, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
 
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
@@ -289,15 +290,6 @@ export function selectedServer(url: URL): string {
  */
 export type WorkspacesReader = (server: string, s: Json, watchApprovals: boolean, live?: () => boolean) => Promise<Json>;
 
-/** The pane's turn record for its session row. OpenCode's plugin stamps its
- * turns per PID instead of writing a lifecycle record. */
-async function paneTurnRecord(server: string, pane: Json, session: string): Promise<TurnRecord | undefined> {
-  if (pane.agent !== "opencode") return paneRecord(server, pane, session);
-  if (typeof pane.terminal_id !== "string") return undefined;
-  const pids = (await terminalProvider().processes(server, String(pane.pane_id))).foregroundPids;
-  return ownRecord(await opencodeTurn(pids, pane.terminal_id, session), pane, "opencode", session);
-}
-
 export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "agentHooks" | "journal" | "tabActivity" | "contextUsage" | "turnQueue">): WorkspacesReader {
   const { modules, info, agentHooks, journal, tabActivity, contextUsage } = ctx;
   return async (server, s, watchApprovals, live) => {
@@ -362,9 +354,26 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
           if (status) tab.agentStatus = status;
         }
       }
-      const seen = pane ? await readSessionSeen(server, String(pane.pane_id)) : undefined;
+      const lifecycle = turnCompletion(record);
+      const native = s.kind !== "tmux" && pane && typeof session === "string" ? herdrTurn(pane) : undefined;
+      const completion = native
+        ? { ...lifecycle, id: native.id }
+        : lifecycle && record?.stop && s.kind === "tmux"
+          ? { ...lifecycle, id: tmuxCompletion(record.source, record.session, record.stop.at, record.stop.seq) }
+          : lifecycle;
+      const [legacySeen, pin] = pane ? await Promise.all([
+        readSessionSeen(server, String(pane.pane_id), completion?.id, lifecycle?.id),
+        s.kind === "tmux" ? undefined : sessionPin(server, pane),
+      ]) : [];
       if (expired) return;
-      const completion = turnCompletion(record);
+      const seen = native?.seen === undefined ? legacySeen : native.seen ? native.id : undefined;
+      if (pin) tab.sharedPin = pin;
+      if (native && pane) {
+        tab.turn = native.turn;
+        const labels = object(pane.labels);
+        tab.labels = Object.fromEntries(["herdr.seen", "herdr.pinned"].filter(key =>
+          typeof labels[key] === "string" && labels[key].length <= 256).map(key => [key, labels[key]]));
+      }
       if (completion) tab.completion = completion;
       if (seen) tab.seenCompletion = seen;
       const title = await recordTitle(record, { paneLabel: tab.paneLabel, harnessTitle: tab.title, tabLabel: tab.label, workspaceLabel: group.label, fallbackLabel: tab.label });
@@ -372,10 +381,10 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       tab.title = title;
       // Apply every row's small-file metadata before starting transcript reads.
       // A stalled lookup must not hide another row's completion or pane label.
-      if (completion && record && pane) recordEnrichment.push(async () => {
+      if (completion && lifecycle && record && pane) recordEnrichment.push(async () => {
         const file = await targetTranscriptPath({ server, pane: String(pane.pane_id), source: record.source, session: record.session });
         await refreshTranscript(file, record.source, record.session);
-        const entry = await completionEntry(file, record.source, record.prompt!.at, completion.at, record.stop);
+        const entry = await completionEntry(file, record.source, record.prompt!.at, lifecycle.at, record.stop);
         if (!expired && entry !== undefined) completion.entry = entry;
       });
       recordEnrichment.push(async () => {
@@ -528,6 +537,7 @@ async function peerContinuationIntent(caller: PeerIdentity, id: string, conversa
 }
 
 export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
+  const chatFiles = new ChatFiles();
   const { version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks, journal,
     modelCatalog, accountUsage, resources, launches, locatedDirectories, fanoutMessages, canary } = ctx;
   const { conversationReader, childConversationReader, emptyPage } = ctx.streams;
@@ -583,13 +593,6 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         // Owner actions that a phone signs carry no body on GET: the signed digest is of zero bytes.
         await ownerProof.check(request, url.pathname, {}, bodyDigest(Buffer.alloc(0)));
         switch (url.pathname) {
-          case "/v1/ci/failures": {
-            if (!ownerRequest(request, {})) throw new BridgeError(403, "Only the owner can read session CI failures.");
-            if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
-            const target = targetFromURL(url);
-            await validateTarget(target);
-            result = await ctx.handOffs.ciFailures(target); break;
-          }
           case "/v1/health": result = { ...info, codePackage: await codePackageStatus(scheduleStore, modules.has("code")) }; break;
           case "/v1/metrics": result = hookMetrics.snapshot(); break;
           case "/v1/health/details": result = { ...await healthDetails({ hookVersion: version, computerId: computerID, store: scheduleStore,
@@ -792,16 +795,35 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           }
           case "/v1/files/resolve": {
             const target = targetFromURL(url), pane = await validateTarget(target);
-            const cwd = await gitRepository(pane, target, url.searchParams.get("child") ?? undefined, url.searchParams.get("worktree") ?? undefined);
-            // No repository: only media in a media root resolves (file-resolve.ts keeps the 409 otherwise).
-            result = await resolveFilePath(await gitRoot(cwd), cwd, url.searchParams.get("path") ?? "");
+            const child = url.searchParams.get("child") ?? undefined, worktree = url.searchParams.get("worktree") ?? undefined;
+            const cwd = await gitRepository(pane, target, child, worktree);
+            const requested = url.searchParams.get("path") ?? "";
+            if (url.searchParams.get("candidates") !== "1") {
+              result = await resolveFilePath(await gitRoot(cwd), cwd, requested);
+              break;
+            }
+            result = await withGitReadDeadline(async () => chatFiles.resolve(target, await gitRoot(cwd), cwd, requested,
+              url.searchParams.get("search") === "1", async () => {
+                if (child || worktree) return [];
+                const [folders, changes] = await Promise.all([
+                  targetTranscriptPath(target).then(recentChatFolders).catch(() => []),
+                  agentHooks.changes.recordedPaths(`${target.source}:${target.session}`).catch(() => []),
+                ]);
+                return [...folders, ...changes.reverse()];
+              }));
             break;
           }
           case "/v1/files/range": {
             let root: string;
             const requested = url.searchParams.get("path") ?? "", version = url.searchParams.get("version") ?? undefined;
             const range = () => [rangeInteger(url.searchParams.get("offset"), 0), rangeInteger(url.searchParams.get("length"), MAX_FILE_RANGE)] as const;
-            if (url.searchParams.get("scope") === "uploads") {
+            const fileToken = url.searchParams.get("fileToken");
+            if (fileToken !== null) {
+              const target = targetFromURL(url);
+              await validateTarget(target);
+              result = await chatFiles.read(target, fileToken, requested, ...range(), version);
+              break;
+            } else if (url.searchParams.get("scope") === "uploads") {
               root = path.join(bridgeRoot(), "uploads");
             } else if (url.searchParams.has("session")) {
               const target = targetFromURL(url), pane = await validateTarget(target);
@@ -903,6 +925,14 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             result = { candidates }; break;
           }
           case "/v1/projects/repos": result = { repos: await candidateRepos(await journal.recent()) }; break;
+          case "/v1/ci/failures": {
+            if (!ownerRequest(request, {})) throw new BridgeError(403, "Only the owner can read session CI failures.");
+            if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
+            const target = targetFromURL(url);
+            await validateTarget(target);
+            result = await ctx.handOffs.ciFailures(target);
+            break;
+          }
           case "/v1/workspaces": {
             const server = selectedServer(url);
             result = muxReplyForClient(await readWorkspaces(server, await snapshot(server), url.searchParams.get("watchApprovals") === "1"), typedMuxRequest(url));
@@ -1004,12 +1034,13 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           default: throw new BridgeError(404, "Unknown Phren Hook route.");
         }
       } else if (request.method === "POST") {
-        if (url.pathname === CI_FAILURE_PATH && request.headers["x-phren-origin"] !== CI_FAILURE_SCOPE) {
-          throw new BridgeError(403, "A CI reporting key is required.");
-        }
-        const cap = url.pathname === CI_FAILURE_PATH ? CI_FAILURE_BODY_CAP
-          : url.pathname === "/v1/schedules/events" ? SCHEDULE_EVENT_BODY_CAP : undefined;
-        const data = await body(request, cap);
+        let bodyCap: number | undefined;
+        if (url.pathname === CI_FAILURE_PATH) {
+          if (request.headers["x-phren-origin"] !== CI_FAILURE_SCOPE) throw new BridgeError(403, "A CI reporting key is required.");
+          if (url.search) throw new BridgeError(400, "This route takes no query.");
+          bodyCap = CI_FAILURE_BODY_CAP;
+        } else if (url.pathname === "/v1/schedules/events") bodyCap = SCHEDULE_EVENT_BODY_CAP;
+        const data = await body(request, bodyCap);
         await ownerProof.check(request, url.pathname, data, bodyDigests.get(request), () => agentHooks.ownerConfirms.confirm(request.method ?? "POST", url.pathname, data, new Promise<void>(done => response.once("close", () => done()))));
         if (url.pathname.startsWith("/v1/conductor/move/")) await ctx.succession!.authorize(z.string().uuid().parse(data.id), requestPeer(request), url.pathname.endsWith("/prepare") ? z.string().uuid().parse(data.originId) : undefined);
         const executeConductor: ConductorExecutor = async (action, payload, origin, remote = false) => {
@@ -1031,11 +1062,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           }
           return ctx.succession ? ctx.succession.call(action, payload, origin, run) : run();
         };
-        if (url.pathname === "/v1/ci/failures") {
-          if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
-          if (url.search) throw new BridgeError(400, "This route takes no query.");
-          result = await receiveCiFailure(ctx.handOffs, data);
-        } else if (url.pathname === "/v1/conductor/move/prepare") {
+        if (url.pathname === "/v1/conductor/move/prepare") {
           if (!ctx.succession) throw new BridgeError(503, "Conductor succession is unavailable.");
           result = await ctx.succession.prepare(data);
         } else if (url.pathname === "/v1/conductor/move/commit") {
@@ -1151,6 +1178,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = await renameSession(selectedServer(url), data);
         } else if (url.pathname === "/v1/sessions/seen") {
           result = await markSessionSeen(data);
+        } else if (url.pathname === "/v1/sessions/pin") {
+          result = await setSessionPin(data);
         } else if (url.pathname.startsWith("/v1/issues/")) {
           // Owner-only, owner-proof signed once the phone signs (owner-proof.ts). The
           // bodies are the MCP issue tools' schemas (issue-routes.ts).
@@ -1221,6 +1250,9 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = await cancelDispatch(data);
         } else if (url.pathname === "/v1/dispatch/close-self") {
           result = await closeOwnPane(data, undefined, ctx.handOffs);
+        } else if (url.pathname === "/v1/ci/failures") {
+          if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
+          result = await receiveCiFailure(ctx.handOffs, data);
         } else if (url.pathname === "/v1/hand-off") {
           const forwarded = request.headers?.["x-phren-origin"] === "peer" && typeof data.deliveryId === "string" && /^handoff-notice-[a-f0-9]{40}$/.test(data.deliveryId)
             ? await ctx.succession?.forward(data.target, z.string().max(32768).parse(data.text), data.deliveryId) : undefined;

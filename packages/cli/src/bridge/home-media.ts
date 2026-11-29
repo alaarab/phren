@@ -57,6 +57,15 @@ async function wslDrives(): Promise<string[]> {
 }
 let wsl: boolean | undefined;
 
+/** A Windows drive link on a Hook running under WSL. Resolve only drives
+ * the machine has mounted. The regular repository checks still apply. */
+export async function wslDriveReference(requested: string): Promise<string | undefined> {
+  const drive = /^([A-Za-z]):[/\\]/.exec(requested)?.[1].toLowerCase();
+  if (!drive || process.platform !== "linux") return undefined;
+  const root = (await wslDrives()).find(folder => path.basename(folder).toLowerCase() === drive);
+  return root && root + "/" + requested.slice(3).replaceAll("\\", "/");
+}
+
 async function configuredRoots(): Promise<string[]> {
   const text = await readFile(path.join(bridgeRoot(), MEDIA_ROOTS_FILE), "utf8").catch(() => "");
   return text.split(/\r?\n/).map(line => line.replace(/#.*/, "").trim()).filter(line => line && path.isAbsolute(line));
