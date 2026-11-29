@@ -483,7 +483,7 @@ describe("Scheduler", () => {
       computer: "Desk", log: message => logs.push(message), launch: async () => ({ launch: { mode: "headless" } }) });
     const [run] = await scheduler.launchNow("demo", "7f3a2c1d");
     expect(await scheduler.history()).toMatchObject([{ id: run.id, notified: false, notifyReason: "no push config" }]);
-    expect(logs).toEqual([expect.stringContaining("no push config")]);
+    expect(logs.filter(message => message.includes("no push config"))).toHaveLength(1);
   });
 });
 

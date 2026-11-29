@@ -153,7 +153,8 @@ function sourceKey(row: Pick<InboxItem, "target" | "actionId" | "source" | "comp
   const t = row.target;
   return t ? JSON.stringify([row.computer ?? "local", t.server, t.workspace, t.tab, t.pane, t.source,
     "session" in t ? t.session : t.startingToken, row.actionId ?? "waiting"])
-    : row.dispatch ? `dispatch:${row.dispatch}:${row.actionId ?? "waiting"}` : row.source;
+    : row.dispatch ? `dispatch:${row.dispatch}:${row.actionId ?? "waiting"}`
+    : row.source?.startsWith("schedule-approval:") ? JSON.stringify([row.source, row.actionId]) : row.source;
 }
 
 /** Reconcile automatic work against current sources; manual work is owner-owned.

@@ -134,6 +134,7 @@ const SCHEDULE_SUBCOMMANDS: Subcommand[] = [
   { name: "enable", usage: "phren schedule enable <project> <id>", summary: "Resume a scheduled prompt" },
   { name: "disable", usage: "phren schedule disable <project> <id>", summary: "Pause a scheduled prompt" },
   { name: "run", usage: "phren schedule run <project> <id>", summary: "Run a schedule through the local Hook" },
+  { name: "approve", usage: "phren schedule approve <id> [project]", summary: "Approve a schedule on this computer" },
   { name: "history", usage: "phren schedule history [project] [--id <id>] [--limit <n>]", summary: "Show local schedule runs" },
 ];
 

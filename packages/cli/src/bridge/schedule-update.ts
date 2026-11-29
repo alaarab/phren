@@ -26,7 +26,7 @@ const updateSchema = z.object({
 }).strict();
 
 /** Merge only client edits into a fresh document under the CLI writers' lock. */
-export async function updateScheduleRoute(store: string, body: unknown): Promise<{ ok: true; schedule: Schedule }> {
+export async function updateScheduleRoute(store: string, body: unknown, approve: (project: string, schedule: Schedule) => void): Promise<{ ok: true; schedule: Schedule }> {
   let input: z.infer<typeof updateSchema>;
   try { input = updateSchema.parse(body); }
   catch (error) { throw new BridgeError(400, error instanceof Error ? error.message : "Invalid schedule update."); }
@@ -47,11 +47,33 @@ export async function updateScheduleRoute(store: string, body: unknown): Promise
       if (value === null) delete updated[key];
       else updated[key] = value;
     }
-    try { parseSchedule(updated); }
+    let validated: Schedule;
+    try { validated = parseSchedule(updated); }
     catch (error) { throw new BridgeError(400, error instanceof Error ? error.message : "Invalid schedule."); }
     updated.updatedAt = new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1)).toISOString();
     schedules[index] = updated;
+    approve(path.basename(directory), validated);
     writeScheduleDocumentSync(directory, schedules, file.document);
     return { ok: true, schedule: updated };
+  });
+}
+
+/** Save a new definition on the receiving Hook, with the same writer lock as edits. */
+export async function createScheduleRoute(store: string, body: unknown, approve: (project: string, schedule: Schedule) => void): Promise<{ ok: true; schedule: Schedule }> {
+  const input = z.object({ project: z.string().min(1).max(200), schedule: z.record(z.string(), z.unknown()) }).strict().parse(body);
+  const directory = getProjectDirs(store).find(dir => path.basename(dir).toLowerCase() === input.project.toLowerCase());
+  if (!directory) throw new BridgeError(404, `Unknown project "${input.project}".`);
+  let schedule: Schedule;
+  try {
+    const now = new Date().toISOString();
+    schedule = parseSchedule({ ...input.schedule, createdAt: now, updatedAt: now });
+  } catch (error) { throw new BridgeError(400, error instanceof Error ? error.message : "Invalid schedule."); }
+  return withScheduleLock(directory, () => {
+    const file = readScheduleDocumentSync(directory);
+    const schedules = (file.document.schedules as Schedule[] | undefined) ?? [];
+    if (schedules.some(item => item.id === schedule.id)) throw new BridgeError(409, "A schedule with this id already exists.");
+    approve(path.basename(directory), schedule);
+    writeScheduleDocumentSync(directory, [...schedules, schedule], file.document);
+    return { ok: true, schedule };
   });
 }

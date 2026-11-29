@@ -158,9 +158,10 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   }
   // Assigned once resources exist below; the inbox only reads it on its ticks.
   let housekeeper: Housekeeper | undefined;
-  const inbox = dispatches ? new OwnerInbox(async () => {
-    const observed = await ownerInboxSources(agentHooks);
-    return { ...observed, sources: [...observed.sources, ...storeSyncInboxSources(scheduleStore), ...housekeeper?.inboxSources() ?? []] };
+  const inbox = dispatches || modules.has("schedules") ? new OwnerInbox(async () => {
+    const observed = dispatches ? await ownerInboxSources(agentHooks) : { sources: [] };
+    return { ...observed, sources: [...observed.sources, ...storeSyncInboxSources(scheduleStore), ...housekeeper?.inboxSources() ?? [],
+      ...scheduler?.approvalInboxSources() ?? []] };
   }, path.join(root, "owner-inbox.json"), items => ownerInboxDone(items)) : undefined;
   // Inbox alerts ride the inbox's own reconciliation: the sweep sees the same
   // open snapshot regardless of whether the phone ever reads the list.
@@ -265,7 +266,9 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       // `session: reuse` continues a session through the same queue a hand-off takes.
       (target, text, deliveryId) => handOffs ? handOffs.enqueue({ target, text, deliveryId }) : sendPrompt(target, text, deliveryId, async () => {})),
     push: { notify: value => agentHooks.push.notifySchedule(value) },
-    locateProject: async project => (await locateProject(project, await journal.recent()))[0]?.directory }) : undefined;
+    // Schedule admission already captured the approved configured source. Only
+    // local discovery can supply a fallback once it has checked that snapshot.
+    locateProject: async project => (await locateProject(project, await journal.recent())).find(folder => folder.source !== "phren")?.directory }) : undefined;
   const fanoutMessages = new FanoutMessages({ ...process.env, PHREN_PATH: scheduleStore }, {
     validate: target => validateTarget(target, false, true),
     tree: target => childAgentTree(target.source, target.session, 0, new Set(), computerID),

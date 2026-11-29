@@ -91,7 +91,8 @@ import type { ResourceMonitor } from "./resources.js";
 import type { Housekeeper } from "./housekeeping/housekeeper.js";
 import { SCHEDULE_EVENT_BODY_CAP } from "./schedule-events.js";
 import type { Scheduler } from "./schedules.js";
-import { updateScheduleRoute } from "./schedule-update.js";
+import { createScheduleRoute, updateScheduleRoute } from "./schedule-update.js";
+import { scheduleFingerprintSchema } from "./schedule-approvals.js";
 import { cachedStoreWarnings, healthDetails, listsCaller } from "./health.js";
 import { defaultPhrenPath } from "../shared.js";
 import { loadCodePackage, loadedFrom } from "../modules/code-package.js";
@@ -223,9 +224,10 @@ export const capabilities = { browsers: true, turnCheckpoints: true, transcript:
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
   const result: Record<string, unknown> = Object.fromEntries(Object.entries(capabilities).filter(([name]) => allowed.has(name)));
-  // Inbox support travels with the conductor module. Close requires a paired
-  // phone's signature. Pushes cover this Hook's own rows and require a phone
-  // registration. Synced-store sources appear only in Inbox reads.
+  // The Inbox also carries schedule approval requests when the conductor is off.
+  // Close requires a paired phone's signature. Pushes cover this Hook's own
+  // eligible rows and require a phone registration.
+  if (snapshot.has("schedules")) result.ownerInbox = true;
   if (result.ownerInbox === true) {
     result.ownerInboxActions = true;
     result.ownerInboxClose = true;
@@ -239,6 +241,7 @@ export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string,
 }
 
 export function requireRoute(snapshot: ModuleSnapshot, method: string, route: string): void {
+  if (snapshot.has("schedules") && (route === "/v1/owner-inbox" || route === "/v1/owner-inbox/close")) return;
   const owner = BUILTIN_MODULES.find(module => module.hookRoutes.some(entry => entry.method === method && entry.path === route));
   if (owner && !snapshot.has(owner.name)) throw new BridgeError(404, disabledHint(owner.name));
 }
@@ -1204,15 +1207,23 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = { ok: true, ...await ctx.resources.cleanupJobs() };
         } else if (url.pathname === "/v1/schedules") {
           result = await scheduler!.statuses();
+        } else if (url.pathname === "/v1/schedules/approve") {
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can approve a schedule.");
+          const input = z.object({ project: z.string().min(1).max(200), id: z.string().regex(/^[a-f0-9]{8}$/),
+            fingerprint: scheduleFingerprintSchema }).strict().parse(data);
+          result = await scheduler!.approveSchedule(input.project, input.id, input.fingerprint);
         } else if (url.pathname === "/v1/schedules/run") {
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can run a schedule manually.");
           const input = z.object({ project: z.string().min(1).max(200), id: z.string().regex(/^[a-f0-9]{8}$/),
             expectedUpdatedAt: z.string().datetime({ offset: true }).optional() }).parse(data);
           const runs = await scheduler!.launchNow(input.project, input.id, false, input.expectedUpdatedAt);
           result = { ok: runs.every(run => run.status !== "failed"), run: runs[0], runs };
         } else if (url.pathname === "/v1/schedules/events") {
           result = await scheduler!.ingestEvent(data);
-        } else if (url.pathname === "/v1/schedules/update") {
-          result = await updateScheduleRoute(scheduleStore, data);
+        } else if (url.pathname === "/v1/schedules/update" || url.pathname === "/v1/schedules/create") {
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can save a schedule.");
+          const save = url.pathname === "/v1/schedules/create" ? createScheduleRoute : updateScheduleRoute;
+          result = await save(scheduleStore, data, (project, schedule) => scheduler!.approveLocalEdit(project, schedule));
         } else if (url.pathname === "/v1/schedules/history") {
           const input = z.object({ project: z.string().min(1).max(200).optional(), id: z.string().regex(/^[a-f0-9]{8}$/).optional(),
             limit: z.number().int().min(1).max(500).optional() }).parse(data);

@@ -221,6 +221,8 @@ completions for event schedules. The scheduler writes private local
 `<bridge>/schedule-runs.jsonl` (bounded runs/decisions and capped, credential-redacted
 referenced payload fields) and `<bridge>/schedule-runs.jsonl.deliveries.json`
 (hashes of the newest 1000 event delivery IDs). Raw event payloads are not saved.
+The Hook keeps each store's local schedule approval fingerprints and a bounded
+log of skipped revisions under `<bridge>/schedule-approvals/`.
 See [event schedules](schedules.md#event-schedules-hook-capability-scheduleevents).
 
 Phone control of the Mac's own windows is off until the owner runs
