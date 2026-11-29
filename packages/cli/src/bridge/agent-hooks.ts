@@ -35,6 +35,7 @@ import { normalizedPromptEntryId } from "./prompt-identity.js";
 import { claudeInputState } from "./claude-input-state.js";
 import { targetTranscriptPath } from "./transcripts.js";
 import { classifyClaudeInput, parseInputCategory, type InputClassification } from "./input-classification.js";
+import { observedChatDirectory } from "./chat-files.js";
 import { noteTurn as recordTurn, readTurn, turnPhase, type TurnRecord } from "./turn-records.js";
 import { PromptDeliveries } from "./prompt-deliveries.js";
 import { countTick } from "./metrics.js";
@@ -598,7 +599,8 @@ export class AgentHooks {
   private async recordTurn(target: Target, pane: Json, body: Json, dispatch?: string, input?: InputClassification,
     notificationStop = false, resolvePrompt?: { seq: number; at: string; previous: number }) {
     if (typeof pane.terminal_id !== "string") return;
-    const recorded = await recordTurn(target.server, target.pane, { event: String(body.event), terminal: pane.terminal_id, source: target.source, session: target.session,
+    const observedDirectory = await observedChatDirectory(pane.foreground_cwd || pane.cwd);
+    const recorded = await recordTurn(target.server, target.pane, { observedDirectory, event: String(body.event), terminal: pane.terminal_id, source: target.source, session: target.session,
       ...(dispatch ? { dispatch } : {}),
       ...(input ? { input: input.category } : {}),
       ...(resolvePrompt ? { resolvePrompt } : {}),
