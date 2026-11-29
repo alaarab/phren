@@ -239,8 +239,8 @@ export const REGISTRY: Command[] = [
     run: async args => { const { runUnpair } = await import("./bridge/unpair.js"); return runUnpair(args); },
   },
   {
-    name: "pair", topic: "setup", usage: "phren pair [--minutes <1-30>] [--port <n>] [--no-install] | phren pair --scope gitboy-read|gitboy-write --key <public-key-file|->",
-    summary: "Connect your phone with a pairing QR code, or authorize a scoped key for gitboy (gitboy-read: project memory; gitboy-write: save findings)",
+    name: "pair", topic: "setup", usage: "phren pair [--minutes <1-30>] [--port <n>] [--no-install] | phren pair --scope gitboy-read|gitboy-write|gitboy-ci --key <public-key-file|->",
+    summary: "Connect your phone with a pairing QR code, or authorize a scoped key for gitboy (gitboy-read: project memory; gitboy-write: save findings, gitboy-ci: report CI failures)",
     run: async args => {
       const { runPair } = await import("./bridge/pair.js");
       const { VERSION } = await import("./package-metadata.js");
