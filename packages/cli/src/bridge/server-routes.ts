@@ -551,19 +551,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         if (request.method === "GET") await ctx.succession.authorize(z.string().uuid().parse(url.searchParams.get("id")), requestPeer(request));
       }
       const memoryRoute = PROJECT_MEMORY_ROUTE.exec(url.pathname);
-      if (url.pathname === CI_FAILURE_PATH) {
-        if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
-        if (request.method === "POST") {
-          if (request.headers["x-phren-origin"] !== CI_FAILURE_SCOPE) throw new BridgeError(403, "A CI reporting key is required.");
-          if (url.search) throw new BridgeError(400, "This route takes no query.");
-          result = await receiveCiFailure(ctx.handOffs, await body(request, CI_FAILURE_BODY_CAP));
-        } else if (request.method === "GET") {
-          if (!ownerRequest(request, {})) throw new BridgeError(403, "Only the owner can read session CI failures.");
-          const target = targetFromURL(url);
-          await validateTarget(target);
-          result = await ctx.handOffs.ciFailures(target);
-        } else throw new BridgeError(405, "Unsupported request method.");
-      } else if (memoryRoute) {
+      if (memoryRoute) {
         const [, project, route] = memoryRoute;
         if (request.method !== (route === "findings" ? "POST" : "GET")) throw new BridgeError(405, "Unsupported request method.");
         if (!modules.has("memory")) throw new BridgeError(404, disabledHint("memory"));
@@ -595,6 +583,13 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         // Owner actions that a phone signs carry no body on GET: the signed digest is of zero bytes.
         await ownerProof.check(request, url.pathname, {}, bodyDigest(Buffer.alloc(0)));
         switch (url.pathname) {
+          case "/v1/ci/failures": {
+            if (!ownerRequest(request, {})) throw new BridgeError(403, "Only the owner can read session CI failures.");
+            if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
+            const target = targetFromURL(url);
+            await validateTarget(target);
+            result = await ctx.handOffs.ciFailures(target); break;
+          }
           case "/v1/health": result = { ...info, codePackage: await codePackageStatus(scheduleStore, modules.has("code")) }; break;
           case "/v1/metrics": result = hookMetrics.snapshot(); break;
           case "/v1/health/details": result = { ...await healthDetails({ hookVersion: version, computerId: computerID, store: scheduleStore,
@@ -1009,7 +1004,12 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           default: throw new BridgeError(404, "Unknown Phren Hook route.");
         }
       } else if (request.method === "POST") {
-        const data = await body(request, url.pathname === "/v1/schedules/events" ? SCHEDULE_EVENT_BODY_CAP : undefined);
+        if (url.pathname === CI_FAILURE_PATH && request.headers["x-phren-origin"] !== CI_FAILURE_SCOPE) {
+          throw new BridgeError(403, "A CI reporting key is required.");
+        }
+        const cap = url.pathname === CI_FAILURE_PATH ? CI_FAILURE_BODY_CAP
+          : url.pathname === "/v1/schedules/events" ? SCHEDULE_EVENT_BODY_CAP : undefined;
+        const data = await body(request, cap);
         await ownerProof.check(request, url.pathname, data, bodyDigests.get(request), () => agentHooks.ownerConfirms.confirm(request.method ?? "POST", url.pathname, data, new Promise<void>(done => response.once("close", () => done()))));
         if (url.pathname.startsWith("/v1/conductor/move/")) await ctx.succession!.authorize(z.string().uuid().parse(data.id), requestPeer(request), url.pathname.endsWith("/prepare") ? z.string().uuid().parse(data.originId) : undefined);
         const executeConductor: ConductorExecutor = async (action, payload, origin, remote = false) => {
@@ -1031,7 +1031,11 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           }
           return ctx.succession ? ctx.succession.call(action, payload, origin, run) : run();
         };
-        if (url.pathname === "/v1/conductor/move/prepare") {
+        if (url.pathname === "/v1/ci/failures") {
+          if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
+          if (url.search) throw new BridgeError(400, "This route takes no query.");
+          result = await receiveCiFailure(ctx.handOffs, data);
+        } else if (url.pathname === "/v1/conductor/move/prepare") {
           if (!ctx.succession) throw new BridgeError(503, "Conductor succession is unavailable.");
           result = await ctx.succession.prepare(data);
         } else if (url.pathname === "/v1/conductor/move/commit") {
