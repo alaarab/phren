@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const execProbe = vi.hoisted(() => vi.fn());
+vi.mock("./probe-processes.js", async importOriginal => ({ ...await importOriginal<object>(), execProbe }));
+
 vi.mock("./herdr.js", async importOriginal => ({ ...await importOriginal<object>(),
   snapshot: async (server: string) => server === "default" ? { panes: [{ pane_id: "w1:p1" }] } : { panes: [] } }));
 
-const { markSessionSeen, readSessionSeen, setSessionSeen } = await import("./session-seen.js");
+const { herdrTurn, markSessionSeen, readSessionSeen, setSessionSeen } = await import("./session-seen.js");
 const { createRouteHandler } = await import("./server-routes.js");
 
 let root: string;
@@ -48,6 +51,38 @@ describe("POST /v1/sessions/seen", () => {
       await Promise.all([setSessionSeen("default", "w1:p1", written), setSessionSeen("default", "w1:p1", seen, true)]);
       expect(await readSessionSeen("default", "w1:p1")).toBe(written);
     }
+  });
+
+  it("serializes Core label writes and rejects a delayed mark for an older turn", async () => {
+    const pane = { pane_id: "w1:p1", terminal_id: "desk/t1b", turn: 4, labels: { "herdr.seen": "3" } };
+    const request = (completion: string) => ({ server: "default", pane: pane.pane_id, completion });
+    const snapshot = vi.fn(async () => ({ panes: [structuredClone(pane)] }));
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    let entered!: () => void;
+    const writing = new Promise<void>(resolve => { entered = resolve; });
+    execProbe.mockImplementationOnce(async () => {
+      entered();
+      await hold;
+      pane.labels["herdr.seen"] = "4";
+    }).mockImplementationOnce(async () => { pane.labels["herdr.seen"] = "5"; });
+
+    const fourth = request(herdrTurn(pane)!.id);
+    const older = markSessionSeen(fourth, { snapshot });
+    await writing;
+    pane.turn = 5;
+    const newer = markSessionSeen(request(herdrTurn(pane)!.id), { snapshot });
+    await Promise.resolve();
+    try { expect(snapshot).toHaveBeenCalledTimes(1); }
+    finally { release(); }
+    await Promise.all([older, newer]);
+    expect(pane.labels["herdr.seen"]).toBe("5");
+    expect(execProbe.mock.calls.map(call => call[1])).toEqual([
+      ["label", "desk/t1b", "herdr.seen=4"],
+      ["label", "desk/t1b", "herdr.seen=5"],
+    ]);
+    await expect(markSessionSeen(fourth, { snapshot })).rejects.toMatchObject({ status: 409 });
+    expect(execProbe).toHaveBeenCalledTimes(2);
   });
 
   it("answers 400 for a malformed body and 404 for a pane this computer does not list", async () => {
