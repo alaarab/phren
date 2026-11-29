@@ -346,11 +346,12 @@ export function openChat(el, computerName, child, opts = {}) {
     seenFrame = view.requestAnimationFrame(() => {
       seenFrame = 0;
       const { completion, seenCompletion, target: live } = overviewRow ?? {};
-      if (closed || !completion?.entry || completion.id === seenCompletion || completion.id === sentCompletion
+      if (closed || !completion?.entry || completion.id === sentCompletion
         || !document.hasFocus() || document.hidden || !isShown(el) || history.hasNewer
         || !target.session || live?.session !== target.session || live?.pane !== target.pane
         || live?.source !== target.source || live?.server !== target.server || !timeline.showsMessage(completion.entry)) return;
       sentCompletion = completion.id;
+      if (completion.id === seenCompletion) return;
       void hookPost(computerName, "/v1/sessions/seen", {
         server: target.server, pane: target.pane, completion: completion.id,
       }).catch(() => { /* The sidebar still offers Mark seen. */ });
