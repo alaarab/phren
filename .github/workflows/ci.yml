@@ -17,13 +17,6 @@ on:
         type: boolean
         default: false
 
-# Superseded commits should not keep consuming runners. The nightly has its own
-# group. Manual RCs also have their own group so development pushes cannot
-# cancel the batch under test.
-concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || ((github.event_name == 'workflow_dispatch' && inputs.release_candidate) && format('rc-{0}', github.ref)) || github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 jobs:
   ci-mode:
     runs-on: ubuntu-latest
@@ -37,8 +30,7 @@ jobs:
           FULL: >-
             ${{ github.event_name == 'schedule'
               || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/'))
-              || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))
-              || github.ref == 'refs/heads/main'
+              || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))
               || (github.event_name == 'workflow_dispatch' && inputs.release_candidate) }}
         run: printf 'full=%s\n' "$FULL" >> "$GITHUB_OUTPUT"
 

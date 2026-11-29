@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-11-28
+
 ### Added
 
 - Paired CI reporters can send a failed step, test names, and a redacted log tail to the session that produced the change. The Hook waits for the session to become idle and exposes the failure as session card data for the phone. (#789)
