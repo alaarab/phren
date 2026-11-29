@@ -79,10 +79,11 @@ const resolve = (ref?: string, extra: Record<string, string> = {}, computer?: Re
 describe("terminal references from chat text", () => {
   it("resolves the exact live Core address on the source computer or its connected machine", async () => {
     mocks.exec.mockResolvedValue({ stdout: JSON.stringify({ terminals: [
-      { address: "t7", state: "live", name: "Local shell", pid: 123 },
-      { address: "vps/t7", state: "live", title: "Remote editor", status: { state: "working", app: "codex" }, pid: 456 },
-      { address: "t8", state: "finished", title: "Finished shell" },
-      { address: "t9", state: "live", name: "t3", pid: 789 },
+      { address: "t7", state: "live", name: "Local shell", agent: "zsh" },
+      { address: "vps/t7", state: "live", where: "Remote editor", status: "working", agent: "codex" },
+      { address: "t8", state: "finished", name: "Finished shell" },
+      { address: "t9", state: "live", name: "t3" },
+      { address: "t1b", state: "live", reason: "holder_lost" },
     ] }) });
     expect(await resolve("t7")).toMatchObject({ status: 200, body: {
       kind: "herdr-core", computer: "Self", pane: "t7", title: "Local shell",
@@ -92,6 +93,7 @@ describe("terminal references from chat text", () => {
     expect(await resolve("t7", { fromCore: "vps/t9" })).toMatchObject(remote);
     expect(await resolve("t8")).toMatchObject({ status: 404, body: { code: "terminal-not-found" } });
     expect(await resolve("t3")).toMatchObject({ status: 404, body: { code: "terminal-not-found" } });
+    expect(await resolve("t1b")).toMatchObject({ status: 404, body: { code: "terminal-not-found" } });
   });
 
   it("advertises the capability only with the Hook module", () => {

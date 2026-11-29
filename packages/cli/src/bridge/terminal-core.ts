@@ -27,8 +27,7 @@ export async function liveCoreTerminal(address: string, env: NodeJS.ProcessEnv):
   }
   // Exact address, since Core also accepts names. A lost terminal waiting for
   // its shell to restart still appears live in Core's list.
-  const terminal = objects(list.terminals).find(entry => entry.address === address && entry.state === "live"
-    && (entry.reason == null || typeof entry.pid === "number"));
+  const terminal = objects(list.terminals).find(entry => entry.address === address && entry.state === "live" && entry.reason == null);
   if (!terminal) throw new BridgeError(404, "No live terminal matches that address.", { code: "terminal-not-found" });
   return terminal;
 }

@@ -142,11 +142,10 @@ export async function resolveTerminalReference(value: string | null | undefined,
     const sourceMachine = options.fromCore ? coreAddressMachine(options.fromCore) : undefined;
     const address = !coreAddressMachine(value) && sourceMachine ? `${sourceMachine}/${value}` : value;
     const terminal = await liveCoreTerminal(address, coreTerminalEnvironment());
-    const status = object(terminal.status);
     return { kind: "herdr-core", computer: coreAddressMachine(address) ?? options.computer.name,
       server: "default", pane: address, tab: "", workspace: "",
-      title: text(terminal.name) ?? text(status.title) ?? text(terminal.title) ?? address,
-      agent: text(status.app) ?? null, status: text(status.state) ?? null };
+      title: text(terminal.name) ?? text(terminal.where) ?? address,
+      agent: text(terminal.agent) ?? null, status: text(terminal.status) ?? null };
   }
   const reference = parseTerminalReference(value);
   const own = [options.computer.name, ...(options.computer.aliases ?? [])];
