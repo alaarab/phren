@@ -111,8 +111,7 @@ All under the `conductor` module.
 A member this Hook dials carries `sshFingerprint`, the SSH host key pinned for
 it in hooks.yaml as `ssh-keygen -lf` prints it. Each Hook names its peers in
 its own words, and a computer that is off reports no `id`, so the fingerprint
-is how a client tells that "Mini" here is the computer it saved as "Studio
-Mac".
+is how a client tells that "Desk" here is the computer it saved as "Studio".
 
 `conductors` above 1 means two conductors were started before the sets met
 (for example, two groups linked later); the view shows both and the owner
