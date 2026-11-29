@@ -6,7 +6,7 @@ import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, type Target, ta
 import { deliveryIdSchema } from "./prompt-once.js";
 import { agentNotReady } from "./terminal.js";
 import type { DeliveryStatus } from "./prompt-deliveries.js";
-import { ciFailureSchema, type CiFailure } from "./ci-failure-contract.js";
+import { ciDigest, ciFailureSchema, type CiFailure } from "./ci-failure-contract.js";
 
 export const queuedHandOffSchema = z.object({
   target: targetSchema, text: z.string().min(1).max(32768).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t)),
@@ -18,11 +18,12 @@ const rowSchema = queuedHandOffSchema.extend({
   createdAt: z.string().datetime(), updatedAt: z.string().datetime(), error: z.string().max(500).optional(),
   notified: z.boolean().optional(),
   ciFailure: ciFailureSchema.optional(),
+  ciContentHash: ciDigest.optional(),
 });
 type Row = z.infer<typeof rowSchema>;
 export interface QueueOptions {
   validate: (target: Target) => Promise<Json>;
-  send: (target: Target, text: string, deliveryId: string, typing: () => Promise<void>) => Promise<Json>;
+  send: (target: Target, text: string, deliveryId: string, typing: () => Promise<void>, sessionTerminal?: string) => Promise<Json>;
   forward?: (target: Target, text: string, deliveryId: string) => Promise<{ delivered: boolean } | undefined>;
   notify?: (target: Target, text: string, deliveryId: string, computer: string) => Promise<Json>;
   /** The conversation the target's pane shows now, and its terminal. */
@@ -147,24 +148,17 @@ export class HandOffQueue {
       return this.enqueueNew({ ...data, deliveryId: id });
     });
   }
-  async enqueueCiFailure(ciFailure: CiFailure, deliveryId: string, text: string, resolve: () => Promise<Target>): Promise<Json> {
-    const replay = async () => {
-      const prior = await this.read(deliveryId);
-      if (!prior) return undefined;
-      if (!prior.ciFailure || prior.text !== text) throw new BridgeError(409, "This message id was already used for a different message.");
-      // The forge only needs a receipt. Keep terminal addresses and delivery errors on the Hook.
-      return { deliveryId, state: prior.state, replayed: true };
-    };
-    const prior = await this.serial(replay);
-    if (prior) return prior;
-    const target = await resolve();
+  enqueueCiFailure(ciFailure: CiFailure, deliveryId: string, text: string, ciContentHash: string, target: Target, terminal: string): Promise<Json> {
     return this.serial(async () => {
-      const existing = await replay();
-      if (existing) return existing;
+      const prior = await this.read(deliveryId);
+      if (prior) {
+        if (prior.ciContentHash !== ciContentHash) throw new BridgeError(409, "This CI event id was already used for a different report.", { code: "ci-event-conflict" });
+        return { deliveryId, state: prior.state, replayed: true };
+      }
       if ((await this.rows()).filter(row => row.ciFailure && row.state === "queued").length >= MAX_QUEUED_CI_FAILURES) {
         throw new BridgeError(429, "The CI hand-off queue is full. Retry later.", { code: "ci-queue-full" });
       }
-      const result = await this.enqueueNew({ target, text, deliveryId, ciFailure });
+      const result = await this.enqueueNew({ target, text, deliveryId, ciFailure, ciContentHash }, terminal);
       return { deliveryId, state: result.state };
     });
   }
@@ -175,9 +169,17 @@ export class HandOffQueue {
         .slice(0, 20).map(row => ({ ...row.ciFailure, deliveryId: row.deliveryId, state: row.state, createdAt: row.createdAt })),
     }));
   }
-  private async enqueueNew(data: Omit<Row, "terminal" | "createdAt" | "updatedAt" | "state">): Promise<Json> {
+  private async enqueueNew(data: Omit<Row, "terminal" | "createdAt" | "updatedAt" | "state">, sessionTerminal?: string): Promise<Json> {
     const row = { ...data } as Row;
-    const pane = await this.validate(row);
+    const pane = await this.validate(row).catch(error => {
+      if (sessionTerminal && error instanceof BridgeError && [404, 409].includes(error.status)) {
+        throw new BridgeError(404, "The registered CI origin is no longer live.", { code: "ci-session-not-found" });
+      }
+      throw error;
+    });
+    if (sessionTerminal && pane.terminal_id !== sessionTerminal) {
+      throw new BridgeError(404, "The registered CI origin is no longer live.", { code: "ci-session-not-found" });
+    }
     if (typeof pane.terminal_id !== "string") throw new BridgeError(409, "This agent has no terminal binding.");
     const at = new Date(this.now()).toISOString();
     Object.assign(row, { terminal: pane.terminal_id, state: "queued", createdAt: at, updatedAt: at });
@@ -235,6 +237,9 @@ export class HandOffQueue {
     }
   }
   private async attempt(row: Row, pane?: Json): Promise<void> {
+    if (row.ciFailure && !row.ciContentHash) {
+      row.state = "failed"; row.error = "This CI failure had no verified submission origin."; await this.save(row); return;
+    }
     const session = row.target.session;
     try { pane ??= await this.validate(row); if (row.target.session !== session) await this.save(row); } catch (error) {
       if (error instanceof BridgeError && [404, 409].includes(error.status)) { row.state = "failed"; row.error = error.message.slice(0, 500); await this.save(row); }
@@ -249,11 +254,13 @@ export class HandOffQueue {
     try {
       const result = await this.options.send(row.target, row.text, row.deliveryId, async () => {
         row.state = "attempting"; await this.save(row); typed = true;
-      });
+      }, row.ciFailure ? row.terminal : undefined);
       row.state = result.delivered === true && result.deliveryUncertain !== true && result.unsubmitted !== true ? "delivered" : "uncertain";
     } catch (error) {
       if (agentNotReady(error) || (error instanceof BridgeError && error.details?.code === "hand-off-busy")) row.state = "queued"; // Herdr guarantees no input was written.
-      else if (!typed) {
+      else if (row.ciFailure && error instanceof BridgeError && error.details?.promptNotSent === true) {
+        row.state = [404, 409, 422].includes(error.status) ? "failed" : "queued";
+      } else if (!typed) {
         if (!(error instanceof BridgeError) || ![404, 409, 422].includes(error.status)) return;
         row.state = "failed";
       } else row.state = "uncertain";

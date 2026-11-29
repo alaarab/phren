@@ -229,6 +229,7 @@ export async function runBridge(args: string[], version: string): Promise<number
     case "ssh": await dispatch(process.env.SSH_ORIGINAL_COMMAND || ""); break;
     // Run by <bridge>/enroll over a password SSH session, never by the forced command.
     case "enroll-device": return (await import("./device-enroll.js")).runEnrollDevice(args.slice(1), version);
+    case "ci-origin": await (await import("./ci-failures.js")).ciOriginCommand(args.slice(1)); break;
     case "ssh-scoped": {
       const { scopedDispatch } = await import("./scoped-gateway.js");
       await scopedDispatch(args[1] ?? "", process.env.SSH_ORIGINAL_COMMAND || "", { input: process.stdin, output: process.stdout, socket: socketPath() });

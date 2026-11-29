@@ -123,7 +123,7 @@ export class SideQuestions {
   /** While a side question owns the pane, typed input would land in its panel
    * (`x` clears the history, `f` forks), so every other input waits. */
   assertAvailable(target: Target): void {
-    if (this.open.has(this.paneKey(target))) throw new BridgeError(409, "A side question is open in this terminal. Wait for its answer or dismiss it.");
+    if (this.open.has(this.paneKey(target))) throw new BridgeError(409, "A side question is open in this terminal. Wait for its answer or dismiss it.", { code: "hand-off-busy" });
   }
 
   /** The side answers the phone has not dismissed for this conversation. */
