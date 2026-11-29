@@ -31,16 +31,23 @@ jobs:
     permissions: {}
     outputs:
       full: ${{ steps.mode.outputs.full }}
+      matrix: ${{ steps.mode.outputs.matrix }}
     steps:
       - id: mode
         env:
           FULL: >-
             ${{ github.event_name == 'schedule'
               || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/'))
-              || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/'))
-              || github.ref == 'refs/heads/main'
+              || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))
               || (github.event_name == 'workflow_dispatch' && inputs.release_candidate) }}
-        run: printf 'full=%s\n' "$FULL" >> "$GITHUB_OUTPUT"
+        run: |
+          linux='{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26}'
+          native='{"os":"windows-latest","node-version":26},{"os":"macos-latest","node-version":26,"shard":"1/2"},{"os":"macos-latest","node-version":26,"shard":"2/2"}'
+          entries="$linux"
+          if [[ "$FULL" == true ]]; then
+            entries+=",$native"
+          fi
+          printf 'full=%s\nmatrix={"include":[%s]}\n' "$FULL" "$entries" >> "$GITHUB_OUTPUT"
 
   build-and-test:
     needs: ci-mode
@@ -65,8 +72,7 @@ jobs:
       # job was the RC's gate at 9.1-14.9m while the rest took 6-10m. Only the
       # macOS entries have a shard, so the Linux job names (required checks)
       # stay "build-and-test (ubuntu-latest, 22)".
-      matrix:
-        include: ${{ fromJSON(needs.ci-mode.outputs.full == 'true' && '[{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26},{"os":"windows-latest","node-version":26},{"os":"macos-latest","node-version":26,"shard":"1/2"},{"os":"macos-latest","node-version":26,"shard":"2/2"}]' || '[{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26}]') }}
+      matrix: ${{ fromJSON(needs.ci-mode.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
