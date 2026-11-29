@@ -18,10 +18,15 @@ const mocks = vi.hoisted(() => ({
   freshServers: vi.fn(async (): Promise<Json[]> => []),
   peers: vi.fn(async (): Promise<Json[]> => []),
   request: vi.fn(),
+  exec: vi.fn(),
 }));
 vi.mock("./herdr.js", async original => ({ ...await original<typeof import("./herdr.js")>(),
   recentServers: mocks.servers, servers: mocks.freshServers }));
 vi.mock("./peers.js", async original => ({ ...await original<typeof import("./peers.js")>(), hookPeers: mocks.peers, peerRequest: mocks.request }));
+vi.mock("./probe-processes.js", async original => ({
+  ...await original<typeof import("./probe-processes.js")>(),
+  execProbe: mocks.exec,
+}));
 
 const { capabilitiesForModules, createRouteHandler } = await import("./server-routes.js");
 
@@ -72,6 +77,23 @@ const resolve = (ref?: string, extra: Record<string, string> = {}, computer?: Re
   request(`?${new URLSearchParams({ ...(ref === undefined ? {} : { ref }), ...extra })}`, computer);
 
 describe("terminal references from chat text", () => {
+  it("resolves the exact live Core address on the source computer or its connected machine", async () => {
+    mocks.exec.mockResolvedValue({ stdout: JSON.stringify({ terminals: [
+      { address: "t7", state: "live", name: "Local shell", pid: 123 },
+      { address: "vps/t7", state: "live", title: "Remote editor", status: { state: "working", app: "codex" }, pid: 456 },
+      { address: "t8", state: "finished", title: "Finished shell" },
+      { address: "t9", state: "live", name: "t3", pid: 789 },
+    ] }) });
+    expect(await resolve("t7")).toMatchObject({ status: 200, body: {
+      kind: "herdr-core", computer: "Self", pane: "t7", title: "Local shell",
+    } });
+    const remote = { status: 200, body: { kind: "herdr-core", computer: "vps", pane: "vps/t7", title: "Remote editor", status: "working", agent: "codex" } };
+    expect(await resolve("vps/t7")).toMatchObject(remote);
+    expect(await resolve("t7", { fromCore: "vps/t9" })).toMatchObject(remote);
+    expect(await resolve("t8")).toMatchObject({ status: 404, body: { code: "terminal-not-found" } });
+    expect(await resolve("t3")).toMatchObject({ status: 404, body: { code: "terminal-not-found" } });
+  });
+
   it("advertises the capability only with the Hook module", () => {
     const hook = { has: (name: string) => name === "hook", modules: BUILTIN_MODULES.filter(module => module.name === "hook") };
     expect(capabilitiesForModules(hook as never).terminalResolve).toBe(true);

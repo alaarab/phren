@@ -2427,6 +2427,17 @@ per-pane Herdr call; a miss refreshes the server list once for a server that
 started after discovery was cached. Advertised as
 `capabilities.terminalResolve`; a computer without it predates the route.
 
+Hooks advertising `capabilities.terminalAddresses` also resolve Herdr Core
+addresses such as `t7` and `vps/t7`. The Hook reads the default Core's live
+terminal list through `hc`. A prefix names a machine connected to that Core.
+For output shown in a Core terminal, send its address as `fromCore` so a bare
+reference stays on the source terminal's machine. A Core result includes
+`kind: "herdr-core"`, with the verified address in `pane` and empty `tab` and
+`workspace`. To open it, request an SSH PTY on the same Hook with
+`phren-hook v1 core-terminal <address>`. The Hook checks the live address again
+before attaching. Missing addresses answer 404 `terminal-not-found`. If `hc`
+cannot be run or read, the Hook answers 503 `terminal-core-unavailable`.
+
 Each tab in the `/v1/workspaces` and `WS /v1/overview` replies carries
 `agentStatus` and `title`. Newer Hooks also send `statusSince`, the ISO-8601
 time that tab's `agentStatus` last changed; older Hooks omit it. Only a status

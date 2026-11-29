@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { BridgeError, object, PROTOCOL, serverName, socketPath, bridgeRoot, atomic, type Json } from "./protocol.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
+import { isCoreAddress, liveCoreTerminal } from "./terminal-core.js";
 import { tmuxAttach } from "./terminal-tmux.js";
 import { launchDirectory } from "./projects.js";
 
@@ -23,6 +24,11 @@ export function shellEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.
   const env = Object.fromEntries(Object.entries(base).filter(([key]) => !key.startsWith("HERDR_") && key !== "TMUX" && key !== "TMUX_PANE"));
   env.PATH = [path.join(homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].join(":");
   return env;
+}
+
+/** Resolve and attach on the same Core instance, independently of the caller's pane environment. */
+export function coreTerminalEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(shellEnvironment()).filter(([key]) => !key.startsWith("HC_")));
 }
 
 export async function health(): Promise<Json> {
@@ -124,8 +130,18 @@ export async function dispatch(command: string): Promise<void> {
     await attach("herdr", ["--session", server, "terminal", "attach", terminalID], { env: shellEnvironment() }, "The pane's terminal disconnected.");
     return;
   }
+  const corePrefix = "phren-hook v1 core-terminal ";
+  const address = command.startsWith(corePrefix) ? command.slice(corePrefix.length) : undefined;
+  if (isCoreAddress(address)) {
+    requireHook();
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Request an SSH terminal first.");
+    const env = coreTerminalEnvironment();
+    await liveCoreTerminal(address, env);
+    await attach("hc", ["attach", address], { env }, "The Herdr Core terminal disconnected.");
+    return;
+  }
   const terminal = /^phren-hook v1 terminal ([A-Za-z0-9_.-]{1,100})$/.exec(command);
-  if (!terminal || terminal[0] !== command) throw new BridgeError(403, "This SSH key only permits Phren Hook, loopback web previews, project shells, and existing Herdr or tmux terminals and panes.");
+  if (!terminal || terminal[0] !== command) throw new BridgeError(403, "This SSH key only permits Phren Hook, loopback web previews, project shells, and existing terminals and panes.");
   requireHook();
   const server = serverName.parse(terminal[1]);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Request an SSH terminal first.");
