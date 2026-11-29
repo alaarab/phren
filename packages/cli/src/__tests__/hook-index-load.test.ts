@@ -53,13 +53,16 @@ function contains(db: SqlJsDatabase, needle: string): boolean {
 }
 
 /** Poll for the detached child's marker, which proves a rebuild was launched. */
-async function waitForSpawnMarker(marker: string, timeoutMs = 5000): Promise<boolean> {
+/** The stub's whole line, or null when none came. Waits for the line and not for the file: the stub appends, so
+ * the file exists for a moment before it has anything in it, and a read in that moment saw "". */
+async function spawnedCommand(marker: string, timeoutMs = 15_000): Promise<string | null> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (fs.existsSync(marker)) return true;
+    const text = fs.existsSync(marker) ? fs.readFileSync(marker, "utf-8") : "";
+    if (text.endsWith("\n")) return text.trim();
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  return false;
+  return null;
 }
 
 describe("loadIndexForHook", () => {
@@ -173,8 +176,7 @@ describe("loadIndexForHook", () => {
     const event = lastEvent(phren);
     expect(event.cache).toBe("stale");
     expect(event.rebuildScheduled).toBe(true);
-    expect(await waitForSpawnMarker(spawnMarker)).toBe(true);
-    expect(fs.readFileSync(spawnMarker, "utf-8").trim()).toBe("background-reindex");
+    expect(await spawnedCommand(spawnMarker)).toBe("background-reindex");
   });
 
   it("does not stampede: a held rebuild lock suppresses further spawns", async () => {
