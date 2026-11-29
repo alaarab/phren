@@ -57,6 +57,7 @@ import { candidateRepos, enrollProject } from "./enroll.js";
 import { browseFiles } from "./files.js";
 import { MAX_FILE_RANGE, rangeInteger, readFileRange } from "./file-range.js";
 import { resolveFilePath } from "./file-resolve.js";
+import { ChatFiles, recentChatFolders } from "./chat-files.js";
 import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
@@ -217,7 +218,7 @@ export const ownerInboxCloseSchema = z.object({
 
 export const capabilities = { browsers: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
-  files: true, repositoryFiles: true, fileResolution: true, subagents: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 1, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
+  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 1, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
 
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
@@ -536,6 +537,7 @@ async function peerContinuationIntent(caller: PeerIdentity, id: string, conversa
 }
 
 export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
+  const chatFiles = new ChatFiles();
   const { version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks, journal,
     modelCatalog, accountUsage, resources, launches, locatedDirectories, fanoutMessages, canary } = ctx;
   const { conversationReader, childConversationReader, emptyPage } = ctx.streams;
@@ -793,16 +795,35 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           }
           case "/v1/files/resolve": {
             const target = targetFromURL(url), pane = await validateTarget(target);
-            const cwd = await gitRepository(pane, target, url.searchParams.get("child") ?? undefined, url.searchParams.get("worktree") ?? undefined);
-            // No repository: only media in a media root resolves (file-resolve.ts keeps the 409 otherwise).
-            result = await resolveFilePath(await gitRoot(cwd), cwd, url.searchParams.get("path") ?? "");
+            const child = url.searchParams.get("child") ?? undefined, worktree = url.searchParams.get("worktree") ?? undefined;
+            const cwd = await gitRepository(pane, target, child, worktree);
+            const requested = url.searchParams.get("path") ?? "";
+            if (url.searchParams.get("candidates") !== "1") {
+              result = await resolveFilePath(await gitRoot(cwd), cwd, requested);
+              break;
+            }
+            result = await withGitReadDeadline(async () => chatFiles.resolve(target, await gitRoot(cwd), cwd, requested,
+              url.searchParams.get("search") === "1", async () => {
+                if (child || worktree) return [];
+                const [folders, changes] = await Promise.all([
+                  targetTranscriptPath(target).then(recentChatFolders).catch(() => []),
+                  agentHooks.changes.recordedPaths(`${target.source}:${target.session}`).catch(() => []),
+                ]);
+                return [...folders, ...changes.reverse()];
+              }));
             break;
           }
           case "/v1/files/range": {
             let root: string;
             const requested = url.searchParams.get("path") ?? "", version = url.searchParams.get("version") ?? undefined;
             const range = () => [rangeInteger(url.searchParams.get("offset"), 0), rangeInteger(url.searchParams.get("length"), MAX_FILE_RANGE)] as const;
-            if (url.searchParams.get("scope") === "uploads") {
+            const fileToken = url.searchParams.get("fileToken");
+            if (fileToken !== null) {
+              const target = targetFromURL(url);
+              await validateTarget(target);
+              result = await chatFiles.read(target, fileToken, requested, ...range(), version);
+              break;
+            } else if (url.searchParams.get("scope") === "uploads") {
               root = path.join(bridgeRoot(), "uploads");
             } else if (url.searchParams.has("session")) {
               const target = targetFromURL(url), pane = await validateTarget(target);
