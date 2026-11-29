@@ -1,0 +1,46 @@
+{
+  "overview": {
+    "kind": "herdr",
+    "groups": [
+      {
+        "id": "w1P",
+        "label": "Work",
+        "children": [
+          {
+            "id": "w1P:t2",
+            "label": "Work",
+            "completion": {
+              "id": "00000003-1111-4111-8111-111111111111:2",
+              "at": "2026-10-31T10:00:01.000Z",
+              "entry": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "transcript": {
+    "type": "backlog",
+    "source": "claude",
+    "startLine": 0,
+    "totalLines": 3,
+    "entries": [
+      {
+        "line": 0,
+        "raw": {
+          "type": "user",
+          "timestamp": "2026-10-31T10:00:00.100Z",
+          "message": { "role": "user", "content": "First prompt" }
+        }
+      },
+      {
+        "line": 1,
+        "raw": {
+          "type": "assistant",
+          "timestamp": "2026-10-31T10:00:00.800Z",
+          "message": { "role": "assistant", "content": "First answer", "stop_reason": "end_turn" }
+        }
+      }
+    ]
+  }
+}

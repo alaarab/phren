@@ -85,8 +85,9 @@ tools and Hook routes take `name`; the older `symbol` spelling is accepted until
 [route table](api-reference.md#hook-routes).
 
 Chat references can resolve their paths through `GET /v1/files/resolve`,
-using the pane's trusted working directory and repository rather than guessed
-folder prefixes. `GET /v1/code/files?project=<project>&name=<filename-or-suffix>`
+using the pane's trusted working directory and repository. The
+`matches=1` query also looks in recent Git checkouts the terminal observed in the conversation
+when the direct lookup misses. `GET /v1/code/files?project=<project>&name=<filename-or-suffix>`
 searches indexed file paths directly, including files with no declarations.
 It accepts an optional registered `store` and `limit` (1-100, default 20),
 returns `{project, name, files: [{path, language}], truncated}`, and matches

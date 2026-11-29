@@ -85,8 +85,8 @@ describe("maintain review-truths", () => {
     const { handleMaintain } = await importGovern(phren);
     await handleMaintain(["review-truths", "--days", "30"]);
     const output = logs.join("\n");
-    expect(output).toContain(`app [pinned ${old}] Keep staging isolated`);
-    expect(output).toContain('global [temporary wording "for now"] Use model X for now');
+    expect(output).toContain(`personal/app [pinned ${old}] Keep staging isolated`);
+    expect(output).toContain('personal/global [temporary wording "for now"] Use model X for now');
     expect(output).not.toContain("Keep production isolated");
     expect(output).not.toContain("Preserve timezone offsets");
     expect(fs.readFileSync(path.join(phren, "app", "truths.md"), "utf8")).toBe(appTruths);

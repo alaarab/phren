@@ -67,3 +67,9 @@ export function hash(text: string): string {
   for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
   return (h >>> 0).toString(16);
 }
+
+
+/** The Hook sends a transcript line. Older Hooks may send a block ID. */
+export function matchesCompletionAnchor(message: ChatMessage, anchor: string): boolean {
+  return /^\d+$/.test(anchor) ? String(message.line) === anchor : message.id === anchor;
+}

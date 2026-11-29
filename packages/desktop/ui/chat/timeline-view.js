@@ -1422,7 +1422,7 @@ export function createTimelineView(container, ctx = {}) {
     showsMessage(id) {
       const viewport = scroll.getBoundingClientRect();
       return (lastPreparation?.entries ?? []).some((entry, index) => {
-        if (!entry.messages.some(message => message.id === id)) return false;
+        if (!entry.messages.some(message => kit.matchesCompletionAnchor(message, id))) return false;
         const row = rows.get(entry.id || entry.placeholderIdentifier || `row:${index}`)?.el;
         if (row?.parentNode !== column) return false;
         const rect = row.getBoundingClientRect();

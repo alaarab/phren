@@ -405,7 +405,9 @@ export function mountConductor(root) {
     const actions = el("div", "conductor-row-actions");
     const match = overviewChild(item.target);
     if (match) actions.append(button("Open", "conductor-btn ghost", () => openConductor(match.computer, match.child)));
-    if (item.actionId && item.dispatch) {
+    if (item.actionId && item.source?.startsWith("schedule-approval:")) {
+      actions.append(button("Approve", "conductor-btn accent", () => { void approveSchedule(item); }));
+    } else if (item.actionId && item.dispatch) {
       actions.append(button("Approve", "conductor-btn accent", () => { void answerInbox(item, "approve"); }));
       actions.append(button("Deny", "conductor-btn danger", () => { void answerInbox(item, "deny"); }));
     }
@@ -888,6 +890,19 @@ export function mountConductor(root) {
       await loadInbox();
     } catch (err) {
       setError(`Could not resolve: ${err?.message || err}`);
+    }
+  }
+
+  async function approveSchedule(item) {
+    const computer = itemHost(item);
+    if (!computer) return;
+    const [, project, id] = item.source.split(":");
+    try {
+      await hookPost(computer, "/v1/schedules/approve", { project, id, fingerprint: item.actionId });
+      await loadInbox();
+    } catch (err) {
+      await loadInbox();
+      setError(err?.status === 409 ? (err.message || "That schedule changed.") : `Could not approve: ${err?.message || err}`);
     }
   }
 

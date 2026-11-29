@@ -8,7 +8,7 @@ import {
   recordFeedback,
   flushEntryScores,
 } from "../shared/governance.js";
-import { unpinCanonical, upsertCanonical } from "../content/truths.js";
+import { readTruthEntries, unpinCanonical, upsertCanonical } from "../content/truths.js";
 import { permissionDeniedError } from "../governance/rbac.js";
 import { isValidProjectName } from "../utils.js";
 import { storeAwareProjectPath } from "../store-routing.js";
@@ -54,6 +54,7 @@ export function register(server: McpServer, ctx: McpContext): void {
       inputSchema: z.object({
         project: z.string().describe("Project name."),
         memory: z.string().describe("Standing rule the owner explicitly asked to remember permanently. Use add_finding for dated or temporary text."),
+        ownerRequested: z.literal(true).describe("Confirm that the owner explicitly asked to remember this rule permanently."),
       }),
     },
     changeTruth("add_finding", upsertCanonical)
@@ -94,13 +95,7 @@ export function register(server: McpServer, ctx: McpContext): void {
       }
       if (!isValidProjectName(project)) return mcpResponse({ ok: false, error: `Invalid project name: "${project}"` });
       const truthsPath = truthsFilePath(phrenPath, project);
-      if (!fs.existsSync(truthsPath)) {
-        return mcpResponse({ ok: true, message: `No truths pinned for "${project}" yet.`, data: { project, truths: [], count: 0 } });
-      }
-      const content = fs.readFileSync(truthsPath, "utf8");
-      const truths = content.split("\n")
-        .filter((line) => line.startsWith("- "))
-        .map((line) => line.slice(2).trim());
+      const truths = readTruthEntries(truthsPath).map((truth) => truth.line.slice(2).trim());
       return mcpResponse({
         ok: true,
         message: truths.length > 0

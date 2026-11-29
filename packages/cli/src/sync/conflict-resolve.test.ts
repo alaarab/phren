@@ -210,6 +210,31 @@ describe("store sync conflict resolution with two clones and a bare remote", () 
     expect(merged).not.toContain("Archived on the laptop");
   });
 
+  it("keeps independent pins without reviving an unpinned multiline truth", async () => {
+    const file = "demo/truths.md";
+    const deletedFile = "other/truths.md";
+    const old = "- Use the legacy runner\n  Keep its cache warm _(added 2026-09-20)_";
+    const kept = "- Require green builds _(added 2026-09-20)_";
+    const pinnedHere = "- Keep staging isolated _(added 2026-09-24)_";
+    const pinnedThere = "- Record logs in UTC _(added 2026-09-24)_";
+    const truths = (...entries: string[]) => ["# demo Truths", "", "## Truths", "", ...entries, ""].join("\n");
+    const { local, writer, commit } = fixture({ [file]: truths(old, kept), [deletedFile]: truths(kept) });
+    git(local, "rm", deletedFile);
+    commit(local, { [file]: truths(pinnedHere, kept) }, "unpin legacy runner and pin staging");
+    commit(writer, { [file]: truths(pinnedThere, old, kept), [deletedFile]: truths(pinnedThere, kept) }, "pin UTC logging");
+    git(writer, "push");
+
+    const result = await pullAtSessionStart(local);
+
+    expect(result.ok, result.error).toBe(true);
+    expect(result.output).toContain("resolved conflicts in");
+    const merged = read(local, file);
+    expect(merged.split("\n").filter((line) => line.startsWith("- ")).sort())
+      .toEqual([kept, pinnedHere, pinnedThere].sort());
+    expect(merged).not.toContain("Keep its cache warm");
+    expect(read(local, deletedFile)).toBe(truths(pinnedThere));
+  });
+
   it("merges notes by note id, so an edited note does not keep its old body too", async () => {
     const note = (id: string, text: string) => [`## 10:00 <!-- nid:${id} -->`, "", text];
     const notes = (...entries: string[][]) => ["# demo Notes — 2026-09-24", "", ...entries.map((e) => e.join("\n")).join("\n\n").split("\n"), ""].join("\n");

@@ -5,9 +5,9 @@ import path from "node:path";
 import type { SchedulePush, SchedulePushKind, SchedulePushResult } from "./push.js";
 import { parseScheduleEvent, scheduleEventPrompt, type ScheduleEvent } from "./schedule-events.js";
 import { atomicInPrivateDir, BridgeError } from "./protocol.js";
+import { ScheduleApprovals } from "./schedule-approvals.js";
 import { scheduleProblems } from "./schedule-problems.js";
 import { redactSecretsForLog } from "../content/secrets.js";
-import { getProjectSourcePath } from "../project-config.js";
 import { getProjectDirs } from "../shared.js";
 import {
   computerMatches, latestScheduleBatch, nextRun, readScheduleDocument, readScheduleRuns, reusableLaunches, runningStatuses, scheduleNotifications, scheduleSessionRoute,
@@ -38,6 +38,7 @@ export class Scheduler {
   private readonly push?: SchedulePushSender;
   private readonly log: (message: string) => void;
   private readonly revisionWaitMs: number;
+  private readonly approvals: ScheduleApprovals;
   private serial: Promise<void> = Promise.resolve();
   private ticking = false;
   private eventSerial: Promise<unknown> = Promise.resolve();
@@ -63,6 +64,7 @@ export class Scheduler {
     this.locateProject = options.locateProject ?? (async () => undefined);
     this.push = options.push;
     this.log = options.log ?? (message => console.error(message));
+    this.approvals = new ScheduleApprovals(this.store, this.names, this.log, path.dirname(this.runsFile));
   }
 
   private projectDirectories(): string[] { return getProjectDirs(this.store); }
@@ -83,6 +85,21 @@ export class Scheduler {
 
   private owns(schedule: Schedule, names = this.names()): boolean {
     return names.some(name => computerMatches(schedule.computer, name));
+  }
+
+  approvalInboxSources() { return this.approvals.inboxSources(); }
+
+  approveLocalEdit(project: string, schedule: Schedule): void { this.approvals.saveLocal(project, schedule); }
+
+  async approveSchedule(projectName: string, id: string, expectedFingerprint: string): Promise<{ ok: true }> {
+    const directory = this.projectDirectory(projectName), project = path.basename(directory);
+    return withScheduleLock(directory, () => {
+      const schedule = readScheduleDocumentSync(directory).schedules.find(item => item.id === id);
+      if (!schedule) throw new BridgeError(404, `Schedule "${id}" was not found in ${project}.`);
+      if (!this.owns(schedule)) throw new BridgeError(409, `${schedule.computer} owns this schedule; approve it from that computer.`);
+      this.approvals.approve(this.approvals.candidate(project, schedule), expectedFingerprint);
+      return { ok: true };
+    });
   }
 
   async statuses(): Promise<{ computer: string; timeZone: string; schedules: ScheduleStatus[] }> {
@@ -120,6 +137,7 @@ export class Scheduler {
   ingestEvent(body: unknown): Promise<{ ok: true; duplicate: boolean; runs: ScheduleRun[] }> {
     const receivedAt = this.now().toISOString(), event = parseScheduleEvent(body);
     const work = this.eventSerial.catch(() => undefined).then(async () => {
+      this.approvals.initialize();
       const duplicate = await this.exclusive(async () => {
         const file = `${this.runsFile}.deliveries.json`;
         let ids: string[];
@@ -211,7 +229,8 @@ export class Scheduler {
     event?: ReceivedScheduleEvent): Promise<PreparedSchedule | undefined> {
     return this.exclusive(async () => {
       const projectDir = this.projectDirectory(projectName), project = path.basename(projectDir);
-      const file = await readScheduleDocument(projectDir);
+      const runs = await readScheduleRuns(this.runsFile);
+      const file = readScheduleDocumentSync(projectDir);
       const stored = file.schedules.find(item => item.id === id);
       if (!stored) throw new BridgeError(404, `Schedule "${id}" was not found in ${project}.`);
       let schedule: Schedule = stored;
@@ -219,7 +238,6 @@ export class Scheduler {
         throw new BridgeError(409, "This computer has a different schedule revision. Wait for store sync to finish, refresh the schedule, and try Run now again.");
       }
       if (!this.owns(schedule)) throw new BridgeError(409, `${schedule.computer} owns this schedule; run it from that computer.`);
-      const runs = await readScheduleRuns(this.runsFile);
       const matching = runs.filter(run => (run.scheduleProject ?? run.project) === project && run.scheduleId === id);
       let eventFields: Record<string, string> | undefined;
       if (event) {
@@ -246,10 +264,17 @@ export class Scheduler {
       // Recheck a tick's snapshot after a concurrent Run now or schedule edit.
       const due = nextRun(schedule, matching.at(-1));
       if (onlyIfDue && (!schedule.enabled || !due || due > this.now())) return undefined;
+      const candidate = this.approvals.candidate(project, stored);
+      const automatic = onlyIfDue || event !== undefined;
+      if (automatic) {
+        if (!this.approvals.permits(candidate)) return undefined;
+      } else {
+        this.approvals.approve(candidate);
+      }
       const targets = [];
-      for (const name of schedule.projects ?? [project]) {
+      for (const [name, configuredSource] of candidate.sources) {
         const targetDir = this.projectDirectory(name), target = path.basename(targetDir);
-        const source = getProjectSourcePath(this.store, target) ?? await this.locateProject(target);
+        const source = configuredSource ?? await this.locateProject(target);
         if (!source && schedule.projects) throw new BridgeError(409, `No source directory for project "${target}" on this computer.`);
         const cwd = source ?? targetDir;
         if (!await stat(cwd).then(info => info.isDirectory()).catch(() => false)) {
@@ -413,6 +438,7 @@ export class Scheduler {
     this.ticking = true;
     this.lastTickAt = this.now();
     try {
+      this.approvals.initialize();
       await this.recoverOpenRuns().catch(error => this.log(`[schedule] Recovering open runs failed: ${String(error)}`));
       const status = await this.statuses(), now = this.now();
       for (const schedule of status.schedules) {

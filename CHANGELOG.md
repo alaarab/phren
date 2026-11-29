@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- Paired CI reporters can send a failed step, test names, and a redacted log tail to the session that produced the change. The Hook waits for the session to become idle and exposes the failure as session card data for the phone. (#789)
 - `phren bridge busy` reports interactive agent activity and machine pressure for a runner on the same computer. (#788)
 - The Hook clears old, unused entries from allow-listed caches daily and when free disk space drops below 20 GiB. Housekeeping shows how many entries it removed and how much space the volume gained. (#975)
 
@@ -15,6 +16,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Git changes from the phone or desktop now require the app to name the repository it expects. Update older phone or desktop builds that don't send it. Worktree removal uses the checkout from its preview, and project host connections use the checkout shown in Projects.
 - Agents can no longer add custom hooks over MCP. Use `phren hooks add-custom`. Skills written by agents over MCP wait for `phren skills approve`.
 - Phren no longer uses a store found in a parent folder until you accept it with `phren store accept`.
+- The Hook runs a schedule only after it was approved on that computer: schedules you create or edit from the phone, desktop or `phren schedule` there are approved automatically; one that arrives by store sync waits in the Inbox (`phren schedule approve`).
 
 ### Changed
 

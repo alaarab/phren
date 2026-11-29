@@ -39,7 +39,7 @@ it("submits the host shown by the visible Connect card while a refresh has newer
   const status = { repository: "/repo", branch: "feature", files: [] };
   hooks.post.mockImplementation(async (_computer, route) => {
     if (route === "/v1/git/status") return holdStatus ? new Promise(resolve => { finishStatus = resolve; }) : status;
-    if (route === "/v1/git/pulls") return { host: shownHost, available: false, reason: "auth" };
+    if (route === "/v1/git/pulls") return { repository: status.repository, host: shownHost, available: false, reason: "auth" };
     if (route === "/v1/git/host-token") return { ok: false, reason: "auth" };
     return {};
   });
@@ -63,7 +63,7 @@ it("submits the host shown by the visible Connect card while a refresh has newer
     connect.onclick!();
     await vi.advanceTimersByTimeAsync(0);
     expect(hooks.post.mock.calls.find(([, route]) => route === "/v1/git/host-token")?.[2])
-      .toMatchObject({ token: "private-token", expectedHost: "api-a.example" });
+      .toMatchObject({ token: "private-token", expectedHost: "api-a.example", expectedRepository: status.repository });
     expect(root.all().some(node => node.textContent === "Sends the token to api-a.example")).toBe(true);
     expect(root.all().some(node => node.textContent === "Sends the token to api-b.example")).toBe(false);
     finishStatus!(status); await refreshing;

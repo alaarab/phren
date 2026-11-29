@@ -64,7 +64,7 @@ Entries below 0.35 are suppressed entirely and move to the review queue instead 
 
 Pin a truth only when the owner explicitly asks to remember a standing rule permanently. Truths are injected every session and never decay. Save decisions, current policies and workarounds with `add_finding`. Use `phren truths <project>` or `get_truths` to list pins.
 
-Run `phren maintain review-truths [project] [--days <n>]` to list pins older than 90 days by default, plus text that looks dated or temporary. Entries with no recorded pin date are checked for temporary wording. Review leaves the store intact. To demote a truth, save its text with `phren add-finding` and confirm the save before running `phren unpin <project> "<exact truth>"`.
+Run `phren maintain review-truths [project] [--days <n>]` to list pins older than 90 days by default, plus text that looks dated or temporary. Entries with no recorded pin date are checked for temporary wording. Review includes attached stores and shows project references such as `team/project`. Use those references with `phren truths` and `phren unpin` to target the same store. To demote a truth, save its text with `phren add-finding` and confirm the save before running `phren unpin <project> "<exact truth>"`.
 
 All thresholds are configurable via `phren config policy`.
 

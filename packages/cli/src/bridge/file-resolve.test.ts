@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MAX_FILE_RANGE } from "./file-range.js";
 import { resolveFilePath } from "./file-resolve.js";
 import { readMedia } from "./home-media.js";
-import { ChatFiles, recentChatFolders } from "./chat-files.js";
+import { ChatFiles } from "./chat-files.js";
 
 let scratch: string, root: string, cwd: string;
 beforeEach(async () => {
@@ -173,13 +173,9 @@ it("finds, disambiguates, and reads source files from a session whose pane stays
   await writeFile(code, "class MatchPresentation {}\n");
   await writeFile(test, "class MatchPresentationTests {}\n");
   await writeFile(path.join(home, "outside.cs"), "private");
-  const transcript = path.join(scratch, "conversation.jsonl");
-  await writeFile(transcript, JSON.stringify({ type: "response_item", payload: {
-    type: "function_call", name: "exec_command", arguments: JSON.stringify({ workdir: path.dirname(code) }),
-  } }) + "\n");
   const target = { server: "desktop", workspace: "workspace", tab: "tab", pane: "pane", source: "codex" as const, session: "session" };
   const files = new ChatFiles();
-  const lookup = (name: string, search = false) => files.resolve(target, undefined, home, name, search, () => recentChatFolders(transcript));
+  const lookup = (name: string, search = false) => files.resolve(target, undefined, home, name, search, async () => [await realpath(path.dirname(code))]);
 
   await expect(resolveFilePath(undefined, home, "MatchPresentation.cs")).rejects.toMatchObject({ status: 409 });
   const matches = await lookup("MatchPresentation.cs");

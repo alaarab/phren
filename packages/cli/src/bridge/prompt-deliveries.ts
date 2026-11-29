@@ -70,7 +70,7 @@ const JOINED_MAX_CHARS = 1_048_576;
 const recordSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), hash: z.string().regex(/^[0-9a-f]{64}$/),
   server: z.string().min(1).max(200), pane: z.string().min(1).max(200), source: provider, session: z.string().min(1).max(200),
-  terminal: z.string().max(200).optional(), state: z.enum(["typed", "queued", "delivered", "failed"]),
+  terminal: z.string().max(200).optional(), sessionBound: z.literal(true).optional(), state: z.enum(["typed", "queued", "delivered", "failed"]),
   reason: z.string().max(500).optional(), at: z.number(), settledAt: z.number().optional(), stoppedAt: z.number().optional(),
   /** The transcript entry (byte offset) that settled it, so no other message claims the same one. */
   entry: z.number().optional(),
@@ -202,6 +202,9 @@ export class PromptDeliveries {
   private samePane(record: Record, target: Pick<Target, "server" | "pane" | "source">) {
     return record.server === target.server && record.pane === target.pane && record.source === target.source;
   }
+  private sameDestination(record: Record, target: Pick<Target, "server" | "pane" | "source"> & { session?: string }) {
+    return this.samePane(record, target) && (!record.sessionBound || target.session === undefined || record.session === target.session);
+  }
   private byId(id: string) { return this.records.find(record => record.id === id); }
   private prune() {
     const cutoff = this.now() - DELIVERY_RETENTION_MS;
@@ -253,12 +256,12 @@ export class PromptDeliveries {
    * "pending" after `waitMs`; the record outlives the wait. A retry of a
    * failed id replaces its record. Aborting (the terminal refused before
    * writing) drops it. */
-  expect(target: Target, text: string, waitMs: number, signal?: AbortSignal, id?: string, terminal?: string): Promise<DeliveryOutcome> {
+  expect(target: Target, text: string, waitMs: number, signal?: AbortSignal, id?: string, terminal?: string, sessionBound = false): Promise<DeliveryOutcome> {
     if (!promptKey(text) || signal?.aborted) return Promise.resolve("pending");
     this.prune();
     if (id) this.records = this.records.filter(record => record.id !== id);
     const record: Record = { ...(id ? { id } : {}), hash: promptHash(text), server: target.server, pane: target.pane, source: target.source,
-      session: target.session, ...(typeof terminal === "string" ? { terminal } : {}), state: "typed", at: this.now() };
+      session: target.session, ...(sessionBound ? { sessionBound: true } : {}), ...(typeof terminal === "string" ? { terminal } : {}), state: "typed", at: this.now() };
     this.records.push(record);
     this.save();
     // Started before the caller types the message (a stat, against typing, then the agent's own write), so
@@ -292,7 +295,7 @@ export class PromptDeliveries {
 
   private open(target: Target, text: string) {
     const hash = promptHash(text);
-    return this.records.find(record => record.hash === hash && this.samePane(record, target) && (record.state === "typed" || record.state === "queued"));
+    return this.records.find(record => record.hash === hash && this.sameDestination(record, target) && (record.state === "typed" || record.state === "queued"));
   }
   /** A message Phren typed into `target`'s pane that no conversation there has submitted yet. */
   pending(target: Target, text: string, id?: string): boolean {
@@ -324,7 +327,7 @@ export class PromptDeliveries {
 
   private find(id: string, target: Pick<Target, "server" | "pane" | "source">) {
     const record = this.byId(id);
-    return record && this.samePane(record, target) && this.now() - record.at <= DELIVERY_RETENTION_MS ? record : undefined;
+    return record && this.sameDestination(record, target) && this.now() - record.at <= DELIVERY_RETENTION_MS ? record : undefined;
   }
   /** The Hook answered `id` as typed and held by the agent. */
   queue(id: string, target: Target): void {
@@ -332,10 +335,11 @@ export class PromptDeliveries {
     if (record?.state === "typed") { record.state = "queued"; this.save(); }
   }
   /** Delivered without a hook: an app-server turn or a served OpenCode prompt. */
-  delivered(id: string | undefined, target: Target, text: string): void {
+  delivered(id: string | undefined, target: Target, text: string, sessionBound = false): void {
     if (!id) return;
     this.records = this.records.filter(record => record.id !== id);
     this.records.push({ id, hash: promptHash(text), server: target.server, pane: target.pane, source: target.source, session: target.session,
+      ...(sessionBound ? { sessionBound: true } : {}),
       state: "delivered", at: this.now(), settledAt: this.now() });
     this.save();
   }
@@ -360,7 +364,7 @@ export class PromptDeliveries {
   /** False when `id` names another message: other words or another pane. */
   sameMessage(id: string, target: Pick<Target, "server" | "pane" | "source">, text: string): boolean {
     const record = this.byId(id);
-    return !record || (this.samePane(record, target) && record.hash === promptHash(text));
+    return !record || (this.sameDestination(record, target) && record.hash === promptHash(text));
   }
   /** What became of phone message `id` in `target`'s pane. `unknown` while the
    * Hook has not answered it, for another pane, or past retention. */
@@ -563,7 +567,7 @@ export class PromptDeliveries {
     const stop = this.lastStop.get(this.paneKey(target)) ?? -Infinity;
     // Identical callbacks arriving in reverse order can name each other's rows.
     const pick = () => {
-      const open = this.records.filter(record => record.hash === hash && this.samePane(record, target) && record.state !== "delivered" && record.entry === undefined && record.queueEnd !== "returned"
+      const open = this.records.filter(record => record.hash === hash && this.sameDestination(record, target) && record.state !== "delivered" && record.entry === undefined && record.queueEnd !== "returned"
         && (record.state !== "failed" || (record.settledAt ?? record.at) >= stop));
       return open.find(entry => entry.session === target.session) ?? open[0];
     };
@@ -571,7 +575,7 @@ export class PromptDeliveries {
     if (!record) {
       // A prompt that is one known message's own words (a late hook for a message already settled) is not a join.
       // Records from an earlier join never get a hook of their own, so they do not count.
-      if (!this.records.some(other => other.hash === hash && this.samePane(other, target) && other.joined === undefined) && this.settleJoined(target, prompt, promptEntryId)) this.save();
+      if (!this.records.some(other => other.hash === hash && this.sameDestination(other, target) && other.joined === undefined) && this.settleJoined(target, prompt, promptEntryId)) this.save();
       return;
     }
     let entry: TranscriptEntry | undefined;
@@ -612,7 +616,7 @@ export class PromptDeliveries {
    * (typed or queued) are matched: a failed one could take the lines of messages that are held, and a late
    * take of a failed message stays its own hook's to report. */
   private settleJoined(target: Target, prompt: string, promptEntryId?: string): boolean {
-    const candidates = this.records.filter(record => this.samePane(record, target) && record.queueEnd !== "returned" && PromptDeliveries.open(record))
+    const candidates = this.records.filter(record => this.sameDestination(record, target) && record.queueEnd !== "returned" && PromptDeliveries.open(record))
       .sort((a, b) => a.at - b.at).slice(0, JOINED_MAX_OPEN);
     if (!candidates.length) return false;
     const lines = unwrapPastedContent(prompt).split("\n").filter(line => !PICTURE_PATH_LINE.test(line));
@@ -826,7 +830,7 @@ export class PromptDeliveries {
     this.hookPanes.add(this.paneKey(target));
     this.lastStop.set(this.paneKey(target), at);
     let marked = false;
-    for (const record of this.records) if (this.samePane(record, target) && (record.state === "typed" || record.state === "queued") && record.at < at) { record.stoppedAt = at; marked = true; }
+    for (const record of this.records) if (this.sameDestination(record, target) && (record.state === "typed" || record.state === "queued") && record.at < at) { record.stoppedAt = at; marked = true; }
     // Persisted: after a restart an idle pane's message is still failed or settled by its Stop.
     if (marked) this.save();
   }

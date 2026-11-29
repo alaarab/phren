@@ -8,6 +8,7 @@ import { BUILTIN_MODULES } from "../modules/registry.js";
 import { capabilitiesForModules, createRouteHandler, type RouteContext } from "./server-routes.js";
 import { parseSchedule, readScheduleDocument, withScheduleLock, writeScheduleDocument, type Schedule } from "./schedule-format.js";
 import { Scheduler } from "./schedules.js";
+import { OwnerInbox } from "./owner-inbox.js";
 import * as locks from "../governance/locks.js";
 
 const original = parseSchedule({ id: "7f3a2c1d", name: "Sweep", enabled: true, computer: "Desk", harness: "codex",
@@ -16,21 +17,41 @@ const original = parseSchedule({ id: "7f3a2c1d", name: "Sweep", enabled: true, c
   future: { nested: ["keep", 42] } });
 let store: string, project: string, file: string;
 let handler: ReturnType<typeof createRouteHandler>;
+let scheduler: Scheduler, runsFile: string, now: Date;
+const launched = vi.fn();
+const log = vi.fn();
+function makeScheduler() {
+  return new Scheduler({ store, runsFile, computer: "Desk", now: () => now, log,
+    launch: async ({ schedule }) => {
+      launched(schedule.prompt);
+      return { launch: { mode: "headless" }, skipped: "Test launcher completed." };
+    } });
+}
 beforeEach(async () => {
   await mkdir(path.resolve(".scratch"), { recursive: true });
   store = await mkdtemp(path.resolve(".scratch/schedule-update-"));
   project = path.join(store, "demo"); file = path.join(project, "schedules.yaml");
   await mkdir(project);
+  const bridgeDir = path.join(store, "bridge");
+  await mkdir(bridgeDir);
+  await writeFile(path.join(bridgeDir, "computer-id"), "Desk");
+  vi.stubEnv("PHREN_BRIDGE_HOME", bridgeDir);
+  runsFile = path.join(bridgeDir, "schedule-runs.jsonl");
+  now = new Date(2026, 2, 12, 12);
+  launched.mockClear();
+  log.mockClear();
+  scheduler = makeScheduler();
   await writeScheduleDocument(project, [original, { ...original, id: "abcdef12", name: "Other", days: ["mon", "mon"] }],
     { version: 1, futureDocument: { keep: true } });
   const modules = { store, modules: BUILTIN_MODULES.filter(m => m.name === "schedules"), has: (name: string) => name === "schedules" };
-  handler = createRouteHandler({ modules, scheduleStore: store, streams: {}, info: {} } as unknown as RouteContext);
+  handler = createRouteHandler({ modules, scheduleStore: store, scheduler, streams: {}, info: {} } as unknown as RouteContext);
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await rm(store, { recursive: true, force: true }); });
 
-async function post(body: unknown, route = "/v1/schedules/update") {
+async function post(body: unknown, route = "/v1/schedules/update", headers?: IncomingMessage["headers"]) {
   const request = Readable.from([Buffer.from(JSON.stringify(body))]) as IncomingMessage;
   request.method = "POST"; request.url = route;
+  request.headers = headers ?? {};
   let payload = "";
   const response = { statusCode: 200, setHeader() {}, end(value: string) { payload = value; } };
   await handler(request, response as unknown as ServerResponse);
@@ -259,5 +280,92 @@ describe("Hook schedule updates", () => {
     expect(result).toMatchObject({ status: 409, body: { schedule: { name: original.name, enabled: false } } });
     expect(result.body.schedule.updatedAt).not.toBe(original.updatedAt);
     expect(await readFile(file, "utf8")).toBe(afterCLI);
+  });
+});
+
+describe("Local schedule approvals", () => {
+  it("migrates existing schedules once, skips a synced addition across restarts, and runs it after CLI approval", async () => {
+    await writeScheduleDocument(project, [original]);
+    await scheduler.tick();
+    expect(launched.mock.calls).toEqual([[original.prompt]]);
+    const synced = { ...original, id: "abcdef12", name: "Imported", prompt: "Check the docs." };
+    await writeScheduleDocument(project, [original, synced]);
+    await scheduler.tick();
+    await scheduler.tick();
+    const restarted = makeScheduler();
+    await restarted.tick();
+    expect(launched).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls.filter(([message]) => message.includes("first use"))).toHaveLength(1);
+    expect(log.mock.calls.filter(([message]) => message.includes("Waiting for local approval"))).toHaveLength(1);
+    const inbox = new OwnerInbox(async () => restarted.approvalInboxSources());
+    expect((await inbox.run({ action: "list" })).items).toEqual([expect.objectContaining({
+      source: "schedule-approval:demo:abcdef12", project: "demo", title: expect.stringContaining("Imported"),
+    })]);
+    await handleScheduleCommand(["approve", synced.id], store);
+    expect((await inbox.run({ action: "list" })).items).toEqual([]);
+    await restarted.tick();
+    expect(launched).toHaveBeenLastCalledWith(synced.prompt);
+  });
+
+  it("keeps clock edits approved and requires a fresh Inbox approval when the prompt changes", async () => {
+    await writeScheduleDocument(project, [{ ...original, at: "20:00", createdAt: new Date(2026, 2, 12, 0).toISOString() }]);
+    await scheduler.tick();
+    expect(launched).not.toHaveBeenCalled();
+    const retimed = { ...original, at: "06:00", createdAt: new Date(2026, 2, 12, 0).toISOString() };
+    await writeScheduleDocument(project, [retimed]);
+    await scheduler.tick();
+    expect(launched.mock.calls).toEqual([[original.prompt]]);
+    now = new Date(2026, 2, 13, 12);
+    const edited = { ...retimed, prompt: "Review the docs." };
+    await writeScheduleDocument(project, [edited]);
+    await scheduler.tick();
+    expect(launched).toHaveBeenCalledTimes(1);
+    const [row] = scheduler.approvalInboxSources();
+    expect(row.title).toContain("Changed fields: prompt.");
+    const payload = { project: "demo", id: edited.id, fingerprint: row.actionId };
+    const approve = "/v1/schedules/approve";
+    const newer = { ...edited, prompt: "Review the changelog." };
+    await writeScheduleDocument(project, [newer]);
+    expect((await post(payload, approve)).status).toBe(409);
+    const [fresh] = scheduler.approvalInboxSources();
+    const current = { ...payload, fingerprint: fresh.actionId };
+    expect((await post(current, approve, { "x-phren-origin": "peer" })).status).toBe(403);
+    expect((await post(current, approve)).status).toBe(200);
+    expect(scheduler.approvalInboxSources()).toEqual([]);
+    await scheduler.tick();
+    expect(launched).toHaveBeenLastCalledWith(newer.prompt);
+  });
+
+  it("approves definitions created or edited through the owner Hook", async () => {
+    await writeScheduleDocument(project, []);
+    await scheduler.tick();
+    const created = await post({ project: "demo", schedule: original }, "/v1/schedules/create");
+    expect(created.status).toBe(200);
+    expect(scheduler.approvalInboxSources()).toEqual([]);
+    const updated = await post({ ...input({ prompt: "Check the test output." }), expectedUpdatedAt: created.body.schedule.updatedAt });
+    expect(updated.status).toBe(200);
+    expect(scheduler.approvalInboxSources()).toEqual([]);
+    const synced = { ...updated.body.schedule, prompt: "Review the test output." };
+    await writeScheduleDocument(project, [synced]);
+    expect(scheduler.approvalInboxSources()).toHaveLength(1);
+    const payload = { project: "demo", id: original.id };
+    expect((await post(payload, "/v1/schedules/run", { "x-phren-origin": "peer" })).status).toBe(403);
+    expect((await post(payload, "/v1/schedules/run")).status).toBe(200);
+    expect(launched.mock.calls).toEqual([[synced.prompt]]);
+    expect(scheduler.approvalInboxSources()).toEqual([]);
+  });
+
+  it("blocks events from launching synced definitions and permits a later delivery after approval", async () => {
+    await writeScheduleDocument(project, []);
+    await scheduler.tick();
+    const eventSchedule = { ...original, every: "event" as const, event: "ci.finished", prompt: "Review CI." };
+    await writeScheduleDocument(project, [eventSchedule]);
+    const ingest = (deliveryId: string) => scheduler.ingestEvent({ event: "ci.finished", deliveryId, payload: {} });
+    expect((await ingest("unapproved")).runs).toEqual([]);
+    expect(launched).not.toHaveBeenCalled();
+    await handleScheduleCommand(["approve", original.id, "demo"], store);
+    expect((await ingest("approved")).runs).toHaveLength(1);
+    await vi.waitFor(() => expect(launched).toHaveBeenCalledWith(eventSchedule.prompt));
+    await vi.waitFor(async () => expect((await scheduler.history())[0].status).toBe("skipped"));
   });
 });

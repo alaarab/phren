@@ -244,6 +244,11 @@ describe("PhrenClient: request shaping (pins what changed recently)", () => {
     expect(call.params).toEqual({ name: "get_truths", arguments: { project: "app" } });
   });
 
+  it("confirms owner intent when the user submits Pin Memory", async () => {
+    const call = await callAndCapture((c) => c.pinMemory("app", "Use UTC for logs"));
+    expect(call.params).toEqual({ name: "pin_memory", arguments: { project: "app", memory: "Use UTC for logs", ownerRequested: true } });
+  });
+
   it("addFinding adds a citation argument only when one is passed", async () => {
     const without = await callAndCapture((c) => c.addFinding("app", "insight"));
     expect(without.params!.arguments).toStrictEqual({ project: "app", finding: "insight" });

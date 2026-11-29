@@ -1330,16 +1330,17 @@ Finding lifecycle and impact scoring notes:
 
 ### `pin_memory`
 
-Pin a standing rule only when the owner explicitly asks to remember it permanently. Truths are injected every session and never decay. Use `add_finding` for other knowledge, including decisions, current policies and workarounds. The pin action rejects text that looks dated or temporary.
+Pin a standing rule only when the owner explicitly asks to remember it permanently. Truths are injected every session and never decay. Use `add_finding` for other knowledge, including decisions, current policies and workarounds. Pinning rejects clearly time-limited text and warns when wording could describe either a standing rule or a temporary instruction.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
 | `memory` | string | yes | The standing rule the owner explicitly asked to remember permanently. |
+| `ownerRequested` | literal `true` | yes | Confirm the owner explicitly asked to remember the rule permanently. |
 
 ### `unpin_memory`
 
-Remove an exact truth from the project. In the core profile use `revise_finding(action: "unpin")`. To keep the text as a finding, save the finding before unpinning.
+Remove an exact truth from the project. In the core profile use `revise_finding(action: "unpin")`. Include the pin date or full Markdown bullet if the text could identify multiple entries. To keep the text as a finding, save the finding before unpinning.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1990,14 +1991,27 @@ or absolute server paths are returned. Hook advertises `fileResolution`.
 Hook also advertises `chatFileCandidates`. With `candidates=1`, the resolve
 route returns `{files, truncated}` and an empty list for a missing file.
 It tries the usual resolution first. A bare filename can also match files in
-recent Git checkouts from the selected conversation, and an absolute or
+recent Git checkouts observed by the terminal provider for the selected
+session, and an absolute or
 `~/` reference can open a file at its exact path in one of those checkouts.
 Windows drive paths on WSL resolve through the drive's mount.
 Use `search=1` for a case-insensitive filename substring search. Results can
 include a checkout label and a `fileToken`. Pass that token with the returned
 path and the same session target to `/v1/files/range`. Tokens are scoped to
-the selected file and can expire. Requests without `candidates=1` retain the
-single-file reply.
+the selected file and can expire. The Hook verifies recorded directories and
+rejects symlinked checkout history. Requests without either lookup flag retain
+the single-file reply.
+
+A chat client can also add `matches=1` to receive `{matches: [...]}` with up to 12
+results. Exact hits in the pane's checkout still open directly. On a miss,
+the Hook looks in the same terminal-observed checkouts. Bare filenames can match tracked and unignored files below a
+checkout root. Absolute paths, including Windows drive paths and expanded home
+paths, are looked up exactly. An empty array means no match. A result outside
+the pane's checkout includes `recentRoot`, the checkout path with forward
+slashes. Pass it along with the session target and relative `path` to
+`/v1/files/range`. Hook rechecks the checkout against that conversation before
+serving bytes. Explicit child and worktree lookups stay in the selected checkout.
+When both flags are set, `candidates=1` takes precedence.
 
 Pictures, audio and video (an `image/`, `audio/` or `video/` content type by
 extension) also resolve outside the repository when they are in a media root:
@@ -2026,7 +2040,7 @@ reads either form from its root in the usual bounded ranges (a repository's own
 No name part beneath the root may start with `.` (`~/.ssh`, `~/.config`), and
 symlinks, `..` and other files are refused with the errors above (403 outside
 the repository, 409 with no repository). Other files are never served from a
-media root, so a bare `Main.cs` from a pane in home stays 409.
+media root. A bare `Main.cs` can resolve from a recent checkout with `matches=1`.
 
 `POST /v1/files/write` saves one text file in the session's repository for the
 desktop editor. It takes the full session target, optional `child` or `worktree`
@@ -2447,6 +2461,20 @@ shared pane snapshots the Hook keeps for its streams, so a resolve adds no
 per-pane Herdr call; a miss refreshes the server list once for a server that
 started after discovery was cached. Advertised as
 `capabilities.terminalResolve`; a computer without it predates the route.
+
+Hooks advertising `capabilities.terminalAddresses` also resolve Herdr Core
+addresses such as `t7` and `vps/t7` for owner requests. The Hook reads Core's live
+terminal list through `hc`. A prefix names a machine connected to that Core.
+For output shown in a Core terminal, send its address as `fromCore` so a bare
+reference stays on the source terminal's machine. A Core result includes
+`kind: "herdr-core"`, with the verified address in `pane` and empty `tab` and
+`workspace`. To open it, request an SSH PTY on the same Hook with
+`phren-hook v1 core-terminal <address> <coreEndpoint>`, using the endpoint ID
+from the preview. The Hook checks the live address and refuses a changed endpoint.
+The owner can pin an absolute Core socket with `{"socket":"/path/to/default.sock"}`
+in `<bridge>/herdr-core.json`. When absent, both processes use the standard
+Core socket for the user and OS, independent of inherited XDG settings. Missing addresses answer 404 `terminal-not-found`. If `hc`
+cannot be run or read, the Hook answers 503 `terminal-core-unavailable`.
 
 Each tab in the `/v1/workspaces` and `WS /v1/overview` replies carries
 `agentStatus` and `title`. Newer Hooks also send `statusSince`, the ISO-8601

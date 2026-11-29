@@ -265,7 +265,9 @@ export const PAIR_USAGE = "phren pair [--minutes <1-30>] [--port <n>] [--no-inst
 
 /** The authorized_keys line for a scoped key: no PTY, no forwarding, its own forced command. */
 export function scopedKeyLine(scope: GatewayScope, publicKey: string): string {
-  return `restrict,${scopedForcedCommand(scope)} ${publicComputerKey(publicKey)} ${SCOPE_KEY_COMMENT[scope]}`;
+  const key = publicComputerKey(publicKey);
+  const forced = scope === "gitboy-ci" ? `gitboy-ci:${createHash("sha256").update(Buffer.from(key.split(" ")[1], "base64")).digest("hex")}` as const : scope;
+  return `restrict,${scopedForcedCommand(forced)} ${key} ${SCOPE_KEY_COMMENT[scope]}`;
 }
 
 /** Authorize a server's key for one scope. Options on the supplied line are discarded and rebuilt. */
@@ -304,6 +306,7 @@ async function runScopedPair(args: string[], version: string): Promise<number> {
   const fingerprint = await hostFingerprint();
   console.log(`Authorized ${SCOPE_KEY_COMMENT[scope]} for ${scope}: ${SCOPE_ROUTES[scope]} only.`);
   console.log(`  ${line}`);
+  if (scope === "gitboy-ci") console.log(`  CI reporter id: ${/gitboy-ci:([a-f0-9]{64})/.exec(line)![1]}`);
   console.log(`  SSH user: ${userInfo().username}   host key: ${fingerprint ?? "unknown (no /etc/ssh/ssh_host_ed25519_key.pub)"}`);
   console.log(`  Addresses: ${(await pairingHosts()).join(", ") || "none found"}`);
   console.log(`  Revoke: remove the ${SCOPE_KEY_COMMENT[scope]} line from ${path.join(homedir(), ".ssh/authorized_keys")}.`);

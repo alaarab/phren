@@ -1,4 +1,5 @@
 import { CI_FAILURE_BODY_CAP, CI_FAILURE_PATH, CI_FAILURE_SCOPE } from "./ci-failure-contract.js";
+import { authenticatedCiReporter, CI_PROOF_HEADER, CI_REPORTER_HEADER } from "./ci-authority.js";
 import { receiveCiFailure } from "./ci-failures.js";
 import { storeDirectory } from "./store-directory.js";
 import type { BrowserRegistry } from "./browser-registry.js";
@@ -56,16 +57,17 @@ import { hookPeers, optionalHookPeers, peerRequest } from "./peers.js";
 import { candidateRepos, enrollProject } from "./enroll.js";
 import { browseFiles } from "./files.js";
 import { MAX_FILE_RANGE, rangeInteger, readFileRange } from "./file-range.js";
+import { chatFileMatches, readRecentChatFile, recentFileRepositories } from "./chat-file-matches.js";
 import { resolveFilePath } from "./file-resolve.js";
-import { ChatFiles, recentChatFolders } from "./chat-files.js";
+import { ChatFiles } from "./chat-files.js";
 import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
 import { availablePaneEvidence, childActivity, effectivePaneEvidence } from "./session-evidence.js";
-import { liveWork, markBackground, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
-import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletion } from "./session-seen.js";
-import { truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
+import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
+import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
+import { readTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
 import { paneAccountField, paneChatState, panes, rpc, servers, snapshot, validateTarget, workspaceSnapshot } from "./herdr.js";
 import type { LaunchLimiter } from "./limits.js";
 import { locateProject } from "./locate.js";
@@ -91,7 +93,8 @@ import type { ResourceMonitor } from "./resources.js";
 import type { Housekeeper } from "./housekeeping/housekeeper.js";
 import { SCHEDULE_EVENT_BODY_CAP } from "./schedule-events.js";
 import type { Scheduler } from "./schedules.js";
-import { updateScheduleRoute } from "./schedule-update.js";
+import { createScheduleRoute, updateScheduleRoute } from "./schedule-update.js";
+import { scheduleFingerprintSchema } from "./schedule-approvals.js";
 import { cachedStoreWarnings, healthDetails, listsCaller } from "./health.js";
 import { defaultPhrenPath } from "../shared.js";
 import { loadCodePackage, loadedFrom } from "../modules/code-package.js";
@@ -216,16 +219,26 @@ export const ownerInboxCloseSchema = z.object({
   decision: z.enum(["resolve", "dismiss"]),
 }).strict();
 
+async function observedChatFolders(target: Target, pane: Json): Promise<string[]> {
+  const record = ownRecord(await readTurn(target.server, target.pane).catch(() => undefined), pane, target.source, target.session);
+  return record?.observedDirectories ?? [];
+}
+
+async function chatRepositories(target: Target, pane: Json) {
+  return recentFileRepositories(await observedChatFolders(target, pane));
+}
+
 export const capabilities = { browsers: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
-  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 1, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
+  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
 
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
   const result: Record<string, unknown> = Object.fromEntries(Object.entries(capabilities).filter(([name]) => allowed.has(name)));
-  // Inbox support travels with the conductor module. Close requires a paired
-  // phone's signature. Pushes cover this Hook's own rows and require a phone
-  // registration. Synced-store sources appear only in Inbox reads.
+  // The Inbox also carries schedule approval requests when the conductor is off.
+  // Close requires a paired phone's signature. Pushes cover this Hook's own
+  // eligible rows and require a phone registration.
+  if (snapshot.has("schedules")) result.ownerInbox = true;
   if (result.ownerInbox === true) {
     result.ownerInboxActions = true;
     result.ownerInboxClose = true;
@@ -239,6 +252,7 @@ export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string,
 }
 
 export function requireRoute(snapshot: ModuleSnapshot, method: string, route: string): void {
+  if (snapshot.has("schedules") && (route === "/v1/owner-inbox" || route === "/v1/owner-inbox/close")) return;
   const owner = BUILTIN_MODULES.find(module => module.hookRoutes.some(entry => entry.method === method && entry.path === route));
   if (owner && !snapshot.has(owner.name)) throw new BridgeError(404, disabledHint(owner.name));
 }
@@ -354,12 +368,18 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
           if (status) tab.agentStatus = status;
         }
       }
-      const lifecycle = turnCompletion(record);
       const native = s.kind !== "tmux" && pane && typeof session === "string" ? herdrTurn(pane) : undefined;
-      const completion = native
-        ? { ...lifecycle, id: native.id }
-        : lifecycle && record?.stop && s.kind === "tmux"
-          ? { ...lifecycle, id: tmuxCompletion(record.source, record.session, record.stop.at, record.stop.seq) }
+      const completed = s.kind === "tmux" && typeof session === "string" && typeof pane?.agent === "string"
+        ? await tmuxCompletedTurn(pane.agent, session, record).catch(() => record)
+        : record;
+      if (expired) return;
+      const lifecycle = turnCompletion(completed);
+      // Core's counter and the harness Stop are independent. Without a
+      // correlation from Core, a Stop cannot identify this native turn.
+      const completion: { id: string; at?: string; entry?: string } | undefined = native
+        ? { id: native.id }
+        : lifecycle && completed?.stop && s.kind === "tmux"
+          ? { ...lifecycle, id: tmuxCompletion(completed.source, completed.session, completed.stop.at, completed.stop.seq) }
           : lifecycle;
       const [legacySeen, pin] = pane ? await Promise.all([
         readSessionSeen(server, String(pane.pane_id), completion?.id, lifecycle?.id),
@@ -381,10 +401,10 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       tab.title = title;
       // Apply every row's small-file metadata before starting transcript reads.
       // A stalled lookup must not hide another row's completion or pane label.
-      if (completion && lifecycle && record && pane) recordEnrichment.push(async () => {
-        const file = await targetTranscriptPath({ server, pane: String(pane.pane_id), source: record.source, session: record.session });
-        await refreshTranscript(file, record.source, record.session);
-        const entry = await completionEntry(file, record.source, record.prompt!.at, lifecycle.at, record.stop);
+      if (!native && completion && lifecycle && completed && pane) recordEnrichment.push(async () => {
+        const file = await targetTranscriptPath({ server, pane: String(pane.pane_id), source: completed.source, session: completed.session });
+        await refreshTranscript(file, completed.source, completed.session);
+        const entry = await completionEntry(file, completed.source, completed.prompt!.at, lifecycle.at, completed.stop);
         if (!expired && entry !== undefined) completion.entry = entry;
       });
       recordEnrichment.push(async () => {
@@ -616,7 +636,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           }
           // A terminal reference from chat text (alaarab/phren-apps#676): this computer's pane or tab, or a linked peer's.
           case "/v1/terminals/resolve": result = await resolveTerminalReference(url.searchParams.get("ref"),
-            { computer: info.computer, from: url.searchParams.get("from") }); break;
+            { computer: info.computer, from: url.searchParams.get("from"), fromCore: url.searchParams.get("fromCore"), owner: ownerRequest(request, {}) }); break;
           case "/v1/conductor/integrator": result = { integrator: await readIntegrator() ?? null }; break;
           case "/v1/dispatch": {
             await reconcileInterruptedDispatches();
@@ -799,18 +819,15 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             const cwd = await gitRepository(pane, target, child, worktree);
             const requested = url.searchParams.get("path") ?? "";
             if (url.searchParams.get("candidates") !== "1") {
-              result = await resolveFilePath(await gitRoot(cwd), cwd, requested);
+              result = url.searchParams.get("matches") === "1"
+                ? await withGitReadDeadline(async () => chatFileMatches(await gitRoot(cwd), cwd, requested,
+                  () => child || worktree ? Promise.resolve(new Map()) : chatRepositories(target, pane)))
+                : await resolveFilePath(await gitRoot(cwd), cwd, requested);
               break;
             }
             result = await withGitReadDeadline(async () => chatFiles.resolve(target, await gitRoot(cwd), cwd, requested,
-              url.searchParams.get("search") === "1", async () => {
-                if (child || worktree) return [];
-                const [folders, changes] = await Promise.all([
-                  targetTranscriptPath(target).then(recentChatFolders).catch(() => []),
-                  agentHooks.changes.recordedPaths(`${target.source}:${target.session}`).catch(() => []),
-                ]);
-                return [...folders, ...changes.reverse()];
-              }));
+              url.searchParams.get("search") === "1", () => child || worktree
+                ? Promise.resolve([]) : observedChatFolders(target, pane)));
             break;
           }
           case "/v1/files/range": {
@@ -828,6 +845,14 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             } else if (url.searchParams.has("session")) {
               const target = targetFromURL(url), pane = await validateTarget(target);
               const cwd = await gitRepository(pane, target, url.searchParams.get("child") ?? undefined, url.searchParams.get("worktree") ?? undefined);
+              const recentRoot = url.searchParams.get("recentRoot");
+              if (recentRoot !== null) {
+                if (url.searchParams.has("child") || url.searchParams.has("worktree")) throw new BridgeError(400, "Choose one checkout.");
+                const [offset, length] = range();
+                result = await withGitReadDeadline(async () =>
+                  readRecentChatFile(await chatRepositories(target, pane), recentRoot, requested, offset, length, version));
+                break;
+              }
               const repository = await gitRoot(cwd);
               // `~/<path>` and `~root/<root>/<path>` are media from /v1/files/resolve; a repository's own folder of that name still wins.
               if (isMediaPath(requested)) {
@@ -1036,7 +1061,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
       } else if (request.method === "POST") {
         let bodyCap: number | undefined;
         if (url.pathname === CI_FAILURE_PATH) {
-          if (request.headers["x-phren-origin"] !== CI_FAILURE_SCOPE) throw new BridgeError(403, "A CI reporting key is required.");
+          if (!request.headers[CI_PROOF_HEADER]) throw new BridgeError(403, "An authenticated CI reporting key is required.");
           if (url.search) throw new BridgeError(400, "This route takes no query.");
           bodyCap = CI_FAILURE_BODY_CAP;
         } else if (url.pathname === "/v1/schedules/events") bodyCap = SCHEDULE_EVENT_BODY_CAP;
@@ -1204,15 +1229,23 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = { ok: true, ...await ctx.resources.cleanupJobs() };
         } else if (url.pathname === "/v1/schedules") {
           result = await scheduler!.statuses();
+        } else if (url.pathname === "/v1/schedules/approve") {
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can approve a schedule.");
+          const input = z.object({ project: z.string().min(1).max(200), id: z.string().regex(/^[a-f0-9]{8}$/),
+            fingerprint: scheduleFingerprintSchema }).strict().parse(data);
+          result = await scheduler!.approveSchedule(input.project, input.id, input.fingerprint);
         } else if (url.pathname === "/v1/schedules/run") {
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can run a schedule manually.");
           const input = z.object({ project: z.string().min(1).max(200), id: z.string().regex(/^[a-f0-9]{8}$/),
             expectedUpdatedAt: z.string().datetime({ offset: true }).optional() }).parse(data);
           const runs = await scheduler!.launchNow(input.project, input.id, false, input.expectedUpdatedAt);
           result = { ok: runs.every(run => run.status !== "failed"), run: runs[0], runs };
         } else if (url.pathname === "/v1/schedules/events") {
           result = await scheduler!.ingestEvent(data);
-        } else if (url.pathname === "/v1/schedules/update") {
-          result = await updateScheduleRoute(scheduleStore, data);
+        } else if (url.pathname === "/v1/schedules/update" || url.pathname === "/v1/schedules/create") {
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can save a schedule.");
+          const save = url.pathname === "/v1/schedules/create" ? createScheduleRoute : updateScheduleRoute;
+          result = await save(scheduleStore, data, (project, schedule) => scheduler!.approveLocalEdit(project, schedule));
         } else if (url.pathname === "/v1/schedules/history") {
           const input = z.object({ project: z.string().min(1).max(200).optional(), id: z.string().regex(/^[a-f0-9]{8}$/).optional(),
             limit: z.number().int().min(1).max(500).optional() }).parse(data);
@@ -1252,7 +1285,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = await closeOwnPane(data, undefined, ctx.handOffs);
         } else if (url.pathname === "/v1/ci/failures") {
           if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
-          result = await receiveCiFailure(ctx.handOffs, data);
+          const reporter = await authenticatedCiReporter(request.headers[CI_REPORTER_HEADER], request.headers[CI_PROOF_HEADER], bodyDigests.get(request)!);
+          result = await receiveCiFailure(ctx.handOffs, data, reporter);
         } else if (url.pathname === "/v1/hand-off") {
           const forwarded = request.headers?.["x-phren-origin"] === "peer" && typeof data.deliveryId === "string" && /^handoff-notice-[a-f0-9]{40}$/.test(data.deliveryId)
             ? await ctx.succession?.forward(data.target, z.string().max(32768).parse(data.text), data.deliveryId) : undefined;

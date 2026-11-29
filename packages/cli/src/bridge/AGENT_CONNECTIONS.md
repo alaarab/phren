@@ -41,7 +41,9 @@ only `phren-hook v1 pipe`, reads one request, admits only that scope's routes
 write: `POST /v1/projects/<project>/findings`; CI: `POST /v1/ci/failures`),
 validates path, query and body against the route contracts, and
 sends the Hook a request it builds itself; everything else gets an HTTP error
-written by the gateway and never reaches `hook.sock`. See
+written by the gateway and never reaches `hook.sock`. The CI forced command
+includes the paired key fingerprint and signs the rebuilt request. A CI
+submission token also binds the change to the original conversation. See
 [phren-hook.md](../../../../docs/phren-hook.md#gitboy-read-only-memory).
 
 Server names use `^(?!\.\.?$)[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$` and are encoded
@@ -213,9 +215,11 @@ WebSockets on the same socket.
 | `POST /v1/workspaces/launch` | Create a workspace/tab and start the selected agent. Accepts the phone's `cwd` or a mutually exclusive `project` slug resolved to this computer's folder for it (see computer dispatch below). Before Claude or Codex starts in that resolved `project` folder, a new `worktree`, or a `cwd` explicitly chosen by the owner on the phone, the Hook pretrusts the resolved launch folder. Home directories and filesystem roots are excluded, and `PHREN_PRETRUST=off` disables the write (`bridge/folder-trust.ts`). A new pane whose shell has not reached its prompt yet (Herdr `agent_pane_busy`) is retried for up to `PHREN_SHELL_READY_MS` (default 15000). Returns a session or starting `target` when identity is available. An optional `brief: { id, text }` (a dispatch or scheduled-run ID and its first prompt) is written to `<bridge>/briefs/<id>/brief.md` and, for Claude and Codex, passed as the harness's initial prompt argument (`Read and follow the brief in <path>`); `PHREN_DISPATCH_ID=<id>` goes into the new pane's environment (Herdr `workspace.create`/`tab.create` `env`, tmux `respawn-pane -e`). The reply's `briefLaunched` says whether the launch carried it; when false the caller types it. |
 | `POST /v1/schedules` | List every store schedule with its project, this computer's next run, latest local run, and running state. A schedule assigned to another computer has `nextRun: null`. |
 | `POST /v1/schedules/run` | Launch `{ project, id }` immediately through the same Herdr or headless scheduler path. Unknown schedules are 404; an active run or another computer assignment is 409. |
+| `POST /v1/schedules/create` | Owner saves `{ project, schedule }` and approves it on the receiving Hook if assigned there. |
+| `POST /v1/schedules/approve` | Owner approves `{ project, id, fingerprint }` on the assigned Hook. Inbox sources carry the fingerprint as `actionId`. |
 | `POST /v1/schedules/history` | Newest-first computer-local schedule runs, filtered by optional `project` and `id`; `limit` defaults to 50 and is capped at 500. |
 | `POST /v1/workspaces/create`, `/focus`, `/rename`, `/close` | Existing workspace actions. Creation uses the same launch admission limits. |
-| `POST /v1/sessions/seen` | `{ server, pane, completion }` marks a finished turn seen. `{ ..., unread: true }` marks that revision unread. Herdr Core uses its `herdr.seen` label. tmux stores marks by harness and conversation and rejects stale revisions. Older completion IDs still use the pane's persisted mark. Capability `sessionSeen`. |
+| `POST /v1/sessions/seen` | `{ server, pane, completion }` marks a finished turn seen. `{ ..., unread: true }` marks that revision unread. Herdr Core uses its `herdr.seen` label. The Hook serializes those writes and returns 409 if the terminal or turn changed. Core snapshots do not correlate their turn counter with a harness Stop, so native completions have no automatic transcript anchor. tmux keeps the latest completed revision and marks by harness and conversation, including after a pane move. Older completion IDs still use the pane's persisted mark. Capability `sessionSeen`. |
 | `POST /v1/sessions/pin` | `{ server, pane, terminal, pinned }` sets the shared pin for the given Herdr terminal. The row's `sharedPin` supplies the exact pane and terminal, so a request for a replaced terminal is refused. Herdr Core uses `herdr.pinned`; older Herdr uses the Hook's persisted pin. |
 | `GET /v1/projects/locate` | Existing project candidates from activity, Herdr, store registration and local search roots. |
 | `GET /v1/projects/repos` | Git checkouts on this computer for "Add project", activity, Herdr, then one level under the project roots, each marked whether phren already tracks it. |
