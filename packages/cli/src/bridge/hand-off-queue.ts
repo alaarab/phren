@@ -252,9 +252,11 @@ export class HandOffQueue {
     if (this.options.inFlight?.(row.target)) return;
     let typed = false;
     try {
-      const result = await this.options.send(row.target, row.text, row.deliveryId, async () => {
+      const persistAttempt = async () => {
         row.state = "attempting"; await this.save(row); typed = true;
-      }, row.ciFailure ? row.terminal : undefined);
+      };
+      const delivery = [row.target, row.text, row.deliveryId, persistAttempt] as const;
+      const result = row.ciFailure ? await this.options.send(...delivery, row.terminal) : await this.options.send(...delivery);
       row.state = result.delivered === true && result.deliveryUncertain !== true && result.unsubmitted !== true ? "delivered" : "uncertain";
     } catch (error) {
       if (agentNotReady(error) || (error instanceof BridgeError && error.details?.code === "hand-off-busy")) row.state = "queued"; // Herdr guarantees no input was written.

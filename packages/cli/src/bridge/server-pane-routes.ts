@@ -565,7 +565,11 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     }
     const text = typeof data.text === "string" && data.text && data.text.length <= 32768 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(data.text) ? data.text : undefined;
     const served = text === undefined ? undefined : await servedPrompt(target, target.session, text, prepareAddressed, sessionTerminal !== undefined);
-    if (served?.delivered && text) agentHooks.deliveries.delivered(deliveryIdSchema.parse(data.deliveryId), target, text, sessionTerminal !== undefined);
+    if (served?.delivered && text) {
+      const id = deliveryIdSchema.parse(data.deliveryId);
+      if (sessionTerminal === undefined) agentHooks.deliveries.delivered(id, target, text);
+      else agentHooks.deliveries.delivered(id, target, text, true);
+    }
     if (served) return served;
   }
   if (url.pathname === "/v1/prompt") {
@@ -601,9 +605,10 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       const id = deliveryIdSchema.parse(data.deliveryId), refused = new AbortController();
       // An idle thread starts the turn and confirms in about two seconds; a
       // running one takes the text only after its current step.
-      const taken = agentHooks.deliveries.expect(target, text, owned.activeTurn ? 300 : 4_000, refused.signal, id, typeof pane.terminal_id === "string" ? pane.terminal_id : undefined, sessionTerminal !== undefined);
+      const delivery = [target, text, owned.activeTurn ? 300 : 4_000, refused.signal, id, typeof pane.terminal_id === "string" ? pane.terminal_id : undefined] as const;
+      const taken = sessionTerminal === undefined ? agentHooks.deliveries.expect(...delivery) : agentHooks.deliveries.expect(...delivery, true);
       try {
-        const { turnId } = await codexServers.send(owned, text, target.session);
+        const { turnId } = sessionTerminal === undefined ? await codexServers.send(owned, text) : await codexServers.send(owned, text, target.session);
         if (await taken === "delivered") return { ok: true, delivered: true, state: "delivered", turnId };
         if (id) agentHooks.deliveries.queue(id, target);
         return { ok: true, queued: true, ...(id ? { state: "queued" } : {}), turnId };
