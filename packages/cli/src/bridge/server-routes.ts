@@ -57,15 +57,15 @@ import { candidateRepos, enrollProject } from "./enroll.js";
 import { browseFiles } from "./files.js";
 import { MAX_FILE_RANGE, rangeInteger, readFileRange } from "./file-range.js";
 import { resolveFilePath } from "./file-resolve.js";
-import { ChatFiles, recentChatFolders } from "./chat-files.js";
+import { ChatFiles } from "./chat-files.js";
 import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
 import { availablePaneEvidence, childActivity, effectivePaneEvidence } from "./session-evidence.js";
-import { liveWork, markBackground, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
+import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
 import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletion } from "./session-seen.js";
-import { truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
+import { readTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
 import { paneAccountField, paneChatState, panes, rpc, servers, snapshot, validateTarget, workspaceSnapshot } from "./herdr.js";
 import type { LaunchLimiter } from "./limits.js";
 import { locateProject } from "./locate.js";
@@ -805,11 +805,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             result = await withGitReadDeadline(async () => chatFiles.resolve(target, await gitRoot(cwd), cwd, requested,
               url.searchParams.get("search") === "1", async () => {
                 if (child || worktree) return [];
-                const [folders, changes] = await Promise.all([
-                  targetTranscriptPath(target).then(recentChatFolders).catch(() => []),
-                  agentHooks.changes.recordedPaths(`${target.source}:${target.session}`).catch(() => []),
-                ]);
-                return [...folders, ...changes.reverse()];
+                const record = ownRecord(await readTurn(target.server, target.pane).catch(() => undefined), pane, target.source, target.session);
+                return record?.observedDirectories ?? [];
               }));
             break;
           }

@@ -42,6 +42,8 @@ const turnRecordSchema = z.object({
   /** The dispatch this conversation was launched for, as its hooks named it. */
   dispatch: briefId.optional(),
   startedAt: z.string().datetime().optional(),
+  /** Recent cwd values observed by the terminal provider for this binding. */
+  observedDirectories: z.array(z.string().max(4096)).max(8).optional(),
   prompt: stamp.optional(),
   /** Automatic input (a task notification, a teammate message, a harness
    * envelope) seen in this conversation. It is activity, never a new prompt:
@@ -85,6 +87,7 @@ export interface TurnEvent {
   reply?: string;
   /** Stop only: the agent's working directory, as its hook payload names it. */
   cwd?: string;
+  observedDirectory?: string;
   at?: number;
 }
 
@@ -129,6 +132,12 @@ export function nextTurn(previous: TurnRecord | undefined, event: TurnEvent): Tu
     || record.prompt.seq >= event.resolvePrompt.seq || event.resolvePrompt.seq > record.seq
     || event.resolvePrompt.seq <= event.resolvePrompt.previous)) return undefined;
   record.seq++; record.at = at;
+  if (event.observedDirectory) {
+    const directories = [event.observedDirectory,
+      ...(record.observedDirectories ?? []).filter(directory => directory !== event.observedDirectory)].slice(0, 8);
+    while (Buffer.byteLength(JSON.stringify(directories)) > 8192) directories.pop();
+    record.observedDirectories = directories;
+  }
   if (event.dispatch && briefId.safeParse(event.dispatch).success) record.dispatch ??= event.dispatch;
   if (event.event === "SessionStart") {
     record.startedAt ??= at;
