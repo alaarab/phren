@@ -1330,16 +1330,17 @@ Finding lifecycle and impact scoring notes:
 
 ### `pin_memory`
 
-Pin a standing rule only when the owner explicitly asks to remember it permanently. Truths are injected every session and never decay. Use `add_finding` for other knowledge, including decisions, current policies and workarounds. The pin action rejects text that looks dated or temporary.
+Pin a standing rule only when the owner explicitly asks to remember it permanently. Truths are injected every session and never decay. Use `add_finding` for other knowledge, including decisions, current policies and workarounds. Pinning rejects clearly time-limited text and warns when wording could describe either a standing rule or a temporary instruction.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
 | `memory` | string | yes | The standing rule the owner explicitly asked to remember permanently. |
+| `ownerRequested` | literal `true` | yes | Confirm the owner explicitly asked to remember the rule permanently. |
 
 ### `unpin_memory`
 
-Remove an exact truth from the project. In the core profile use `revise_finding(action: "unpin")`. To keep the text as a finding, save the finding before unpinning.
+Remove an exact truth from the project. In the core profile use `revise_finding(action: "unpin")`. Include the pin date or full Markdown bullet if the text could identify multiple entries. To keep the text as a finding, save the finding before unpinning.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|

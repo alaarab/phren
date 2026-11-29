@@ -5,7 +5,7 @@ import {
   recordFeedback,
   flushEntryScores,
 } from "../shared/governance.js";
-import { unpinCanonical, upsertCanonical } from "../content/truths.js";
+import { readTruthEntries, unpinCanonical, upsertCanonical } from "../content/truths.js";
 import { resolveProject } from "../store-routing.js";
 import { permissionDeniedError } from "../governance/rbac.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
@@ -68,12 +68,20 @@ export async function handlePinCanonical(project: string, memory: string) {
     console.error('Usage: phren pin <project> "<truth>"');
     process.exit(1);
   }
-  const result = upsertCanonical(getPhrenPath(), project, memory);
-  if (!result.ok) {
-    console.error(result.error);
+  try {
+    const { store, projectName } = resolveProject(getPhrenPath(), project, undefined, { includeGlobal: true });
+    if (store.role === "readonly" || store.sync === "pull-only") {
+      throw new Error(`Store "${store.name}" is read-only.`);
+    }
+    const denied = permissionDeniedError(store.path, "add_finding", projectName);
+    if (denied) throw new Error(denied);
+    const result = upsertCanonical(store.path, projectName, memory);
+    if (!result.ok) throw new Error(result.error);
+    console.log(result.data);
+  } catch (err) {
+    console.error(errorMessage(err));
     process.exit(1);
   }
-  console.log(result.data);
 }
 
 export async function handleUnpinCanonical(project: string, memory: string) {
@@ -102,23 +110,20 @@ export async function handleTruths(project: string) {
     console.error("Usage: phren truths <project>");
     process.exit(1);
   }
-  const phrenPath = getPhrenPath();
-  const storePath = resolveProjectStorePath(phrenPath, project);
-  const truthsPath = path.join(storePath, project, "truths.md");
-  if (!fs.existsSync(truthsPath)) {
-    console.log(`No truths pinned for "${project}" yet.`);
-    console.log(`\nPin one: phren pin ${project} "your truth here"`);
-    return;
-  }
-  const content = fs.readFileSync(truthsPath, "utf8");
-  const truths = content.split("\n").filter((line: string) => line.startsWith("- "));
-  if (truths.length === 0) {
-    console.log(`No truths pinned for "${project}" yet.`);
-    return;
-  }
-  console.log(`${truths.length} truth(s) for "${project}":\n`);
-  for (const truth of truths) {
-    console.log(`  ${truth}`);
+  try {
+    const { projectDir } = resolveProject(getPhrenPath(), project, undefined, { includeGlobal: true });
+    const truthsPath = path.join(projectDir, "truths.md");
+    const truths = readTruthEntries(truthsPath);
+    if (truths.length === 0) {
+      console.log(`No truths pinned for "${project}" yet.`);
+      if (!fs.existsSync(truthsPath)) console.log(`\nFor an owner-requested permanent rule: phren pin ${project} "your truth here"`);
+      return;
+    }
+    console.log(`${truths.length} truth(s) for "${project}":\n`);
+    for (const truth of truths) console.log(`  ${truth.line}`);
+  } catch (err) {
+    console.error(errorMessage(err));
+    process.exit(1);
   }
 }
 

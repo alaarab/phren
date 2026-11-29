@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initTestPhrenRoot, makeTempDir } from "../test-helpers.js";
+import { writeStoreRegistry } from "../store-registry.js";
 
 type Actions = typeof import("./actions.js");
 
@@ -51,7 +52,7 @@ beforeEach(async () => {
   vi.spyOn(process, "exit").mockImplementation(((code?: string | number | null) => {
     throw new ProcessExit(typeof code === "number" ? code : 0);
   }) as never);
-});
+}, 30_000); // The first import loads the CLI dependency graph on a cold worker.
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -92,6 +93,41 @@ describe("handleTruths", () => {
     const out = stdout.join("\n");
     expect(out).toContain('No truths pinned for "beta" yet.');
     expect(out).toContain('phren pin beta "your truth here"');
+  });
+
+  it("uses the audit's store-qualified references to list and unpin duplicate project names", async () => {
+    const teamA = path.join(phrenPath, ".teams", "team-a");
+    const teamB = path.join(phrenPath, ".teams", "team-b");
+    const firstFile = path.join(teamA, "alpha", "truths.md");
+    const secondFile = path.join(teamB, "alpha", "truths.md");
+    const first = "- Keep staging isolated _(added 2000-01-01)_\n";
+    const second = "- Record logs in UTC _(added 2000-01-01)_\n";
+    for (const [file, content] of [[firstFile, first], [secondFile, second]]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+    }
+    writeStoreRegistry(phrenPath, { version: 1, stores: [
+      { id: "aaa11111", name: "personal", path: phrenPath, role: "primary", sync: "managed-git" },
+      { id: "bbb22222", name: "team-a", path: teamA, role: "team", sync: "managed-git" },
+      { id: "ccc33333", name: "team-b", path: teamB, role: "team", sync: "managed-git" },
+    ] });
+
+    const { handleMaintain } = await import("./govern.js");
+    await handleMaintain(["review-truths"]);
+    expect(stdout.join("\n")).toContain("team-a/alpha [pinned 2000-01-01] Keep staging isolated");
+    expect(stdout.join("\n")).toContain("team-b/alpha [pinned 2000-01-01] Record logs in UTC");
+    expect(await exitCodeOf(() => actions.handleTruths("alpha"))).toBe(1);
+    expect(await exitCodeOf(() => actions.handleUnpinCanonical("alpha", "Record logs in UTC"))).toBe(1);
+    expect(stderr).toHaveLength(2);
+    for (const error of stderr) expect(error).toContain("team-a/alpha, team-b/alpha");
+
+    stdout.length = 0;
+    await actions.handleTruths("team-b/alpha");
+    expect(stdout.join("\n")).toContain(second.trim());
+    expect(stdout.join("\n")).not.toContain(first.trim());
+    await actions.handleUnpinCanonical("team-b/alpha", second.trim());
+    expect(fs.readFileSync(firstFile, "utf8")).toBe(first);
+    expect(fs.readFileSync(secondFile, "utf8")).toBe("");
   });
 });
 
