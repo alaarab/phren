@@ -64,7 +64,7 @@ import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, save
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
 import { availablePaneEvidence, childActivity, effectivePaneEvidence } from "./session-evidence.js";
 import { liveWork, markBackground, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
-import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletion } from "./session-seen.js";
+import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
 import { truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
 import { paneAccountField, paneChatState, panes, rpc, servers, snapshot, validateTarget, workspaceSnapshot } from "./herdr.js";
 import type { LaunchLimiter } from "./limits.js";
@@ -354,12 +354,18 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
           if (status) tab.agentStatus = status;
         }
       }
-      const lifecycle = turnCompletion(record);
       const native = s.kind !== "tmux" && pane && typeof session === "string" ? herdrTurn(pane) : undefined;
-      const completion = native
-        ? { ...lifecycle, id: native.id }
-        : lifecycle && record?.stop && s.kind === "tmux"
-          ? { ...lifecycle, id: tmuxCompletion(record.source, record.session, record.stop.at, record.stop.seq) }
+      const completed = s.kind === "tmux" && typeof session === "string" && typeof pane?.agent === "string"
+        ? await tmuxCompletedTurn(pane.agent, session, record).catch(() => record)
+        : record;
+      if (expired) return;
+      const lifecycle = turnCompletion(completed);
+      // Core's counter and the harness Stop are independent. Without a
+      // correlation from Core, a Stop cannot identify this native turn.
+      const completion: { id: string; at?: string; entry?: string } | undefined = native
+        ? { id: native.id }
+        : lifecycle && completed?.stop && s.kind === "tmux"
+          ? { ...lifecycle, id: tmuxCompletion(completed.source, completed.session, completed.stop.at, completed.stop.seq) }
           : lifecycle;
       const [legacySeen, pin] = pane ? await Promise.all([
         readSessionSeen(server, String(pane.pane_id), completion?.id, lifecycle?.id),
@@ -381,10 +387,10 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       tab.title = title;
       // Apply every row's small-file metadata before starting transcript reads.
       // A stalled lookup must not hide another row's completion or pane label.
-      if (completion && lifecycle && record && pane) recordEnrichment.push(async () => {
-        const file = await targetTranscriptPath({ server, pane: String(pane.pane_id), source: record.source, session: record.session });
-        await refreshTranscript(file, record.source, record.session);
-        const entry = await completionEntry(file, record.source, record.prompt!.at, lifecycle.at, record.stop);
+      if (!native && completion && lifecycle && completed && pane) recordEnrichment.push(async () => {
+        const file = await targetTranscriptPath({ server, pane: String(pane.pane_id), source: completed.source, session: completed.session });
+        await refreshTranscript(file, completed.source, completed.session);
+        const entry = await completionEntry(file, completed.source, completed.prompt!.at, lifecycle.at, completed.stop);
         if (!expired && entry !== undefined) completion.entry = entry;
       });
       recordEnrichment.push(async () => {
