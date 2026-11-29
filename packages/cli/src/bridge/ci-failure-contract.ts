@@ -4,20 +4,37 @@ import { sessionId } from "./protocol.js";
 export const CI_FAILURE_PATH = "/v1/ci/failures";
 export const CI_FAILURE_SCOPE = "gitboy-ci";
 export const CI_FAILURE_BODY_CAP = 64 * 1024;
-
+export const CI_REPORT_CAP = 24 * 1024;
+export const CI_LOG_LIMIT = 12000;
+export const CI_LINE_LIMIT = 200;
+export const ciDigest = z.string().regex(/^[a-f0-9]{64}$/);
+const eventId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/);
 const line = (max: number) => z.string().min(1).max(max).refine(value => !/[\x00-\x1f\x7f]/.test(value));
 
-export const ciFailureSchema = z.object({
+const change = z.object({
   repo: z.string().max(300).regex(/^[a-zA-Z0-9.-]+\/[\w.-]+\/[\w.-]+$/),
   branch: line(250).optional(),
   commit: z.string().regex(/^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/).optional(),
-  snapshotId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/).optional(),
-  step: line(200),
-  failedTests: z.array(line(200)).max(40),
-  logTail: z.string().max(12000),
+  snapshotId: eventId.optional(),
+});
+const oneChange = (value: z.infer<typeof change>) => (value.commit === undefined) !== (value.snapshotId === undefined);
+export const ciSubmissionSchema = change.extend({ reporterId: ciDigest }).strict()
+  .refine(oneChange, "Supply exactly one of commit or snapshotId.");
+
+const report = change.extend({
+  step: line(CI_LINE_LIMIT),
+  failedTests: z.array(line(CI_LINE_LIMIT)).max(40),
+  logTail: z.string().max(CI_LOG_LIMIT),
   sessionId: sessionId.optional(),
-}).strict().refine(value => (value.commit === undefined) !== (value.snapshotId === undefined), "Supply exactly one of commit or snapshotId.")
-  .refine(value => value.branch !== undefined || value.sessionId !== undefined, "Supply a branch or an originating session id.")
-  .refine(value => Buffer.byteLength(JSON.stringify(value)) <= 24 * 1024, "The report must fit in 24 KiB of encoded JSON.");
+  eventId: eventId.optional(), // Already-settled records from the first contract remain readable.
+}).strict();
+const fits = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) <= CI_REPORT_CAP;
+
+export const ciFailureSchema = report.refine(oneChange).refine(fits);
+export const ciIntakeSchema = report.extend({
+  eventId,
+  originToken: z.string().max(4096).regex(/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/),
+}).refine(oneChange, "Supply exactly one of commit or snapshotId.").refine(({ originToken: _, ...value }) => fits(value),
+  "The encoded report excluding originToken must fit in 24 KiB.");
 
 export type CiFailure = z.infer<typeof ciFailureSchema>;

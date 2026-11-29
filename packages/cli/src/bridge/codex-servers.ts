@@ -312,15 +312,15 @@ export class CodexServers {
 
   /** `turn/start` on the pane's thread; resolves with the turn id the server
    * acknowledged. Nothing is typed into the pane. */
-  async prompt(entry: CodexServerEntry, text: string): Promise<{ turnId: string }> {
-    if (!entry.threadId) throw new CodexServerUnavailable("The Codex pane has not started its thread yet.");
+  async prompt(entry: CodexServerEntry, text: string, threadId = entry.threadId): Promise<{ turnId: string }> {
+    if (!threadId) throw new CodexServerUnavailable("The Codex pane has not started its thread yet.");
     const client = await this.client(entry);
-    const live = this.live.get(entry.id)?.entry ?? entry, next = live.nextTurn;
+    const live = this.live.get(entry.id)?.entry ?? entry, next = live.threadId === threadId ? live.nextTurn : undefined;
     const modeModel = next?.model ?? this.live.get(entry.id)?.model;
     const collaborationMode = next?.collaborationMode && modeModel
       // The mode carries its own model and effort, which win over the turn's.
       ? { mode: next.collaborationMode.mode, settings: { model: modeModel, reasoning_effort: next.effort ?? null, developer_instructions: null } } : undefined;
-    const started = await client.turnStart({ threadId: entry.threadId, input: [{ type: "text", text, text_elements: [] }],
+    const started = await client.turnStart({ threadId, input: [{ type: "text", text, text_elements: [] }],
       ...(next ? { ...(next.model ? { model: next.model } : {}), ...(next.effort ? { effort: next.effort } : {}),
         ...(next.approvalPolicy ? { approvalPolicy: next.approvalPolicy } : {}), ...(next.approvalsReviewer ? { approvalsReviewer: next.approvalsReviewer } : {}),
         ...(next.sandboxPolicy ? { sandboxPolicy: next.sandboxPolicy } : {}), ...(collaborationMode ? { collaborationMode } : {}) } : {}) });
@@ -336,15 +336,15 @@ export class CodexServers {
    * `turn/start` during a turn is merged into it the same way. So the turn id
    * acknowledges the hand-over, not the delivery. A held model change starts
    * a turn, which carries it. */
-  async send(entry: CodexServerEntry, text: string): Promise<{ turnId: string }> {
-    if (!entry.threadId) throw new CodexServerUnavailable("The Codex pane has not started its thread yet.");
-    const live = this.live.get(entry.id)?.entry ?? entry, running = live.activeTurn;
+  async send(entry: CodexServerEntry, text: string, threadId = entry.threadId): Promise<{ turnId: string }> {
+    if (!threadId) throw new CodexServerUnavailable("The Codex pane has not started its thread yet.");
+    const live = this.live.get(entry.id)?.entry ?? entry, running = live.threadId === threadId ? live.activeTurn : undefined;
     if (running && !live.nextTurn) {
       const client = await this.client(entry);
-      try { return await client.turnSteer({ threadId: entry.threadId, expectedTurnId: running, input: [{ type: "text", text, text_elements: [] }] }); }
+      try { return await client.turnSteer({ threadId, expectedTurnId: running, input: [{ type: "text", text, text_elements: [] }] }); }
       catch (error) { if (!(error instanceof AppServerRpcError)) throw error; }
     }
-    return await this.prompt(entry, text);
+    return await this.prompt(entry, text, threadId);
   }
 
   /** `thread/name/set` on the pane's thread: Codex's own rename, which its TUI

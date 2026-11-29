@@ -406,13 +406,16 @@ const promptOnce = new PromptOnce();
  * when it has none) and confirmed by the user turn appearing there. Undefined
  * when the pane has no server entry, the text is a slash command (the TUI's
  * own menus), or nothing reached OpenCode; the caller then types it. */
-async function servedPrompt(target: { server: string; pane: string; source: string }, session: string | undefined, text: string, typing: () => void | Promise<void>): Promise<Json | undefined> {
+async function servedPrompt(target: { server: string; pane: string; source: string }, session: string | undefined, text: string, typing: () => void | Promise<void>, sessionBound = false): Promise<Json | undefined> {
   if (target.source !== "opencode" || text.trim().startsWith("/")) return undefined;
   const entry = servedPane(target.server, target.pane);
   if (!entry) return undefined;
   await typing();
   const sent = await sendServedPrompt(entry, session, text);
-  if (!sent.sent) return undefined;
+  if (!sent.sent) {
+    if (sessionBound) throw new BridgeError(409, "The OpenCode session could not accept the CI hand-off yet.", { code: "hand-off-busy" });
+    return undefined;
+  }
   return sent.delivered ? { ok: true, delivered: true } : { ok: true, deliveryUncertain: true };
 }
 
@@ -457,7 +460,7 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   return promptOnce.run(id, scope, async typing => object(await paneRouteOnce(ctx, url, data, response, typing, headers)));
 }
 
-export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}): Promise<unknown> {
+export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string): Promise<unknown> {
   const { agentHooks, modelSwitcher, settingsSwitcher, permissionModeSwitcher, codexQuestions, sideQuestions } = ctx;
   let result: unknown;
   if (url.pathname === "/v1/git/worktrees/remove/preview" || url.pathname === "/v1/git/worktrees/remove") {
@@ -524,12 +527,29 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
   // Uploads store bytes without answering or interrupting the agent.
   // They still require fresh identity, just like prompt mutations.
   const sendsInput = ["/v1/prompt", "/v1/prompt/queue", "/v1/keys", "/v1/secret", "/v1/model", "/v1/settings", "/v1/agents/permission-mode"].includes(url.pathname);
-  if (sendsInput) { modelSwitcher.assertAvailable(target); settingsSwitcher.assertAvailable(target); permissionModeSwitcher.assertAvailable(target); sideQuestions.assertAvailable(target); }
+  const assertAvailable = () => {
+    modelSwitcher.assertAvailable(target); settingsSwitcher.assertAvailable(target); permissionModeSwitcher.assertAvailable(target); sideQuestions.assertAvailable(target);
+  };
+  if (sendsInput) assertAvailable();
   // A key press is how a prompt the agent draws in its terminal gets
   // answered, so keys are the one input allowed while the agent is
   // blocked or waiting; the status check below is theirs alone.
   const pane = await validateTarget(target, false, sendsInput || url.pathname === "/v1/upload");
-  if (sendsInput) { modelSwitcher.assertAvailable(target); settingsSwitcher.assertAvailable(target); permissionModeSwitcher.assertAvailable(target); sideQuestions.assertAvailable(target); }
+  if (sendsInput) assertAvailable();
+  const prepareAddressed = sessionTerminal === undefined ? typing : async () => {
+    await typing();
+    try {
+      const current = await validateTarget(target, false, true);
+      if (current.terminal_id !== sessionTerminal) throw new BridgeError(409, "This agent's terminal changed before the CI hand-off.");
+      assertAvailable();
+      if (!await takesPrompt(target.server, current, target.session, promptGuards(agentHooks, target))) {
+        throw new BridgeError(409, "The worker is busy; the hand-off remains queued.", { code: "hand-off-busy" });
+      }
+    } catch (error) {
+      if (error instanceof BridgeError) throw new BridgeError(error.status, error.message, { ...error.details, promptNotSent: true });
+      throw error;
+    }
+  };
   if (url.pathname === "/v1/prompt") {
     // A waiting agent takes typed text only when nothing structured
     // is pending there: an approval the Hook holds or saw, or a
@@ -544,8 +564,8 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       throw new BridgeError(409, "This agent needs input in the terminal first.");
     }
     const text = typeof data.text === "string" && data.text && data.text.length <= 32768 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(data.text) ? data.text : undefined;
-    const served = text === undefined ? undefined : await servedPrompt(target, target.session, text, typing);
-    if (served?.delivered && text) agentHooks.deliveries.delivered(deliveryIdSchema.parse(data.deliveryId), target, text);
+    const served = text === undefined ? undefined : await servedPrompt(target, target.session, text, prepareAddressed, sessionTerminal !== undefined);
+    if (served?.delivered && text) agentHooks.deliveries.delivered(deliveryIdSchema.parse(data.deliveryId), target, text, sessionTerminal !== undefined);
     if (served) return served;
   }
   if (url.pathname === "/v1/prompt") {
@@ -577,13 +597,13 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // have reached it is reported uncertain and never retried.
     const owned = text.trim().startsWith("/") ? undefined : codexServers.forTarget(target);
     if (owned) {
-      await typing();
+      await prepareAddressed();
       const id = deliveryIdSchema.parse(data.deliveryId), refused = new AbortController();
       // An idle thread starts the turn and confirms in about two seconds; a
       // running one takes the text only after its current step.
-      const taken = agentHooks.deliveries.expect(target, text, owned.activeTurn ? 300 : 4_000, refused.signal, id, typeof pane.terminal_id === "string" ? pane.terminal_id : undefined);
+      const taken = agentHooks.deliveries.expect(target, text, owned.activeTurn ? 300 : 4_000, refused.signal, id, typeof pane.terminal_id === "string" ? pane.terminal_id : undefined, sessionTerminal !== undefined);
       try {
-        const { turnId } = await codexServers.send(owned, text);
+        const { turnId } = await codexServers.send(owned, text, target.session);
         if (await taken === "delivered") return { ok: true, delivered: true, state: "delivered", turnId };
         if (id) agentHooks.deliveries.queue(id, target);
         return { ok: true, queued: true, ...(id ? { state: "queued" } : {}), turnId };
@@ -592,6 +612,10 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         if (error instanceof CodexServerUnavailable) refused.abort();
         else { if (id) agentHooks.deliveries.queue(id, target); return { ok: true, deliveryUncertain: true, ...(id ? { state: "queued" } : {}) }; }
       }
+    }
+    if (sessionTerminal !== undefined) {
+      if (owned) throw new BridgeError(409, "The Codex session could not accept the CI hand-off yet.", { code: "hand-off-busy" });
+      throw new BridgeError(422, "This agent has no session-addressed transport for CI hand-offs.");
     }
     const deliveryId = deliveryIdSchema.parse(data.deliveryId);
     let busy = String(pane.agent_status) === "working";

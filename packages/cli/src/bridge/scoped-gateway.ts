@@ -1,4 +1,6 @@
-import { CI_FAILURE_BODY_CAP, CI_FAILURE_PATH, CI_FAILURE_SCOPE, ciFailureSchema } from "./ci-failure-contract.js";
+import { CI_FAILURE_BODY_CAP, CI_FAILURE_PATH, CI_FAILURE_SCOPE, ciIntakeSchema } from "./ci-failure-contract.js";
+import { CI_PROOF_HEADER, CI_REPORTER_HEADER, signCiIngress } from "./ci-authority.js";
+import { bodyDigest } from "./owner-proof.js";
 import { hookPeers } from "./peers.js";
 import { peerFingerprint } from "./dispatch-hosts.js";
 import { type PeerIdentity } from "./request-origin.js";
@@ -70,7 +72,7 @@ const RULES: Record<GatewayScope, Rule[]> = {
     { method: "POST", path: new RegExp(`^/v1/projects/${PROJECT}/findings$`), body: { max: MAX_FINDING_BODY, schema: findingWriteSchema } },
   ],
   [CI_FAILURE_SCOPE]: [
-    { method: "POST", path: new RegExp(`^${CI_FAILURE_PATH}$`), body: { max: CI_FAILURE_BODY_CAP, schema: ciFailureSchema } },
+    { method: "POST", path: new RegExp(`^${CI_FAILURE_PATH}$`), body: { max: CI_FAILURE_BODY_CAP, schema: ciIntakeSchema } },
   ],
 };
 
@@ -223,6 +225,10 @@ export interface ScopedIO { input: Readable; output: Writable; socket: string; a
  */
 export async function scopedDispatch(scope: string, command: string, io: ScopedIO): Promise<void> {
   let identity: PeerIdentity | undefined;
+  const reporter = /^gitboy-ci:([a-f0-9]{64})$/.exec(scope)?.[1];
+  if (reporter) scope = CI_FAILURE_SCOPE;
+  else if (scope === CI_FAILURE_SCOPE) throw new BridgeError(403, "Pair this CI key again to bind its reporter identity.");
+
   if (scope.startsWith("peer:")) {
     const peer = (await hookPeers().catch(() => [])).find(peer => peer.name === scope.slice(5));
     // The forced-command enrollment binds this client key to the reverse
@@ -240,13 +246,23 @@ export async function scopedDispatch(scope: string, command: string, io: ScopedI
     await new Promise<void>(done => io.output.write(httpResponse(admission.status, admission.error), () => done()));
     return;
   }
+  let forwarded = admission.request;
+  if (reporter) {
+    const body = Buffer.from(forwarded.slice(forwarded.indexOf("\r\n\r\n") + 4));
+    const proof = await signCiIngress(reporter, bodyDigest(body)).catch(() => undefined);
+    if (!proof) {
+      await new Promise<void>(done => io.output.write(httpResponse(503, "CI origin registration is unavailable."), () => done()));
+      return;
+    }
+    forwarded = forwarded.replace("\r\n", `\r\n${CI_REPORTER_HEADER}: ${reporter}\r\n${CI_PROOF_HEADER}: ${proof}\r\n`);
+  }
   await new Promise<void>(resolve => {
     const socket = connect(io.socket);
     let answered = false;
     socket.once("data", () => { answered = true; });
     socket.on("connect", () => {
       // Never half-close: the Hook answers and closes (Connection: close).
-      socket.write(admission.request);
+      socket.write(forwarded);
       socket.pipe(io.output, { end: false });
     });
     socket.on("error", () => {

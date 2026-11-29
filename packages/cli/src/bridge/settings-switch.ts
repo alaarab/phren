@@ -136,7 +136,7 @@ export class SettingsSwitcher {
 
   private key(target: Target): string { return `${target.server}:${target.pane}`; }
   assertAvailable(target: Target): void {
-    if (this.active.has(this.key(target))) throw new BridgeError(409, "A settings change is already in progress. Wait for it to finish.");
+    if (this.active.has(this.key(target))) throw new BridgeError(409, "A settings change is already in progress. Wait for it to finish.", { code: "hand-off-busy" });
   }
 
   async switch(target: Target, data: Json): Promise<Json> {

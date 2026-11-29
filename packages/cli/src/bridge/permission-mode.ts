@@ -52,7 +52,7 @@ export class PermissionModeSwitcher {
 
   private key(target: Target): string { return `${target.server}:${target.pane}`; }
   assertAvailable(target: Target): void {
-    if (this.active.has(this.key(target))) throw new BridgeError(409, "A permission-mode change is already in progress. Wait for it to finish.");
+    if (this.active.has(this.key(target))) throw new BridgeError(409, "A permission-mode change is already in progress. Wait for it to finish.", { code: "hand-off-busy" });
   }
 
   /** Steps the pane to `mode`, or refuses. Only Claude offers the cycle; the
