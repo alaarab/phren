@@ -120,6 +120,16 @@ const paneRow = (pane: string, terminal: string, source: string, conversation: s
   ({ pane_id: pane, terminal_id: terminal, workspace_id: "w1", tab_id: "t1", agent: source,
     agent_session: { kind: "id", agent: source, value: conversation } });
 
+/** A search whose index pass finished. One request has 1.5 s to index and answers `partial` when that runs out,
+ * so on a slow runner the first reply can lack rows that exist: a test that asserts on a reply's rows, or on
+ * their absence, must read a finished one. */
+async function settled(query: string, limit: string): Promise<Awaited<ReturnType<typeof conversationSearch>>> {
+  let page = await conversationSearch(query, limit);
+  for (let pass = 0; pass < 40 && page.partial; pass++) page = await conversationSearch(query, limit);
+  expect(page.partial, "the index never finished").toBeUndefined();
+  return page;
+}
+
 describe("conversation search", () => {
   it("matches every query word case-insensitively in all four harnesses", async () => {
     const claude = session(1), codex = session(2), copilot = session(3), opencode = session(4);
@@ -194,8 +204,8 @@ describe("conversation search", () => {
       claudeRow("assistant", "working answer", at(10, 1)),
     ]);
 
-    expect((await conversationSearch("working answer", "20")).results).toHaveLength(0);
-    expect((await conversationSearch("pending question", "20")).results).toHaveLength(0);
+    expect((await settled("working answer", "20")).results).toHaveLength(0);
+    expect((await settled("pending question", "20")).results).toHaveLength(0);
 
     await appendFile(file, JSON.stringify(claudeTurnEnd(at(10, 2))) + "\n");
     const page = await conversationSearch("working answer", "20");
@@ -215,7 +225,7 @@ describe("conversation search", () => {
     const page = await conversationSearch("queued delivery phrase", "20");
 
     expect(page.results).toHaveLength(0);
-    expect((await conversationSearch("settled answer", "20")).results).toHaveLength(1);
+    expect((await settled("settled answer", "20")).results).toHaveLength(1);
   });
 
   it("names the entry with the transcript row id the stream gives", async () => {
@@ -240,20 +250,20 @@ describe("conversation search", () => {
     await noteTurn("default", "w1:p1", { event: "UserPromptSubmit", terminal: "term-old", source: "claude", session: live, at: Date.parse(at(10)) });
     usePanes([paneRow("w1:p1", "term-old", "claude", live)]);
 
-    expect((await conversationSearch("pane marker", "20")).results[0].pane).toBe("w1:p1");
+    expect((await settled("pane marker", "20")).results[0].pane).toBe("w1:p1");
 
     // A closed pane is null.
     usePanes([]);
-    expect((await conversationSearch("pane marker", "20")).results[0].pane).toBeNull();
+    expect((await settled("pane marker", "20")).results[0].pane).toBeNull();
 
     // A reused terminal is not the same conversation.
     usePanes([paneRow("w1:p1", "term-new", "claude", live)]);
-    expect((await conversationSearch("pane marker", "20")).results[0].pane).toBeNull();
+    expect((await settled("pane marker", "20")).results[0].pane).toBeNull();
 
     // A resume in another pane replaces the older record.
     await noteTurn("default", "w1:p2", { event: "UserPromptSubmit", terminal: "term-two", source: "claude", session: live, at: Date.parse(at(11)) });
     usePanes([paneRow("w1:p1", "term-old", "claude", live), paneRow("w1:p2", "term-two", "claude", live)]);
-    expect((await conversationSearch("pane marker", "20")).results[0].pane).toBe("w1:p2");
+    expect((await settled("pane marker", "20")).results[0].pane).toBe("w1:p2");
   });
 
   it("finds a live OpenCode pane without a persisted turn record", async () => {
@@ -381,7 +391,7 @@ describe("conversation search", () => {
     const copy = path.join(account, "projects", "project", `${id}.jsonl`);
     await writeFile(copy, [{ type: "system" }, claudeRow("user", "account copy marker", at(10)), claudeTurnEnd(at(10, 1))].map(row => JSON.stringify(row)).join("\n") + "\n");
     await expect(transcriptPath("claude", id)).rejects.toMatchObject({ status: 404 });
-    expect((await conversationSearch("account copy marker", "20")).results).toHaveLength(0);
+    expect((await settled("account copy marker", "20")).results).toHaveLength(0);
     await rm(copy);
     let page = await conversationSearch("account copy marker", "20");
     for (let pass = 0; pass < 3 && !page.results.length; pass++) page = await conversationSearch("account copy marker", "20");
@@ -519,8 +529,8 @@ describe("conversation search", () => {
 
   it("indexes only the new tail after a transcript grows", async () => {
     const file = await writeClaude(session(1), [claudeRow("user", "old alpha", at(10)), claudeTurnEnd(at(10, 1))]);
-    expect((await conversationSearch("alpha", "20")).results).toHaveLength(1);
-    expect((await conversationSearch("beta", "20")).results).toHaveLength(0);
+    expect((await settled("alpha", "20")).results).toHaveLength(1);
+    expect((await settled("beta", "20")).results).toHaveLength(0);
 
     await appendFile(file, [claudeRow("assistant", "new beta", at(11)), claudeTurnEnd(at(11, 1))]
       .map(row => JSON.stringify(row)).join("\n") + "\n");
@@ -528,14 +538,14 @@ describe("conversation search", () => {
 
     expect(grown.results).toHaveLength(1);
     expect(grown.results[0].entry).toBe("2");
-    expect((await conversationSearch("alpha", "20")).results).toHaveLength(1);
+    expect((await settled("alpha", "20")).results).toHaveLength(1);
   });
 
   it("requires the 65th query word as well as the first 64 within the 200-character contract", async () => {
     const words = Array.from({ length: 65 }, (_, index) => String.fromCharCode(97 + Math.floor(index / 26)) + String.fromCharCode(97 + index % 26));
     const file = await writeClaude(session(1), [claudeRow("user", words.slice(0, 64).join(" "), at(10)), claudeTurnEnd(at(10, 1))]);
-    expect((await conversationSearch(words.slice(0, 64).join(" "), "20")).results).toHaveLength(1);
-    expect((await conversationSearch(words.join(" "), "20")).results).toHaveLength(0);
+    expect((await settled(words.slice(0, 64).join(" "), "20")).results).toHaveLength(1);
+    expect((await settled(words.join(" "), "20")).results).toHaveLength(0);
     await appendFile(file, [claudeRow("user", words.join(" "), at(11)), claudeTurnEnd(at(11, 1))].map(row => JSON.stringify(row)).join("\n") + "\n");
     const page = await conversationSearch(words.join(" "), "20");
     expect(page.results).toHaveLength(1);
@@ -574,10 +584,10 @@ describe.skipIf(!hasNodeSqlite)("conversation search over Codex's SQLite thread 
     insert(1, { type: "userMessage", id: "u1", content: [{ type: "text", text: "unfinished sqlite question" }] });
     insert(2, { type: "agentMessage", id: "a1", text: "unfinished sqlite answer" });
 
-    expect((await conversationSearch("unfinished sqlite question", "20")).results).toHaveLength(0);
+    expect((await settled("unfinished sqlite question", "20")).results).toHaveLength(0);
 
     turn("completed", 2);
-    expect((await conversationSearch("unfinished sqlite answer", "20")).results).toHaveLength(1);
+    expect((await settled("unfinished sqlite answer", "20")).results).toHaveLength(1);
   });
 
   it("discovers and indexes a SQLite-only thread, then its growth", async () => {
@@ -585,7 +595,7 @@ describe.skipIf(!hasNodeSqlite)("conversation search over Codex's SQLite thread 
     insert(1, { type: "userMessage", id: "u1", content: [{ type: "text", text: "sqlite question" }] });
     insert(2, { type: "agentMessage", id: "a1", text: "sqlite needle answer" });
 
-    expect((await conversationSearch("sqlite needle", "20")).results).toHaveLength(1);
+    expect((await settled("sqlite needle", "20")).results).toHaveLength(1);
 
     insert(3, { type: "userMessage", id: "u2", content: [{ type: "text", text: "grown question" }] });
     insert(4, { type: "agentMessage", id: "a2", text: "grown needle answer" });
@@ -616,7 +626,7 @@ describe.skipIf(!hasNodeSqlite)("conversation search over Codex's SQLite thread 
     const historical = await conversationSearch("completed historical answer", "20");
     expect(historical.results).toHaveLength(1);
     expect(historical.results[0]).toMatchObject({ conversation: thread, entry: "3" });
-    expect((await conversationSearch("active sqlite question", "20")).results).toHaveLength(0);
+    expect((await settled("active sqlite question", "20")).results).toHaveLength(0);
   });
 
   it("revisits a skipped active reply when its turn completes between projection batches", async () => {
@@ -626,8 +636,8 @@ describe.skipIf(!hasNodeSqlite)("conversation search over Codex's SQLite thread 
       { type: "userMessage", id: `u${ordinal}`, content: [{ type: "text", text: `batched steering ${ordinal}` }] });
     insert(256, { type: "agentMessage", id: "final", text: "batch completion answer" });
     db.exec("commit");
-    expect((await conversationSearch("batch completion answer", "20")).results).toHaveLength(0);
-    expect((await conversationSearch("batch completion answer", "20")).results).toHaveLength(0);
+    expect((await settled("batch completion answer", "20")).results).toHaveLength(0);
+    expect((await settled("batch completion answer", "20")).results).toHaveLength(0);
     turn("completed", 256);
     let complete = await conversationSearch("batch completion answer", "20");
     for (let pass = 0; pass < 8 && !complete.results.length; pass++) complete = await conversationSearch("batch completion answer", "20");
@@ -652,7 +662,7 @@ describe.skipIf(!hasNodeSqlite)("conversation search over Codex's SQLite thread 
     }
     expect(page!.results).toHaveLength(1);
     expect(page!.results[0]).toMatchObject({ conversation: thread, entry: "261" });
-    expect((await conversationSearch("still working", "20")).results).toHaveLength(0);
+    expect((await settled("still working", "20")).results).toHaveLength(0);
   });
 
   it("publishes a queued question and a subsequent completed answer without blocking at the question", async () => {
@@ -673,12 +683,12 @@ describe.skipIf(!hasNodeSqlite)("conversation search over Codex's SQLite thread 
     turn("completed", 1);
     const item = { type: "userMessage", id: "queued-user", status: "queued", content: [{ type: "text", text: "queued consumption marker" }] };
     insert(1, item);
-    expect((await conversationSearch("queued consumption marker", "20")).results).toHaveLength(0);
+    expect((await settled("queued consumption marker", "20")).results).toHaveLength(0);
     db.prepare("insert into thread_turns values (?, 'delivery', 2, 'inProgress', 2, null)").run(thread);
     db.prepare("delete from thread_items where item_id = 'queued-user'").run();
     db.prepare("insert into thread_items values (?, 'delivery', 'queued-user', 1, 1001, ?, 'userMessage', 2)")
       .run(thread, JSON.stringify({ ...item, status: "completed" }));
-    expect((await conversationSearch("queued consumption marker", "20")).results).toHaveLength(0);
+    expect((await settled("queued consumption marker", "20")).results).toHaveLength(0);
     db.prepare("update thread_turns set status = 'completed', rollout_end_ordinal = 2 where turn_id = 'delivery'").run();
     const page = await conversationSearch("queued consumption marker", "20");
     expect(page.results).toHaveLength(1);
@@ -688,7 +698,7 @@ describe.skipIf(!hasNodeSqlite)("conversation search over Codex's SQLite thread 
   it("switches to the chat reader's unique rollout instead of returning an indexed materialized copy", async () => {
     turn("completed", 1);
     insert(1, { type: "userMessage", id: "u1", content: [{ type: "text", text: "canonical needle marker" }] });
-    expect((await conversationSearch("canonical needle marker", "20")).results[0].entry).toBe("2");
+    expect((await settled("canonical needle marker", "20")).results[0].entry).toBe("2");
     const rollout = await writeCodex(thread, [{ type: "event_msg", payload: { type: "task_started" } },
       { type: "turn_context", payload: {} }, codexRow("user", "canonical needle marker", at(11)), codexTurnEnd(at(11, 1))]);
     const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6_000);

@@ -14,6 +14,8 @@ const base = { policy: defaultPolicy, tier: "narrow" as const, usage: [], errors
 let temp: ReturnType<typeof makeTempDir> | undefined;
 afterEach(() => { temp?.cleanup(); vi.unstubAllEnvs(); });
 
+/** The wrapper kills a provider that ignores SIGTERM after a 100 ms grace, not the product's five seconds: the
+ * tests wait up to 8 s for its exit, and with the real grace a loaded runner had only 3 s to spare. */
 async function startFakeWorker() {
   temp = makeTempDir("fanout-process-");
   const root = temp.path;
@@ -35,7 +37,7 @@ exec "${process.execPath}" "${path.join(root, "provider.cjs")}"
   const launcher = new URL("./launcher.ts", import.meta.url).href;
   const wrapper = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { launch } from ${JSON.stringify(launcher)};
-    process.exitCode = await launch(${JSON.stringify(options)}, ${JSON.stringify(reservation)});
+    process.exitCode = await launch(${JSON.stringify(options)}, ${JSON.stringify(reservation)}, { terminationGraceMs: 100 });
   `], { env, stdio: "ignore" });
   const closed = once(wrapper, "close");
   const cleanup = async () => {

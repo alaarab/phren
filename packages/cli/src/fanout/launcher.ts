@@ -84,7 +84,11 @@ function writeLiveness(job: string, round: string, computer: string | null, chil
   } catch { /* Start evidence is optional: the provider may already have exited. */ }
 }
 
-export async function launch(options: JobOptions, reservation = createJob(options)): Promise<number> {
+/** `terminationGraceMs` is how long a cancelled worker has after SIGTERM before SIGKILL; tests shorten it so they
+ * never race the real five seconds. */
+export async function launch(options: JobOptions, reservation = createJob(options),
+  timing: { terminationGraceMs?: number } = {}): Promise<number> {
+  const terminationGraceMs = timing.terminationGraceMs ?? TERMINATION_GRACE_MS;
   const { job, manifest } = reservation, adapter = adapters[options.provider];
   const posix = process.platform !== "win32";
   const computer = posix ? await localComputerID(process.env) ?? null : null;
@@ -113,7 +117,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
   const kill = () => {
     if (childClosed || escalation) return;
     signalChild("SIGTERM");
-    escalation = setTimeout(() => signalChild("SIGKILL"), TERMINATION_GRACE_MS);
+    escalation = setTimeout(() => signalChild("SIGKILL"), terminationGraceMs);
   };
   const cancel = () => { cancelled = true; kill(); };
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, cancel);
