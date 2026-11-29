@@ -1,6 +1,6 @@
 # MCP API Reference
 
-Phren exposes 81 MCP tools across 18 modules, through two presentation profiles. Runtime availability is controlled by the seven built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
+Phren exposes 82 MCP tools across 18 modules, through two presentation profiles. Runtime availability is controlled by the seven built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
 
 
 ## Core profile
@@ -11,7 +11,7 @@ Phren exposes 81 MCP tools across 18 modules, through two presentation profiles.
 | `get_memory_detail` | Fetch one memory entry in full | None |
 | `get_project_summary` | A project's summary and counts | None |
 | `add_finding` | Save a finding; `kind: "note"` saves a daily note instead | `add_note` |
-| `revise_finding` | `action`: supersede, retract, edit, remove, link, resolve_contradiction, pin, feedback | `supersede_finding`, `retract_finding`, `edit_finding`, `remove_finding`, `link_findings`, `resolve_contradiction`, `pin_memory`, `memory_feedback` |
+| `revise_finding` | `action`: supersede, retract, edit, remove, link, resolve_contradiction, pin, unpin, feedback | `supersede_finding`, `retract_finding`, `edit_finding`, `remove_finding`, `link_findings`, `resolve_contradiction`, `pin_memory`, `unpin_memory`, `memory_feedback` |
 | `list_issues` | List forge issues | None |
 | `get_issue` | Read one forge issue | None |
 | `session` | `action`: start, end, context, history | `session_start`, `session_end`, `session_context`, `session_history` |
@@ -1330,12 +1330,22 @@ Finding lifecycle and impact scoring notes:
 
 ### `pin_memory`
 
-Write a truth into truths.md, a high-confidence entry that never decays. Truths for the detected project are always prepended to hook-prompt context injection with priority second only to findings. Use `get_truths` to read all truths for a project.
+Pin a permanent truth only when the owner explicitly asks to remember it. Truths for the detected project are always injected and never decay. Save decisions, current policies, and workarounds with `add_finding`. Pinning rejects wording that looks dated or temporary. The core profile exposes this as `revise_finding(action: "pin")`.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
-| `memory` | string | yes | Truth text. |
+| `memory` | string | yes | The permanent rule the owner asked to pin. |
+| `ownerRequested` | literal `true` | yes | Confirm the owner explicitly asked for a permanent truth. |
+
+### `unpin_memory`
+
+Remove a truth using its exact text. Use `get_truths` to look up the text. To demote a truth, save it as a finding before unpinning. The core profile exposes this as `revise_finding(action: "unpin")`.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project` | string | yes | Project name. |
+| `memory` | string | yes | Exact truth text. The leading bullet and added date shown by `get_truths` or `phren truths` are accepted. |
 
 ### `get_truths`
 

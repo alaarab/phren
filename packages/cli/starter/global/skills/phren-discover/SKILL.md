@@ -13,6 +13,8 @@ Scans your phren directory for missing files, stale content and skill gaps. Outp
 
 **Works standalone.** Just needs a phren directory.
 
+Save decisions, current policies, and workarounds as findings. Pin a permanent truth only when the owner explicitly asks you to remember it permanently.
+
 ## When to run
 
 - Weekly or monthly maintenance

@@ -6,6 +6,8 @@ description: Write the grounded "what we know" paragraph for each phren topic ar
 
 Findings age out of `FINDINGS.md` into `reference/topics/<topic>.md`, hundreds of bullets per topic. phren keeps a `## Now` block at the top of each file saying what the topic amounts to, and a `What phren knows` block in `summary.md` that the prompt hook injects once per session. phren can write those structurally (counts, tags, newest headlines). This skill has *you* write the prose version, with the model you are already running as.
 
+Save decisions, current policies, and workarounds as findings. Pin a permanent truth only when the owner explicitly asks you to remember it permanently.
+
 ## What to do
 
 1. Pick the scope: one project (`/phren-summarize <project>`), or every project in this machine's profile (`phren_admin(action: "list_projects")`).

@@ -68,7 +68,7 @@ interface Composite {
 const COMPOSITES: Record<string, Composite> = {
   revise_finding: {
     title: "◆ phren · revise finding",
-    summary: "Change an existing finding: supersede, retract, edit, remove, link, resolve a contradiction, pin, or give feedback on it. Pass `action` plus that action's own parameters.",
+    summary: "Revise a finding, record feedback, or pin or unpin a truth. Pass `action` plus that action's own parameters.",
     actions: {
       supersede: "supersede_finding",
       retract: "retract_finding",
@@ -77,6 +77,7 @@ const COMPOSITES: Record<string, Composite> = {
       link: "link_findings",
       resolve_contradiction: "resolve_contradiction",
       pin: "pin_memory",
+      unpin: "unpin_memory",
       feedback: "memory_feedback",
     },
   },

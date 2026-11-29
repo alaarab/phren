@@ -9,6 +9,7 @@ import {
   flushEntryScores,
 } from "../shared/governance.js";
 import { upsertCanonical } from "../shared/content.js";
+import { removeTruth } from "../content/truths.js";
 import { isValidProjectName } from "../utils.js";
 import { storeAwareProjectPath } from "../store-routing.js";
 
@@ -23,6 +24,22 @@ function truthsFilePath(phrenPath: string, project: string): string {
 export function register(server: McpServer, ctx: McpContext): void {
   const { withWriteQueue, updateFileInIndex } = ctx;
 
+  function changeTruth(change: typeof upsertCanonical, projectInput: string, memory: string) {
+    let resolved: ReturnType<typeof resolveStoreForProject>;
+    try {
+      resolved = resolveStoreForProject(ctx, projectInput);
+    } catch (err: unknown) {
+      return mcpResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+    const { phrenPath, project } = resolved;
+    return withWriteQueue(async () => {
+      const result = change(phrenPath, project, memory);
+      if (!result.ok) return mcpResponse({ ok: false, error: result.error });
+      updateFileInIndex(truthsFilePath(phrenPath, project));
+      return mcpResponse({ ok: true, message: result.data, data: { project, memory } });
+    });
+  }
+
   server.registerTool(
     "pin_memory",
     {
@@ -36,24 +53,20 @@ export function register(server: McpServer, ctx: McpContext): void {
         ownerRequested: z.literal(true).describe("Confirm that the owner explicitly asked to pin this permanently or stated it as a standing rule."),
       }),
     },
-    async ({ project: projectInput, memory }) => {
-      let phrenPath: string;
-      let project: string;
-      try {
-        const resolved = resolveStoreForProject(ctx, projectInput);
-        phrenPath = resolved.phrenPath;
-        project = resolved.project;
-      } catch (err: unknown) {
-        return mcpResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
-      }
-      if (!isValidProjectName(project)) return mcpResponse({ ok: false, error: `Invalid project name: "${project}"` });
-      return withWriteQueue(async () => {
-        const result = upsertCanonical(phrenPath, project, memory);
-        if (!result.ok) return mcpResponse({ ok: false, error: result.error });
-        updateFileInIndex(truthsFilePath(phrenPath, project));
-        return mcpResponse({ ok: true, message: result.data, data: { project, memory } });
-      });
-    }
+    async ({ project, memory }) => changeTruth(upsertCanonical, project, memory),
+  );
+
+  server.registerTool(
+    "unpin_memory",
+    {
+      title: "◆ phren · unpin memory",
+      description: "Remove a truth by exact text. To demote a truth, save it with add_finding before unpinning it.",
+      inputSchema: z.object({
+        project: z.string().describe("Project name."),
+        memory: z.string().describe("Exact truth text. The leading bullet and added date shown by get_truths are accepted."),
+      }),
+    },
+    async ({ project, memory }) => changeTruth(removeTruth, project, memory),
   );
 
   server.registerTool(

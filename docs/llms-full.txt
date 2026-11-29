@@ -49,7 +49,8 @@ MCP Tools (78 across 17 catalog modules):
     session_history(limit?, sessionId?, project?) - list past sessions or drill into a specific session
 
   Memory quality:
-    pin_memory(project, memory) - write a truth into truths.md that bypasses decay
+    pin_memory(project, memory, ownerRequested: true) - pin a permanent rule at the owner’s explicit request
+    unpin_memory(project, memory) - remove a truth by exact text
     get_truths(project) - read all pinned truths for a project
     memory_feedback(key, feedback) - record helpful/reprompt/regression outcomes
 

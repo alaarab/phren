@@ -13,6 +13,7 @@
  */
 
 import * as fs from "fs";
+import { parseTruths, type Truth } from "../content/truths.js";
 import { readKnowsBlock } from "../content/summarize.js";
 import { lookupEventsLogFile } from "../phren-paths.js";
 import { storeAwareProjectPath } from "../store-routing.js";
@@ -21,17 +22,6 @@ import { storeAwareProjectPath } from "../store-routing.js";
 const KNOWS_INJECT_CHARS = 520;
 /** Read at most this much of the lookup log's tail when looking for citations. */
 const LOOKUP_TAIL_BYTES = 4 * 1024 * 1024;
-const ADDED_RE = /\s*_\(added (\d{4}-\d{2}-\d{2})\)_\s*$/;
-
-export interface Truth {
-  /** The truth as written, without the leading "- " and the "_(added …)_" stamp. */
-  text: string;
-  /** The full bullet line as stored, for an exact demote. */
-  line: string;
-  added?: string;
-  /** Bytes this line costs in the injected file (line plus newline). */
-  bytes: number;
-}
 
 export interface InjectedSize {
   project: string;
@@ -75,17 +65,6 @@ function byteLength(text: string): number {
 
 function normalize(text: string): string {
   return text.replace(/\s+/g, " ").trim().toLowerCase();
-}
-
-export function parseTruths(content: string): Truth[] {
-  const truths: Truth[] = [];
-  for (const line of content.split("\n")) {
-    if (!line.startsWith("- ")) continue;
-    const raw = line.slice(2);
-    const added = raw.match(ADDED_RE)?.[1];
-    truths.push({ text: raw.replace(ADDED_RE, "").trim(), line, added, bytes: byteLength(line) + 1 });
-  }
-  return truths;
 }
 
 function truthsPath(store: string, project: string): string | null {

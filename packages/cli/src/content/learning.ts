@@ -38,7 +38,7 @@ import {
   withoutTypeTag,
 } from "./metadata.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
-import { looksTemporary } from "./truths.js";
+import { looksTemporary, parseTruths } from "./truths.js";
 
 /** Default cap for active findings before auto-archiving is triggered. */
 const DEFAULT_FINDINGS_CAP = 20;
@@ -389,7 +389,7 @@ export function upsertCanonical(phrenPath: string, project: string, memory: stri
     } else {
       const existing = fs.readFileSync(canonicalPath, "utf8");
       const line = `${bullet} _(added ${today})_`;
-      if (!existing.includes(bullet)) {
+      if (!parseTruths(existing).some((truth) => truth.text === text)) {
         const updated = existing.includes("## Truths")
           ? existing.replace("## Truths", () => `## Truths\n\n${line}`)
           : `${existing.trimEnd()}\n\n## Truths\n\n${line}\n`;

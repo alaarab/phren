@@ -10,6 +10,8 @@ dependencies:
 
 Add a new project to your phren instance, or bootstrap phren itself if you're starting fresh.
 
+Save decisions, current policies, and workarounds as findings. Pin a permanent truth only when the owner explicitly asks you to remember it permanently.
+
 ## Usage
 
 ```

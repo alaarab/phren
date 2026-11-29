@@ -21,7 +21,7 @@ import { atomicWriteText as writeAtomic, renameOverSync, runtimeFile } from "../
 import { appendArchivedEntriesToTopicDoc, readProjectTopics, topicReferencePath } from "../project-topics.js";
 import { storeAwareProjectPath } from "../store-routing.js";
 import { projectStoreDir } from "./collect.js";
-import { parseTruths } from "./budget.js";
+import { parseTruths } from "../content/truths.js";
 import { normalizePage, PAGES_DIR, writePage } from "./pages.js";
 import type { DreamChange, DreamChangeset, DreamEvidence } from "./types.js";
 
@@ -40,7 +40,6 @@ export interface ApplyOptions {
 }
 
 export const PAGE_PATH = /^reference\/pages\/([a-z0-9][a-z0-9-]{0,63})\.md$/;
-const TRUTH_DATE = /\s*_\(added \d{4}-\d{2}-\d{2}\)_\s*$/;
 
 const fidRef = (id: string) => `fid:${id.replace(/^fid:/, "")}`;
 const errorText = (err: unknown) => err instanceof Error ? err.message : String(err);
@@ -238,14 +237,14 @@ async function applyOne(phrenPath: string, project: string, change: DreamChange,
       const file = truthsPath(phrenPath, project);
       if (!fs.existsSync(file)) return fail("no such truth");
       const before = fs.readFileSync(file, "utf8");
-      const lines = before.split("\n");
-      const index = lines.findIndex(line => line.startsWith("- ") && line.slice(2).replace(TRUTH_DATE, "").trim() === change.truth);
-      if (index < 0) return fail("no such truth");
+      const truth = parseTruths(before).find(entry => entry.text === change.truth);
+      if (!truth) return fail("no such truth");
       const added = addText(phrenPath, project, change.truth, options.model);
       if (!added.ok) return fail(`truth kept: ${added.detail}`);
       return withFileLock(file, () => {
         if (fs.readFileSync(file, "utf8") !== before) return fail("truth changed while saving finding; kept truth");
-        lines.splice(index, 1);
+        const lines = before.split("\n");
+        lines.splice(lines.indexOf(truth.line), 1);
         writeAtomic(file, lines.join("\n"));
         return ok("demoted to a finding");
       });

@@ -12,6 +12,8 @@ Read every project's FINDINGS.md, find patterns that show up across multiple pro
 
 The point: something you learned on one project probably applies elsewhere. This surfaces those connections.
 
+Save decisions, current policies, and workarounds as findings. Pin a permanent truth only when the owner explicitly asks you to remember it permanently.
+
 ## Prerequisites
 
 This skill needs at least two projects with FINDINGS.md files to be useful. If you haven't captured any findings yet, use `add_finding()` during a session first.

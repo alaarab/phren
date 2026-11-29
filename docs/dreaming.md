@@ -37,7 +37,7 @@ The MCP `get_config` / `set_config` actions take `domain: "dreaming"`.
 | `idleMinutes` | `45` | For the `idle` cadence: start after this many minutes with no live agent session in the project. |
 | `lookbackHours` | `24` | How far back to read transcripts. A dream reads from the last run's marker when there is one, otherwise this many hours. |
 | `maxChanges` | `25` | The most changes one dream may make. Extra changes are dropped and recorded. |
-| `injectBudgetKB` | `8` | Cap on truths plus always-injected context, in KB. The dream demotes truths to stay under it and refuses a promotion that would go over without a matching demotion. |
+| `injectBudgetKB` | `8` | Cap on truths plus always-injected context, in KB. The dream demotes truths to stay under it. |
 | `phases` | `["capture","correct","organize","prune"]` | Which kinds of work the dream may do. Unknown values are ignored. |
 | `model` | `""` | Model for the dream. Empty uses the project's helper model. |
 
@@ -92,7 +92,6 @@ Each change in a dream's changeset is one of:
 | `edit` | Rewrites a finding in place, keeping its history. |
 | `merge` | Folds several findings into one. |
 | `move_topic` | Files a finding under another topic. |
-| `promote_truth` | Pins a finding as a truth (refused if it would break the injected budget). |
 | `demote_truth` | Removes a truth from the always-injected layer. |
 | `write_page` | Writes `reference/pages/<slug>.md`. |
 | `link` | Links a finding to a fragment (a library, tool or concept). |

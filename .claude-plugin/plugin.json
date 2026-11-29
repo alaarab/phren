@@ -25,6 +25,7 @@
     "skills"
   ],
   "skills": [
+    "./packages/cli/starter/global/skills/phren",
     "./packages/cli/starter/global/skills/phren-init",
     "./packages/cli/starter/global/skills/phren-sync",
     "./packages/cli/starter/global/skills/phren-discover",

@@ -6,6 +6,7 @@ import {
   flushEntryScores,
 } from "../shared/governance.js";
 import { upsertCanonical } from "../shared/content.js";
+import { removeTruth } from "../content/truths.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
 import { logger } from "../logger.js";
 import { addFinding as addFindingCore } from "../core/finding.js";
@@ -74,6 +75,19 @@ export async function handlePinCanonical(project: string, memory: string) {
   console.log(result.data);
 }
 
+export async function handleUnpinCanonical(project: string, memory: string) {
+  if (!project || !memory) {
+    console.error('Usage: phren unpin <project> "<exact truth>"');
+    process.exit(1);
+  }
+  const result = removeTruth(getPhrenPath(), project, memory);
+  if (!result.ok) {
+    console.error(result.error);
+    process.exit(1);
+  }
+  console.log(result.data);
+}
+
 export async function handleTruths(project: string) {
   if (!project) {
     console.error("Usage: phren truths <project>");
@@ -84,7 +98,7 @@ export async function handleTruths(project: string) {
   const truthsPath = path.join(storePath, project, "truths.md");
   if (!fs.existsSync(truthsPath)) {
     console.log(`No truths pinned for "${project}" yet.`);
-    console.log(`\nPin one: phren pin ${project} "your truth here"`);
+    console.log(`\nFor an owner-requested permanent rule: phren pin ${project} "your truth here"`);
     return;
   }
   const content = fs.readFileSync(truthsPath, "utf8");
