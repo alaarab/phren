@@ -6,11 +6,17 @@ import { chatFileMatches, readRecentChatFile, recentFileRepositories } from "./c
 import { git } from "./projects.js";
 import { conversationWorkingFolders } from "./transcripts.js";
 
+const fixture = vi.hoisted(() => ({ home: undefined as string | undefined }));
+vi.mock("node:os", async load => {
+  const os = await load<typeof import("node:os")>();
+  return { ...os, homedir: () => fixture.home ?? os.homedir() };
+});
+
 it("finds a bare name from home in the conversation's working repositories and opens the chosen checkout", async () => {
   const scratch = await mkdtemp(path.join(tmpdir(), "phren-chat-files-"));
   const home = path.join(scratch, "home");
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
+  // Windows can resolve the real profile independently of process.env.
+  fixture.home = home;
   try {
     const first = path.join(home, "game"), second = path.join(home, "worktree"), unrelated = path.join(home, "other");
     for (const [checkout, contents] of [[first, "production"], [second, "prototype"], [unrelated, "unrelated"]]) {
@@ -38,7 +44,7 @@ it("finds a bare name from home in the conversation's working repositories and o
     await expect(readRecentChatFile(roots, unrelated, selected.path, 0, 64)).rejects.toMatchObject({ status: 404 });
     await expect(readRecentChatFile(roots, selected.recentRoot!, "../MatchPresentation.cs", 0, 64)).rejects.toMatchObject({ status: 400 });
   } finally {
-    vi.unstubAllEnvs();
+    fixture.home = undefined;
     await rm(scratch, { recursive: true, force: true });
   }
 });
