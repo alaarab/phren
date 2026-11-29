@@ -4,7 +4,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TurnQueue } from "./turn-queue.js";
-import { objects, type Json, type Target } from "./protocol.js";
+import { object, objects, type Json, type Target } from "./protocol.js";
 import { setTerminalProvider, terminalProvider } from "./terminal.js";
 
 const sessions: Record<string, string> = {
@@ -29,7 +29,7 @@ vi.mock("./schedule-watch.js", async importOriginal => {
 
 const { effectiveStatusRows, workspacesReader, OVERVIEW_ENRICH_BUDGET_MS } = await import("./server-routes.js");
 const { noteTurn } = await import("./turn-records.js");
-const { markSessionSeen } = await import("./session-seen.js");
+const { markSessionSeen, setSessionPin } = await import("./session-seen.js");
 const { TabActivityStore, tabActivityKey } = await import("./tab-activity.js");
 const { writeLaunchBrief } = await import("./launch-brief.js");
 const transcripts = await import("./transcripts.js");
@@ -407,6 +407,65 @@ describe("session rows on a computer with background work and dispatched workers
     expect(tabOf(await read(snapshot), "w1P:p2", snapshot)).not.toHaveProperty("seenCompletion");
     await markSessionSeen({ server: "default", pane: "w1P:p2", completion: completion.id }, { snapshot: async () => snapshot });
     expect(tabOf(await read(snapshot), "w1P:p2", snapshot).seenCompletion).toBe(completion.id);
+  });
+
+  it("uses the Herdr turn and shared labels even if its raw status still says done", async () => {
+    const snapshot = structuredClone(recorded);
+    const pane = objects(snapshot.panes).find(p => p.pane_id === "w1P:p2")!;
+    Object.assign(pane, { terminal_id: "t7", turn: 4, labels: { "herdr.seen": "4", "herdr.pinned": "1", unrelated: "private" } });
+    const row = tabOf(await read(snapshot), "w1P:p2", snapshot);
+    expect(row).toMatchObject({ turn: 4, labels: { "herdr.seen": "4", "herdr.pinned": "1" },
+      sharedPin: { pane: "w1P:p2", terminal: "t7", pinned: true }, seenCompletion: object(row.completion).id });
+    expect(row.labels).not.toHaveProperty("unrelated");
+
+    pane.turn = 5;
+    const next = tabOf(await read(snapshot), "w1P:p2", snapshot);
+    expect(object(next.completion).id).not.toBe(object(row.completion).id);
+    expect(next).not.toHaveProperty("seenCompletion");
+  });
+
+  it("reads the same tmux conversation mark after a pane move and rejects an older completion", async () => {
+    const snapshot = { ...structuredClone(recorded), kind: "tmux" } as Json;
+    const pane = objects(snapshot.panes).find(p => p.pane_id === "w1P:p2")!;
+    const deps = { snapshot: async () => snapshot };
+    const first = Date.parse("2026-10-31T10:00:00Z");
+    await turn("w1P:p2", String(pane.terminal_id), [["UserPromptSubmit", { at: first }], ["Stop", { at: first + 1_000 }]]);
+    const row = tabOf(await read(snapshot), "w1P:p2", snapshot);
+    const completion = object(row.completion).id;
+    expect(completion).toEqual(expect.stringMatching(/^tmux:/));
+    expect(row).not.toHaveProperty("sharedPin");
+    await markSessionSeen({ server: "default", pane: pane.pane_id, completion }, deps);
+    expect(tabOf(await read(snapshot), "w1P:p2", snapshot).seenCompletion).toBe(completion);
+
+    // The same conversation now runs in another pane. A fresh lifecycle
+    // record can reuse the sequence number, so the previous mark must differ.
+    const moved = objects(snapshot.panes).find(p => p.pane_id === "w1S:p1")!;
+    moved.agent = "claude";
+    sessions["w1S:p1"] = sessions["w1P:p2"];
+    try {
+      await turn("w1S:p1", String(moved.terminal_id), [["UserPromptSubmit", { at: first + 2_000 }], ["Stop", { at: first + 3_000 }]]);
+      const next = tabOf(await read(snapshot), "w1S:p1", snapshot);
+      const nextId = object(next.completion).id;
+      expect(nextId).not.toBe(completion);
+      expect(next.seenCompletion).toBe(completion);
+      await markSessionSeen({ server: "default", pane: moved.pane_id, completion: nextId }, deps);
+      await markSessionSeen({ server: "default", pane: pane.pane_id, completion, unread: true }, deps);
+      expect(tabOf(await read(snapshot), "w1S:p1", snapshot).seenCompletion).toBe(nextId);
+    } finally {
+      sessions["w1S:p1"] = "00000004-1111-4111-8111-111111111111";
+    }
+  });
+
+  it("shares a legacy Herdr pin and refuses to change it after the terminal is replaced", async () => {
+    const snapshot = structuredClone(recorded);
+    const pane = objects(snapshot.panes).find(p => p.pane_id === "w1P:p2")!;
+    const request = { server: "default", pane: pane.pane_id, terminal: pane.terminal_id };
+    const deps = { snapshot: async () => snapshot };
+    await setSessionPin({ ...request, pinned: true }, deps);
+    expect(tabOf(await read(snapshot), "w1P:p2", snapshot).sharedPin).toMatchObject({ pinned: true });
+    pane.terminal_id = "term_replacement";
+    await expect(setSessionPin({ ...request, pinned: false }, deps)).rejects.toThrow("Refresh the Herdr session");
+    expect(tabOf(await read(snapshot), "w1P:p2", snapshot).sharedPin).toMatchObject({ pinned: false });
   });
 
   it("shows a renamed session under its pane label, ahead of a dispatch label and the harness title", async () => {

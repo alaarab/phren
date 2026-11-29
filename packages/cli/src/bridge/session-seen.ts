@@ -3,14 +3,17 @@
 // written atomically, so the mark survives a Hook restart and every client
 // reads the same one. A session row carries it as `seenCompletion`; the phone
 // calls it unread while the row's own `completion.id` differs.
+import { createHash } from "node:crypto";
 import { lstat, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { snapshot } from "./herdr.js";
-import { atomicInPrivateDir, BridgeError, bridgeRoot, id, type Json, objects, serverName } from "./protocol.js";
+import { execProbe } from "./probe-processes.js";
+import { paneChatState, snapshot } from "./herdr.js";
+import { paneTurnRecord, turnCompletion } from "./session-activity.js";
+import { atomicInPrivateDir, BridgeError, bridgeRoot, id, type Json, object, objects, serverName } from "./protocol.js";
 
 const completion = z.string().min(1).max(256).refine(value => !/[\x00-\x1f\x7f]/.test(value));
-const seenSchema = z.object({ completion });
+const seenSchema = z.object({ completion, unread: z.literal(true).optional() });
 const MAX_SEEN_BYTES = 4_096;
 
 /** `{ server, pane, completion }` marks a finished turn seen; `unread: true`
@@ -23,14 +26,34 @@ export function seenPath(server: string, pane: string): string {
 }
 
 /** The completion a client last marked seen for `pane`, absent when none was. */
-export async function readSessionSeen(server: string, pane: string): Promise<string | undefined> {
+async function readMark(file: string): Promise<z.infer<typeof seenSchema> | undefined> {
   try {
-    const file = seenPath(server, pane);
     const info = await lstat(file);
     if (!info.isFile() || info.size > MAX_SEEN_BYTES) return undefined;
     const parsed = seenSchema.safeParse(JSON.parse(await readFile(file, "utf8")));
-    return parsed.success ? parsed.data.completion : undefined;
+    return parsed.success ? parsed.data : undefined;
   } catch { return undefined; }
+}
+
+function digest(value: string): string { return createHash("sha256").update(value).digest("hex"); }
+
+function conversationPath(completionId: string): string | undefined {
+  const match = /^tmux:([a-f0-9]{64}):[0-9]+:[0-9]+$/.exec(completionId);
+  return match && path.join(bridgeRoot(), "turns", "conversations", match[1] + ".json") || undefined;
+}
+
+export function tmuxCompletion(source: string, session: string, at: string, seq: number): string {
+  return `tmux:${digest(JSON.stringify([source, session]))}:${Date.parse(at)}:${seq}`;
+}
+
+export async function readSessionSeen(server: string, pane: string, current?: string, previousId?: string): Promise<string | undefined> {
+  const scoped = current && conversationPath(current);
+  if (scoped) {
+    const mark = await readMark(scoped);
+    if (mark !== undefined) return mark.unread ? undefined : mark.completion;
+  }
+  const legacy = (await readMark(seenPath(server, pane)))?.completion;
+  return legacy && legacy === previousId ? current : legacy ?? undefined;
 }
 
 /** Records `completion` as the pane's seen turn, or clears the mark when
@@ -40,7 +63,19 @@ let writes: Promise<unknown> = Promise.resolve();
 
 export function setSessionSeen(server: string, pane: string, completionId: string, unread = false): Promise<void> {
   const run = writes.then(async () => {
-    const file = seenPath(server, pane);
+    const scoped = conversationPath(completionId);
+    const file = scoped ?? seenPath(server, pane);
+    if (scoped) {
+      const previous = (await readMark(file))?.completion;
+      if (previous && unread && previous !== completionId) return;
+      if (previous) {
+        const [at, seq] = completionId.split(":").slice(-2).map(Number);
+        const [oldAt, oldSeq] = previous.split(":").slice(-2).map(Number);
+        if (oldAt > at || (oldAt === at && oldSeq > seq)) return;
+      }
+      await atomicInPrivateDir(file, { completion: completionId, ...(unread ? { unread: true } : {}) });
+      return;
+    }
     if (unread) {
       if (await readSessionSeen(server, pane) !== completionId) return;
       try { await unlink(file); } catch (error) {
@@ -65,7 +100,67 @@ export interface SeenDeps {
 export async function markSessionSeen(data: Json, deps: SeenDeps = { snapshot }): Promise<Json> {
   const { server, pane, completion: completionId, unread } = seenRequest.parse(data);
   const s = await deps.snapshot(server);
-  if (!objects(s.panes).some(value => value.pane_id === pane)) throw new BridgeError(404, "No pane with that id on this computer.");
-  await setSessionSeen(server, pane, completionId, unread === true);
+  const target = objects(s.panes).find(value => value.pane_id === pane);
+  if (!target) throw new BridgeError(404, "No pane with that id on this computer.");
+  if (completionId.startsWith("herdr:")) {
+    const state = herdrTurn(target);
+    if (state?.id === completionId) {
+      await setHerdrLabel(String(target.terminal_id), "herdr.seen", String(state.turn - (unread ? 1 : 0)));
+    }
+  } else if (conversationPath(completionId)) {
+    const chat = s.kind === "tmux" ? await paneChatState(server, target, { tokenWhenIdentified: false }) : undefined;
+    const record = typeof chat?.sessionId === "string" ? await paneTurnRecord(server, target, chat.sessionId) : undefined;
+    if (record?.stop && turnCompletion(record) && tmuxCompletion(record.source, record.session, record.stop.at, record.stop.seq) === completionId) {
+      await setSessionSeen(server, pane, completionId, unread === true);
+    }
+  } else {
+    await setSessionSeen(server, pane, completionId, unread === true);
+  }
+  return { ok: true };
+}
+
+
+const coreTerminal = /^(?:[A-Za-z0-9_.-]+\/)?t[0-9]+$/;
+
+export function herdrTurn(pane: Json): { id: string; turn: number; seen: boolean | undefined } | undefined {
+  if (typeof pane.terminal_id !== "string" || !coreTerminal.test(pane.terminal_id) || typeof pane.turn !== "number"
+    || !Number.isSafeInteger(pane.turn) || pane.turn < 1) return undefined;
+  const seen = object(pane.labels)["herdr.seen"];
+  return { id: `herdr:${digest(pane.terminal_id)}:${pane.turn}`, turn: pane.turn,
+    seen: typeof seen === "string" && /^\d+$/.test(seen) ? Number(seen) >= pane.turn : undefined };
+}
+
+async function setHerdrLabel(terminal: string, label: "herdr.seen" | "herdr.pinned", value: string): Promise<void> {
+  await execProbe("hc", ["label", terminal, `${label}=${value}`], { timeout: 3_000, maxBuffer: 16_384 })
+    .catch(() => { throw new BridgeError(503, "Herdr did not confirm the session update."); });
+}
+
+const pinRequest = z.object({ server: serverName, pane: id, terminal: z.string().min(1).max(200), pinned: z.boolean() });
+const pinPath = (server: string, terminal: string) =>
+  path.join(bridgeRoot(), "session-pins", digest(JSON.stringify([server, terminal])) + ".json");
+
+export async function sessionPin(server: string, pane: Json): Promise<Json | undefined> {
+  const terminal = pane.terminal_id;
+  if (typeof terminal !== "string" || !terminal || typeof pane.pane_id !== "string") return undefined;
+  const label = object(pane.labels)["herdr.pinned"];
+  const pinned = coreTerminal.test(terminal) ? typeof label === "string" && label.length > 0
+    : await lstat(pinPath(server, terminal)).then(info => info.isFile(), () => false);
+  return { pane: pane.pane_id, terminal, pinned };
+}
+
+export async function setSessionPin(data: Json, deps: SeenDeps = { snapshot }): Promise<Json> {
+  const { server, pane, terminal, pinned } = pinRequest.parse(data);
+  const current = await deps.snapshot(server);
+  const target = objects(current.panes).find(value => value.pane_id === pane && value.terminal_id === terminal && value.agent);
+  if (!target || current.kind === "tmux") throw new BridgeError(409, "Refresh the Herdr session before changing its pin.");
+  if (coreTerminal.test(terminal)) {
+    await setHerdrLabel(terminal, "herdr.pinned", pinned ? "1" : "");
+  } else if (pinned) {
+    await atomicInPrivateDir(pinPath(server, terminal), { pinned: true });
+  } else {
+    await unlink(pinPath(server, terminal)).catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    });
+  }
   return { ok: true };
 }

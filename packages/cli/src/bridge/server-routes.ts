@@ -60,9 +60,9 @@ import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
 import { availablePaneEvidence, childActivity, effectivePaneEvidence } from "./session-evidence.js";
-import { liveWork, markBackground, ownRecord, paneRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
-import { markSessionSeen, readSessionSeen } from "./session-seen.js";
-import { opencodeTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
+import { liveWork, markBackground, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
+import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletion } from "./session-seen.js";
+import { truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
 import { paneAccountField, paneChatState, panes, rpc, servers, snapshot, validateTarget, workspaceSnapshot } from "./herdr.js";
 import type { LaunchLimiter } from "./limits.js";
 import { locateProject } from "./locate.js";
@@ -287,15 +287,6 @@ export function selectedServer(url: URL): string {
  */
 export type WorkspacesReader = (server: string, s: Json, watchApprovals: boolean, live?: () => boolean) => Promise<Json>;
 
-/** The pane's turn record for its session row. OpenCode's plugin stamps its
- * turns per PID instead of writing a lifecycle record. */
-async function paneTurnRecord(server: string, pane: Json, session: string): Promise<TurnRecord | undefined> {
-  if (pane.agent !== "opencode") return paneRecord(server, pane, session);
-  if (typeof pane.terminal_id !== "string") return undefined;
-  const pids = (await terminalProvider().processes(server, String(pane.pane_id))).foregroundPids;
-  return ownRecord(await opencodeTurn(pids, pane.terminal_id, session), pane, "opencode", session);
-}
-
 export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "agentHooks" | "journal" | "tabActivity" | "contextUsage" | "turnQueue">): WorkspacesReader {
   const { modules, info, agentHooks, journal, tabActivity, contextUsage } = ctx;
   return async (server, s, watchApprovals, live) => {
@@ -360,9 +351,26 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
           if (status) tab.agentStatus = status;
         }
       }
-      const seen = pane ? await readSessionSeen(server, String(pane.pane_id)) : undefined;
+      const lifecycle = turnCompletion(record);
+      const native = s.kind !== "tmux" && pane && typeof session === "string" ? herdrTurn(pane) : undefined;
+      const completion = native
+        ? { ...lifecycle, id: native.id }
+        : lifecycle && record?.stop && s.kind === "tmux"
+          ? { ...lifecycle, id: tmuxCompletion(record.source, record.session, record.stop.at, record.stop.seq) }
+          : lifecycle;
+      const [legacySeen, pin] = pane ? await Promise.all([
+        readSessionSeen(server, String(pane.pane_id), completion?.id, lifecycle?.id),
+        s.kind === "tmux" ? undefined : sessionPin(server, pane),
+      ]) : [];
       if (expired) return;
-      const completion = turnCompletion(record);
+      const seen = native?.seen === undefined ? legacySeen : native.seen ? native.id : undefined;
+      if (pin) tab.sharedPin = pin;
+      if (native && pane) {
+        tab.turn = native.turn;
+        const labels = object(pane.labels);
+        tab.labels = Object.fromEntries(["herdr.seen", "herdr.pinned"].filter(key =>
+          typeof labels[key] === "string" && labels[key].length <= 256).map(key => [key, labels[key]]));
+      }
       if (completion) tab.completion = completion;
       if (seen) tab.seenCompletion = seen;
       const title = await recordTitle(record, { paneLabel: tab.paneLabel, harnessTitle: tab.title, tabLabel: tab.label, workspaceLabel: group.label, fallbackLabel: tab.label });
@@ -370,10 +378,10 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       tab.title = title;
       // Apply every row's small-file metadata before starting transcript reads.
       // A stalled lookup must not hide another row's completion or pane label.
-      if (completion && record && pane) recordEnrichment.push(async () => {
+      if (completion && lifecycle && record && pane) recordEnrichment.push(async () => {
         const file = await targetTranscriptPath({ server, pane: String(pane.pane_id), source: record.source, session: record.session });
         await refreshTranscript(file, record.source, record.session);
-        const entry = await completionEntry(file, record.source, record.prompt!.at, completion.at, record.stop);
+        const entry = await completionEntry(file, record.source, record.prompt!.at, lifecycle.at, record.stop);
         if (!expired && entry !== undefined) completion.entry = entry;
       });
       recordEnrichment.push(async () => {
@@ -1133,6 +1141,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = await renameSession(selectedServer(url), data);
         } else if (url.pathname === "/v1/sessions/seen") {
           result = await markSessionSeen(data);
+        } else if (url.pathname === "/v1/sessions/pin") {
+          result = await setSessionPin(data);
         } else if (url.pathname.startsWith("/v1/issues/")) {
           // Owner-only, owner-proof signed once the phone signs (owner-proof.ts). The
           // bodies are the MCP issue tools' schemas (issue-routes.ts).
