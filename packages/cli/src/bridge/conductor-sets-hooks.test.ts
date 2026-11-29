@@ -108,7 +108,16 @@ socket.on("close", () => process.exit(0));\n`, { mode: 0o700 });
     expect(sets[0].computers.some(row => row.hint)).toBe(false);
     if (machine.name === "Devbox") {
       const fixture = JSON.parse(await readFile(new URL("../../fixtures/conformance/sets-local-friendly-name.json", import.meta.url), "utf8"));
-      expect(result).toEqual(fixture);
+      // Each run generates its own host keys, so the fixture's fingerprint
+      // stands for any well-formed one on the two members this Hook dials.
+      const placeholder = "SHA256:765YMhftutZVgJrCj0klG67O7P0PQn3oCQ4pG9qcX1U";
+      const shown = structuredClone(result) as unknown as { sets: ComputerSet[] };
+      for (const row of shown.sets[0].computers) {
+        if (row.local) { expect(row.sshFingerprint).toBeUndefined(); continue; }
+        expect(row.sshFingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]{43}$/);
+        row.sshFingerprint = placeholder;
+      }
+      expect(shown).toEqual(fixture);
     }
     const env = envs[machines.indexOf(machine)];
     const output = await exec(process.execPath, [cli, "conductor", "sets"], { env, timeout: 25_000 });
