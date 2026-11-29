@@ -26,11 +26,11 @@ const projectParam = z.string().describe("Project name, optionally store-qualifi
 export function register(server: McpServer, ctx: McpContext): void {
   server.registerTool("dream_apply", {
     title: "◆ phren · dream apply",
-    description: "Apply or reject pending structured proposals from a stored dream, or explicitly resolve one conflicted proposal. Applying refuses missing or changed targets. Review-queue additions are outside decision tracking.",
+    description: "Apply or reject pending structured proposals from a stored dream, or explicitly resolve one conflicted proposal. Apply a truth promotion by itself only when the owner explicitly asks to pin it. Applying refuses missing or changed targets.",
     inputSchema: z.object({
       project: projectParam,
       runId: z.string(),
-      only: z.array(z.number().int().nonnegative()).optional().describe("Zero-based proposal indices. Omit for all pending proposals."),
+      only: z.array(z.number().int().nonnegative()).optional().describe("Zero-based proposal indices. Applying a truth promotion requires its single index and an explicit owner request to pin it."),
       reject: z.boolean().optional().describe("Reject the selected proposals."),
       resolve: z.enum(["applied", "rejected"]).optional().describe("Resolve opposing decisions for the single index in only. Records the chosen outcome after you reconcile the memory changes."),
       reason: z.string().optional().describe("Reason to record for rejection or conflict resolution."),

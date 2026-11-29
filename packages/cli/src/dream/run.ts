@@ -109,6 +109,7 @@ export interface ValidationContext {
   topics: Set<string>;
   phases: DreamPhase[];
   maxChanges: number;
+  mode?: DreamMode;
 }
 
 const str = (value: unknown, max = TEXT_MAX): string | undefined =>
@@ -212,6 +213,7 @@ export function validateChanges(rawChanges: unknown[], ctx: ValidationContext): 
     const drop = (reason: string) => dropped.push(sanitizeDream({ index, op, reason }));
     if (!KNOWN_OPS.includes(op as DreamOp)) return drop("unknown op");
     if (!allowed.has(op as DreamOp)) return drop("op not allowed by the enabled phases");
+    if (op === "promote_truth" && ctx.mode === "apply") return drop("pinning a truth requires explicit owner approval");
     const shaped = shapeChange(raw, ctx);
     if (typeof shaped === "string") return drop(shaped);
     if (!NO_EVIDENCE_OPS.includes(shaped.op) && !("evidence" in shaped && shaped.evidence.length)) return drop("no evidence");
@@ -325,7 +327,7 @@ export async function dream(project: string, opts: DreamOptions = {}): Promise<D
     }
 
     const phases = config.phases;
-    const prompt = buildDreamPrompt(inputs, { phases, maxChanges: config.maxChanges, now });
+    const prompt = buildDreamPrompt(inputs, { phases, maxChanges: config.maxChanges, mode, now });
     const cwd = inputs.repoDir ?? projectStoreDir(phrenPath, project);
     let reply: DreamRunnerResult;
     try {
@@ -344,7 +346,7 @@ export async function dream(project: string, opts: DreamOptions = {}): Promise<D
 
     const { changes, dropped } = validateChanges(parsed.value.changes, {
       fids: new Set(inputs.findings.map(f => f.fid)), truths: inputs.truths, topics: new Set(inputs.topics.map(t => t.slug)),
-      phases, maxChanges: config.maxChanges,
+      phases, maxChanges: config.maxChanges, mode,
     });
     const changeset: DreamChangeset = { ...changesetBase, changes, notes: redactSecretsForLog(parsed.value.notes).slice(0, 2_000) };
     if (dryRun) {

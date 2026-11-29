@@ -323,7 +323,7 @@ export async function tmuxSnapshot(server: string): Promise<Json> {
     const status = STATUS_RANK.find(value => statuses.includes(value)) ?? statuses[0];
     if (status) tab.agent_status = status;
   }
-  return { workspaces: [...workspaces.values()], tabs: [...tabs.values()], panes, agents,
+  return { kind: "tmux", workspaces: [...workspaces.values()], tabs: [...tabs.values()], panes, agents,
     ...(focused ? { focused_workspace_id: fromTmuxId(focused.session_id), focused_tab_id: fromTmuxId(focused.window_id), focused_pane_id: fromTmuxId(focused.pane_id) } : {}) };
 }
 

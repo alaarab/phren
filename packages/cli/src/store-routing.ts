@@ -62,7 +62,7 @@ export function resolveProject(
   phrenPath: string,
   input: string,
   profile?: string,
-  options: { subscribedOnly?: boolean } = {},
+  options: { subscribedOnly?: boolean; includeGlobal?: boolean } = {},
 ): ResolvedProject {
   const ref = input.trim();
   if (/^\.{1,2}[\\/]/.test(ref)) {
@@ -88,7 +88,7 @@ export function resolveProject(
       throw new Error(`${PhrenError.NOT_FOUND}: Store "${storeName}" not found. Available: ${available}`);
     }
 
-    const projectDir = findProjectInStore(store, projectName, profile, options.subscribedOnly);
+    const projectDir = findProjectInStore(store, projectName, profile, options);
     if (!projectDir) {
       throw new Error(`${PhrenError.NOT_FOUND}: Project "${projectName}" not found in store "${storeName}"`);
     }
@@ -99,7 +99,7 @@ export function resolveProject(
   // Bare project: scan all stores
   const matches: ResolvedProject[] = [];
   for (const store of stores) {
-    const projectDir = findProjectInStore(store, projectName, profile, options.subscribedOnly);
+    const projectDir = findProjectInStore(store, projectName, profile, options);
     if (projectDir) {
       matches.push({ store, projectName, projectDir });
     }
@@ -126,12 +126,15 @@ export function resolveProject(
 export function listAllProjects(
   phrenPath: string,
   profile?: string,
+  options: { includeGlobal?: boolean } = {},
 ): Array<{ store: StoreEntry; projectName: string; projectDir: string }> {
   const stores = resolveAllStores(phrenPath);
   const results: Array<{ store: StoreEntry; projectName: string; projectDir: string }> = [];
 
   for (const store of stores) {
     const dirs = getProjectDirs(store.path, store.role === "primary" ? profile : undefined);
+    const global = options.includeGlobal ? globalDirectory(store) : null;
+    if (global && !dirs.includes(global)) dirs.unshift(global);
     for (const dir of dirs) {
       const projectName = path.basename(dir);
       results.push({ store, projectName, projectDir: dir });
@@ -174,11 +177,12 @@ function findProjectInStore(
   store: StoreEntry,
   projectName: string,
   profile: string | undefined,
-  subscribedOnly = false,
+  options: { subscribedOnly?: boolean; includeGlobal?: boolean },
 ): string | null {
   if (!fs.existsSync(store.path)) return null;
+  if (projectName === "global" && options.includeGlobal) return globalDirectory(store);
 
-  const dirs = subscribedOnly && store.role !== "primary"
+  const dirs = options.subscribedOnly && store.role !== "primary"
     ? getStoreProjectDirs(store)
     : getProjectDirs(store.path, store.role === "primary" ? profile : undefined);
   for (const dir of dirs) {
@@ -186,4 +190,9 @@ function findProjectInStore(
   }
 
   return null;
+}
+
+function globalDirectory(store: StoreEntry): string | null {
+  const dir = safeProjectPath(store.path, "global");
+  return dir && fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : null;
 }

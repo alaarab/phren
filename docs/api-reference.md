@@ -1,6 +1,6 @@
 # MCP API Reference
 
-Phren exposes 81 MCP tools across 18 modules, through two presentation profiles. Runtime availability is controlled by the seven built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
+Phren exposes 82 MCP tools across 18 modules, through two presentation profiles. Runtime availability is controlled by the seven built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
 
 
 ## Core profile
@@ -11,7 +11,7 @@ Phren exposes 81 MCP tools across 18 modules, through two presentation profiles.
 | `get_memory_detail` | Fetch one memory entry in full | None |
 | `get_project_summary` | A project's summary and counts | None |
 | `add_finding` | Save a finding; `kind: "note"` saves a daily note instead | `add_note` |
-| `revise_finding` | `action`: supersede, retract, edit, remove, link, resolve_contradiction, pin, feedback | `supersede_finding`, `retract_finding`, `edit_finding`, `remove_finding`, `link_findings`, `resolve_contradiction`, `pin_memory`, `memory_feedback` |
+| `revise_finding` | `action`: supersede, retract, edit, remove, link, resolve_contradiction, pin, unpin, feedback | `supersede_finding`, `retract_finding`, `edit_finding`, `remove_finding`, `link_findings`, `resolve_contradiction`, `pin_memory`, `unpin_memory`, `memory_feedback` |
 | `list_issues` | List forge issues | None |
 | `get_issue` | Read one forge issue | None |
 | `session` | `action`: start, end, context, history | `session_start`, `session_end`, `session_context`, `session_history` |
@@ -1330,12 +1330,21 @@ Finding lifecycle and impact scoring notes:
 
 ### `pin_memory`
 
-Write a truth into truths.md, a high-confidence entry that never decays. Truths for the detected project are always prepended to hook-prompt context injection with priority second only to findings. Use `get_truths` to read all truths for a project.
+Pin a standing rule only when the owner explicitly asks to remember it permanently. Truths are injected every session and never decay. Use `add_finding` for other knowledge, including decisions, current policies and workarounds. The pin action rejects text that looks dated or temporary.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
-| `memory` | string | yes | Truth text. |
+| `memory` | string | yes | The standing rule the owner explicitly asked to remember permanently. |
+
+### `unpin_memory`
+
+Remove an exact truth from the project. In the core profile use `revise_finding(action: "unpin")`. To keep the text as a finding, save the finding before unpinning.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project` | string | yes | Project name. |
+| `memory` | string | yes | Exact truth text, with optional bullet prefix and pin-date annotation. |
 
 ### `get_truths`
 
@@ -1978,7 +1987,19 @@ is `{path, size, contentType, version}`, with a repository-relative path that
 can be passed to `/v1/files/range` with the same target/worktree. No file bytes
 or absolute server paths are returned. Hook advertises `fileResolution`.
 
-A chat client can add `matches=1` to receive `{matches: [...]}` with up to 12
+Hook also advertises `chatFileCandidates`. With `candidates=1`, the resolve
+route returns `{files, truncated}` and an empty list for a missing file.
+It tries the usual resolution first. A bare filename can also match files in
+recent Git checkouts from the selected conversation, and an absolute or
+`~/` reference can open a file at its exact path in one of those checkouts.
+Windows drive paths on WSL resolve through the drive's mount.
+Use `search=1` for a case-insensitive filename substring search. Results can
+include a checkout label and a `fileToken`. Pass that token with the returned
+path and the same session target to `/v1/files/range`. Tokens are scoped to
+the selected file and can expire. Requests without either lookup flag retain the single-file
+reply.
+
+A chat client can also add `matches=1` to receive `{matches: [...]}` with up to 12
 results. Exact hits in the pane's checkout still open directly. On a miss,
 Hook looks in the conversation's recent recorded working folders and their
 Git checkouts. Bare filenames can match tracked and unignored files below a
@@ -1988,6 +2009,7 @@ the pane's checkout includes `recentRoot`, the checkout path with forward
 slashes. Pass it along with the session target and relative `path` to
 `/v1/files/range`. Hook rechecks the checkout against that conversation before
 serving bytes. Explicit child and worktree lookups stay in the selected checkout.
+When both flags are set, `candidates=1` takes precedence.
 
 Pictures, audio and video (an `image/`, `audio/` or `video/` content type by
 extension) also resolve outside the repository when they are in a media root:

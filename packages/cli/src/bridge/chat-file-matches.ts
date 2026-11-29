@@ -1,7 +1,7 @@
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { normalizeFileReference, resolveFilePath } from "./file-resolve.js";
+import { normalizeFileReference, resolveFilePath, resolveRepositoryFile } from "./file-resolve.js";
 import { readFileRange } from "./file-range.js";
 import { git, gitRoot } from "./projects.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
@@ -68,7 +68,10 @@ export async function chatFileMatches(root: string | undefined, cwd: string, req
       matches.push({ ...match, recentRoot });
     };
     for (const folder of folders) {
-      try { add(await resolveFilePath(checkout, folder, requested, false)); }
+      try {
+        const match = await resolveRepositoryFile(checkout, folder, name);
+        if (match) add(match);
+      }
       catch (error) {
         if (!isStatus(error, 400, 403, 404)) throw error;
       }
@@ -81,7 +84,10 @@ export async function chatFileMatches(root: string | undefined, cwd: string, req
       const entries = await git(checkout, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
         "--", `:(${magic})**/${escaped}`);
       for (const entry of new Set(entries.split("\0").filter(Boolean))) {
-        try { add(await resolveFilePath(checkout, checkout, entry, false)); }
+        try {
+          const match = await resolveRepositoryFile(checkout, checkout, normalizeFileReference(entry));
+          if (match) add(match);
+        }
         catch (error) {
           if (!isStatus(error, 400, 403, 404)) throw error;
         }

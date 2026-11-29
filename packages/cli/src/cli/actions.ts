@@ -5,7 +5,9 @@ import {
   recordFeedback,
   flushEntryScores,
 } from "../shared/governance.js";
-import { upsertCanonical } from "../shared/content.js";
+import { unpinCanonical, upsertCanonical } from "../content/truths.js";
+import { resolveProject } from "../store-routing.js";
+import { permissionDeniedError } from "../governance/rbac.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
 import { logger } from "../logger.js";
 import { addFinding as addFindingCore } from "../core/finding.js";
@@ -67,7 +69,32 @@ export async function handlePinCanonical(project: string, memory: string) {
     process.exit(1);
   }
   const result = upsertCanonical(getPhrenPath(), project, memory);
-  console.log(result.ok ? result.data : result.error);
+  if (!result.ok) {
+    console.error(result.error);
+    process.exit(1);
+  }
+  console.log(result.data);
+}
+
+export async function handleUnpinCanonical(project: string, memory: string) {
+  if (!project || !memory) {
+    console.error('Usage: phren unpin <project> "<exact truth>"');
+    process.exit(1);
+  }
+  try {
+    const { store, projectName } = resolveProject(getPhrenPath(), project, undefined, { includeGlobal: true });
+    if (store.role === "readonly" || store.sync === "pull-only") {
+      throw new Error(`Store "${store.name}" is read-only.`);
+    }
+    const denied = permissionDeniedError(store.path, "remove_finding", projectName);
+    if (denied) throw new Error(denied);
+    const result = unpinCanonical(store.path, projectName, memory);
+    if (!result.ok) throw new Error(result.error);
+    console.log(result.data);
+  } catch (err) {
+    console.error(errorMessage(err));
+    process.exit(1);
+  }
 }
 
 export async function handleTruths(project: string) {
