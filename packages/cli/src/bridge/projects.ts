@@ -75,7 +75,7 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
   try {
     const [command, verb] = args;
     const reading = GIT_READS.has(command) || (command === "branch" && verb === "--show-current")
-      || (command === "config" && args.includes("--get")) || (command === "remote" && args.length === 1)
+      || (command === "config" && args.includes("--get")) || (command === "remote" && (args.length === 1 || (args.length === 2 && verb === "-v")))
       || (command === "hash-object" && !args.includes("-w"))
       || (command === "symbolic-ref" && !args.includes("--delete") && args.filter(arg => !arg.startsWith("-")).length === 2)
       || (command === "worktree" && verb === "list") || (command === "submodule" && verb === "status")

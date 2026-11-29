@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 
+- Paired CI reporters can send a failed step, test names, and a redacted log tail to the session that produced the change. The Hook waits for the session to become idle and exposes the failure as session card data for the phone. (#789)
 - `phren bridge busy` reports interactive agent activity and machine pressure for a runner on the same computer. (#788)
 - The Hook clears old, unused entries from allow-listed caches daily and when free disk space drops below 20 GiB. Housekeeping shows how many entries it removed and how much space the volume gained. (#975)
 

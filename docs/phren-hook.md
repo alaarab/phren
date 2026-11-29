@@ -253,7 +253,8 @@ second request on the channel.
 
 Enable the conductor module on the computer that runs the originating agent
 session. Its Hook advertises `capabilities.ciFailureHandoff: 1` on
-`GET /v1/health`. Pair Gitboy's dedicated `gitboy-ci` SSH key on that computer.
+`GET /v1/health`. Pair a dedicated reporting key with `--scope gitboy-ci` on
+that computer. Gitboy, GitHub and GitLab runners use the same request.
 Send one `POST /v1/ci/failures` over the `phren-hook v1 pipe` SSH command with
 `Content-Type: application/json`, an explicit byte `Content-Length` of at most
 65,536, and no query parameters. The SSH gateway authenticates the request and
@@ -271,9 +272,9 @@ adds the origin itself.
 }
 ```
 
-- Use the full `host/owner/repo` identity (up to 300 characters). For branch
-  matching, the Hook reads the checkout's `origin` and `gitboy` remotes. GitHub
-  names compare case-insensitively.
+- Use the full `host/namespace/repo` identity (up to 300 characters), including
+  any GitLab subgroups. For branch matching, the Hook compares the checkout's
+  fetch and push remotes. GitHub names compare case-insensitively.
 - Send exactly one of `commit` (40 or 64 hex digits) or `snapshotId` (up to
   200 letters, digits, dots, underscores, colons, or hyphens, starting
   with a letter or digit). These identify the tested change even if the
@@ -307,6 +308,8 @@ with the open chat's target over the owner connection. The response is
 Each entry carries the report fields plus `deliveryId`, `createdAt` (ISO 8601),
 and the current `state`. Use `deliveryId` as the card key. Refresh the list to
 discover new reports and update queued cards.
+The [session card fixture](../packages/cli/fixtures/conformance/ci-failure-cards.json)
+shows a response with a queued report.
 
 **Shared shapes.**
 

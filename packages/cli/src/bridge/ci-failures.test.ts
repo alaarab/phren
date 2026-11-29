@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import cards from "../../fixtures/conformance/ci-failure-cards.json";
 import { HandOffQueue } from "./hand-off-queue.js";
 import { findPane, paneIdentity, serversStrict, snapshot, validateTarget } from "./herdr.js";
 import { git } from "./projects.js";
@@ -70,6 +71,7 @@ describe("CI failure hand-off over the Hook API", () => {
   function openQueue() {
     return new HandOffQueue({
       root: path.join(root, "hand-offs"),
+      now: () => Date.parse(cards.failures[0].createdAt),
       validate: validateTarget,
       current: async address => {
         const pane = findPane({ panes }, address);
@@ -141,7 +143,7 @@ describe("CI failure hand-off over the Hook API", () => {
     queue = openQueue();
     handle = serve(queue);
     const card = { ...failure, logTail: "Assertion failed\nAuthorization: [redacted]", deliveryId: accepted.body.deliveryId };
-    expect(await call(handle, get(target))).toMatchObject({ status: 200, body: { failures: [{ ...card, state: "queued" }] } });
+    expect(await call(handle, get(target))).toEqual({ status: 200, body: cards });
     panes[0].agent_status = "idle";
     await queue.tick();
     expect(sent).toHaveLength(1);
@@ -154,6 +156,14 @@ describe("CI failure hand-off over the Hook API", () => {
     expect(await report(handle, failure)).toMatchObject({ status: 200, body: { deliveryId: accepted.body.deliveryId, state: "delivered", replayed: true } });
     expect(await call(handle, get(target))).toMatchObject({ body: { failures: [{ ...card, state: "delivered" }] } });
     expect(sent).toHaveLength(1);
+  });
+
+  it.each([
+    { name: "GitHub", repo: "GITHUB.COM/Example/Widgets" },
+    { name: "GitLab", repo: "gitlab.example/team/subgroup/widgets", url: "git@gitlab.example:team/subgroup/widgets.git" },
+  ])("matches $name checkout identities", async ({ repo, url }) => {
+    if (url) await git(String(panes[0].cwd), "remote", "add", "ci-upstream", url);
+    expect(await report(handle, { ...failure, repo })).toMatchObject({ status: 200, body: { state: "queued" } });
   });
 
   it("uses the attached session id for a snapshot and keeps the brief out of replacement conversations", async () => {

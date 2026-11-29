@@ -1,0 +1,17 @@
+{
+  "failures": [
+    {
+      "repo": "gitboy.example/Project/Widgets",
+      "branch": "fix/parser",
+      "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "step": "Unit tests",
+      "failedTests": [
+        "parses a type"
+      ],
+      "logTail": "Assertion failed\nAuthorization: [redacted]",
+      "deliveryId": "ci-0170df3279949e6613e0681364d0e0784bed8aff3da0877f2726582bbf37",
+      "state": "queued",
+      "createdAt": "2026-11-27T12:00:00.000Z"
+    }
+  ]
+}

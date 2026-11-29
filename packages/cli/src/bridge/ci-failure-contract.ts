@@ -6,9 +6,10 @@ export const CI_FAILURE_SCOPE = "gitboy-ci";
 export const CI_FAILURE_BODY_CAP = 64 * 1024;
 
 const line = (max: number) => z.string().min(1).max(max).refine(value => !/[\x00-\x1f\x7f]/.test(value));
+const repository = /^[a-z\d]+(?:[.-][a-z\d]+)*(?:\/(?!\.{1,2}(?:\/|$))[\w.-]+){2,}$/i;
 
 export const ciFailureSchema = z.object({
-  repo: z.string().max(300).regex(/^[a-zA-Z0-9.-]+\/[\w.-]+\/[\w.-]+$/),
+  repo: z.string().max(300).regex(repository),
   branch: line(250).optional(),
   commit: z.string().regex(/^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/).optional(),
   snapshotId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/).optional(),

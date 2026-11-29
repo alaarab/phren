@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { parseRepo } from "../forge/repositories.js";
-import { parseRemoteUrl } from "./git-hosts.js";
+import { kindFromDomain, parseRemoteUrl } from "./git-hosts.js";
 import { ciFailureSchema, type CiFailure } from "./ci-failure-contract.js";
 import type { HandOffQueue } from "./hand-off-queue.js";
 import { paneIdentity, serversStrict, snapshot } from "./herdr.js";
@@ -11,22 +11,24 @@ import { redactPeerHandoff } from "./peer-handoff.js";
 import { BridgeError, objects, provider, targetSchema, type Target } from "./protocol.js";
 
 function repositoryName(repo: string): string {
-  const normalized = parseRepo(repo);
-  return normalized.startsWith("github.com/") ? normalized.toLowerCase() : normalized;
+  const slash = repo.indexOf("/");
+  const domain = repo.slice(0, slash).toLowerCase();
+  const normalized = domain + repo.slice(slash).replace(/\.git$/i, "");
+  return kindFromDomain(domain) === "github" ? normalized.toLowerCase() : normalized;
 }
 
 async function matchesCheckout(cwd: string, report: CiFailure): Promise<boolean> {
-  const root = await gitRoot(cwd);
+  const directory = await realpath(cwd).catch(error => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+    throw error;
+  });
+  const root = directory && await gitRoot(directory);
   if (!root) return false;
   if ((await git(root, "branch", "--show-current")).trim() !== report.branch) return false;
-  const urls = await Promise.all(["origin", "gitboy"].map(remote =>
-    git(root, "config", "--get", `remote.${remote}.url`).catch(error => {
-      if (error instanceof BridgeError && error.details?.code === "git-failed" && error.details.exitCode === "1") return "";
-      throw error;
-    })));
-  return urls.some(url => {
-    if (!parseRemoteUrl(url)) return false;
-    try { return repositoryName(url) === report.repo; } catch { return false; }
+  return (await git(root, "remote", "-v")).split("\n").some(line => {
+    const url = /^[^\t]+\t(.+) \((?:fetch|push)\)$/.exec(line)?.[1];
+    const remote = url && parseRemoteUrl(url);
+    return !!remote && repositoryName(`${remote.domain}/${remote.path}`) === report.repo;
   });
 }
 
@@ -57,14 +59,12 @@ async function resolveTarget(report: CiFailure): Promise<Target> {
   return matches[0];
 }
 
-const redact = (value: string) => redactPeerHandoff(stripVTControlCharacters(value.replace(/\r\n?/g, "\n")));
+const redact = (value: string) => redactPeerHandoff(stripVTControlCharacters(value.replace(/\r\n?/g, "\n"))).replace(/[\x80-\x9f]/g, "");
 
 export async function receiveCiFailure(queue: HandOffQueue, input: unknown) {
   const parsed = ciFailureSchema.parse(input);
-  let repo: string;
-  try { repo = repositoryName(parsed.repo); } catch { throw new BridgeError(400, "Invalid CI repository."); }
   const report = ciFailureSchema.parse({
-    ...parsed, repo, step: redact(parsed.step), failedTests: parsed.failedTests.map(redact), logTail: redact(parsed.logTail),
+    ...parsed, repo: repositoryName(parsed.repo), step: redact(parsed.step), failedTests: parsed.failedTests.map(redact), logTail: redact(parsed.logTail),
     ...(parsed.commit ? { commit: parsed.commit.toLowerCase() } : {}),
   });
   const deliveryId = `ci-${createHash("sha256").update(JSON.stringify(report)).digest("hex").slice(0, 60)}`;
