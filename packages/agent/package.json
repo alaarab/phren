@@ -1,6 +1,6 @@
 {
   "name": "@phren/agent",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "phren's coding agent: starts every session knowing your project's memory and decisions",
   "type": "module",
   "bin": {
