@@ -24,16 +24,19 @@ export async function recentFileRepositories(folders: string[]): Promise<Map<str
   const roots = new Map<string, string[]>();
   const unique = [...new Set(folders.filter(folder => path.isAbsolute(folder)))].slice(0, 16);
   const canonical = await Promise.all(unique.map(folder => realpath(folder).catch(() => undefined)));
-  for (const folder of new Set(canonical)) {
+  for (const [index, recorded] of unique.entries()) {
+    const folder = canonical[index];
     if (!folder || folder === home) continue;
     const root = await gitRoot(folder).catch(() => undefined);
     if (!root) continue;
     const relativeHome = path.relative(root, home);
     // A home-directory dotfiles repository (or a drive root) must not grant cross-repository reads.
     if (!path.isAbsolute(relativeHome) && relativeHome !== ".." && !relativeHome.startsWith(".." + path.sep)) continue;
+    // Keep the recorded cwd spelling for absolute aliases such as macOS /var.
+    // The checkout still uses its canonical path for all reads.
     const previous = roots.get(root);
-    if (previous) previous.push(folder);
-    else if (roots.size < MAX_REPOS) roots.set(root, [folder]);
+    if (previous) previous.push(recorded);
+    else if (roots.size < MAX_REPOS) roots.set(root, [recorded]);
   }
   return roots;
 }
@@ -59,8 +62,9 @@ export async function chatFileMatches(root: string | undefined, cwd: string, req
     const seen = new Set<string>();
     const recentRoot = checkout === root ? undefined : wireRoot(checkout);
     const add = (match: Match) => {
-      if (seen.has(match.path) || matches.length >= MAX_MATCHES) return;
-      seen.add(match.path);
+      const key = process.platform === "win32" ? match.path.toLowerCase() : match.path;
+      if (seen.has(key) || matches.length >= MAX_MATCHES) return;
+      seen.add(key);
       matches.push({ ...match, recentRoot });
     };
     for (const folder of folders) {
