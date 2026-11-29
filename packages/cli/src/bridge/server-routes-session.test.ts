@@ -412,10 +412,10 @@ describe("session rows on a computer with background work and dispatched workers
   it("uses the Herdr turn and shared labels even if its raw status still says done", async () => {
     const snapshot = structuredClone(recorded);
     const pane = objects(snapshot.panes).find(p => p.pane_id === "w1P:p2")!;
-    Object.assign(pane, { terminal_id: "t7", turn: 4, labels: { "herdr.seen": "4", "herdr.pinned": "1", unrelated: "private" } });
+    Object.assign(pane, { terminal_id: "desk/t1b", turn: 4, labels: { "herdr.seen": "4", "herdr.pinned": "1", unrelated: "private" } });
     const row = tabOf(await read(snapshot), "w1P:p2", snapshot);
     expect(row).toMatchObject({ turn: 4, labels: { "herdr.seen": "4", "herdr.pinned": "1" },
-      sharedPin: { pane: "w1P:p2", terminal: "t7", pinned: true }, seenCompletion: object(row.completion).id });
+      sharedPin: { pane: "w1P:p2", terminal: "desk/t1b", pinned: true }, seenCompletion: object(row.completion).id });
     expect(row.labels).not.toHaveProperty("unrelated");
 
     pane.turn = 5;

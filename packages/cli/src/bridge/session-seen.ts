@@ -120,13 +120,20 @@ export async function markSessionSeen(data: Json, deps: SeenDeps = { snapshot })
 }
 
 
-const coreTerminal = /^(?:[A-Za-z0-9_.-]+\/)?t[0-9]+$/;
+// Herdr Core addresses use a 30-symbol alphabet after the first digit.
+const coreTerminal = /^(?:[A-Za-z0-9_.-]+\/)?t[1-9][0-9bcdfghjkmnpqrstvwxyz]*$/;
+
+function coreAddress(pane: Json): string | undefined {
+  return typeof pane.terminal_id === "string" && coreTerminal.test(pane.terminal_id)
+    && typeof pane.turn === "number" && Number.isSafeInteger(pane.turn) && pane.turn >= 0
+    ? pane.terminal_id : undefined;
+}
 
 export function herdrTurn(pane: Json): { id: string; turn: number; seen: boolean | undefined } | undefined {
-  if (typeof pane.terminal_id !== "string" || !coreTerminal.test(pane.terminal_id) || typeof pane.turn !== "number"
-    || !Number.isSafeInteger(pane.turn) || pane.turn < 1) return undefined;
+  const terminal = coreAddress(pane);
+  if (!terminal || typeof pane.turn !== "number" || pane.turn < 1) return undefined;
   const seen = object(pane.labels)["herdr.seen"];
-  return { id: `herdr:${digest(pane.terminal_id)}:${pane.turn}`, turn: pane.turn,
+  return { id: `herdr:${digest(terminal)}:${pane.turn}`, turn: pane.turn,
     seen: typeof seen === "string" && /^\d+$/.test(seen) ? Number(seen) >= pane.turn : undefined };
 }
 
@@ -143,7 +150,7 @@ export async function sessionPin(server: string, pane: Json): Promise<Json | und
   const terminal = pane.terminal_id;
   if (typeof terminal !== "string" || !terminal || typeof pane.pane_id !== "string") return undefined;
   const label = object(pane.labels)["herdr.pinned"];
-  const pinned = coreTerminal.test(terminal) ? typeof label === "string" && label.length > 0
+  const pinned = coreAddress(pane) ? typeof label === "string" && label.length > 0
     : await lstat(pinPath(server, terminal)).then(info => info.isFile(), () => false);
   return { pane: pane.pane_id, terminal, pinned };
 }
@@ -153,7 +160,7 @@ export async function setSessionPin(data: Json, deps: SeenDeps = { snapshot }): 
   const current = await deps.snapshot(server);
   const target = objects(current.panes).find(value => value.pane_id === pane && value.terminal_id === terminal && value.agent);
   if (!target || current.kind === "tmux") throw new BridgeError(409, "Refresh the Herdr session before changing its pin.");
-  if (coreTerminal.test(terminal)) {
+  if (coreAddress(target)) {
     await setHerdrLabel(terminal, "herdr.pinned", pinned ? "1" : "");
   } else if (pinned) {
     await atomicInPrivateDir(pinPath(server, terminal), { pinned: true });
