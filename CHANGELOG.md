@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-11-29
+
 ### Fixed
 
 - `GET /v1/sets` sends each linked computer's pinned SSH host key fingerprint (`sshFingerprint`), also while that computer is off. A phone that saved the same computer under another name can now recognise it instead of listing it a second time as "Not on this phone".
