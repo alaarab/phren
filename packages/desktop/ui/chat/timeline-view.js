@@ -1419,6 +1419,17 @@ export function createTimelineView(container, ctx = {}) {
     // The pane's own render asks before and after drawing: a prompt jump in flight is not "at the bottom".
     scrollToBottom: () => { if (!detached) scrollToBottom(); },
     isAtBottom: () => !detached && isAtBottom(),
+    showsMessage(id) {
+      const viewport = scroll.getBoundingClientRect();
+      return (lastPreparation?.entries ?? []).some((entry, index) => {
+        if (!entry.messages.some(message => message.id === id)) return false;
+        const row = rows.get(entry.id || entry.placeholderIdentifier || `row:${index}`)?.el;
+        if (row?.parentNode !== column) return false;
+        const rect = row.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom > Math.max(viewport.top, 0)
+          && rect.top < Math.min(viewport.bottom, window.innerHeight);
+      });
+    },
     /** Earlier turns are behind the fold (find searches only what is drawn). */
     isFolded: () => foldHidden,
     onScrollTop(fn) { onTop.push(fn); },

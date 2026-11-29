@@ -167,8 +167,15 @@ export function openChat(el, computerName, child, opts = {}) {
   header.append(ring, dot, title, mutedBell, sub, moreWrap, trailing);
 
   const handoffs = node("div", "chat-handoffs");
-  const updateOverview = (row) => renderHandoffLinks(handoffs, computerName, row);
-  updateOverview(child);
+  let overviewRow = child;
+  let seenFrame = 0;
+  let sentCompletion;
+  const updateOverview = (row) => {
+    overviewRow = row;
+    renderHandoffLinks(handoffs, computerName, row);
+    checkSeen();
+  };
+  renderHandoffLinks(handoffs, computerName, child);
   const notice = node("div", "chat-notice");
 
   // ---- interaction cards ----
@@ -330,6 +337,23 @@ export function openChat(el, computerName, child, opts = {}) {
     composer.setBackground(composerJobs());
     if (stick) timeline.scrollToBottom();
     if (history.messages.length > 0) markRendered();
+    checkSeen();
+  }
+
+  function checkSeen() {
+    if (closed || seenFrame || !overviewRow?.completion?.entry) return;
+    seenFrame = requestAnimationFrame(() => {
+      seenFrame = 0;
+      const { completion, seenCompletion, target: live } = overviewRow ?? {};
+      if (closed || !completion?.entry || completion.id === seenCompletion || completion.id === sentCompletion
+        || !document.hasFocus() || document.hidden || !isShown(el) || history.hasNewer
+        || !target.session || live?.session !== target.session || live?.pane !== target.pane
+        || live?.source !== target.source || live?.server !== target.server || !timeline.showsMessage(completion.entry)) return;
+      sentCompletion = completion.id;
+      void hookPost(computerName, "/v1/sessions/seen", {
+        server: target.server, pane: target.pane, completion: completion.id,
+      }).catch(() => { /* The sidebar still offers Mark seen. */ });
+    });
   }
 
   // click -> first transcript paint, as a performance measure (read it with
@@ -1094,7 +1118,11 @@ export function openChat(el, computerName, child, opts = {}) {
   if (prefetched) history.receive(prefetched);
   render();
 
+  el.addEventListener("scroll", checkSeen, true);
+  window.addEventListener("focus", checkSeen);
+  document.addEventListener("visibilitychange", checkSeen);
   const stopWatchingShown = watchShown(el, () => {
+    checkSeen();
     if (!subagentsSkipped) return;
     subagentsSkipped = false;
     maybeFetchSubagents(true);
@@ -1110,6 +1138,10 @@ export function openChat(el, computerName, child, opts = {}) {
     focus() { composer.focus(); },
     close() {
       closed = true;
+      if (seenFrame) cancelAnimationFrame(seenFrame);
+      el.removeEventListener("scroll", checkSeen, true);
+      window.removeEventListener("focus", checkSeen);
+      document.removeEventListener("visibilitychange", checkSeen);
       paneAbort.abort();
       find.destroy();
       closeMenu();
