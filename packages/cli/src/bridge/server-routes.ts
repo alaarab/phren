@@ -551,19 +551,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         if (request.method === "GET") await ctx.succession.authorize(z.string().uuid().parse(url.searchParams.get("id")), requestPeer(request));
       }
       const memoryRoute = PROJECT_MEMORY_ROUTE.exec(url.pathname);
-      if (url.pathname === CI_FAILURE_PATH) {
-        if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
-        if (request.method === "POST") {
-          if (request.headers["x-phren-origin"] !== CI_FAILURE_SCOPE) throw new BridgeError(403, "A CI reporting key is required.");
-          if (url.search) throw new BridgeError(400, "This route takes no query.");
-          result = await receiveCiFailure(ctx.handOffs, await body(request, CI_FAILURE_BODY_CAP));
-        } else if (request.method === "GET") {
-          if (!ownerRequest(request, {})) throw new BridgeError(403, "Only the owner can read session CI failures.");
-          const target = targetFromURL(url);
-          await validateTarget(target);
-          result = await ctx.handOffs.ciFailures(target);
-        } else throw new BridgeError(405, "Unsupported request method.");
-      } else if (memoryRoute) {
+      if (memoryRoute) {
         const [, project, route] = memoryRoute;
         if (request.method !== (route === "findings" ? "POST" : "GET")) throw new BridgeError(405, "Unsupported request method.");
         if (!modules.has("memory")) throw new BridgeError(404, disabledHint("memory"));
@@ -908,6 +896,14 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             result = { candidates }; break;
           }
           case "/v1/projects/repos": result = { repos: await candidateRepos(await journal.recent()) }; break;
+          case "/v1/ci/failures": {
+            if (!ownerRequest(request, {})) throw new BridgeError(403, "Only the owner can read session CI failures.");
+            if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
+            const target = targetFromURL(url);
+            await validateTarget(target);
+            result = await ctx.handOffs.ciFailures(target);
+            break;
+          }
           case "/v1/workspaces": {
             const server = selectedServer(url);
             result = muxReplyForClient(await readWorkspaces(server, await snapshot(server), url.searchParams.get("watchApprovals") === "1"), typedMuxRequest(url));
@@ -1009,7 +1005,13 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           default: throw new BridgeError(404, "Unknown Phren Hook route.");
         }
       } else if (request.method === "POST") {
-        const data = await body(request, url.pathname === "/v1/schedules/events" ? SCHEDULE_EVENT_BODY_CAP : undefined);
+        let bodyCap: number | undefined;
+        if (url.pathname === CI_FAILURE_PATH) {
+          if (request.headers["x-phren-origin"] !== CI_FAILURE_SCOPE) throw new BridgeError(403, "A CI reporting key is required.");
+          if (url.search) throw new BridgeError(400, "This route takes no query.");
+          bodyCap = CI_FAILURE_BODY_CAP;
+        } else if (url.pathname === "/v1/schedules/events") bodyCap = SCHEDULE_EVENT_BODY_CAP;
+        const data = await body(request, bodyCap);
         await ownerProof.check(request, url.pathname, data, bodyDigests.get(request), () => agentHooks.ownerConfirms.confirm(request.method ?? "POST", url.pathname, data, new Promise<void>(done => response.once("close", () => done()))));
         if (url.pathname.startsWith("/v1/conductor/move/")) await ctx.succession!.authorize(z.string().uuid().parse(data.id), requestPeer(request), url.pathname.endsWith("/prepare") ? z.string().uuid().parse(data.originId) : undefined);
         const executeConductor: ConductorExecutor = async (action, payload, origin, remote = false) => {
@@ -1217,6 +1219,9 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = await cancelDispatch(data);
         } else if (url.pathname === "/v1/dispatch/close-self") {
           result = await closeOwnPane(data, undefined, ctx.handOffs);
+        } else if (url.pathname === "/v1/ci/failures") {
+          if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
+          result = await receiveCiFailure(ctx.handOffs, data);
         } else if (url.pathname === "/v1/hand-off") {
           const forwarded = request.headers?.["x-phren-origin"] === "peer" && typeof data.deliveryId === "string" && /^handoff-notice-[a-f0-9]{40}$/.test(data.deliveryId)
             ? await ctx.succession?.forward(data.target, z.string().max(32768).parse(data.text), data.deliveryId) : undefined;
