@@ -450,6 +450,13 @@ text are registered with the phone's notification center. Failed-worker
 dismissals and view preferences also stay on that device. These do not add
 files to the synced store or require a notification relay.
 
+### Conductor hand-offs
+
+CI submission registration creates the private `<bridge>/ci-handoff.key`
+(mode 0600). The Hook signs short-lived submission tokens and verifies scoped
+Gitboy gateway requests with this key. Gitboy keeps the opaque token with the
+run attempt. The Hook saves redacted CI reports in the hand-off queue.
+
 Conductor hand-offs retain private `<bridge>/hand-offs/<deliveryId>.json`
 records (prompt, target, terminal binding and outcome) for restart recovery
 and deduplication. Settled records are pruned after 7 days and the directory

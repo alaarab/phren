@@ -172,8 +172,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const settingsSwitcher = new SettingsSwitcher(agentHooks);
   const permissionModeSwitcher = new PermissionModeSwitcher(agentHooks);
   const sideQuestions = new SideQuestions();
-  const sendPrompt = async (target: Target, text: string, deliveryId: string, typing: () => Promise<void>) => await paneRouteOnce({ agentHooks, modelSwitcher, settingsSwitcher, permissionModeSwitcher, codexQuestions, sideQuestions },
-    new URL("http://phren.local/v1/prompt"), { target, text, deliveryId, hookQueued: true }, {} as never, typing) as Record<string, unknown>;
+  const sendPrompt = async (target: Target, text: string, deliveryId: string, typing: () => Promise<void>, sessionTerminal?: string) => await paneRouteOnce({ agentHooks, modelSwitcher, settingsSwitcher, permissionModeSwitcher, codexQuestions, sideQuestions },
+    new URL("http://phren.local/v1/prompt"), { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, sessionTerminal) as Record<string, unknown>;
   const turnQueue = new TurnQueue(path.join(root, "turn-queue.json"), {
     current: turnQueuePaneReader(agentHooks),
     holding: (target, exceptId) => agentHooks.deliveries.holding(target, exceptId),

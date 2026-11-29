@@ -41,7 +41,9 @@ only `phren-hook v1 pipe`, reads one request, admits only that scope's routes
 write: `POST /v1/projects/<project>/findings`; CI: `POST /v1/ci/failures`),
 validates path, query and body against the route contracts, and
 sends the Hook a request it builds itself; everything else gets an HTTP error
-written by the gateway and never reaches `hook.sock`. See
+written by the gateway and never reaches `hook.sock`. The CI forced command
+includes the paired key fingerprint and signs the rebuilt request. A CI
+submission token also binds the change to the original conversation. See
 [phren-hook.md](../../../../docs/phren-hook.md#gitboy-read-only-memory).
 
 Server names use `^(?!\.\.?$)[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$` and are encoded

@@ -32,7 +32,7 @@ export const peerForcedCommand = 'command="sh ~/.local/share/phren/bridge/dispat
 export const forcedCommand = 'command="sh ~/.local/share/phren/bridge/dispatch"';
 /** A scoped key's forced command. A separate script, so a key added before
  * the Hook can serve its scope fails closed instead of reaching `dispatch`. */
-export const scopedForcedCommand = (scope: GatewayScope) => `command="sh ~/.local/share/phren/bridge/dispatch-scoped ${scope}"`;
+export const scopedForcedCommand = (scope: GatewayScope | `gitboy-ci:${string}`) => `command="sh ~/.local/share/phren/bridge/dispatch-scoped ${scope}"`;
 function keyOptions(line: string): { options: string[]; rest: string } | undefined {
   const options: string[] = [];
   let quoted = false, start = 0;

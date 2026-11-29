@@ -9,9 +9,11 @@
         "parses a type"
       ],
       "logTail": "Assertion failed\nAuthorization: [redacted]",
-      "deliveryId": "ci-0170df3279949e6613e0681364d0e0784bed8aff3da0877f2726582bbf37",
+      "deliveryId": "ci-d1e263ff234cc3ee02e8f738c981a2f8264b02fec82535d07075ad31198e",
       "state": "queued",
-      "createdAt": "2026-11-27T12:00:00.000Z"
+      "createdAt": "2026-11-27T12:00:00.000Z",
+      "sessionId": "aaaaaaaa-1111-4111-8111-111111111111",
+      "eventId": "attempt-7.unit"
     }
   ]
 }

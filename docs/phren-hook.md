@@ -194,7 +194,7 @@ Each adds one line to `~/.ssh/authorized_keys`:
 ```
 restrict,command="sh ~/.local/share/phren/bridge/dispatch-scoped gitboy-read" ssh-ed25519 AAAA… phren-gitboy
 restrict,command="sh ~/.local/share/phren/bridge/dispatch-scoped gitboy-write" ssh-ed25519 AAAA… phren-gitboy-write
-restrict,command="sh ~/.local/share/phren/bridge/dispatch-scoped gitboy-ci" ssh-ed25519 AAAA… phren-gitboy-ci
+restrict,command="sh ~/.local/share/phren/bridge/dispatch-scoped gitboy-ci:<reporter-id>" ssh-ed25519 AAAA… phren-gitboy-ci
 ```
 
 and prints the SSH user, this computer's host key fingerprint (pin it in gitboy)
@@ -252,63 +252,92 @@ second request on the channel.
 ### CI failure hand-off
 
 Enable the conductor module on the computer that runs the originating agent
-session. Its Hook advertises `capabilities.ciFailureHandoff: 1` on
-`GET /v1/health`. Pair a dedicated reporting key with `--scope gitboy-ci` on
-that computer. Gitboy, GitHub and GitLab runners use the same request.
-Send one `POST /v1/ci/failures` over the `phren-hook v1 pipe` SSH command with
-`Content-Type: application/json`, an explicit byte `Content-Length` of at most
-65,536, and no query parameters. The SSH gateway authenticates the request and
-adds the origin itself.
+session. The Hook advertises `capabilities.ciFailureHandoff: 2` on
+`GET /v1/health`.
+
+**At submission.** Pair a dedicated `gitboy-ci` SSH key on the originating
+computer. Pairing prints the reporter ID, the lowercase hex SHA-256 of that
+key's SSH public-key blob. If you already paired the old `gitboy-ci` forced
+command without a reporter ID, remove that authorized key entry and pair it
+again. Before submitting each run attempt, call this command in the submitting
+agent's terminal pane:
+
+```sh
+phren bridge ci-origin <reporter-id> gitboy.example/team/widgets --attempt run-42-attempt-2 --commit <full-sha> --branch fix/parser
+```
+
+Choose a unique attempt ID before submission. It accepts 1–100 letters,
+digits, underscores, or hyphens and starts with a letter or digit. For a
+snapshot use `--snapshot <id>` in place of `--commit`. Capture the
+command's JSON `{originToken}` into the private run metadata. Treat it as a
+credential and keep it out of logs and public CI metadata. Use a fresh token
+per run attempt and the same token for all failed steps and retries of that
+attempt. The token is the Hook-signed submission record. It expires seven
+days after issuance and binds the paired reporter, attempt ID, repository, change, branch
+if supplied, and original conversation and terminal.
+
+**Report a failure.** Over that paired key, use the same
+`phren-hook v1 pipe` command with one `POST /v1/ci/failures` and no query
+parameters. Send `Content-Type: application/json` and an explicit byte
+`Content-Length` of at most 65,536. The scoped gateway adds proof over the
+request itself. The raw owner pipe and the other scoped keys cannot submit a
+report. Gitboy does not send any `X-Phren-*` headers.
 
 ```json
 {
   "repo": "gitboy.example/team/widgets",
   "branch": "fix/parser",
   "commit": "dd0c4367fa1400a5948fcf9cc7e70e536ad17e8a",
+  "eventId": "run-42-attempt-2.unit",
+  "originToken": "<opaque token from ci-origin>",
   "step": "Unit tests",
   "failedTests": ["parser handles empty input"],
-  "logTail": "AssertionError: expected an empty list",
-  "sessionId": "aaaaaaaa-1111-4111-8111-111111111111"
+  "logTail": "AssertionError: expected an empty list"
 }
 ```
 
-- Use the full `host/namespace/repo` identity (up to 300 characters), including
-  any GitLab subgroups. For branch matching, the Hook compares the checkout's
-  fetch and push remotes. GitHub names compare case-insensitively.
-- Send exactly one of `commit` (40 or 64 hex digits) or `snapshotId` (up to
-  200 letters, digits, dots, underscores, colons, or hyphens, starting
-  with a letter or digit). These identify the tested change even if the
-  checkout's HEAD has advanced.
-- Send the branch (up to 250 characters) if no `sessionId` was attached when
-  submitting the run. The Hook matches the repository and current branch of
-  a live session on this computer. If the run carries an originating session
-  ID (a UUID or `ses_` followed by 1–64 alphanumeric characters), the Hook
-  matches that exact conversation even if its checkout or branch changed.
+- Use the full `host/namespace/repo` (up to 300 characters), including any
+  GitLab subgroups. GitHub repository names compare case-insensitively. Send exactly one of
+  `commit` (40 or 64 hex digits) or `snapshotId`, and the same optional
+  `branch` (up to 250 characters) as at submission. The optional
+  `sessionId` is checked against the signed origin when supplied.
+- `eventId` is required and identifies one failed step of one run attempt.
+  Start it with the registered attempt ID and a dot (for example
+  `run-42-attempt-2.unit`). Use a nonempty suffix per failed step and keep
+  the full ID stable for retries. Both `eventId` and `snapshotId` accept 1–200 characters
+  from letters, digits, dots, underscores, colons, and hyphens, starting
+  with a letter or digit.
 - `step` and each failed test name are single lines of 1–200 characters. Send
-  at most 40 failed test names, or `[]` for a failure outside a test. Keep
-  `logTail` to 12,000 characters and the compact encoded report to 24 KiB.
-  Remove secrets before sending. The Hook strips terminal control sequences
-  and redacts recognizable credentials from diagnostic text before saving it.
+  up to 40 failed test names, or `[]` for failures outside a test. Keep
+  `logTail` to 12,000 characters and compact JSON excluding `originToken` to
+  24 KiB. Remove secrets before sending. The Hook redacts recognizable
+  credentials and strips terminal sequences before trimming for storage.
 
-An accepted report returns HTTP 200 with `{deliveryId,state}`. The existing
-durable hand-off queue waits for the conversation to accept a prompt and keeps
-the report bound to that conversation. Retry the same report for the same
-delivery ID and current state with `replayed: true`. States are `queued`,
-`delivered`, `uncertain`, and `failed`. A failed or uncertain result can still
-settle as delivered if the agent acknowledges the prompt. A missing session
-returns 404 (`ci-session-not-found`), and an ambiguous match returns 409
-(`ci-session-ambiguous`). A queue holding 32 pending CI reports returns 429
-(`ci-queue-full`) for new reports. Delivery and retry records share the
-hand-off queue's seven-day retention and size cap for settled records.
+HTTP 200 returns `{deliveryId,state}`. Resend the same report and token with
+the same `eventId` to get the same `deliveryId`, its current state and
+`replayed: true`. Reusing an event ID with different content returns 409
+(`ci-event-conflict`). An invalid or mismatched origin returns 403. An
+origin whose conversation or terminal is gone returns 404
+(`ci-session-not-found`). A queue with 32 pending CI reports returns 429
+(`ci-queue-full`). Settled receipts share the hand-off queue's seven-day
+retention and size cap. Retries also need a token within its seven-day
+submission window.
+
+States are `queued`, `delivered`, `uncertain`, or `failed`. Reports wait
+for the original conversation to become available. Delivery uses a
+session-addressed Codex app-server or served OpenCode connection. A session
+without a supported connection can still have a card, but its prompt delivery
+fails so the Hook never pastes CI diagnostics into a replacement conversation.
+An uncertain result can settle when the originating conversation acknowledges it.
 
 **Phone session card data.** When `ciFailureHandoff` is present, the owner app
 can fetch `GET /v1/ci/failures?server=…&workspace=…&tab=…&pane=…&source=…&session=…`
 with the open chat's target over the owner connection. The response is
 `{failures:[…]}` with up to 20 reports for that conversation, newest first.
-Each entry carries the report fields plus `deliveryId`, `createdAt` (ISO 8601),
-and the current `state`. Use `deliveryId` as the card key. Refresh the list to
-discover new reports and update queued cards.
-The [session card fixture](../packages/cli/fixtures/conformance/ci-failure-cards.json)
+Each entry has the report fields except `originToken`, plus `deliveryId`,
+`createdAt` (ISO 8601), and the current `state`. Use `deliveryId` as the card key
+and refresh the list to discover new reports and delivery states. The
+[session card fixture](../packages/cli/fixtures/conformance/ci-failure-cards.json)
 shows a response with a queued report.
 
 **Shared shapes.**
