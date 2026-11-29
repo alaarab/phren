@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { BridgeError, object, PROTOCOL, serverName, socketPath, bridgeRoot, atomic, type Json } from "./protocol.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
-import { isCoreAddress, liveCoreTerminal } from "./terminal-core.js";
+import { coreTerminalEndpoint, isCoreAddress, liveCoreTerminal } from "./terminal-core.js";
 import { tmuxAttach } from "./terminal-tmux.js";
 import { launchDirectory } from "./projects.js";
 
@@ -24,11 +24,6 @@ export function shellEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.
   const env = Object.fromEntries(Object.entries(base).filter(([key]) => !key.startsWith("HERDR_") && key !== "TMUX" && key !== "TMUX_PANE"));
   env.PATH = [path.join(homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].join(":");
   return env;
-}
-
-/** Resolve and attach on the same Core instance, independently of the caller's pane environment. */
-export function coreTerminalEnvironment(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(shellEnvironment()).filter(([key]) => !key.startsWith("HC_")));
 }
 
 export async function health(): Promise<Json> {
@@ -130,12 +125,13 @@ export async function dispatch(command: string): Promise<void> {
     await attach("herdr", ["--session", server, "terminal", "attach", terminalID], { env: shellEnvironment() }, "The pane's terminal disconnected.");
     return;
   }
-  const corePrefix = "phren-hook v1 core-terminal ";
-  const address = command.startsWith(corePrefix) ? command.slice(corePrefix.length) : undefined;
-  if (isCoreAddress(address)) {
+  const core = /^phren-hook v1 core-terminal (\S+) ([0-9a-f]{64})$/.exec(command);
+  if (core?.[0] === command && isCoreAddress(core[1])) {
     requireHook();
     if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Request an SSH terminal first.");
-    const env = coreTerminalEnvironment();
+    const [, address, expectedEndpoint] = core;
+    const { id, env } = await coreTerminalEndpoint(shellEnvironment());
+    if (id !== expectedEndpoint) throw new BridgeError(409, "The Herdr Core endpoint changed. Open the terminal preview again.");
     await liveCoreTerminal(address, env);
     await attach("hc", ["attach", address], { env }, "The Herdr Core terminal disconnected.");
     return;

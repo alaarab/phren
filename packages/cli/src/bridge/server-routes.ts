@@ -616,7 +616,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           }
           // A terminal reference from chat text (alaarab/phren-apps#676): this computer's pane or tab, or a linked peer's.
           case "/v1/terminals/resolve": result = await resolveTerminalReference(url.searchParams.get("ref"),
-            { computer: info.computer, from: url.searchParams.get("from"), fromCore: url.searchParams.get("fromCore") }); break;
+            { computer: info.computer, from: url.searchParams.get("from"), fromCore: url.searchParams.get("fromCore"), owner: ownerRequest(request, {}) }); break;
           case "/v1/conductor/integrator": result = { integrator: await readIntegrator() ?? null }; break;
           case "/v1/dispatch": {
             await reconcileInterruptedDispatches();

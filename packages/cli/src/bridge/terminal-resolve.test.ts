@@ -1,4 +1,5 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -19,6 +20,12 @@ const mocks = vi.hoisted(() => ({
   peers: vi.fn(async (): Promise<Json[]> => []),
   request: vi.fn(),
   exec: vi.fn(),
+  spawn: vi.fn(),
+}));
+vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), spawn: mocks.spawn }));
+vi.mock("../modules/runtime.js", async original => ({
+  ...await original<typeof import("../modules/runtime.js")>(),
+  activateModules: () => ({ has: () => true }),
 }));
 vi.mock("./herdr.js", async original => ({ ...await original<typeof import("./herdr.js")>(),
   recentServers: mocks.servers, servers: mocks.freshServers }));
@@ -29,6 +36,7 @@ vi.mock("./probe-processes.js", async original => ({
 }));
 
 const { capabilitiesForModules, createRouteHandler } = await import("./server-routes.js");
+const { dispatch } = await import("./transport.js");
 
 const recorded = (): Json => ({
   tabs: [
@@ -64,10 +72,10 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function request(query: string, computer: Record<string, unknown> = { id: "00000000-0000-4000-8000-0000000000aa", name: "Self" }): Promise<{ status: number; body: Json }> {
+async function request(query: string, computer: Record<string, unknown> = { id: "00000000-0000-4000-8000-0000000000aa", name: "Self" }, headers: IncomingMessage["headers"] = {}): Promise<{ status: number; body: Json }> {
   const handler = createRouteHandler({ modules: { has: () => true, modules: BUILTIN_MODULES }, info: { computer }, streams: {} } as never);
   const incoming = Readable.from([]) as IncomingMessage;
-  incoming.method = "GET"; incoming.url = `/v1/terminals/resolve${query}`; incoming.headers = {};
+  incoming.method = "GET"; incoming.url = `/v1/terminals/resolve${query}`; incoming.headers = headers;
   let payload = "";
   const response = { statusCode: 200, setHeader() {}, end(value: string) { payload = value; } };
   await handler(incoming, response as unknown as ServerResponse);
@@ -77,10 +85,59 @@ const resolve = (ref?: string, extra: Record<string, string> = {}, computer?: Re
   request(`?${new URLSearchParams({ ...(ref === undefined ? {} : { ref }), ...extra })}`, computer);
 
 describe("terminal references from chat text", () => {
+  it("refuses Core reads from a peer before contacting Core and permits legacy reads", async () => {
+    const peer = { "x-phren-origin": "peer" };
+    expect(await request("?ref=vps%2Ft7", undefined, peer)).toMatchObject({ status: 403 });
+    expect(mocks.exec).not.toHaveBeenCalled();
+    expect(await request("?ref=w1%3At1", undefined, peer)).toMatchObject({ status: 200, body: { pane: "w1:p1" } });
+  });
+
+  it("attaches to the Core preview's endpoint across processes with different environments", async () => {
+    const pinned = path.join(root, "a.sock"), other = path.join(root, "b.sock");
+    const config = path.join(root, "herdr-core.json");
+    await writeFile(config, JSON.stringify({ socket: pinned }));
+    mocks.exec.mockImplementation(async (_file, _args, { env }) => ({
+      stdout: JSON.stringify({ terminals: [{ address: "t7", state: "live", name: env.HC_SOCKET === pinned ? "First" : "Second" }] }),
+    }));
+    vi.stubEnv("XDG_RUNTIME_DIR", path.dirname(pinned));
+    const { body } = await resolve("t7");
+    expect(body.title).toBe("First");
+    vi.stubEnv("XDG_RUNTIME_DIR", other);
+    vi.stubEnv("XDG_CONFIG_HOME", other);
+    vi.stubEnv("XDG_STATE_HOME", other);
+    vi.stubEnv("HC_SOCKET", other);
+    mocks.spawn.mockImplementation(() => {
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit("exit", 0));
+      return child;
+    });
+    const streams = [process.stdin, process.stdout];
+    const before = streams.map(stream => Object.getOwnPropertyDescriptor(stream, "isTTY"));
+    try {
+      streams.forEach(stream => Object.defineProperty(stream, "isTTY", { value: true, configurable: true }));
+      const command = `phren-hook v1 core-terminal t7 ${body.coreEndpoint}`;
+      await dispatch(command);
+      expect(mocks.spawn).toHaveBeenCalledWith("hc", ["attach", "t7"], expect.objectContaining({
+        env: expect.objectContaining({ HC_SOCKET: pinned }),
+      }));
+      await writeFile(config, JSON.stringify({ socket: other }));
+      expect((await resolve("t7")).body.title).toBe("Second");
+      await expect(dispatch(command)).rejects.toMatchObject({ status: 409 });
+      expect(mocks.spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      streams.forEach((stream, index) => {
+        const descriptor = before[index];
+        if (descriptor) Object.defineProperty(stream, "isTTY", descriptor);
+        else Reflect.deleteProperty(stream, "isTTY");
+      });
+    }
+  });
+
   it("resolves the exact live Core address on the source computer or its connected machine", async () => {
+    const fixture = JSON.parse(await readFile(new URL("../../fixtures/conformance/terminal-core-resolve.json", import.meta.url), "utf8"));
     mocks.exec.mockResolvedValue({ stdout: JSON.stringify({ terminals: [
       { address: "t7", state: "live", name: "Local shell", agent: "zsh" },
-      { address: "vps/t7", state: "live", where: "Remote editor", status: "working", agent: "codex" },
+      fixture.cliTerminal,
       { address: "t8", state: "finished", name: "Finished shell" },
       { address: "t9", state: "live", name: "t3" },
       { address: "t1b", state: "live", reason: "holder_lost" },
@@ -88,7 +145,8 @@ describe("terminal references from chat text", () => {
     expect(await resolve("t7")).toMatchObject({ status: 200, body: {
       kind: "herdr-core", computer: "Self", pane: "t7", title: "Local shell",
     } });
-    const remote = { status: 200, body: { kind: "herdr-core", computer: "vps", pane: "vps/t7", title: "Remote editor", status: "working", agent: "codex" } };
+    const { coreEndpoint: _, ...preview } = fixture.preview;
+    const remote = { status: 200, body: { ...preview, coreEndpoint: expect.stringMatching(/^[0-9a-f]{64}$/) } };
     expect(await resolve("vps/t7")).toMatchObject(remote);
     expect(await resolve("t7", { fromCore: "vps/t9" })).toMatchObject(remote);
     expect(await resolve("t8")).toMatchObject({ status: 404, body: { code: "terminal-not-found" } });

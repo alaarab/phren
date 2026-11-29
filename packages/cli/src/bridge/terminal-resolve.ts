@@ -4,8 +4,8 @@ import { recentServers, servers, sharedSnapshot } from "./herdr.js";
 import { hookPeers, peerRequest, type HookPeer } from "./peers.js";
 import { BridgeError, object, objects, sessionId, type Json } from "./protocol.js";
 import { paneRecord, recordTitle } from "./session-activity.js";
-import { coreAddressMachine, isCoreAddress, liveCoreTerminal } from "./terminal-core.js";
-import { coreTerminalEnvironment } from "./transport.js";
+import { coreAddressMachine, coreTerminalEndpoint, isCoreAddress, liveCoreTerminal } from "./terminal-core.js";
+import { shellEnvironment } from "./transport.js";
 
 /** A terminal reference from chat text: a Herdr pane (`w2E:p1`) or tab
  * (`w2E:t1`) id, optionally prefixed by the computer it belongs to. */
@@ -133,16 +133,19 @@ export interface TerminalResolveOptions {
   from?: string | null;
   /** Source Core terminal, used to qualify a bare address from remote output. */
   fromCore?: string | null;
+  owner: boolean;
 }
 
 /** The terminal a chat reference names, on this computer or a verified peer. */
 export async function resolveTerminalReference(value: string | null | undefined, options: TerminalResolveOptions): Promise<Json> {
   if (isCoreAddress(value)) {
+    if (!options.owner) throw new BridgeError(403, "Only the owner can resolve Herdr Core terminals.");
     if (options.fromCore != null && !isCoreAddress(options.fromCore)) throw new BridgeError(400, "Invalid source terminal address.");
     const sourceMachine = options.fromCore ? coreAddressMachine(options.fromCore) : undefined;
     const address = !coreAddressMachine(value) && sourceMachine ? `${sourceMachine}/${value}` : value;
-    const terminal = await liveCoreTerminal(address, coreTerminalEnvironment());
-    return { kind: "herdr-core", computer: coreAddressMachine(address) ?? options.computer.name,
+    const { id, env } = await coreTerminalEndpoint(shellEnvironment());
+    const terminal = await liveCoreTerminal(address, env);
+    return { kind: "herdr-core", coreEndpoint: id, computer: coreAddressMachine(address) ?? options.computer.name,
       server: "default", pane: address, tab: "", workspace: "",
       title: text(terminal.name) ?? text(terminal.where) ?? address,
       agent: text(terminal.agent) ?? null, status: text(terminal.status) ?? null };

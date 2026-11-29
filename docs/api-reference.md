@@ -2449,14 +2449,17 @@ started after discovery was cached. Advertised as
 `capabilities.terminalResolve`; a computer without it predates the route.
 
 Hooks advertising `capabilities.terminalAddresses` also resolve Herdr Core
-addresses such as `t7` and `vps/t7`. The Hook reads the default Core's live
+addresses such as `t7` and `vps/t7` for owner requests. The Hook reads Core's live
 terminal list through `hc`. A prefix names a machine connected to that Core.
 For output shown in a Core terminal, send its address as `fromCore` so a bare
 reference stays on the source terminal's machine. A Core result includes
 `kind: "herdr-core"`, with the verified address in `pane` and empty `tab` and
 `workspace`. To open it, request an SSH PTY on the same Hook with
-`phren-hook v1 core-terminal <address>`. The Hook checks the live address again
-before attaching. Missing addresses answer 404 `terminal-not-found`. If `hc`
+`phren-hook v1 core-terminal <address> <coreEndpoint>`, using the endpoint ID
+from the preview. The Hook checks the live address and refuses a changed endpoint.
+The owner can pin an absolute Core socket with `{"socket":"/path/to/default.sock"}`
+in `<bridge>/herdr-core.json`. When absent, both processes use the standard
+Core socket for the user and OS, independent of inherited XDG settings. Missing addresses answer 404 `terminal-not-found`. If `hc`
 cannot be run or read, the Hook answers 503 `terminal-core-unavailable`.
 
 Each tab in the `/v1/workspaces` and `WS /v1/overview` replies carries
