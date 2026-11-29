@@ -10,6 +10,8 @@ const peer = (name: string): HookPeer => ({ name, address: `${name.toLowerCase()
   hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEp8VWGvSO7U7OMdQo3CQgkVv41Gw2cztUk5uiefMuhg" });
 const target = { server: "default", workspace: "w9", tab: "w9:t1", pane: "w9:p1", source: "claude" };
 const caller = { name: "Workstation", hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEp8VWGvSO7U7OMdQo3CQgkVv41Gw2cztUk5uiefMuhg" };
+/** The fingerprint of `peer()`'s host key, as `ssh-keygen -lf` prints it. */
+const sshFingerprint = "SHA256:765YMhftutZVgJrCj0klG67O7P0PQn3oCQ4pG9qcX1U";
 const id = (n: number) => `30000000-0000-4000-8000-00000000000${n}`;
 
 describe("one conductor per set", () => {
@@ -77,15 +79,16 @@ describe("the sets view", () => {
       id: `set:${id(1)}`, name: "Home", namedAt: "2026-09-29T10:00:00.000Z", local: true,
       computers: [
         { name: "Workstation", id: id(2), local: true, reachable: true, link: "self" },
-        { name: "Mini", id: id(1), reachable: true, link: "two-way", conductor: { server: "default", target } },
-        { name: "Desk", reachable: false, link: "unknown", error: "The remote Hook is offline or SSH did not confirm the request.", code: "peer-offline" },
-        { name: "Old", id: id(5), reachable: true, link: "unknown", hint: "Its Hook cannot say whether it links back. Update it with phren bridge update." },
+        { name: "Mini", id: id(1), sshFingerprint, reachable: true, link: "two-way", conductor: { server: "default", target } },
+        // An offline member reports no id; its pinned host key still says which computer it is.
+        { name: "Desk", sshFingerprint, reachable: false, link: "unknown", error: "The remote Hook is offline or SSH did not confirm the request.", code: "peer-offline" },
+        { name: "Old", id: id(5), sshFingerprint, reachable: true, link: "unknown", hint: "Its Hook cannot say whether it links back. Update it with phren bridge update." },
         { name: "Server", link: "indirect", hint: "Link it with phren bridge link Server." },
       ],
       conductor: { computer: "Mini", target }, conductors: 1,
     }, {
       id: `set:${id(4)}`, local: false,
-      computers: [{ name: "Laptop", id: id(4), reachable: true, link: "one-way", hint: "Laptop does not link back. Run phren bridge link Laptop." }],
+      computers: [{ name: "Laptop", id: id(4), sshFingerprint, reachable: true, link: "one-way", hint: "Laptop does not link back. Run phren bridge link Laptop." }],
       conductors: 0,
     }]);
     // "server" is already listed as an indirect member.
@@ -106,8 +109,8 @@ describe("the sets view", () => {
       ] });
     expect(view.sets[0].computers).toEqual([
       { name: "Devbox", id: id(2), local: true, reachable: true, link: "self", conductor },
-      { name: "Mini", id: id(1), reachable: true, link: "two-way" },
-      { name: "MacBook", id: id(3), reachable: true, link: "two-way" },
+      { name: "Mini", id: id(1), sshFingerprint, reachable: true, link: "two-way" },
+      { name: "MacBook", id: id(3), sshFingerprint, reachable: true, link: "two-way" },
     ]);
     expect(view.sets[0]).toMatchObject({ conductor: { computer: "Devbox", target }, conductors: 1 });
     expect(view.unlinked).toEqual([unlinked]);

@@ -489,7 +489,9 @@ only a label. A restart or new login in the same pane keeps the role.
 `?name=` or `?hostKey=`, `knowsCaller`. `GET /v1/sets` returns `{ sets,
 unlinked }`: each set's `id`, `name`, `computers` (`name`, `id`, `reachable`,
 `link` of `self`, `two-way`, `one-way`, `indirect` or `unknown`, `conductor`,
-`hint`), `conductor` and `conductors`. `POST /v1/conductor/make` takes
+`hint`, and for a member this Hook dials its pinned `sshFingerprint` as
+`SHA256:...`, sent also while it is off and reports no `id`), `conductor` and
+`conductors`. `POST /v1/conductor/make` takes
 `{ workspaceId?, tabId?, paneId }` (and `?mux=`) for a pane already running an
 agent; a second conductor in the set is refused with 409. `POST
 /v1/conductor/stop` takes an optional `paneId`. `POST /v1/sets/name` takes
