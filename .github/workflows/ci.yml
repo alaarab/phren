@@ -17,42 +17,22 @@ on:
         type: boolean
         default: false
 
+env:
+  PHREN_RC: &full-ci >-
+    ${{ github.event_name == 'schedule'
+      || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/'))
+      || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))
+      || (github.event_name == 'workflow_dispatch' && inputs.release_candidate) }}
+
 # Superseded commits should not keep consuming runners. The nightly has its own
 # group. Manual RCs also have their own group so development pushes cannot
 # cancel the batch under test.
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || ((github.event_name == 'workflow_dispatch' && inputs.release_candidate) && format('rc-{0}', github.ref)) || github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || (github.event_name == 'workflow_dispatch' && inputs.release_candidate && 'rc') || 'checks' }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  ci-mode:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    outputs:
-      full: ${{ steps.mode.outputs.full }}
-      matrix: ${{ steps.mode.outputs.matrix }}
-    steps:
-      - id: mode
-        env:
-          FULL: >-
-            ${{ github.event_name == 'schedule'
-              || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/'))
-              || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))
-              || (github.event_name == 'workflow_dispatch' && inputs.release_candidate) }}
-        run: |
-          linux='{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26}'
-          native='{"os":"windows-latest","node-version":26},{"os":"macos-latest","node-version":26,"shard":"1/2"},{"os":"macos-latest","node-version":26,"shard":"2/2"}'
-          entries="$linux"
-          if [[ "$FULL" == true ]]; then
-            entries+=",$native"
-          fi
-          printf 'full=%s\nmatrix={"include":[%s]}\n' "$FULL" "$entries" >> "$GITHUB_OUTPUT"
-
   build-and-test:
-    needs: ci-mode
-    env:
-      PHREN_RC: ${{ needs.ci-mode.outputs.full }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -72,7 +52,14 @@ jobs:
       # job was the RC's gate at 9.1-14.9m while the rest took 6-10m. Only the
       # macOS entries have a shard, so the Linux job names (required checks)
       # stay "build-and-test (ubuntu-latest, 22)".
-      matrix: ${{ fromJSON(needs.ci-mode.outputs.matrix) }}
+      matrix:
+        include: >-
+          ${{ fromJSON((github.event_name == 'schedule'
+            || (github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/'))
+            || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/')))
+            || (github.event_name == 'workflow_dispatch' && inputs.release_candidate))
+            && '[{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26},{"os":"windows-latest","node-version":26},{"os":"macos-latest","node-version":26,"shard":"1/2"},{"os":"macos-latest","node-version":26,"shard":"2/2"}]'
+            || '[{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -108,8 +95,7 @@ jobs:
   # `overrides` entry in pnpm-workspace.yaml. Moderate and low are reported in
   # the job summary and do not fail.
   advisories:
-    needs: ci-mode
-    if: needs.ci-mode.outputs.full == 'true'
+    if: *full-ci
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -152,8 +138,7 @@ jobs:
           done
 
   agent-test:
-    needs: ci-mode
-    if: needs.ci-mode.outputs.full == 'true'
+    if: *full-ci
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -174,8 +159,7 @@ jobs:
         run: pnpm --filter @phren/agent test
 
   validate-docs:
-    needs: ci-mode
-    if: needs.ci-mode.outputs.full == 'true'
+    if: *full-ci
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -191,8 +175,7 @@ jobs:
       - run: pnpm run validate-docs
 
   browser-test:
-    needs: ci-mode
-    if: needs.ci-mode.outputs.full == 'true'
+    if: *full-ci
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
