@@ -3,7 +3,7 @@ import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { initTestPhrenRoot, makeTempDir } from "../test-helpers.js";
 import { upsertCanonical } from "../content/learning.js";
-import { checkPromotion, describeBudget, injectedSize, overBudget } from "./budget.js";
+import { describeBudget, injectedSize, overBudget } from "./budget.js";
 
 describe("dream injected budget", () => {
   let tmp: { path: string; cleanup: () => void };
@@ -56,20 +56,5 @@ describe("dream injected budget", () => {
 
     const under = overBudget(store, project, 100);
     expect(under).toMatchObject({ over: false, excessBytes: 0, candidates: [] });
-  });
-
-  it("refuses a promotion that would exceed the budget unless the changeset demotes enough", () => {
-    upsertCanonical(store, project, "First truth that already sits in the file and takes up some room");
-    const before = injectedSize(store, project).bytes;
-    const text = "A new truth of moderate length promoted by the dream";
-    const tight = (before + 20) / 1024;
-    expect(checkPromotion(store, project, tight, text).fits).toBe(false);
-    const swap = checkPromotion(store, project, tight, text, ["First truth that already sits in the file and takes up some room"]);
-    expect(swap.fits).toBe(true);
-
-    // The estimate matches what upsertCanonical actually writes.
-    const roomy = checkPromotion(store, project, 64, text);
-    upsertCanonical(store, project, text);
-    expect(injectedSize(store, project).bytes).toBe(roomy.bytesAfter);
   });
 });

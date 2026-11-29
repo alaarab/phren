@@ -67,7 +67,11 @@ export async function handlePinCanonical(project: string, memory: string) {
     process.exit(1);
   }
   const result = upsertCanonical(getPhrenPath(), project, memory);
-  console.log(result.ok ? result.data : result.error);
+  if (!result.ok) {
+    console.error(result.error);
+    process.exit(1);
+  }
+  console.log(result.data);
 }
 
 export async function handleTruths(project: string) {

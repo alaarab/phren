@@ -13,14 +13,14 @@ export type DreamPhase = typeof DREAM_PHASES[number];
 export const PHASE_OPS: Record<DreamPhase, DreamOp[]> = {
   capture: ["add_finding"],
   correct: ["supersede", "retract", "edit"],
-  organize: ["merge", "move_topic", "write_page", "link", "promote_truth"],
+  organize: ["merge", "move_topic", "write_page", "link"],
   prune: ["retract", "merge", "demote_truth"],
 };
 
 const PHASE_PURPOSE: Record<DreamPhase, string> = {
   capture: "Capture: knowledge the sessions produced that a future session would otherwise have to rediscover (decisions and their reasons, pitfalls, working fixes, conventions the owner stated) and that is not already saved.",
   correct: "Correct: saved findings that the sessions, the code or the git history now contradict or make outdated. Supersede when there is a newer truth, edit when the wording is wrong but the point stands, retract when it was simply wrong.",
-  organize: "Organize: one subject per page, duplicates merged, findings filed under the right topic, fragments linked, and the few facts every session truly needs promoted to truths.",
+  organize: "Organize: one subject per page, duplicates merged, findings filed under the right topic, and fragments linked.",
   prune: "Prune: what no longer earns its place. Retract the obsolete, merge the repetitive, and demote truths when the always-injected layer is over its budget.",
 };
 
@@ -37,7 +37,6 @@ DreamChange =
   | { "op": "edit", "findingId": string, "newText": string, "evidence": DreamEvidence[] }
   | { "op": "merge", "findingIds": string[], "newText": string, "evidence": DreamEvidence[] }
   | { "op": "move_topic", "findingId": string, "topic": string }
-  | { "op": "promote_truth", "findingId": string, "text": string, "evidence": DreamEvidence[] }
   | { "op": "demote_truth", "truth": string, "reason": string }
   | { "op": "write_page", "page": "reference/pages/<slug>.md", "markdown": string, "links": string[] }
   | { "op": "link", "findingId": string, "entity": string }
@@ -62,7 +61,7 @@ export function buildDreamPrompt(inputs: DreamInputs, options: DreamPromptOption
   const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
   const budgetLine = budget.over
     ? `The always-injected layer is ${kb(budget.sizeBytes)}, over its ${kb(budget.budgetBytes)} budget. Demote until it fits; least recently cited first: ${budget.candidates.slice(0, 10).map(c => JSON.stringify(c)).join("; ") || "(no candidates listed)"}.`
-    : `The always-injected layer is ${kb(budget.sizeBytes)} of its ${kb(budget.budgetBytes)} budget. A promotion that would push it over needs a matching demotion in the same changeset.`;
+    : `The always-injected layer is ${kb(budget.sizeBytes)} of its ${kb(budget.budgetBytes)} budget.`;
 
   const transcripts = inputs.transcripts.map(t =>
     `### ${t.source} session ${t.session} (${t.cwd}, ${t.first} → ${t.last}${t.trimmed ? ", oldest turns trimmed" : ""})\n${t.text}`).join("\n\n");

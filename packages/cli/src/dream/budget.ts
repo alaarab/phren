@@ -178,37 +178,6 @@ export function overBudget(store: string, project: string, budgetKB: number, opt
   return { project, budgetBytes, bytes: size.bytes, over: excessBytes > 0, excessBytes, candidates, ranking };
 }
 
-/**
- * Bytes a new truth costs once `upsertCanonical` has written it: a new file is
- * the header plus "- text _(added YYYY-MM-DD)_\n"; an existing one gets the
- * line plus a blank-line separator inserted under "## Truths".
- */
-export function truthCost(project: string, text: string, fileExists: boolean): number {
-  const line = byteLength(`- ${text.replace(/^- /, "")} _(added 0000-00-00)_`);
-  return fileExists ? line + 2 : byteLength(`# ${project} Truths\n\n## Truths\n\n`) + line + 1;
-}
-
-export interface PromotionCheck {
-  fits: boolean;
-  bytesBefore: number;
-  bytesAfter: number;
-  budgetBytes: number;
-}
-
-/**
- * Whether promoting `text` to a truth keeps the injected layer under budget,
- * counting the truths the same changeset demotes. `apply` refuses a
- * promote_truth that does not fit.
- */
-export function checkPromotion(store: string, project: string, budgetKB: number, text: string, demoted: string[] = []): PromotionCheck {
-  const size = injectedSize(store, project);
-  const budgetBytes = Math.max(0, Math.floor(budgetKB * 1024));
-  const gone = new Set(demoted.map((d) => normalize(d.replace(/^- /, "").replace(ADDED_RE, ""))));
-  const freed = size.truths.filter((t) => gone.has(normalize(t.text))).reduce((sum, t) => sum + t.bytes, 0);
-  const bytesAfter = size.bytes - freed + truthCost(project, text, size.truthsBytes > 0);
-  return { fits: bytesAfter <= budgetBytes, bytesBefore: size.bytes, bytesAfter, budgetBytes };
-}
-
 /** One line for the dreaming prompt: where the injected layer stands. */
 export function describeBudget(state: BudgetState): string {
   const kb = (n: number) => (n / 1024).toFixed(1);

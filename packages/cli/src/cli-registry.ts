@@ -551,7 +551,7 @@ export const REGISTRY: Command[] = [
     name: "pin",
     topic: "core",
     usage: 'phren pin <project> "<truth>"',
-    summary: "Save a truth (always-inject, never decays)",
+    summary: "Pin an owner-requested permanent rule. Use add-finding for other knowledge.",
     run: async (args) => {
       const { handlePinCanonical } = await import("./cli/actions.js");
       await handlePinCanonical(args[0], args.slice(1).join(" "));

@@ -182,7 +182,7 @@ describe("validateChanges", () => {
 });
 
 describe("applyChangeset (apply mode)", () => {
-  const apply = (changes: DreamChange[], injectBudgetKB = 8) => applyChangeset(store, changeset(changes), { mode: "apply", injectBudgetKB });
+  const apply = (changes: DreamChange[]) => applyChangeset(store, changeset(changes), { mode: "apply" });
 
   it("add_finding adds a typed finding", async () => {
     const [outcome] = await apply([{ op: "add_finding", text: "Deploys need the VPN", findingType: "pitfall", evidence: EVIDENCE }]);
@@ -231,13 +231,11 @@ describe("applyChangeset (apply mode)", () => {
     expect(fs.readFileSync(path.join(store, PROJECT, "reference", "topics", `${topic}.md`), "utf8")).toContain("The cache lives in /tmp/cache <!-- fid:dddd4444 -->");
   });
 
-  it("promote_truth pins within budget and refuses past it without a demotion", async () => {
-    const [ok] = await apply([{ op: "promote_truth", findingId: "aaaa1111", text: "Builds use npm", evidence: EVIDENCE }]);
-    expect(ok.status).toBe("applied");
-    expect(fs.readFileSync(truthsFile(), "utf8")).toContain("- Builds use npm");
-    const [refused] = await apply([{ op: "promote_truth", findingId: "dddd4444", text: "Cache in tmp", evidence: EVIDENCE }], 0.01);
-    expect(refused.status).toBe("failed");
-    expect(refused.detail).toContain("budget");
+  it("refuses to apply a legacy truth promotion without a direct owner pin", async () => {
+    const before = fs.readFileSync(truthsFile(), "utf8");
+    const [outcome] = await apply([{ op: "promote_truth", findingId: "aaaa1111", text: "Builds use npm", evidence: EVIDENCE }]);
+    expect(outcome).toMatchObject({ status: "failed", detail: expect.stringContaining("owner") });
+    expect(fs.readFileSync(truthsFile(), "utf8")).toBe(before);
   });
 
   it("demote_truth removes the truth and keeps it as a finding", async () => {
@@ -275,7 +273,7 @@ describe("applyChangeset (propose mode)", () => {
     const outcomes = await applyChangeset(store, changeset([
       { op: "add_finding", text: "Deploys need the VPN", evidence: EVIDENCE },
       { op: "retract", findingId: "dddd4444", reason: "cache moved", evidence: [{ kind: "git", ref: "abc1234" }] },
-    ]), { mode: "propose", injectBudgetKB: 8 });
+    ]), { mode: "propose" });
     expect(outcomes.map(o => o.status)).toEqual(["proposed", "proposed"]);
     expect(fs.readFileSync(findingsFile(), "utf8")).toBe(before);
     const review = fs.readFileSync(path.join(store, PROJECT, "review.md"), "utf8");
@@ -290,7 +288,7 @@ describe("applyChangeset (propose mode) over the review budget", () => {
     fs.mkdirSync(path.join(store, ".config"), { recursive: true });
     fs.writeFileSync(path.join(store, ".config", "retention-policy.json"), JSON.stringify({ schemaVersion: 1, budgets: { reviewEntries: 1 } }));
     fs.writeFileSync(path.join(store, PROJECT, "review.md"), "# Review\n\n## Review\n\n- One\n- Two\n\n## Stale\n\n## Conflicts\n");
-    const [outcome] = await applyChangeset(store, changeset([{ op: "add_finding", text: "Deploys need the VPN", evidence: EVIDENCE }]), { mode: "propose", injectBudgetKB: 8 });
+    const [outcome] = await applyChangeset(store, changeset([{ op: "add_finding", text: "Deploys need the VPN", evidence: EVIDENCE }]), { mode: "propose" });
     expect(outcome).toMatchObject({ status: "deferred", detail: expect.stringContaining("over its review budget") });
     expect(fs.readFileSync(path.join(store, PROJECT, "review.md"), "utf8")).not.toContain("Deploys need the VPN");
   });
@@ -514,7 +512,7 @@ describe("review regressions", () => {
   it("counts a release client's structured checkpoint without replaying it", async () => {
     const { runId, record } = await run({ runner: answer });
     const legacy = JSON.parse(fs.readFileSync(record!, "utf8"));
-    const [applied] = await applyChangeset(store, changeset([legacy.changeset.changes[0]]), { mode: "apply", injectBudgetKB: 8 });
+    const [applied] = await applyChangeset(store, changeset([legacy.changeset.changes[0]]), { mode: "apply" });
     legacy.outcomes = [applied, { ...legacy.outcomes[1], status: "skipped", detail: "already in place" }];
     fs.writeFileSync(record!, JSON.stringify(legacy));
     const original = fs.readFileSync(findingsFile(), "utf8");
@@ -554,7 +552,7 @@ describe("review regressions", () => {
     const release = tryFileLock(findingsFile());
     try {
       const before = fs.readFileSync(truthsFile(), "utf8");
-      const [outcome] = await applyChangeset(store, changeset([{ op: "demote_truth", truth: "Always use UTC", reason: "not needed" }]), { mode: "apply", injectBudgetKB: 8 });
+      const [outcome] = await applyChangeset(store, changeset([{ op: "demote_truth", truth: "Always use UTC", reason: "not needed" }]), { mode: "apply" });
       expect(outcome.status).toBe("failed");
       expect(fs.readFileSync(truthsFile(), "utf8")).toBe(before);
     } finally { release?.(); }
@@ -565,10 +563,10 @@ describe("review regressions", () => {
     const citation = '  <!-- phren:cite {"file":"src/cache.ts","line":4,"created_at":"2026-11-01"} -->';
     fs.writeFileSync(findingsFile(), fs.readFileSync(findingsFile(), "utf8").replace("<!-- fid:dddd4444 -->", `<!-- fid:dddd4444 -->${metadata}\n${citation}`));
     const topic = readProjectTopics(store, PROJECT).topics[0].slug;
-    await applyChangeset(store, changeset([{ op: "retract", findingId: "dddd4444", reason: "wrong", evidence: EVIDENCE }]), { mode: "apply", injectBudgetKB: 8 });
+    await applyChangeset(store, changeset([{ op: "retract", findingId: "dddd4444", reason: "wrong", evidence: EVIDENCE }]), { mode: "apply" });
     const before = fs.readFileSync(findingsFile(), "utf8").split("\n");
     const bullet = before.find(l => l.startsWith("- ") && l.includes("fid:dddd4444"))!;
-    const [moved] = await applyChangeset(store, changeset([{ op: "move_topic", findingId: "dddd4444", topic }]), { mode: "apply", injectBudgetKB: 8 });
+    const [moved] = await applyChangeset(store, changeset([{ op: "move_topic", findingId: "dddd4444", topic }]), { mode: "apply" });
     expect(moved.status).toBe("applied");
     expect(fs.readFileSync(path.join(store, PROJECT, "reference", "topics", `${topic}.md`), "utf8")).toContain(bullet + "\n" + citation);
     expect(fs.readFileSync(findingsFile(), "utf8")).not.toContain("fid:dddd4444");
@@ -581,7 +579,7 @@ describe("review regressions", () => {
       rename(from, to);
       if (path.dirname(String(to)) === path.join(store, PROJECT, "reference", "topics")) fs.appendFileSync(findingsFile(), "\n- Concurrent edit\n");
     });
-    const [outcome] = await applyChangeset(store, changeset([{ op: "move_topic", findingId: "dddd4444", topic }]), { mode: "apply", injectBudgetKB: 8 });
+    const [outcome] = await applyChangeset(store, changeset([{ op: "move_topic", findingId: "dddd4444", topic }]), { mode: "apply" });
     expect(outcome.status).toBe("failed");
     expect(fs.readFileSync(findingsFile(), "utf8")).toContain("fid:dddd4444");
     expect(fs.readFileSync(findingsFile(), "utf8")).toContain("Concurrent edit");

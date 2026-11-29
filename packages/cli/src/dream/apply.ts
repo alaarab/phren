@@ -8,7 +8,7 @@ import * as path from "path";
 import { assertFindingVersions, readFindingVersions } from "../finding/versions.js";
 import { sanitizeDream } from "./privacy.js";
 import { isCitationLine, stripComments } from "../content/metadata.js";
-import { addFindingToFile, upsertCanonical } from "../content/learning.js";
+import { addFindingToFile } from "../content/learning.js";
 import type { FindingProvenance } from "../content/citation.js";
 import { applyFindingTypePrefix } from "../core/finding.js";
 import { editFinding, readFindings } from "../data/access.js";
@@ -21,7 +21,7 @@ import { atomicWriteText as writeAtomic, renameOverSync, runtimeFile } from "../
 import { appendArchivedEntriesToTopicDoc, readProjectTopics, topicReferencePath } from "../project-topics.js";
 import { storeAwareProjectPath } from "../store-routing.js";
 import { projectStoreDir } from "./collect.js";
-import { checkPromotion, parseTruths } from "./budget.js";
+import { parseTruths } from "./budget.js";
 import { normalizePage, PAGES_DIR, writePage } from "./pages.js";
 import type { DreamChange, DreamChangeset, DreamEvidence } from "./types.js";
 
@@ -34,7 +34,6 @@ export { countOutcomes, recordDream, readLastRun, writeLastRun, type DreamCounts
 
 export interface ApplyOptions {
   mode: DreamMode;
-  injectBudgetKB: number;
   /** The model that dreamed, for provenance. */
   model?: string;
   expectedFindings?: Record<string, string>;
@@ -187,7 +186,7 @@ function proposalState(phrenPath: string, project: string, change: DreamChange):
   }
 }
 
-async function applyOne(phrenPath: string, project: string, change: DreamChange, all: DreamChange[], options: ApplyOptions): Promise<{ status: DreamOutcomeStatus; detail: string }> {
+async function applyOne(phrenPath: string, project: string, change: DreamChange, options: ApplyOptions): Promise<{ status: DreamOutcomeStatus; detail: string }> {
   const ok = (detail: string) => ({ status: "applied" as const, detail });
   const fail = (detail: string) => ({ status: "failed" as const, detail });
   switch (change.op) {
@@ -233,18 +232,8 @@ async function applyOne(phrenPath: string, project: string, change: DreamChange,
         return ok(`moved ${fidRef(fid)} to ${topic.slug}`);
       });
     }
-    case "promote_truth": {
-      const demoted = all.flatMap(other => other.op === "demote_truth" ? [other.truth] : []);
-      const check = checkPromotion(phrenPath, project, options.injectBudgetKB, change.text, demoted);
-      if (!check.fits) {
-        return fail(`would put the injected layer at ${check.bytesAfter} bytes, over its ${check.budgetBytes}-byte budget, without enough demotions in this changeset`);
-      }
-      return withFileLock(path.join(projectStoreDir(phrenPath, project), "FINDINGS.md"), () => {
-        assertFindingVersions(path.join(projectStoreDir(phrenPath, project), "FINDINGS.md"), options.expectedFindings);
-        const result = upsertCanonical(phrenPath, project, change.text);
-        return result.ok ? ok(result.data) : fail(result.error);
-      });
-    }
+    case "promote_truth":
+      return fail("Pin a truth directly only when the owner explicitly asks to remember it permanently.");
     case "demote_truth": {
       const file = truthsPath(phrenPath, project);
       if (!fs.existsSync(file)) return fail("no such truth");
@@ -316,7 +305,7 @@ export async function applyChangeset(phrenPath: string, changeset: DreamChangese
     try {
       result = options.mode === "propose"
         ? proposeOne(phrenPath, changeset.project, changeset.runId, index, change)
-        : await applyOne(phrenPath, changeset.project, change, changeset.changes, options);
+        : await applyOne(phrenPath, changeset.project, change, options);
     } catch (err: unknown) {
       result = { status: "failed", detail: errorText(err) };
     }
@@ -334,7 +323,7 @@ export async function applyDreamProposals(
   if (decision.reason !== undefined && !decision.reject && !decision.resolve) throw new Error("A reason requires rejection or conflict resolution.");
   if (decision.resolve && (decision.reject || only?.length !== 1)) throw new Error("Conflict resolution requires exactly one proposal index and its chosen outcome.");
   if (only?.some(n => !Number.isSafeInteger(n) || n < 0)) throw new Error("Proposal indices must be nonnegative integers.");
-  const { dreamLockPath, readDreamConfig } = await import("./run.js");
+  const { dreamLockPath } = await import("./run.js");
   return withFileLock(dreamLockPath(phrenPath, project), async () => {
     const record = readDreamRecord(file, project, runId);
     if (only?.some(n => !record.changeset.changes[n])) throw new Error("Unknown proposal index.");
@@ -373,7 +362,6 @@ export async function applyDreamProposals(
       }
       return result();
     }
-    const config = readDreamConfig(phrenPath, project);
     // Validate all targets before our own earlier operations can modify them.
     const current = findingVersions(phrenPath, project);
     // Keep the release queue publication checkpoint for deferred additions.
@@ -388,7 +376,6 @@ export async function applyDreamProposals(
       const fid = id.replace(/^fid:/, "");
       return !current[fid] || !record.findingVersions?.[fid] || current[fid] !== record.findingVersions[fid];
     })));
-    const applicable = eligible.filter(i => !stale.has(i)).map(i => record.changeset.changes[i]);
     for (const index of eligible) {
       const change = record.changeset.changes[index];
       if (stale.has(index)) {
@@ -399,8 +386,8 @@ export async function applyDreamProposals(
       const finish = beginDreamApply(phrenPath, project, runId, index, change, proposalState(phrenPath, project, change).fingerprint);
       let outcome: { status: DreamOutcomeStatus; detail: string };
       try {
-        outcome = await applyOne(phrenPath, project, change, applicable, {
-          mode: "apply", injectBudgetKB: config.injectBudgetKB, model: record.model,
+        outcome = await applyOne(phrenPath, project, change, {
+          mode: "apply", model: record.model,
           expectedFindings: Object.fromEntries(ids.map(fid => [fid, current[fid]])),
         });
       } catch (err) {

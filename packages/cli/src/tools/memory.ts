@@ -28,10 +28,12 @@ export function register(server: McpServer, ctx: McpContext): void {
     {
       title: "◆ phren · pin memory",
       description:
-        "Write a truth — a high-confidence, always-inject entry in truths.md that never decays.",
+        "Pin a permanent truth only at the owner's explicit request; otherwise use add_finding. " +
+        "Truths are always injected and never decay. Save decisions, current policies, and workarounds as findings.",
       inputSchema: z.object({
         project: z.string().describe("Project name."),
-        memory: z.string().describe("Truth text."),
+        memory: z.string().describe("Standing rule the owner explicitly asked to remember permanently. Use add_finding for other knowledge."),
+        ownerRequested: z.literal(true).describe("Confirm that the owner explicitly asked to pin this permanently or stated it as a standing rule."),
       }),
     },
     async ({ project: projectInput, memory }) => {

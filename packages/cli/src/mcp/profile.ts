@@ -316,7 +316,10 @@ export function buildCompositeTools(catalog: Catalog): BuiltTool[] {
       config: {
         title: composite.title,
         description: `${composite.summary}\nActions:\n${lines.map((l) => `- ${l}`).join("\n")}`,
-        inputSchema: z.object({ action: z.string().describe(`Which change to make: ${actionNames.join(", ")}.`) }).passthrough(),
+        inputSchema: z.object({ action: z.string().describe(
+          `Which change to make: ${actionNames.join(", ")}.` +
+          (map.pin ? " Use pin only for an explicit owner request to remember a permanent rule. Otherwise use add_finding." : ""),
+        ) }).passthrough(),
       },
       handler: (args) => {
         const { action, ...rest } = args as { action: string } & Record<string, unknown>;

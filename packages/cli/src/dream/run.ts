@@ -171,12 +171,8 @@ function shapeChange(raw: Record<string, unknown>, ctx: ValidationContext): Drea
       if (!topic || !ctx.topics.has(topic)) return `unknown topic ${JSON.stringify(raw.topic)}`;
       return { op, findingId, topic };
     }
-    case "promote_truth": {
-      const findingId = fid(raw.findingId), text = str(raw.text, 500);
-      if (!findingId) return needFid();
-      if (!text) return "missing text";
-      return { op, findingId, text, evidence };
-    }
+    case "promote_truth":
+      return "only the owner can request a permanent truth";
     case "demote_truth": {
       const truth = str(raw.truth, 2_000), reason = str(raw.reason, 500);
       if (!truth || !ctx.truths.includes(truth.replace(/^- /, ""))) return `unknown truth ${JSON.stringify(raw.truth)}`;
@@ -352,7 +348,7 @@ export async function dream(project: string, opts: DreamOptions = {}): Promise<D
         message: `Dry run: ${changes.length} changes would be ${mode === "apply" ? "applied" : "proposed"}, ${dropped.length} dropped.` };
     }
 
-    const outcomes = await applyChangeset(phrenPath, changeset, { mode, injectBudgetKB: config.injectBudgetKB, ...(spend.model ? { model: spend.model } : {}) });
+    const outcomes = await applyChangeset(phrenPath, changeset, { mode, ...(spend.model ? { model: spend.model } : {}) });
     const finishedAt = new Date().toISOString();
     const record = recordDream(phrenPath, project, { changeset, findingVersions: versions, ...report, mode, ...spend, finishedAt, outcomes, dropped });
     const counts = countOutcomes(outcomes, dropped);
