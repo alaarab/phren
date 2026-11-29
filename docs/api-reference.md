@@ -11,7 +11,7 @@ Phren exposes 81 MCP tools across 18 modules, through two presentation profiles.
 | `get_memory_detail` | Fetch one memory entry in full | None |
 | `get_project_summary` | A project's summary and counts | None |
 | `add_finding` | Save a finding; `kind: "note"` saves a daily note instead | `add_note` |
-| `revise_finding` | `action`: supersede, retract, edit, remove, link, resolve_contradiction, pin, feedback | `supersede_finding`, `retract_finding`, `edit_finding`, `remove_finding`, `link_findings`, `resolve_contradiction`, `pin_memory`, `memory_feedback` |
+| `revise_finding` | `action`: supersede, retract, edit, remove, link, resolve_contradiction, pin, unpin, feedback | `supersede_finding`, `retract_finding`, `edit_finding`, `remove_finding`, `link_findings`, `resolve_contradiction`, `pin_memory`, `unpin_memory`, `memory_feedback` |
 | `list_issues` | List forge issues | None |
 | `get_issue` | Read one forge issue | None |
 | `session` | `action`: start, end, context, history | `session_start`, `session_end`, `session_context`, `session_history` |
@@ -1330,12 +1330,21 @@ Finding lifecycle and impact scoring notes:
 
 ### `pin_memory`
 
-Write a truth into truths.md, a high-confidence entry that never decays. Truths for the detected project are always prepended to hook-prompt context injection with priority second only to findings. Use `get_truths` to read all truths for a project.
+Pin a standing rule only when the owner explicitly asks to remember it permanently. Truths are injected every session and never decay. Use `add_finding` for other knowledge, including decisions, current policies and workarounds. The pin action rejects text that looks dated or temporary.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
-| `memory` | string | yes | Truth text. |
+| `memory` | string | yes | The standing rule the owner explicitly asked to remember permanently. |
+
+### `unpin_memory`
+
+Remove an exact truth from the project. In the core profile use `revise_finding(action: "unpin")`. To keep the text as a finding, save the finding before unpinning.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project` | string | yes | Project name. |
+| `memory` | string | yes | Exact truth text, with optional bullet prefix and pin-date annotation. |
 
 ### `get_truths`
 

@@ -26,11 +26,9 @@ Codex, Copilot CLI, Cursor and VS Code if you use them.
 |---|---|
 | **Hooks** | SessionStart loads the project's context, UserPromptSubmit injects the findings that match the prompt, PostToolUse notes tool activity, Stop saves and syncs the session. The same four hooks `phren init` writes. |
 | **MCP server** | phren's memory tools (`search_knowledge`, `add_finding`, `get_project_summary`, `session`, …) through `npx -y @phren/cli@<version> mcp`, pinned to the release the plugin ships with. |
-| **Skills** | `/phren:phren-init`, `/phren:phren-sync`, `/phren:phren-discover`, `/phren:phren-consolidate`, `/phren:phren-summarize`, `/phren:phren-profiles`. |
+| **Skills** | `/phren:phren`, `/phren:phren-init`, `/phren:phren-sync`, `/phren:phren-discover`, `/phren:phren-consolidate`, `/phren:phren-summarize`, `/phren:phren-profiles`. |
 
-`claude plugin details phren` reports about 300 tokens always loaded (the six
-skill descriptions); hooks add nothing until they inject memory, and each skill
-costs 0.3k to 1.4k tokens only when it runs.
+`claude plugin details phren` shows the skill descriptions that Claude loads at startup. Hooks add context when they fire, and full skill instructions load when invoked.
 
 ## Plugin and `phren init` together
 

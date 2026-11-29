@@ -72,6 +72,39 @@ afterEach(() => {
   }
 });
 
+describe("maintain review-truths", () => {
+  it("lists old and temporary pins across projects without changing them", async () => {
+    const phren = makePhren();
+    const old = dateDaysAgo(60);
+    const recent = dateDaysAgo(2);
+    const appTruths = `# app Truths\n\n- Keep staging isolated _(added ${old})_\n- Keep production isolated _(added ${recent})_\n- Preserve timezone offsets\n`;
+    const globalTruths = "- Use model X for now\n";
+    makeProject(phren, "app", { "truths.md": appTruths });
+    makeProject(phren, "global", { "truths.md": globalTruths });
+    const { logs } = captureConsole();
+    const { handleMaintain } = await importGovern(phren);
+    await handleMaintain(["review-truths", "--days", "30"]);
+    const output = logs.join("\n");
+    expect(output).toContain(`app [pinned ${old}] Keep staging isolated`);
+    expect(output).toContain('global [temporary wording "for now"] Use model X for now');
+    expect(output).not.toContain("Keep production isolated");
+    expect(output).not.toContain("Preserve timezone offsets");
+    expect(fs.readFileSync(path.join(phren, "app", "truths.md"), "utf8")).toBe(appTruths);
+    expect(fs.readFileSync(path.join(phren, "global", "truths.md"), "utf8")).toBe(globalTruths);
+    expect(fs.existsSync(path.join(phren, "global", "FINDINGS.md"))).toBe(false);
+  });
+
+  it("lets the owner unpin a global truth by its reviewed text", async () => {
+    const phren = makePhren();
+    makeProject(phren, "global", { "truths.md": "# Truths\n\n- Use model X for now\n- Preserve timezone offsets\n" });
+    captureConsole();
+    await importGovern(phren);
+    const { handleUnpinCanonical } = await import("./actions.js");
+    await handleUnpinCanonical("global", "Use model X for now");
+    expect(fs.readFileSync(path.join(phren, "global", "truths.md"), "utf8")).toBe("# Truths\n\n- Preserve timezone offsets\n");
+  });
+});
+
 describe("maintain prune", () => {
   it("prints what a dry run would prune without touching FINDINGS.md, review.md or the audit log", async () => {
     const phren = makePhren();

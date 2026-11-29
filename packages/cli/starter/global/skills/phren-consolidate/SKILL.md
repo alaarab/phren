@@ -6,6 +6,8 @@ dependencies:
 ---
 # phren-consolidate - Cross-project synthesis
 
+Use `add_finding` for decisions, current policies and workarounds. Pin a truth only when the owner explicitly asks to remember it permanently, such as “pin this” or “always do this from now on” as a standing rule.
+
 > Find patterns across project findings and surface insights that apply everywhere.
 
 Read every project's FINDINGS.md, find patterns that show up across multiple projects, and write them to a shared global findings file.

@@ -68,7 +68,7 @@ interface Composite {
 const COMPOSITES: Record<string, Composite> = {
   revise_finding: {
     title: "◆ phren · revise finding",
-    summary: "Change an existing finding: supersede, retract, edit, remove, link, resolve a contradiction, pin, or give feedback on it. Pass `action` plus that action's own parameters.",
+    summary: "Revise a finding or manage a pinned truth. Use pin only when the owner explicitly asks to remember a standing rule permanently. Use add_finding for other knowledge. Pass `action` plus that action's own parameters.",
     actions: {
       supersede: "supersede_finding",
       retract: "retract_finding",
@@ -77,6 +77,7 @@ const COMPOSITES: Record<string, Composite> = {
       link: "link_findings",
       resolve_contradiction: "resolve_contradiction",
       pin: "pin_memory",
+      unpin: "unpin_memory",
       feedback: "memory_feedback",
     },
   },
@@ -311,12 +312,15 @@ export function buildCompositeTools(catalog: Catalog): BuiltTool[] {
     const lines = actions.map(([action, target]) => actionLine(action, catalog.get(target)!));
     const actionNames = actions.map(([action]) => action) as [string, ...string[]];
     const map = Object.fromEntries(actions);
+    const actionHelp = name === "revise_finding" && actions.some(([action]) => action === "pin")
+      ? " Use pin only at the owner's explicit request to remember a standing rule permanently. Otherwise use add_finding."
+      : "";
     out.push({
       name,
       config: {
         title: composite.title,
         description: `${composite.summary}\nActions:\n${lines.map((l) => `- ${l}`).join("\n")}`,
-        inputSchema: z.object({ action: z.string().describe(`Which change to make: ${actionNames.join(", ")}.`) }).passthrough(),
+        inputSchema: z.object({ action: z.string().describe(`Which change to make: ${actionNames.join(", ")}.${actionHelp}`) }).passthrough(),
       },
       handler: (args) => {
         const { action, ...rest } = args as { action: string } & Record<string, unknown>;

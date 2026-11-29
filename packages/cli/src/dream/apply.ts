@@ -383,7 +383,7 @@ export async function applyDreamProposals(
       record.outcomes = record.outcomes.map(o => o.index === index ? publication : o);
       writeAtomic(file, `${JSON.stringify(sanitizeDream(record), null, 2)}\n`);
     }
-    const eligible = pending.map(o => o.index);
+    const eligible = pending.filter(o => o.op !== "promote_truth" || only?.length === 1).map(o => o.index);
     const stale = new Set(eligible.filter(index => targetIds(record.changeset.changes[index]).some(id => {
       const fid = id.replace(/^fid:/, "");
       return !current[fid] || !record.findingVersions?.[fid] || current[fid] !== record.findingVersions[fid];

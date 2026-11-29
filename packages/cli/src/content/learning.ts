@@ -370,34 +370,7 @@ function insertFindingIntoContent(content: string, today: string, bullet: string
   return content.trimEnd() + `\n\n## ${today}\n\n${bullet}\n${citationComment}\n`;
 }
 
-export function upsertCanonical(phrenPath: string, project: string, memory: string): PhrenResult<string> {
-  if (!isValidProjectName(project)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
-  const resolvedDir = storeAwareProjectPath(phrenPath, project);
-  if (!resolvedDir || !fs.existsSync(resolvedDir)) return phrenErr(`Project "${project}" not found in phren.`, PhrenError.PROJECT_NOT_FOUND);
-  const canonicalPath = path.join(resolvedDir, "truths.md");
-  const today = new Date().toISOString().slice(0, 10);
-  const bullet = memory.startsWith("- ") ? memory : `- ${memory}`;
-  withFileLock(canonicalPath, () => {
-    if (!fs.existsSync(canonicalPath)) {
-      fs.writeFileSync(canonicalPath, `# ${project} Truths\n\n## Truths\n\n${bullet} _(added ${today})_\n`);
-    } else {
-      const existing = fs.readFileSync(canonicalPath, "utf8");
-      const line = `${bullet} _(added ${today})_`;
-      if (!existing.includes(bullet)) {
-        const updated = existing.includes("## Truths")
-          ? existing.replace("## Truths", `## Truths\n\n${line}`)
-          : `${existing.trimEnd()}\n\n## Truths\n\n${line}\n`;
-        const content = updated.endsWith("\n") ? updated : updated + "\n";
-        const tmpPath = canonicalPath + `.tmp-${crypto.randomUUID()}`;
-        fs.writeFileSync(tmpPath, content);
-        renameOverSync(tmpPath, canonicalPath);
-      }
-    }
-  });
-
-  appendAuditLog(phrenPath, "pin_memory", `project=${project} memory=${JSON.stringify(memory)}`);
-  return phrenOk(`Truth saved in ${project}.`);
-}
+export { upsertCanonical } from "./truths.js";
 
 export function addFindingToFile(
   phrenPath: string,
