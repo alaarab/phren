@@ -97,15 +97,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
   // A served harness answers only with this password, so another local
   // process cannot approve the worker's permission asks.
   const password = randomBytes(24).toString("hex");
-  const child = spawn("nice", ["-n", "15", adapter.command, ...adapter.argv({ ...options, job })], {
-    cwd: manifest.worktree, env: { ...process.env, PHREN_FANOUT_JOB: manifest.id, PHREN_FANOUT_DIR: job,
-      ...(adapter.drive ? { PHREN_FANOUT_APPROVALS: "1", OPENCODE_SERVER_USERNAME: "opencode", OPENCODE_SERVER_PASSWORD: password } : {}) },
-    stdio: ["pipe", "pipe", "pipe"], detached: posix,
-  });
-  if (posix && child.pid !== undefined) writeLiveness(job, manifest.startedAt, computer, child.pid);
   let pending = "", stderr = "", cancelled = false;
-  let refused: { type: string; pattern: string; message: string } | undefined;
-  const watchdog = new LoopWatchdog();
   let childClosed = false;
   let escalation: ReturnType<typeof setTimeout> | undefined;
   const signalChild = (signal: NodeJS.Signals) => {
@@ -120,7 +112,24 @@ export async function launch(options: JobOptions, reservation = createJob(option
     escalation = setTimeout(() => signalChild("SIGKILL"), terminationGraceMs);
   };
   const cancel = () => { cancelled = true; kill(); };
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, cancel);
+  // Listen before spawning: until a listener exists, SIGTERM kills this process outright and leaves the job
+  // "running". Listeners run only once this synchronous stretch ends, by which time `child` is set.
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, cancel);
+  let child: ReturnType<typeof spawn>;
+  try {
+    child = spawn("nice", ["-n", "15", adapter.command, ...adapter.argv({ ...options, job })], {
+      cwd: manifest.worktree, env: { ...process.env, PHREN_FANOUT_JOB: manifest.id, PHREN_FANOUT_DIR: job,
+        ...(adapter.drive ? { PHREN_FANOUT_APPROVALS: "1", OPENCODE_SERVER_USERNAME: "opencode", OPENCODE_SERVER_PASSWORD: password } : {}) },
+      stdio: ["pipe", "pipe", "pipe"], detached: posix,
+    });
+  } catch (error) {
+    for (const signal of signals) process.off(signal, cancel);
+    throw error;
+  }
+  if (posix && child.pid !== undefined) writeLiveness(job, manifest.startedAt, computer, child.pid);
+  let refused: { type: string; pattern: string; message: string } | undefined;
+  const watchdog = new LoopWatchdog();
   const record = (session: string | undefined) => { if (session && !manifest.session) { manifest.session = session; writeManifest(job, manifest); } };
   const events = (chunk: Buffer | string) => {
     fs.writeSync(out, typeof chunk === "string" ? chunk : chunk.toString("utf8")); pending += chunk.toString();
@@ -167,7 +176,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
     exitCode = cancelled ? 130 : driven;
   } else exitCode = await closed;
   clearInterval(timer);
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.off(signal, cancel);
+  for (const signal of signals) process.off(signal, cancel);
   fs.closeSync(out); fs.closeSync(err);
   const blockedFile = path.join(job, "blocked.json"), refusal = refused ?? stderrRefusal(stderr);
   if (refusal && !fs.existsSync(blockedFile)) atomicWriteText(blockedFile, JSON.stringify({ ...refusal, at: new Date().toISOString() }));
