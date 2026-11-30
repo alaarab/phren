@@ -115,7 +115,7 @@ it("sends a CLI add made in the ledger's initialization millisecond with an orig
     vi.setSystemTime(new Date(initializedAt));
 
     const cliInbox = new OwnerInbox(async () => [], path.join(root, "owner-inbox.json"));
-    const { item } = await cliInbox.run({ action: "add", title: "OVH US VPS-2 is in stock" });
+    const { item } = await cliInbox.run({ action: "add", title: "OVH US VPS-2 is in stock", blocks: true });
     expect(item).toMatchObject({ createdAt: initializedAt });
     const { id, title } = item as { id: string; title: string };
     devices.mockReturnValue([DEVICE]);

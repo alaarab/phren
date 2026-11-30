@@ -244,6 +244,7 @@ export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string,
     result.ownerInboxClose = true;
     result.ownerInboxPush = true;
     result.ownerInboxIssues = true;
+    result.ownerInboxRules = true;
   }
   for (const name of ["memory", "hook", "git", "schedules"]) if (snapshot.has(name)) result[name] = true;
   if (snapshot.has("hook")) result.approvalRules = { version: 2, effects: ["always-ask", "deny"], harnesses: ["claude"], events: ["PermissionRequest"], tools: ["Bash"], inputField: "command", conductorTools: false, mcpTools: false, preExecution: false };
@@ -631,7 +632,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             // asks for the structured issue link; without it the link is only
             // in the title, which older strict readers still accept.
             result = await ownerInboxView(ctx.inbox!, { action: "list", includeResolved: url.searchParams.get("includeResolved") === "true",
-              issues: url.searchParams.get("issues") === "1" },
+              issues: url.searchParams.get("issues") === "1", ...(url.searchParams.get("rules") === "1" ? { rules: true } : {}) },
               local, url.searchParams.get("compact") === "1", local && url.searchParams.get("reconcile") === "1"); break;
           }
           // A terminal reference from chat text (alaarab/phren-apps#676): this computer's pane or tab, or a linked peer's.
@@ -1259,7 +1260,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         } else if (url.pathname === "/v1/owner-inbox") {
           // `issues=1` is a query flag so a peer can ask for the structured
           // issue link without a body key an older strict schema rejects.
-          result = await ownerInboxView(ctx.inbox!, { ...data, ...(url.searchParams.get("issues") === "1" ? { issues: true } : {}) },
+          result = await ownerInboxView(ctx.inbox!, { ...data, ...(url.searchParams.get("issues") === "1" ? { issues: true } : {}), ...(url.searchParams.get("rules") === "1" ? { rules: true } : {}) },
             false, url.searchParams.get("compact") === "1");
         } else if (url.pathname === "/v1/owner-inbox/close") {
           // A signed decision from the paired phone, sent straight to the Hook

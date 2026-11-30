@@ -17,8 +17,10 @@ const clean = (text: unknown) => String(text).replace(/[\x00-\x1f\x7f]+/g, " ").
 
 /** Push eligibility for rows from this Hook's reconciliation. Classify each
  * source prefix here. Peer aggregation is only used to list rows. */
-export function isOwnerInboxPushSource(item: Pick<InboxItem, "kind" | "source" | "computer">): boolean {
-  if (item.kind === "manual") return true; // Persisted by the Hook that accepted the add.
+export function isOwnerInboxPushSource(item: Pick<InboxItem, "kind" | "source" | "computer"> & { blocks?: boolean }): boolean {
+  // Persisted by the Hook that accepted the add. Only a row work is stopped on
+  // alerts; the rest wait quietly in the list.
+  if (item.kind === "manual") return item.blocks === true;
   switch (item.source?.split(":", 1)[0]) {
     case "dispatch":
       // The worker's Hook owns the ask. A dispatch row with a remote subject

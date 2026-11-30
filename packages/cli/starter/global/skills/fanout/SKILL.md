@@ -13,7 +13,8 @@ It also says that owner-only actions (merge, release, login, token, root step,
 decision) go to the owner inbox as one line plus a paste-able command, linked
 to the issue and PR: `phren owner-inbox add <title> --command <cmd> --pr
 <url>`. They resolve themselves when the PR merges or the owner
-runs the paste.
+runs the paste. Add `--blocks` only when work is stopped until the owner acts;
+other items close themselves after 14 days.
 
 Start every worker through `phren fanout run`, never with `opencode run`,
 `codex exec` or `claude -p` of your own (directly, in a loop, or from a script

@@ -2,7 +2,7 @@ import { hostname } from "node:os";
 import { BridgeError, type Json, object, objects } from "./protocol.js";
 import { peerRead } from "./peer-reads.js";
 import { hookPeers, peerRequest } from "./peers.js";
-import { inboxWire, ownerInboxSchema, pasteCommand, type OwnerInbox } from "./owner-inbox.js";
+import { inboxWire, issueInTitle, ownerInboxSchema, pasteCommand, type OwnerInbox } from "./owner-inbox.js";
 import { isLocalComputer } from "./dispatch-hosts.js";
 import { ownerInboxKey } from "./owner-inbox-key.js";
 
@@ -22,7 +22,7 @@ export const COMPACT_PEER_TIMEOUT_MS = 6_000;
  * `reconcile` keeps the aggregation keys, for a Hook reading another Hook.
  * `issues` adds the structured issue link for a reader that asked for it; every
  * other reader gets the link appended to the title instead (see `inboxWire`). */
-export function compactInboxItem(item: Json, reconcile = false, issues = false): Json {
+export function compactInboxItem(item: Json, reconcile = false, issues = false, rules = false): Json {
   const wire = inboxWire(item, issues);
   const compact: Json = {};
   for (const field of COMPACT_FIELDS) if (wire[field] !== undefined) compact[field] = wire[field];
@@ -32,7 +32,43 @@ export function compactInboxItem(item: Json, reconcile = false, issues = false):
     compact.actionId = wire.actionId;
   }
   if (issues && wire.issue !== undefined) compact.issue = wire.issue;
+  if (rules && wire.blocks === true) compact.blocks = true;
+  if (rules && Array.isArray(wire.also)) compact.also = wire.also;
   return compact;
+}
+
+/** What a manual row is about, when it says: its issue link, else a title that
+ * opens with `name#N`. A link names the repository by its last two segments and
+ * by its name alone, since agents write either. */
+export function inboxSubjects(item: Json): string[] {
+  if (item.kind !== "manual" || typeof item.title !== "string") return [];
+  const link = typeof item.issue === "string" ? item.issue : issueInTitle(item.title).issue;
+  if (link) {
+    const [repo, number] = link.toLowerCase().split("#"), parts = repo.split("/");
+    return [`${parts.slice(-2).join("/")}#${number}`, `${parts[parts.length - 1]}#${number}`];
+  }
+  const lead = /^([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?)#([1-9][0-9]*)(?![0-9A-Za-z])/.exec(item.title);
+  return lead ? [`${lead[1].toLowerCase()}#${lead[2]}`] : [];
+}
+
+/** One row per subject: the newest stands for the group and lists the others in
+ * `also` (`{id,updatedAt,inboxComputer,title}`), so a reader can show and close
+ * them together. Rows that name no subject are left alone. */
+export function mergeInboxSubjects(items: Json[]): Json[] {
+  const leader = new Map<string, Json[]>(), groups: Json[][] = [];
+  for (const item of items) {
+    const subjects = item.state === "open" ? inboxSubjects(item) : [];
+    const group = subjects.map(subject => leader.get(subject)).find(found => found) ?? [];
+    if (!group.length) groups.push(group);
+    group.push(item);
+    for (const subject of subjects) if (!leader.has(subject)) leader.set(subject, group);
+  }
+  return groups.map(group => {
+    if (group.length === 1) return group[0];
+    const [first, ...rest] = [...group].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    return { ...first, ...(group.some(row => row.blocks === true) ? { blocks: true } : {}),
+      also: rest.map(row => ({ id: row.id, updatedAt: row.updatedAt, inboxComputer: row.inboxComputer, title: row.title })) };
+  });
 }
 
 /** The paste must send the resolve to the Hook that owns this row. */
@@ -58,13 +94,13 @@ function placed(item: Json, inboxComputer: string): Json {
 export async function ownerInboxView(inbox: OwnerInbox, input: unknown, localOnly = false, compact = false, reconcile = false): Promise<Json> {
   const data = ownerInboxSchema.parse(input);
   const { computer, ...local } = data;
-  const issues = data.issues === true;
+  const issues = data.issues === true, rules = data.rules === true;
   const peers = await hookPeers().catch(() => []);
   // `issues=1` is a query flag: an older Hook ignores it and answers in full.
-  const localList = `/v1/owner-inbox?local=1${data.includeResolved ? "&includeResolved=true" : ""}${compact ? "&compact=1" : ""}${issues ? "&issues=1" : ""}`;
+  const localList = `/v1/owner-inbox?local=1${data.includeResolved ? "&includeResolved=true" : ""}${compact ? "&compact=1" : ""}${issues ? "&issues=1" : ""}${rules ? "&rules=1" : ""}`;
   const peerList = compact ? `${localList}&reconcile=1` : localList;
   const options = compact ? { timeout: COMPACT_PEER_TIMEOUT_MS } : undefined;
-  const project = (items: Json[], withReconciliation = false) => compact ? items.map(item => compactInboxItem(item, withReconciliation, issues)) : items.map(item => inboxWire(item, issues));
+  const project = (items: Json[], withReconciliation = false) => compact ? items.map(item => compactInboxItem(item, withReconciliation, issues, rules)) : items.map(item => inboxWire(item, issues));
   if (computer && computer !== "local" && !isLocalComputer(computer)) {
     const peer = peers.find(peer => peer.name === computer);
     if (!peer) throw new BridgeError(404, "That inbox computer is not linked.");
@@ -73,8 +109,8 @@ export async function ownerInboxView(inbox: OwnerInbox, input: unknown, localOnl
       return { ...view, items: project(objects(view.items).map(item => placed(item, computer))), unreachable: [] };
     }
     const needsActions = local.command !== undefined || local.pr !== undefined || local.key !== undefined || local.ifUpdatedAt !== undefined;
-    const needsIssues = local.issue !== undefined;
-    if (needsActions || needsIssues) {
+    const needsIssues = local.issue !== undefined, needsRules = local.blocks !== undefined;
+    if (needsActions || needsIssues || needsRules) {
       const health = await peerRequest(peer, "/v1/health", undefined, 5_000);
       const supported = object(health.capabilities);
       if (needsActions && supported.ownerInboxActions !== true) {
@@ -83,19 +119,28 @@ export async function ownerInboxView(inbox: OwnerInbox, input: unknown, localOnl
       if (needsIssues && supported.ownerInboxIssues !== true) {
         throw new BridgeError(409, `Upgrade the Hook on ${computer} to link an inbox item to an issue.`, { code: "owner-inbox-issues-unsupported" });
       }
+      if (needsRules && supported.ownerInboxRules !== true) {
+        throw new BridgeError(409, `Upgrade the Hook on ${computer} to mark an inbox item as blocking.`, { code: "owner-inbox-rules-unsupported" });
+      }
     }
     // `issues` is this Hook's answer shape, not a field an older peer's strict
     // schema accepts; the answer is shaped here instead, and the peer is asked
     // through its query flag (an older peer ignores it).
-    const { issues: _issues, ...peerBody } = local;
-    const result = await peerRequest(peer, `/v1/owner-inbox${issues ? "?issues=1" : ""}`, peerBody);
+    const { issues: _issues, rules: _rules, ...peerBody } = local;
+    const flags = [issues ? "issues=1" : "", rules ? "rules=1" : ""].filter(Boolean).join("&");
+    const result = await peerRequest(peer, `/v1/owner-inbox${flags ? `?${flags}` : ""}`, peerBody);
     const item = object(result.item);
     const answer = local.action === "add" ? placed(item, computer) : { ...item, inboxComputer: computer };
     return { ...result, item: inboxWire(answer, issues) };
   }
   const result = await inbox.run(local);
   if (data.action !== "list") return result;
-  if (localOnly) return compact ? { ...result, items: project(objects(result.items), reconcile) } : result;
+  if (localOnly) {
+    // A peer's aggregate merges for itself (`reconcile`); any other reader of
+    // this Hook alone gets its rows merged here.
+    const rows = rules && !reconcile && !data.includeResolved ? mergeInboxSubjects(objects(result.items)) : objects(result.items);
+    return compact ? { ...result, items: project(rows, reconcile) } : { ...result, items: rows };
+  }
   const items: Json[] = objects(result.items).map(item => placed(item, "local")), unreachable: Json[] = [];
   await Promise.all(peers.map(async peer => {
     try {
@@ -116,5 +161,6 @@ export async function ownerInboxView(inbox: OwnerInbox, input: unknown, localOnl
     if (seen.has(key)) return false;
     seen.add(key); return true;
   });
-  return { ok: true, items: project(current), unreachable };
+  // A reader that asked for the rules gets one row per subject, across Hooks.
+  return { ok: true, items: project(rules && !data.includeResolved ? mergeInboxSubjects(current) : current), unreachable };
 }

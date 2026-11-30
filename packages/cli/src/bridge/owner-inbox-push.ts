@@ -26,7 +26,7 @@ const MAX_ENTRIES = 1000;
 const deviceIDSchema = z.string().uuid();
 
 /** The internal tick snapshot adds first-open eligibility to the public row. */
-type ObservedItem = InboxItem & { firstOpen?: boolean };
+type ObservedItem = InboxItem & { firstOpen?: boolean; blocks?: boolean };
 
 const entrySchema = z.object({
   id: z.string().uuid(),

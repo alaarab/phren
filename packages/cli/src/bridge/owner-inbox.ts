@@ -53,10 +53,19 @@ export type InboxItem = z.infer<typeof itemSchema>;
  * marker, and an `issue` key that must become part of the title. */
 const legacyMarkedItemSchema = itemSchema.extend({ reopened: z.boolean().optional(), issue: issueRef.optional() }).strip();
 const MAX_ITEMS = 10_000;
+/** What the Hook knows about a manual row beyond the row itself: whether work
+ * is stopped on it, and when an add last repeated it unchanged. Kept beside the
+ * rows, never in them, so a Hook from before the rules still reads every row. */
+const metaSchema = z.record(z.string().uuid(), z.object({ blocks: z.literal(true).optional(), seenAt: z.string().datetime().optional() }));
+type InboxMeta = z.infer<typeof metaSchema>;
+/** An open manual row nothing is stopped on closes itself after this long with
+ * no change and no repeated add. A row that blocks work never expires. */
+export const INBOX_EXPIRE_MS = 14 * 24 * 60 * 60 * 1000;
+export const INBOX_EXPIRED = "expired: nothing happened in 14 days";
 const reopenedSchema = z.array(z.string().uuid()).max(MAX_ITEMS);
 /** The internal tick snapshot: the public open row plus whether this is the
  * row's first open, which a reword or a same-id reopen must not reset. */
-export type InboxTickItem = InboxItem & { firstOpen: boolean };
+export type InboxTickItem = InboxItem & { firstOpen: boolean; blocks?: boolean };
 export const ownerInboxSchema = z.object({
   action: z.enum(["add", "list", "resolve"]).default("list"),
   title: title.optional(), project: z.string().max(200).optional(),
@@ -64,6 +73,12 @@ export const ownerInboxSchema = z.object({
   ifUpdatedAt: z.string().datetime().optional(),
   includeResolved: z.boolean().optional(), computer: computerName.optional(),
   command: command.optional(), pr: prRef.optional(), issue: issueRef.optional(), key: dedupeKey.optional(),
+  /** Work is stopped until the owner acts: the row counts on the phone's badge,
+   * alerts and never expires. Omitted on a repeated add, it keeps what is stored. */
+  blocks: z.boolean().optional(),
+  /** The reader asks for `blocks` on each row. Set from the route's `rules=1`,
+   * never by a client body in this build. */
+  rules: z.boolean().optional(),
   /** The reader asks for the structured `issue` field. Without it, the row is
    * sent as stored: the link stays in the title, where every older strict Hook
    * and phone schema accepts it. Set from the route's `issues=1`, never by a
@@ -167,6 +182,22 @@ export class OwnerInbox {
     private readonly file = path.join(bridgeRoot(), "owner-inbox.json"),
     private readonly done?: (items: InboxItem[]) => Promise<Map<string, string>>) {}
   private get reopenedFile(): string { return `${this.file}.reopened`; }
+  private get metaFile(): string { return `${this.file}.meta`; }
+
+  /** Called under the Inbox lock. An unreadable sidecar is no sidecar: a row
+   * then counts as not blocking, which only ever makes the Inbox quieter. */
+  private async readMeta(): Promise<InboxMeta> {
+    const info = await lstat(this.metaFile).catch(() => undefined);
+    if (!info || !info.isFile() || info.isSymbolicLink() || info.size > 2 * 1024 * 1024) return {};
+    try { return metaSchema.parse(JSON.parse(await readFile(this.metaFile, "utf8"))); } catch { return {}; }
+  }
+
+  /** Bounded by the open manual rows: a closed row keeps nothing. */
+  private async writeMeta(meta: InboxMeta, rows: InboxItem[]): Promise<void> {
+    const open = new Set(rows.filter(row => row.kind === "manual" && row.state === "open").map(row => row.id));
+    const kept = Object.fromEntries(Object.entries(meta).filter(([id, entry]) => open.has(id) && (entry.blocks || entry.seenAt)));
+    await atomicInPrivateDir(this.metaFile, kept);
+  }
 
   private async readReopened(): Promise<Set<string>> {
     const info = await lstat(this.reopenedFile).catch(error => {
@@ -232,6 +263,11 @@ export class OwnerInbox {
       // Edits in the same millisecond still need distinct paste revisions.
       const nextUpdate = (row: InboxItem) => new Date(Math.max(now, Date.parse(row.updatedAt) + 1)).toISOString();
       let changed = false;
+      const meta = await this.readMeta();
+      let metaChanged = false;
+      // The rules ride beside the row on the way out, only for a reader that asked.
+      const wire = (row: InboxItem): Json => inboxWire(
+        { ...(row.kind === "manual" ? withPaste(row) : row), ...(data.rules && row.kind === "manual" && meta[row.id]?.blocks ? { blocks: true } : {}) }, data.issues);
       // Manual adds/resolves must work even when source discovery is offline.
       if (data.action === "list") {
         const observed = await this.sources();
@@ -285,6 +321,14 @@ export class OwnerInbox {
             }
           }
         }
+        // A row nothing is stopped on, unchanged and not repeated for two
+        // weeks, is no longer waiting on anyone: close it. History keeps it.
+        for (const row of rows) {
+          if (row.kind !== "manual" || row.state !== "open" || meta[row.id]?.blocks) continue;
+          const last = Math.max(Date.parse(row.updatedAt), Date.parse(meta[row.id]?.seenAt ?? row.updatedAt));
+          if (now - last < INBOX_EXPIRE_MS) continue;
+          row.state = "resolved"; row.resolvedAt = at; row.updatedAt = nextUpdate(row); row.resolution = INBOX_EXPIRED; changed = true;
+        }
       }
       if (data.action === "add") {
         if (!data.title) throw new BridgeError(400, "Name the owner inbox item.");
@@ -301,20 +345,31 @@ export class OwnerInbox {
         const fields = { project: data.project, command: data.command, pr: pr?.url, key: data.key };
         const next = { title: nextTitle, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) } as Pick<InboxItem, "title" | "project" | "command" | "pr" | "key">;
         const differs = (row: InboxItem) => row.title !== next.title || row.project !== next.project || row.command !== next.command
-          || row.pr !== next.pr || row.key !== next.key;
+          || row.pr !== next.pr || row.key !== next.key || (data.blocks !== undefined && data.blocks !== (meta[row.id]?.blocks === true));
         const apply = (row: InboxItem): void => {
           row.title = next.title; row.updatedAt = nextUpdate(row);
           for (const name of ["project", "command", "pr", "key"] as const) {
             if (next[name] === undefined) delete row[name]; else row[name] = next[name];
           }
+          mark(row);
         };
-        // The normalized PR and key each identify an open item, including the implicit `pr:` key.
-        const effective = next.key ?? (next.pr ? `pr:${next.pr}` : undefined);
+        // An explicit `blocks` is stored; a changed row starts its two weeks again.
+        const mark = (row: InboxItem): void => {
+          const entry = { ...meta[row.id] };
+          if (data.blocks === true) entry.blocks = true; else if (data.blocks === false) delete entry.blocks;
+          delete entry.seenAt;
+          meta[row.id] = entry; metaChanged = true;
+        };
+        // The normalized PR, the key and the issue each identify an open item:
+        // an explicit key first, then the implicit `pr:` and `issue:` keys.
+        const identity = (row: { key?: string; pr?: string; title: string }) =>
+          row.key ?? (row.pr ? `pr:${row.pr}` : undefined) ?? (issueInTitle(row.title).issue ? `issue:${issueInTitle(row.title).issue}` : undefined);
+        const effective = identity(next);
         const prior = data.id ? rows.find(row => row.id === data.id) : undefined;
         if (prior && prior.kind !== "manual") throw new BridgeError(409, "This inbox id names another item.");
-        if (prior?.state === "resolved" && !differs(prior)) return { ok: true, item: inboxWire(withPaste(prior), data.issues) };
+        if (prior?.state === "resolved" && !differs(prior)) return { ok: true, item: wire(prior) };
         const matches = rows.filter(row => row.kind === "manual" && row.state === "open" && (
-          (next.pr && row.pr === next.pr) || (effective && (row.key ?? (row.pr ? `pr:${row.pr}` : undefined)) === effective)));
+          (next.pr && row.pr === next.pr) || (effective && identity(row) === effective)));
         if (matches.length > 1 || (prior && matches.length && matches[0] !== prior)) {
           throw new BridgeError(409, "These inbox identifiers name different items.");
         }
@@ -324,22 +379,31 @@ export class OwnerInbox {
           await this.recordReopens([prior.id], rows);
           apply(prior); prior.state = "open"; delete prior.resolvedAt; delete prior.resolution;
           await atomicInPrivateDir(this.file, rows);
-          return { ok: true, item: inboxWire(withPaste(prior), data.issues), reopened: true };
+          await this.writeMeta(meta, rows);
+          return { ok: true, item: wire(prior), reopened: true };
         }
         const target = prior ?? matches[0];
         if (target) {
           if (differs(target)) {
             apply(target);
             await atomicInPrivateDir(this.file, rows);
-            return { ok: true, item: inboxWire(withPaste(target), data.issues), updated: true };
+            await this.writeMeta(meta, rows);
+            return { ok: true, item: wire(target), updated: true };
           }
-          return { ok: true, item: inboxWire(withPaste(target), data.issues) };
+          // The same ask again: still wanted, so its two weeks start over.
+          if (target.state === "open") {
+            meta[target.id] = { ...meta[target.id], seenAt: at };
+            await this.writeMeta(meta, rows);
+          }
+          return { ok: true, item: wire(target) };
         }
         if (rows.length >= MAX_ITEMS) throw new BridgeError(409, "The owner inbox is full.");
         const item = itemSchema.parse({ id: data.id ?? randomUUID(), kind: "manual", ...next, state: "open", createdAt: at, updatedAt: at });
         rows.push(item);
+        if (data.blocks === true) { meta[item.id] = { blocks: true }; metaChanged = true; }
         await atomicInPrivateDir(this.file, rows);
-        return { ok: true, item: inboxWire(withPaste(item), data.issues) };
+        if (metaChanged) await this.writeMeta(meta, rows);
+        return { ok: true, item: wire(item) };
       }
       if (data.action === "resolve") {
         const item = rows.find(row => row.id === data.id);
@@ -351,7 +415,7 @@ export class OwnerInbox {
       }
       if (changed) await atomicInPrivateDir(this.file, rows);
       const visible = rows.filter(row => data.includeResolved || (row.state === "open" && (row.kind === "manual" || row.live === true))).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-      return { ok: true, items: visible.map(row => inboxWire(row.kind === "manual" ? withPaste(row) : row, data.issues)) };
+      return { ok: true, items: visible.map(wire) };
     });
   }
   /** A signed phone decision on one row, guarded by the exact revision the
@@ -397,8 +461,8 @@ export class OwnerInbox {
    * `firstOpen` is carried separately from the public list so a reword or a
    * same-id reopen can never look like a first creation. */
   async tick(): Promise<InboxTickItem[]> {
-    const result = await this.run({ action: "list" });
-    const items = Array.isArray(result.items) ? result.items as InboxItem[] : [];
+    const result = await this.run({ action: "list", rules: true });
+    const items = Array.isArray(result.items) ? result.items as (InboxItem & { blocks?: boolean })[] : [];
     const reopened = await this.readReopened();
     return items.map(item => ({ ...item, firstOpen: !reopened.has(item.id) }));
   }

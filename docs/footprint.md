@@ -469,7 +469,8 @@ closure tombstones), `<bridge>/integrator.json` (the chosen session target), and
 `<bridge>/owner-inbox.json` (open and resolved owner items, with a transient
 `.lock` file and temporary file for locked atomic updates).
 `<bridge>/owner-inbox.json.reopened` records same-ID reopens under that lock so
-they cannot trigger alerts. `<bridge>/owner-inbox-push.json` keeps candidates
+they cannot trigger alerts. `<bridge>/owner-inbox.json.meta` records which open
+items block work and when an add last repeated one. `<bridge>/owner-inbox-push.json` keeps candidates
 and per-device receipts until the candidate deadline. These private, local
 files do not sync into the memory store.
 
