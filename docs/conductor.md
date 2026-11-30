@@ -1369,6 +1369,25 @@ is edited or reopened. `resolve` takes `id`, optional `computer` (the
 For remote adds with the new fields and guarded remote resolves, the
 destination Hook must support `ownerInboxActions`.
 
+Three rules keep the list short:
+
+- **Only blockers count.** Add `--blocks` (`blocks: true`) when work is stopped
+  until the owner acts. Those items count on the phone's badge and send an
+  alert. Everything else waits in the list without either. Needs-you returns
+  and blocked prompts always count.
+- **Quiet items expire.** An open item that doesn't block closes itself after
+  14 days with no change, with the resolution `expired: nothing happened in 14
+  days`. Posting the same add again keeps it for 14 more days, so a check that
+  still fails stays listed. `list --all` shows expired items; adding one again
+  under its id reopens it.
+- **One item per issue.** An `issue` link identifies an open item the way a PR
+  or `key` does, so a second add for the same issue updates the first. A list
+  also shows one item for each issue across computers: the newest, with the
+  others in its `also`. A title that opens with `name#N` counts as naming that
+  issue.
+
+A remote add with `blocks` needs `ownerInboxRules` on the destination Hook.
+
 For example, run these commands from a shell.
 
 ```sh

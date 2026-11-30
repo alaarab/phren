@@ -18,10 +18,12 @@ let root: string, file: string, now: number;
 const iso = (value: number) => new Date(value).toISOString();
 const advance = (ms: number) => { now += ms; };
 
-function row(overrides: Partial<InboxItem> = {}): InboxItem {
+type Row = InboxItem & { blocks?: boolean };
+/** A manual row work is stopped on: the only kind of manual row that alerts. */
+function row(overrides: Partial<Row> = {}): Row {
   return {
     id: randomUUID(), kind: "manual", title: "OVH US VPS-2 is in stock", state: "open",
-    createdAt: iso(now), updatedAt: iso(now), ...overrides,
+    createdAt: iso(now), updatedAt: iso(now), blocks: true, ...overrides,
   };
 }
 
@@ -63,6 +65,15 @@ afterEach(async () => {
 });
 
 describe("owner inbox push sweep", () => {
+  it("alerts for a manual row only when work is stopped on it", async () => {
+    const sender = fakeSender(); sender.devices = [DEVICE_A];
+    const pushes = sweep(sender);
+    await pushes.observe([]);
+    advance(1000);
+    const quiet = row({ title: "Pick a logo colour", blocks: undefined }), blocking = row({ title: "Approve the deploy" });
+    await pushes.observe([quiet, blocking]);
+    expect(sender.sent.map(sent => sent.value.id)).toEqual([blocking.id]);
+  });
   it("seeds at most three recent rows before any phone registers, newest first, then delivers once", async () => {
     const sender = fakeSender();
     const ids = [
@@ -386,7 +397,7 @@ describe("owner inbox push sweep", () => {
     const push = new OwnerInboxPushSweep(sender, options);
     await push.observe(await inbox.tick());
     vi.setSystemTime(AT + 1000);
-    const { item } = await writer.run({ action: "add", title: "Close while the first phone accepts" });
+    const { item } = await writer.run({ action: "add", title: "Close while the first phone accepts", blocks: true });
     const added = item as InboxItem;
     sender.notifyOwnerInbox = vi.fn(async (_value, deviceID) => {
       if (deviceID === DEVICE_A) await writer.close(added.id, added.updatedAt, "dismiss");
@@ -450,7 +461,7 @@ describe("owner inbox push sweep", () => {
     const push = new OwnerInboxPushSweep(sender, { file, now: Date.now, isOpenForPush: id => box.isOpenForPush(id) });
     await push.observe(await box.tick());
     vi.setSystemTime(new Date(AT + 1000));
-    const added = (await box.run({ action: "add", title: "OVH US VPS-2 is in stock" })).item as InboxItem;
+    const added = (await box.run({ action: "add", title: "OVH US VPS-2 is in stock", blocks: true })).item as InboxItem;
     await box.run({ action: "resolve", id: added.id, resolution: "done" });
     await box.run({ action: "add", id: added.id, title: "OVH US VPS-2 is back in stock" });
     const restarted = new OwnerInbox(async () => [], inboxFile);
@@ -459,7 +470,7 @@ describe("owner inbox push sweep", () => {
 
     // A genuinely new row created after the cursor still alerts.
     vi.setSystemTime(new Date(AT + 2000));
-    await box.run({ action: "add", title: "OVH has a second plan" });
+    await box.run({ action: "add", title: "OVH has a second plan", blocks: true });
     await push.observe(await box.tick());
     expect(sender.sent.map(item => item.value.title)).toEqual(["OVH has a second plan"]);
   });

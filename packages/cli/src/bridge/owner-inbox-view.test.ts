@@ -20,7 +20,7 @@ vi.mock("./peer-reads.js", () => ({
 }));
 vi.mock("./dispatch-hosts.js", () => ({ isLocalComputer: (name: string) => name.toLowerCase() === "local" }));
 
-const { ownerInboxView, compactInboxItem, COMPACT_PEER_TIMEOUT_MS } = await import("./owner-inbox-view.js");
+const { ownerInboxView, compactInboxItem, mergeInboxSubjects, COMPACT_PEER_TIMEOUT_MS } = await import("./owner-inbox-view.js");
 
 const AT = "2026-11-27T10:00:00.000Z";
 const target = { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1", source: "claude", session: "11111111-1111-4111-8111-111111111111" };
@@ -168,5 +168,43 @@ describe("owner inbox compact reads", () => {
     expect(view.unreachable).toEqual([]);
     // A phone's single-Hook read asks for no aggregation keys.
     expect(state.reads[0].route).not.toContain("reconcile");
+  });
+});
+
+describe("one row per subject", () => {
+  const manual = (title: string, updatedAt: string, extra: Json = {}): Json =>
+    ({ id: `${title.length}`.padStart(8, "0") + "-0000-4000-8000-000000000000", kind: "manual", title, state: "open", createdAt: AT, updatedAt, inboxComputer: "local", ...extra });
+
+  it("stands the newest row for an issue in front and lists the others in also", () => {
+    const older = manual("app#12: choose the filing policy", "2026-11-26T10:00:00.000Z", { inboxComputer: "Desk" });
+    const newer = manual("Choose the filing policy and currency (issue: github.com/example/app#12)", "2026-11-27T10:00:00.000Z");
+    const other = manual("app#13: choose the lot method", "2026-11-25T10:00:00.000Z");
+    const plain = manual("Restart the router", "2026-11-25T10:00:00.000Z");
+    const merged = mergeInboxSubjects([older, other, newer, plain]);
+    expect(merged.map(item => item.title)).toEqual([newer.title, other.title, plain.title]);
+    expect(merged[0].also).toEqual([{ id: older.id, updatedAt: older.updatedAt, inboxComputer: "Desk", title: older.title }]);
+    expect("also" in merged[1]).toBe(false);
+  });
+
+  it("blocks when any row in the group blocks, and never groups automatic or closed rows", () => {
+    const blocking = manual("example/app#12: approve the deploy", "2026-11-26T10:00:00.000Z", { blocks: true });
+    const newer = manual("example/app#12: approve the deploy to staging first", "2026-11-27T10:00:00.000Z");
+    const ask = { ...manual("app#12: needs terminal input", AT), kind: "blocked" };
+    const closed = { ...manual("example/app#12: old note", AT), state: "resolved" };
+    const merged = mergeInboxSubjects([blocking, newer, ask, closed]);
+    expect(merged).toHaveLength(3);
+    expect(merged[0]).toMatchObject({ title: newer.title, blocks: true, also: [{ id: blocking.id }] });
+  });
+
+  it("merges across Hooks only for a reader that asks for the rules", async () => {
+    state.peers = [{ name: "Desk" }];
+    const mine = manual("app#12: choose the filing policy", "2026-11-27T10:00:00.000Z");
+    const theirs = manual("app#12: filing policy still undecided", "2026-11-26T10:00:00.000Z", { blocks: true });
+    state.answers.set(`Desk\n${peerURL("&rules=1&reconcile=1")}`, { ok: true, items: [theirs] });
+    state.answers.set(`Desk\n${peerURL("&reconcile=1")}`, { ok: true, items: [theirs] });
+    const ruled = await ownerInboxView(inbox([mine]), { action: "list", rules: true }, false, true);
+    expect(ruled.items).toEqual([expect.objectContaining({ id: mine.id, blocks: true, also: [expect.objectContaining({ id: theirs.id, inboxComputer: "Desk" })] })]);
+    const plain = await ownerInboxView(inbox([mine]), { action: "list" }, false, true);
+    expect((plain.items as Json[]).map(item => Object.keys(item).sort())).toEqual([COMPACT.slice().sort().filter(key => !["project", "computer", "target"].includes(key)), COMPACT.slice().sort().filter(key => !["project", "computer", "target"].includes(key))]);
   });
 });

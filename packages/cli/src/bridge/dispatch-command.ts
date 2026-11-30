@@ -320,12 +320,14 @@ export async function runConductor(args: string[]): Promise<number> {
 export async function runOwnerInbox(args: string[]): Promise<number> {
   const [action = "list", ...rest] = args;
   const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { computer: { type: "string" }, project: { type: "string" }, id: { type: "string" }, resolution: { type: "string" }, all: { type: "boolean" },
-    command: { type: "string" }, pr: { type: "string" }, issue: { type: "string" }, key: { type: "string" }, "if-updated-at": { type: "string" } } });
+    command: { type: "string" }, pr: { type: "string" }, issue: { type: "string" }, key: { type: "string" }, "if-updated-at": { type: "string" },
+    blocks: { type: "boolean" }, "no-blocks": { type: "boolean" } } });
   const input = ownerInboxSchema.parse({ action, ...(values.computer ? { computer: values.computer === "local" ? undefined : values.computer } : {}),
-    ...(action === "add" ? { title: positionals.join(" "), project: values.project, id: values.id, command: values.command, pr: values.pr, issue: values.issue, key: values.key } : {}),
+    ...(action === "add" ? { title: positionals.join(" "), project: values.project, id: values.id, command: values.command, pr: values.pr, issue: values.issue, key: values.key,
+      ...(values.blocks ? { blocks: true } : values["no-blocks"] ? { blocks: false } : {}) } : {}),
     ...(action === "resolve" ? { id: positionals[0], resolution: values.resolution, ...(values["if-updated-at"] !== undefined ? { ifUpdatedAt: values["if-updated-at"] } : {}) } : {}),
     ...(values.all ? { includeResolved: true } : {}) });
   // `issues=1` is a query flag, never a body key: a Hook from before the field
   // existed reads this body with a strict schema.
-  console.log(JSON.stringify(await hookRequest("/v1/owner-inbox?issues=1", input), null, 2)); return 0;
+  console.log(JSON.stringify(await hookRequest("/v1/owner-inbox?issues=1&rules=1", input), null, 2)); return 0;
 }

@@ -15,6 +15,62 @@ let root: string, sources: InboxSource[];
 const inbox = () => new OwnerInbox(async () => sources, path.join(root, "owner-inbox.json"));
 beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "phren-inbox-")); sources = []; vi.mocked(hookPeers).mockResolvedValue([]); });
 afterEach(async () => { vi.useRealTimers(); vi.resetAllMocks(); await rm(root, { recursive: true, force: true }); });
+describe("owner inbox rules", () => {
+  const DAY = 24 * 60 * 60 * 1000, start = Date.parse("2026-11-01T10:00:00.000Z");
+  const open = async (box: OwnerInbox) => ((await box.run({ rules: true })).items as Record<string, unknown>[]).map(item => item.title);
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(start); });
+
+  it("closes a row nothing is stopped on after two quiet weeks, and keeps a blocking one", async () => {
+    const box = inbox();
+    await box.run({ action: "add", title: "Pick a logo colour" });
+    await box.run({ action: "add", title: "Approve the production deploy", blocks: true });
+    vi.setSystemTime(start + 13 * DAY);
+    expect(await open(box)).toEqual(["Pick a logo colour", "Approve the production deploy"]);
+    vi.setSystemTime(start + 15 * DAY);
+    expect(await open(box)).toEqual(["Approve the production deploy"]);
+    const history = (await box.run({ includeResolved: true })).items as InboxItem[];
+    expect(history.find(item => item.title === "Pick a logo colour")).toMatchObject({ state: "resolved", resolution: "expired: nothing happened in 14 days" });
+  });
+
+  it("keeps a row whose add is repeated, and one that changed, for two more weeks", async () => {
+    const box = inbox();
+    await box.run({ action: "add", title: "Backup is stale", key: "backup" });
+    await box.run({ action: "add", title: "Rotate the token", key: "token" });
+    vi.setSystemTime(start + 10 * DAY);
+    const before = ((await box.run({})).items as InboxItem[]).find(item => item.key === "backup")!.updatedAt;
+    // The same ask again leaves the revision a paste was written for.
+    expect((await box.run({ action: "add", title: "Backup is stale", key: "backup" })).updated).toBeUndefined();
+    expect(((await box.run({})).items as InboxItem[]).find(item => item.key === "backup")!.updatedAt).toBe(before);
+    await box.run({ action: "add", title: "Rotate the token today", key: "token" });
+    vi.setSystemTime(start + 20 * DAY);
+    expect(await open(box)).toEqual(["Backup is stale", "Rotate the token today"]);
+    vi.setSystemTime(start + 25 * DAY);
+    expect(await open(box)).toEqual([]);
+  });
+
+  it("serves blocks only to a reader that asks, keeps it on a repeated add and drops it on request", async () => {
+    const box = inbox(), add = { action: "add", title: "Approve the deploy", key: "deploy" };
+    expect((await box.run({ ...add, blocks: true, rules: true })).item).toMatchObject({ blocks: true });
+    expect("blocks" in ((await box.run({})).items as object[])[0]).toBe(false);
+    // The row file is one an older Hook still reads: the flag lives beside it.
+    expect("blocks" in (JSON.parse(await readFile(path.join(root, "owner-inbox.json"), "utf8")) as object[])[0]).toBe(false);
+    await box.run(add);
+    expect((await inbox().run({ rules: true })).items).toMatchObject([{ blocks: true }]);
+    expect((await box.run({ ...add, blocks: false })).updated).toBe(true);
+    expect("blocks" in ((await box.run({ rules: true })).items as object[])[0]).toBe(false);
+  });
+
+  it("updates the open row for an issue instead of adding a second", async () => {
+    const box = inbox(), issue = "github.com/example/app#12";
+    await box.run({ action: "add", title: "Choose the filing policy", issue });
+    expect((await box.run({ action: "add", title: "Choose the filing policy and the currency", issue })).updated).toBe(true);
+    expect((await box.run({ issues: true })).items).toMatchObject([{ title: "Choose the filing policy and the currency", issue }]);
+    // Another issue, or an explicit key, is another row.
+    await box.run({ action: "add", title: "Choose the lot method", issue: "github.com/example/app#13" });
+    await box.run({ action: "add", title: "Sign the form", issue, key: "form" });
+    expect((await box.run({})).items).toHaveLength(3);
+  });
+});
 describe("owner inbox", () => {
   it("adds, lists and resolves durably with idempotent adds and history", async () => {
     const box = inbox(), id = "11111111-1111-4111-8111-111111111111";
@@ -465,7 +521,7 @@ describe("owner inbox", () => {
     expect(await box.tick()).toEqual([expect.objectContaining({ title: "Restart the router" })]);
   });
   it("migrates legacy stale and duplicate rows once without touching manual items", async () => {
-    const at = "2026-10-06T10:00:00.000Z", target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "codex", session: "11111111-1111-4111-8111-111111111111" };
+    const at = new Date(Date.now() - 60_000).toISOString(), target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "codex", session: "11111111-1111-4111-8111-111111111111" };
     const row = { kind: "blocked", title: "codex needs terminal input.", state: "open", createdAt: at, updatedAt: at };
     const manual = { ...row, id: randomUUID(), kind: "manual", title: "Owner decision" };
     await writeFile(path.join(root, "owner-inbox.json"), JSON.stringify([

@@ -211,8 +211,11 @@ a paste-able command, linked to its issue and PR:
 `owner_inbox(operation:"add", title:"Merge phren#940: owner inbox", command:"gh pr merge 940 -R alaarab/phren --squash", issue:"github.com/alaarab/phren#940", pr:"https://github.com/alaarab/phren/pull/940", project:"phren")`
 in full, `phren_admin(action:"owner_inbox", operation:"add", ...)` in core, or
 `phren owner-inbox add <title> --command <cmd> --pr <url>`.
-Posting the same PR or `key` again updates the item rather than adding a
-second one, so post again when the command changes. A manual item resolves
+Posting the same PR, `issue` or `key` again updates the item rather than adding a
+second one, so post again when the command changes. Set `blocks: true`
+(`--blocks`) only when work is stopped until the owner acts: only those items
+count on the owner's phone and alert them. Any other item closes itself after
+14 days unless you post the same add again. A manual item resolves
 automatically when its linked PR merges or closes. An issue link provides
 context. For an item without a PR, resolve the item once the owner has acted,
 or use the item's `paste` to run the command followed by

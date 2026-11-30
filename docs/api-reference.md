@@ -2816,7 +2816,12 @@ optional `project`, stable UUID `id`, `command` (a paste-able shell command,
 at most 20 lines; phren never runs it), `pr` (an HTTPS
 pull or merge request URL, stored normalized), `issue` (the forge issue the item
 carries out, `domain/owner/name#N`, at most 300 characters, for example
-`github.com/alaarab/phren#42`) and `key` (a dedupe key).
+`github.com/alaarab/phren#42`), `key` (a dedupe key) and `blocks` (true only when
+work is stopped until the owner acts: the item then counts on the phone's badge,
+alerts and never expires). An item that doesn't block closes itself after 14
+days with no change unless the same add is repeated. An `issue` identifies an
+open item like a PR or `key` does, and a list shows one item per issue with the
+others in `also`.
 `resolve` requires `id` and accepts `resolution`, `computer` (the item's
 `inboxComputer`, omitted for local), and `ifUpdatedAt` (the item's `updatedAt`).
 A stale `ifUpdatedAt` returns 409. Use the prompt's own route to answer or

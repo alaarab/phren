@@ -1996,7 +1996,7 @@ Send the flag in the query, not the body: a Hook that predates the field refuses
 a body key it does not know and ignores the query flag. The suffix is applied
 once, so an add that repeats a row already carrying the link writes nothing.
 
-Add accepts `{action:"add",title,project?,id?,computer?,command?,pr?,issue?,key?}`.
+Add accepts `{action:"add",title,project?,id?,computer?,command?,pr?,issue?,key?,blocks?}`.
 Resolve accepts `{action:"resolve",id,resolution?,computer?,ifUpdatedAt?}`.
 Both return `{ok:true,item}`. `computer` routes to the named linked Hook. Omit
 it for local. Remote responses include the row's `inboxComputer`. The generated
@@ -2004,7 +2004,24 @@ it for local. Remote responses include the row's `inboxComputer`. The generated
 after the command succeeds. An `ifUpdatedAt` mismatch returns 409 and a missing
 resolve id returns 404. Resolve changes only inbox state.
 
-Adds match open manual items by normalized PR or `key`. An add may name a
+`blocks:true` says work is stopped until the owner acts. An add that omits it
+keeps what is stored; `blocks:false` clears it. An open manual item that does
+not block is resolved as `expired: nothing happened in 14 days` once 14 days
+pass with no change and no repeated add; a repeated identical add restarts
+the 14 days without changing `updatedAt`. Sending `blocks` to another Hook
+needs `capabilities.ownerInboxRules` there (409
+`owner-inbox-rules-unsupported` otherwise). Only blocking manual items alert.
+
+`rules=1` on a read or a write (a query flag, like `issues=1`) adds two fields.
+`blocks:true` marks a blocking manual item. `also:[{id,updatedAt,inboxComputer,title}]`
+lists the other open manual items about the same issue, which the read then
+leaves out: one row stands for each issue, the newest, and it blocks when any
+of them does. An item is about an issue when it carries the link, or when its
+title opens with `name#N` or `owner/name#N`. Close each `also` row on its own
+Hook with its own `updatedAt`. Readers that omit the flag get every row and
+neither field.
+
+Adds match open manual items by normalized PR, `key` or issue link. An add may name a
 resolved manual id with changed fields to reopen it. Writes that match
 different items return 409. Identical adds and resolves without a precondition
 are idempotent. To send `command`, `pr`, `key` or `ifUpdatedAt` to
@@ -2016,7 +2033,8 @@ return 409 with `code: "owner-inbox-actions-unsupported"` (or
 
 `compact=1` on either read form (the aggregate or `?local=1`) answers each item
 with only `{id,title,kind,state,createdAt,updatedAt,inboxComputer?,project?,
-computer?,target?}`, plus `issue?` when the reader also sent `issues=1`.
+computer?,target?}`, plus `issue?` when the reader also sent `issues=1` and
+`blocks?` and `also?` when it sent `rules=1`.
 The aggregate always carries `inboxComputer`. The flag is
 forwarded to peer reads and the aggregate is projected again here, so older
 peers that ignore it still answer safely. A compact peer read also carries

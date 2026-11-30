@@ -5,6 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- The owner Inbox counts only what blocks work. `phren owner-inbox add --blocks` (`blocks: true` in `owner_inbox`) marks an item work is stopped on. Only those items alert the phone; agent questions and blocked prompts still do.
+- An open Inbox item that doesn't block closes itself after 14 days with no change. Posting the same add again keeps it. `phren owner-inbox list --all` shows what expired.
+- One Inbox item per issue: an add with the same `--issue` updates the open item, and a list shows one row for each issue across computers with the others in `also`.
+
 ## [0.4.4] - 2026-11-29
 
 ### Fixed
