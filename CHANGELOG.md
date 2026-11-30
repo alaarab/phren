@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-11-29
+
 ### Changed
 
 - The owner Inbox counts only what blocks work. `phren owner-inbox add --blocks` (`blocks: true` in `owner_inbox`) marks an item work is stopped on. Only those items alert the phone; agent questions and blocked prompts still do.
