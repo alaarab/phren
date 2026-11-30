@@ -16,7 +16,7 @@ afterEach(() => { temp?.cleanup(); vi.unstubAllEnvs(); });
 
 /** The wrapper kills a provider that ignores SIGTERM after a 100 ms grace, not the product's five seconds: the
  * tests wait up to 8 s for its exit, and with the real grace a loaded runner had only 3 s to spare. */
-async function startFakeWorker() {
+async function startFakeWorker({ slowPs = false } = {}) {
   temp = makeTempDir("fanout-process-");
   const root = temp.path;
   const computer = "11111111-1111-4111-8111-111111111111";
@@ -26,6 +26,12 @@ async function startFakeWorker() {
   fs.writeFileSync(path.join(root, "computer-id"), computer + "\n");
   fs.writeFileSync(path.join(root, "codex"), `#!/bin/sh
 exec "${process.execPath}" "${path.join(root, "provider.cjs")}"
+`, { mode: 0o700 });
+  // A slow `ps` holds the launcher in its synchronous liveness probe until the provider is up, so the test's
+  // signal lands in the window where a launcher without its listeners yet would die of the default SIGTERM.
+  if (slowPs) fs.writeFileSync(path.join(root, "ps"), `#!/bin/sh
+sleep 1
+PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
 `, { mode: 0o700 });
   fs.writeFileSync(path.join(root, "provider.cjs"), `
     process.on("SIGTERM", () => {});
@@ -84,7 +90,7 @@ it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed
 }, 10_000);
 
 it.skipIf(process.platform === "win32")("cancels a worker whose provider ignores SIGTERM", async () => {
-  const { job, manifest, wrapper, pid, closed, cleanup, env } = await startFakeWorker();
+  const { job, manifest, wrapper, pid, closed, cleanup, env } = await startFakeWorker({ slowPs: true });
   try {
     wrapper.kill("SIGTERM");
     await vi.waitFor(() => expect(wrapper.exitCode).toBe(130), { timeout: 8_000 });
