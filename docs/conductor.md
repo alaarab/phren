@@ -733,7 +733,9 @@ code 130). A return is one of:
   you") is done. Uncommitted files are counted only in a checkout no other
   pane works in. A turn whose checkout git could not read in time is returned
   `done` but its pane is not closed, and one turn is returned once even when a
-  later poll reads it differently.
+  later poll reads it differently. A reply longer than the 4000-byte cap is
+  read by its whole text, or by the last 1000 bytes the turn record keeps of
+  it (`stop.closing`), so its closing line still counts.
 - `waiting`: the worker's turn ended waiting on something with nothing left
   running ("Now waiting on CI.", "I'll push once it passes."). `waitingOn` is
   `ci`, `background`, `queue` or `other`, and `waitingFor` is the sentence. It

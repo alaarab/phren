@@ -197,6 +197,16 @@ export function hookWorkers(hooks: { leaseDispatch: (targets: readonly { server:
   };
 }
 
+/** The text a finished turn's next step or wait is read from (`unfinished`),
+ * by observation: the whole reply when the reader had it, or the closing part
+ * the turn record kept of a cut one. The wire carries only the cut `reply`,
+ * whose closing sentence is gone, so it is never read from that. */
+const closings = new WeakMap<WorkerObservation, string>();
+function withClosing<T extends WorkerObservation>(seen: T, text: string | undefined): T {
+  if (text) closings.set(seen, text);
+  return seen;
+}
+
 function replyFields(text: string | undefined, truncated?: boolean): Pick<WorkerObservation, "reply" | "truncated"> {
   if (!text) return {};
   const reply = truncateUtf8(text);
@@ -236,15 +246,17 @@ async function fromTurn(record: TurnRecord, session: string, status: string, sou
     if (live) return { state: "working", ...base, background: live, ended: true };
     const end = settled(final.lastAssistant, runningTasks(record, final, now));
     if (end.state === "working") return { ...end, ...base, ended: true };
-    return { ...end, ...base, completed: true, ...(final.error ? { error: final.error } : {}), ...replyFields(final.lastAssistant) };
+    return withClosing({ ...end, ...base, completed: true, ...(final.error ? { error: final.error } : {}), ...replyFields(final.lastAssistant) }, final.lastAssistant);
   }
   const live = liveWork(record, final, children, now);
   if (live) return { state: "working", ...base, background: live, ended: true };
-  const end = settled(phase.reply ?? final?.lastAssistant, runningTasks(record, final, now));
+  // A cut Stop reply is read by the closing part the record kept of it.
+  const text = phase.reply ? phase.truncated ? phase.closing : phase.reply : final?.lastAssistant;
+  const end = settled(text, runningTasks(record, final, now));
   if (end.state === "working") return { ...end, ...base, ended: true };
-  return { ...end, ...base, completed: true, endedAt: phase.at, stopSeq: record.stop?.seq,
+  return withClosing({ ...end, ...base, completed: true, endedAt: phase.at, stopSeq: record.stop?.seq,
     ...(final?.completed && final.error ? { error: final.error } : {}),
-    ...(phase.reply ? replyFields(phase.reply, phase.truncated) : replyFields(final?.lastAssistant)) };
+    ...(phase.reply ? replyFields(phase.reply, phase.truncated) : replyFields(final?.lastAssistant)) }, text);
 }
 
 /** The live work a working pane's turn still waits on (`liveWork`), for the
@@ -274,15 +286,16 @@ async function stallFields(target: Target, pane: Json, live: () => Promise<numbe
  * The checkout is where the agent was when it stopped, else the pane's
  * folder, and it is asked only when it is the worker's own: a checkout another
  * pane works in (the owner's, a sibling worker's) holds changes that are not
- * the worker's. A truncated reply has lost its closing sentence, so only the
- * checkout is asked then. */
+ * the worker's. A cut reply is read by its whole text or kept closing part
+ * (`closings`); with neither, only the checkout is asked. */
 async function unfinished(seen: WorkerObservation, directory: unknown, readers: WorkerReaders, s: Json, pane: Json,
   prs?: readonly PullRequest[]): Promise<Pick<WorkerObservation, "unfinished" | "waiting" | "unchecked">> {
   if ((seen.state !== "done" && seen.state !== "idle") || !seen.completed || seen.error || seen.interrupted) return {};
   let folder = typeof directory === "string" && directory ? directory : undefined;
   const others = objects(s.panes).filter(other => other.pane_id !== pane.pane_id).flatMap(other => [other.foreground_cwd, other.cwd]);
   if (folder && readers.shared && await readers.shared(folder, others).catch(() => true)) folder = undefined;
-  const marked = await unfinishedTurn({ reply: seen.truncated ? undefined : seen.reply, prs, directory: folder }, readers.uncommitted);
+  const reply = closings.get(seen) ?? (seen.truncated ? undefined : seen.reply);
+  const marked = await unfinishedTurn({ reply, prs, directory: folder }, readers.uncommitted);
   return marked.waiting ? { ...marked, unfinished: `${WAIT_UNFINISHED_PREFIX}${marked.waiting}` } : marked;
 }
 const paneDirectory = (pane: Json): unknown => pane.foreground_cwd || pane.cwd;
@@ -349,8 +362,8 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
     if (live) {
       return { state: "working", session, completed: true, background: live, ended: true, ...(turn?.error ? { error: turn.error } : {}), ...replyFields(turn?.lastAssistant) };
     }
-    const seen: WorkerObservation = { state, session, completed: turn?.completed === true, ...(end?.background ? { background: end.background } : {}), ...(turn?.error ? { error: turn.error } : {}),
-      ...(turn?.interrupted ? { interrupted: true as const } : {}), ...replyFields(turn?.lastAssistant) };
+    const seen: WorkerObservation = withClosing({ state, session, completed: turn?.completed === true, ...(end?.background ? { background: end.background } : {}), ...(turn?.error ? { error: turn.error } : {}),
+      ...(turn?.interrupted ? { interrupted: true as const } : {}), ...replyFields(turn?.lastAssistant) }, turn?.lastAssistant);
     return { ...seen, ...await unfinished(seen, paneDirectory(pane), readers, s, pane), ...await limitCheckout(seen, paneDirectory(pane), readers) };
   };
   // A worker moved to another agent (session-move.ts) is followed to it: the
