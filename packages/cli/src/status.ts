@@ -29,6 +29,7 @@ import { storeWeight } from "./store-weight.js";
 import { activeStoreAuthFailure, storeAuthDetail } from "./sync/auth.js";
 import { describeAutoSave } from "./sync/outcome.js";
 import { budgetComponentName, readLatestStoreHealth, type RuntimeClass, type StoreHealth } from "./governance/store-health.js";
+import type { HealthDetails, HealthOptions } from "./bridge/health.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -104,6 +105,27 @@ function formatStoreHealth(health: StoreHealth | undefined): string[] {
     `    ${DIM}Duplicates${RESET}  ${perStore(({ totals }) => `${totals.duplicateTexts} ${totals.duplicateTexts === 1 ? "text" : "texts"}, ${totals.duplicateFids} ${totals.duplicateFids === 1 ? "ID" : "IDs"}`)}`,
     `    ${DIM}.runtime${RESET}  ${formatRuntimeBytes(totalBytes)}${largestLabel}`,
   ];
+}
+
+interface StatusHealthDeps {
+  request(route: string, timeout: number): Promise<unknown>;
+  local(options: HealthOptions): Promise<HealthDetails>;
+}
+
+/**
+ * The Health section: the running Hook's own /v1/health/details, else the
+ * same report built here. The Hook remembers which peers are off and answers
+ * for them at once; built in this fresh process, every status run waited out
+ * the full SSH timeout (5 s) on any linked computer that was asleep.
+ */
+export async function hookHealthReport(store: string, deps: StatusHealthDeps): Promise<HealthDetails> {
+  const details = await deps.request("/v1/health/details", 10_000).catch(() => undefined);
+  if (details && typeof details === "object" && (details as { product?: unknown }).product === "phren-hook"
+    && Array.isArray((details as { versions?: unknown }).versions)) {
+    return details as HealthDetails;
+  }
+  const hook = await deps.request("/v1/health", 2_000).catch(() => undefined) as { version?: unknown } | undefined;
+  return deps.local({ store, hookVersion: typeof hook?.version === "string" ? hook.version : undefined });
 }
 
 export async function runStatus() {
@@ -450,8 +472,10 @@ export async function runStatus() {
     try {
       const { hookRequest } = await import("./bridge/client.js");
       const { healthDetails, formatHealth } = await import("./bridge/health.js");
-      const hook = await hookRequest("/v1/health", undefined, undefined, 2_000).catch(() => undefined);
-      const health = await healthDetails({ store: phrenPath, hookVersion: typeof hook?.version === "string" ? hook.version : undefined });
+      const health = await hookHealthReport(phrenPath, {
+        request: (route, timeout) => hookRequest(route, undefined, undefined, timeout),
+        local: options => healthDetails(options),
+      });
       console.log(`\n  ${BOLD}Health${RESET} ${DIM}(${health.computer.name})${RESET}`);
       for (const line of formatHealth(health, { dim: DIM, reset: RESET, red: RED, yellow: YELLOW, green: GREEN })) console.log(line);
     } catch (err: unknown) {
