@@ -116,9 +116,29 @@ async function findByName(base: string, start: string, name: string): Promise<st
 
 const notFound = (error: unknown) => error instanceof BridgeError && error.status === 404;
 
+/** The refusal for media named outside every media root (`/tmp/shots/a.png`
+ * on a Hook whose media-roots does not list `/tmp/shots`). Its own status and
+ * `code`, so the phone can say the folder is not shared instead of "not
+ * found": the file may well exist. A name that is no media keeps the
+ * caller's own answer. */
+export const MEDIA_FOLDER_NOT_SHARED = "media-folder-not-shared";
+/** What an empty chat-file answer carries when the name was refused this way
+ * and nothing else matched (additive: an older app reads the empty list). */
+export function notSharedRefusal(error: unknown): { code: string; error: string } | undefined {
+  return error instanceof BridgeError && error.details?.code === MEDIA_FOLDER_NOT_SHARED
+    ? { code: MEDIA_FOLDER_NOT_SHARED, error: error.message } : undefined;
+}
+function notShared(requested: string): BridgeError | undefined {
+  const name = requested.split("/").at(-1) ?? "";
+  if (!name || hiddenPart(name) || !isMedia(name)) return undefined;
+  return new BridgeError(403, "This file's folder is not shared with the phone. Pictures, audio and video open only from the home folder "
+    + `and the folders listed in ${MEDIA_ROOTS_FILE} in the Hook's folder on this computer.`, { code: MEDIA_FOLDER_NOT_SHARED });
+}
+
 /** Metadata for a media file named by an absolute path, or by a relative one
- * read from `cwd` (which must itself be beneath a media root). Undefined when
- * the name is no media in a root, so the caller keeps its own answer. */
+ * read from `cwd` (which must itself be beneath a media root). Media outside
+ * every root is refused with `MEDIA_FOLDER_NOT_SHARED`; anything else that is
+ * no media in a root is undefined, so the caller keeps its own answer. */
 export async function resolveMedia(requested: string, cwd: string | undefined) {
   if (requested.split("/").includes("..")) return undefined;
   const roots = await mediaRoots();
@@ -154,6 +174,11 @@ export async function resolveMedia(requested: string, cwd: string | undefined) {
     }
   }
   if (missing) throw missing;
+  // Named by an absolute path, or from a pane folder, that no root holds.
+  if (!candidates.length && (path.isAbsolute(requested) || cwd)) {
+    const refusal = notShared(requested);
+    if (refusal) throw refusal;
+  }
   return undefined;
 }
 

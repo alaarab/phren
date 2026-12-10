@@ -41,3 +41,33 @@ it("finds a bare name from home in the conversation's working repositories and o
     await rm(scratch, { recursive: true, force: true });
   }
 });
+
+// PJ, 2026-12-08: an OpenCode screenshot in /tmp/opencode/shots showed as
+// "Picture not found" in the app; the file was there, its folder just isn't shared.
+it("says a picture's folder is not shared when nothing else matches it, and still finds it in a recent checkout", async () => {
+  const scratch = await realpath(await mkdtemp(path.join(tmpdir(), "phren-chat-media-")));
+  fixture.home = path.join(scratch, "home");
+  try {
+    const shots = path.join(scratch, "shots"), checkout = path.join(fixture.home, "game");
+    await mkdir(shots, { recursive: true });
+    await mkdir(path.join(checkout, "art"), { recursive: true });
+    await git(checkout, "init");
+    await writeFile(path.join(shots, "shot.png"), "png");
+    const refused = { code: "media-folder-not-shared", error: expect.stringContaining("not shared") };
+    // By absolute path, from a pane in home and from one in the unshared folder itself.
+    expect(await chatFileMatches(undefined, fixture.home, path.join(shots, "shot.png"), async () => new Map())).toEqual({ matches: [], refused });
+    expect(await chatFileMatches(undefined, shots, "shot.png", async () => new Map())).toEqual({ matches: [], refused });
+    // A file that is no media keeps the plain empty answer.
+    await writeFile(path.join(shots, "notes.txt"), "text");
+    expect(await chatFileMatches(undefined, shots, "notes.txt", async () => new Map())).toEqual({ matches: [] });
+    // The same name in a recent checkout still wins over the refusal.
+    await writeFile(path.join(checkout, "art", "shot.png"), "art");
+    const roots = await recentFileRepositories([checkout]);
+    const found = await chatFileMatches(undefined, shots, "shot.png", async () => roots);
+    expect(found.matches.map(match => match.path)).toEqual(["art/shot.png"]);
+    expect(found).not.toHaveProperty("refused");
+  } finally {
+    fixture.home = undefined;
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
