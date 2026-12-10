@@ -154,6 +154,19 @@ describe("resolveMcpProfile", () => {
   });
 });
 
+describe("composite actions", () => {
+  it("names an unknown action, the near miss and what there is, instead of calling it a tool", async () => {
+    const { registered } = gateWith("core");
+    const admin = registered.get("phren_admin")!.handler;
+    const typo = parse(await admin({ action: "get_confg", domain: "x" }) as never);
+    expect(typo.error).toBe('Unknown phren_admin action "get_confg". Did you mean get_config? Call phren_admin with action list_actions for every action and its parameters.');
+    expect(typo.suggestion).toBe("get_config");
+    const session = parse(await registered.get("session")!.handler({ action: "strat" }) as never);
+    expect(session.error).toBe('Unknown session action "strat". Did you mean start? Actions: start, end.');
+    expect(parse(await registered.get("revise_finding")!.handler({}) as never).error).toMatch(/^revise_finding needs an action: supersede, /);
+  });
+});
+
 describe("dispatch", () => {
   it("reports an unknown target instead of throwing", async () => {
     const catalog: Catalog = new Map();

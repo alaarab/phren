@@ -258,7 +258,7 @@ export async function runSearch(
       queryVariants = buildFtsQueryVariants(opts.query, opts.project, phrenPath);
       const safeQuery = queryVariants[0] ?? "";
       if (!safeQuery) {
-        return { lines: ["Query empty after sanitization."], exitCode: 1 };
+        return { lines: [`Nothing to search for in "${opts.query.trim().slice(0, 80)}": it has no searchable words. Search for names, error text, file or command names.`], exitCode: 1 };
       }
       where.push("docs MATCH ?");
       params.push(safeQuery);

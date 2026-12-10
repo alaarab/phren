@@ -18,6 +18,7 @@ import type { ModuleManifest } from "../modules/manifest.js";
 
 import { z } from "zod";
 import { readInstallPreferences } from "../init/preferences.js";
+import { closestName } from "../text-distance.js";
 
 export type McpProfile = "core" | "full";
 export const MCP_PROFILES: readonly McpProfile[] = ["core", "full"];
@@ -277,6 +278,18 @@ function decodeJsonArguments(schema: z.ZodObject<z.ZodRawShape>, args: Record<st
   return out;
 }
 
+/**
+ * An action a composite does not have, said as one: the near miss when there is one, then what there is.
+ * The catalog answer ("Unknown tool") named an action a tool and listed nothing to pick instead.
+ */
+function unknownAction(tool: string, action: unknown, known: readonly string[], more?: string): unknown {
+  const typed = typeof action === "string" ? action : "";
+  if (!typed) return errorResponse(`${tool} needs an action: ${known.join(", ")}.`, { errorCode: "INVALID_ARGUMENT" });
+  const near = closestName(typed, known);
+  return errorResponse(`Unknown ${tool} action "${typed}".${near ? ` Did you mean ${near}?` : ""} ${more ?? `Actions: ${known.join(", ")}.`}`,
+    { errorCode: "INVALID_ARGUMENT", ...(near ? { suggestion: near } : {}) });
+}
+
 /** Run a catalog tool by name after validating the arguments against its own schema. */
 export async function dispatch(catalog: Catalog, target: string, args: Record<string, unknown>): Promise<unknown> {
   const entry = catalog.get(target);
@@ -324,7 +337,9 @@ export function buildCompositeTools(catalog: Catalog): BuiltTool[] {
       },
       handler: (args) => {
         const { action, ...rest } = args as { action: string } & Record<string, unknown>;
-        return dispatch(catalog, map[action] ?? composite.actions[action] ?? action, rest);
+        const target = map[action] ?? composite.actions[action] ?? action;
+        if (typeof target !== "string" || (!catalog.has(target) && !toolOwner(target))) return unknownAction(name, action, actionNames);
+        return dispatch(catalog, target, rest);
       },
     });
   }
@@ -354,6 +369,9 @@ export function buildCompositeTools(catalog: Catalog): BuiltTool[] {
             return { name: n, description: entry.config.description ?? "", params: adminParamDocs(entry) };
           });
           return { content: [{ type: "text" as const, text: JSON.stringify({ ok: true, actions }, null, 2) }] };
+        }
+        if (typeof action !== "string" || (!catalog.has(action) && !toolOwner(action))) {
+          return unknownAction("phren_admin", action, adminTargets, "Call phren_admin with action list_actions for every action and its parameters.");
         }
         const entry = catalog.get(action);
         if (entry && hasInnerAction(entry) && INNER_ACTION in rest) {

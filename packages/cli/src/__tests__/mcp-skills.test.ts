@@ -154,7 +154,7 @@ describe("mcp-skills", () => {
       expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(["list_hooks", "remove_custom_hook"]));
       expect(tools.map(tool => tool.name)).not.toContain("add_custom_hook");
       const hook = await client.callTool({ name: "phren_admin", arguments: { action: "add_custom_hook" } });
-      expect(JSON.stringify(hook.content)).toContain("Unknown tool");
+      expect(JSON.parse((hook.content as { text: string }[])[0].text).error).toMatch(/^Unknown phren_admin action "add_custom_hook"\./);
 
       const previousPolicy = getIndexPolicy(tmp.path);
       for (const key of ["includeGlobs", "excludeGlobs"]) {
