@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAccountSettings, setComputerAllowedPools } from "./account-pools.js";
 import { clearAccountCaches } from "./claude-accounts.js";
+import { claudeProjectKey } from "./folder-trust.js";
 import { setChoiceReaders } from "./account-choice.js";
 import type { AccountUsage } from "./usage.js";
 import type { HarnessInventory } from "./harnesses.js";
@@ -60,9 +61,9 @@ describe("launching under a Claude account", () => {
   it("trusts the briefs folder a briefed Claude is given with --add-dir, in the account's home", async () => {
     // Claude asks "No, exit / Yes, add it" for an --add-dir folder nothing trusts; a computer whose home is not
     // trusted otherwise stops every dispatched Claude there (2026-12 MacBook stalls).
-    writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ projects: { [home]: { hasTrustDialogAccepted: false } } }));
+    writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ projects: { [claudeProjectKey(home)]: { hasTrustDialogAccepted: false } } }));
     const briefs = path.join(home, "bridge", "briefs");
-    const trusted = (file: string) => (JSON.parse(readFileSync(file, "utf8")) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> }).projects?.[briefs]?.hasTrustDialogAccepted;
+    const trusted = (file: string) => (JSON.parse(readFileSync(file, "utf8")) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> }).projects?.[claudeProjectKey(briefs)]?.hasTrustDialogAccepted;
     await launchSession("default", { cwd, label: "Briefed", kind: "claude", account: "default", brief: { id: "brief-0001", text: "Do the thing." } });
     expect(starts[0].args).toContain("--add-dir");
     expect(starts[0].args[starts[0].args.indexOf("--add-dir") + 1]).toBe(path.join(briefs, "brief-0001"));

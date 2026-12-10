@@ -78,6 +78,12 @@ socket.on("close", () => process.exit(0));\n`, { mode: 0o700 });
       }
       expect(ready, logs.join("\n")).toBe(true);
     }
+    // Each Hook dials its peers once at start (warmPeerReach) and remembers the ones that did not answer as off
+    // for 5 s. Started together, a Hook can dial a peer that is not listening yet: real behaviour for a peer
+    // that is down, not what these tests are about. Let late dials settle, then forget them as the owner's
+    // refresh does.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    for (const machine of machines) await hookRequest("/v1/health?refresh=1", undefined, { socketPath: socket(machine.name) }, 5_000);
   }, 30_000);
 
   afterAll(async () => {
