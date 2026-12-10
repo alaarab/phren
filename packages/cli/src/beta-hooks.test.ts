@@ -15,9 +15,8 @@ import {
   getProjectGlobBoost,
   clearProjectGlobCache,
   clearCitationValidCache,
-  extractToolFindings,
-  filterToolFindingsForProactivity,
 } from "./cli/hooks.js";
+import { extractToolFindings, filterToolFindingsForProactivity } from "./cli/hooks-session.js";
 
 // ── Task #5: rankResults no longer hard-filters ─────────────────────────────
 

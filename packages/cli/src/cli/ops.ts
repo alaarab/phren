@@ -11,7 +11,7 @@ import {
 import { isValidProjectName, errorMessage } from "../utils.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
 import { buildIndex, queryRows } from "../shared/index.js";
-import { resolveSubprocessArgs } from "./hooks.js";
+import { resolveSubprocessArgs } from "./session-background.js";
 
 
 export async function handleSessionsView(args: string[]) {

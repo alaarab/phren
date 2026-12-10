@@ -8,7 +8,7 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { parseRemoteUrl } from "../bridge/git-hosts.js";
+import { parseRemoteUrl } from "../bridge/git-remote-url.js";
 import { homeDir } from "../home-paths.js";
 import { EXEC_TIMEOUT_QUICK_MS } from "../phren-core.js";
 import { debugLog } from "../phren-paths.js";

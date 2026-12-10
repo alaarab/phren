@@ -74,19 +74,9 @@ export {
   buildHookOutput,
 } from "./hooks-output.js";
 
-// Session
-export {
-  handleHookSessionStart,
-  handleHookStop,
-  handleBackgroundSync,
-  handleHookContext,
-  handleHookTool,
-  trackSessionMetrics,
-  filterConversationInsightsForProactivity,
-  extractToolFindings,
-  filterToolFindingsForProactivity,
-  resolveSubprocessArgs,
-} from "./hooks-session.js";
+// Session handlers live in hooks-session.js; cli-registry imports them from there. Re-exporting them here made
+// every prompt hook load the session-start/stop graph (fanout launcher, Hook transcripts), ~65 modules it never runs.
+export { trackSessionMetrics } from "./session-metrics.js";
 
 // ── Imports for the orchestrator ─────────────────────────────────────────────
 
@@ -97,10 +87,8 @@ import { recordRecallTrace, skippedTraceEntry, traceEntryFromResult } from "../r
 import { readRecallSeen, recentlyInjected, writeRecallSeen } from "../recall/repeat.js";
 import { buildHookOutput, compactRowId, COMPACT_INDEX_ROWS } from "./hooks-output.js";
 import { clankerEnabled } from "../clanker.js";
-import {
-  getGitContext,
-  trackSessionMetrics,
-} from "./hooks-session.js";
+import { getGitContext } from "./session-git.js";
+import { trackSessionMetrics } from "./session-metrics.js";
 import { approximateTokens, SNIPPET_OVERHEAD_TOKENS } from "../shared/retrieval.js";
 import { resolveRuntimeProfile } from "../runtime-profile.js";
 import { bestFindingNodeId } from "../finding-graph-id.js";

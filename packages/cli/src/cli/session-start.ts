@@ -43,7 +43,6 @@ import {
 } from "../session/utils.js";
 import { runBestEffortGit, countUnsyncedCommits, pullAtSessionStart } from "./session-git.js";
 import { scheduleBackgroundMaintenance, scheduleBackgroundSync } from "./session-background.js";
-import { runDoctor } from "./hooks-context.js";
 import { readClaudeHookPayload, registerUnmanagedClaude } from "./claude-unmanaged.js";
 import { clearRecallSeen } from "../recall/repeat.js";
 
@@ -196,6 +195,9 @@ export async function handleHookSessionStart() {
             ? "initialized local git repo; no remote configured"
             : "local-only repo; no remote configured",
         };
+  // Loaded here, not at the top: link.js pulls in the Hook installer (~200 modules, ~120 ms) and this module is
+  // also loaded by every prompt hook, which never runs doctor.
+  const { runDoctor } = await import("../link/link.js");
   const doctor = await runDoctor(phrenPath, false);
   const maintenanceScheduled = scheduleBackgroundMaintenance(phrenPath);
   const unsyncedCommits = hasRemote ? await countUnsyncedCommits(phrenPath) : 0;

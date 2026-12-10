@@ -18,8 +18,8 @@ import { mergeableWord, type ForgeItem } from "../forge/links.js";
  * Each host is a provider with one small interface: list the requests and
  * the checked-out branch's own with its checks, and open one. */
 
-export type HostKind = "github" | "gitlab" | "gitboy";
-export const HOST_KINDS: readonly HostKind[] = ["github", "gitlab", "gitboy"];
+export { HOST_KINDS, kindFromDomain, parseRemoteUrl, type HostKind } from "./git-remote-url.js";
+import { HOST_KINDS, kindFromDomain, parseRemoteUrl, type HostKind } from "./git-remote-url.js";
 
 export interface HostTerms { short: string; long: string; ref: string }
 
@@ -83,34 +83,6 @@ export interface MergeRequest { number: number; method: MergeMethod; expectedHea
 
 const PULL_TERMS: HostTerms = { short: "PR", long: "pull request", ref: "#" };
 
-/** `git@host:owner/repo.git`, `ssh://git@host:2222/owner/repo.git`,
- * `https://user@host/owner/repo` → the domain and the repository path. */
-export function parseRemoteUrl(url: string): { domain: string; path: string } | null {
-  const text = url.trim();
-  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(text);
-  if (scp && !/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return { domain: scp[1].toLowerCase(), path: clean(scp[2]) };
-  try {
-    const parsed = new URL(text);
-    if (!["http:", "https:", "ssh:", "git:", "git+ssh:", "ssh+git:"].includes(parsed.protocol) || !parsed.hostname) return null;
-    return { domain: parsed.hostname.toLowerCase(), path: clean(parsed.pathname) };
-  } catch { return null; }
-}
-
-function clean(path: string): string {
-  return path.replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/i, "");
-}
-
-/** The kind a domain implies on its own: the public hosts by name, a
- * self-hosted one when its first label says so (`gitlab.example.com`). */
-export function kindFromDomain(domain: string): HostKind | null {
-  if (domain === "github.com" || domain.endsWith(".github.com") || domain.endsWith(".ghe.com")) return "github";
-  if (domain === "gitlab.com") return "gitlab";
-  const first = domain.split(".")[0];
-  if (first === "gitlab") return "gitlab";
-  if (first === "gitboy") return "gitboy";
-  if (first === "github") return "github";
-  return null;
-}
 
 function asKind(value: string): HostKind | null {
   const v = value.trim().toLowerCase();

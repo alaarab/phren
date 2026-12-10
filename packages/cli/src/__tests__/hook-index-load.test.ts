@@ -30,6 +30,7 @@ interface IndexEvent {
   event: string;
   cache: string;
   rebuildScheduled?: boolean;
+  sentinel?: boolean;
 }
 
 function indexEvents(phren: string): IndexEvent[] {
@@ -156,6 +157,23 @@ describe("loadIndexForHook", () => {
 
     expect(contains(db, "Zymurgical")).toBe(true);
     expect(lastEvent(phren).cache).toBe("hit");
+    expect(fs.existsSync(spawnMarker)).toBe(false);
+  });
+
+  it("reseals the sentinel when a directory was touched but no file changed, so the next prompt skips the glob", async () => {
+    (await buildIndex(phren)).close();
+    // A lock or temp file created and removed bumps the directory's mtime and nothing else.
+    const dir = path.join(phren, "myapp");
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(dir, later, later);
+
+    db = await loadIndexForHook(phren);
+    db.close();
+    expect(indexEvents(phren).at(-1)).toMatchObject({ cache: "hit", sentinel: false });
+
+    db = await loadIndexForHook(phren);
+    expect(indexEvents(phren).at(-1)).toMatchObject({ cache: "hit", sentinel: true });
+    expect(contains(db, "Zymurgical")).toBe(true);
     expect(fs.existsSync(spawnMarker)).toBe(false);
   });
 

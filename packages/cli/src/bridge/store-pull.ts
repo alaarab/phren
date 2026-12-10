@@ -4,7 +4,7 @@ import { z } from "zod";
 import { registeredStoreIdentity, resolveAllStores, storePathExists } from "../store-registry.js";
 import { ImmediatePulls } from "../sync/pull-now.js";
 import { runGitWithin } from "../sync/pull.js";
-import { parseRemoteUrl } from "./git-hosts.js";
+import { parseRemoteUrl } from "./git-remote-url.js";
 import { execProbe } from "./probe-processes.js";
 import { BridgeError } from "./protocol.js";
 import { ownerRequest } from "./request-origin.js";

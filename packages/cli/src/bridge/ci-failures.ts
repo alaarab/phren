@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { stripVTControlCharacters, parseArgs } from "node:util";
-import { kindFromDomain } from "./git-hosts.js";
+import { kindFromDomain } from "./git-remote-url.js";
 import { CI_LINE_LIMIT, CI_LOG_LIMIT, CI_REPORT_CAP, ciFailureSchema, ciIntakeSchema, ciSubmissionSchema, type CiFailure } from "./ci-failure-contract.js";
 import { issueCiOrigin, verifyCiOrigin } from "./ci-authority.js";
 import type { HandOffQueue } from "./hand-off-queue.js";

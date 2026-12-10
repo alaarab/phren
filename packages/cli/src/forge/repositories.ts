@@ -1,5 +1,5 @@
 import path from "node:path";
-import { parseRemoteUrl } from "../bridge/git-hosts.js";
+import { parseRemoteUrl } from "../bridge/git-remote-url.js";
 import { git, gitRoot } from "../bridge/projects.js";
 import { findNearestPhrenPath, findPhrenPath, projectSlugFromPath, readRootManifest } from "../phren-paths.js";
 import { getProjectSourcePath, isGitRepository, projectCheckoutCandidates, readProjectConfig } from "../project-config.js";
