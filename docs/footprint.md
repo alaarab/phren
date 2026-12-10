@@ -339,6 +339,10 @@ nothing to that checkout.
   days, preserving audit and telemetry files, directories and symlinks.
   `phren maintain gc` runs the same pruning by hand plus Git garbage collection,
   without rewriting commit history.
+- `<store>/.runtime/topic-cache.json` keeps each project's built-in topics
+  under a fingerprint of the files they come from (path, size, mtime), so an
+  index rebuild derives them again only for a project whose findings, AGENTS.md
+  or reference docs changed. Safe to delete; it is rebuilt.
 - `<store>/.runtime/code/<project>.sqlite` holds the rebuildable code index,
   references, declaration fingerprints and last-observed change times. With
   runtime age-out on (retention `budgets.runtimeAgeOut`, off by default), daily
