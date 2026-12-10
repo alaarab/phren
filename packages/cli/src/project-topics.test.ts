@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir } from "./test-helpers.js";
-import { getBuiltinTopicConfig, getBuiltinTopics, pinProjectTopicSuggestion, readProjectTopics, suggestTopics, writeProjectTopics } from "./project-topics.js";
+import { getBuiltinTopicConfig, getBuiltinTopics, pinProjectTopicSuggestion, readProjectTopics, suggestTopics, topicConfigProblem, writeProjectTopics } from "./project-topics.js";
 
 let tmpDir = "";
 let tmpCleanup: (() => void) | undefined;
@@ -81,6 +81,20 @@ describe("builtin topic catalogs pass phren's own validator", () => {
     const result = readProjectTopics(tmpDir, "broken");
     expect(result.source).toBe("default");
     expect(result.error).toContain("Duplicate topic keyword");
+    // What doctor's topic-configs check reports, without deriving anything.
+    expect(topicConfigProblem(tmpDir, "broken")).toContain('Duplicate topic keyword: "shared"');
+    expect(topicConfigProblem(tmpDir, "no-such-project")).toBeNull();
+  });
+
+  it("does not derive built-in topics for a project whose topic-config.json applies", () => {
+    makeProject(tmpDir, "configured", {
+      "FINDINGS.md": "# configured FINDINGS\n\n- OAuth token refresh loop under auth middleware\n",
+      "topic-config.json": JSON.stringify({ version: 1, topics: [{ slug: "brewing", label: "Brewing", description: "b", keywords: ["ferment"] }] }),
+    });
+    expect(readProjectTopics(tmpDir, "configured").source).toBe("custom");
+    expect(topicConfigProblem(tmpDir, "configured")).toBeNull();
+    // Deriving them writes the topic cache.
+    expect(fs.existsSync(path.join(tmpDir, ".runtime", "topic-cache.json"))).toBe(false);
   });
 });
 
