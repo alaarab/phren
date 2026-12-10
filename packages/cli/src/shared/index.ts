@@ -49,6 +49,7 @@ import {
   ensureGlobalEntitiesTable,
 } from "./fragment-graph.js";
 import { bootstrapSqlJs } from "./sqljs.js";
+import { VERSION } from "../package-metadata.js";
 import { spawnDetachedChild } from "./process.js";
 import { getProjectOwnershipMode, getProjectSourcePath, readProjectConfig } from "../project-config.js";
 import { resolveRepoRootForPath } from "../git-worktree.js";
@@ -403,6 +404,101 @@ const INDEX_SCHEMA_VERSION = 3; // bump when FTS schema changes to force full re
 // Deletion share above which an incremental update falls back to a full rebuild.
 const MAX_INCREMENTAL_DELETE_RATIO = 0.5;
 
+/**
+ * What each cached index database holds, written beside it as `<hash>.json`.
+ *
+ * A database is named by the stat hash of every indexed file, so after any change the new hash has no
+ * database yet. The build used to rebuild every file then (~1.8 s on a 470-file store, paid by the next MCP
+ * server start or background reindex); now it applies the changed files to the last database instead. The
+ * shared `index-hashes.json` cannot describe that database (`updateFileInIndex` updates it for a single file
+ * without writing one), so each database carries its own file hashes, plus a key of everything else that
+ * decides its content (`indexInputsKey`) and each project's topic digest (reference docs carry topic hints).
+ */
+interface IndexSnapshot {
+  version: number;
+  inputs: string;
+  hashes: Record<string, string>;
+  meta: Record<string, FileStatMeta>;
+  topics: Record<string, string>;
+}
+
+function snapshotPath(cacheDir: string, hash: string): string { return path.join(cacheDir, `${hash}.json`); }
+
+function writeIndexSnapshot(cacheDir: string, hash: string, snapshot: Omit<IndexSnapshot, "version">): void {
+  try {
+    const file = snapshotPath(cacheDir, hash), tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ version: INDEX_SCHEMA_VERSION, ...snapshot }));
+    fs.renameSync(tmp, file);
+  } catch (err: unknown) {
+    logger.debug("writeIndexSnapshot", errorMessage(err));
+  }
+}
+
+/** The newest cached database whose snapshot has the same inputs key, to update in place of a full rebuild. */
+function findIncrementalBase(cacheDir: string, inputs: string): { dbFile: string; snapshot: IndexSnapshot } | undefined {
+  let names: string[];
+  try { names = fs.readdirSync(cacheDir); } catch { return undefined; }
+  const candidates: Array<{ dbFile: string; jsonFile: string; mtimeMs: number }> = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    const dbFile = path.join(cacheDir, name.slice(0, -".json".length) + ".db");
+    try { candidates.push({ dbFile, jsonFile: path.join(cacheDir, name), mtimeMs: fs.statSync(dbFile).mtimeMs }); } catch { /* no database */ }
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const candidate of candidates) {
+    try {
+      const snapshot = JSON.parse(fs.readFileSync(candidate.jsonFile, "utf8")) as IndexSnapshot;
+      if (snapshot.version === INDEX_SCHEMA_VERSION && snapshot.inputs === inputs
+        && snapshot.hashes && typeof snapshot.hashes === "object" && snapshot.meta && typeof snapshot.meta === "object") {
+        return { dbFile: candidate.dbFile, snapshot: { ...snapshot, topics: snapshot.topics ?? {} } };
+      }
+    } catch (err: unknown) {
+      logger.debug("findIncrementalBase", errorMessage(err));
+    }
+  }
+  return undefined;
+}
+
+/** Remove every cached database and snapshot but `hash`'s. */
+function pruneIndexCache(cacheDir: string, hash: string): void {
+  try {
+    for (const f of fs.readdirSync(cacheDir)) {
+      if (!(f.endsWith(".db") || f.endsWith(".json")) || f === `${hash}.db` || f === `${hash}.json`) continue;
+      try { fs.unlinkSync(path.join(cacheDir, f)); } catch (err: unknown) {
+        logger.debug("buildIndex staleCacheCleanup", errorMessage(err));
+      }
+    }
+  } catch (err: unknown) {
+    logger.debug("pruneIndexCache", errorMessage(err));
+  }
+}
+
+/**
+ * Everything besides the indexed files themselves that decides what a build writes: schema and package
+ * version, profile, index policy, native memory, each project's topic config and project file, manual links
+ * and the importable `global/shared` docs. Any change means a full rebuild.
+ */
+function indexInputsKey(phrenPath: string, profile: string | undefined, projectDirs: string[]): string {
+  const stamp = (file: string): string => {
+    try { const stat = fs.statSync(file); return `${stat.mtimeMs}:${stat.size}`; } catch { return "-"; }
+  };
+  const hash = crypto.createHash("sha256");
+  hash.update(`${INDEX_SCHEMA_VERSION}\u0000${VERSION}\u0000${profile ?? ""}\u0000${JSON.stringify(getIndexPolicy(phrenPath))}\u0000${nativeMemoryEnabled()}`);
+  for (const dir of [...projectDirs].sort()) {
+    hash.update(`\u0000${dir}\u0000${stamp(path.join(dir, "topic-config.json"))}\u0000${stamp(path.join(dir, "phren.project.yaml"))}`);
+  }
+  hash.update(`\u0000${stamp(path.join(phrenPath, ".runtime", "manual-links.json"))}`);
+  const shared = path.join(phrenPath, "global", "shared");
+  let sharedFiles: string[] = [];
+  try { sharedFiles = fs.readdirSync(shared).sort(); } catch { /* none */ }
+  for (const name of sharedFiles) hash.update(`\u0000${name}\u0000${stamp(path.join(shared, name))}`);
+  return hash.digest("hex");
+}
+
+function topicDigest(topics: ProjectTopic[]): string {
+  return crypto.createHash("sha256").update(JSON.stringify(topics)).digest("hex").slice(0, 16);
+}
+
 function hashContent(content: string): string {
   return crypto.createHash("sha256").update(content).digest("hex");
 }
@@ -725,6 +821,13 @@ function beginTopicBuildCache(): void {
 function endTopicBuildCache(): void {
   _buildTopicCacheActive = false;
   _buildTopicCache.clear();
+}
+
+/** Digests of the topics this build derived, by project (see IndexSnapshot). */
+function builtTopicDigests(): Record<string, string> {
+  const digests: Record<string, string> = {};
+  for (const [key, value] of _buildTopicCache) digests[key.slice(key.indexOf("\u0000") + 1)] = topicDigest(value.topics);
+  return digests;
 }
 
 function readProjectTopicsForBuild(phrenPath: string, project: string): ReturnType<typeof readProjectTopics> {
@@ -1413,11 +1516,16 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
   // ── Incremental update (cache hit path) ───────────────────────────────────
   // Load saved per-file hashes for incremental updates
   const savedHashData = loadHashMap(phrenPath);
-  const savedHashes = savedHashData.hashes;
+  let savedHashes = savedHashData.hashes;
   const schemaChanged = savedHashData.version !== INDEX_SCHEMA_VERSION;
+  const inputs = indexInputsKey(phrenPath, profile, projectDirs);
+  // No database for this hash (something changed): start from the last one when its inputs match.
+  const base = fs.existsSync(cacheFile) ? undefined : findIncrementalBase(cacheDir, inputs);
+  const sourceFile = base?.dbFile ?? (!schemaChanged && fs.existsSync(cacheFile) ? cacheFile : undefined);
+  if (base) savedHashes = base.snapshot.hashes;
 
   // Try loading cached DB for incremental update
-  if (!schemaChanged && fs.existsSync(cacheFile)) {
+  if (sourceFile) {
     // Pure sentinel hit: glob was skipped, return DB without computing file diffs
     if (!globResult) {
       try {
@@ -1454,7 +1562,7 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
       hash = sealed.hash;
     }
     try {
-      const cached = fs.readFileSync(cacheFile);
+      const cached = fs.readFileSync(sourceFile);
       let db: SqlJsDatabase | undefined;
       let shouldCloseDb = true;
       try {
@@ -1480,7 +1588,7 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
         // skipping a read+SHA256 per file; the content hash stays the source of
         // truth whenever the stat changed.
         const allFiles = globResult.entries;
-        const savedMeta = savedHashData.meta ?? {};
+        const savedMeta = base?.snapshot.meta ?? savedHashData.meta ?? {};
         const currentHashes: Record<string, string> = {};
         const currentMeta: Record<string, FileStatMeta> = {};
         const changedFiles: FileEntry[] = [];
@@ -1528,7 +1636,7 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
         if (totalSaved > 0 && missingFromIndex.length / totalSaved > MAX_INCREMENTAL_DELETE_RATIO) {
           debugLog(`>${MAX_INCREMENTAL_DELETE_RATIO * 100}% files missing (${missingFromIndex.length}/${totalSaved}), forcing full rebuild`);
           // Fall through to full rebuild below
-        } else if (changedFiles.length === 0 && newFiles.length === 0 && missingFromIndex.length === 0) {
+        } else if (!base && changedFiles.length === 0 && newFiles.length === 0 && missingFromIndex.length === 0) {
           // Nothing changed, pure cache hit
           debugLog(`Loaded FTS index from cache (${hash.slice(0, 8)}) in ${Date.now() - t0}ms`);
           appendIndexEvent(phrenPath, {
@@ -1542,6 +1650,28 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
           shouldCloseDb = false;
           return db;
         } else {
+          // Reference docs carry their project's topic hints. When a project's files changed, its derived topics
+          // may have too; then its unchanged reference docs are re-indexed with the new hints.
+          if (base) {
+            const projectOf = (file: string) => {
+              const dir = projectDirs.find(projectDir => file.startsWith(projectDir + path.sep));
+              return dir ? path.basename(dir) : undefined;
+            };
+            const touched = new Set([...changedFiles, ...newFiles].map(entry => entry.project));
+            for (const file of missingFromIndex) { const project = projectOf(file); if (project) touched.add(project); }
+            const queued = new Set([...changedFiles, ...newFiles].map(entry => entry.fullPath));
+            for (const project of touched) {
+              const before = base.snapshot.topics[project];
+              if (before === undefined || topicDigest(readProjectTopicsForBuild(phrenPath, project).topics) === before) continue;
+              for (const entry of allFiles) {
+                if (entry.project === project && entry.type === "reference" && !queued.has(entry.fullPath) && entry.fullPath in savedHashes) {
+                  changedFiles.push(entry);
+                  queued.add(entry.fullPath);
+                }
+              }
+            }
+          }
+
           // Incremental update: apply each file change atomically to avoid losing docs on crash.
           const changedPaths = new Set(changedFiles.map(entry => entry.fullPath));
           db.run("BEGIN");
@@ -1606,6 +1736,9 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
           try {
             fs.mkdirSync(cacheDir, { recursive: true });
             fs.writeFileSync(cacheFile, db.export());
+            writeIndexSnapshot(cacheDir, hash, { inputs, hashes: currentHashes, meta: currentMeta,
+              topics: { ...base?.snapshot.topics, ...builtTopicDigests() } });
+            if (base) pruneIndexCache(cacheDir, hash);
           } catch (err: unknown) {
             logger.debug("buildIndex incrementalCacheSave", errorMessage(err));
           }
@@ -1615,6 +1748,7 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
           appendIndexEvent(phrenPath, {
             event: "build_index",
             cache: "incremental",
+            ...(base ? { base: path.basename(base.dbFile, ".db").slice(0, 12) } : {}),
             hash: hash.slice(0, 12),
             files: updatedCount,
             removed: missingFromIndex.length,
@@ -1737,12 +1871,8 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
   try {
     fs.mkdirSync(cacheDir, { recursive: true });
     fs.writeFileSync(cacheFile, db.export());
-    for (const f of fs.readdirSync(cacheDir)) {
-      if (!f.endsWith(".db") || f === `${hash}.db`) continue;
-      try { fs.unlinkSync(path.join(cacheDir, f)); } catch (err: unknown) {
-        logger.debug("buildIndex staleCacheCleanup", errorMessage(err));
-      }
-    }
+    writeIndexSnapshot(cacheDir, hash, { inputs, hashes: newHashes, meta: newMeta, topics: builtTopicDigests() });
+    pruneIndexCache(cacheDir, hash);
     debugLog(`Saved FTS index cache (${hash.slice(0, 8)}) — total ${Date.now() - t0}ms`);
   } catch (err: unknown) {
     debugLog(`Failed to save FTS index cache: ${errorMessage(err)}`);

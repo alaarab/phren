@@ -11,8 +11,8 @@ The FTS5 index uses three layers of caching to avoid unnecessary rebuilds:
 | Tier | Mechanism | What it skips |
 |------|-----------|---------------|
 | **Sentinel** | `index-sentinel.json` in `.runtime/` stores a hash + timestamp. If no project directory has been modified since the sentinel was written, the entire glob + hash step is skipped. | File discovery, hashing |
-| **File hashes** | Per-file content hashes persisted across runs. On cache hit, only files whose hash changed are re-indexed (incremental update). If >20% of tracked files are missing, a full rebuild is forced instead. | Parsing unchanged files |
-| **DB cache** | The SQLite FTS5 database is cached to `$TMPDIR/phren-fts-<uid>/<hash>.db`. A sentinel-hit with a valid DB file returns immediately without touching any project files. | Everything |
+| **File hashes** | Each cached database has a `<hash>.json` snapshot beside it: its files' content hashes, a key of everything else that decides the index (schema and package version, profile, index policy, topic configs, project files, manual links, `global/shared` imports) and each project's topic digest. After a change, the files whose hash changed are applied to the last database whose key matches (incremental update), and a project whose derived topics changed has its reference docs re-indexed with the new hints. A different key, or more than half of the tracked files missing, forces a full rebuild. | Parsing unchanged files |
+| **DB cache** | The SQLite FTS5 database is cached to `$TMPDIR/phren-fts-<uid>/<storeKey>/<hash>.db`. A sentinel-hit with a valid DB file returns immediately without touching any project files. | Everything |
 
 ### Live MCP freshness
 
