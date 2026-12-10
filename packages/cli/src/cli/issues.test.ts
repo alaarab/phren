@@ -195,6 +195,17 @@ describe("list", () => {
   });
 });
 
+describe("subcommands", () => {
+  it("names an unknown subcommand and takes gh's view for show", async () => {
+    expect(await handleIssueCommand(["sho"], store.path)).toBe(1);
+    expect(err.join("\n")).toContain("Unknown issue subcommand: sho\nDid you mean: phren issue show");
+    err.length = 0;
+    // Routed to show, which then asks for the issue.
+    expect(await handleIssueCommand(["view"], store.path)).toBe(1);
+    expect(err.join("\n")).toContain("An issue reference is required");
+  });
+});
+
 describe("show", () => {
   it("reads one issue and prints its body and checklist", async () => {
     const provider = fakeProvider({

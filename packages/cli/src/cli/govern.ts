@@ -24,6 +24,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { handleExtractMemories } from "./extract.js";
 import { errorMessage } from "../utils.js";
+import { withoutPhrenErrorCode } from "../phren-core.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
 import { logger } from "../logger.js";
 import { compactFindingJournals } from "../finding/journal.js";
@@ -369,6 +370,11 @@ export async function handleMaintain(args: string[]) {
     case "govern": {
       const governDryRun = rest.includes("--dry-run");
       const governProject = rest.find((a) => !a.startsWith("-"));
+      // A missing project used to report "Governed memories: stale=0, ..." as if it had been checked.
+      if (governProject) {
+        try { resolveProject(getPhrenPath(), governProject, undefined, { includeGlobal: true }); }
+        catch (err: unknown) { console.error(withoutPhrenErrorCode(errorMessage(err))); process.exitCode = 1; return; }
+      }
       return handleGovernMemories(governProject, false, governDryRun);
     }
     case "prune":

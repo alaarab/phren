@@ -2,6 +2,7 @@ import { getPhrenPath, FINDING_TYPES, type FindingType } from "../shared.js";
 import { resolveProject } from "../store-routing.js";
 import { addNote, editNote, listNotes, removeNote } from "../data/notes.js";
 import { promoteNote } from "../core/note.js";
+import { withoutPhrenErrorCode } from "../phren-core.js";
 
 function usage(): void {
   console.log("Usage:");
@@ -55,7 +56,7 @@ export async function handleNoteNamespace(args: string[], profile: string): Prom
   try {
     resolved = target(projectInput, profile);
   } catch (err: unknown) {
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(withoutPhrenErrorCode(err instanceof Error ? err.message : String(err)));
     process.exitCode = 1;
     return;
   }

@@ -17,6 +17,7 @@ import {
 import { repoForCheckout, walkUpIssueCheckout } from "../forge/repositories.js";
 import { getProjectDirs } from "../phren-paths.js";
 import { detectProject } from "../shared/index.js";
+import { unknownSubcommand } from "../text-distance.js";
 
 /** A bad command line: the caller fixes its arguments and retries (exit 1). */
 export class UsageError extends Error {
@@ -342,6 +343,7 @@ async function close(args: ParsedArgs, store: string): Promise<void> {
 }
 
 const USAGE = "Usage: phren issue <list|show|new|edit|claim|comment|close> [options]";
+const ISSUE_ACTIONS = ["list", "show", "view", "new", "edit", "claim", "comment", "close"] as const;
 
 /** `phren issue`: 0 on success, 1 on a usage error, 2 when the forge refuses. */
 export async function handleIssueCommand(args: string[], store: string, profile = ""): Promise<number> {
@@ -349,13 +351,14 @@ export async function handleIssueCommand(args: string[], store: string, profile 
   try {
     const parsed = parseIssueArgs(rest);
     if (action === "list" || action === undefined) return await list(parsed, store, profile);
-    else if (action === "show") await showIssue(parsed, store);
+    // `view` is gh's word for it.
+    else if (action === "show" || action === "view") await showIssue(parsed, store);
     else if (action === "new") await create(parsed, store);
     else if (action === "edit") await edit(parsed, store);
     else if (action === "claim") await claim(parsed, store);
     else if (action === "comment") await comment(parsed, store);
     else if (action === "close") await close(parsed, store);
-    else throw new UsageError(USAGE);
+    else throw new UsageError(unknownSubcommand("issue", action, ISSUE_ACTIONS, USAGE));
     return 0;
   } catch (error) {
     if (error instanceof UsageError || error instanceof ChecklistIndexError) {

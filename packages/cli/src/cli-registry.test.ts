@@ -3,6 +3,7 @@ import {
   suggestCommand,
   REGISTRY,
 } from "./cli-registry.js";
+import { unknownSubcommand } from "./text-distance.js";
 
 describe("cli-registry: shape invariants", () => {
   it("every entry is unique, described, not both featured and hidden, with unique subcommands", () => {
@@ -22,6 +23,14 @@ describe("cli-registry: shape invariants", () => {
   });
 });
 
+
+describe("unknownSubcommand", () => {
+  it("names what was typed, suggests a close subcommand and ends with the usage", () => {
+    expect(unknownSubcommand("schedule", "hsitory", ["list", "history"], "Usage: phren schedule <list|history>"))
+      .toBe("Unknown schedule subcommand: hsitory\nDid you mean: phren schedule history\nUsage: phren schedule <list|history>");
+    expect(unknownSubcommand("issue", "frobnicate", ["list", "show"], "Usage: x")).toBe("Unknown issue subcommand: frobnicate\nUsage: x");
+  });
+});
 
 describe("suggestCommand", () => {
   it("names the command a typo meant", () => {
