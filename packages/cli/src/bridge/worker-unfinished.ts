@@ -31,7 +31,7 @@ const CONDITIONAL = /\b(?:once|when|whenever|after|as soon as|if|until|unless)\b
  * run going). Waiting for the owner's review or answer is a handover. */
 const WAITS = /(?<!\bwhile\s)\b(?:wait(?:ing|s)?|await(?:ing|s)?)\s+(?:on|for|until)\b/i;
 /** "Once it passes", "when the build finishes": waiting on a job, not an "if". */
-const ONCE_DONE = /\b(?:once|when|after|as soon as|until)\s+(?:it|its|the|that|this|they|both|all|my|ci)\b/i;
+const ONCE_DONE = /\b(?:once|when|after|as soon as|until)\s+(?:it|its|the|that|this|they|their|these|those|both|all|my|our|ci)\b/i;
 const FUTURE = /\b(?:i'll|i will|we'll|we will|let's|let us|then i|will)\b/i;
 const OWNER = /\b(?:you|your|yours|owner|reviewers?|approv\w*|let me know)\b/i;
 const NEGATED = /\b(?:nothing|no longer|not|no need|without)\b|n't\b/i;

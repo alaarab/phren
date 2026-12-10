@@ -42,6 +42,10 @@ describe("a turn that ended mid-task", () => {
     ["Pushed the branch. I will check back once the build finishes.", "I will check back once the build finishes."],
     ["Tests pass. Let's merge once CI is green.", "Let's merge once CI is green."],
     ["- Waiting for the simulator run", "Waiting for the simulator run"],
+    // phren-perf-loop-2 (2026-12-10): returned done with a CI watch running.
+    ["The brief says to stop on this, so I'll merge #1048 and #1050 once their CI is green, reinstall the Mini, and write the round 3 note. Then I'll stop the loop.",
+      "The brief says to stop on this, so I'll merge #1048 and #1050 once their CI is green, reinstall the Mini, and write the round 3 note."],
+    ["I'll tag the release after these checks finish.", "I'll tag the release after these checks finish."],
   ])("reads a reply that waits on work still to finish: %s", (reply, sentence) => {
     expect(awaitedInReply(reply)).toBe(sentence);
   });
@@ -90,6 +94,7 @@ describe("a turn that ended mid-task", () => {
     ["Let's merge once CI is green.", "ci"],
     ["Waiting for the pipeline to finish.", "ci"],
     ["I'll push once PR #12's checks finish.", "ci"],
+    ["I'll merge #1048 and #1050 once their CI is green.", "ci"],
     ["Now waiting on the MacBook rerun.", "other"],
     ["I'll push once it passes.", "other"],
     ["Waiting on the queue.", "queue"],
