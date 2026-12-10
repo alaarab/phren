@@ -2,7 +2,7 @@
  * Git helpers for session hooks.
  * Extracted from hooks-session.ts for modularity.
  */
-import { execFileSync } from "child_process";
+import { execFile, execFileSync } from "child_process";
 import * as path from "path";
 import { EXEC_TIMEOUT_MS, debugLog } from "../shared.js";
 import { errorMessage, runGit } from "../utils.js";
@@ -36,6 +36,26 @@ export function getGitContext(cwd?: string): GitContext | null {
     debugLog,
   );
   return out === null ? null : parseGitStatus(out);
+}
+
+/**
+ * `getGitContext` without blocking: the prompt hook starts it before loading the index and reads it after,
+ * so git's ~13 ms run beside the ~35 ms index load instead of after it.
+ */
+export function getGitContextAsync(cwd?: string): Promise<GitContext | null> {
+  if (!cwd) return Promise.resolve(null);
+  const args = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no"];
+  return new Promise(resolve => {
+    try {
+      execFile("git", args, { cwd, encoding: "utf8", timeout: EXEC_TIMEOUT_MS, maxBuffer: 1024 * 1024, env: nonInteractiveGitEnv() }, (error, stdout) => {
+        if (error) { debugLog(`getGitContextAsync: git status failed in ${cwd}: ${errorMessage(error)}`); resolve(null); return; }
+        resolve(parseGitStatus(stdout.trim()));
+      });
+    } catch (error: unknown) {
+      debugLog(`getGitContextAsync: ${errorMessage(error)}`);
+      resolve(null);
+    }
+  });
 }
 
 /** Parses `git status --porcelain=v2 --branch -z`. Paths are relative to the repository root. */
