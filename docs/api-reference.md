@@ -1648,7 +1648,10 @@ Return runtime health status (version, profile, project count, index status, MCP
 
 ### `list_hook_errors`
 
-Read recent hook/debug failures from runtime logs.
+Read recent hook/debug failures from runtime logs. Every line of
+`hook-errors.log` counts; a JSON line of `debug.log` counts when its `level` is
+`error` or `warn`, and any other line when it names a failure (error, failed,
+timeout, ENOENT and the like).
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
