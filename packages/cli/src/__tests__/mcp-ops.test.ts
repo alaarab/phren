@@ -468,6 +468,26 @@ describe("mcp-ops: list_hook_errors", () => {
     expect(res.data.total).toBe(2);
   });
 
+  // 2026-12-09: 12 of the 20 "errors" shown were info lines from the daily
+  // housekeeping summary (`"failed":0`), hiding the real error-level entries.
+  it("judges the logger's JSON lines by level, not by words like failed", async () => {
+    const rtDir = path.join(tmp.path, ".runtime");
+    fs.mkdirSync(rtDir, { recursive: true });
+    const json = (level: string, message: string, extra: object = {}) => JSON.stringify({ ts: "2026-12-09T21:39:32.167Z", level, tool: "t", message, ...extra });
+    fs.writeFileSync(path.join(rtDir, "debug.log"), [
+      json("error", "MALFORMED_YAML: Malformed profile YAML"),
+      json("info", "Automatic cache cleanup finished", { counts: [{ rule: "npm-cacache", removed: 0, failed: 0 }] }),
+      json("warn", "/v1/transcripts closed: Stream failed"),
+      json("debug", "retry after timeout"),
+      json("info", "Marked a folder trusted"),
+    ].join("\n"));
+
+    const res = parseResult(await server.call("list_hook_errors", {}));
+    expect(res.data.total).toBe(2);
+    expect(res.data.errors[0]).toContain("MALFORMED_YAML");
+    expect(res.data.errors[1]).toContain("Stream failed");
+  });
+
   it("returns helpful message when no debug.log exists", async () => {
     const res = parseResult(await server.call("list_hook_errors", {}));
     expect(res.ok).toBe(true);

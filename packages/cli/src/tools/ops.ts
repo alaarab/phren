@@ -390,13 +390,26 @@ async function handleListHookErrors(
     /\bENOSPC\b/,
   ];
 
+  // A structured line (the logger's JSON) is judged by its level alone: an
+  // info line such as housekeeping's `"failed":0` counts is no error, and
+  // matching its words buried the real errors under them.
+  function isErrorLine(line: string): boolean {
+    if (line.startsWith("{")) {
+      try {
+        const level = (JSON.parse(line) as { level?: unknown }).level;
+        if (typeof level === "string") return level === "error" || level === "warn";
+      } catch { /* not JSON after all: read its words */ }
+    }
+    return ERROR_PATTERNS.some(p => p.test(line));
+  }
+
   function readErrorLines(filePath: string, filterPatterns: boolean): string[] {
     try {
       if (!fs.existsSync(filePath)) return [];
       const content = fs.readFileSync(filePath, "utf8");
       const lines = content.split("\n").filter(l => l.trim());
       if (!filterPatterns) return lines; // hook-errors.log: every line is an error
-      return lines.filter(line => ERROR_PATTERNS.some(p => p.test(line)));
+      return lines.filter(isErrorLine);
     } catch (err: unknown) {
       logger.debug("readErrorLines", errorMessage(err));
       return [];
