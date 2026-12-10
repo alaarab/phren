@@ -10,7 +10,8 @@ import { ownerInboxView } from "./owner-inbox-view.js";
 import { hookPeers, peerRequest } from "./peers.js";
 vi.mock("./peers.js", () => ({ hookPeers: vi.fn(), peerRequest: vi.fn() }));
 const linked = (name: string) => ({ name, address: `${name.toLowerCase()}.example`, username: "sam", port: 22 });
-const at = "2026-11-26T10:00:00.000Z";
+// Recent enough that the 14-day expiry (INBOX_EXPIRED) never applies; a fixed date stopped working on 2026-12-10.
+const at = new Date(Date.now() - 3_600_000).toISOString();
 let root: string, sources: InboxSource[];
 const inbox = () => new OwnerInbox(async () => sources, path.join(root, "owner-inbox.json"));
 beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "phren-inbox-")); sources = []; vi.mocked(hookPeers).mockResolvedValue([]); });
