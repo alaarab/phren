@@ -27,6 +27,8 @@ import { atomicInPrivateDir, bridgeRoot, provider, serverName, sessionId, type P
 
 /** Longest final reply kept from a Stop payload, in UTF-8 bytes (the receipt's limit). */
 export const TURN_REPLY_LIMIT = 4000;
+/** Longest closing part kept beside a cut reply, in UTF-8 bytes: where "I'll…" and "waiting on CI" live. */
+export const TURN_CLOSING_LIMIT = 1000;
 /** Most background tasks a record keeps from one Stop, running ones first. */
 export const STOP_TASKS_LIMIT = 256;
 // Room for a typical full task list beside the reply and cwd; a record still larger sheds tasks (`fitRecord`).
@@ -54,6 +56,8 @@ const turnRecordSchema = z.object({
     /** Background tasks (shells, subagents, monitors) the harness still ran when the turn stopped. */
     background: z.number().int().min(0).max(999).optional(),
     reply: z.string().max(TURN_REPLY_LIMIT).optional(), truncated: z.boolean().optional(),
+    /** A cut reply's end (`closingUtf8`), which the cut dropped; read for a next step or a wait. */
+    closing: z.string().max(TURN_CLOSING_LIMIT).optional(),
     /** The agent's working directory when the turn stopped: where its uncommitted work would be. */
     cwd: z.string().max(4096).optional(),
     /** Claude: the background tasks the Stop listed, by id (a sub-agent's is its agent id), still running
@@ -102,6 +106,18 @@ export function truncateUtf8(value: string, limit = TURN_REPLY_LIMIT): { text: s
   let end = limit;
   while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
   return { text: bytes.subarray(0, end).toString("utf8"), truncated: true };
+}
+
+/** The last at most `limit` UTF-8 bytes of `value` on a character boundary,
+ * from the first line that starts inside them when there is one, so the
+ * closing paragraph does not open mid-sentence. */
+export function closingUtf8(value: string, limit = TURN_CLOSING_LIMIT): string {
+  const bytes = Buffer.from(value);
+  if (bytes.length <= limit) return value;
+  let start = bytes.length - limit;
+  while (start < bytes.length && (bytes[start] & 0xc0) === 0x80) start++;
+  const tail = bytes.subarray(start).toString("utf8"), line = tail.indexOf("\n");
+  return line >= 0 && line < tail.length - 1 ? tail.slice(line + 1) : tail;
 }
 
 /** A Stop's background task list as ids still running and ids finished; undefined when it sent none.
@@ -163,7 +179,7 @@ export function nextTurn(previous: TurnRecord | undefined, event: TurnEvent): Tu
     const tasks = stopTasks(event.backgroundTasks);
     record.stop = { seq: record.seq, at, ...(event.background !== undefined ? { background: Math.min(999, Math.max(0, Math.floor(event.background))) } : {}),
       ...(tasks ? { tasks } : {}),
-      ...(reply ? { reply: reply.text, ...(reply.truncated ? { truncated: true } : {}) } : {}),
+      ...(reply ? { reply: reply.text, ...(reply.truncated ? { truncated: true, closing: closingUtf8(event.reply!.trim()) } : {}) } : {}),
       ...(event.cwd && path.isAbsolute(event.cwd) && event.cwd.length <= 4096 ? { cwd: event.cwd } : {}) };
   }
   return fitRecord(record);
@@ -185,7 +201,7 @@ function fitRecord(record: TurnRecord): TurnRecord {
 export type TurnPhase =
   | { phase: "unprompted" }
   | { phase: "working"; since: string }
-  | { phase: "ended"; at: string; background?: number; reply?: string; truncated?: boolean };
+  | { phase: "ended"; at: string; background?: number; reply?: string; truncated?: boolean; closing?: string };
 
 /** Where the recorded conversation is: no prompt yet, a prompt with no Stop
  * after it, or a turn that stopped. A Stop with no recorded prompt (hooks
@@ -195,7 +211,7 @@ export function turnPhase(record: TurnRecord): TurnPhase {
   if (prompt && (!stop || stop.seq < prompt.seq)) return { phase: "working", since: prompt.at };
   if (!stop) return { phase: "unprompted" };
   return { phase: "ended", at: stop.at, ...(stop.background ? { background: stop.background } : {}),
-    ...(stop.reply ? { reply: stop.reply, ...(stop.truncated ? { truncated: true } : {}) } : {}) };
+    ...(stop.reply ? { reply: stop.reply, ...(stop.truncated ? { truncated: true, ...(stop.closing ? { closing: stop.closing } : {}) } : {}) } : {}) };
 }
 
 /** The background tasks of a Stop at `stoppedAt` still running: the Stop's

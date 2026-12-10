@@ -340,6 +340,28 @@ describe("the worker's Hook answering from turn events", () => {
     now += 300_000; expect(await poll()).toMatchObject({ state: "working", stalled: true });
   });
 
+  // A long worker summary is cut to 4000 bytes from its start, which dropped
+  // the closing "Let me…" / "waiting on CI" line the check reads, so the
+  // turn returned done.
+  it("reads a long reply's closing line for a next step or a wait, from the Stop and from the transcript", async () => {
+    const summary = "## What changed\n\n" + "- Reworked the Inbox rows so each one reads calmly on the phone.\n".repeat(80);
+    record = turn(["UserPromptSubmit"], ["Stop", { reply: `${summary}\nLet me run the UI suite next.` }]);
+    expect(record!.stop).toMatchObject({ truncated: true, closing: expect.stringMatching(/Let me run the UI suite next\.$/) });
+    expect(Buffer.byteLength(record!.stop!.closing!)).toBeLessThanOrEqual(1000);
+    const cut = await ask();
+    expect(cut).toMatchObject({ state: "done", truncated: true, unfinished: "Stopped mid-task: Let me run the UI suite next." });
+    const value = receipt();
+    observe(value, cut, now);
+    expect(value.returned).toMatchObject({ state: "needs-you" });
+    // No turn record: the transcript's whole final reply is read.
+    record = undefined;
+    final = { completed: true, lastAssistant: `${summary}\nLet me push the branch.` };
+    expect(await ask()).toMatchObject({ state: "idle", truncated: true, unfinished: "Stopped mid-task: Let me push the branch." });
+    // A long reply that ends plainly is still done.
+    record = turn(["UserPromptSubmit"], ["Stop", { reply: `${summary}\nThe PR is open for your review.` }]);
+    expect(await ask()).not.toHaveProperty("unfinished");
+  });
+
   it("returns a turn that ended announcing a next step, or with uncommitted work and no PR, as needs-you", async () => {
     // hook-permission-mode (OpenCode, Devbox, 2026-09-30) returned done on
     // this reply with nothing run after it, and its pane was closed.
