@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { peerRead, refreshPeerReads } from "./peer-reads.js";
+import { peerRead, refreshPeerReads, warmPeerReach } from "./peer-reads.js";
 import { PEER_RETRY_FIRST_MS } from "./peer-reach.js";
 import { peerRequest, type HookPeer } from "./peers.js";
 
@@ -135,5 +135,19 @@ skipOnWindows("marks a peer off after a timeout only when its SSH port does not 
   await close();
   expect(await timedOutRead(3)).toEqual({ status: 504, code: "peer-timeout" });
   expect(await failure(peerRead(peer, "/v1/health", { timeout: 200 }))).toEqual({ status: 503, code: "peer-offline" });
+  expect(await logins()).toBe(3);
+});
+
+skipOnWindows("the Hook's start-up login remembers a peer that is off, so the first read after a restart answers without one", async () => {
+  await mode("off");
+  await warmPeerReach([peer]);
+  expect(await logins()).toBe(1);
+  expect(await failure(peerRead(peer, "/v1/resources"))).toEqual({ status: 503, code: "peer-offline" });
+  expect(await logins()).toBe(1);
+
+  // A peer that answers is left to dial as usual.
+  refreshPeerReads(); await mode("ok");
+  await warmPeerReach([peer]);
+  expect(await peerRead(peer, "/v1/resources")).toMatchObject({ ok: true });
   expect(await logins()).toBe(3);
 });

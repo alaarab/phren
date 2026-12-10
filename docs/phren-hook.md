@@ -1061,7 +1061,9 @@ with `peers=1`) share that cost:
 - **`refresh=1`** on any `GET` forgets all of this first, so every peer is
   dialed. Send it for an explicit refresh; an older Hook ignores it.
 
-The memory is per Hook process and never written to disk. A dispatch, a
+The memory is per Hook process and never written to disk. At start the Hook
+logs in to each peer once in the background (`/v1/health`), so a peer that is
+off is already known when the first read comes. A dispatch, a
 hand-off, a link and every other request the owner makes still dial every
 time, and their outcome updates the same memory. Response shapes are
 unchanged. `GET /v1/metrics` counts logins by route under `peers`, and reads

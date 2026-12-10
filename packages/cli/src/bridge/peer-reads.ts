@@ -80,5 +80,15 @@ export function peerReader(ttl = 0): typeof peerRequest {
   return (peer, route, data, timeout) => data === undefined ? peerRead(peer, route, { ...(timeout === undefined ? {} : { timeout }), ttl }) : peerRequest(peer, route, data, timeout);
 }
 
+/**
+ * The Hook starts with no memory of which peers are off, so the first fan-out after every restart waited out an
+ * offline peer's 10 s ssh ConnectTimeout (`/v1/resources?peers=1`, behind machine_health: 10.6 s, then 0.8 s).
+ * At start each peer gets one login in the background; its outcome is remembered as any other. A TCP check alone
+ * would not do: a peer reached through an ssh alias or proxy does not answer a direct connect.
+ */
+export function warmPeerReach(peers: HookPeer[], dial: (peer: HookPeer) => Promise<unknown> = peer => peerRequest(peer, "/v1/health", undefined, 15_000)): Promise<void> {
+  return Promise.all(peers.map(peer => dial(peer).catch(() => undefined))).then(() => undefined);
+}
+
 /** An explicit refresh (`?refresh=1`): kept answers and the memory of which peers are off are dropped. */
 export function refreshPeerReads(): void { kept.clear(); forgetOfflinePeers(); }
