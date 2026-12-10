@@ -33,6 +33,21 @@ describe("owner inbox rules", () => {
     expect(history.find(item => item.title === "Pick a logo colour")).toMatchObject({ state: "resolved", resolution: "expired: nothing happened in 14 days" });
   });
 
+  it("keeps two weeks of resolved automatic rows as history, and every manual one", async () => {
+    const box = inbox();
+    await box.run({ action: "add", title: "Pick a logo colour" });
+    sources = [{ source: "prompt:1", kind: "blocked", title: "Approve the tool" }];
+    await box.run({});
+    sources = [];
+    await box.run({});
+    const titles = async () => ((await box.run({ includeResolved: true })).items as InboxItem[]).map(item => item.title).sort();
+    vi.setSystemTime(start + 13 * DAY);
+    expect(await titles()).toEqual(["Approve the tool", "Pick a logo colour"]);
+    vi.setSystemTime(start + 15 * DAY);
+    expect(await titles()).toEqual(["Pick a logo colour"]);
+    expect(JSON.parse(await readFile(path.join(root, "owner-inbox.json"), "utf8"))).toHaveLength(1);
+  });
+
   it("keeps a row whose add is repeated, and one that changed, for two more weeks", async () => {
     const box = inbox();
     await box.run({ action: "add", title: "Backup is stale", key: "backup" });

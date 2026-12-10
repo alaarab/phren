@@ -1982,7 +1982,7 @@ gate adds `ownerInboxClose` (the signed close route) and `ownerInboxPush` (the
 `GET /v1/owner-inbox` or `POST /v1/owner-inbox` with `{action:"list"}` returns
 `{ok:true,items:[Item],unreachable:[{computer,error}]}` across linked computers.
 `GET ?local=1` reads only this Hook (used by peer aggregation, no recursion).
-`includeResolved=true` in GET, or `includeResolved:true` in POST, includes history.
+`includeResolved=true` in GET, or `includeResolved:true` in POST, includes history: every manual item, and automatic ones resolved in the last 14 days.
 `issues=1` asks for an item's issue link as a field.
 A linked computer name in a POST list reads only that Hook's inbox.
 

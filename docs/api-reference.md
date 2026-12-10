@@ -2820,7 +2820,7 @@ With an issue-bound dispatch or an explicit `issue`, `issueLinks: {linked, error
 ### `owner_inbox`
 
 Full profile or `phren_admin(action:"owner_inbox",...)` in core. `operation` defaults
-to `list`; optional `includeResolved` shows history. `add` requires `title`, with
+to `list`; optional `includeResolved` shows history (manual items, and automatic ones resolved in the last 14 days). `add` requires `title`, with
 optional `project`, stable UUID `id`, `command` (a paste-able shell command,
 at most 20 lines; phren never runs it), `pr` (an HTTPS
 pull or merge request URL, stored normalized), `issue` (the forge issue the item
