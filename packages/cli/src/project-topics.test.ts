@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir } from "./test-helpers.js";
@@ -205,6 +205,28 @@ describe("project topic config", () => {
     const topics = getBuiltinTopics(tmpDir, "demo");
     expect(topics.some((topic) => topic.slug === "auth")).toBe(true);
     expect(topics.some((topic) => topic.slug === "general")).toBe(true);
+  });
+
+  it("derives a project's topics once per input state, across processes, and again when an input changes", async () => {
+    const auth = "- OAuth token refresh loop under auth middleware, jwt token auth refresh\n";
+    makeProject(tmpDir, "kept", { "FINDINGS.md": `# kept FINDINGS\n\n${auth}` });
+    const findings = path.join(tmpDir, "kept", "FINDINGS.md");
+    const stamp = new Date(1_700_000_000_000);
+    fs.utimesSync(findings, stamp, stamp);
+    expect(getBuiltinTopics(tmpDir, "kept").some((topic) => topic.slug === "auth")).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, ".runtime", "topic-cache.json"))).toBe(true);
+
+    // Same size and mtime, different words: a fresh process (fresh module) answers from the cache file without
+    // reading it. The rebuild cost this saves is ~1.1 s on a 17-project store.
+    fs.writeFileSync(findings, `# kept FINDINGS\n\n${"- ".padEnd(auth.length - 1, "z")}\n`);
+    fs.utimesSync(findings, stamp, stamp);
+    vi.resetModules();
+    const fresh = await import("./project-topics.js");
+    expect(fresh.getBuiltinTopics(tmpDir, "kept").some((topic) => topic.slug === "auth")).toBe(true);
+
+    // A new mtime is a new input state.
+    fs.utimesSync(findings, stamp, new Date(stamp.getTime() + 5_000));
+    expect(fresh.getBuiltinTopics(tmpDir, "kept").some((topic) => topic.slug === "auth")).toBe(false);
   });
 
   it("falls back to starter defaults when no content exists", () => {

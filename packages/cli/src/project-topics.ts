@@ -1,7 +1,8 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { renameOverSync } from "./phren-paths.js";
+import { renameOverSync, runtimeDir, runtimeFile } from "./phren-paths.js";
+import { VERSION } from "./package-metadata.js";
 import { debugLog } from "./shared.js";
 import { withFileLock } from "./governance/locks.js";
 import { STOP_WORDS, errorMessage, extractKeywords, isValidProjectName } from "./utils.js";
@@ -513,27 +514,78 @@ function countByTerm(terms: string[]): Map<string, number> {
   return counts;
 }
 
-function readTopicInputContent(phrenPath: string, project: string): string[] {
-  const parts: string[] = [];
+/** The files a project's built-in topics are derived from, in order. */
+function topicInputFiles(phrenPath: string, project: string): string[] {
+  const files: string[] = [];
   for (const file of ["AGENTS.md", FINDINGS_FILENAME]) {
     const filePath = storeAwareProjectPath(phrenPath, project, file);
-    if (!filePath || !fs.existsSync(filePath)) continue;
-    const content = fs.readFileSync(filePath, "utf8").trim();
-    if (content) parts.push(content);
+    if (filePath && fs.existsSync(filePath)) files.push(filePath);
   }
   const referenceDir = storeAwareProjectPath(phrenPath, project, "reference");
-  if (referenceDir && fs.existsSync(referenceDir)) {
-    for (const filePath of readReferenceMarkdownFiles(referenceDir)) {
-      try {
-        const content = fs.readFileSync(filePath, "utf8").trim();
-        if (content) parts.push(content);
-      } catch {
-        // Ignore unreadable files and continue.
-      }
+  if (referenceDir && fs.existsSync(referenceDir)) files.push(...readReferenceMarkdownFiles(referenceDir));
+  return files;
+}
+
+function readTopicInputContent(files: string[]): string[] {
+  const parts: string[] = [];
+  for (const filePath of files) {
+    try {
+      const content = fs.readFileSync(filePath, "utf8").trim();
+      if (content) parts.push(content);
+    } catch {
+      // Ignore unreadable files and continue.
     }
   }
   return parts;
 }
+
+/**
+ * Built-in topics cost a full read and keyword pass over each project's findings and reference docs: about
+ * 1.1 s across a 17-project store, paid by every full index rebuild in every process (the MCP server's start,
+ * the prompt hook) even when only a daily note changed. They are kept per project, in memory and in
+ * `.runtime/topic-cache.json`, under a key of the domain and each input file's path, size and mtime.
+ * Bump TOPIC_CACHE_FORMAT when the derivation changes.
+ */
+const TOPIC_CACHE_FORMAT = 1;
+const TOPIC_CACHE_FILE = "topic-cache.json";
+interface TopicCacheFile { format: number; projects: Record<string, { key: string; topics: ProjectTopic[] }> }
+const topicCache = new Map<string, { key: string; topics: ProjectTopic[] }>();
+let topicCacheLoaded: string | undefined;
+
+function topicInputKey(files: string[], domain: string | undefined): string {
+  const hash = crypto.createHash("sha256").update(`${TOPIC_CACHE_FORMAT}\u0000${VERSION}\u0000${domain ?? ""}`);
+  for (const file of files) {
+    try { const stat = fs.statSync(file); hash.update(`\u0000${file}\u0000${stat.size}\u0000${stat.mtimeMs}`); }
+    catch { hash.update(`\u0000${file}\u0000missing`); }
+  }
+  return hash.digest("hex");
+}
+
+function topicCachePath(phrenPath: string): string { return path.join(runtimeDir(phrenPath), TOPIC_CACHE_FILE); }
+
+function loadTopicCache(phrenPath: string): void {
+  if (topicCacheLoaded === phrenPath) return;
+  topicCacheLoaded = phrenPath;
+  topicCache.clear();
+  const parsed = readJsonFile<TopicCacheFile>(topicCachePath(phrenPath));
+  if (parsed?.format !== TOPIC_CACHE_FORMAT || !parsed.projects || typeof parsed.projects !== "object") return;
+  for (const [project, entry] of Object.entries(parsed.projects)) {
+    if (typeof entry?.key === "string" && Array.isArray(entry.topics)) topicCache.set(project, entry);
+  }
+}
+
+function saveTopicCache(phrenPath: string): void {
+  try {
+    const file = runtimeFile(phrenPath, TOPIC_CACHE_FILE);
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify({ format: TOPIC_CACHE_FORMAT, projects: Object.fromEntries(topicCache) } satisfies TopicCacheFile), { mode: 0o600 });
+    renameOverSync(tmp, file);
+  } catch (error: unknown) {
+    debugLog(`topic cache: ${errorMessage(error)}`);
+  }
+}
+
+const copyTopics = (topics: ProjectTopic[]) => topics.map((topic) => ({ ...topic, keywords: [...topic.keywords] }));
 
 interface TopicContentSignal {
   hasContent: boolean;
@@ -542,8 +594,8 @@ interface TopicContentSignal {
   termCounts: Map<string, number>;
 }
 
-function buildTopicContentSignal(phrenPath: string, project: string): TopicContentSignal {
-  const parts = readTopicInputContent(phrenPath, project);
+function buildTopicContentSignal(files: string[]): TopicContentSignal {
+  const parts = readTopicInputContent(files);
   const corpus = parts.join("\n");
   if (!corpus.trim()) {
     return { hasContent: false, corpus: "", corpusLower: "", termCounts: new Map<string, number>() };
@@ -640,7 +692,19 @@ export function getBuiltinTopics(phrenPath?: string, project?: string): ProjectT
   const fallback = ensureGeneralTopic(resolveDomainTopics(domain)).map((topic) => ({ ...topic, keywords: [...topic.keywords] }));
   if (!phrenPath || !project || !isValidProjectName(project)) return fallback;
 
-  const signal = buildTopicContentSignal(phrenPath, project);
+  const files = topicInputFiles(phrenPath, project);
+  const key = topicInputKey(files, domain);
+  loadTopicCache(phrenPath);
+  const hit = topicCache.get(project);
+  if (hit?.key === key) return copyTopics(hit.topics);
+  const topics = deriveBuiltinTopics(files, fallback);
+  topicCache.set(project, { key, topics: copyTopics(topics) });
+  saveTopicCache(phrenPath);
+  return topics;
+}
+
+function deriveBuiltinTopics(files: string[], fallback: ProjectTopic[]): ProjectTopic[] {
+  const signal = buildTopicContentSignal(files);
   if (!signal.hasContent) return fallback;
 
   const adaptive: ProjectTopic[] = [];
@@ -1041,7 +1105,7 @@ export function suggestTopics(phrenPath: string, project: string, topics?: Proje
     for (const keyword of topic.keywords) takenKeywords.add(keyword);
   }
 
-  const signal = buildTopicContentSignal(phrenPath, project);
+  const signal = buildTopicContentSignal(topicInputFiles(phrenPath, project));
   const corpus = `${signal.corpus}\n${collectSuggestionCorpus(phrenPath, project)}`;
   const corpusLower = corpus.toLowerCase();
   const keywordSignal = extractKeywords(corpus);
