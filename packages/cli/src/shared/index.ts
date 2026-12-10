@@ -2045,9 +2045,12 @@ export async function loadIndexForHook(phrenPath: string, profile?: string): Pro
   const projectDirs = getAllStoreProjectDirs(phrenPath, profile);
   // Skip the glob when the sentinel proves nothing changed (see the sentinel
   // block above): ~20x cheaper than re-globbing, and yields the same hash.
+  // On a miss, seal a new sentinel from the glob: a directory touched without
+  // changing the file set (a lock or temp file created and removed) otherwise
+  // left it stale, and every later prompt paid the glob (~80 ms) while still
+  // hitting the cache, until some full build resealed it.
   const sentinelHash = hashFromFreshSentinel(phrenPath, profile, projectDirs);
-  const hash = sentinelHash
-    ?? computePhrenHash(phrenPath, profile, globAllFiles(phrenPath, profile).filePaths);
+  const hash = sentinelHash ?? globAndSealSentinel(phrenPath, profile, projectDirs).hash;
   const cacheFile = path.join(cacheDir, `${hash}.db`);
   const SQL = await bootstrapSqlJs() as SqlJsStatic;
 

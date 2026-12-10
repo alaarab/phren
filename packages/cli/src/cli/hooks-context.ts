@@ -106,4 +106,3 @@ export { bootstrapPhrenDotEnv } from "../phren-dotenv.js";
 export { appendFindingJournal } from "../finding/journal.js";
 export { getHooksEnabledPreference } from "../init/preferences.js";
 export { isToolHookEnabled } from "../hooks.js";
-export { runDoctor } from "../link/link.js";

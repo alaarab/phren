@@ -3,8 +3,7 @@ import { readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFile
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { findPhrenPath, runtimeFile } from "../phren-paths.js";
-import { kindFromDomain, parseRemoteUrl } from "../bridge/git-hosts.js";
-import { resolveHostToken } from "../bridge/git-host-auth.js";
+import { kindFromDomain, parseRemoteUrl } from "../bridge/git-remote-url.js";
 import type { FindingCitation } from "./citation.js";
 
 export interface CitationFreshness {
@@ -202,6 +201,8 @@ async function request(batch: Target[], opts: RefreshOptions, remaining: number,
     if (!validDomain(first.domain)) throw new Error("Invalid git host");
     const url = new URL("https://" + first.domain);
     url.pathname = `/api/v1/repos/${first.repo.split("/").map(encodeURIComponent).join("/")}/changed`;
+    // Loaded on use: git-host-auth pulls in the Hook's git module, which the prompt hook otherwise never needs.
+    const { resolveHostToken } = await import("../bridge/git-host-auth.js");
     const token = await resolveHostToken("gitboy", first.domain);
     if (controller.signal.aborted) throw new Error("Aborted");
     url.searchParams.set("since", first.commit);
