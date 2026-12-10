@@ -290,7 +290,9 @@ async function handleSearchKnowledge(
     });
     const safeQuery = retrieval.safeQuery;
 
-    if (!safeQuery) return mcpResponse({ ok: false, error: "Search query is empty after sanitization." });
+    if (!safeQuery) {
+      return mcpResponse({ ok: false, error: `Nothing to search for in "${query.trim().slice(0, 80)}": it has no searchable words. Search for names, error text, file or command names.` });
+    }
     let rows: FederatedDocRow[] = retrieval.rows ?? [];
     const usedFallback = retrieval.usedFallback;
 
@@ -322,6 +324,12 @@ async function handleSearchKnowledge(
 
     if (rows.length === 0) {
       logSearchMiss(phrenPath, query, filterProject);
+      // A project the index has never seen is not a search that found nothing.
+      if (filterProject && !queryRows(db, "SELECT 1 FROM docs WHERE project = ? LIMIT 1", [filterProject])?.length) {
+        const projectRows = queryRows(db, "SELECT DISTINCT project FROM docs ORDER BY project", []);
+        const names = projectRows ? projectRows.map(row => decodeStringRow(row, 1, "search_knowledge.projects")[0]) : [];
+        return mcpResponse({ ok: false, error: `Project "${filterProject}" not found.`, data: { available: names } });
+      }
       return mcpResponse({ ok: true, message: "No results found.", data: { query, results: [] } });
     }
 

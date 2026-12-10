@@ -108,6 +108,16 @@ describe("mcp-search: project filter", () => {
     } finally { network.mockRestore(); vi.unstubAllEnvs(); }
   });
 
+  it("names a project the index does not have, and a query with nothing to search for", async () => {
+    const missing = parseResult(await server.call("search_knowledge", { query: "Redis caching", project: "project-z" }));
+    expect(missing).toMatchObject({ ok: false, error: 'Project "project-z" not found.' });
+    expect(missing.data.available).toEqual(expect.arrayContaining(["project-a", "project-b"]));
+    // A known project with no match is still an empty search.
+    expect(parseResult(await server.call("search_knowledge", { query: "kubernetes", project: "project-a" }))).toMatchObject({ ok: true, message: "No results found." });
+    expect(parseResult(await server.call("search_knowledge", { query: "the" })).error)
+      .toBe('Nothing to search for in "the": it has no searchable words. Search for names, error text, file or command names.');
+  });
+
   it("search with project filter returns only results from that project", async () => {
     const res = parseResult(await server.call("search_knowledge", { query: "Redis", project: "project-a" }));
     expect(res.ok).toBe(true);
