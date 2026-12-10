@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { execProbe as run } from "./probe-processes.js";
 import { z } from "zod";
 import { logger } from "../logger.js";
-import { arrivalOf, boundWorkerGone, clearWorkerEnded, dispatchPhase, dispatchStatus, updateReceipt, type OriginPane, type Receipt, type WorkerState } from "./dispatch.js";
+import { arrivalOf, boundWorkerGone, clearWorkerEnded, dispatchPhase, dispatchStatus, freshSnapshots, updateReceipt, type OriginPane, type Receipt, type SnapshotReader, type WorkerState } from "./dispatch.js";
 import { briefArrival, briefId, type BriefArrival } from "./launch-brief.js";
 import { codexServers, LOST_TURN, type LostTurn } from "./codex-servers.js";
 import { findGrant } from "./grants.js";
@@ -729,6 +729,8 @@ export interface DispatchReturnsOptions {
   isLocal?: (computer: string) => boolean;
   /** A recent Herdr snapshot of a local server, to see whether the dispatching agent is idle. */
   snapshot?: (server: string) => Promise<Json>;
+  /** Fresh snapshots shared by one cleanup pass, which needs proof that a worker's pane is gone. */
+  freshSnapshots?: () => SnapshotReader;
   identity?: (server: string, pane: Json) => Promise<string | undefined>;
   /** Whether the dispatching agent takes a typed notice now (session-activity.ts `takesPrompt`, with
    * the Hook's `promptGuards`, so a dialog in a lead Herdr reads working is never answered). */
@@ -768,6 +770,7 @@ export class DispatchReturns {
   private readonly localWorkers: (input: Json) => Promise<{ workers: unknown[] }>;
   private readonly isLocal: (computer: string) => boolean;
   private readonly snapshot: (server: string) => Promise<Json>;
+  private readonly freshSnapshots: () => SnapshotReader;
   private readonly identity: (server: string, pane: Json) => Promise<string | undefined>;
   private readonly takesPrompt: (target: Target, pane: Json) => Promise<boolean>;
   private readonly deliver: (target: Target, text: string, deliveryId: string) => Promise<{ delivered: boolean }>;
@@ -799,6 +802,7 @@ export class DispatchReturns {
     this.localWorkers = options.localWorkers ?? (input => workerStates(input));
     this.isLocal = options.isLocal ?? (computer => isLocalComputer(computer));
     this.snapshot = options.snapshot ?? (server => sharedSnapshot(server, SNAPSHOT_AGE_MS));
+    this.freshSnapshots = options.freshSnapshots ?? freshSnapshots;
     this.identity = options.identity ?? ((server, pane) => paneIdentity(server, pane));
     this.takesPrompt = options.takesPrompt ?? ((target, pane) => takesPrompt(target.server, pane, target.session));
     this.deliver = options.deliver ?? ((target, text, deliveryId) => handOff({ target, text }, { deliveryId, bypassConductor: true }));
@@ -1095,6 +1099,7 @@ export class DispatchReturns {
   }
 
   async cleanup(): Promise<void> {
+    const snapshots = this.freshSnapshots();
     for (const receipt of await dispatchStatus()) {
       const paths = receipt.idempotencyKey
         ? dispatchClonePaths(receipt.id)
@@ -1138,10 +1143,10 @@ export class DispatchReturns {
         if (receipt.endedAt) {
           const until = receipt.retainedUntil ? Date.parse(receipt.retainedUntil) : NaN;
           if (!Number.isFinite(until) || this.now() < until) continue;
-          if (!await boundWorkerGone(receipt)) { await clearWorkerEnded(receipt.id); continue; }
+          if (!await boundWorkerGone(receipt, snapshots)) { await clearWorkerEnded(receipt.id); continue; }
           continue;
         }
-        if (!await boundWorkerGone(receipt)) { await clearWorkerEnded(receipt.id); continue; }
+        if (!await boundWorkerGone(receipt, snapshots)) { await clearWorkerEnded(receipt.id); continue; }
         await removeDispatchSecrets(paths);
         const at = receipt.closedAt ?? new Date(this.now()).toISOString();
         const until = new Date(Date.parse(at) + 7 * 24 * 60 * 60_000).toISOString();

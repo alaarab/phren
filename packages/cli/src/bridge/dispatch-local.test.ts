@@ -361,6 +361,37 @@ describe("local dispatch", () => {
     expect(await stat(paths.agentTokenFile).then(() => true, () => false)).toBe(true);
   });
 
+  it("takes one terminal snapshot per cleanup pass, however many ended workers it checks", async () => {
+    // 71 ended local workers with a snapshot each made every dispatch_returns take ~8 s on the Mini.
+    const long = new Date(Date.now() - 8 * 24 * 60 * 60_000).toISOString();
+    const ids: string[] = [];
+    for (let index = 0; index < 5; index++) {
+      const placed = await service().dispatch({ ...brief, label: `ended-${index}` });
+      ids.push(placed.id);
+      await updateReceipt(placed.id, value => {
+        value.target = { ...value.target!, pane: `p${index}` };
+        value.returned = { state: "gone", at: new Date().toISOString(), read: true };
+        value.endedAt = long;
+        value.retainedUntil = new Date(Date.now() - 1_000).toISOString();
+        return true;
+      });
+    }
+    // One of them still runs: its retention clock is cleared, as before.
+    let snapshots = 0;
+    const restore = setTerminalProvider({ snapshot: async () => { snapshots++;
+      return { panes: [{ pane_id: "p2", workspace_id: target.workspace, tab_id: target.tab, agent: target.source }] }; } } as unknown as TerminalProvider);
+    try {
+      const returns = new DispatchReturns({ now: () => Date.now(), request: async () => ({}), peers: async () => [], isLocal: () => true });
+      await returns.cleanup();
+      expect(snapshots).toBe(1);
+      const rows = await dispatchStatus();
+      expect(rows.filter(row => ids.includes(row.id) && row.endedAt).map(row => row.label).sort()).toEqual(["ended-0", "ended-1", "ended-3", "ended-4"]);
+      await returns.cleanup();
+      // Each pass looks again: a pass never reuses an earlier pass's snapshot.
+      expect(snapshots).toBe(2);
+    } finally { restore(); }
+  });
+
   it.skipIf(noProcessStart)("does not delete a done clone while its worker is still bound", async () => {
     const placed = await service().dispatch({ ...brief, idempotencyKey: "gitboy:host:live-done", worktree: true });
     const paths = dispatchClonePaths(placed.id);

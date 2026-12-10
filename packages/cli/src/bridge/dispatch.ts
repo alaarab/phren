@@ -336,14 +336,36 @@ export function failureReason(error: unknown): string {
   return `${typeof code === "string" && !(error instanceof BridgeError) ? `${code}: ` : ""}${message}`.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 200);
 }
 
+/** Reads a terminal server's snapshot. */
+export type SnapshotReader = (server: string) => Promise<Json>;
+
+/**
+ * Fresh snapshots taken once per server for one pass over the ledger. A pass
+ * that checked each receipt with its own snapshot paid ~110 ms per receipt:
+ * 71 ended local workers made every `cleanup()` (and so every
+ * dispatch_returns) take ~8 s.
+ */
+export function freshSnapshots(): SnapshotReader {
+  const taken = new Map<string, Promise<Json>>();
+  return server => {
+    let snapshot = taken.get(server);
+    if (!snapshot) {
+      snapshot = import("./terminal.js").then(({ terminalProvider }) => terminalProvider().snapshot(server));
+      // Every receipt on a server that failed to answer reads the same failure.
+      snapshot.catch(() => undefined);
+      taken.set(server, snapshot);
+    }
+    return snapshot;
+  };
+}
+
 /** A fresh terminal snapshot proves the bound worker gone; a failed snapshot does not. */
-export async function boundWorkerGone(receipt: Receipt): Promise<boolean> {
+export async function boundWorkerGone(receipt: Receipt, read: SnapshotReader = freshSnapshots()): Promise<boolean> {
   const target = receipt.target;
   if (!target) return false;
   try {
     const { findPane } = await import("./herdr.js");
-    const { terminalProvider } = await import("./terminal.js");
-    const snapshot = await terminalProvider().snapshot(target.server);
+    const snapshot = await read(target.server);
     // A launch token binds the pane itself; without one, the agent must match.
     const address = "starting" in target && target.starting === true
       ? { workspace: target.workspace, tab: target.tab, pane: target.pane }
