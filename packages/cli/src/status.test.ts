@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { OverBudget, StoreHealth, StoreHealthCounts } from "./governance/store-health.js";
 import { CLI_PATH, initTestPhrenRoot, setupIsolatedCliEnv, writeFile } from "./test-helpers.js";
+import type { HealthDetails } from "./bridge/health.js";
+import { hookHealthReport } from "./status.js";
 
 const DAY_MS = 86_400_000;
 const totals: StoreHealthCounts = {
@@ -100,5 +102,35 @@ describe("phren status store health", () => {
     const heading = statusHealth().split("\n")[0];
     expect(heading).toContain(at.slice(0, 10));
     expect(heading).toContain("stale, older than 3 days");
+  });
+});
+
+describe("hookHealthReport", () => {
+  const report = { product: "phren-hook", computer: { name: "Mac" }, checkedAt: "2026-12-10T00:00:00.000Z", versions: [] } as unknown as HealthDetails;
+
+  it("shows the running Hook's report and builds none here", async () => {
+    const routes: string[] = [];
+    let built = 0;
+    const health = await hookHealthReport("/store", {
+      request: async route => { routes.push(route); return report; },
+      local: async () => { built++; return report; },
+    });
+    expect(health).toBe(report);
+    expect(routes).toEqual(["/v1/health/details"]);
+    // Built here, every peer that is asleep costs its full SSH timeout again.
+    expect(built).toBe(0);
+  });
+
+  it("builds the report here when no Hook answers, naming the Hook's version when only /v1/health does", async () => {
+    const asked: unknown[] = [];
+    await hookHealthReport("/store", {
+      request: async () => { throw new Error("connect ENOENT hook.sock"); },
+      local: async options => { asked.push(options); return report; },
+    });
+    await hookHealthReport("/store", {
+      request: async route => { if (route === "/v1/health") return { version: "0.4.5" }; throw new Error("timed out"); },
+      local: async options => { asked.push(options); return report; },
+    });
+    expect(asked).toEqual([{ store: "/store", hookVersion: undefined }, { store: "/store", hookVersion: "0.4.5" }]);
   });
 });
