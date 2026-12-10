@@ -412,7 +412,37 @@ export async function runSecretExec(args: string[], options: { script?: string }
     helper.on("error", () => resolve(1));
     helper.on("exit", (code, signal) => resolve(signalCode(code, signal)));
   });
-  if (helped !== 0 && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+  if (helped !== 0 && child.exitCode === null && child.signalCode === null) await stopTree(child.pid);
   const code = await exited;
   return helped !== 0 ? 1 : code;
+}
+
+const sendSignal = (pid: number, signal: NodeJS.Signals | 0): boolean => {
+  try { process.kill(pid, signal); return true; } catch { return false; }
+};
+
+/**
+ * Stop a command and everything it started. SIGTERM to the command alone left its children running:
+ * `sh -c "cat > file; …"` forks a child that kept going (and kept writing) after a refusal on the phone.
+ * The tree is frozen first so nothing forks while it is read, then terminated and resumed together.
+ * Children that outlast a short wait are killed.
+ */
+export async function stopTree(root: number | undefined, table: () => Promise<Map<number, number>> = processTable, graceMs = 2_000): Promise<void> {
+  if (!root) return;
+  sendSignal(root, "SIGSTOP");
+  const tree = new Set([root]);
+  try {
+    // A stopped process cannot fork, but a child forked just before the stop may not be in the first snapshot.
+    for (let round = 0; round < 5; round++) {
+      const before = tree.size;
+      for (const pid of descendantsIn(await table(), root)) if (!tree.has(pid)) { tree.add(pid); sendSignal(pid, "SIGSTOP"); }
+      if (tree.size === before) break;
+    }
+  } catch { /* no process table: the command alone */ }
+  for (const pid of tree) { sendSignal(pid, "SIGTERM"); sendSignal(pid, "SIGCONT"); }
+  // The root is this process's child and its exit is awaited by the caller; wait here for the rest.
+  const rest = [...tree].filter(pid => pid !== root);
+  const deadline = Date.now() + graceMs;
+  while (rest.some(pid => sendSignal(pid, 0)) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 25));
+  for (const pid of rest) sendSignal(pid, "SIGKILL");
 }
