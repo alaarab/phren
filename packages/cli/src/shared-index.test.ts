@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
+import fsCjs from "fs";
+import { syncBuiltinESMExports } from "module";
 import * as os from "os";
 import * as path from "path";
 import * as yaml from "js-yaml";
@@ -337,6 +339,25 @@ describe("detectProject", () => {
     } finally {
       cleanup();
     }
+  });
+
+  it("never stats a registered folder that cannot contain cwd", () => {
+    // macOS automounts /home: each existsSync under it took ~15 ms, once per
+    // project per prompt, for folders registered on other machines.
+    const phren = makePhren();
+    makeProject(phren, "elsewhere", { "phren.project.yaml": yaml.dump({ sourcePath: "/home/other-box/Projects/elsewhere" }) });
+    makeProject(phren, "here", { "phren.project.yaml": yaml.dump({ sourcePath: "/Users/me/Projects/here" }) });
+    const realExists = fsCjs.existsSync;
+    const statted: string[] = [];
+    fsCjs.existsSync = ((p: fs.PathLike) => { statted.push(String(p)); return realExists(p); }) as typeof fs.existsSync;
+    syncBuiltinESMExports();
+    try {
+      expect(detectProject(phren, "/Users/me/Projects/here/src")).toBe("here");
+    } finally {
+      fsCjs.existsSync = realExists;
+      syncBuiltinESMExports();
+    }
+    expect(statted.filter((p) => p.startsWith("/home/other-box") || p.startsWith("/Users/me"))).toEqual([]);
   });
 });
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { TEAM_STORE_PATHSPECS } from "./session-git.js";
+import { execFileSync } from "child_process";
+import * as fs from "fs";
+import * as path from "path";
+import { makeTempDir } from "../test-helpers.js";
+import { getGitContext, parseGitStatus, TEAM_STORE_PATHSPECS } from "./session-git.js";
 
 // Folded in from the deleted cli-hooks-git.ts / cli-hooks-git.test.ts, which
 // carried a byte-identical duplicate of this module plus a now-dead
@@ -14,5 +18,48 @@ describe("TEAM_STORE_PATHSPECS", () => {
     expect(TEAM_STORE_PATHSPECS).toContain("*/reference/**");
     expect(TEAM_STORE_PATHSPECS).toContain("*/skills/**");
     expect(TEAM_STORE_PATHSPECS).toContain("*/notes/**");
+  });
+});
+
+describe("getGitContext", () => {
+  it("reads the branch and the staged, unstaged, renamed and unmerged paths from one status", () => {
+    const out = [
+      "# branch.oid 0123", "# branch.head feat/x",
+      "1 .M N... 100644 100644 100644 aaa bbb src/a.ts",
+      "1 M. N... 100644 100644 100644 aaa bbb docs/my notes.md",
+      "2 R. N... 100644 100644 100644 aaa bbb R100 lib/new.ts", "lib/old.ts",
+      "u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.ts",
+      "",
+    ].join("\0");
+    const ctx = parseGitStatus(out)!;
+    expect(ctx.branch).toBe("feat/x");
+    expect([...ctx.changedFiles].sort()).toEqual(
+      ["a.ts", "conflict.ts", "docs/my notes.md", "lib/new.ts", "my notes.md", "new.ts", "src/a.ts"].sort());
+    expect(parseGitStatus("# branch.oid 0123\0# branch.head (detached)\0")!.branch).toBe("HEAD");
+    expect(parseGitStatus("")).toBeNull();
+  });
+
+  it("matches what the three diff commands it replaced reported, in a real repository", () => {
+    const { path: repo, cleanup } = makeTempDir("phren-git-ctx-");
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
+    try {
+      git("init", "-q", "-b", "trunk");
+      git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
+      fs.mkdirSync(path.join(repo, "src"));
+      fs.writeFileSync(path.join(repo, "src", "staged.ts"), "x");
+      git("add", "src/staged.ts");
+      git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "two");
+      fs.writeFileSync(path.join(repo, "src", "staged.ts"), "y");
+      fs.writeFileSync(path.join(repo, "added.ts"), "z");
+      git("add", "added.ts");
+      fs.writeFileSync(path.join(repo, "untracked.ts"), "u");
+      // From a subfolder too: paths stay relative to the repository root.
+      const ctx = getGitContext(path.join(repo, "src"))!;
+      expect(ctx.branch).toBe("trunk");
+      expect([...ctx.changedFiles].sort()).toEqual(["added.ts", "src/staged.ts", "staged.ts"]);
+      expect(getGitContext(path.dirname(repo) + path.sep + "no-such-repo")).toBeNull();
+    } finally {
+      cleanup();
+    }
   });
 });

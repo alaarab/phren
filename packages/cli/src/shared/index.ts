@@ -2186,6 +2186,20 @@ function localCheckoutNamed(dir: string, project: string): string | null {
   }
 }
 
+/**
+ * Exact first. Then case-insensitive: a sourcePath written on a
+ * case-insensitive filesystem (macOS) and synced here can differ from the
+ * real directory only in case — "/home/me/projects/x" against
+ * "/home/me/Projects/x" — and without this the project is invisible to the
+ * hook on that machine, with nothing to say why.
+ */
+function cwdWithin(cwd: string, dir: string): boolean {
+  if (cwd === dir || cwd.startsWith(dir + path.sep)) return true;
+  const lowerCwd = cwd.toLowerCase();
+  const lowerDir = dir.toLowerCase();
+  return lowerCwd === lowerDir || lowerCwd.startsWith(lowerDir + path.sep);
+}
+
 export function detectProject(phrenPath: string, cwd: string, profile?: string): string | null {
   const manifest = readRootManifest(phrenPath);
   if (manifest?.installMode === "project-local") {
@@ -2206,19 +2220,15 @@ export function detectProject(phrenPath: string, cwd: string, profile?: string):
     // The store is shared between computers, so the registered folder may be
     // another machine's (e.g. /home/other/Projects/x). When it doesn't exist
     // here, fall back to the checkout on this machine named after the project.
-    const sourcePath = configuredPath && fs.existsSync(configuredPath)
-      ? configuredPath
-      : localCheckoutNamed(resolvedCwd, projectName) ?? configuredPath;
+    // A registered folder that contains cwd exists, so match before touching
+    // the disk: on macOS /home is an automount, and every existsSync under it
+    // took ~15 ms, run for each project on each prompt.
+    let sourcePath = configuredPath && cwdWithin(resolvedCwd, configuredPath) ? configuredPath : null;
+    if (!sourcePath) {
+      const local = localCheckoutNamed(resolvedCwd, projectName);
+      if (local && !(configuredPath && fs.existsSync(configuredPath))) sourcePath = local;
+    }
     if (!sourcePath) continue;
-    // Exact first. Then case-insensitive: a sourcePath written on a
-    // case-insensitive filesystem (macOS) and synced here can differ from the
-    // real directory only in case — "/home/me/projects/x" against
-    // "/home/me/Projects/x" — and without this the project is invisible to the
-    // hook on that machine, with nothing to say why.
-    const matches = resolvedCwd === sourcePath || resolvedCwd.startsWith(sourcePath + path.sep)
-      || resolvedCwd.toLowerCase() === sourcePath.toLowerCase()
-      || resolvedCwd.toLowerCase().startsWith(sourcePath.toLowerCase() + path.sep);
-    if (!matches) continue;
     if (!bestMatch || sourcePath.length > bestMatch.length) {
       bestMatch = { project: projectName, length: sourcePath.length };
     }
