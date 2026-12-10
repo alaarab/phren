@@ -192,6 +192,15 @@ function launchDomain(uid: number, guiSession: boolean): string {
   return guiSession ? `gui/${uid}` : `user/${uid}`;
 }
 
+/**
+ * launchctl's own error without its "Try re-running the command as root for
+ * richer errors." line: the Hook is a per-user agent, so the commands printed
+ * with it are run as the owner, never with sudo.
+ */
+export function launchctlReason(stderr: string): string {
+  return stderr.split("\n").filter(line => !/re-?running the command as root/i.test(line)).join("\n").trim();
+}
+
 /** The commands that restart the Hook in `domain`, printed when launchd refuses. */
 export function launchCommands(domain: string, plist: string): string[] {
   return [`launchctl bootout ${domain}/${label}`, `launchctl bootstrap ${domain} ${quote(plist)}`, `launchctl kickstart -k ${domain}/${label}`];
@@ -220,8 +229,14 @@ async function startService(): Promise<string | undefined> {
         break;
       } catch (error) {
         const stderr = String((error as { stderr?: string }).stderr ?? "");
-        if (attempt < 5 && stderr.includes("Bootstrap failed: 5:")) { await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1))); continue; }
-        throw new Error(`launchctl could not start the Phren Hook in ${domain}: ${stderr.trim() || (error as Error).message}\nTo start it by hand:\n  ${launchCommands(domain, launchAgentPlist()).join("\n  ")}`);
+        const busy = stderr.includes("Bootstrap failed: 5:");
+        if (attempt < 5 && busy) { await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1))); continue; }
+        // launchd can answer EIO to a bootstrap that loaded the job after all
+        // (one still being released, or loaded by the retry before). The
+        // kickstart and the version check below are the real proof, so a
+        // loaded job goes on to them instead of a failure the Hook disproves.
+        if (busy && await exec("launchctl", ["print", `${domain}/${label}`]).then(() => true, () => false)) break;
+        throw new Error(`launchctl could not start the Phren Hook in ${domain}: ${launchctlReason(stderr) || (error as Error).message}\nTo start it by hand:\n  ${launchCommands(domain, launchAgentPlist()).join("\n  ")}`);
       }
     }
     // RunAtLoad does not always fire for a job bootstrapped from an SSH login.
