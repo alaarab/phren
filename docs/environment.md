@@ -56,6 +56,7 @@ selection is not labeled assumed. `PHREN_QUIET=1` suppresses the warning.
 |----------|--------|---------|--------|
 | `PHREN_MCP_PROFILE` | `core`, `full` | `core` (or whatever `phren config mcp-profile` set) | `core` exposes twelve tools with everything else behind `phren_admin`; `full` exposes every tool by name. See `api-reference.md`. |
 | `PHREN_CLANKER` | `on`, `off` | what `phren config clanker` set; on for installs made since clanker mode shipped, off otherwise | Clanker mode: the prompt hook, `search_knowledge` and `get_findings` return id, title, keyword and score rows, and `get_memory_detail` fetches the text by id. `PHREN_FEATURE_PROGRESSIVE_DISCLOSURE` is read as an alias when this is unset. The VS Code extension sets it to `off` for its own server. |
+| `PHREN_COMPILE_CACHE` | `off` | on | Stops phren from keeping Node's compiled bytecode in the user's cache folder (`footprint.md`, Node compile cache). Node's own `NODE_COMPILE_CACHE` / `NODE_DISABLE_COMPILE_CACHE` take precedence. |
 | `PHREN_CITATION_FRESHNESS` | `off` | enabled | Disables gitboy citation freshness checks and annotations. The prompt hook always uses cached checks only. |
 
 ## Core

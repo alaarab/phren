@@ -93,6 +93,17 @@ capture nor restore changes the user's index, HEAD, branch or stash refs.
   project-local init write it atomically with mode 0600. It lives outside the
   store and does not sync with it.
 
+### Node compile cache
+
+- Every `phren` process keeps the compiled bytecode of the modules it loads in
+  the user's cache folder: `~/Library/Caches/phren/node-compile-cache` on macOS,
+  `$XDG_CACHE_HOME/phren/node-compile-cache` (default `~/.cache/...`) on Linux,
+  `%LOCALAPPDATA%\phren\node-compile-cache` on Windows. It saves ~10 ms per
+  prompt hook and ~25 ms per MCP start. Mode 0700; phren skips it when the
+  folder is not its own or others can write to it. Standalone commands
+  (`phren computers`, `phren usage`, ...) never write it. Safe to delete at any
+  time; `PHREN_COMPILE_CACHE=off` turns it off.
+
 ### Store (all presets)
 - `~/.phren/`, the store: projects, `global/`, `profiles/`, `.config/`,
   `.runtime/`, `.sessions/`, `.env` (feature flags), `machines.yaml`,
