@@ -57,6 +57,20 @@ describe("launching under a Claude account", () => {
     expect(paneAccount(paneAccountKey("default", "w1:p1"), "term-1")).toMatchObject({ id: "work" });
   });
 
+  it("trusts the briefs folder a briefed Claude is given with --add-dir, in the account's home", async () => {
+    // Claude asks "No, exit / Yes, add it" for an --add-dir folder nothing trusts; a computer whose home is not
+    // trusted otherwise stops every dispatched Claude there (2026-12 MacBook stalls).
+    writeFileSync(path.join(home, ".claude.json"), JSON.stringify({ projects: { [home]: { hasTrustDialogAccepted: false } } }));
+    const briefs = path.join(home, "bridge", "briefs");
+    const trusted = (file: string) => (JSON.parse(readFileSync(file, "utf8")) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> }).projects?.[briefs]?.hasTrustDialogAccepted;
+    await launchSession("default", { cwd, label: "Briefed", kind: "claude", account: "default", brief: { id: "brief-0001", text: "Do the thing." } });
+    expect(starts[0].args).toContain("--add-dir");
+    expect(starts[0].args[starts[0].args.indexOf("--add-dir") + 1]).toBe(path.join(briefs, "brief-0001"));
+    expect(trusted(path.join(home, ".claude.json"))).toBe(true);
+    await launchSession("default", { cwd, label: "Briefed work", kind: "claude", account: "work", brief: { id: "brief-0002", text: "Do the thing." } });
+    expect(trusted(path.join(home, ".claude-work", ".claude.json"))).toBe(true);
+  });
+
   it("runs a launch that names no account under the one with the most room, and never overrides a named one", async () => {
     const usage = (id: string, used: number): AccountUsage => ({ source: "claude", account: { id, label: id, key: id }, windows: [{ id: "five_hour", name: "5-hour", usedPercent: used, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] });
     setChoiceReaders({ usage: async () => [usage("default", 95), usage("work", 20)], inventory: async () => inventory() });

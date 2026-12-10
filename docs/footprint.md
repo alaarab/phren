@@ -278,7 +278,10 @@ file and rename. `PHREN_PRETRUST=off` turns this off too.
 Before starting Claude, Codex, or Copilot, the Hook marks certain launch folders
 trusted so the agent can start past its folder-trust screen. These include the
 resolved folders for dispatches, schedules, and session moves, isolated agent
-folders under `<PHREN_PATH>/.runtime/agents/`, and new worktrees. When the owner
+folders under `<PHREN_PATH>/.runtime/agents/`, and new worktrees. A Claude
+launch that carries a brief also trusts `<bridge>/briefs`: Claude asks the same
+question for the brief folder it is given with `--add-dir`, and its check covers
+the folders below a trusted one. When the owner
 chooses a folder on the phone for Claude or Codex, the Hook trusts the resolved
 working directory after expanding `~`, resolving symlinks, and checking the
 route's allowed directories. Trust applies to the launch folder itself and

@@ -12,7 +12,9 @@ import { atomic } from "./protocol.js";
  *
  * The Hook uses this for folders it picks or creates, and for a folder the
  * owner explicitly selects for Claude or Codex. Trust is scoped to the launch
- * directory and excludes the home directory and filesystem roots:
+ * directory and excludes the home directory and filesystem roots. A briefed
+ * Claude launch also trusts the Hook's briefs folder, which Claude is given
+ * with `--add-dir` and asks about the same way (server-launch.ts):
  *
  * - Claude: `projects[<dir>].hasTrustDialogAccepted = true` in its global
  *   config (`$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json`; a
@@ -218,6 +220,7 @@ export async function pretrustFolder(harness: string, dir: string, why: string, 
       const result = harness === "claude" ? await ensureClaudeFolderTrusted(folder, env)
         : harness === "codex" ? await ensureCodexDirTrusted(folder, env) : await ensureCopilotFolderTrusted(folder, env);
       if (result === "trusted") logger.info("launch", `Marked ${folder} trusted for ${name} (${why}).`);
+      else if (result === "already") logger.debug("launch", `${folder} is already trusted for ${name} (${why}).`);
       else if (result === "skipped") logger.warn("launch", `Did not mark ${folder} trusted for ${name}: its config file does not exist yet.`);
       if (result === "trusted" || (result === "skipped" && outcome === "already")) outcome = result;
     } catch (error) {
