@@ -217,11 +217,30 @@ function materializeRootConfig(phrenPath: string, filename: string): boolean {
   }
 }
 
+/**
+ * Why a link phren keeps (a project's AGENTS.md, a skill mirror) is not right, in words that say what to do.
+ * `phren doctor --fix` creates a missing link and repoints phren's own, but never replaces a file or folder
+ * the repo already has there, so "drifted" for that case read as broken forever.
+ */
+export function linkProblem(dest: string, project?: string): string {
+  let stat: fs.Stats;
+  try { stat = fs.lstatSync(dest); } catch { return `missing link at ${dest}; phren doctor --fix creates it`; }
+  if (stat.isSymbolicLink()) {
+    let target = "";
+    try { target = fs.readlinkSync(dest); } catch { /* unreadable link */ }
+    return `${dest} links to ${target || "something else"}, not the store; phren doctor --fix repoints links phren made`;
+  }
+  const kind = stat.isDirectory() ? "folder" : "file";
+  const stop = project ? `, or stop this check with: phren projects configure ${project} --ownership repo-managed` : "";
+  return `${dest} is the repo's own ${kind}, which phren leaves in place. Move it aside and run phren doctor --fix to link the store's copy${stop}`;
+}
+
 function pushSkillMirrorChecks(
   checks: Array<{ name: string; ok: boolean; detail: string }>,
   scope: string,
   manifest: ReturnType<typeof buildSkillManifest>,
   destDir: string,
+  project?: string,
 ): void {
   const parentDir = path.dirname(destDir);
   checks.push({
@@ -251,7 +270,7 @@ function pushSkillMirrorChecks(
     checks.push({
       name: `skills-mirror:${scope}/${skill.name}`,
       ok,
-      detail: ok ? "ok" : `missing/drifted link at ${dest}`,
+      detail: ok ? "ok" : linkProblem(dest, project),
     });
   }
 
@@ -478,7 +497,7 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
       checks.push({
         name: `symlink:${project}/${f}`,
         ok,
-        detail: ok ? "ok" : `missing/drifted link at ${dest}`,
+        detail: ok ? "ok" : linkProblem(dest, project),
       });
     }
     pushSkillMirrorChecks(
@@ -486,6 +505,7 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
       project,
       buildSkillManifest(phrenPath, profile || "", project, path.join(target, ".claude", "skills")),
       path.join(target, ".claude", "skills"),
+      project,
     );
   }
 

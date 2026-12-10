@@ -266,6 +266,16 @@ export async function handleDoctor(args: string[]) {
   const codexSignIn = await codexSignInCheck();
   if (codexSignIn) console.log(`- ${codexSignIn.ok ? "ok  " : "warn"} codex-signin: ${codexSignIn.message}`);
 
+  // The failures sit among a hundred lines; end on them and the next step.
+  const failed = result.checks.filter((check) => renderCheckState(check) === "fail").map((check) => check.name);
+  if (failed.length) {
+    const names = failed.length > 6 ? `${failed.slice(0, 6).join(", ")} and ${failed.length - 6} more` : failed.join(", ");
+    console.log(`\n${failed.length} check${failed.length === 1 ? "" : "s"} failed: ${names}.`);
+    console.log(fix
+      ? "Each fail line above says what it still needs."
+      : "Run phren doctor --fix to repair links, hooks and context; each fail line above says what it needs.");
+  }
+
   process.exit(result.ok ? 0 : 1);
 }
 
