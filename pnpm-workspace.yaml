@@ -131,16 +131,23 @@ overrides:
   form-data: ">=4.0.6"
   vite: ^8.3.3
   # monaco-editor and the monaco-vscode packages pin an exact dompurify.
-  dompurify: ^3.4.17
+  dompurify: ^3.5.0
   # GHSA-3g3m-2fjr-6pw4, reached through the published @phren/cli that
   # packages/code depends on.
   "glob@>=9.0.0 <14.0.2": ^14.0.2
   # GHSA-g3hv-75wg-m249, reached through electron-builder and @vscode/vsce
   # (build tools only; nothing that ships).
-  "minimatch@>=7.0.0 <11.0.1": ^11.0.1
+  # GHSA-cf2h-pxjq-68xw (11.0.0-11.0.6) too.
+  "minimatch@>=7.0.0 <11.0.7": ^11.0.7
   uuid: ^14.0.2
   tmp: ">=0.2.7"
-  ws: ">=8.22.0"
+  ws: ">=8.23.0"
+  # GHSA-ghv9-86vm-4v8m, reached through @modelcontextprotocol/sdk.
+  "cross-spawn@>=7.0.0 <7.1.0": ^7.1.0
+  # The node-tar advisories fixed only in 8.x, reached through
+  # electron-builder (app-builder-lib, @electron/rebuild > node-gyp) when
+  # packaging the desktop app. tar 8 keeps the 7.x API and CommonJS export.
+  "tar@<8.0.2": ^8.0.2
   # GHSA advisories on qs < 6.16.0. The previous floor of >=6.15.2 resolved to
   # 6.15.3, which is still inside the vulnerable range.
   qs: ">=6.16.0"

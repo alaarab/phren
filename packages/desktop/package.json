@@ -35,7 +35,7 @@
     "monaco-editor": "^0.57.0",
     "node-pty": "^1.1.0",
     "smol-toml": "^1.9.0",
-    "ws": "^8.22.0"
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9",
