@@ -3,7 +3,7 @@ import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir } from "../test-helpers.js";
-import { getGitContext, parseGitStatus, TEAM_STORE_PATHSPECS } from "./session-git.js";
+import { getGitContext, getGitContextAsync, parseGitStatus, TEAM_STORE_PATHSPECS } from "./session-git.js";
 
 // Folded in from the deleted cli-hooks-git.ts / cli-hooks-git.test.ts, which
 // carried a byte-identical duplicate of this module plus a now-dead
@@ -39,7 +39,7 @@ describe("getGitContext", () => {
     expect(parseGitStatus("")).toBeNull();
   });
 
-  it("matches what the three diff commands it replaced reported, in a real repository", () => {
+  it("matches what the three diff commands it replaced reported, in a real repository", async () => {
     const { path: repo, cleanup } = makeTempDir("phren-git-ctx-");
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, stdio: "pipe" });
     try {
@@ -58,6 +58,10 @@ describe("getGitContext", () => {
       expect(ctx.branch).toBe("trunk");
       expect([...ctx.changedFiles].sort()).toEqual(["added.ts", "src/staged.ts", "staged.ts"]);
       expect(getGitContext(path.dirname(repo) + path.sep + "no-such-repo")).toBeNull();
+      // The prompt hook's non-blocking read gives the same answer.
+      expect(await getGitContextAsync(path.join(repo, "src"))).toEqual(ctx);
+      expect(await getGitContextAsync(path.dirname(repo) + path.sep + "no-such-repo")).toBeNull();
+      expect(await getGitContextAsync(undefined)).toBeNull();
     } finally {
       cleanup();
     }

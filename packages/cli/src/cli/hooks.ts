@@ -87,7 +87,7 @@ import { recordRecallTrace, skippedTraceEntry, traceEntryFromResult } from "../r
 import { readRecallSeen, recentlyInjected, writeRecallSeen } from "../recall/repeat.js";
 import { buildHookOutput, compactRowId, COMPACT_INDEX_ROWS } from "./hooks-output.js";
 import { clankerEnabled } from "../clanker.js";
-import { getGitContext } from "./session-git.js";
+import { getGitContextAsync } from "./session-git.js";
 import { trackSessionMetrics } from "./session-metrics.js";
 import { approximateTokens, SNIPPET_OVERHEAD_TOKENS } from "../shared/retrieval.js";
 import { resolveRuntimeProfile } from "../runtime-profile.js";
@@ -216,15 +216,15 @@ export async function handleHookPrompt() {
   const seen = sessionId ? readRecallSeen(getPhrenPath(), sessionId) : null;
   if (seen) seen.prompt += 1;
 
+  // git status runs while the index loads.
+  const gitPending = moduleEnabled(getPhrenPath(), "git") ? getGitContextAsync(cwd) : Promise.resolve(null);
+
   const tIndex0 = Date.now();
   // Never block the prompt on a rebuild: serve the current/stale snapshot and
   // refresh in a detached process (see loadIndexForHook).
   const db = await loadIndexForHook(getPhrenPath(), profile);
   const indexMs = Date.now() - tIndex0;
-
-  // Resolve git context AFTER the enabled check — it spawns 3 git processes and is
-  // wasted work when the project has hooks disabled.
-  const gitCtx = moduleEnabled(getPhrenPath(), "git") ? getGitContext(cwd) : null;
+  const gitCtx = await gitPending;
 
   try {
     const result = await runPromptPipeline({ prompt, phrenPath: getPhrenPath(), db, detectedProject, cwd, gitCtx, hotTopics,
