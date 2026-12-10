@@ -227,3 +227,19 @@ it.each([
     }
   } finally { restore(); await rm(root, { recursive: true, force: true }); }
 });
+
+it("reads every foreground process in one lsof and keeps what it printed when one of them is gone", async () => {
+  const root = await mkdtemp(path.join((await import("node:os")).tmpdir(), "phren-lsof-batch-"));
+  vi.stubEnv("PHREN_BRIDGE_HOME", root);
+  vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+  const current = "cccccccc-1111-4111-8111-111111111111";
+  // lsof exits 1 when a listed PID has exited, and still prints the ones it found.
+  state.exec.mockReset().mockRejectedValue(Object.assign(new Error("Command failed: lsof"), { code: 1, stdout: `p4242\nn/claude/${current}.jsonl\n` }));
+  const { setTerminalProvider } = await import("./terminal.js");
+  const restore = setTerminalProvider({ processes: async () => ({ foregroundPids: [4243, 4242] }) } as unknown as import("./terminal.js").TerminalProvider);
+  try {
+    expect(await paneIdentity("default", { pane_id: "lsof-batch", terminal_id: root, agent: "claude" }, true)).toBe(current);
+    expect(state.exec).toHaveBeenCalledTimes(1);
+    expect(state.exec.mock.calls[0][1]).toEqual(["-a", "-p", "4242,4243", "-Fn"]);
+  } finally { restore(); await rm(root, { recursive: true, force: true }); }
+});

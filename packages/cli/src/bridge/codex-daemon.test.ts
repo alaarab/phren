@@ -59,7 +59,7 @@ beforeEach(async () => {
   resetCodexDaemonCache();
   state.exec.mockReset().mockImplementation(async (file: string, args: string[]) => {
     if (file === "ps") return { stdout: rows.join("\n") + "\n" };
-    if (file === "/usr/sbin/lsof") return { stdout: (held[Number(args[2])] ?? []).map(name => {
+    if (file === "/usr/sbin/lsof") return { stdout: args[2].split(",").flatMap(pid => held[Number(pid)] ?? []).map(name => {
       // lsof reports POSIX absolute paths. On a Windows test host the
       // extended path spelling both starts with / and opens the real file;
       // a bare C:\\ path was discarded, silently exercising disk fallback.
@@ -87,7 +87,7 @@ describe("Codex 0.157 daemon conversations", () => {
     held[201] = [await rollout(2, "/work/new-b", 4 * MIN)];
     held[501] = [await rollout(3, "/work/root", 19 * MIN)];
     expect(await paneIdentity("default", pane("root"), true)).toBe(id(3));
-    const probes = state.exec.mock.calls.filter(call => call[0] === "/usr/sbin/lsof").map(call => call[1][2]);
+    const probes = state.exec.mock.calls.filter(call => call[0] === "/usr/sbin/lsof").flatMap(call => call[1][2].split(","));
     expect(probes).toContain("501");
     for (const wrapper of ["100", "200", "500"]) expect(probes).not.toContain(wrapper);
   });
@@ -100,7 +100,7 @@ describe("Codex 0.157 daemon conversations", () => {
     tui("root", "/work/root", 1000, 20 * MIN);
     held[500] = [await rollout(1, "/work/root", 19 * MIN)];
     expect(await paneIdentity("default", pane("root"), true)).toBe(id(1));
-    const probes = state.exec.mock.calls.filter(call => call[0] === "/usr/sbin/lsof").map(call => call[1][2]);
+    const probes = state.exec.mock.calls.filter(call => call[0] === "/usr/sbin/lsof").flatMap(call => call[1][2].split(","));
     expect(probes).toContain("500");
     expect(probes.filter(pid => ["100", "200", "300", "400", "500", "600"].includes(pid))).toHaveLength(4);
   });
@@ -181,7 +181,7 @@ describe("Codex 0.157 daemon conversations", () => {
     tui("p", "/work/a", 1000, 20 * MIN);
     await rollout(1, "/work/a", 19 * MIN);
     expect(await paneIdentity("default", pane("p"), true)).toBeUndefined();
-    expect(state.exec.mock.calls.filter(call => call[0] === "/usr/sbin/lsof").map(call => call[1][2])).not.toContain("500");
+    expect(state.exec.mock.calls.filter(call => call[0] === "/usr/sbin/lsof").flatMap(call => call[1][2].split(","))).not.toContain("500");
   });
 });
 

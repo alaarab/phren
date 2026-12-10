@@ -893,22 +893,39 @@ export function dispatchPhase(receipt: Receipt): "working" | "waiting" | "needs-
   return "working";
 }
 
+/**
+ * Parsed receipts by file, under the file's identity. Every 5 s tick, each phone request and the returns
+ * poll read the whole ledger (382 receipts on the Mini): parsing it each time was ~15 ms of every second
+ * of the Hook's idle CPU. Receipts are written by rename (`atomic`), so a changed one has a new inode.
+ */
+const parsedReceipts = new Map<string, { identity: string; receipt: Receipt }>();
+
 /** Caller holds receiptUpdates, including for the entire routing snapshot. */
 async function readDispatchStatus(): Promise<Receipt[]> {
   const root = path.join(bridgeRoot(), "dispatches");
   const names = (await receiptNames(root)).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).slice(0, 1024);
   const receipts: Receipt[] = [];
+  const seen = new Set<string>();
   for (const name of names) {
     try {
       const file = path.join(root, name);
       const info = await lstat(file);
       if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_RECEIPT_BYTES) continue;
-      const receipt = receiptSchema.parse(JSON.parse(await readFile(file, "utf8")));
+      const identity = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+      seen.add(file);
+      let cached = parsedReceipts.get(file);
+      if (cached?.identity !== identity) {
+        cached = { identity, receipt: receiptSchema.parse(JSON.parse(await readFile(file, "utf8"))) };
+        parsedReceipts.set(file, cached);
+      }
+      // Callers edit what they are given.
+      const receipt = structuredClone(cached.receipt);
       // A service restart cannot prove whether an in-flight mutation arrived.
       if (["launching", "sending"].includes(receipt.state)) receipt.state = "uncertain";
       receipts.push(receipt);
     } catch { /* Interrupted or old receipts do not become live dispatches. */ }
   }
+  for (const file of parsedReceipts.keys()) if (!seen.has(file)) parsedReceipts.delete(file);
   return receipts.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
