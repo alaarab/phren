@@ -19,11 +19,17 @@ import {
   runTopLevelCommand,
 } from "./entrypoint.js";
 import { pluginSetupReason, runPluginSetupServer } from "./mcp/plugin-mode.js";
+import { enablePhrenCompileCache } from "./compile-cache.js";
+import { lookupCommand } from "./cli-registry.js";
 // NOTE: the MCP-server-only module graph (MCP SDK, FTS indexer, tool registries,
 // startup-embedding, custom-hook engine) is intentionally NOT imported here. It is
 // dynamically imported inside main() so that top-level commands — hook-prompt,
 // --version, --help — which never reach main() do not pay its ~1.8s cold-start cost.
 // This matters most for the PostToolUse `hook-tool`, which spawns per tool call.
+
+// Before the first dynamic import: everything imported from here on loads from Node's compile cache.
+// Standalone commands (`phren computers mcp`, `phren usage`, ...) promise to write nothing, so they compile.
+if (!lookupCommand(process.argv[2] ?? "")?.standalone) enablePhrenCompileCache();
 
 // Covers inherited Git subprocesses, including commands launched by plugins.
 Object.assign(process.env, nonInteractiveGitEnv());
