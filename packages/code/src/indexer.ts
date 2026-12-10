@@ -197,7 +197,7 @@ function legacyCheckoutCandidates(project: string, sourcePath: string | undefine
  * otherwise this machine's checkout (registered source path if it exists
  * here, then the usual project roots), otherwise the store's recorded
  * sourcePath so the error still names what the store knows, otherwise the
- * working directory. Among the machine candidates the first git repository
+ * working directory when it is the project's own folder. Among the machine candidates the first git repository
  * wins, since the index can only walk a repository.
  */
 export function resolveRepoRoot(store: string, project: string, override?: string, env: NodeJS.ProcessEnv = process.env): string {
@@ -207,10 +207,20 @@ export function resolveRepoRoot(store: string, project: string, override?: strin
   } else {
     const sourcePath = projectConfig.getProjectSourcePath(store, project);
     const candidates = (projectConfig.projectCheckoutCandidates ?? legacyCheckoutCandidates)(project, sourcePath, env);
-    repoRoot = candidates.find(candidate => isGitRepository(candidate))
+    // The folder you are in counts only when it is that project's own folder
+    // (`phren code index` with no name): a mistyped name used to index cwd
+    // into a new index under the typo, and the Hook's routes, running in the
+    // daemon's folder, could map a project with no checkout to that folder.
+    const cwd = path.resolve(process.cwd());
+    const found = candidates.find(candidate => isGitRepository(candidate))
       ?? candidates[0]
       ?? sourcePath
-      ?? path.resolve(process.cwd());
+      ?? (projectSlugFromPath(cwd) === project ? cwd : undefined);
+    if (!found) {
+      throw new Error(`Code index: no checkout of ${project} on this computer: it has no folder registered here and none named ${project} under your home or projects folders. `
+        + `Run it from inside the checkout, or pass --repo <path>.`);
+    }
+    repoRoot = found;
   }
   if (!fs.existsSync(repoRoot)) throw new Error(`Code index: repository path does not exist: ${repoRoot}`);
   if (!isGitRepository(repoRoot)) throw new Error(`Code index: not a git repository: ${repoRoot}`);

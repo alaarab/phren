@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../cli/src/test-helpers.js";
 import { indexProject, resolveRepoRoot } from "./indexer.js";
 import { references } from "./query.js";
@@ -141,6 +141,20 @@ describe("code indexer", () => {
 
     // --repo still overrides the machine resolution.
     expect(resolveRepoRoot(store, "fixture", repo)).toBe(path.resolve(repo));
+  });
+
+  it("refuses a project with no checkout instead of indexing the folder it runs in", async () => {
+    const empty = { ...process.env, PROJECTS_DIR: path.join(tmp.path, "no-projects") };
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
+    try {
+      expect(() => resolveRepoRoot(store, "typo-name", undefined, empty)).toThrow(/no checkout of typo-name on this computer.*--repo <path>/);
+      await expect(indexProject(store, "typo-name", { env: empty })).rejects.toThrow(/no checkout of typo-name/);
+      expect(fs.existsSync(codeDatabasePath(store, "typo-name"))).toBe(false);
+      // Run from the project's own folder, the folder is the checkout.
+      expect(resolveRepoRoot(store, path.basename(repo), undefined, empty)).toBe(path.resolve(repo));
+    } finally {
+      cwd.mockRestore();
+    }
   });
 });
 
