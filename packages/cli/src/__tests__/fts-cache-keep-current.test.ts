@@ -79,6 +79,8 @@ describe("FTS cache pruning never evicts the store being served", () => {
     const mine = path.join(root, storeDirs[0].name);
     const snapshots = fs.readdirSync(mine).filter((f) => f.endsWith(".db"));
     expect(snapshots).toHaveLength(1);
+    // The database and the snapshot of its file hashes (`<hash>.json`) beside it.
+    const kept = fs.readdirSync(mine);
 
     const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     fs.utimesSync(mine, monthAgo, monthAgo);
@@ -99,7 +101,7 @@ describe("FTS cache pruning never evicts the store being served", () => {
     expect(fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).length)
       .toBeLessThan(71);
     expect(fs.existsSync(mine)).toBe(true);
-    expect(fs.readdirSync(mine)).toEqual(snapshots); // same snapshot, untouched
+    expect(fs.readdirSync(mine)).toEqual(kept); // same snapshot, untouched
     // The decisive assertion: a cache HIT. If pruning had evicted this store,
     // loadIndexForHook would fall through to a blocking cold build, which
     // recreates a directory of the same name with the same content hash — so
