@@ -13,7 +13,7 @@ import { tmuxScroll } from "./terminal-tmux.js";
 import { intervalFromEnv } from "./limits.js";
 import { createLaunchWorktree, launchWorktreeSchema, type LaunchWorktree } from "./launch-worktree.js";
 import { askpassEnv } from "./sudo.js";
-import { briefArgs, DISPATCH_ID_ENV, launchBriefSchema, launchesWithBrief, recordBriefArrival, writeLaunchBrief } from "./launch-brief.js";
+import { briefArgs, briefRoot, DISPATCH_ID_ENV, launchBriefSchema, launchesWithBrief, recordBriefArrival, writeLaunchBrief } from "./launch-brief.js";
 import { dispatchIssueSchema, writeDispatchIssue } from "./dispatch-issue.js";
 import { prepareServedLaunch, registerServedPane, sendServedBrief } from "./opencode-panes.js";
 import { bindServicePane, createServiceSession, ensureOpencodeService, opencodeMajor, serviceLaunchArgs } from "./opencode-service.js";
@@ -566,8 +566,14 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   // agent too. Trust the actual launch directory, including a newly created worktree.
   const trustReason = scratch ? "new agent folder" : worktree ? `new worktree for ${worktree.branch}`
     : options.trustFolder === true ? "project folder" : options.trustFolder;
-  if (trustReason) await pretrustFolder(kind, cwd, trustReason,
-    home ? { ...process.env, ...claudeLaunchEnv(home) } : process.env);
+  const trustEnv = home ? { ...process.env, ...claudeLaunchEnv(home) } : process.env;
+  if (trustReason) await pretrustFolder(kind, cwd, trustReason, trustEnv);
+  // Claude asks the same "No, exit" question for a directory given with
+  // --add-dir, and every brief has a new folder. Its check walks up the
+  // parents, so trusting the Hook's own briefs folder covers all of them.
+  // Without it, a computer whose home folder is not trusted stops every
+  // briefed Claude launch at that screen.
+  if (briefLaunch && kind === "claude") await pretrustFolder(kind, briefRoot(), "brief folder", trustEnv);
   if (!options.into) {
     try { await terminalProvider().create(server, { workspace, label, cwd, ...(env ? { env } : {}) }); }
     catch (error) { await removeAgentTokenFile(agentTokenFile); await worktree?.discard(); if (scratch) await rmdir(scratch).catch(() => undefined); throw error; }

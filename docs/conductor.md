@@ -291,7 +291,9 @@ Claude and Codex workers start with the brief as their first prompt, so nothing
 is typed into a starting pane. The receiving Hook writes the brief to
 `<bridge>/briefs/<dispatch id>/brief.md` (0600) and starts the harness with one
 short argument, `Read and follow the brief in <path>`; Claude also gets
-`--add-dir` for that folder so reading it needs no permission. The pane's
+`--add-dir` for that folder so reading it needs no permission, and the Hook
+trusts `<bridge>/briefs` in that account's Claude config so the added folder
+does not stop the start at Claude's trust screen. The pane's
 environment carries `PHREN_DISPATCH_ID=<dispatch id>`, and the worker's
 SessionStart and UserPromptSubmit hooks send it back: the receipt turns
 `accepted` when the worker's own UserPromptSubmit names that id, never on a
