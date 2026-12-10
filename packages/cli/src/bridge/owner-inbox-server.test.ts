@@ -108,6 +108,8 @@ it("sends a CLI add made in the ledger's initialization millisecond with an orig
       if (startupError) throw startupError;
       expect(stop()).toBeDefined();
     });
+    // The Hook reads its peers once at start to learn which are off (warmPeerReach); the Inbox reads below must not.
+    readPeerConfig.mockClear();
     // Let the actual interval initialize the ledger before adding any rows.
     await vi.advanceTimersByTimeAsync(5000);
     await vi.waitFor(async () => expect(await readLedger()).toMatchObject({ entries: [] }));
