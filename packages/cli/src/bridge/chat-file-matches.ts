@@ -1,6 +1,7 @@
 import path from "node:path";
 import { recentChatCheckouts } from "./chat-files.js";
 import { normalizeFileReference, resolveFilePath, resolveRepositoryFile } from "./file-resolve.js";
+import { notSharedRefusal } from "./home-media.js";
 import { readFileRange } from "./file-range.js";
 import { git } from "./projects.js";
 import { BridgeError } from "./protocol.js";
@@ -19,14 +20,16 @@ type Match = Awaited<ReturnType<typeof resolveFilePath>> & { recentRoot?: string
 export async function chatFileMatches(root: string | undefined, cwd: string, requested: string,
   getRecent: () => Promise<Map<string, string[]>>) {
   const name = normalizeFileReference(requested);
+  let refused: ReturnType<typeof notSharedRefusal>;
   try {
     return { matches: [await resolveFilePath(root, cwd, requested)] };
   } catch (error) {
+    refused = notSharedRefusal(error);
     // Unsafe relative paths must not fall through to another checkout.
-    if (!isStatus(error, 404, 409) && !(path.isAbsolute(name) && isStatus(error, 403)
+    if (!refused && !isStatus(error, 404, 409) && !(path.isAbsolute(name) && isStatus(error, 403)
       && error instanceof BridgeError && error.message === "This file is outside the repository.")) throw error;
   }
-  if (name.split("/").includes("..")) return { matches: [] };
+  if (name.split("/").includes("..")) return { matches: [], ...(refused ? { refused } : {}) };
   const roots = await getRecent();
   if (root && !roots.has(root)) roots.set(root, [cwd]);
   const matches: Match[] = [];
@@ -69,7 +72,7 @@ export async function chatFileMatches(root: string | undefined, cwd: string, req
     }
     if (matches.length >= MAX_MATCHES) break;
   }
-  return { matches };
+  return { matches, ...(refused && !matches.length ? { refused } : {}) };
 }
 
 export async function readRecentChatFile(roots: Map<string, string[]>, root: string, file: string,

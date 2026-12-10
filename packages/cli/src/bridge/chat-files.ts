@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { normalizeFileReference, resolveFilePath, resolveRepositoryFile } from "./file-resolve.js";
 import { readFileRange } from "./file-range.js";
-import { wslDriveReference } from "./home-media.js";
+import { notSharedRefusal, wslDriveReference } from "./home-media.js";
 import { git, gitRoot } from "./projects.js";
 import { BridgeError, type Target } from "./protocol.js";
 
@@ -101,16 +101,20 @@ export class ChatFiles {
     const basename = requested.replace(/^\.\//, "");
     const bare = !basename.includes("/") && basename !== "." && basename !== "..";
     if (search && (!bare || requested.length > 256 || requested.includes(":"))) throw new BridgeError(400, "Search by filename.");
+    let refused: ReturnType<typeof notSharedRefusal>;
     if (!search) {
       try {
         const file = await resolveFilePath(root, cwd, input);
         return { files: [file] as Match[], truncated: false };
       } catch (error) {
-        if (!(error instanceof BridgeError) || (error.status !== 404 && error.status !== 409
-          && !(absolute && error.status === 403 && error.message === "This file is outside the repository."))) throw error;
+        refused = notSharedRefusal(error);
+        if (!refused && (!(error instanceof BridgeError) || (error.status !== 404 && error.status !== 409
+          && !(absolute && error.status === 403 && error.message === "This file is outside the repository.")))) throw error;
       }
     }
-    if (!bare && !absolute) return { files: [], truncated: false };
+    // Media in a folder the Hook does not share says so when nothing else matches it.
+    const none = (truncated: boolean) => ({ files: [] as Match[], truncated, ...(refused ? { refused } : {}) });
+    if (!bare && !absolute) return none(false);
 
     const repos = await recentChatCheckouts(await recent(), root ? { root, folders: [cwd] } : undefined);
     const files: Match[] = [];
@@ -155,6 +159,6 @@ export class ChatFiles {
         files.push(repo.root === root ? { ...file, checkout } : this.select(target, repo.root, file, checkout));
       }
     }
-    return { files, truncated };
+    return files.length ? { files, truncated } : none(truncated);
   }
 }

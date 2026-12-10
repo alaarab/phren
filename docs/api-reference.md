@@ -2039,6 +2039,12 @@ without its leading `/` and a Windows drive is written without its colon
 `~root/D/Renders/clip.mp4`). `/v1/files/range` with the same session target
 reads either form from its root in the usual bounded ranges (a repository's own
 `~` or `~root` folder is tried first); a root taken off the list stops serving.
+A picture, audio or video file named by an absolute path in no root, or relative
+to a pane folder in no root, is refused with 403 and `code:
+"media-folder-not-shared"` (the file may exist; its folder is not shared). With
+`matches=1` or `candidates=1` the reply is the usual empty list plus
+`refused: {code, error}` when nothing else matched, so an app can say the folder
+is not shared instead of "not found".
 No name part beneath the root may start with `.` (`~/.ssh`, `~/.config`), and
 symlinks, `..` and other files are refused with the errors above (403 outside
 the repository, 409 with no repository). Other files are never served from a

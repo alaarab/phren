@@ -78,17 +78,23 @@ it("opens media anywhere under home, outside the repository or with none, read-o
   expect(await readMedia(promo.path, 4, 3, version)).toMatchObject({ path: promo.path, length: 3, total: 10, data: Buffer.from("456").toString("base64") });
   await expect(readMedia(promo.path, 0, MAX_FILE_RANGE + 1)).rejects.toMatchObject({ status: 400 });
 
-  // Not media, a hidden folder, a symlinked file or folder, a climb out, outside home: refused with the old errors.
-  for (const requested of [path.join(home, "notes.txt"), path.join(home, ".config", "clip.mp4"), path.join(scratch, "outside.mp4")]) {
+  // Not media, a hidden folder, a symlinked file or folder, a climb out: refused with the old errors.
+  for (const requested of [path.join(home, "notes.txt"), path.join(home, ".config", "clip.mp4")]) {
     await expect(resolveFilePath(root, cwd, requested)).rejects.toMatchObject({ status: 403 });
     await expect(resolveFilePath(undefined, home, requested)).rejects.toMatchObject({ status: 409 });
   }
+  // Media outside every media root says its folder is not shared, never "not
+  // found" or "not in a repository" (a picture in /tmp/opencode/shots on PJ, 2026-12-08).
+  const notShared = { status: 403, details: { code: "media-folder-not-shared" } };
+  await expect(resolveFilePath(root, cwd, path.join(scratch, "outside.mp4"))).rejects.toMatchObject(notShared);
+  await expect(resolveFilePath(undefined, home, path.join(scratch, "outside.mp4"))).rejects.toMatchObject(notShared);
+  await expect(resolveFilePath(undefined, scratch, "outside.mp4")).rejects.toMatchObject(notShared);
   for (const requested of ["linked.mp4", "shows/out/promo.mp4"]) {
     await expect(resolveFilePath(undefined, home, requested)).rejects.toMatchObject({ status: 403 });
     await expect(readMedia("~/" + requested, 0, 10)).rejects.toMatchObject({ status: 403 });
   }
   await expect(resolveFilePath(undefined, path.join(home, "videos"), "../notes.txt")).rejects.toMatchObject({ status: 409 });
-  await expect(resolveFilePath(undefined, scratch, "home/videos/out/promo.mp4")).rejects.toMatchObject({ status: 409 });
+  await expect(resolveFilePath(undefined, scratch, "home/videos/out/promo.mp4")).rejects.toMatchObject(notShared);
   for (const requested of ["~/notes.txt", "~/.config/clip.mp4", "~/videos/../.config/clip.mp4", "~/\u200c.config/clip.mp4", "~/CONFIG~1/clip.mp4"]) {
     await expect(readMedia(requested, 0, 10)).rejects.toMatchObject({ status: 403 });
   }
@@ -140,9 +146,11 @@ it("opens media in a configured media folder such as a WSL drive, by the same ru
   expect(await readMedia(clip.path, 2, 3, version)).toMatchObject({ path: clip.path, length: 3, total: 10, data: Buffer.from("234").toString("base64") });
 
   // Not media, hidden, a symlink, a folder that is not listed, a climb out.
-  for (const requested of [path.join(project, "notes.txt"), path.join(drive, ".trash", "old.mp4"), path.join(scratch, "mnt", "e", "other.mp4")]) {
+  for (const requested of [path.join(project, "notes.txt"), path.join(drive, ".trash", "old.mp4")]) {
     await expect(resolveFilePath(undefined, home, requested)).rejects.toMatchObject({ status: 409 });
   }
+  await expect(resolveFilePath(undefined, home, path.join(scratch, "mnt", "e", "other.mp4")))
+    .rejects.toMatchObject({ status: 403, details: { code: "media-folder-not-shared" } });
   await expect(resolveFilePath(undefined, home, path.join(project, "linked.mp4"))).rejects.toMatchObject({ status: 403 });
   await expect(resolveFilePath(undefined, project, "../andz/notes.txt")).rejects.toMatchObject({ status: 409 });
   for (const requested of [clip.path.replace("andz-combos-r1.mp4", "notes.txt"), `${named(await realpath(drive))}/.trash/old.mp4`,
