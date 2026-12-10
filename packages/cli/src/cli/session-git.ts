@@ -20,24 +20,50 @@ export interface GitContext {
   changedFiles: Set<string>;
 }
 
+/**
+ * Branch and changed files from one `git status`, not three git spawns: the
+ * prompt hook runs this before every prompt, and each spawn cost ~30 ms.
+ * No `--no-optional-locks`: status then writes back the stat info it
+ * refreshed, and without that a stale index cost ~60 ms on every prompt.
+ * Untracked files were never part of the set.
+ */
 export function getGitContext(cwd?: string): GitContext | null {
   if (!cwd) return null;
-  const git = (args: string[]) => runGit(cwd, args, EXEC_TIMEOUT_MS, debugLog);
-  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (!branch) return null;
+  const out = runGit(
+    cwd,
+    ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no"],
+    EXEC_TIMEOUT_MS,
+    debugLog,
+  );
+  return out === null ? null : parseGitStatus(out);
+}
+
+/** Parses `git status --porcelain=v2 --branch -z`. Paths are relative to the repository root. */
+export function parseGitStatus(out: string): GitContext | null {
+  const records = out.split("\0");
+  let branch: string | null = null;
   const changedFiles = new Set<string>();
-  for (const changed of [
-    git(["diff", "--name-only"]),
-    git(["diff", "--name-only", "--cached"]),
-  ]) {
-    if (!changed) continue;
-    for (const line of changed.split("\n").map((s) => s.trim()).filter(Boolean)) {
-      changedFiles.add(line);
-      const basename = path.basename(line);
-      if (basename) changedFiles.add(basename);
+  const add = (file: string) => {
+    if (!file) return;
+    changedFiles.add(file);
+    const basename = path.basename(file);
+    if (basename) changedFiles.add(basename);
+  };
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    if (record.startsWith("# branch.head ")) {
+      const head = record.slice("# branch.head ".length).trim();
+      branch = head === "(detached)" ? "HEAD" : head;
+      continue;
     }
+    // Ordinary (1), renamed or copied (2) and unmerged (u) entries carry 8, 9
+    // and 10 fields before the path; a rename's original path is the next record.
+    const fields = record[0] === "1" ? 8 : record[0] === "2" ? 9 : record[0] === "u" ? 10 : 0;
+    if (!fields || record[1] !== " ") continue;
+    add(record.split(" ").slice(fields).join(" "));
+    if (record[0] === "2") i++;
   }
-  return { branch, changedFiles };
+  return branch ? { branch, changedFiles } : null;
 }
 
 // ── Git command helpers ─────────────────────────────────────────────────────
