@@ -42,7 +42,12 @@ if (invocation.kind === "version") {
 if (invocation.kind === "manage") {
   const handled = await runTopLevelCommand(invocation.argv, { allowDefaultShell: true });
   if (!handled) {
-    console.error(`Unknown command: ${invocation.argv[0]}\nRun 'phren --help' for available commands.`);
+    const typed = invocation.argv[0];
+    const { suggestCommand } = await import("./cli-registry.js");
+    const suggestion = typed ? suggestCommand(typed) : undefined;
+    console.error(typed
+      ? `Unknown command: ${typed}\n${suggestion ? `Did you mean: phren ${suggestion}\n` : ""}Run 'phren --help' for available commands.`
+      : "Unknown command: none given.\nRun 'phren --help' for available commands, or plain 'phren' in a terminal for the shell.");
     process.exit(1);
   }
   process.exit(process.exitCode ?? 0);

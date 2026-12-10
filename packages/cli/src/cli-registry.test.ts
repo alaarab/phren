@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  suggestCommand,
   REGISTRY,
 } from "./cli-registry.js";
 
@@ -21,3 +22,19 @@ describe("cli-registry: shape invariants", () => {
   });
 });
 
+
+describe("suggestCommand", () => {
+  it("names the command a typo meant", () => {
+    expect(suggestCommand("serch")).toBe("search");
+    expect(suggestCommand("statsu")).toBe("status");
+    expect(suggestCommand("skill")).toBe("skills");
+    expect(suggestCommand("Status")).toBe("status");
+  });
+
+  it("stays quiet for names nothing is close to, flags and hidden commands", () => {
+    expect(suggestCommand("frobnicate")).toBeUndefined();
+    expect(suggestCommand("zz")).toBeUndefined();
+    expect(suggestCommand("--bogus")).toBeUndefined();
+    expect(suggestCommand("hook-promt")).toBeUndefined();
+  });
+});

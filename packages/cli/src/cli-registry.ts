@@ -1,3 +1,4 @@
+import { editDistance } from "./text-distance.js";
 import { commandOwner, disabledHint } from "./modules/registry.js";
 import type { ModuleSnapshot } from "./modules/runtime.js";
 /**
@@ -1103,6 +1104,26 @@ export function lookupCommand(name: string, snapshot?: ModuleSnapshot): Command 
     if (cmd.aliases?.includes(name)) return cmd;
   }
   return undefined;
+}
+
+/**
+ * The command a mistyped name most likely meant (`serch` -> `search`), among
+ * every visible command and alias; nothing when none is close. Short names
+ * allow one edit, longer ones two, so a stray word is not answered with noise.
+ */
+export function suggestCommand(name: string): string | undefined {
+  const typed = name.toLowerCase();
+  if (!typed || typed.startsWith("-")) return undefined;
+  const limit = typed.length <= 4 ? 1 : 2;
+  let best: { name: string; distance: number } | undefined;
+  for (const cmd of REGISTRY) {
+    if (cmd.hidden) continue;
+    for (const candidate of [cmd.name, ...(cmd.aliases ?? [])]) {
+      const distance = editDistance(typed, candidate);
+      if (distance <= limit && (!best || distance < best.distance)) best = { name: cmd.name, distance };
+    }
+  }
+  return best?.name;
 }
 
 /** Topic IDs available to `phren help <topic>`, including doc topics and `all`. */
