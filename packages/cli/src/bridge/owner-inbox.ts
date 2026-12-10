@@ -61,6 +61,8 @@ type InboxMeta = z.infer<typeof metaSchema>;
 /** An open manual row nothing is stopped on closes itself after this long with
  * no change and no repeated add. A row that blocks work never expires. */
 export const INBOX_EXPIRE_MS = 14 * 24 * 60 * 60 * 1000;
+/** How long a resolved automatic row stays in the list's history (`includeResolved`). */
+const AUTOMATIC_HISTORY_MS = 14 * 24 * 60 * 60 * 1000;
 export const INBOX_EXPIRED = "expired: nothing happened in 14 days";
 const reopenedSchema = z.array(z.string().uuid()).max(MAX_ITEMS);
 /** The internal tick snapshot: the public open row plus whether this is the
@@ -329,6 +331,12 @@ export class OwnerInbox {
           if (now - last < INBOX_EXPIRE_MS) continue;
           row.state = "resolved"; row.resolvedAt = at; row.updatedAt = nextUpdate(row); row.resolution = INBOX_EXPIRED; changed = true;
         }
+        // Automatic rows (a blocked pane, a worker that needs you) are never reopened, and once not live they
+        // suppress nothing. Kept forever they reached 1,384 rows / 930 KB on the Mini in two months, parsed on
+        // every read, on the way to MAX_ITEMS ("The owner inbox is full."). Two weeks of them stay as history.
+        const settled = rows.filter(row => !(row.kind !== "manual" && row.state === "resolved" && !row.live
+          && now - Date.parse(row.resolvedAt ?? row.updatedAt) > AUTOMATIC_HISTORY_MS));
+        if (settled.length !== rows.length) { rows.splice(0, rows.length, ...settled); changed = true; }
       }
       if (data.action === "add") {
         if (!data.title) throw new BridgeError(400, "Name the owner inbox item.");

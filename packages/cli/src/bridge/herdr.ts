@@ -343,17 +343,23 @@ async function foregroundPids(server: string, pane: Json): Promise<number[]> {
   return pids.sort((a, b) => a - b);
 }
 async function processLogs(pids: number[]): Promise<string[]> {
-  const paths = await Promise.all(pids.map(async pid => {
-    if (process.platform === "linux") {
+  if (!pids.length) return [];
+  let paths: string[];
+  if (process.platform === "linux") {
+    paths = (await Promise.all(pids.map(async pid => {
       countIdentity("proc");
       const base = `/proc/${pid}/fd`;
       return Promise.all((await readdir(base).catch(() => [])).slice(0, 4096).map(fd => readlink(path.join(base, fd)).catch(() => "")));
-    }
+    }))).flat();
+  } else {
+    // One lsof for all of the pane's foreground processes: one per PID was ~120 spawns a minute on the Mini.
+    // lsof exits 1 when any listed PID is gone and still prints the others.
     countIdentity("lsof");
-    const result = await exec("/usr/sbin/lsof", ["-a", "-p", String(pid), "-Fn"], { timeout: 3000, maxBuffer: 1_048_576 }).catch(() => ({ stdout: "" }));
-    return result.stdout.split("\n").filter(n => n.startsWith("n/")).map(n => n.slice(1));
-  }));
-  return [...new Set(paths.flat())].filter(p => p.endsWith(".jsonl") || p.endsWith(".lock"));
+    const result = await exec("/usr/sbin/lsof", ["-a", "-p", pids.join(","), "-Fn"], { timeout: 3000, maxBuffer: 4 * 1_048_576 })
+      .catch((error: { stdout?: unknown }) => ({ stdout: typeof error?.stdout === "string" ? error.stdout : "" }));
+    paths = result.stdout.split("\n").filter(n => n.startsWith("n/")).map(n => n.slice(1));
+  }
+  return [...new Set(paths)].filter(p => p.endsWith(".jsonl") || p.endsWith(".lock"));
 }
 
 interface PaneIdentity { sessionId?: string; noTranscriptLogs: boolean }

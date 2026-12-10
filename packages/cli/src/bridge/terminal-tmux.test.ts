@@ -340,7 +340,7 @@ describe("identity and status without Herdr's hints", () => {
   it("identifies Claude from the transcript its process holds open", async () => {
     ({ restore } = fakeTmux());
     vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    state.exec.mockImplementation(async (_file: string, args: string[]) => ({ stdout: args.includes("510") ? `p510\nn/Users/me/.claude/projects/-repo/${SESSION}.jsonl\n` : "" }));
+    state.exec.mockImplementation(async (_file: string, args: string[]) => ({ stdout: args[2]?.split(",").includes("510") ? `p510\nn/Users/me/.claude/projects/-repo/${SESSION}.jsonl\n` : "" }));
     const s = await tmuxSnapshot("tmux");
     const pane = (s.panes as Record<string, unknown>[])[0];
     expect(await paneIdentity("tmux", pane, true)).toBe(SESSION);
