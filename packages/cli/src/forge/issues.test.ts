@@ -538,3 +538,13 @@ describe("repository resolution", () => {
     }
   });
 });
+
+describe("gitboy without a token", () => {
+  it("names the exact command that connects the host", async () => {
+    vi.stubEnv("GITBOY_TOKEN", "");
+    const failure = await providerFor(gitboy).get({ repo: gitboy, number: 1 }).catch((error: unknown) => error as Error & { code?: string });
+    expect(failure).toMatchObject({ code: "auth" });
+    expect((failure as Error).message).toBe("No gitboy token for gitboy.example on this computer. Run phren bridge git-host set gitboy.example gitboy "
+      + "and paste a gitboy access token (it is read from stdin), or connect the host from the desktop's Changes pane.");
+  });
+});

@@ -9,7 +9,10 @@ const MAX_LIST_PAGES = 5;
 
 export const gitboyIssues = issueProvider("gitboy", async ({ domain, path, repo }) => {
   const credentials = await resolveHostToken("gitboy", domain);
-  if (!credentials) throw new ForgeError("auth", "Connect this gitboy host with phren bridge git-host set.");
+  if (!credentials) {
+    throw new ForgeError("auth", `No gitboy token for ${domain} on this computer. Run phren bridge git-host set ${domain} gitboy `
+      + "and paste a gitboy access token (it is read from stdin), or connect the host from the desktop's Changes pane.");
+  }
   const { token } = credentials;
   const api = await apiRoot(process.cwd(), domain, `https://${domain}/api/v1`);
   const base = `/repos/${path}`;
