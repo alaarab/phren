@@ -43,6 +43,7 @@ import { readInstallPreferences } from "../init/preferences.js";
 import { logger } from "../logger.js";
 import { CONTEXT_COST_LIMITS, medianHookInjectionTokens, storeWeight } from "../store-weight.js";
 import { resolveMcpProfile } from "../mcp/profile.js";
+import { topicConfigProblem } from "../project-topics.js";
 import { activeStoreAuthFailure, isGitAuthFailure, recordStoreAuthFailure, storeAuthDoctorDetail, storeSyncRemote } from "../sync/auth.js";
 import { storeCredentialCheck, type ConfirmStoreRemoval } from "../sync/auth-doctor.js";
 import { describeAutoSave } from "../sync/outcome.js";
@@ -670,6 +671,25 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
       runtime = null;
     }
   }
+  // A rejected topic-config.json is ignored (built-in topics apply instead) with only a debug line.
+  try {
+    const rejected: string[] = [];
+    for (const projectDir of getProjectDirs(phrenPath, profile)) {
+      const project = path.basename(projectDir);
+      const problem = topicConfigProblem(phrenPath, project);
+      if (problem) rejected.push(`${project}: ${problem}`);
+    }
+    checks.push({
+      name: "topic-configs",
+      ok: rejected.length === 0,
+      detail: rejected.length
+        ? `${rejected.length} topic-config.json ignored, built-in topics apply instead: ${rejected.join("; ")}`
+        : "every topic-config.json applies",
+    });
+  } catch (err: unknown) {
+    logger.debug("doctor", `topic-configs: ${errorMessage(err)}`);
+  }
+
   // What an agent pays before it says a word, and per prompt after. None of
   // the tidying stays done unless this is visible.
   try {

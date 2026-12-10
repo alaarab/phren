@@ -727,14 +727,16 @@ function deriveBuiltinTopics(files: string[], fallback: ProjectTopic[]): Project
 }
 
 export function readProjectTopics(phrenPath: string, project: string): { source: ProjectTopicSource; topics: ProjectTopic[]; domain?: string; error?: string } {
-  const builtinTopics = getBuiltinTopics(phrenPath, project);
+  // Built-in topics are derived from the project's whole corpus (~150-300 ms for a large one), so only when
+  // no valid topic-config.json replaces them: 34 of the Mini's projects have one.
+  const builtinTopics = () => getBuiltinTopics(phrenPath, project);
   const configPath = topicConfigPath(phrenPath, project);
   if (!configPath || !fs.existsSync(configPath)) {
-    return { source: "default", topics: builtinTopics };
+    return { source: "default", topics: builtinTopics() };
   }
   const parsed = readJsonFile<ProjectTopicConfigFile>(configPath);
   if (!parsed || parsed.version !== 1 || !Array.isArray(parsed.topics)) {
-    return { source: "default", topics: builtinTopics };
+    return { source: "default", topics: builtinTopics() };
   }
   const normalized = ensureGeneralTopic(normalizeTopics(parsed.topics));
   const validationError = validateTopics(normalized);
@@ -743,9 +745,22 @@ export function readProjectTopics(phrenPath: string, project: string): { source:
     // none: `get_config topic` reported source "default" while the file sat
     // plainly on disk, and the only trace was a debug line. Return the reason.
     debugLog(`readProjectTopics: invalid ${configPath}: ${validationError}`);
-    return { source: "default", topics: builtinTopics, error: validationError };
+    return { source: "default", topics: builtinTopics(), error: validationError };
   }
   return { source: "custom", topics: normalized, domain: typeof parsed.domain === "string" ? parsed.domain : undefined };
+}
+
+/**
+ * Why a project's topic-config.json is ignored, or null when it applies or there is none. A rejected config
+ * falls back to built-in topics with only a debug line, so doctor reports it (2026-12: 19 of 34 on the Mini).
+ */
+export function topicConfigProblem(phrenPath: string, project: string): string | null {
+  const configPath = topicConfigPath(phrenPath, project);
+  if (!configPath || !fs.existsSync(configPath)) return null;
+  const parsed = readJsonFile<ProjectTopicConfigFile>(configPath);
+  if (!parsed) return "not valid JSON";
+  if (parsed.version !== 1 || !Array.isArray(parsed.topics)) return "needs version 1 and a topics list";
+  return validateTopics(ensureGeneralTopic(normalizeTopics(parsed.topics)));
 }
 
 function readPinnedTopics(phrenPath: string, project: string): ProjectTopic[] {
