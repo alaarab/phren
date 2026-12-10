@@ -321,6 +321,33 @@ it.skipIf(process.platform === "win32")("prints the exact launchctl commands whe
   expect(String(error)).toContain(`launchctl bootstrap gui/${uid} '${path.join(state.home, "Library/LaunchAgents/com.phren.hook.plist")}'`);
 });
 
+it.skipIf(process.platform === "win32")("goes on when launchd answers EIO to a bootstrap that loaded the Hook after all", async () => {
+  state.exec.mockImplementation(async (file: string, args: string[]) => {
+    if (file === "launchctl" && args[0] === "bootstrap") throw Object.assign(new Error("failed"), {
+      stderr: "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n" });
+    return { stdout: "", stderr: "" };
+  });
+  vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 50 });
+  try {
+    await install("0.2.14");
+  } finally { vi.useRealTimers(); }
+  expect(state.exec.mock.calls.some(([file, args]) => file === "launchctl" && (args as string[])[0] === "kickstart")).toBe(true);
+});
+
+it.skipIf(process.platform === "win32")("never tells the owner to re-run as root when the Hook did not load", async () => {
+  const uid = process.getuid!();
+  state.exec.mockImplementation(async (file: string, args: string[]) => {
+    if (file === "launchctl" && args[0] === "bootstrap") throw Object.assign(new Error("failed"), {
+      stderr: "Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n" });
+    if (file === "launchctl" && args[0] === "print" && args[1] === `gui/${uid}/com.phren.hook`) throw Object.assign(new Error("failed"), { stderr: "Could not find service\n" });
+    return { stdout: "", stderr: "" };
+  });
+  vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 50 });
+  const error = await install("0.2.14").catch((failure: Error) => failure).finally(() => vi.useRealTimers());
+  expect(String(error)).toContain(`launchctl could not start the Phren Hook in gui/${uid}: Bootstrap failed: 5: Input/output error\nTo start it by hand:`);
+  expect(String(error)).not.toMatch(/as root/);
+});
+
 it.skipIf(process.platform === "win32")("keeps the owner's Codex trust when install changes Phren's hook timeouts", async () => {
   const { codexHookHash } = await import("./codex-hook-trust.js");
   const codex = process.env.CODEX_HOME!, hooksFile = path.join(codex, "hooks.json");
