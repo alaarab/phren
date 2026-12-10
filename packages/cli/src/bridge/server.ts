@@ -16,7 +16,8 @@ import { dockerUsage, listSimulators, sessionRowsFromOverview, xcodebuildRunning
 import { closeFinishedWorker } from "./worker-close.js";
 import { cleanupIdempotencyLocks, markHookServerProcess } from "./dispatch-idempotency.js";
 import { isLocalComputer } from "./dispatch-hosts.js";
-import { hookPeers, peerRequest } from "./peers.js";
+import { hookPeers, optionalHookPeers, peerRequest } from "./peers.js";
+import { warmPeerReach } from "./peer-reads.js";
 import { handOff } from "./hand-off.js";
 import { sessionStalls } from "./stalls.js";
 import { TurnQueue } from "./turn-queue.js";
@@ -393,6 +394,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   });
   await new Promise<void>((resolve, reject) => { http.once("error", reject); http.listen(socketPath(), () => resolve()); });
   await chmod(socketPath(), 0o600);
+  // Which peers are off, before the first read waits out ssh's timeout on one (peer-reach.ts).
+  void optionalHookPeers().then(({ peers }) => warmPeerReach(peers)).catch(() => undefined);
   await gitboyWebhooks.start();
   await agentHooks.start();
   // Codex panes on the Hook's own app-servers: their requests become
