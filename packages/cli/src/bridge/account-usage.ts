@@ -3,6 +3,7 @@ import { creditsText, HARNESS_NAMES, resetsIn, USAGE_SOURCES } from "../computer
 import { hookRequest } from "./client.js";
 import { notLinkedFrom, type NotLinkedComputer } from "./hand-off.js";
 import { optionalHookPeers, peerRequest, type HookPeer } from "./peers.js";
+import { peersThroughHook } from "./peer-fanout.js";
 import { creditSummary } from "./claude-credits.js";
 import { errorCode, object, type Json } from "./protocol.js";
 import { NEAR_LIMIT_LEFT, windowExhausted, windowLeft, type AccountUsage, type ApiCredit, type Subscription, type UsageCredits, type UsageWindow } from "./usage.js";
@@ -342,8 +343,11 @@ export interface ReadAccountUsageOptions {
 /** This Hook's usage and every linked Hook's, merged by account. */
 export async function readAccountUsage(options: ReadAccountUsageOptions = {}): Promise<AccountUsageView> {
   const hook = options.hook ?? (route => hookRequest(route, undefined, undefined, 30_000));
-  const ask = options.peer ?? ((peer, route) => peerRequest(peer, route, undefined, 20_000));
-  const [health, local, linked] = await Promise.all([hook("/v1/health"), hook(USAGE_ROUTE), (options.peers ?? optionalHookPeers)()]);
+  // Peers through the Hook, which knows which are off, unless a test names its own (peer-fanout.ts).
+  const [health, local, linked] = await Promise.all([hook("/v1/health"), hook(USAGE_ROUTE),
+    options.peers || options.peer ? (options.peers ?? optionalHookPeers)() : peersThroughHook([USAGE_ROUTE, "/v1/health"], hook)]);
+  const through = linked as { ask?: (peer: HookPeer, route: string) => Promise<Json> };
+  const ask = options.peer ?? through.ask ?? ((peer: HookPeer, route: string) => peerRequest(peer, route, undefined, 20_000));
   const here = typeof object(health.computer).name === "string" ? String(object(health.computer).name) : "this computer";
   const reports: ComputerUsage[] = [{ computer: here, accounts: accountsOf(local) }];
   const unreachable: AccountUsageView["unreachable"] = [];

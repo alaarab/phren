@@ -5,6 +5,7 @@ import { terminalPaneFromEnv } from "./terminal.js";
 import { z } from "zod";
 import { computerName } from "./computers.js";
 import { hookRequest } from "./client.js";
+import { peersThroughHook } from "./peer-fanout.js";
 import { moveToSchema, projectName } from "./dispatch.js";
 import { paneProject } from "./approval-summary.js";
 import { isAccountSlug } from "./claude-accounts.js";
@@ -12,7 +13,7 @@ import { accountWindows, type WindowRoom } from "./account-choice.js";
 import { resetsIn } from "../computers/read.js";
 import type { AccountUsage } from "./usage.js";
 import { grantLabel, findGrant } from "./grants.js";
-import { hookPeers, optionalHookPeers, peerRequest, type HookPeer } from "./peers.js";
+import { hookPeers, peerRequest, type HookPeer } from "./peers.js";
 import { BridgeError, errorCode, id, object, objects, sessionId, targetSchema, type Json, type Target } from "./protocol.js";
 import { findPhrenPath } from "../phren-paths.js";
 import { listMachines } from "../profile-store.js";
@@ -299,16 +300,16 @@ export async function listLiveSessions(options: { store?: string | null } = {}):
   const [overview, localUsage] = await Promise.all([hookRequest("/v1/workspaces"), hookRequest(CLAUDE_USAGE_ROUTE, undefined, undefined, 10_000).catch(() => undefined)]);
   const sessions = sessionsFrom(overview, here, true);
   const claudeAccounts: ClaudeAccountRoom[] = localUsage ? claudeAccountRooms(localUsage, here) : [];
-  const { peers, peerError } = await optionalHookPeers();
+  // Through the Hook, which knows which peers are off: a process of its own would wait out each one's SSH timeout.
+  const { peers, peerError, ask } = await peersThroughHook(["/v1/workspaces", "/v1/health", CLAUDE_USAGE_ROUTE]);
   const unreachable: LiveSessions["unreachable"] = [];
   // Names each peer answers to (its hostname, Bonjour name), so a computer
   // registered under another of its names is not reported as unlinked.
   const peerNames = new Map<string, string[]>();
   await Promise.all(peers.map(async peer => {
     try {
-      const route = peer.server && peer.server !== "default" ? `/v1/workspaces?server=${encodeURIComponent(peer.server)}` : "/v1/workspaces";
-      const [overview, health, usage] = await Promise.all([peerRequest(peer, route), peerRequest(peer, "/v1/health").catch(() => ({})),
-        peerRequest(peer, CLAUDE_USAGE_ROUTE, undefined, 10_000).catch(() => undefined)]);
+      const [overview, health, usage] = await Promise.all([ask(peer, "/v1/workspaces"), ask(peer, "/v1/health").catch(() => ({})),
+        ask(peer, CLAUDE_USAGE_ROUTE).catch(() => undefined)]);
       sessions.push(...sessionsFrom(overview, peer.name, false));
       if (usage) claudeAccounts.push(...claudeAccountRooms(usage, peer.name));
       const computer = object(object(health).computer);

@@ -1067,6 +1067,15 @@ time, and their outcome updates the same memory. Response shapes are
 unchanged. `GET /v1/metrics` counts logins by route under `peers`, and reads
 answered without one as `saved.offline`, `saved.shared` and `saved.cached`.
 
+A short-lived process starts with none of this memory, so `live_sessions`,
+`account_usage` and `phren dispatch sessions|usage` ask the local Hook to read
+the peers for them: `GET /v1/peers/read?route=<route>` (1 to 4 `route`s, each
+`/v1/workspaces`, `/v1/health` or `/v1/usage` with its query) answers
+`{ peers: [{ peer, answers: [{ route, data } | { route, error, status, code? }] }], peerError? }`.
+Each read goes through the memory above (without reuse), and `/v1/workspaces`
+names the peer's own Herdr server. Peers may not call it. On a 404 (an older
+Hook) the caller dials each peer itself.
+
 ### Store sync
 
 The Hook reconciles every store this computer has with its remote every five

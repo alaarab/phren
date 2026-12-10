@@ -53,6 +53,7 @@ import { addGrant, listGrants, listNamedGrants, removeGrant } from "./grants.js"
 import { clearProjectAuthority, confirmAuthority, listConfirmations, projectAuthority, readAuthority, setProjectAuthority } from "./authority.js";
 import { readComputers } from "./computer-identity.js";
 import { PEER_READ_TTL_MS, peerRead, refreshPeerReads } from "./peer-reads.js";
+import { fanoutRoutes, readPeers } from "./peer-fanout.js";
 import { hookPeers, optionalHookPeers, peerRequest } from "./peers.js";
 import { candidateRepos, enrollProject } from "./enroll.js";
 import { browseFiles } from "./files.js";
@@ -909,6 +910,11 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             if (url.searchParams.get("peers") === "1") result = { ...result as Json, computer: info.computer,
               ...await fromPeers(`/v1/usage?${new URLSearchParams({ sources: [...known].join(","), ...(goPlan ? { goPlan: "1" } : {}), ...(allAccounts ? { accounts: "all" } : {}) })}`) };
             break;
+          }
+          case "/v1/peers/read": {
+            // A short-lived process (MCP, the CLI) reading every peer through this Hook's memory of which are off (peer-fanout.ts).
+            if (request.headers?.["x-phren-origin"] === "peer") throw new BridgeError(403, "Another computer can't read this computer's peers.");
+            result = await readPeers(fanoutRoutes(url.searchParams.getAll("route"))); break;
           }
           case "/v1/resources": {
             result = { computer: info.computer, resources: await resources.read() };
