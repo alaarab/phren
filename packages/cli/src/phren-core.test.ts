@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import * as yaml from "js-yaml";
-import { UNIVERSAL_TECH_TERMS_RE, EXTRA_FRAGMENT_PATTERNS, phrenOk, phrenErr, forwardErr, parsePhrenErrorCode, isRecord, withDefaults, capCache, PhrenError, loadYamlDocument } from "./phren-core.js";
+import { UNIVERSAL_TECH_TERMS_RE, EXTRA_FRAGMENT_PATTERNS, phrenOk, phrenErr, forwardErr, parsePhrenErrorCode, withoutPhrenErrorCode, isRecord, withDefaults, capCache, PhrenError, loadYamlDocument } from "./phren-core.js";
 
 // ── UNIVERSAL_TECH_TERMS_RE ─────────────────────────────────────────────────
 
@@ -148,6 +148,11 @@ describe("parsePhrenErrorCode", () => {
     ["", undefined],
   ])("parses %j as %s", (message, code) => {
     expect(parsePhrenErrorCode(message)).toBe(code);
+  });
+
+  it("drops a known code for a person to read, and leaves anything else alone", () => {
+    expect(withoutPhrenErrorCode('NOT_FOUND: Project "x" not found in any store')).toBe('Project "x" not found in any store');
+    expect(withoutPhrenErrorCode("Note: nothing changed")).toBe("Note: nothing changed");
   });
 });
 

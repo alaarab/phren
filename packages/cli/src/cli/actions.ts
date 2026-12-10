@@ -9,6 +9,7 @@ import { readTruthEntries, unpinCanonical, upsertCanonical } from "../content/tr
 import { resolveProject } from "../store-routing.js";
 import { permissionDeniedError } from "../governance/rbac.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
+import { withoutPhrenErrorCode } from "../phren-core.js";
 import { logger } from "../logger.js";
 import { addFinding as addFindingCore } from "../core/finding.js";
 import { runDoctor } from "../link/link.js";
@@ -58,7 +59,7 @@ export async function handleAddFinding(project: string, learning: string) {
     }
     console.log(result.message);
   } catch (err: unknown) {
-    console.error(errorMessage(err));
+    console.error(withoutPhrenErrorCode(errorMessage(err)));
     process.exit(1);
   }
 }
@@ -79,7 +80,7 @@ export async function handlePinCanonical(project: string, memory: string) {
     if (!result.ok) throw new Error(result.error);
     console.log(result.data);
   } catch (err) {
-    console.error(errorMessage(err));
+    console.error(withoutPhrenErrorCode(errorMessage(err)));
     process.exit(1);
   }
 }
@@ -100,7 +101,7 @@ export async function handleUnpinCanonical(project: string, memory: string) {
     if (!result.ok) throw new Error(result.error);
     console.log(result.data);
   } catch (err) {
-    console.error(errorMessage(err));
+    console.error(withoutPhrenErrorCode(errorMessage(err)));
     process.exit(1);
   }
 }
@@ -122,7 +123,7 @@ export async function handleTruths(project: string) {
     console.log(`${truths.length} truth(s) for "${project}":\n`);
     for (const truth of truths) console.log(`  ${truth.line}`);
   } catch (err) {
-    console.error(errorMessage(err));
+    console.error(withoutPhrenErrorCode(errorMessage(err)));
     process.exit(1);
   }
 }

@@ -4,6 +4,7 @@ import { disabledCommand } from "./cli-registry.js";
 import * as fs from "fs";
 import * as path from "path";
 import { errorMessage } from "./utils.js";
+import { withoutPhrenErrorCode } from "./phren-core.js";
 import { logger } from "./logger.js";
 import {
   defaultPhrenPath,
@@ -251,7 +252,7 @@ export async function runTopLevelCommand(
     const code = await cmd.run(argv.slice(1), buildCliContext());
     return finish(typeof code === "number" ? code : undefined);
   } catch (err: unknown) {
-    console.error(errorMessage(err));
+    console.error(withoutPhrenErrorCode(errorMessage(err)));
     return finish(1);
   }
 }

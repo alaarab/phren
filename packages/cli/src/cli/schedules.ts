@@ -24,6 +24,7 @@ import { listMachines } from "../profile-store.js";
 import { getProjectDirs } from "../shared.js";
 import { scheduleProblems } from "../bridge/schedule-problems.js";
 import { localScheduleNames, ScheduleApprovals } from "../bridge/schedule-approvals.js";
+import { unknownSubcommand } from "../text-distance.js";
 
 function option(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
@@ -227,6 +228,7 @@ export async function handleScheduleCommand(args: string[], store: string): Prom
   else if (action === "approve") await approve(store, args[1], args[2]);
   else if (action === "run") await runNow(args[1], args[2]);
   else if (action === "history") await history(args);
-  else throw new Error("Usage: phren schedule <list|add|update|remove|enable|disable|approve|run|history>");
+  else throw new Error(unknownSubcommand("schedule", action, ["list", "add", "update", "remove", "enable", "disable", "approve", "run", "history"],
+    "Usage: phren schedule <list|add|update|remove|enable|disable|approve|run|history>"));
   return 0;
 }

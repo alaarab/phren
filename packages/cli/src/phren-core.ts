@@ -86,6 +86,12 @@ export function parsePhrenErrorCode(msg: string): PhrenErrorCode | undefined {
   return undefined;
 }
 
+/** What a person reads: the message without its leading error code (`NOT_FOUND: Project "x" ...`). */
+export function withoutPhrenErrorCode(msg: string): string {
+  const code = parsePhrenErrorCode(msg);
+  return code ? msg.slice(msg.indexOf(":") + 1).trimStart() : msg;
+}
+
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -36,7 +36,8 @@ function parsePositiveInt(value: string | undefined): number | undefined {
   return Math.floor(parsed);
 }
 
-function parseArgs(args: string[]): ParsedArgs | undefined {
+/** The parsed arguments, or what is wrong with them. */
+function parseArgs(args: string[]): ParsedArgs | string {
   const parsed: ParsedArgs = { positionals: [], full: false };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -44,34 +45,34 @@ function parseArgs(args: string[]): ParsedArgs | undefined {
       parsed.full = true;
     } else if (arg === "--repo" || arg === "--path") {
       const value = args[++i];
-      if (!value || value.startsWith("-")) return undefined;
+      if (!value || value.startsWith("-")) return `${arg} needs a path.`;
       parsed.repoRoot = value;
     } else if (arg.startsWith("--repo=") || arg.startsWith("--path=")) {
       parsed.repoRoot = arg.slice(arg.indexOf("=") + 1);
     } else if (arg === "--top") {
       const value = parsePositiveInt(args[++i]);
-      if (value === undefined) return undefined;
+      if (value === undefined) return "--top needs a positive number.";
       parsed.top = value;
     } else if (arg.startsWith("--top=")) {
       const value = parsePositiveInt(arg.slice("--top=".length));
-      if (value === undefined) return undefined;
+      if (value === undefined) return "--top needs a positive number.";
       parsed.top = value;
     } else if (arg === "--kind") {
       const value = args[++i];
-      if (!value || value.startsWith("-")) return undefined;
+      if (!value || value.startsWith("-")) return "--kind needs a kind (function, class, method, ...).";
       parsed.kind = value;
     } else if (arg.startsWith("--kind=")) {
       parsed.kind = arg.slice("--kind=".length);
     } else if (arg === "--limit") {
       const value = parsePositiveInt(args[++i]);
-      if (value === undefined) return undefined;
+      if (value === undefined) return "--limit needs a positive number.";
       parsed.limit = value;
     } else if (arg.startsWith("--limit=")) {
       const value = parsePositiveInt(arg.slice("--limit=".length));
-      if (value === undefined) return undefined;
+      if (value === undefined) return "--limit needs a positive number.";
       parsed.limit = value;
     } else if (arg.startsWith("-")) {
-      return undefined;
+      return `Unknown option: ${arg}`;
     } else {
       parsed.positionals.push(arg);
     }
@@ -87,6 +88,14 @@ const USAGE =
   "       phren code refs <project> <name>\n" +
   "       phren code def <project> <name>\n" +
   "       phren code usage <project> [--top n]";
+
+const SUBCOMMANDS = ["index", "status", "search", "outline", "refs", "def", "usage"];
+
+/** The project comes first: `phren code search foo` reads foo as the project and has no query. */
+function missing(what: string, usage: string): 1 {
+  console.error(`Missing ${what}. The project comes first: ${usage}`);
+  return 1;
+}
 
 function formatDuration(ms: number): string {
   return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
@@ -111,9 +120,13 @@ function printOutline(entries: OutlineEntry[], indent = ""): void {
 
 export async function runCodeCommand(args: string[], ctx: CliContext): Promise<number | void> {
   const [subcommand, ...rest] = args;
+  if (subcommand === undefined || !SUBCOMMANDS.includes(subcommand)) {
+    console.error(subcommand === undefined ? USAGE : `Unknown code subcommand: ${subcommand}\n${USAGE}`);
+    return 1;
+  }
   const parsed = parseArgs(rest);
-  if (!parsed) {
-    console.error(USAGE);
+  if (typeof parsed === "string") {
+    console.error(`${parsed}\n${USAGE}`);
     return 1;
   }
   const store = ctx.phrenPath();
@@ -160,7 +173,7 @@ export async function runCodeCommand(args: string[], ctx: CliContext): Promise<n
 
   if (subcommand === "search") {
     const query = positionals.slice(1).join(" ");
-    if (!query) { console.error(USAGE); return 1; }
+    if (!query) return missing("a query", "phren code search <project> <query> [--kind k] [--limit n]");
     const result = await search(store, project, query, parsed.kind, parsed.limit ?? 20);
     if (!result.available) { missingIndex(result.databasePath); return; }
     if (result.value.length === 0) { console.log(`Nothing named or described "${query}" in ${project}.`); return; }
@@ -171,7 +184,7 @@ export async function runCodeCommand(args: string[], ctx: CliContext): Promise<n
 
   if (subcommand === "outline") {
     const filePath = positionals[1];
-    if (!filePath) { console.error(USAGE); return 1; }
+    if (!filePath) return missing("a file path", "phren code outline <project> <path>");
     const result = await outline(store, project, filePath);
     if (!result.available) { missingIndex(result.databasePath); return; }
     if (result.value.length === 0) { console.log(`No functions, types or variables indexed for ${filePath} in ${project}.`); return; }
@@ -182,7 +195,7 @@ export async function runCodeCommand(args: string[], ctx: CliContext): Promise<n
 
   if (subcommand === "refs") {
     const symbol = positionals[1];
-    if (!symbol) { console.error(USAGE); return 1; }
+    if (!symbol) return missing("a name", "phren code refs <project> <name>");
     const result = await references(store, project, symbol, parsed.limit ?? 200);
     if (!result.available) { missingIndex(result.databasePath); return; }
     if (!result.value) { console.log(`Nothing named "${symbol}" in ${project}.`); return; }
@@ -199,7 +212,7 @@ export async function runCodeCommand(args: string[], ctx: CliContext): Promise<n
 
   if (subcommand === "def") {
     const symbol = positionals[1];
-    if (!symbol) { console.error(USAGE); return 1; }
+    if (!symbol) return missing("a name", "phren code def <project> <name>");
     const result = await definition(store, project, symbol);
     if (!result.available) { missingIndex(result.databasePath); return; }
     if (!result.value) { console.log(`Nothing named "${symbol}" in ${project}.`); return; }

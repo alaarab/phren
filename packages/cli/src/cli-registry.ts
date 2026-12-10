@@ -1,4 +1,4 @@
-import { editDistance } from "./text-distance.js";
+import { closestName } from "./text-distance.js";
 import { commandOwner, disabledHint } from "./modules/registry.js";
 import type { ModuleSnapshot } from "./modules/runtime.js";
 /**
@@ -1112,18 +1112,13 @@ export function lookupCommand(name: string, snapshot?: ModuleSnapshot): Command 
  * allow one edit, longer ones two, so a stray word is not answered with noise.
  */
 export function suggestCommand(name: string): string | undefined {
-  const typed = name.toLowerCase();
-  if (!typed || typed.startsWith("-")) return undefined;
-  const limit = typed.length <= 4 ? 1 : 2;
-  let best: { name: string; distance: number } | undefined;
+  const owner = new Map<string, string>();
   for (const cmd of REGISTRY) {
     if (cmd.hidden) continue;
-    for (const candidate of [cmd.name, ...(cmd.aliases ?? [])]) {
-      const distance = editDistance(typed, candidate);
-      if (distance <= limit && (!best || distance < best.distance)) best = { name: cmd.name, distance };
-    }
+    for (const candidate of [cmd.name, ...(cmd.aliases ?? [])]) if (!owner.has(candidate)) owner.set(candidate, cmd.name);
   }
-  return best?.name;
+  const closest = closestName(name, [...owner.keys()]);
+  return closest ? owner.get(closest) : undefined;
 }
 
 /** Topic IDs available to `phren help <topic>`, including doc topics and `all`. */
