@@ -151,6 +151,19 @@ describe.skipIf(process.platform === "win32")("phren secret-exec processes", () 
     } finally { err.mockRestore(); }
     expect(await readFile(out, "utf8").catch(() => "")).not.toContain("hunter2");
   });
+  it("stops what the command started, not only the command", async () => {
+    const script = path.join(dir, "askpass"), pidFile = path.join(dir, "child");
+    // The helper refuses only once the command's background child is running.
+    await writeFile(script, `while [ ! -s '${pidFile}' ]; do sleep 0.02; done; exit 1\n`);
+    const err = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(await runSecretExec(["--", "/bin/sh", "-c", `sleep 30 & echo $! > '${pidFile}'; wait`], { script })).toBe(1);
+    } finally { err.mockRestore(); }
+    const child = Number(await readFile(pidFile, "utf8"));
+    const alive = () => { try { process.kill(child, 0); return true; } catch { return false; } };
+    // An orphan is reaped by init a moment after it dies.
+    await vi.waitFor(() => expect(alive()).toBe(false), { timeout: 1_000 });
+  });
   it("lets the Hook see a real helper's pipe reach only the command", async () => {
     // A real chain: a parent with two children, /bin/sh <script> --secret-exec (-> node <bundle> askpass --secret-exec)
     // piped into the command, as runSecretExec wires it. A shell pipeline builds that shape in its own process.

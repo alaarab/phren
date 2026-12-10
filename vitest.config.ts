@@ -29,6 +29,9 @@ export default defineConfig({
     pool: "forks",
     fileParallelism: true,
     testTimeout: 15000,
+    // Setup gets the tests' budget: vitest's 10 s hook default failed code-routes' beforeEach (git + a code index)
+    // on a Windows runner running 10x slow, while the tests beside it took 8.7 s and passed.
+    hookTimeout: 15000,
     // A developer or CI machine with tmux installed must not turn every
     // "no Herdr running" test into a tmux one; tmux tests opt back in.
     // Codex launches stay on the typed path unless a test opts in.
