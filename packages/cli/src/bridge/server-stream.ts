@@ -15,7 +15,7 @@ import { effectivePaneEvidence } from "./session-evidence.js";
 import { resolveEffectiveStatus } from "./session-activity.js";
 import { turnPhase } from "./turn-records.js";
 import { TranscriptPreviewStream } from "./transcript-preview.js";
-import { childAgent, childAgentTree, refreshTranscript, targetTranscriptPath, TranscriptReader } from "./transcripts.js";
+import { childAgentTree, listedChildAgent, refreshTranscript, targetTranscriptPath, TranscriptReader } from "./transcripts.js";
 import type { ModuleSnapshot } from "../modules/runtime.js";
 import { countTick } from "./metrics.js";
 import { approvalSummary } from "./approval-summary.js";
@@ -84,8 +84,12 @@ export function transcriptStreams(ctx: StreamContext) {
    * parent-scoped id from `/v1/subagents`; the file is only ever reached
    * through the relation, never by a path or session the phone names. */
   async function childConversationReader(target: Target, child: string) {
-    const relation = childAgent(await childAgentTree(target.source, target.session), child);
-    if (!relation) throw new BridgeError(404, "This child agent does not belong to the selected conversation.");
+    const found = listedChildAgent(await childAgentTree(target.source, target.session), child);
+    if (!found) throw new BridgeError(404, "This child agent does not belong to the selected conversation.");
+    // A worker waiting for a slot: an empty transcript the stream keeps
+    // looking behind, under the id the phone opened it with.
+    if ("waiting" in found) return { source: found.waiting.provider, session: child };
+    const { relation } = found;
     // A verified child can be listed before its first transcript write.
     // Keep its public identity while waiting, rather than reading the parent.
     try { await stat(relation.transcript); }

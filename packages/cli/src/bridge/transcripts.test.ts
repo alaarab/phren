@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { childAgent, childAgentTree, historicalImage, publicChildAgents, TranscriptReader, unwrapPastedContent, visibleEvent } from "./transcripts.js";
+import { childAgent, childAgentTree, historicalImage, listedChildAgent, publicChildAgents, TranscriptReader, unwrapPastedContent, visibleEvent } from "./transcripts.js";
 import type { Json, Provider } from "./protocol.js";
 
 const text = { type: "text", text: "Keep this text and data:image/png;base64,AAAA unchanged." };
@@ -207,6 +207,8 @@ describe("child agent relationships", () => {
       ]);
       // Nothing to open yet: a queued worker has no transcript.
       expect(childAgent(tree, tree[0].id)).toBeUndefined();
+      // But the transcript routes open it, as an empty, waiting conversation.
+      expect(listedChildAgent(tree, tree[0].id)).toEqual({ waiting: tree[0] });
       // With no workers at all, a missing transcript is still the error it was.
       await rm(path.join(root, "workers"), { recursive: true });
       await expect(childAgentTree("claude", lead)).rejects.toThrow();

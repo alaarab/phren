@@ -13,7 +13,7 @@ import { BridgeError, object, objects, sessionId, type Json, type Provider, type
 import { materializeCodexThread, materializedRoot } from "./codex-threads.js";
 import { materializeOpencodeSession, opencodeSessionsRoot } from "./opencode-service.js";
 import { namedPaths, SHELL_TOOLS, outputCallIds, type ChangeLookup } from "./changes.js";
-import { fanoutChildren, queuedFanouts } from "./fanouts.js";
+import { fanoutChildren, queuedFanouts, startedTickets, ticketWorker } from "./fanouts.js";
 import { claudeChildAgents, claudePromptIdentity, visibleClaudeEvent, type ClaudeQueueState } from "./transcript-claude.js";
 import { childTranscriptBelongsTo, codeModeOutputCall, directChildAgents, findCodeModeCall, projectCodeModeOutput, projectCodexRow,
   rewriteProjectedOutput, visibleCodexEvent } from "./transcript-codex.js";
@@ -45,6 +45,9 @@ export interface ChildAgentRelation {
   branch?: string;
   /** The checkout a fan-out worker owns; parent-checkout children omit it. */
   cwd?: string;
+  /** Earlier public ids of this worker: the id it was listed under while it
+   * waited for a worker slot. Never sent to the phone. */
+  aliases?: string[];
   /** Remote rows carry only routing identities, never a local path. */
   computer?: { id: string; name: string };
   remote?: { target: Target; child?: string };
@@ -64,13 +67,20 @@ export async function childAgentTree(source: Provider, session: string, depth = 
   const identity = `${computer}\0${source}\0${session}`;
   if (depth >= 4 || seen.size >= 128 || seen.has(identity)) return [];
   seen.add(identity);
-  const [started, waiting] = await Promise.all([
+  const [started, waiting, left] = await Promise.all([
     fanoutChildren(source, session, process.env, computer === "local" ? undefined : computer),
     // Only the lead's own tree: a worker's workers queue under the worker.
     depth === 0 ? queuedFanouts(source, session).catch(() => []) : [],
+    depth === 0 ? startedTickets(source, session).catch(() => []) : [],
   ]);
+  const aliases = new Map<string, string[]>();
+  for (const ticket of left) {
+    const worker = ticketWorker(ticket, started);
+    if (worker) aliases.set(worker.id, [...aliases.get(worker.id) ?? [], ticket.id]);
+  }
   const fanouts: ChildAgentRelation[] = [
-    ...started.map(child => ({ ...child, session: child.session ?? child.id, cwd: child.cwd, children: [] })),
+    ...started.map(child => ({ ...child, session: child.session ?? child.id, cwd: child.cwd,
+      ...(aliases.has(child.id) ? { aliases: aliases.get(child.id) } : {}), children: [] })),
     // No harness yet when the picker decides at start; Phren's queue holds it.
     ...waiting.map(job => ({ id: job.id, provider: job.provider ?? "phren" as const, path: job.label, callId: `fanout:${job.id}`,
       state: "running" as const, queued: true as const, queuedAt: job.queuedAt, ...(job.model ? { model: job.model } : {}), children: [] })),
@@ -111,10 +121,23 @@ export function publicChildAgents(tree: ChildAgentRelation[]): Json[] {
 }
 
 export function childAgent(tree: ChildAgentRelation[], id: string): LocalChildAgentRelation | undefined {
+  const found = listedChildAgent(tree, id);
+  return found && "relation" in found ? found.relation : undefined;
+}
+
+/** What a child id from `/v1/subagents` opens: its transcript, or a worker
+ * still waiting for a slot, which has none yet. Every local id the listing
+ * sends resolves here, so the transcript routes never refuse a listed row; a
+ * queued id keeps resolving once its worker starts. */
+export function listedChildAgent(tree: ChildAgentRelation[], id: string):
+  { relation: LocalChildAgentRelation } | { waiting: ChildAgentRelation } | undefined {
   for (const node of tree) {
     if (node.remote !== undefined) continue;
-    if (node.id === id && node.session !== undefined && node.transcript !== undefined) return node as LocalChildAgentRelation;
-    const nested = childAgent(node.children, id); if (nested) return nested;
+    if (node.id === id || node.aliases?.includes(id)) {
+      if (node.session !== undefined && node.transcript !== undefined) return { relation: node as LocalChildAgentRelation };
+      if (node.queued) return { waiting: node };
+    }
+    const nested = listedChildAgent(node.children, id); if (nested) return nested;
   }
 }
 

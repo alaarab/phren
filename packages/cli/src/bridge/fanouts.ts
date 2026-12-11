@@ -294,6 +294,27 @@ function blockedReason(value: Blocked): string {
   return (pattern ? `blocked: ${value.type} ${pattern}` : `blocked: ${value.type}`).slice(0, 500);
 }
 
+/** A running Codex worker's thread id. The launcher writes it into the
+ * manifest only when Codex exits; until then it is the `thread.started` event
+ * at the top of the worker's own `codex exec --json` log. */
+export async function codexEventThread(manifest: FanoutManifest, eventLog: string): Promise<string | undefined> {
+  if (manifest.provider !== "codex" || manifest.session) return manifest.session;
+  try {
+    const handle = await open(eventLog, "r");
+    try {
+      const buffer = Buffer.alloc(16_384);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      for (const line of buffer.toString("utf8", 0, bytesRead).split("\n").slice(0, 32)) {
+        try {
+          const event = object(JSON.parse(line));
+          if (event.type === "thread.started" && typeof event.thread_id === "string" && z.string().uuid().safeParse(event.thread_id).success) return event.thread_id;
+        } catch { /* a partial or foreign line */ }
+      }
+    } finally { await handle.close(); }
+  } catch { /* no log yet */ }
+  return undefined;
+}
+
 /** Read only manifests explicitly bound to the already validated parent. */
 export async function fanoutChildren(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv = process.env,
   parentComputer?: string): Promise<FanoutChild[]> {
@@ -352,7 +373,7 @@ export async function fanoutChildren(parentProvider: Provider, parentSession: st
         ...(blocked ? { reason: blockedReason(blocked) } : gone ? { reason: "gone: worker process exited" } : asking ? { reason: `needs-you: ${String(asking.message ?? asking.type)}`.slice(0, 500) } : {}),
         ...(manifest.status === "queued" && !gone && !blocked ? { queued: true, queuedAt: manifest.createdAt } : {}),
         ...(manifest.status === "queued" ? {} : { startedAt: manifest.startedAt }), ...(finishedAt ? { finishedAt } : {}), transcript,
-        fanout: { resumable: manifest.session !== undefined }, children: [] });
+        fanout: { resumable: (manifest.session ?? await codexEventThread(manifest, transcript)) !== undefined }, children: [] });
     } catch { /* Torn, old, or untrusted manifests do not become child agents. */ }
   }
   return children.sort((a, b) => a.path.localeCompare(b.path) || a.id.localeCompare(b.id));
@@ -385,27 +406,52 @@ export interface QueuedFanout {
   queuedAt: string;
 }
 
-/** Queued tickets whose launcher named this parent, oldest first. Read only:
- * the queue's own readers drop a dead waiter's ticket, this skips it. */
-export async function queuedFanouts(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv = process.env): Promise<QueuedFanout[]> {
+/** A worker-slot ticket that started: its queued id, so a phone that opened
+ * the worker while it waited still finds it once its manifest exists. */
+export interface StartedTicket { id: string; label: string; provider?: "codex" | "opencode" | "claude"; createdAt: number }
+
+async function parentTickets(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv) {
   if (!sessionId.safeParse(parentSession).success) return [];
   const dir = path.join(slotsRoot(env), "workers");
   const names = (await readdir(dir).catch(() => [])).filter(name => /^[0-9]{1,16}-[0-9a-f]{12}\.json$/.test(name)).sort();
-  const queued: QueuedFanout[] = [];
+  const tickets: Array<z.infer<typeof ticketSchema> & { publicId: string }> = [];
   for (const name of names) {
-    if (queued.length >= MAX_QUEUED) break;
+    if (tickets.length >= MAX_QUEUED * 4) break;
     try {
       const file = path.join(dir, name), metadata = await lstat(file);
       if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > MAX_TICKET_BYTES) continue;
       const ticket = ticketSchema.parse(JSON.parse(await readFile(file, "utf8")));
-      const { parent, provider, model } = ticket.worker;
-      if (ticket.state !== "waiting" || `${ticket.id}.json` !== name || parent.provider !== parentProvider
+      const { parent } = ticket.worker;
+      if (`${ticket.id}.json` !== name || parent.provider !== parentProvider
         || parent.session.toLowerCase() !== parentSession.toLowerCase() || pidGone(ticket.pid)) continue;
-      queued.push({ id: createHash("sha256").update(`${dir}\0${parent.provider}\0${parent.session}\0${ticket.id}`).digest("hex").slice(0, 32),
-        ...(provider ? { provider } : {}), ...(model ? { model } : {}), label: ticket.label, queuedAt: new Date(ticket.createdAt).toISOString() });
+      tickets.push({ ...ticket, publicId: createHash("sha256").update(`${dir}\0${parent.provider}\0${parent.session}\0${ticket.id}`).digest("hex").slice(0, 32) });
     } catch { /* Torn, foreign or untagged tickets name no worker. */ }
   }
-  return queued;
+  return tickets;
+}
+
+/** Queued tickets whose launcher named this parent, oldest first. Read only:
+ * the queue's own readers drop a dead waiter's ticket, this skips it. */
+export async function queuedFanouts(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv = process.env): Promise<QueuedFanout[]> {
+  return (await parentTickets(parentProvider, parentSession, env)).filter(ticket => ticket.state === "waiting").slice(0, MAX_QUEUED)
+    .map(({ publicId, worker: { provider, model }, label, createdAt }) => ({ id: publicId,
+      ...(provider ? { provider } : {}), ...(model ? { model } : {}), label, queuedAt: new Date(createdAt).toISOString() }));
+}
+
+/** Tickets of this parent whose worker left the queue and is starting or running. */
+export async function startedTickets(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv = process.env): Promise<StartedTicket[]> {
+  return (await parentTickets(parentProvider, parentSession, env)).filter(ticket => ticket.state === "running")
+    .map(({ publicId, label, worker: { provider }, createdAt }) => ({ id: publicId, label, ...(provider ? { provider } : {}), createdAt }));
+}
+
+/** The started worker a ticket became: same parent and label, the first
+ * launched after the ticket was queued (manifest times are whole seconds). */
+export function ticketWorker<T extends { path: string; provider: string; startedAt?: string }>(ticket: StartedTicket, children: T[]): T | undefined {
+  const after = ticket.createdAt - 1_000;
+  return children
+    .filter(child => child.path === ticket.label && (!ticket.provider || child.provider === ticket.provider)
+      && child.startedAt !== undefined && Date.parse(child.startedAt) >= after)
+    .sort((a, b) => Date.parse(a.startedAt!) - Date.parse(b.startedAt!))[0];
 }
 
 /** Every fan-out job's worktree with its task label and harness, whatever
