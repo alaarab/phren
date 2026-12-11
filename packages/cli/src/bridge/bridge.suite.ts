@@ -2144,6 +2144,53 @@ schedules:
       } finally { await rm(worktree, { recursive: true, force: true }); }
     });
 
+    it("opens every worker the listing names, including one waiting for a slot, and keeps it once it starts", async () => {
+      // The owner's 2026-12-11 report: a queued fan-out worker was listed but
+      // its transcript route answered 404 "does not belong".
+      const workers = path.join(root, ".local/state/phren/slots/workers"), ticketId = "1797030700674-e063f82d2daf";
+      const queuedAt = Date.parse("2026-12-11T23:00:00.000Z");
+      const ticket = { id: ticketId, pid: process.pid, priority: 1, createdAt: queuedAt, label: "nw-unit-slinger", state: "waiting",
+        worker: { parent: { provider: "codex", session }, provider: "codex", model: "gpt-6.3-astra" } };
+      await mkdir(workers, { recursive: true });
+      await writeFile(path.join(workers, `${ticketId}.json`), JSON.stringify(ticket));
+      const job = "codex-slinger", directory = path.join(root, ".phren/.runtime/agent-fanouts", job);
+      try {
+        const listed = (await api("/v1/subagents?" + new URLSearchParams({ ...target, remote: "0" }))).data.agents as any[];
+        const queued = listed.find(agent => agent.path === "nw-unit-slinger");
+        expect(queued).toMatchObject({ provider: "codex", state: "running", queued: true });
+        for (const agent of listed) {
+          const page = await api("/v1/subagents/transcript?" + new URLSearchParams({ ...target, child: agent.id }));
+          expect(page.status, `${agent.path}: ${JSON.stringify(page.data)}`).toBe(200);
+        }
+        const socket = new WebSocket(`ws+unix:${root}/bridge/hook.sock:/v1/transcripts?${new URLSearchParams({ ...target, child: queued.id })}`);
+        const frames: any[] = []; socket.on("message", data => frames.push(JSON.parse(data.toString())));
+        try {
+          await once(socket, "open");
+          await waitFor(() => frames.length, 2_000);
+          expect(frames[0]).toMatchObject({ type: "backlog", entries: [], session: queued.id });
+          // The slot frees: the ticket runs and the launcher writes its manifest.
+          await writeFile(path.join(workers, `${ticketId}.json`), JSON.stringify({ ...ticket, state: "running", startedAt: queuedAt + 60_000 }));
+          await mkdir(directory, { recursive: true });
+          await writeFile(path.join(directory, "events.jsonl"), [
+            { type: "thread.started", thread_id: "dddddddd-4444-4444-8444-444444444444" },
+            { type: "item.completed", item: { id: "item_0", type: "agent_message", text: "Slinger rig started" } },
+          ].map(row => JSON.stringify(row)).join("\n") + "\n");
+          await writeFile(path.join(directory, "manifest.json"), JSON.stringify({ schemaVersion: 1, id: job,
+            parent: { provider: "codex", session }, provider: "codex", taskLabel: "nw-unit-slinger", cwd: root, worktree: root,
+            model: "gpt-6.3-astra", eventLog: "events.jsonl", createdAt: "2026-12-11T23:01:00Z", startedAt: "2026-12-11T23:01:00Z",
+            updatedAt: "2026-12-11T23:01:00Z", status: "running" }));
+          await waitFor(() => JSON.stringify(frames).includes("Slinger rig started"), 6_000);
+        } finally { socket.terminate(); }
+        // The id the phone opened while it waited still reads the worker.
+        const page = await api("/v1/subagents/transcript?" + new URLSearchParams({ ...target, child: queued.id }));
+        expect(page.status).toBe(200); expect(JSON.stringify(page.data)).toContain("Slinger rig started");
+        // A running Codex worker can be messaged: its thread is in its event log.
+        const started = (await api("/v1/subagents?" + new URLSearchParams({ ...target, remote: "0" }))).data.agents.find((agent: any) => agent.path === "nw-unit-slinger");
+        expect(started).toMatchObject({ state: "running", fanout: { resumable: true } });
+        expect(started).not.toHaveProperty("queued");
+      } finally { await rm(workers, { recursive: true, force: true }); await rm(directory, { recursive: true, force: true }); }
+    });
+
     it("streams incremental transcript and real usage frames, then closes after a conversation replacement", async () => {
       const query = new URLSearchParams(target).toString();
       const socket = new WebSocket(`ws+unix:${root}/bridge/hook.sock:/v1/transcripts?${query}`);

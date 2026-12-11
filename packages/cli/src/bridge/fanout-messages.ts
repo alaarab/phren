@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { appendFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { archiveFinishedFanouts, containedFanoutRoot, fanoutChildID, manifestSchema, storeRoot, type FanoutManifest } from "./fanouts.js";
+import { archiveFinishedFanouts, codexEventThread, containedFanoutRoot, fanoutChildID, manifestSchema, storeRoot, type FanoutManifest } from "./fanouts.js";
 import { atomic, BridgeError, targetSchema, type Target } from "./protocol.js";
 import { childAgent, type ChildAgentRelation } from "./transcripts.js";
 import { countTick } from "./metrics.js";
@@ -55,13 +55,19 @@ export class FanoutMessages {
     return jobs;
   }
 
+  /** The session a resumed round continues: the manifest's, or a Codex
+   * worker's thread from its event log when the launcher never wrote it. */
+  private session(job: Job) {
+    return codexEventThread(job.manifest, path.join(job.directory, job.manifest.eventLog));
+  }
+
   private async selected(target: Target, child: string): Promise<Job> {
     await this.deps.validate(target);
     const relation = childAgent(await this.deps.tree(target), child);
     if (!relation?.fanout?.resumable) throw new BridgeError(404, "That resumable worker is not part of this conversation.");
     const root = await containedFanoutRoot(this.env);
     const job = (await this.jobs()).find(job => root && fanoutChildID(root, job.manifest) === child);
-    if (!job || !job.manifest.session || !["codex", "opencode", "claude"].includes(job.manifest.provider)) {
+    if (!job || !await this.session(job) || !["codex", "opencode", "claude"].includes(job.manifest.provider)) {
       throw new BridgeError(404, "That worker does not belong to this store.");
     }
     return job;
@@ -143,7 +149,8 @@ export class FanoutMessages {
       // Re-read under the job lock. The original launcher owns the manifest until it finishes.
       const fresh = (await this.jobs()).find(candidate => candidate.directory === job.directory);
       if (!fresh || ["queued", "running"].includes(fresh.manifest.status)) return;
-      if (!fresh.manifest.session || !["codex", "opencode", "claude"].includes(fresh.manifest.provider)) return;
+      const session = await this.session(fresh);
+      if (!session || !["codex", "opencode", "claude"].includes(fresh.manifest.provider)) return;
       const next = (await this.records(fresh)).find(row => row.message.status === "queued");
       if (!next) return;
       pending = next;
@@ -171,8 +178,8 @@ export class FanoutMessages {
       await rename(next.file, sentFile);
       pending = { file: sentFile, message };
       const now = new Date().toISOString();
-      const manifest = { ...fresh.manifest, status: "running" as const, updatedAt: now, startedAt: now,
-        resumes: fresh.manifest.session, finishedAt: undefined, exitCode: undefined };
+      const manifest = { ...fresh.manifest, session, status: "running" as const, updatedAt: now, startedAt: now,
+        resumes: session, finishedAt: undefined, exitCode: undefined };
       await atomic(path.join(fresh.directory, "manifest.json"), JSON.stringify(manifest));
       started = manifest;
       await appendFile(path.join(fresh.directory, manifest.eventLog), JSON.stringify({
@@ -182,7 +189,7 @@ export class FanoutMessages {
         const { launch } = await import("../fanout/launcher.js");
         return launch({ store: storeRoot(this.env), provider: job.manifest.provider, label: job.manifest.taskLabel,
           reason: job.manifest.reason ?? "Continue worker", model: job.manifest.model ?? "", worktree: job.manifest.worktree,
-          resume: job.manifest.session, prompt: text }, { job: job.directory, manifest: job.manifest });
+          resume: job.manifest.session ?? session, prompt: text }, { job: job.directory, manifest: job.manifest });
       });
       launched = true;
       void run({ ...fresh, manifest }, message.text).then(async code => {
