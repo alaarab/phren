@@ -1,5 +1,5 @@
-import { claudeQuestionResolutions, projectClaudeQuestionResolutions } from "./claude-question-lifecycle.js";
-import { readdir, realpath, type FileHandle } from "node:fs/promises";
+import { claudeQuestionResolutions, NO_QUESTION_RESOLUTIONS, projectClaudeQuestionResolutions } from "./claude-question-lifecycle.js";
+import { open, readdir, realpath, type FileHandle } from "node:fs/promises";
 import { lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
@@ -323,10 +323,73 @@ function projectTranscriptRows(raw: Json, source: Provider): { rows: Json[]; bas
  * per file revision and extended by appends so every page and reader applies
  * the same ambiguity rule. */
 const promptIdentityCounts = new Map<string, { revision: string; lines: number; counts: Map<string, number> }>();
+/** A first count over more than this runs beside the reader instead of before
+ * its page, so opening a conversation does not wait on its whole history. */
+const INLINE_IDENTITY_SCAN_BYTES = 8_388_608;
+const identityScans = new Set<string>();
 
+/** Only a user row carrying a promptId can hold a prompt identity: both keys
+ * appear unescaped in its bytes, so other rows are never parsed. */
+function promptIdentityCandidate(bytes: Buffer): boolean {
+  return bytes.includes('"promptId"') && bytes.includes('"user"');
+}
+
+function countPromptIdentity(counts: Map<string, number>, bytes: Buffer, includeSidechain: boolean, queue: ClaudeQueueState) {
+  if (!promptIdentityCandidate(bytes)) return;
+  try {
+    const original = object(JSON.parse(bytes.toString()));
+    const id = claudePromptIdentity(original, visibleClaudeEvent(original, includeSidechain, queue));
+    if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+  } catch { /* A malformed row cannot make another prompt ambiguous. */ }
+}
+
+function publishPromptIdentities(key: string, revision: string, lines: number, counts: Map<string, number>) {
+  promptIdentityCounts.delete(key);
+  promptIdentityCounts.set(key, { revision, lines, counts });
+  while (promptIdentityCounts.size > 64) promptIdentityCounts.delete(promptIdentityCounts.keys().next().value!);
+}
+
+/** Count a large conversation's prompt identities from its start, reading
+ * forward on a handle of its own outside the index's queue, and publish them
+ * for `revision` once every line before `lines` is counted. Not tied to any
+ * socket: a phone that gives up does not throw the work away. */
+function countPromptIdentitiesInBackground(key: string, own: FileHandle, revision: string, lines: number, size: number, includeSidechain: boolean) {
+  const scan = `${key}\0${revision}`;
+  if (identityScans.has(scan)) { void own.close(); return; }
+  identityScans.add(scan);
+  void (async () => {
+    const counts = new Map<string, number>(), buffer = Buffer.alloc(1_048_576);
+    let position = 0, line = 0, carry: Buffer[] = [], carried = 0;
+    while (position < size) {
+      const { bytesRead } = await own.read(buffer, 0, Math.min(buffer.length, size - position), position);
+      if (!bytesRead) return;
+      let begin = 0;
+      for (let newline = buffer.indexOf(10); newline >= 0 && newline < bytesRead; newline = buffer.indexOf(10, begin)) {
+        const piece = buffer.subarray(begin, newline);
+        // A row longer than the reader's limit is skipped as the reader skips it.
+        if (carried + piece.length <= 67_108_864) countPromptIdentity(counts, carry.length ? Buffer.concat([...carry, piece]) : piece, includeSidechain, {});
+        carry = []; carried = 0; line++; begin = newline + 1;
+      }
+      if (begin < bytesRead) {
+        carried += bytesRead - begin;
+        if (carried <= 67_108_864) carry.push(Buffer.from(buffer.subarray(begin, bytesRead)));
+      }
+      position += bytesRead;
+      // Let the Hook's other work run between blocks.
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const current = promptIdentityCounts.get(key);
+    if (line !== lines || (current?.revision === revision && current.lines >= lines)) return;
+    publishPromptIdentities(key, revision, lines, counts);
+  })().catch(() => { /* The next page asks again. */ })
+    .finally(() => { identityScans.delete(scan); void own.close().catch(() => {}); });
+}
+
+/** Prompt ids on several eligible user rows, or undefined while a large
+ * conversation's first count is still running: then none is known unique. */
 export async function ambiguousPromptIdentities(file: string, handle: FileHandle,
-  index: { revision: string; lines: number; rows: (handle: FileHandle, before: number, after: number, signal?: AbortSignal) => AsyncIterable<{ line: number; bytes?: Buffer }> },
-  source: Provider, includeSidechain: boolean, signal?: AbortSignal): Promise<Set<string>> {
+  index: { revision: string; lines: number; size?: number; rows: (handle: FileHandle, before: number, after: number, signal?: AbortSignal) => AsyncIterable<{ line: number; bytes?: Buffer }> },
+  source: Provider, includeSidechain: boolean, signal?: AbortSignal): Promise<Set<string> | undefined> {
   if (source !== "claude") return new Set();
   const key = `${file}\0${source}\0${includeSidechain ? 1 : 0}`;
   const current = promptIdentityCounts.get(key);
@@ -337,6 +400,15 @@ export async function ambiguousPromptIdentities(file: string, handle: FileHandle
     return ids;
   };
   if (!reset && current && current.lines === index.lines) return ambiguous(current.counts);
+  if (reset && (index.size ?? 0) > INLINE_IDENTITY_SCAN_BYTES) {
+    // Open the handle while the index still holds this file, so the count
+    // reads the same file the revision describes.
+    const own = await open(file, "r");
+    const [mine, theirs] = await Promise.all([own.stat(), handle.stat()]).catch(() => [undefined, undefined]);
+    if (!mine || !theirs || mine.ino !== theirs.ino || mine.dev !== theirs.dev) { await own.close(); return undefined; }
+    countPromptIdentitiesInBackground(key, own, index.revision, index.lines, index.size!, includeSidechain);
+    return undefined;
+  }
   // Work on a private copy. Nothing is published until the whole scan succeeds,
   // so an aborted or failed read leaves the previous counts and position intact.
   const counts = new Map<string, number>(reset || !current ? [] : current.counts), start = reset || !current ? 0 : current.lines;
@@ -344,17 +416,10 @@ export async function ambiguousPromptIdentities(file: string, handle: FileHandle
     const queue: ClaudeQueueState = {};
     for await (const row of index.rows(handle, index.lines, start, signal)) {
       signal?.throwIfAborted();
-      if (!row.bytes) continue;
-      try {
-        const original = object(JSON.parse(row.bytes.toString()));
-        const id = claudePromptIdentity(original, visibleClaudeEvent(original, includeSidechain, queue));
-        if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
-      } catch { /* A malformed row cannot make another prompt ambiguous. */ }
+      if (row.bytes) countPromptIdentity(counts, row.bytes, includeSidechain, queue);
     }
   }
-  promptIdentityCounts.delete(key);
-  promptIdentityCounts.set(key, { revision: index.revision, lines: index.lines, counts });
-  while (promptIdentityCounts.size > 64) promptIdentityCounts.delete(promptIdentityCounts.keys().next().value!);
+  publishPromptIdentities(key, index.revision, index.lines, counts);
   return ambiguous(counts);
 }
 
@@ -445,8 +510,8 @@ export class TranscriptReader {
   }
   private async readPage(before?: number, afterLine?: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean }> {
     const resolvedQuestions = this.source === "claude" && !this.includeSidechain
-      ? await claudeQuestionResolutions(this.file, this.questionBoundary, signal) : new Set<string>();
-    const identities = JSON.stringify([...resolvedQuestions]);
+      ? await claudeQuestionResolutions(this.file, this.questionBoundary, signal) : NO_QUESTION_RESOLUTIONS;
+    const identities = JSON.stringify([...resolvedQuestions.resolved]);
     if (identities !== this.resolvedQuestionIds) {
       // A question can resolve without a transcript append (Stop/owner hook).
       // Replace the tail so a client that already saw its call sees its resolution.
@@ -527,7 +592,7 @@ export class TranscriptReader {
               // write or patch) keeps it; the shell lookup only fills in the rest.
               if (Object.keys(attached).length) raw = { ...raw, phren_changes: { ...attached, ...object(raw.phren_changes) } };
             }
-            if (this.source === "claude") raw = projectClaudeQuestionResolutions(raw, resolvedQuestions);
+            if (this.source === "claude") raw = projectClaudeQuestionResolutions(raw, resolvedQuestions, row.line);
             const projected = projectTranscriptRows(raw, this.source);
             rows = this.imageLine === row.line ? projected.rows : projected.rows.map(r => chatFrame(r, this.source));
             if (projected.base) rewriteProjectedOutput(entries, projected.base);
@@ -583,7 +648,10 @@ export class TranscriptReader {
       // A cursor resume must also invalidate identities retained by the phone,
       // even when the resumed page contains no prompt rows at all.
       if (resuming || entries.some(entry => entry.promptEntryId)) {
-        this.ambiguous = await ambiguousPromptIdentities(this.file, handle, index, this.source, this.includeSidechain, signal);
+        // Until a large conversation's first count is done, no identity on the
+        // page is known to be unique, so none is claimed yet.
+        this.ambiguous = await ambiguousPromptIdentities(this.file, handle, index, this.source, this.includeSidechain, signal)
+          ?? new Set(entries.flatMap(entry => entry.promptEntryId ? [entry.promptEntryId] : []));
         for (const entry of entries) if (entry.promptEntryId && this.ambiguous.has(entry.promptEntryId)) delete entry.promptEntryId;
       } else if (reset) this.ambiguous.clear();
       // Only a completed read (including the fallible identity scan) advances

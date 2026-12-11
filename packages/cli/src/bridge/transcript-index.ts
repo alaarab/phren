@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto";
 import { BridgeError } from "./protocol.js";
 
 const BLOCK = 65_536;
+// Counting lines reads the whole file once; large reads keep that to a few
+// hundred calls for a conversation of hundreds of megabytes.
+const SCAN_BLOCK = 1_048_576;
 const CHECKPOINT_BYTES = 524_288;
 const MAX_ROW_BYTES = 67_108_864;
 interface Position { line: number; offset: number }
@@ -21,6 +24,8 @@ class TranscriptIndex {
   private tail: Promise<unknown> = Promise.resolve();
 
   constructor(readonly file: string) {}
+  /** Bytes up to the end of the last complete line. */
+  get size(): number { return this.complete; }
 
   use<T>(read: (handle: FileHandle, index: TranscriptIndex) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const task = this.tail.then(async () => {
@@ -42,10 +47,10 @@ class TranscriptIndex {
       this.checkpoints = [{ line: 0, offset: 0 }];
     }
     this.modified = meta.mtimeMs;
-    const buffer = Buffer.alloc(BLOCK);
+    const buffer = Buffer.alloc(Math.min(SCAN_BLOCK, Math.max(1, meta.size - this.scanned)));
     while (this.scanned < meta.size) {
       signal?.throwIfAborted();
-      const { bytesRead } = await handle.read(buffer, 0, Math.min(BLOCK, meta.size - this.scanned), this.scanned);
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, meta.size - this.scanned), this.scanned);
       if (!bytesRead) throw new BridgeError(409, "The transcript changed while loading. Refresh the conversation.");
       for (let newline = buffer.indexOf(10); newline >= 0 && newline < bytesRead; newline = buffer.indexOf(10, newline + 1)) {
         this.lines++; this.complete = this.scanned + newline + 1;

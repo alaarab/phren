@@ -3,17 +3,21 @@ import { withTranscriptIndex } from "./transcript-index.js";
 import { visibleClaudeEvent } from "./transcript-claude.js";
 
 interface Ask { id: string; assistant: string; at: number }
-interface State { revision: string; lines: number; pending: Map<string, Ask>; resolved: Set<string> }
+interface State { revision: string; lines: number; floor: number; pending: Map<string, Ask>; resolved: Set<string> }
+/** Questions the conversation has left: `resolved` names those in the rows
+ * scanned, and every question on a line below `floor` is resolved too. */
+export interface QuestionResolutions { resolved: ReadonlySet<string>; floor: number }
+export const NO_QUESTION_RESOLUTIONS: QuestionResolutions = { resolved: new Set(), floor: 0 };
 const states = new Map<string, State>();
 
 /** Reconcile synchronous Claude questions from the conversation's own records.
  * Async Codex questions have a different lifetime and never enter this path. */
-export async function claudeQuestionResolutions(file: string, boundary?: number, signal?: AbortSignal): Promise<ReadonlySet<string>> {
+export async function claudeQuestionResolutions(file: string, boundary?: number, signal?: AbortSignal): Promise<QuestionResolutions> {
   return withTranscriptIndex(file, async (handle, index) => {
     const cached = states.get(file);
     const current = cached?.revision === index.revision && cached.lines <= index.lines ? cached : undefined;
-    if (current?.lines === index.lines && (boundary === undefined || ![...current.pending.values()].some(ask => ask.at <= boundary))) return current.resolved;
-    const state: State = { revision: index.revision, lines: index.lines,
+    if (current?.lines === index.lines && (boundary === undefined || ![...current.pending.values()].some(ask => ask.at <= boundary))) return current;
+    const state: State = { revision: index.revision, lines: index.lines, floor: current?.floor ?? 0,
       pending: new Map(current?.pending), resolved: new Set(current?.resolved) };
     const resolve = (id: string) => { state.pending.delete(id); state.resolved.add(id); };
     // Scan newest first with only two newer assistant identities. Once both
@@ -47,6 +51,10 @@ export async function claudeQuestionResolutions(file: string, boundary?: number,
         if (visible.type === "user" && (typeof message.content === "string"
           || blocks.some(block => ["text", "image"].includes(String(block.type)))) && !blocks.some(block => block.type === "tool_result")) owner = true;
       } catch { /* Partial/malformed records say nothing. */ }
+      // Past an owner turn or two assistant identities, every older question
+      // has been left. A first scan stops there instead of parsing the whole
+      // conversation, and records the line as the floor below which all are resolved.
+      if (!current && (owner || assistants.size === 2)) { state.floor = row.line; break; }
     }
     for (const ask of state.pending.values()) if (movedOn(ask)) resolve(ask.id);
     for (const [id, ask] of added) if (!state.resolved.has(id)) state.pending.set(id, ask);
@@ -55,17 +63,17 @@ export async function claudeQuestionResolutions(file: string, boundary?: number,
     }
     states.delete(file); states.set(file, state);
     while (states.size > 32) states.delete(states.keys().next().value!);
-    return state.resolved;
+    return state;
   }, signal);
 }
 
 /** An explicit resolution, never an invented answer. Keep it with the original
  * question's stable row so backlog, reconnects and pagination agree. Existing
  * clients already understand identity-matched tool_result blocks. */
-export function projectClaudeQuestionResolutions(raw: Json, resolved: ReadonlySet<string>): Json {
+export function projectClaudeQuestionResolutions(raw: Json, { resolved, floor }: QuestionResolutions, line: number): Json {
   const message = object(raw.message), blocks = objects(message.content);
   const results = blocks.filter(block => block.type === "tool_use" && block.name === "AskUserQuestion"
-    && typeof block.id === "string" && resolved.has(block.id)).map(block => ({ type: "tool_result", tool_use_id: block.id,
+    && typeof block.id === "string" && (line < floor || resolved.has(block.id))).map(block => ({ type: "tool_result", tool_use_id: block.id,
       is_error: true, content: "This question is no longer pending.", phren_resolution: true }));
   return results.length ? { ...raw, message: { ...message, content: [...blocks, ...results] } } : raw;
 }
