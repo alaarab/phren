@@ -49,6 +49,37 @@ describe("durable Hook hand-off queue", () => {
     expect(await q.withdraw("handoff-0003", target, "late")).toBe("uncertain");
     expect(await q.status("handoff-0003", target)).toMatchObject({ state: "uncertain" });
   });
+  it("confirms an uncertain Codex hand-off at its cursor before closing, even after a long turn without hooks", async () => {
+    const codex = { ...target, source: "codex" as const, session: "01a10831-4b62-7000-8000-000000000001" };
+    const sessions = path.join(root, "codex", "sessions", "2026", "10", "28");
+    const { mkdir, appendFile } = await import("node:fs/promises");
+    await mkdir(sessions, { recursive: true });
+    vi.stubEnv("CODEX_HOME", path.join(root, "codex"));
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(root, "bridge"));
+    try {
+      const rollout = path.join(sessions, `rollout-2026-10-28T12-00-00-${codex.session}.jsonl`);
+      const input = (text: string) => JSON.stringify({ type: "response_item", timestamp: new Date().toISOString(),
+        payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } }) + "\n";
+      await writeFile(rollout, input(message().text));
+      const deliveries = new PromptDeliveries();
+      pane.agent_status = "done";
+      const q = new HandOffQueue({ root, validate, send: async (where, text, id, typing) => {
+        await typing();
+        await deliveries.expect(where, text, 1, undefined, id, "term1");
+        deliveries.queue(id, where);
+        return { deliveryUncertain: true };
+      }, delivery: (where, id) => deliveries.status(id, where),
+      confirmCodex: (where, id, terminal) => deliveries.confirmCodexHandOff(where, id, terminal) });
+      const close = vi.fn(async () => ({ closed: true }));
+      await q.enqueue({ ...message(), target: codex });
+      await appendFile(rollout, input("different"));
+      expect(await q.whenNoPending(codex, close)).toMatchObject({ closed: false });
+      expect(close).not.toHaveBeenCalled();
+      await appendFile(rollout, input(message().text) + "x".repeat(600_000));
+      expect(await q.whenNoPending(codex, close)).toMatchObject({ closed: true });
+      expect(await q.status(message().deliveryId, codex)).toMatchObject({ state: "delivered" });
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("holds concurrent enqueues until closure finishes and refuses closing with queued work", async () => {
     const q = queue(), closed = vi.fn(async () => ({ closed: true }));
     await q.enqueue(message()); expect(await q.whenNoPending(target, closed)).toMatchObject({ closed: false });

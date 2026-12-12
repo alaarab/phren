@@ -194,6 +194,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     notify: (target, text, deliveryId, computer) => handOff({ computer, target, text, deliveryId }, { notifySender: false, bypassConductor: true }),
     send: sendPrompt,
     delivery: (target, deliveryId) => agentHooks.deliveries.status(deliveryId, target),
+    confirmCodex: (target, id, terminal) => agentHooks.deliveries.confirmCodexHandOff(target, id, terminal),
     inFlight: target => agentHooks.deliveries.holding(target),
     held: (target, deliveryId) => agentHooks.deliveries.held(deliveryId, target),
     ready: (target, pane) => takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target)),
