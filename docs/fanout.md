@@ -135,7 +135,7 @@ tighten it in budget.yaml, for example
 ```yaml
 machines:
   mac: { lightOnly: true }
-  Alas-MacBook-Pro.local: { lightOnly: true }
+  laptop.local: { lightOnly: true }
   builder: { workers: 6, heavySlots: 2, minFreeGB: 8, maxLoadPerCore: 1.2 }
 ```
 
