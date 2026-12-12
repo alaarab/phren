@@ -1,4 +1,5 @@
-import { pressureReason, readBudget, type Pressure } from "./budget.js";
+import { readWorkerBudget } from "./worker-cap.js";
+import { pressureReason, type Pressure } from "./budget.js";
 import { poolStatus, priorityName, slotsRoot, type Ticket } from "./slots.js";
 
 /** One pool as the phone shows it: its slots, what runs and what waits, oldest first. */
@@ -39,7 +40,7 @@ function view(tickets: Ticket[], slots: number, now: number): PoolView {
 }
 
 export function agentBudget(pressure: Pressure, now = Date.now(), root = slotsRoot(), env: NodeJS.ProcessEnv = process.env): AgentBudget {
-  const budget = readBudget(pressure.totalBytes, env);
+  const budget = readWorkerBudget(pressure.totalBytes, env);
   const overBudget = pressureReason(pressure, budget);
   return {
     ...(budget.lightOnly ? { lightOnly: true } : {}),

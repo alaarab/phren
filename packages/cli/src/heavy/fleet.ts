@@ -1,3 +1,4 @@
+import { workerCap } from "../fanout/picker.js";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
@@ -12,7 +13,7 @@ interface FleetRow { derived?: boolean; name: string; local: boolean; online: bo
 function derivedBudget(totalBytes: number) {
   const budget = defaultBudget(totalBytes);
   const empty = (slots: number) => ({ slots, running: 0, waiting: 0 });
-  return { ...budget, workers: empty(budget.workers), heavy: empty(budget.heavySlots), overBudget: undefined };
+  return { ...budget, workers: empty(workerCap({}, budget.workers, false)), heavy: empty(budget.heavySlots), overBudget: undefined };
 }
 
 export function fleetRows(computers: ComputerReport[], config = budgetConfig()): FleetRow[] {

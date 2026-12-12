@@ -130,9 +130,12 @@ worker slot. Only heavy jobs need a heavy slot. Check
 `phren heavy status --fleet [--json]` for both pools and offline hosts.
 
 Fleet status and placement use the worker and heavy slots from each computer's
-own `phren heavy status`. Fanout still enforces its separate `computerCap` when
-launching agents. If a Hook omits its budget, the row says `(derived)` and uses
-memory-based estimates with no known running or queued jobs.
+own `phren heavy status`. An explicit worker count in `budget.yaml` or
+`PHREN_FANOUT_WORKERS` replaces the memory estimate and its default limit of
+six. An explicit `computerCap` in the store's `.config/fanout.yaml` limits
+either count. For example, 20 workers with a cap of 8 gives 8 slots.
+If a Hook omits its budget, the row says `(derived)` and uses memory-based
+estimates with no known running or queued jobs.
 
 The sender's `machines` entries in `budget.yaml` can restrict load, memory
 and job type. Positive slot limits apply only to derived estimates. Set

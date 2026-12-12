@@ -4,7 +4,7 @@ import type { Provider } from "./adapters/types.js";
 export const candidateSchema = z.object({ provider: z.enum(["codex", "opencode", "claude"]), model: z.string().min(1).max(200) });
 export const policySchema = z.object({
   threshold: z.number().min(1).max(100).default(80),
-  computerCap: z.number().int().positive().default(6),
+  computerCap: z.number().int().positive().optional(),
   providerCap: z.record(z.string(), z.number().int().positive()).default({ codex: 3, claude: 2, "opencode-go": 4 }),
   swiftBuildCap: z.number().int().min(1).max(2).default(2),
   tiers: z.object({ narrow: z.array(candidateSchema).min(1), wide: z.array(candidateSchema).min(1), review: z.array(candidateSchema).min(1) }),
@@ -21,10 +21,16 @@ export const defaultPolicy = policySchema.parse({ tiers: {
 export function providerKey(candidate: { provider: Provider; model?: string }): string {
   return candidate.provider === "opencode" ? candidate.model?.split("/")[0] ?? "opencode" : candidate.provider;
 }
-export function pick(options: { policy: Policy; tier: Tier; usage: AccountUsage[]; errors: ProviderError[];
+// Keep omission distinct from a configured cap, even when the latter is six.
+export function workerCap(policy: Pick<Policy, "computerCap">, workers: number, explicitWorkers: boolean) {
+  return Math.min(workers, policy.computerCap ?? (explicitWorkers ? Infinity : 6));
+}
+
+export function pick(options: { policy: Policy; workerBudget?: { workers: number; explicitWorkers: boolean }; tier: Tier; usage: AccountUsage[]; errors: ProviderError[];
   running: { provider: Provider; model?: string }[]; swiftBuilds: number; needsSwift: boolean; now?: number; override?: Partial<Candidate> }): Candidate & { reason: string } {
   const { policy, running } = options, now = options.now ?? Date.now();
-  if (running.length >= policy.computerCap) throw new Error("Computer concurrency cap reached.");
+  const { workers = Infinity, explicitWorkers = false } = options.workerBudget ?? {};
+  if (running.length >= workerCap(policy, workers, explicitWorkers)) throw new Error("Computer concurrency cap reached.");
   if (options.needsSwift && options.swiftBuilds >= policy.swiftBuildCap) throw new Error("Swift build cap reached (2).");
   const override = options.override;
   const candidates = override?.provider && override.model ? [candidateSchema.parse(override)]

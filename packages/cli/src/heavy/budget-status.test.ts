@@ -40,3 +40,35 @@ describe("agentBudget", () => {
     expect(got.overBudget).toMatch(/memory available, under the .* floor; load 40.0 on 16 cores/);
   });
 });
+
+describe("worker capacity across the Hook and fanout picker", () => {
+  it.each([
+    ["workers: 20", "", 20],
+    ["workers: 20", "computerCap: 8", 8],
+    ["workers: 20", "computerCap: 6", 6],
+    ["workers: 20", "threshold: 70", 20],
+    ["workers: 4", "computerCap: 8", 4],
+    ["", "", 6],
+  ] as const)("applies budget %s and policy %s as %i slots", async (config, policyText, expected) => {
+    const { readBudgetSettings } = await import("./budget.js");
+    const { readFanoutPolicy } = await import("./worker-cap.js");
+    const { pick } = await import("../fanout/picker.js");
+    const dir = root();
+    mkdirSync(path.join(dir, "phren"));
+    mkdirSync(path.join(dir, ".config"));
+    if (config) writeFileSync(path.join(dir, "phren/budget.yaml"), config);
+    if (policyText) writeFileSync(path.join(dir, ".config/fanout.yaml"), policyText);
+    const env = { PHREN_PATH: dir, XDG_CONFIG_HOME: dir };
+    const totalBytes = 112 * GB;
+    const view = agentBudget({ totalBytes, load1: 1, cores: 8 }, Date.now(), dir, env);
+    expect(view.workers.slots).toBe(expected);
+
+    const { budget, explicitWorkers } = readBudgetSettings(totalBytes, env);
+    const policy = readFanoutPolicy(dir);
+    const admit = (count: number) => pick({ policy, workerBudget: { workers: budget.workers, explicitWorkers },
+      tier: "narrow", usage: [], errors: [], swiftBuilds: 0, needsSwift: false,
+      running: Array(count).fill({ provider: "claude" }) });
+    expect(admit(expected - 1).provider).toBe("opencode");
+    expect(() => admit(expected)).toThrow("Computer concurrency cap reached");
+  });
+});

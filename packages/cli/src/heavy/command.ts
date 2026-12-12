@@ -1,3 +1,4 @@
+import { readWorkerBudget } from "./worker-cap.js";
 import { monitorIdle } from "./idle.js";
 import { spawn } from "node:child_process";
 import { budgetFile, describePressure, readBudget, readPressure } from "./budget.js";
@@ -29,7 +30,7 @@ export async function runHeavy(args: string[]): Promise<number> {
   }
   const priority = (flags.priority ?? process.env.PHREN_HEAVY_PRIORITY ?? "normal") as PriorityName;
   if (!(priority in PRIORITIES)) throw new Error("Choose priority release, normal or low.");
-  const pressure = await readPressure(), budget = readBudget(pressure.totalBytes);
+  const pressure = await readPressure(), budget = anywhere || process.env.PHREN_FLEET_TICKET ? readWorkerBudget(pressure.totalBytes) : readBudget(pressure.totalBytes);
   const pool = flags.pool ?? "heavy";
   const slots = flags.slots ? Number(flags.slots) : pool === "workers" ? budget.workers : budget.heavySlots;
   if (!Number.isInteger(slots) || slots < (anywhere && !flags.slots ? 0 : 1) || slots > 64) throw new Error("--slots takes a whole number from 1 to 64.");
@@ -85,7 +86,7 @@ export async function runHeavy(args: string[]): Promise<number> {
 async function status(args: string[]): Promise<number> {
   if (args.some(arg => arg !== "--json" && arg !== "--fleet")) throw new Error(USAGE);
   if (args.includes("--fleet")) return (await import("./fleet.js")).fleetStatus(args.includes("--json"));
-  const pressure = await readPressure(), budget = readBudget(pressure.totalBytes), now = Date.now();
+  const pressure = await readPressure(), budget = readWorkerBudget(pressure.totalBytes), now = Date.now();
   const report = { pressure, budget, budgetFile: budgetFile(),
     pools: pools().map(pool => ({ pool, tickets: poolStatus(pool) })) };
   if (args.includes("--json")) { console.log(JSON.stringify(report, null, 2)); return 0; }
