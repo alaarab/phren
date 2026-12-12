@@ -1078,7 +1078,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         const executeConductor: ConductorExecutor = async (action, payload, origin, remote = false) => {
           if (action === "dispatch") return dispatches!.dispatch(payload, { server: origin.server, workspace: origin.workspace, tab: origin.tab, pane: origin.pane });
           if (action === "hand_off") return handOff(payload, { bypassConductor: true });
-          if (action === "returns") return { returns: await ctx.returns!.take(!remote) };
+          if (action === "returns") return { returns: await ctx.returns!.take(!remote, origin) };
           if (action === "approve") {
             const parsed = z.object({ id: z.string().uuid(), decision: z.enum(approvalDecisions), actionId: z.string().min(1).max(200) }).strict().parse(payload);
             await ctx.returns!.answerApproval(parsed.id, parsed.decision, parsed.actionId, origin); return { ok: true };
@@ -1319,7 +1319,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           if (request.headers?.["x-phren-origin"] === "peer") throw new BridgeError(403, "Peer conductor operations require the authenticated generation-scoped routes.");
           result = { returns: await ctx.returns!.take(false) };
         } else if (url.pathname === "/v1/dispatch/returns") {
-          result = await conductorCall("returns", {}, data.origin, async () => ({ returns: await ctx.returns!.take() }));
+          const origin = originPaneSchema.optional().parse(data.origin);
+          result = await conductorCall("returns", {}, origin, async () => ({ returns: await ctx.returns!.take(true, origin) }));
         } else if (url.pathname === "/v1/dispatch/approve") {
           const body = z.object({ id: z.string().uuid(), decision: z.enum(approvalDecisions), actionId: z.string().min(1).max(200), origin: originPaneSchema.optional() }).strict().parse(data);
           const { origin, ...answer } = body;

@@ -111,7 +111,7 @@ describe("the returns route's peek", () => {
     expect((await post("/v1/dispatch/returns?peek=1", { take })).body).toEqual({ returns: [row({ consumed: false })] });
     expect(take).toHaveBeenLastCalledWith(false);
     expect((await post("/v1/dispatch/returns", { take })).body).toEqual({ returns: [row({ consumed: true })] });
-    expect(take).toHaveBeenLastCalledWith();
+    expect(take).toHaveBeenLastCalledWith(true, undefined);
   });
 
   it("refuses a peer's peek, as it refuses a peer's take", async () => {

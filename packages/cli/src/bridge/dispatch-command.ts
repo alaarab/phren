@@ -119,7 +119,7 @@ export async function readPromptFile(file: string, stdin: Readable = process.std
 /** The dispatch form's argv, prompt file/stdin and defaults, without reaching a Hook. */
 export async function dispatchInputFromArgs(args: string[], stdin: Readable = process.stdin): Promise<DispatchInput> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
-    "keep-open": { type: "boolean" },
+    "no-notify": { type: "boolean" }, "keep-open": { type: "boolean" },
     harness: { type: "string", default: "codex" }, model: { type: "string" }, effort: { type: "string" }, account: { type: "string" }, "permission-mode": { type: "string" },
     prompt: { type: "string" }, "prompt-file": { type: "string" }, label: { type: "string" }, issue: { type: "string" }, "idempotency-key": { type: "string" },
     worktree: { type: "boolean" }, branch: { type: "string" },
@@ -146,9 +146,9 @@ export async function dispatchInputFromArgs(args: string[], stdin: Readable = pr
     server: values["parent-server"], workspace: values["parent-workspace"], tab: values["parent-tab"], pane: values["parent-pane"],
     source: values["parent-provider"], session: values["parent-session"],
   } : undefined;
-  const { "permission-mode": permissionMode, "keep-open": keepOpen, prompt: _prompt, "prompt-file": _promptFile, "idempotency-key": _key, worktree, branch, ...rest } = values;
+  const { "permission-mode": permissionMode, "keep-open": keepOpen, "no-notify": silent, prompt: _prompt, "prompt-file": _promptFile, "idempotency-key": _key, worktree, branch, ...rest } = values;
   const ordinary = { ...Object.fromEntries(Object.entries(rest).filter(([name]) => !name.startsWith("parent-"))),
-    ...(permissionMode !== undefined ? { permissionMode } : {}), ...(keepOpen ? { closeOnFinish: false } : {}),
+    ...(permissionMode !== undefined ? { permissionMode } : {}), ...(silent ? { notify: false } : {}), ...(keepOpen ? { closeOnFinish: false } : {}),
     ...(worktree ? { worktree: true } : {}), ...(branch !== undefined ? { branch } : {}), ...(key !== undefined ? { idempotencyKey: key } : {}) };
   const parsed = dispatchSchema.safeParse({ computer, project, prompt, ...(label !== undefined ? { label } : {}), ...ordinary,
     ...(parent ? { parent, parentTarget } : {}) });

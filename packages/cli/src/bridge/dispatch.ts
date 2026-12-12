@@ -56,6 +56,7 @@ const dispatchMetadataSchema = z.object({
     .describe("Caller-supplied key (1 to 200 characters of letters, digits and : . _ @ / -). The Hook returns the dispatch this key already started instead of starting another, for 30 days. Dispatches with a key run in their harness's standard permission mode."),
   worktree: z.boolean().optional().describe("Start the worker in a fresh git worktree of the project's checkout, on a new branch. Never reused."),
   branch: worktreeBranch.optional().describe("Branch for the worktree; defaults to agent/<key-slug or dispatch id>. Needs worktree."),
+  notify: z.boolean().optional().describe("Send return notices to this dispatch's origin. Defaults to true."),
   closeOnFinish: z.boolean().optional().describe("Close the finished worker pane after its done return is read. Defaults to true; false keeps it open."),
   integrator: integratorSchema.optional().describe("Forward structured PR reports to this integrator, overriding the Hook default."),
   parent: dispatchParentSchema.optional().describe("Explicit local conversation parent for work-tree attachment."),

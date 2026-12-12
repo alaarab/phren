@@ -162,7 +162,7 @@ export class AccountFailover {
       ...(issue ? { issue } : {}),
       ...(receipt.model ? { model: receipt.model } : {}), ...(receipt.effort ? { effort: receipt.effort } : {}),
       ...(receipt.permissionMode ? { permissionMode: receipt.permissionMode } : {}), ...(receipt.releaseActions ? { releaseActions: receipt.releaseActions } : {}),
-      ...(receipt.closeOnFinish !== undefined ? { closeOnFinish: receipt.closeOnFinish } : {}), ...(receipt.integrator ? { integrator: receipt.integrator } : {}),
+      ...(receipt.notify === false ? { notify: false } : {}), ...(receipt.closeOnFinish !== undefined ? { closeOnFinish: receipt.closeOnFinish } : {}), ...(receipt.integrator ? { integrator: receipt.integrator } : {}),
     }, origin, receipt.id);
     const id = typeof result.id === "string" ? result.id : undefined;
     if (result.state === "failed" || !id) {

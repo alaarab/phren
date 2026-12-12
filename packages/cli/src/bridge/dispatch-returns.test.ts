@@ -308,7 +308,7 @@ describe("recording transitions", () => {
 
   it("writes one plain line per notice", () => {
     const done = receipt(); observe(done, { state: "working" }, 1); observe(done, { state: "done", completed: true, reply: "**Parser checks done**, tests passed.\nDetails follow." }, 2);
-    expect(noticeLine([done])).toBe(`Return: Devbox parser checks done, Parser checks done, tests passed. (dispatch ${done.id}). Call dispatch_returns.`);
+    expect(noticeLine([done])).toBe(`Return: Devbox parser checks done, Parser checks done, tests passed. Pane w1P:p2 (dispatch ${done.id}). Call dispatch_returns.`);
     const gone = receipt({ id: "40000000-0000-4000-8000-000000000002", computer: "Desk", label: "nav checks" }); observe(gone, { state: "gone" }, 3);
     const line = noticeLine([done, gone]);
     expect(line).toMatch(/^Returns: 2 dispatches \(Devbox parser checks done, .*; Desk nav checks gone\)\. Call dispatch_returns\.$/);
@@ -403,6 +403,31 @@ describe("the dispatching Hook's returns loop", () => {
       return agent.success ? { agent: agent.data, terminal: String(pane!.terminal_id) } : undefined;
     } });
   const loop = () => new DispatchReturns({ snapshot: async () => local, identity: recordedIdentity, deliver, now: () => clock });
+  it("keeps silent dispatches readable without notifying the origin", async () => {
+    remote = herdrSnapshot();
+    finalTurn = { completed: true, lastAssistant: "Passed." };
+    await service().dispatch({ ...brief, notify: false }, conductorPane);
+    const returns = loop();
+    await returns.tick();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(await returns.take(false)).toMatchObject([{ state: "done" }]);
+  });
+
+  it("another lead cannot drain this origin's notice before it becomes idle", async () => {
+    local = herdrSnapshot({ [conductorPane.pane]: "working" });
+    remote = herdrSnapshot();
+    finalTurn = { completed: true, lastAssistant: "Passed." };
+    await service().dispatch(brief, conductorPane);
+    const returns = loop();
+    await returns.tick();
+    expect(await returns.take(true, workingTarget)).toEqual([]);
+    local = herdrSnapshot();
+    await returns.notify();
+    await returns.notify();
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(deliver.mock.calls[0][1]).toContain("Pane w1P:p2");
+    expect(await returns.take(true, conductorPane)).toMatchObject([{ state: "done" }]);
+  });
 
   it("carries the background work the worker waited on through the receipt file into the return", async () => {
     remote = herdrSnapshot();
@@ -416,7 +441,7 @@ describe("the dispatching Hook's returns loop", () => {
     await returns.tick();
     const [saved] = await dispatchStatus();
     expect(saved.returned).toMatchObject({ state: "done", waited: 5 });
-    expect(deliver).toHaveBeenCalledWith(expect.anything(), `Return: Devbox parser checks done (after 5 background tasks finished), Gate passed. (dispatch ${placed.id}). Call dispatch_returns.`, expect.any(String));
+    expect(deliver).toHaveBeenCalledWith(expect.anything(), `Return: Devbox parser checks done (after 5 background tasks finished), Gate passed. Pane w1P:p2 (dispatch ${placed.id}). Call dispatch_returns.`, expect.any(String));
   });
 
   it("ends dispatch wait with watch expiry when a parked worker finishes at the cutoff", async () => {
@@ -486,7 +511,7 @@ describe("the dispatching Hook's returns loop", () => {
     await returns.tick();
     expect(deliver).toHaveBeenCalledTimes(1);
     expect(deliver).toHaveBeenCalledWith({ ...conductorPane, source: "claude", session: "00000002-1111-4111-8111-111111111111" },
-      `Return: Devbox parser checks done, Parser checks done, tests passed. (dispatch ${placed.id}). Call dispatch_returns.`, expect.stringMatching(/^notice-[a-f0-9]{32}$/));
+      `Return: Devbox parser checks done, Parser checks done, tests passed. Pane w1P:p2 (dispatch ${placed.id}). Call dispatch_returns.`, expect.stringMatching(/^notice-[a-f0-9]{32}$/));
     expect((await dispatchStatus())[0].returned).toMatchObject({ state: "done", read: false, notifiedAt: expect.any(String) });
 
     clock += POLL_MS;

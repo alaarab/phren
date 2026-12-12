@@ -638,7 +638,8 @@ export function noticeLine(receipts: readonly Receipt[]): string {
     const tasks = (count: number) => `${count} background task${count === 1 ? "" : "s"}`;
     const left = returned.background ? ` (${tasks(returned.background)} still running)` : returned.waited ? ` (after ${tasks(returned.waited)} finished)` : "";
     const how = asking ? "needs approval" : returned.state === "waiting" ? `waiting on ${waitedOn[returned.waitingOn ?? "other"]}` : word[returned.state];
-    return `${clean(receipt.computer, 60)} ${clean(receipt.label, 80)} ${how}${left}${excerpt ? `, ${excerpt}` : ""}`;
+    const pane = receipt.target && ["done", "failed", "needs-you"].includes(returned.state) ? `. Pane ${clean(receipt.target.pane, 80)}` : "";
+    return `${clean(receipt.computer, 60)} ${clean(receipt.label, 80)} ${how}${left}${excerpt ? `, ${pane ? excerpt.replace(/\.$/, "") : excerpt}` : ""}${pane}`;
   };
   if (receipts.length === 1) {
     const [only] = receipts;
@@ -816,7 +817,7 @@ export class DispatchReturns {
     this.freshSnapshots = options.freshSnapshots ?? freshSnapshots;
     this.identity = options.identity ?? ((server, pane) => paneIdentity(server, pane));
     this.takesPrompt = options.takesPrompt ?? ((target, pane) => takesPrompt(target.server, pane, target.session));
-    this.deliver = options.deliver ?? ((target, text, deliveryId) => handOff({ target, text }, { deliveryId, bypassConductor: true }));
+    this.deliver = options.deliver ?? ((target, text, deliveryId) => handOff({ target, text }, { deliveryId, notifySender: false, bypassConductor: true }));
     this.localArrival = options.localArrival ?? briefArrival;
     this.now = options.now ?? Date.now;
     this.grant = options.findGrant ?? findGrant;
@@ -1026,7 +1027,7 @@ export class DispatchReturns {
   /** Type one line into each idle dispatching agent that has returns it was
    * not told about. A pane still working is tried again on the next tick. */
   async notify(): Promise<void> {
-    const waiting = (await dispatchStatus()).filter(receipt => receipt.origin && receipt.returned && !receipt.returned.read && !receipt.returned.notifiedAt);
+    const waiting = (await dispatchStatus()).filter(receipt => receipt.notify !== false && receipt.origin && receipt.returned && !receipt.returned.read && !receipt.returned.notifiedAt);
     let busy = false;
     const byOrigin = new Map<string, Receipt[]>();
     for (const receipt of waiting) byOrigin.set(originKey(receipt.origin!), [...byOrigin.get(originKey(receipt.origin!)) ?? [], receipt]);
@@ -1234,16 +1235,20 @@ export class DispatchReturns {
     await this.forwardPrs(); await this.cleanup();
   }
 
-  /** Every unread return, oldest first, marked read as it is handed over. */
-  async take(consume = true): Promise<Json[]> {
-    const unread = (await dispatchStatus()).filter(receipt => receipt.returned && !receipt.returned.read)
+  /** An agent must not consume another lead's pending notices. Owner reads
+   * without a pane still see everything, including unowned dispatches. */
+  async take(consume = true, origin?: OriginPane): Promise<Json[]> {
+    const belongs = (receipt: Receipt) => !origin || !receipt.origin ||
+      (receipt.origin.server === origin.server && receipt.origin.workspace === origin.workspace
+        && receipt.origin.tab === origin.tab && receipt.origin.pane === origin.pane);
+    const unread = (await dispatchStatus()).filter(receipt => belongs(receipt) && receipt.returned && !receipt.returned.read)
       .sort((a, b) => a.returned!.at.localeCompare(b.returned!.at));
     if (!consume) return Promise.all(unread.map(issueReturnRow));
     const rows: Json[] = [];
     for (const receipt of unread) {
       let marked = false;
       const current = await updateReceipt(receipt.id, value => {
-        if (!value.returned || value.returned.read) return false;
+        if (!belongs(value) || !value.returned || value.returned.read) return false;
         value.returned.read = true; marked = true;
         if (value.returned.state === "done" && value.closeOnFinish !== false && !value.returned.background && value.returned.turn && !value.closedAt)
           value.closePending = { at: value.returned.at, turn: value.returned.turn };
