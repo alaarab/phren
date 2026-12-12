@@ -375,11 +375,11 @@ describe("the worker's Hook answering from turn events", () => {
     expect(noticeLine([value])).toContain("parser checks needs you, Stopped mid-task: Let me install dependencies.");
     // Nine edited files left where the agent stopped, and no PR reported.
     const uncommitted = vi.fn(async (_directory: string) => 9);
-    record = turn(["UserPromptSubmit"], ["Stop", { reply: "Updated the permission mode.", cwd: "/work/phren-wt" }]);
+    record = turn(["SessionStart"], ["UserPromptSubmit"], ["Stop", { reply: "Updated the permission mode.", cwd: "/work/phren-wt" }]);
     expect(record!.stop!.cwd).toBe("/work/phren-wt");
     const dirty = (await workerStates({ targets: [target] }, { ...readers(), uncommitted })).workers[0];
     expect(dirty).toMatchObject({ state: "done", unfinished: "Stopped with 9 uncommitted files and no PR." });
-    expect(uncommitted).toHaveBeenCalledWith("/work/phren-wt");
+    expect(uncommitted).toHaveBeenCalledWith("/work/phren-wt", Date.parse(record!.startedAt!));
     const left = receipt();
     observe(left, dirty, now);
     expect(left.returned).toMatchObject({ state: "needs-you", question: "Stopped with 9 uncommitted files and no PR." });

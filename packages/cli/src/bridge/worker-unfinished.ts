@@ -91,7 +91,7 @@ export type Uncommitted = number | typeof UNKNOWN | undefined;
  * owner's own (worktree folders, scratch files) and they are not the worker's.
  * Undefined when it is not a repository; UNKNOWN when git does not answer in
  * time or fails otherwise. */
-export async function uncommittedFiles(directory: string, timeoutMs = 3000): Promise<Uncommitted> {
+export async function uncommittedFiles(directory: string, timeoutMs = 3000, startedAt?: number): Promise<Uncommitted> {
   if (!path.isAbsolute(directory)) return undefined;
   countGit("worker-unfinished");
   try {
@@ -99,7 +99,25 @@ export async function uncommittedFiles(directory: string, timeoutMs = 3000): Pro
       timeout: timeoutMs, maxBuffer: 1_048_576, env: nonInteractiveGitEnv({ ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1" }),
     });
     // -z: renames carry their source as a second entry with no status.
-    return stdout.split("\0").filter(entry => /^[ MADRCTU?!]{2} /.test(entry)).length;
+    const rows = stdout.split("\0"), changes: string[] = [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!/^[ MADRCTU?!]{2} /.test(row)) continue;
+      changes.push(row);
+      if (/^[RC]/.test(row)) i++;
+    }
+    // Porcelain paths are repository-relative. Only an ordinary unstaged
+    // edit has a useful file timestamp. Keep staged, deleted and uncertain
+    // changes, and bound stat work on large checkouts.
+    if (!startedAt || !changes.length || changes.length > 128) return changes.length;
+    const root = await checkoutRoot(directory);
+    if (!root) return changes.length;
+    const counts = await Promise.all(changes.map(async row => {
+      if (!row.startsWith(" M ")) return true;
+      const file = await lstat(path.join(root, row.slice(3))).catch(() => undefined);
+      return !file?.isFile() || file.mtimeMs >= startedAt;
+    }));
+    return counts.filter(Boolean).length;
   } catch (error) {
     const failed = error as { code?: unknown; killed?: boolean; stderr?: unknown };
     // Exit 128 naming no repository (or no such folder) is a plain answer, not a slow one.
@@ -113,13 +131,14 @@ const recent = new Map<string, { at: number; files: Promise<Uncommitted> }>();
  * worker on every poll (15 s) for as long as its receipt is watched: a read
  * under a minute old answers. An UNKNOWN read is not kept, so the next poll
  * (and the close recheck) asks git again. */
-export function recentUncommitted(directory: string, now = Date.now(), read: (directory: string) => Promise<Uncommitted> = uncommittedFiles): Promise<Uncommitted> {
-  const hit = recent.get(directory);
+export function recentUncommitted(directory: string, now = Date.now(), read: (directory: string) => Promise<Uncommitted> = dir => uncommittedFiles(dir, 3000, startedAt), startedAt?: number): Promise<Uncommitted> {
+  const key = JSON.stringify([directory, startedAt]);
+  const hit = recent.get(key);
   if (hit && now - hit.at < 60_000) return hit.files;
   const files = read(directory).catch((): Uncommitted => UNKNOWN);
-  recent.delete(directory); recent.set(directory, { at: now, files });
+  recent.delete(key); recent.set(key, { at: now, files });
   while (recent.size > 256) recent.delete(recent.keys().next().value!);
-  void files.then(value => { if (value === UNKNOWN && recent.get(directory)?.files === files) recent.delete(directory); });
+  void files.then(value => { if (value === UNKNOWN && recent.get(key)?.files === files) recent.delete(key); });
   return files;
 }
 

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -163,6 +163,10 @@ describe("a turn that ended mid-task", () => {
       await writeFile(path.join(repo, "a.txt"), "changed"); await writeFile(path.join(repo, "scratch.txt"), "owner's");
       git("mv", "b.txt", "c.txt");
       expect(await uncommittedFiles(repo)).toBe(2);
+      await utimes(path.join(repo, "a.txt"), 1, 1);
+      expect(await uncommittedFiles(repo, 3000, 2000)).toBe(1);
+      await writeFile(path.join(repo, "a.txt"), "worker edit");
+      expect(await uncommittedFiles(repo, 3000, 2000)).toBe(2);
       expect(await uncommittedFiles(path.join(repo, "missing"))).toBeUndefined();
       expect(await uncommittedFiles("relative")).toBeUndefined();
       // Git that does not answer in time is unknown, not clean. A shim that
