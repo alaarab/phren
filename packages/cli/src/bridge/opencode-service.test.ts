@@ -4,8 +4,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { paneClient, servedPane } from "./opencode-panes.js";
+import { refreshTranscript, transcriptPath } from "./transcripts.js";
 import {
-  bindServicePane, commandSession, materializeOpencodeSession, opencodeServiceSession, opencodeServiceStatus, resetOpencodeService,
+  bindServicePane, commandSession, materializeOpencodeSession, opencodeService, opencodeServiceSession, opencodeServiceStatus, resetOpencodeService,
   serviceLaunchArgs, switchOpencodeModel,
 } from "./opencode-service.js";
 
@@ -78,6 +79,21 @@ afterEach(async () => {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
   resetOpencodeService();
+});
+
+const writeState = (fields: Record<string, unknown>) => writeFile(path.join(home, "opencode", "service.json"), JSON.stringify({
+  id: "x", version: "2.3.0", url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, pid: process.pid, password: PASSWORD, ...fields }));
+
+it("finds the service only at a loopback http address and only from version 2", async () => {
+  expect((await opencodeService())?.version).toBe("2.3.0");
+  for (const fields of [{ version: "1.14.2" }, { url: "http://192.168.1.20:4096" }, { url: "https://127.0.0.1:4096" }, { password: "" }, { pid: 2 ** 22 + 1 }]) {
+    await writeState(fields);
+    expect(await opencodeService(), JSON.stringify(fields)).toBeUndefined();
+  }
+  await writeState({ url: "http://[::1]:4096", version: "2.2.5" });
+  expect((await opencodeService())?.port).toBe(4096);
+  await rm(path.join(home, "opencode", "service.json"));
+  expect(await opencodeService()).toBeUndefined();
 });
 
 const session = (id: string, title: string | undefined, extra: Record<string, unknown> = {}) => ({ id, ...(title ? { title } : {}),
@@ -218,4 +234,27 @@ it("writes a conversation as the event log the transcript readers take", async (
 it("moves a 1.x launch's model, agent and variant flags off the command line", () => {
   expect(serviceLaunchArgs(["--model", "opencode-go/glm-5.3", "--agent", "conductor", "--variant", "high", "--auto"]))
     .toEqual({ args: ["--auto"], model: "opencode-go/glm-5.3", agent: "conductor", variant: "high" });
+});
+
+it("serves an OpenCode 2 conversation as a transcript and refreshes it before a read", async () => {
+  fake.sessions.push(session(ROOT, "Fix the login page", { time: { created: 1794957002535, updated: 1794957003600, busy: 1794957003553, idle: 1794957003600 } }));
+  fake.messages[ROOT] = [
+    { id: "msg_2", type: "assistant", time: { created: 1794957003567, completed: 1794957003590 }, finish: "stop", content: [{ type: "text", text: "first" }] },
+    { id: "msg_1", type: "user", time: { created: 1794957003559 }, text: "one" },
+  ];
+  const file = await transcriptPath("opencode", ROOT);
+  expect(file.startsWith(path.join(process.env.PHREN_BRIDGE_HOME!, "opencode-sessions") + path.sep)).toBe(true);
+  const types = async () => (await readFile(file, "utf8")).trim().split("\n").map(line => JSON.parse(line).type);
+  expect(await types()).toEqual(["user/message", "assistant/message"]);
+  // A new turn in the service lands in the same file on the next read.
+  Object.assign(fake.sessions[0], { time: { created: 1794957002535, updated: 1794957009000, busy: 1794957008000, idle: 1794957009000 } });
+  fake.messages[ROOT].unshift(
+    { id: "msg_4", type: "assistant", time: { created: 1794957008200, completed: 1794957008900 }, finish: "stop", content: [{ type: "text", text: "second" }] },
+    { id: "msg_3", type: "user", time: { created: 1794957008100 }, text: "two" });
+  await refreshTranscript(file, "opencode", ROOT);
+  expect(await types()).toEqual(["user/message", "assistant/message", "user/message", "assistant/message"]);
+  // An unchanged, idle conversation costs one request.
+  const before = fake.calls.length;
+  await refreshTranscript(file, "opencode", ROOT);
+  expect(fake.calls.slice(before).map(call => call.path)).toEqual([`/api/session/${ROOT}`]);
 });
