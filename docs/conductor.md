@@ -839,8 +839,12 @@ keeps that pane as `origin`. While that agent is idle, the Hook types one line
 into it through the ordinary hand-off path, for example:
 
 ```text
-Return: Devbox parser checks done, tests passed (dispatch <id>). Call dispatch_returns.
+Return: Devbox parser checks done, tests passed. Pane w1:p2 (dispatch <id>). Call dispatch_returns.
 ```
+
+Use `--no-notify` or MCP `notify: false` to silence notices for one dispatch.
+Its return stays available. An agent reading returns sees its own and unowned
+dispatches, leaving other leads’ notices pending. A read outside a pane sees all.
 
 Several waiting returns share one line. The Hook never types into a working
 or blocked agent, nor into a pane now running another terminal, and sends at

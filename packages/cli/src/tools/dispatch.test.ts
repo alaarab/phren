@@ -72,8 +72,8 @@ describe("dispatch entry points", () => {
     expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "resolve", id: session, computer: "Desk", resolution: "done", ifUpdatedAt: updatedAt });
     await lookupCommand("owner-inbox")!.run(["list", "--all"], context);
     expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "list", includeResolved: true });
-    await lookupCommand("dispatch")!.run(["Desk", "phren", "--label", "Checks", "--prompt", "Run checks", "--keep-open"], context);
-    expect(hookRequest).toHaveBeenLastCalledWith("/v1/dispatch", { ...brief, closeOnFinish: false }, undefined, 180_000);
+    await lookupCommand("dispatch")!.run(["Desk", "phren", "--label", "Checks", "--prompt", "Run checks", "--keep-open", "--no-notify"], context);
+    expect(hookRequest).toHaveBeenLastCalledWith("/v1/dispatch", { ...brief, closeOnFinish: false, notify: false }, undefined, 180_000);
   });
 
   it("routes CLI dispatch and status and returns failure for uncertain delivery", async () => {
