@@ -26,9 +26,11 @@ export async function runDispatch(args: string[]): Promise<number> {
   }
   if (args.length === 1 && args[0] === "close-self") {
     const origin = await terminalPaneFromEnv();
-    if (!origin) throw new Error("phren dispatch close-self runs inside the agent's own terminal pane.");
+    const thread = process.env.CODEX_THREAD_ID || process.env.CODEX_SESSION_ID;
+    if (!origin && !thread) throw new Error("phren dispatch close-self runs inside the agent's own terminal pane.");
     const dispatch = dispatchIdFromEnv();
-    console.log(JSON.stringify(await hookRequest("/v1/dispatch/close-self", { origin, ...(dispatch ? { dispatch } : {}) }), null, 2)); return 0;
+    console.log(JSON.stringify(await hookRequest("/v1/dispatch/close-self", { origin,
+      ...(thread ? { thread, pane: process.env.HERDR_PANE_ID } : {}), ...(dispatch ? { dispatch } : {}) }), null, 2)); return 0;
   }
   if (args.length === 1 && args[0] === "status") {
     console.log(JSON.stringify(await hookRequest("/v1/dispatch?limit=100"), null, 2)); return 0;

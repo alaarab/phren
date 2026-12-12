@@ -1,6 +1,6 @@
 import { readDispatchIssue } from "./dispatch-issue.js";
 import type { IssueRef } from "../forge/issues.js";
-import { intentionallyClosed } from "./worker-close.js";
+import { intentionallyClosed, requestedClose } from "./worker-close.js";
 import { dispatchClonePaths, removeDispatchClone, removeDispatchSecrets } from "./dispatch-clone.js";
 import { removeWorkerFile, workerAlive } from "./worker-identity.js";
 import { workerPrs, readIntegrator } from "./worker-reports.js";
@@ -87,7 +87,7 @@ export interface WorkerObservation {
   /** The state comes from the agent's own turn events, not from how the pane looks. */
   hook?: true;
   /** When the turn's Stop arrived, on the worker's clock; names the turn. */
-  endedAt?: string; stopSeq?: number;
+  endedAt?: string; stopSeq?: number; closeSelf?: true;
   /** Background tasks the harness still runs: waited on while `working`;
    * when `done`, left running (after BACKGROUND_WAIT_MS, or not awaited), so
    * the pane is not closed on them. */
@@ -248,7 +248,11 @@ async function fromTurn(record: TurnRecord, session: string, status: string, sou
     if (live) return { state: "working", ...base, background: live, ended: true };
     const end = settled(final.lastAssistant, runningTasks(record, final, now));
     if (end.state === "working") return { ...end, ...base, ended: true };
-    return withClosing({ ...end, ...base, completed: true, ...(final.error ? { error: final.error } : {}), ...replyFields(final.lastAssistant) }, final.lastAssistant);
+    // A recovered Codex task_complete has no Stop. Bind it to the prompt
+    // and transcript timestamp so identical replies on later turns cannot match.
+    const completion = source === "codex" && final.completedAt && !final.screenOnly
+      ? { endedAt: new Date(final.completedAt).toISOString() } : {};
+    return withClosing({ ...end, ...base, ...completion, completed: true, ...(final.error ? { error: final.error } : {}), ...replyFields(final.lastAssistant) }, final.lastAssistant);
   }
   const live = liveWork(record, final, children, now);
   if (live) return { state: "working", ...base, background: live, ended: true };
@@ -353,7 +357,7 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       const seen = await fromTurn(own, own.session, status, target.source, readers, recovered);
       const full = targetSchema.safeParse({ ...target, session: seen.session });
       const prs = full.success && seen.state === "done" ? await workerPrs(full.data, own) : undefined;
-      return { ...seen, ...(prs ? { prs } : {}), ...await unfinished(seen, own.stop?.cwd ?? paneDirectory(pane), readers, s, pane, prs, own.startedAt),
+      return { ...seen, ...(target.dispatch && requestedClose(target.dispatch, own) ? { closeSelf: true as const } : {}), ...(prs ? { prs } : {}), ...await unfinished(seen, own.stop?.cwd ?? paneDirectory(pane), readers, s, pane, prs, own.startedAt),
         ...await limitCheckout(seen, own.stop?.cwd ?? paneDirectory(pane), readers), ...(full.success && seen.state === "working"
           ? await stallFields(full.data, { ...pane, agent_status: "working" }, liveReader(own, target.source, own.session, readers), readers) : {}) };
     }
@@ -407,7 +411,7 @@ const observationSchema = z.object({
   state: z.enum(["working", "idle", "done", "blocked", "unknown", "gone", "closed", "unavailable"]),
   session: z.string().max(200).optional(), completed: z.boolean().optional(),
   reply: z.string().max(REPLY_LIMIT).optional(), truncated: z.boolean().optional(), error: z.string().max(500).optional(),
-  stopSeq: z.number().int().nonnegative().optional(),
+  closeSelf: z.literal(true).optional(), stopSeq: z.number().int().nonnegative().optional(),
   hook: z.boolean().optional(), endedAt: z.string().max(40).optional(), background: z.number().int().min(0).max(999).optional(),
   prs: prsSchema.optional(),
   stalled: z.boolean().optional(), stalledSince: z.string().datetime().optional(), stallFor: z.number().nonnegative().optional(),
@@ -609,6 +613,7 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
     delete legacyWait.question;
   } else if (next !== "working" && !repeatedDraft && !keepPrReturn) {
     receipt.returned = { state: next, at, read: false,
+      ...(next === "done" && seen.closeSelf ? { closeSelf: true } : {}),
       // A worker stopped by its usage limit keeps its last reply: the dispatch that continues it hands it over.
       ...(seen.reply && (next === "done" || next === "needs-you" || next === "waiting" || next === "failed" && isClaudeUsageLimit(failed)) ? { reply: seen.reply, ...(seen.truncated ? { truncated: true } : {}) } : {}),
       ...(next === "failed" && seen.checkout ? { checkout: seen.checkout } : {}),
@@ -771,6 +776,12 @@ const originKey = (origin: OriginPane & { terminal: string }) => JSON.stringify(
  * hand-over gets a fresh delivery instead of reusing the old chat's receipt. */
 export function noticeDeliveryId(receipts: readonly Receipt[]): string {
   return `notice-${createHash("sha256").update(receipts.map(receipt => `${receipt.id}@${receipt.returned!.at}@${receipt.origin ? originKey(receipt.origin) : ""}`).sort().join(",")).digest("hex").slice(0, 32)}`;
+}
+
+function scheduleClose(receipt: Receipt): void {
+  const done = receipt.returned;
+  if (done?.state === "done" && (receipt.closeOnFinish !== false || done.closeSelf) && !done.background && done.turn && !receipt.closedAt)
+    receipt.closePending = { at: done.at, turn: done.turn };
 }
 
 /** Dispatching side: follows open dispatches and delivers their returns. */
@@ -1061,7 +1072,9 @@ export class DispatchReturns {
           // whose origin changed while delivery was pending.
           if (!current.origin || originKey(current.origin) !== key) { busy = true; return false; }
           if (!current.returned || current.returned.read || current.returned.at !== receipt.returned!.at) return false;
-          current.returned.notifiedAt = at; return true;
+          current.returned.notifiedAt = at;
+          scheduleClose(current);
+          return true;
         }).catch(() => undefined);
       }
     }
@@ -1173,13 +1186,13 @@ export class DispatchReturns {
       if (local && state === "done") {
         if (receipt.idempotencyKey) {
           if (receipt.closedAt) { await removeDispatchClone(paths); continue; }
-          if (receipt.closeOnFinish === false) { await clearWorkerEnded(receipt.id); continue; }
+          if (receipt.closeOnFinish === false && !receipt.returned?.closeSelf) { await clearWorkerEnded(receipt.id); continue; }
           const alive = await workerAlive(receipt.id, receipt.workerFile ?? dispatchClonePaths(receipt.id).workerFile, receipt.submittedAt);
           if (alive === "gone") { await removeDispatchClone(paths); continue; }
           await clearWorkerEnded(receipt.id);
         } else {
           if (receipt.closedAt) { await removeDispatchClone(paths); continue; }
-          if (receipt.closeOnFinish === false) {
+          if (receipt.closeOnFinish === false && !receipt.returned?.closeSelf) {
             // Keep-open work stays alive; it has no termination time yet.
             await clearWorkerEnded(receipt.id);
             continue;
@@ -1187,7 +1200,7 @@ export class DispatchReturns {
           // A done worker's pane may still run: keep its token until the verified close.
         }
       }
-      if (!receipt.closePending || receipt.closedAt || receipt.returned?.at !== receipt.closePending.at || receipt.returned.state !== "done" || !receipt.returned.read) continue;
+      if (!receipt.closePending || receipt.closedAt || receipt.returned?.at !== receipt.closePending.at || receipt.returned.state !== "done" || (!receipt.returned.read && !receipt.returned.notifiedAt)) continue;
       const peer = this.isSelf(receipt) ? undefined : (await this.peers().catch(() => [])).find(peer => peer.name === receipt.computer);
       if (!this.isSelf(receipt) && receipt.moves?.some(move => move.to.computer) && (!peer || !await this.verifiedMovedPeer(receipt, peer))) continue;
       const result = await (this.close ? this.close(receipt, peer) : this.closeRemote(receipt, peer)).catch(() => undefined);
@@ -1216,8 +1229,7 @@ export class DispatchReturns {
     await updateReceipt(id, value => {
       if (!value.returned || value.returned.read) return false;
       value.returned.read = true;
-      if (value.returned.state === "done" && value.closeOnFinish !== false && !value.returned.background && value.returned.turn && !value.closedAt)
-        value.closePending = { at: value.returned.at, turn: value.returned.turn };
+      scheduleClose(value);
       acknowledged = true;
       return true;
     }).catch(() => undefined);
@@ -1230,7 +1242,7 @@ export class DispatchReturns {
     for (const row of rows) await updateReceipt(String(row.id), value => {
       if (!value.returned || value.returned.at !== row.at || value.returned.read) return false;
       value.returned.read = true;
-      if (value.returned.state === "done" && value.closeOnFinish !== false && !value.returned.background && value.returned.turn && !value.closedAt) value.closePending = { at: value.returned.at, turn: value.returned.turn };
+      scheduleClose(value);
       return true;
     });
     await this.forwardPrs(); await this.cleanup();
@@ -1251,8 +1263,7 @@ export class DispatchReturns {
       const current = await updateReceipt(receipt.id, value => {
         if (!belongs(value) || !value.returned || value.returned.read) return false;
         value.returned.read = true; marked = true;
-        if (value.returned.state === "done" && value.closeOnFinish !== false && !value.returned.background && value.returned.turn && !value.closedAt)
-          value.closePending = { at: value.returned.at, turn: value.returned.turn };
+        scheduleClose(value);
         return true;
       }).catch(() => undefined);
       // A concurrent take already handed this one over.

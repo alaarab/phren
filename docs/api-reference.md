@@ -2867,7 +2867,7 @@ reconciliation after upgrade resolves legacy stale automatic rows with
 resolving their items.
 
 Dispatch additions: optional `closeOnFinish` defaults to true, closing a
-verified finished pane after reading its done return; false keeps it open.
+verified finished pane after delivery of its done notice or reading its return. False keeps it open unless explicitly closed.
 Optional `integrator:{computer?,target}` overrides the configured default.
 Done returns can carry `prs` and `integratorDelivery`; receipts also retain
 `closedAt` and pending closes. CLI dispatch `--keep-open` opts out of closure.
