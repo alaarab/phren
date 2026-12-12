@@ -13,7 +13,7 @@ export function idleWindow(file = budgetFile()) {
 }
 
 // ps reports cumulative CPU time, unlike %cpu which can average over the
-// entire lifetime of a job. Keep individual counters as descendants exit.
+// entire lifetime of a job. With -S, waited children roll up into the parent.
 export function treeTimes(table: string, root: number) {
   const children = new Map<number, number[]>(), times = new Map<number, number>();
   for (const line of table.split("\n")) {
@@ -37,7 +37,6 @@ export function treeTimes(table: string, root: number) {
 }
 
 export class Activity {
-  private previous?: Map<number, number>;
   private samples: { at: number; cpu: number }[] = [];
   private cpu = 0;
   constructor(private windowMs: number) {}
@@ -45,10 +44,9 @@ export class Activity {
   output() { this.samples = []; }
 
   sample(at: number, times: Map<number, number>) {
-    if (this.previous) {
-      for (const [pid, seconds] of times) this.cpu += Math.max(0, seconds - (this.previous.get(pid) ?? 0));
-    }
-    this.previous = times;
+    // Summing per-PID deltas would count a child twice when its parent
+    // reaps it. Ignore small decreases from ps rounding at that boundary.
+    this.cpu = Math.max(this.cpu, [...times.values()].reduce((sum, seconds) => sum + seconds, 0));
     this.samples.push({ at, cpu: this.cpu });
     while (this.samples.length > 1 && at - this.samples[1].at >= this.windowMs) this.samples.shift();
     const first = this.samples[0], elapsed = at - first.at;
@@ -69,9 +67,10 @@ export function monitorIdle(change: (idle: boolean) => void, inherited: boolean)
     if (pending) return;
     pending = true;
     try {
-      const probe = promisify(execFile)("ps", ["-axo", "pid=,ppid=,time="], { timeout: 5000, maxBuffer: 8 << 20 });
+      const probe = promisify(execFile)("ps", ["-S", "-axo", "pid=,ppid=,time="], { timeout: 5000, maxBuffer: 8 << 20 });
       const times = treeTimes((await probe).stdout, process.pid);
       if (probe.child.pid) times.delete(probe.child.pid);
+      if (stopped) return;
       if (inherited) {
         // Preserve inherited terminal descriptors on Linux. wchar includes
         // writes to files too, so a job producing artifacts stays active.

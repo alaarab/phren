@@ -29,3 +29,13 @@ it("accepts a positive idleMinutes setting", () => {
     expect(idleWindow(file)).toBe(180_000);
   } finally { dir.cleanup(); }
 });
+
+it("counts short-lived children reaped between samples without double-counting", () => {
+  const activity = new Activity(100_000);
+  const sample = (at: number, table: string) => activity.sample(at, treeTimes(table, 1));
+  expect(sample(0, "1 0 00:00")).toBe(false);
+  // Three short-lived children, all reaped by the next ps -S reading.
+  expect(sample(100_000, "1 0 00:03")).toBe(false);
+  expect(sample(150_000, "1 0 00:03\n2 1 00:00.75")).toBe(false);
+  expect(sample(200_000, "1 0 00:03.75")).toBe(true);
+});
