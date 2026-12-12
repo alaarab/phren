@@ -31,6 +31,8 @@ export interface QueueOptions {
   /** What became of the message typed under `deliveryId` (prompt-deliveries.ts): an agent whose
    * UserPromptSubmit comes after the send returned settles it there, later. */
   delivery?: (target: Target, deliveryId: string) => DeliveryStatus;
+  /** Verify uncertain Codex input against the recorded transcript position before closing. */
+  confirmCodex?: (target: Target, deliveryId: string, terminal: string) => Promise<void>;
   /** Whether text typed into the target's pane is still waiting to be taken. Nothing more is typed
    * there until it is: a second paste would land in the same input line, after the first. */
   inFlight?: (target: Target) => boolean;
@@ -325,7 +327,14 @@ export class HandOffQueue {
    * A new hand-off cannot be accepted between the pending check and closure. */
   whenNoPending(target: Target, close: () => Promise<Json>): Promise<Json> {
     return this.serial(async () => {
-      if ((await this.rows()).some(row => samePane(row.target, target) && ["queued", "attempting", "uncertain"].includes(row.state))) return { ok: true, closed: false };
+      for (const row of await this.rows()) {
+        if (!samePane(row.target, target)) continue;
+        if (row.state === "uncertain" && target.source === "codex" && target.session === row.target.session && this.options.confirmCodex) {
+          await this.options.confirmCodex(target, row.deliveryId, row.terminal).catch(() => undefined);
+          await this.follow(row);
+        }
+        if (["queued", "attempting", "uncertain"].includes(row.state)) return { ok: true, closed: false };
+      }
       return close();
     });
   }

@@ -1326,7 +1326,10 @@ to explicitly close a remote worker. Its Hook checks the dispatch's recorded
 arrival and current conversation. A Codex worker can request closure for its
 current turn with `phren dispatch close-self`, including a keep-open worker. The worker's Hook rechecks the conversation,
 terminal and ended turn before closing only that pane. New work, background
-work, queued messages and uncertain hand-offs keep it open. Offline close
+work, queued messages and uncertain hand-offs keep it open. If a Codex
+hand-off lacks a hook acknowledgment, the Hook checks up to 512 KiB from
+the saved input position for a matching, unclaimed user message before
+deciding whether delivery is still uncertain. Offline close
 requests remain pending across restarts. Intentional pane, tab and workspace
 closes are recorded before the terminal action and never produce gone returns.
 Auto-close checks that the Claude composer is empty on worker Hooks at 0.3.100 or later. This fresh check is best-effort because typing can occur between the read and the close.

@@ -824,6 +824,28 @@ export class PromptDeliveries {
     this.claim(record, entry);
     return true;
   }
+  /** A Codex turn can finish without UserPromptSubmit or Stop. A long
+   * turn also pushes its input out of the transcript tail. At close only,
+   * check the bounded window where this particular hand-off was typed. */
+  async confirmCodexHandOff(target: Target, id: string, terminal: string): Promise<void> {
+    const record = this.find(id, target);
+    if (!record || record.source !== "codex" || record.session !== target.session || record.terminal !== terminal
+      || !PromptDeliveries.open(record)) return;
+    await this.cursors.get(record);
+    if (record.cursor === undefined) return;
+    const rows = await transcriptEntries(record, record.cursor);
+    if (!PromptDeliveries.open(record) || record.session !== target.session) return;
+    // An earlier identical message may own the match. Never borrow its row.
+    if (this.records.some(other => other !== record && other.session === record.session && other.hash === record.hash
+      && this.samePane(other, record) && other.at <= record.at && (other.awaitingRow || PromptDeliveries.claimable(other)))) return;
+    const used = this.codexClaimed(record);
+    const match = rows.reverse().find(row => row.at !== undefined && row.at >= record.at && !used.has(row.offset));
+    if (!match) return;
+    this.claim(record, match);
+    this.settle(record);
+    this.save();
+  }
+
   /** A turn in `target`'s pane ended: the agent now takes held input or never will. */
   stopped(target: Target): void {
     const at = this.now();
@@ -1036,12 +1058,14 @@ function claudeUserText(raw: Json): string | undefined {
   return promptKey(text) ? text : undefined;
 }
 
-async function transcriptEntries(record: { source: Provider; session: string; hash: string; at: number }): Promise<TranscriptEntry[]> {
+async function transcriptEntries(record: { source: Provider; session: string; hash: string; at: number }, cursor?: number): Promise<TranscriptEntry[]> {
   const file = await open(await transcriptPath(record.source, record.session), "r");
   try {
-    const size = (await file.stat()).size, start = Math.max(0, size - TRANSCRIPT_TAIL_BYTES), buffer = Buffer.alloc(size - start);
-    await file.read(buffer, 0, buffer.length, start);
-    return matchingOffsets(buffer, start, record);
+    const size = (await file.stat()).size, start = cursor ?? Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
+    if (start >= size) return [];
+    const buffer = Buffer.alloc(Math.min(size - start, TRANSCRIPT_TAIL_BYTES));
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
+    return matchingOffsets(buffer.subarray(0, bytesRead), start, record);
   } finally { await file.close(); }
 }
 
