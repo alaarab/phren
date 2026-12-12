@@ -11,6 +11,9 @@ import { noteTurn } from "./turn-records.js";
 import { TabActivityStore } from "./tab-activity.js";
 
 const session = "aaaaaaaa-1111-4111-8111-111111111111";
+vi.mock("./session-activity.js", async original => ({ ...await original<object>(),
+  codexScreen: async () => { await new Promise(resolve => setTimeout(resolve, 150)); return ""; },
+}));
 vi.mock("./client.js", async original => ({ ...await original<object>(), hookRequest: vi.fn() }));
 vi.mock("./herdr.js", async original => ({ ...await original<object>(), paneChatState: async () => ({ sessionId: session }) }));
 
@@ -46,7 +49,12 @@ it("uses live Codex rollout events for idleFor during a two-hour turn and keeps 
     changed = now - 2000;
     pane.state_change_seq = 98765;
     expect(await live()).toMatchObject({ status: "working", idleFor: 2 });
-    await noteTurn("default", String(pane.pane_id), { event: "Stop", terminal: String(pane.terminal_id), source: "codex", session });
+    // A missed Stop needs the rollout, even when the terminal read takes
+    // longer than the 100 ms stream enrichment window.
+    await noteTurn("default", String(pane.pane_id), { event: "UserPromptSubmit", input: "owner",
+      terminal: String(pane.terminal_id), source: "codex", session, at: now - 7_200_000 });
+    await appendFile(file, "\n" + JSON.stringify({ timestamp: new Date(now - 3000).toISOString(),
+      type: "event_msg", payload: { type: "task_complete" } }) + "\n");
     expect(await live()).toMatchObject({ status: "done", idleFor: 2 });
     await tabActivity.flush();
   } finally {

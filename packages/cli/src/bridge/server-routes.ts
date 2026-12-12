@@ -174,6 +174,9 @@ export interface RouteContext {
 /** How long the overview waits for per-tab git and transcript reads; the phone gives up at 20 s. */
 export const OVERVIEW_ENRICH_BUDGET_MS = 5_000;
 const OVERVIEW_CHILD_STOP_WAIT_MS = 100;
+// An overview can wait for a missed Stop beyond the stream budget. The
+// visible pane read alone can take 500 ms before the rollout is consulted.
+const OVERVIEW_CODEX_RECOVERY_MS = 1_500;
 
 type StatusRow = { workspace: unknown; tab: unknown; status: unknown };
 /** How long activity sampling may spend resolving background work before it
@@ -410,7 +413,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
         if (!expired && entry !== undefined) completion.entry = entry;
       });
       recordEnrichment.push(async () => {
-        const evidence = pane && typeof session === "string" ? await effectivePaneEvidence(server, pane, session, agentHooks, undefined, record ?? null) : undefined;
+        const evidence = pane && typeof session === "string" ? await effectivePaneEvidence(server, pane, session, agentHooks, undefined, record ?? null, OVERVIEW_CODEX_RECOVERY_MS) : undefined;
         const background = evidence ? liveWork(record, evidence.final, evidence.runningChildren) ?? provisionalWork(evidence) : undefined;
         if (expired) return;
         if (evidence) {
