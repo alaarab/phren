@@ -87,7 +87,7 @@ import type { ModelSwitcher } from "./model-switch.js";
 import type { PermissionModeSwitcher } from "./permission-mode.js";
 import type { SettingsSwitcher } from "./settings-switch.js";
 import type { SideQuestions } from "./side-questions.js";
-import { currentModel, currentStep } from "./steps.js";
+import { modelAndActivity, currentStep } from "./steps.js";
 import { type AccountUsageReader, capacityRoom, usageForCaller } from "./usage.js";
 import { pressureReason, readBudget, readPressure } from "../heavy/budget.js";
 import type { ResourceMonitor } from "./resources.js";
@@ -174,6 +174,9 @@ export interface RouteContext {
 /** How long the overview waits for per-tab git and transcript reads; the phone gives up at 20 s. */
 export const OVERVIEW_ENRICH_BUDGET_MS = 5_000;
 const OVERVIEW_CHILD_STOP_WAIT_MS = 100;
+// An overview can wait for a missed Stop beyond the stream budget. The
+// visible pane read alone can take 500 ms before the rollout is consulted.
+const OVERVIEW_CODEX_RECOVERY_MS = 1_500;
 
 type StatusRow = { workspace: unknown; tab: unknown; status: unknown };
 /** How long activity sampling may spend resolving background work before it
@@ -410,7 +413,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
         if (!expired && entry !== undefined) completion.entry = entry;
       });
       recordEnrichment.push(async () => {
-        const evidence = pane && typeof session === "string" ? await effectivePaneEvidence(server, pane, session, agentHooks, undefined, record ?? null) : undefined;
+        const evidence = pane && typeof session === "string" ? await effectivePaneEvidence(server, pane, session, agentHooks, undefined, record ?? null, OVERVIEW_CODEX_RECOVERY_MS) : undefined;
         const background = evidence ? liveWork(record, evidence.final, evidence.runningChildren) ?? provisionalWork(evidence) : undefined;
         if (expired) return;
         if (evidence) {
@@ -450,6 +453,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       return agents.length === 1 && provider.safeParse(agents[0].agent).success && typeof session === "string"
         ? { source: agents[0].agent as Provider, session, pane: agents[0] } : undefined;
     };
+    const codexEvents = new Map<Json, number>();
     const enrich = Promise.all([
       records.then(() => {
         if (expired) return;
@@ -476,8 +480,10 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       eachTab(async ({ group, tab }) => {
         const identity = identified(group, tab);
         if (!identity) return;
-        const model = await currentModel(identity.source, identity.session).catch(() => undefined);
-        if (!expired && model) tab.model = model;
+        const result = await modelAndActivity(identity.source, identity.session).catch(() => undefined);
+        if (expired || !result) return;
+        if (result.model) tab.model = result.model;
+        if (result.codexEventAt !== undefined) codexEvents.set(tab, result.codexEventAt);
       }),
       eachTab(async ({ group, tab }) => {
         const identity = identified(group, tab);
@@ -503,6 +509,9 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
     for (const { group, tab } of tabs) {
       const stamp = activity.get(tabActivityKey(group.id, tab.id));
       if (stamp) { tab.lastChangedAt = stamp.lastChangedAt; tab.statusSince = stamp.statusSince; }
+      // Rollout activity advances the idle clock without resetting statusSince.
+      const event = codexEvents.get(tab);
+      if (event !== undefined && (!stamp || event > Date.parse(stamp.lastChangedAt))) tab.lastChangedAt = new Date(event).toISOString();
     }
     const mux = terminalMux(server);
     // A diverged or long-unsynced store, for the computer list (health.ts storeWarning).

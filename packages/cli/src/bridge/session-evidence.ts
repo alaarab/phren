@@ -59,7 +59,7 @@ function finalEvidence(record: TurnRecord): ReturnType<typeof readFinalTurn> {
 /** Every caller gets the same guarded foreground evidence, with whatever
  * enrichment is ready inside one bounded window. Late work never mutates it. */
 export async function effectivePaneEvidence(server: string, pane: Json, session: string,
-  hooks?: AgentHooks, questions?: CodexQuestions, knownRecord?: TurnRecord | null): Promise<EffectiveStatusInput & { children?: ChildActivity; childrenPending: boolean }> {
+  hooks?: AgentHooks, questions?: CodexQuestions, knownRecord?: TurnRecord | null, codexRecoveryMs = 100): Promise<EffectiveStatusInput & { children?: ChildActivity; childrenPending: boolean }> {
   const record = knownRecord === undefined ? await bounded(paneRecord(server, pane, session)) : knownRecord ?? undefined;
   const phase = record ? turnPhase(record) : undefined;
   const target: Target = { server, pane: String(pane.pane_id), workspace: String(pane.workspace_id), tab: String(pane.tab_id), source: pane.agent as Provider, session };
@@ -74,7 +74,7 @@ export async function effectivePaneEvidence(server: string, pane: Json, session:
     source.success ? childActivity(source.data, session, record).then(value => { children = value; }, () => undefined) : undefined,
     hooks?.syncTerminalDialog?.(target, ["blocked", "waiting"].includes(String(pane.agent_status)) || phase?.phase === "working"),
     pane.agent === "codex" ? questions?.pending(target).then(value => { question = !!value?.length; }) : undefined,
-  ]));
+  ]), recover ? codexRecoveryMs : undefined);
   const available = availablePaneEvidence(server, pane, session, record, hooks);
   return { ...available, ...(recover && final && !record ? { paneStatus: "done" } : {}), final, children, childrenPending: source.success && children === undefined, runningChildren: children?.runningChildren, held: available.held || question };
 }

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile, appendFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { currentModel, currentStep, describe as describeStep, modelOf, stepOf } from "./steps.js";
+import { modelAndActivity, currentStep, describe as describeStep, modelOf, stepOf } from "./steps.js";
 
 describe("current step", () => {
   let root: string | undefined;
@@ -51,7 +51,7 @@ describe("current step", () => {
     ].map(JSON.stringify).join("\n") + "\n");
     try {
       expect(await currentStep("claude", session)).toBe("Bash: swift build");
-      expect(await currentModel("claude", session)).toBe("Sonnet 4.5");
+      expect(await modelAndActivity("claude", session)).toEqual({ model: "Sonnet 4.5" });
       await appendFile(file, JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Built." }] } }) + "\n");
       expect(await currentStep("claude", session)).toBe("Writing a reply");
       expect(await currentStep("claude", "ffffffff-5555-4555-8555-555555555555")).toBeUndefined();

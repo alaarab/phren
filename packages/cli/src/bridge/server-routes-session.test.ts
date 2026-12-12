@@ -12,7 +12,7 @@ const sessions: Record<string, string> = {
   "w1P:p2": "00000003-1111-4111-8111-111111111111", "w1S:p1": "00000004-1111-4111-8111-111111111111",
 };
 vi.mock("./herdr.js", async importOriginal => ({ ...await importOriginal<object>(), paneChatState: async (_server: string, pane: Json) => ({ sessionId: sessions[String(pane.pane_id)] }) }));
-vi.mock("./steps.js", () => ({ currentModel: async () => undefined, currentStep: async () => ({ text: "stale step" }) }));
+vi.mock("./steps.js", () => ({ modelAndActivity: async () => undefined, currentStep: async () => ({ text: "stale step" }) }));
 // Two Codex subagents run under the Codex pane, one Claude sub-agent under
 // w1P:p1 (plus one finished), nothing under the others.
 vi.mock("./transcripts.js", async importOriginal => ({ ...await importOriginal<object>(),
