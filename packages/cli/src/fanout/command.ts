@@ -1,14 +1,14 @@
 import { monitorIdle } from "../heavy/idle.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as yaml from "js-yaml";
+import { readFanoutPolicy } from "../heavy/worker-cap.js";
 import type { CliContext } from "../cli-registry.js";
 import { withFileLock } from "../governance/locks.js";
 import { archiveFinishedFanouts } from "../bridge/fanouts.js";
-import { defaultPolicy, policySchema, pick, type Candidate, type Tier } from "./picker.js";
+import { workerCap, pick, type Candidate, type Tier } from "./picker.js";
 import { readUsage, recentProviderErrors } from "./usage.js";
 import { createJob, jobsRoot, launch, listJobs, nearestAgent, readJob, swiftBuildCount } from "./launcher.js";
-import { readBudget, readPressure } from "../heavy/budget.js";
+import { readBudgetSettings, readPressure } from "../heavy/budget.js";
 import { type AcquireOptions, acquire, PRIORITIES, QueueTimeout, workerTag, type Held, type PriorityName } from "../heavy/slots.js";
 
 export async function runFanout(args: string[], ctx: CliContext): Promise<number | void> {
@@ -43,20 +43,21 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
   let prompt = action === "review" && process.stdin.isTTY ? "Review your changes for correctness and regressions. Report findings without editing files." : fs.readFileSync(0, "utf8");
   if (!prompt.trim() && action === "review") prompt = "Review your changes for correctness and regressions. Report findings without editing files.";
   if (!prompt.trim()) throw new Error("Provide a brief on stdin.");
-  const file = path.join(store, ".config", "fanout.yaml");
-  const policy = fs.existsSync(file) ? policySchema.parse(yaml.load(fs.readFileSync(file, "utf8"), { schema: yaml.CORE_SCHEMA })) : defaultPolicy;
+  const policy = readFanoutPolicy(store);
   // Wait for this computer's worker budget rather than start a worker it has
   // no memory or CPU for (heavy/budget.ts; see `phren heavy status`).
   if (flags.priority && !(flags.priority in PRIORITIES)) throw new Error("Choose priority release, normal or low.");
   const waitMinutes = flags.wait === undefined ? 120 : Number(flags.wait);
   if (!Number.isFinite(waitMinutes) || waitMinutes < 0) throw new Error("--wait takes minutes (0 to fail at once when the computer is full).");
-  const budget = readBudget((await readPressure()).totalBytes), slots = Math.min(budget.workers, policy.computerCap);
+  const { budget, explicitWorkers } = readBudgetSettings((await readPressure()).totalBytes);
+  const slots = workerCap(policy, budget.workers, explicitWorkers);
+  const workerBudget = { workers: budget.workers, explicitWorkers };
   let held: Held | number;
   try {
     const worker = workerTag([], process.env, () => nearestAgent(), { provider: flags.provider ?? previous?.provider, model: flags.model ?? previous?.model });
     const redeem = process.env.PHREN_FLEET_TICKET;
     if (redeem) delete process.env.PHREN_FLEET_TICKET;
-    const admission: AcquireOptions = { redeem, pool: "workers", slots, priority: PRIORITIES[(flags.priority ?? "normal") as PriorityName], label, budget,
+    const admission: AcquireOptions = { redeem, pool: "workers", slots, priority: PRIORITIES[(flags.priority ?? "normal") as PriorityName], label, budget: { ...budget, workers: slots },
       pressure: () => readPressure(), timeoutMs: waitMinutes * 60_000, report: message => console.error(`phren fanout: ${message} (worker budget ${slots} on this computer)`),
       ...(worker ? { worker } : {}) };
     const remote = Object.entries(flags).flatMap(([key, value]) => ["--" + key, key === "worktree" ? "." : value]);
@@ -73,7 +74,7 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
     fs.mkdirSync(jobsRoot(store), { recursive: true, mode: 0o700 });
     const reserved = withFileLock(path.join(jobsRoot(store), "launch"), () => {
       const running = listJobs(store).filter(job => !fs.existsSync(path.join(jobsRoot(store), job.id, "exit.txt")));
-      const chosen = pick({ policy, tier: tier as Tier, usage, errors, running, swiftBuilds: needsSwift ? swiftBuildCount() : 0, needsSwift,
+      const chosen = pick({ policy, workerBudget, tier: tier as Tier, usage, errors, running, swiftBuilds: needsSwift ? swiftBuildCount() : 0, needsSwift,
         override: { provider: (flags.provider ?? previous?.provider) as Candidate["provider"] | undefined, model: flags.model ?? previous?.model } });
       // An OpenCode worker is driven over HTTP; there is no command line to extend.
       if (chosen.provider === "opencode" && extra.length) throw new Error("OpenCode workers take no --extra arguments.");

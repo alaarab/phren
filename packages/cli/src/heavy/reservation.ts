@@ -1,7 +1,7 @@
+import { readWorkerBudget } from "./worker-cap.js";
 import { z } from "zod";
-import { readBudget, readPressure } from "./budget.js";
+import { readPressure } from "./budget.js";
 import { acquire, PRIORITIES } from "./slots.js";
-import { workerCap } from "./worker-cap.js";
 
 export const reservationSchema = z.object({
   id: z.string().uuid(), pool: z.enum(["workers", "heavy"]), workers: z.number().int().positive(),
@@ -13,8 +13,8 @@ export type Reservation = z.infer<typeof reservationSchema>;
 // under the same queue lock. A missing command expires after five minutes.
 export async function reserve(input: unknown, label: string) {
   const request = reservationSchema.parse(input);
-  const pressure = await readPressure(), budget = readBudget(pressure.totalBytes);
-  budget.workers = Math.min(workerCap(budget.workers), request.workers);
+  const pressure = await readPressure(), budget = readWorkerBudget(pressure.totalBytes);
+  budget.workers = Math.min(budget.workers, request.workers);
   budget.heavySlots = Math.min(budget.heavySlots, request.heavySlots);
   budget.maxLoadPerCore = Math.min(budget.maxLoadPerCore, request.maxLoadPerCore);
   budget.minFreeBytes = Math.max(budget.minFreeBytes, request.minFreeBytes);

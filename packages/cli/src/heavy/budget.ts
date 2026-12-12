@@ -41,6 +41,10 @@ export function defaultBudget(totalBytes: number): Budget {
 
 /** Defaults from the memory size, then budget.yaml, then the environment. Invalid values are ignored. */
 export function readBudget(totalBytes: number, env: NodeJS.ProcessEnv = process.env, file = budgetFile(env)): Budget {
+  return readBudgetSettings(totalBytes, env, file).budget;
+}
+
+export function readBudgetSettings(totalBytes: number, env: NodeJS.ProcessEnv = process.env, file = budgetFile(env)) {
   const budget = defaultBudget(totalBytes);
   const config = budgetConfig(file);
   const machine = machineConfig(hostname(), config);
@@ -50,8 +54,9 @@ export function readBudget(totalBytes: number, env: NodeJS.ProcessEnv = process.
     return Number.isFinite(n) && (n > 0 || (n === 0 && (key === "workers" || key === "heavySlots"))) ? n : undefined;
   };
   const workers = value("workers"), heavySlots = value("heavySlots"), minFree = value("minFreeGB"), load = value("maxLoadPerCore");
-  return { ...(machine.lightOnly === true || config.lightOnly === true ? { lightOnly: true } : {}), workers: workers !== undefined ? Math.floor(workers) : budget.workers, heavySlots: heavySlots !== undefined ? Math.floor(heavySlots) : budget.heavySlots,
+  const resolved = { ...(machine.lightOnly === true || config.lightOnly === true ? { lightOnly: true } : {}), workers: workers !== undefined ? Math.floor(workers) : budget.workers, heavySlots: heavySlots !== undefined ? Math.floor(heavySlots) : budget.heavySlots,
     minFreeBytes: minFree ? minFree * GB : budget.minFreeBytes, maxLoadPerCore: load ?? budget.maxLoadPerCore };
+  return { budget: resolved, explicitWorkers: workers !== undefined };
 }
 
 /** Memory comes from the resources gauge's reader (bridge/resources.ts), so the budget and the Hook's gauge agree. */
