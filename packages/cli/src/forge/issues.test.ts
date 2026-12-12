@@ -498,7 +498,7 @@ describe("repository resolution", () => {
 
   it("rejects malformed references and routes only supported forges", () => {
     expect(() => parseRepo("https://github.com/example")).toThrow("Use owner/name");
-    expect(() => providerFor("gitlab.example/example/widgets")).toThrow("Use a github.com or gitboy repository");
+    expect(() => providerFor("unknown.example.com/example/widgets")).toThrow("Unsupported issue forge");
   });
 
   it("uses a supplied default domain only for a bare owner and name", () => {

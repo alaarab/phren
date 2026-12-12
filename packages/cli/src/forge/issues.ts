@@ -1,3 +1,4 @@
+import { gitlabIssues } from "./gitlab.js";
 import { forgeFailure, ForgeError } from "./errors.js";
 import { gitboyIssues } from "./gitboy.js";
 import { githubIssues } from "./github.js";
@@ -7,7 +8,7 @@ import { forgeKind, parseRepo, repoParts } from "./repositories.js";
 export { ForgeError } from "./errors.js";
 export { parseRepo, parseRepoForProject, repoForProject } from "./repositories.js";
 
-export type ForgeKind = "gitboy" | "github";
+export type ForgeKind = "gitboy" | "github" | "gitlab";
 /** A repository in the form domain/owner/name. */
 export type RepoRef = string;
 export interface IssueRef { repo: RepoRef; number: number }
@@ -58,7 +59,7 @@ export interface IssueProvider {
 }
 
 export function providerFor(repo: RepoRef): IssueProvider {
-  return repoParts(repo).kind === "gitboy" ? gitboyIssues : githubIssues;
+  return { github: githubIssues, gitboy: gitboyIssues, gitlab: gitlabIssues }[repoParts(repo).kind];
 }
 
 export interface IssueListFailure { repo: RepoRef; code: ForgeError["code"]; error: string }
@@ -82,7 +83,7 @@ export async function listAcross(query: IssueQuery): Promise<IssueList> {
       forgeKind(repo.split("/")[0]);
       repos.set(repo.toLowerCase(), repo);
     } catch {
-      errors.push({ repo, code: "invalid", error: "Use a github.com or gitboy repository." });
+      errors.push({ repo, code: "invalid", error: "Unsupported issue repository." });
     }
   }
   const pending = repos.values();

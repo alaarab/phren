@@ -15,19 +15,22 @@ export function parseRepo(text: string, defaultDomain = "github.com"): RepoRef {
   const input = text.trim();
   const remote = parseRemoteUrl(input);
   const parts = (remote?.path ?? input.replace(/\/+$/, "")).split("/");
-  const domain = remote?.domain ?? (parts.length === 2 ? defaultDomain.trim().toLowerCase() : parts.shift()?.toLowerCase());
+  const domain = remote?.domain ?? (isShorthand(input) ? defaultDomain.trim().toLowerCase() : parts.shift()?.toLowerCase());
   // The repository component of a full issue URL is useful to all callers.
   if (remote && parts.length === 4 && parts[2] === "issues" && /^[1-9]\d*$/.test(parts[3])) parts.length = 2;
-  const [owner, name] = parts;
-  const repo = name?.replace(/\.git$/i, "");
-  if (!domain || !DOMAIN.test(domain) || parts.length !== 2 || !NAME.test(owner ?? "") || !NAME.test(repo ?? "")) {
+  if (remote && parts.at(-3) === "-" && parts.at(-2) === "issues" && /^[1-9]\d*$/.test(parts.at(-1)!)) parts.splice(-3);
+  if (parts.length) parts[parts.length - 1] = parts.at(-1)!.replace(/\.git$/i, "");
+  if (!domain || !DOMAIN.test(domain) || parts.length < 2 || !parts.every(part => NAME.test(part))
+    || (parts.length > 2 && (domain === "github.com" || domain.startsWith("gitboy.")))) {
     throw new ForgeError("invalid", "Use owner/name, domain/owner/name or a repository URL.");
   }
-  return `${domain}/${owner}/${repo}`;
+  return [domain, ...parts].join("/");
 }
 
 export function isShorthand(text: string): boolean {
-  return /^[\w.-]+\/[\w.-]+\/*$/.test(text.trim());
+  const parts = text.trim().replace(/\/+$/, "").split("/");
+  return parts.length >= 2 && parts.every(part => NAME.test(part))
+    && (parts.length === 2 || !DOMAIN.test(parts[0].toLowerCase()));
 }
 
 /** Apply the project's forge domain to a bare owner/name. Explicit domains take precedence. */
@@ -39,15 +42,17 @@ export async function parseRepoForProject(text: string, project?: string, store?
 export function forgeKind(domain: string): ForgeKind {
   if (domain === "github.com") return "github";
   if (domain.startsWith("gitboy.")) return "gitboy";
-  throw new ForgeError("invalid", "Use a github.com or gitboy repository.");
+  if (domain.startsWith("gitlab.")) return "gitlab";
+  throw new ForgeError("invalid", "Unsupported issue forge.");
 }
 
 export function repoParts(input: RepoRef, expected?: ForgeKind) {
   const repo = parseRepo(input);
-  const [domain, owner, name] = repo.split("/");
+  const [domain, ...parts] = repo.split("/");
   const kind = forgeKind(domain);
+  if (parts.length > 2 && kind !== "gitlab") throw new ForgeError("invalid", "Nested groups require GitLab.");
   if (expected && expected !== kind) throw new ForgeError("invalid", "The repository belongs to a different forge.");
-  return { repo, domain, kind, path: `${owner}/${name}` };
+  return { repo, domain, kind, path: parts.join("/") };
 }
 
 async function checkoutRepo(directory: string, remote: string): Promise<RepoRef | undefined> {

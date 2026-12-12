@@ -1,3 +1,4 @@
+import { issueUrl } from "../forge/provider.js";
 import { lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -15,7 +16,7 @@ const repoSchema = z.string().max(300).transform((value, ctx) => {
     return isShorthand(value) ? value.trim() : repo;
   }
   catch {
-    ctx.addIssue({ code: "custom", message: "Use a GitHub or gitboy repository." });
+    ctx.addIssue({ code: "custom", message: "Use a GitHub, GitLab or gitboy repository." });
     return z.NEVER;
   }
 });
@@ -38,8 +39,9 @@ export function issueBriefBlock(issue: IssueRef): string {
   const ref = issueReference(issue);
   const { kind, path: repo } = repoParts(issue.repo);
   const closing = kind === "github" ? `PRs say Closes ${repo}#${issue.number}.`
+    : kind === "gitlab" ? `Merge requests against ${issue.repo} say Closes #${issue.number}.`
     : `PRs against ${issue.repo} say Closes #${issue.number}.`;
-  return `Issue: ${ref} (https://${issue.repo}/issues/${issue.number})\nPost ONE summary comment on ${ref} when you finish (comment_issue or phren issue comment).\n${closing}`;
+  return `Issue: ${ref} (${issueUrl(issue.repo, issue.number)})\nPost ONE summary comment on ${ref} when you finish (comment_issue or phren issue comment).\n${closing}`;
 }
 
 function sidecar(id: string): string {
@@ -110,7 +112,7 @@ async function postPullLink(file: string, issue: IssueRef, url: string): Promise
     // reopens it for retry. A lost reply or a restart can leave it pending.
     await atomic(file, JSON.stringify("pending"));
     try {
-      await providerFor(issue.repo).comment(issue, `PR ${url}`);
+      await providerFor(issue.repo).comment(issue, `${url.includes("/-/merge_requests/") ? "MR" : "PR"} ${url}`);
     } catch (error) {
       if (error instanceof ForgeError && error.code !== "unavailable") {
         await unlink(file);

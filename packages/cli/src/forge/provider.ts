@@ -76,7 +76,8 @@ function isPull(row: Json): boolean {
 }
 
 export function issueUrl(repo: RepoRef, number: number): string {
-  return `https://${repo}/issues/${number}`;
+  const prefix = repoParts(repo).kind === "gitlab" ? "/-" : "";
+  return `https://${repo}${prefix}/issues/${number}`;
 }
 
 function normalize(repo: RepoRef, row: Json): Issue {
@@ -212,7 +213,7 @@ export function issueProvider(kind: ForgeKind, connect: (repo: ReturnType<typeof
         const other = issue.labels.find(otherClaim);
         if (other) throw new ForgeError("conflict", `claimed by ${other.slice(WORKING_ON.length)}`);
       }
-      // Neither forge makes a conditional issue-label write available. Atomic
+      // No forge makes a conditional issue-label write available. Atomic
       // creation of a uniquely named repository label serializes the fresh read
       // and mutation across processes and computers using the same forge.
       const lockName = `phren:claim-lock:${number}`;
