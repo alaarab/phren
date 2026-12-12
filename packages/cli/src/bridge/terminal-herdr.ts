@@ -6,7 +6,7 @@ import { browserEnv } from "./browser-env.js";
 import { herdrSocketPath, rpc, snapshot } from "./herdr.js";
 import { BridgeError, object, objects, type Json } from "./protocol.js";
 import type { AgentStart, PaneProcesses, TerminalPane, TerminalProvider } from "./terminal.js";
-import { agentFromCommand, explicitAgentCommand } from "./terminal-tmux.js";
+import { agentFromCommand, codexAttach, explicitAgentCommand } from "./terminal-tmux.js";
 
 const text = (value: unknown): string | undefined => typeof value === "string" && value ? value : undefined;
 
@@ -200,6 +200,19 @@ export const herdrTerminal: TerminalProvider = {
     const { name, kind, args, timeoutMs } = agent;
     if (kind === "phren") { await startPhren(server, pane, agent); return; }
     if (agent.envExact) { await startExplicit(server, pane, agent); return; }
+    const attach = codexAttach(kind, args);
+    if (attach) {
+      if (attach.some(arg => /[\x00-\x1f\x7f]/.test(arg))) throw new BridgeError(400, "Invalid Codex attach argument.");
+      await herdrTerminal.shellCommand!(server, pane, attach.map(shellWord).join(" ") + "; exit");
+      const deadline = Date.now() + Math.min(timeoutMs, 5000);
+      while (Date.now() < deadline) {
+        const info = object((await rpc(server, "pane.process_info", { pane_id: pane })).process_info);
+        if (objects(info.foreground_processes).some(p => typeof p.cmdline === "string" && agentFromCommand(p.cmdline) === kind)) break;
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      await rpc(server, "agent.rename", { target: pane, name }).catch(() => undefined);
+      return;
+    }
     // Herdr waits up to `timeout_ms` for the agent to become ready; the socket waits a little longer.
     await rpc(server, "agent.start", { name, kind, pane_id: pane, timeout_ms: timeoutMs, ...(args.length ? { args } : {}) }, undefined, timeoutMs + 5_000);
   },

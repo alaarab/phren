@@ -185,11 +185,30 @@ function socketOf(server: string): string {
   return socket;
 }
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+/** The pane owns retries, so replacing the Hook cannot strand it. Only a
+ * failed resume is retried. A clean quit ends the pane. Keep all variable
+ * data in positional arguments, including the model and the socket path. */
+export function codexAttach(kind: string, args: string[]): string[] | undefined {
+  if (kind !== "codex" || args[0] !== "resume" || args[2] !== "--remote" || !args[3]?.startsWith("unix:///")) return;
+  const script = `socket=$1; shift; delay=1;
+    while :; do
+      waited=0; pause=1;
+      while [ ! -S "$socket" ]; do
+        if [ "$waited" -ge 60 ]; then echo "Codex socket missing after 60 seconds" >&2; exit 1; fi;
+        sleep "$pause"; waited=$((waited + pause)); if [ "$pause" -lt 4 ]; then pause=$((pause * 2)); fi;
+      done;
+      "$@" && exit 0;
+      echo "Codex disconnected. Retrying attachment..." >&2; sleep "$delay";
+      if [ "$delay" -lt 8 ]; then delay=$((delay * 2)); fi;
+    done`.replace(/\n +/g, " ");
+  return ["/bin/sh", "-c", script, "phren-attach", args[3].slice(7), kind, ...args];
+}
+
 /** The exact keyed-launch command: shell init, then `env -i` with only the explicit environment. */
 export function explicitAgentCommand(kind: string, args: string[], env: Record<string, string>): string {
   const expanded = new Set(["HOME", "USER", "LOGNAME", "PATH", "SHELL", "TERM", "LANG", "LC_ALL", "TMPDIR"]);
   const assignments = Object.entries(env).map(([key, value]) => expanded.has(key) ? `${key}="$${key}"` : `${key}=${shellQuote(value)}`);
-  const harness = [kind, ...args];
+  const harness = codexAttach(kind, args) ?? [kind, ...args];
   if (env.PHREN_WORKER_ID_FILE) {
     // Record the exec'd process identity before handing the same PID to the
     // harness. The command line carries paths and arguments only, never a secret.
@@ -454,13 +473,14 @@ export const tmuxTerminal: TerminalProvider = {
     // the pane falls back to that shell when it exits. The harness and its
     // arguments are the script's positional parameters, never script text.
     const shell = loginShell();
-    if (envExact) {
-      const command = explicitAgentCommand(kind, args, env ?? {});
-      await tmux(server, ["respawn-pane", "-k", "-t", target, ...(row.pane_current_path ? ["-c", tmuxLiteral(row.pane_current_path)] : []),
+    const attach = codexAttach(kind, args);
+    const variables = Object.entries(envExact ? {} : env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+    if (envExact || attach) {
+      const command = envExact ? explicitAgentCommand(kind, args, env ?? {}) : `exec ${attach!.map(shellQuote).join(" ")}`;
+      await tmux(server, ["respawn-pane", "-k", "-t", target, ...(row.pane_current_path ? ["-c", tmuxLiteral(row.pane_current_path)] : []), ...variables,
         "--", shell, "-l", "-c", command]);
     } else {
       // Variables for the agent alone (a dispatch id) ride on the respawn.
-      const variables = Object.entries(env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
       await tmux(server, ["respawn-pane", "-k", "-t", target, ...(row.pane_current_path ? ["-c", tmuxLiteral(row.pane_current_path)] : []), ...variables,
         "--", shell, "-l", "-c", 'shell="$1"; shift; "$@"; exec "$shell" -l', "phren", shell, kind, ...args]);
     }

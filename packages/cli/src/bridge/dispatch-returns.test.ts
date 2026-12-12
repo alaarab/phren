@@ -178,6 +178,16 @@ describe("the receiving Hook's worker states", () => {
     expect(value.returned).toMatchObject({ state: "failed", error: LOST_TURN });
   });
 
+  it("returns a failed start to the lead even after the worker dropped to a shell", async () => {
+    const codex = { ...workingTarget, source: "codex" as const };
+    const lost = () => ({ threadId: codex.session, turn: "startup", dispatchId: remoteID, at: new Date(5000).toISOString(), reason: "socket disappeared" });
+    const result = await workerStates({ targets: [{ ...codex, dispatch: remoteID }] }, { ...readers(() => ({ panes: [] })), lost });
+    const value = receipt({ target: codex });
+    observe(value, result.workers[0], 6000);
+    expect(value.returned?.state).toBe("failed");
+    expect(noticeLine([value])).toContain(`Worker ${value.label} on ${value.computer} failed to start: socket disappeared. Re-dispatch.`);
+  });
+
   it("reports an unreachable Herdr as unavailable and refuses malformed requests", async () => {
     const failing: WorkerReaders = { ...readers(() => ({})), snapshot: async () => { throw new Error("no socket"); } };
     expect((await workerStates({ targets: [workerTarget] }, failing)).workers).toEqual([{ state: "unavailable" }]);

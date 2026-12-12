@@ -87,6 +87,7 @@ import type { ModelSwitcher } from "./model-switch.js";
 import type { PermissionModeSwitcher } from "./permission-mode.js";
 import type { SettingsSwitcher } from "./settings-switch.js";
 import type { SideQuestions } from "./side-questions.js";
+import { codexServers } from "./codex-servers.js";
 import { modelAndActivity, currentStep } from "./steps.js";
 import { type AccountUsageReader, capacityRoom, usageForCaller } from "./usage.js";
 import { pressureReason, readBudget, readPressure } from "../heavy/budget.js";
@@ -316,8 +317,26 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
     if (watchApprovals && (live?.() ?? true)) agentHooks.overview.renew(server);
     const context = await contextUsage.read(server, s);
     await journal.record(server, objects(s.panes));
+    // Only enrich this view. A headless worker must never turn a raw
+    // shell snapshot into an agent eligible for terminal input.
+    const headless = new Map<Json, string>();
+    const panes = await Promise.all(objects(s.panes).map(async pane => {
+      if (pane.agent) return pane;
+      const entry = codexServers.forPane(server, String(pane.pane_id));
+      let session = entry?.workspace === pane.workspace_id && entry?.tab === pane.tab_id && entry?.dispatchId ? entry.threadId : undefined;
+      if (!session && typeof pane.terminal_id === "string") {
+        const record = await readTurn(server, String(pane.pane_id)).catch(() => undefined);
+        if (record?.source === "codex" && record.dispatch && record.terminal === pane.terminal_id && turnPhase(record).phase === "working")
+          session = record.session;
+      }
+      if (!session) return pane;
+      const row = { ...pane, agent: "codex", agent_status: "unknown" };
+      headless.set(row, session);
+      return row;
+    }));
+    if (headless.size) s = { ...s, panes };
     const chatStates = new Map(await Promise.all(objects(s.panes).filter(p => p.agent).map(async p =>
-      [p, await paneChatState(server, p, { tokenWhenIdentified: false }).catch((): Json => ({}))] as const)));
+      [p, headless.has(p) ? { sessionId: headless.get(p) } : await paneChatState(server, p, { tokenWhenIdentified: false }).catch((): Json => ({}))] as const)));
     // The Hook's record says which pane is the conductor, whatever the agent is named.
     const conductor = await conductorPane(server, s).catch(() => undefined);
     const workspaces = workspaceSnapshot(s, context, agentHooks.pendingPanes(server, s), lastChanged, conductor ? String(conductor.pane_id) : null);
@@ -454,6 +473,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
         ? { source: agents[0].agent as Provider, session, pane: agents[0] } : undefined;
     };
     const codexEvents = new Map<Json, number>();
+    const activeCodex = new Set<Json>();
     const enrich = Promise.all([
       records.then(() => {
         if (expired) return;
@@ -483,7 +503,10 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
         const result = await modelAndActivity(identity.source, identity.session).catch(() => undefined);
         if (expired || !result) return;
         if (result.model) tab.model = result.model;
-        if (result.codexEventAt !== undefined) codexEvents.set(tab, result.codexEventAt);
+        if (result.codexEventAt !== undefined) {
+          codexEvents.set(tab, result.codexEventAt);
+          if (!result.codexEnded && Date.now() - result.codexEventAt < 180_000) activeCodex.add(tab);
+        }
       }),
       eachTab(async ({ group, tab }) => {
         const identity = identified(group, tab);
@@ -497,6 +520,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
     // Derive reply and wait from the evidence that arrived inside the budget.
     for (const { tab } of tabs) {
       const phase = turnPhases.get(tab);
+      if (phase?.phase !== "ended" && activeCodex.has(tab) && (!tab.agentStatus || tab.agentStatus === "unknown")) tab.agentStatus = "working";
       if (phase?.phase !== "ended") continue;
       const reply = tab.agentStatus !== "working" || tab.backgroundTasks ? replyExcerpt(phase.reply) : undefined;
       if (reply) tab.lastReply = reply;
@@ -1149,7 +1173,6 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           const escape = async (target: Target) => {
             if (await agentHooks.servedKeys(target, ["Escape"], "working", { abortTurn: true })) return;
             agentHooks.cancelHeldQuestion(target);
-            const { codexServers } = await import("./codex-servers.js");
             const owned = codexServers.forTarget(target);
             if (owned && await codexServers.interrupt(owned).catch(() => false)) { agentHooks.clearTerminalPrompt(target); return; }
             await terminalProvider().sendKeys(target.server, target.pane, ["esc"]);

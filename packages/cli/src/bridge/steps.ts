@@ -9,7 +9,7 @@ import { BridgeError, object, objects, type Json, type Provider } from "./protoc
  * uses: the newest tool call in its transcript, or that it is writing or
  * reading. Bounded to the tail; cached until the file changes. */
 const cache = new Map<string, { key: string; step?: string }>();
-interface ModelActivity { model?: string; codexEventAt?: number }
+interface ModelActivity { model?: string; codexEventAt?: number; codexEnded?: boolean }
 const modelCache = new Map<string, { key: string; value: ModelActivity }>();
 const TAIL_ROWS = 24, MODEL_TAIL_ROWS = 200, LIMIT = 40;
 // A command often opens with `export FOO=1`-style assignments; they name the
@@ -65,6 +65,11 @@ export async function modelAndActivity(source: Provider, session: string): Promi
       if (source === "codex" && value.codexEventAt === undefined && typeof raw.timestamp === "string") {
         const at = Date.parse(raw.timestamp);
         if (Number.isFinite(at) && at <= Date.now()) value.codexEventAt = at;
+      }
+      if (source === "codex" && value.codexEnded === undefined && raw.type === "event_msg") {
+        const type = object(raw.payload).type;
+        if (type === "task_started") value.codexEnded = false;
+        else if (["task_complete", "task_completed", "turn_aborted", "task_aborted"].includes(String(type))) value.codexEnded = true;
       }
       value.model ??= modelOf(raw, source);
       if (value.model && (source !== "codex" || value.codexEventAt !== undefined)) break;

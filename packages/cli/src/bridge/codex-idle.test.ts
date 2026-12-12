@@ -33,6 +33,8 @@ it("uses live Codex rollout events for idleFor during a two-hour turn and keeps 
     const snapshot = JSON.parse(readFileSync(new URL("./fixtures/herdr/0.9.1/snapshot.json", import.meta.url), "utf8")).result.snapshot as Json;
     const pane = objects(snapshot.panes).find(row => row.pane_id === "w13:p2")!;
     pane.agent = "codex";
+    pane.agent_status = "unknown";
+    objects(snapshot.tabs).find(row => row.tab_id === pane.tab_id)!.agent_status = "unknown";
     let changed = now - 7_200_000;
     const tabActivity = new TabActivityStore(path.join(root, "activity.json"), () => new Date(changed));
     const read = workspacesReader({ modules: { has: () => false } as never, info: {} as never,
@@ -51,8 +53,11 @@ it("uses live Codex rollout events for idleFor during a two-hour turn and keeps 
     expect(await live()).toMatchObject({ status: "working", idleFor: 2 });
     // A missed Stop needs the rollout, even when the terminal read takes
     // longer than the 100 ms stream enrichment window.
-    await noteTurn("default", String(pane.pane_id), { event: "UserPromptSubmit", input: "owner",
+    delete pane.agent;
+    await noteTurn("default", String(pane.pane_id), { event: "UserPromptSubmit", input: "owner", dispatch: "aaaaaaaa-1111-4111-8111-111111111112",
       terminal: String(pane.terminal_id), source: "codex", session, at: now - 7_200_000 });
+    expect(await live()).toMatchObject({ status: "working" });
+    expect(pane.agent).toBeUndefined();
     await appendFile(file, "\n" + JSON.stringify({ timestamp: new Date(now - 3000).toISOString(),
       type: "event_msg", payload: { type: "task_complete" } }) + "\n");
     expect(await live()).toMatchObject({ status: "done", idleFor: 2 });
