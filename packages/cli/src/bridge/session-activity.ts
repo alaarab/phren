@@ -1,5 +1,5 @@
 import { briefLabel } from "./launch-brief.js";
-import { screenDialogState } from "./pane-status.js";
+import { codexStartupStatus, screenDialogState } from "./pane-status.js";
 import { type Json, provider } from "./protocol.js";
 import type { FinalTurn } from "./schedule-watch.js";
 import { backgroundLeft, opencodeTurn, readTurn, turnPhase, type TurnRecord } from "./turn-records.js";
@@ -129,6 +129,33 @@ export function liveWork(record: TurnRecord | undefined, final: FinalTurn | unde
   return total || undefined;
 }
 
+/** A missed Stop can leave both Herdr and the hook record working. Never
+ * reuse the preceding turn's task_complete for a newly submitted prompt. */
+function currentCompletion(record?: TurnRecord, final?: FinalTurn): boolean {
+  return !!final?.completed && (final.screenOnly || !record?.prompt || (final.completedAt ?? 0) >= Date.parse(record.prompt.at));
+}
+
+export async function codexScreen(server: string, pane: Json): Promise<string> {
+  const { terminalProvider } = await import("./terminal.js");
+  return terminalProvider().readScreen(server, String(pane.pane_id), { scope: "pane", source: "visible", lines: 60, timeoutMs: 500 });
+}
+
+export async function recoverCodexEnd(record: TurnRecord | undefined, read: () => Promise<FinalTurn | undefined>,
+  screen?: () => Promise<string>): Promise<FinalTurn | undefined> {
+  const visible = await screen?.().catch(() => undefined);
+  const status = visible && codexStartupStatus(visible);
+  if (status === "working" || status === "blocked") return;
+  const final = await read().catch(() => undefined);
+  if (currentCompletion(record, final)) return final;
+  // During launch the placeholder can briefly precede the first spinner.
+  // A screen-only end has no trustworthy reply or Stop to auto-close on.
+  const prompt = record?.prompt;
+  if (prompt && Date.now() - Date.parse(prompt.at) > 15_000 && status === "idle"
+    && /^› Ask Codex to do anything\s*$/m.test(visible ?? "")) {
+    return { completed: true, screenOnly: true };
+  }
+}
+
 /** The evidence every surface may have when it asks what a pane is doing. */
 export interface EffectiveStatusInput {
   /** The terminal's own snapshot (`pane.agent_status`). */
@@ -173,12 +200,14 @@ export function resolveEffectiveStatus(input: EffectiveStatusInput): string | un
   // snapshot: keep it even when the turn record has no dialog evidence.
   if (terminal === "blocked" || terminal === "waiting") return terminal;
   const phase = input.record ? turnPhase(input.record) : undefined;
+  if (input.record?.source === "codex" && phase?.phase !== "ended" && currentCompletion(input.record, input.final))
+    return input.runningChildren ? "working" : "done";
   if (phase?.phase === "working") return "working";
   const background = liveWork(input.record, input.final, input.runningChildren ?? 0, input.now);
   if (background) return "working";
   if (provisionalWork(input)) return "working";
   if (phase?.phase === "ended") {
-    return terminal === "done" ? "done" : "idle";
+    return input.record?.source === "codex" || terminal === "done" ? "done" : "idle";
   }
   return terminal;
 }

@@ -3,7 +3,7 @@ import type { CodexQuestions } from "./questions.js";
 import { type Json, type Provider, type Target, provider, bridgeRoot } from "./protocol.js";
 import { childAgentTree, runningChildAgents } from "./transcripts.js";
 import { readFinalTurn } from "./schedule-watch.js";
-import { paneRecord, type EffectiveStatusInput } from "./session-activity.js";
+import { codexScreen, recoverCodexEnd, paneRecord, type EffectiveStatusInput } from "./session-activity.js";
 import { turnPhase, type TurnRecord } from "./turn-records.js";
 const CHILD_ACTIVITY_CACHE_MS = 5_000;
 const CHILD_ACTIVITY_PENDING_MS = 30_000;
@@ -66,7 +66,9 @@ export async function effectivePaneEvidence(server: string, pane: Json, session:
   let children: ChildActivity | undefined, final: Awaited<ReturnType<typeof readFinalTurn>>;
   const source = provider.safeParse(pane.agent);
   let question = false;
+  const recover = pane.agent === "codex" && phase?.phase !== "ended" && (phase?.phase === "working" || pane.agent_status === "working");
   await bounded(Promise.all([
+    recover ? recoverCodexEnd(record, () => readFinalTurn("codex", session), () => codexScreen(server, pane)).then(value => { final = value; }) :
     record && phase?.phase === "ended" ? finalEvidence(record).then(value => { final = value; }) : undefined,
     // A failed lookup leaves children pending without cutting the other reads short.
     source.success ? childActivity(source.data, session, record).then(value => { children = value; }, () => undefined) : undefined,
@@ -74,5 +76,5 @@ export async function effectivePaneEvidence(server: string, pane: Json, session:
     pane.agent === "codex" ? questions?.pending(target).then(value => { question = !!value?.length; }) : undefined,
   ]));
   const available = availablePaneEvidence(server, pane, session, record, hooks);
-  return { ...available, final, children, childrenPending: source.success && children === undefined, runningChildren: children?.runningChildren, held: available.held || question };
+  return { ...available, ...(recover && final && !record ? { paneStatus: "done" } : {}), final, children, childrenPending: source.success && children === undefined, runningChildren: children?.runningChildren, held: available.held || question };
 }

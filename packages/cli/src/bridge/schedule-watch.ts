@@ -75,7 +75,7 @@ export interface StartupWatchEnv {
  * (its output read, its id named), other than streams that never end (a log
  * tail, a watcher, a dev server). Sub-agents are left to the child tree.
  * `endless`: the running shells that are such streams. */
-export interface FinalTurn { completed: boolean; lastAssistant?: string; error?: string; interrupted?: boolean; background?: number; finishedTasks?: string[]; awaited?: number; endless?: number }
+export interface FinalTurn { completed: boolean; completedAt?: number; screenOnly?: true; lastAssistant?: string; error?: string; interrupted?: boolean; background?: number; finishedTasks?: string[]; awaited?: number; endless?: number }
 
 /** The public text of one assistant row, without reasoning or tool output. */
 export function publicAssistant(raw: Json, source: Provider): string | undefined {
@@ -220,6 +220,7 @@ function backgroundTasks(raw: Json, running: Set<string>, finished: Map<string, 
 /** The last assistant reply in a transcript and whether its turn finished.
  * A person's message after the reply opens a new turn, so it clears both. */
 export function finalTurnFromLines(lines: readonly string[], source: ScheduleHarness): FinalTurn {
+  let completedAt: number | undefined;
   let completed = false, lastAssistant: string | undefined, error: string | undefined, interrupted = false, copilotFinal = false;
   const running = new Set<string>(), finished = new Map<string, string>(), tail: TaskTail = { commands: new Map(), awaited: new Set(), earlier: new Set(), endless: new Set() };
   for (const line of lines) {
@@ -241,7 +242,7 @@ export function finalTurnFromLines(lines: readonly string[], source: ScheduleHar
     // message or a harness envelope in the same turn never clears the reply or
     // the completion identity.
     const userTurn = source === "claude" ? ownerPrompt(raw)
-      : source === "codex" ? raw.type === "response_item" && payload.type === "message" && payload.role === "user"
+      : source === "codex" ? (raw.type === "event_msg" && payload.type === "task_started") || (raw.type === "response_item" && payload.type === "message" && payload.role === "user")
       : source === "copilot" ? raw.type === "user.message"
       : raw.type === "user/message";
     if (userTurn) { completed = false; lastAssistant = undefined; error = undefined; interrupted = false; copilotFinal = false; continue; }
@@ -252,9 +253,14 @@ export function finalTurnFromLines(lines: readonly string[], source: ScheduleHar
     if (text) { lastAssistant = text; completed = false; interrupted = false; error = undefined; }
     if (source === "copilot" && raw.type === "assistant.message" && !raw.agentId) copilotFinal = object(raw.data).phase === "final_answer";
     // Claude's turn_duration after its limit row keeps that error.
-    if (turnEnded(raw, source, copilotFinal)) { completed = true; interrupted = false; error = turnError(raw, source) ?? (source === "claude" ? error : undefined); copilotFinal = false; }
+    if (turnEnded(raw, source, copilotFinal)) {
+      if (source === "codex") {
+        completedAt = Date.parse(String(raw.timestamp));
+        if (typeof payload.last_agent_message === "string" && payload.last_agent_message.trim()) lastAssistant = payload.last_agent_message.trim();
+      }
+      completed = true; interrupted = false; error = turnError(raw, source) ?? (source === "claude" ? error : undefined); copilotFinal = false; }
   }
-  return { completed, ...(lastAssistant ? { lastAssistant } : {}), ...(completed && error ? { error } : {}),
+  return { completed, ...(completed && Number.isFinite(completedAt) ? { completedAt } : {}), ...(lastAssistant ? { lastAssistant } : {}), ...(completed && error ? { error } : {}),
     ...(interrupted ? { interrupted: true } : {}), ...(completed && running.size ? { background: running.size } : {}),
     ...(finished.size ? { finishedTasks: [...finished.values()] } : {}), ...(tail.awaited.size ? { awaited: tail.awaited.size } : {}),
     ...(completed && tail.endless.size ? { endless: tail.endless.size } : {}) };
