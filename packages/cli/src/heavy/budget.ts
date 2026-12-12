@@ -47,10 +47,10 @@ export function readBudget(totalBytes: number, env: NodeJS.ProcessEnv = process.
   const value = (key: keyof typeof budgetKeys) => {
     const raw = env[budgetKeys[key]] ?? machine[key] ?? config[key];
     const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
-    return Number.isFinite(n) && n > 0 ? n : undefined;
+    return Number.isFinite(n) && (n > 0 || (n === 0 && (key === "workers" || key === "heavySlots"))) ? n : undefined;
   };
   const workers = value("workers"), heavySlots = value("heavySlots"), minFree = value("minFreeGB"), load = value("maxLoadPerCore");
-  return { ...(machine.lightOnly === true || config.lightOnly === true ? { lightOnly: true } : {}), workers: workers ? Math.floor(workers) : budget.workers, heavySlots: heavySlots ? Math.floor(heavySlots) : budget.heavySlots,
+  return { ...(machine.lightOnly === true || config.lightOnly === true ? { lightOnly: true } : {}), workers: workers !== undefined ? Math.floor(workers) : budget.workers, heavySlots: heavySlots !== undefined ? Math.floor(heavySlots) : budget.heavySlots,
     minFreeBytes: minFree ? minFree * GB : budget.minFreeBytes, maxLoadPerCore: load ?? budget.maxLoadPerCore };
 }
 

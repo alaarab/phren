@@ -354,6 +354,14 @@ export interface LaunchOptions {
  * listed, with `reused: true`, instead of starting a second agent.
  */
 export async function launchSession(server: string, data: Json, options: LaunchOptions = {}): Promise<Json> {
+  if (!data.fleet) return launchAdmitted(server, data, options);
+  const { reserve } = await import("../heavy/reservation.js");
+  const held = await reserve(data.fleet, String(data.label ?? "Fleet job"));
+  try { return await launchAdmitted(server, data, options); }
+  catch (error) { held.release(); throw error; }
+}
+
+async function launchAdmitted(server: string, data: Json, options: LaunchOptions): Promise<Json> {
   const launchId = data.launchId === undefined || data.launchId === null ? undefined
     : z.string().uuid("launchId must be a UUID.").parse(data.launchId);
   if (!launchId) return startSession(server, data, options);

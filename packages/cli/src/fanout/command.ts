@@ -54,7 +54,9 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
   let held: Held | number;
   try {
     const worker = workerTag([], process.env, () => nearestAgent(), { provider: flags.provider ?? previous?.provider, model: flags.model ?? previous?.model });
-    const admission: AcquireOptions = { pool: "workers", slots, priority: PRIORITIES[(flags.priority ?? "normal") as PriorityName], label, budget,
+    const redeem = process.env.PHREN_FLEET_TICKET;
+    if (redeem) delete process.env.PHREN_FLEET_TICKET;
+    const admission: AcquireOptions = { redeem, pool: "workers", slots, priority: PRIORITIES[(flags.priority ?? "normal") as PriorityName], label, budget,
       pressure: () => readPressure(), timeoutMs: waitMinutes * 60_000, report: message => console.error(`phren fanout: ${message} (worker budget ${slots} on this computer)`),
       ...(worker ? { worker } : {}) };
     const remote = Object.entries(flags).flatMap(([key, value]) => ["--" + key, key === "worktree" ? "." : value]);

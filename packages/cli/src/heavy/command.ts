@@ -32,7 +32,7 @@ export async function runHeavy(args: string[]): Promise<number> {
   const pressure = await readPressure(), budget = readBudget(pressure.totalBytes);
   const pool = flags.pool ?? "heavy";
   const slots = flags.slots ? Number(flags.slots) : pool === "workers" ? budget.workers : budget.heavySlots;
-  if (!Number.isInteger(slots) || slots < 1 || slots > 64) throw new Error("--slots takes a whole number from 1 to 64.");
+  if (!Number.isInteger(slots) || slots < (anywhere && !flags.slots ? 0 : 1) || slots > 64) throw new Error("--slots takes a whole number from 1 to 64.");
   const timeout = flags.timeout === undefined ? undefined : Number(flags.timeout);
   if (timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)) throw new Error("--timeout takes minutes.");
   const label = (flags.label ?? command.join(" ")).replace(/\s+/g, " ").slice(0, 120);
@@ -52,7 +52,9 @@ export async function runHeavy(args: string[]): Promise<number> {
   const nearest = pool === "workers" ? (await import("../fanout/launcher.js")).nearestAgent : undefined;
   const worker = nearest ? workerTag(command, process.env, () => nearest()) : undefined;
   try {
-    const admission: AcquireOptions = { pool, slots, priority: PRIORITIES[priority], label, budget, pressure: () => readPressure(), report,
+    const redeem = process.env.PHREN_FLEET_TICKET;
+    if (redeem) delete process.env.PHREN_FLEET_TICKET;
+    const admission: AcquireOptions = { redeem, pool, slots, priority: PRIORITIES[priority], label, budget, pressure: () => readPressure(), report,
       ...(timeout !== undefined ? { timeoutMs: timeout * 60_000 } : {}), ...(worker ? { worker } : {}) };
     const remote = Object.entries(flags).filter(([key]) => key !== "slots").flatMap(([key, value]) => ["--" + key, value]);
     held = anywhere ? await (await import("./fleet.js")).place(admission, process.cwd(),

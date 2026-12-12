@@ -137,10 +137,12 @@ machines:
 ```
 
 Push the clean branch to origin first. Dispatch uses the repository directory
-name as the project slug and creates a fresh worktree with the same branch
-name. The remote agent verifies the commit, fast-forwards and runs the
-command from the same relative directory through the destination queue.
-An existing branch there or a divergent checkout can prevent that run.
+name as the project slug. The receiving Hook reserves capacity before launch
+and releases it on launch failure. An unused reservation expires after five
+minutes. The agent clones the source branch inside a fresh dispatch worktree,
+checks the commit and runs from the same relative directory. The destination
+queue verifies the reservation, pressure and caps before the job starts.
+A zero cap disables that pool for placement. Both Hooks need the fleet update.
 Remote success means dispatch accepted. Use the printed receipt with
 `phren dispatch wait <id>` for the result. The brief includes arguments and
 fanout input. Shell stdin, local files and environment variables do not travel.
