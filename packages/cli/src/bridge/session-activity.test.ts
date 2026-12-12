@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { BACKGROUND_STALE_MS, isBriefTitle, liveBackground, markBackground, meaningfulLabel, ownRecord, plainTitle, provisionalWork, recordedBackground, replyExcerpt, resolveEffectiveStatus, sessionTitle, takesPrompt } from "./session-activity.js";
+import { recoverCodexEnd, BACKGROUND_STALE_MS, isBriefTitle, liveBackground, markBackground, meaningfulLabel, ownRecord, plainTitle, provisionalWork, recordedBackground, replyExcerpt, resolveEffectiveStatus, sessionTitle, takesPrompt } from "./session-activity.js";
 import { nextTurn, noteTurn, type TurnRecord } from "./turn-records.js";
 
 const session = "00000001-1111-4111-8111-111111111111";
@@ -295,4 +295,20 @@ describe("the effective status resolver", () => {
     expect(resolveEffectiveStatus({ paneStatus: "blocked" })).toBe("blocked");
     expect(resolveEffectiveStatus({ paneStatus: "working", replaced: true })).toBe("working");
   });
+});
+
+it("recovers a missed Codex Stop only for the current prompt", () => {
+  const open = nextTurn(undefined, { event: "UserPromptSubmit", input: "owner", terminal: "term_a", source: "codex", session, at: 2000 })!;
+  const evidence = { paneStatus: "working", record: open, final: { completed: true, completedAt: 3000 } };
+  expect(resolveEffectiveStatus(evidence)).toBe("done");
+  expect(resolveEffectiveStatus({ ...evidence, runningChildren: 1 })).toBe("working");
+  expect(resolveEffectiveStatus({ ...evidence, final: { completed: true, completedAt: 1000 } })).toBe("working");
+});
+
+it("accepts an idle Codex composer after launch without borrowing a stale reply", async () => {
+  const open = nextTurn(undefined, { event: "UserPromptSubmit", input: "owner", terminal: "term_a", source: "codex", session, at: 2000 })!;
+  const read = async () => ({ completed: true, completedAt: 1000, lastAssistant: "Previous turn" });
+  const composer = "› Ask Codex to do anything\n GPT-6.3-Astra";
+  expect(await recoverCodexEnd(open, read, async () => composer)).toEqual({ completed: true, screenOnly: true });
+  expect(await recoverCodexEnd(open, read, async () => "• Working (1m • esc to interrupt)\n" + composer)).toBeUndefined();
 });

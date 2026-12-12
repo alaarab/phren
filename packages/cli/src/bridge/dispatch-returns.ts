@@ -21,7 +21,7 @@ import { hookPeers, peerRequest, type HookPeer } from "./peers.js";
 import { isLocalComputer, peerFingerprint } from "./dispatch-hosts.js";
 import { BridgeError, object, objects, startingTargetSchema, targetSchema, type ApprovalDecision, type Json, type Provider, type Target } from "./protocol.js";
 import { isClaudeUsageLimit, ownerQuestion, readFinalTurn, type FinalTurn } from "./schedule-watch.js";
-import { liveWork, runningTasks, takesPrompt } from "./session-activity.js";
+import { codexScreen, recoverCodexEnd, liveWork, runningTasks, takesPrompt } from "./session-activity.js";
 import { terminalProvider } from "./terminal.js";
 import { childAgentTree, runningChildAgents } from "./transcripts.js";
 import { servicePane } from "./opencode-service.js";
@@ -120,6 +120,7 @@ export interface WorkerObservation {
 }
 
 export interface WorkerReaders {
+  screen?: typeof codexScreen;
   snapshot: (server: string) => Promise<Json>;
   freshSnapshot?: (server: string) => Promise<Json>;
   identity: (server: string, pane: Json) => Promise<string | undefined>;
@@ -169,6 +170,7 @@ export async function paneTurn(server: string, pane: Json, source: Provider): Pr
 // unfinished turn in the same idle pane and needs its own inactivity clock.
 const dispatchStalls = new StallDetector();
 const defaultReaders: WorkerReaders = {
+  screen: codexScreen,
   snapshot: server => sharedSnapshot(server, SNAPSHOT_AGE_MS),
   freshSnapshot: snapshot,
   identity: (server, pane) => paneIdentity(server, pane),
@@ -227,7 +229,7 @@ function settled(reply: string | undefined, running: number): Pick<WorkerObserva
  * prompt with no Stop is still working, unless the pane is idle and the
  * transcript shows the owner interrupted it (no Stop comes then) or a
  * finished turn whose Stop the Hook never received. */
-async function fromTurn(record: TurnRecord, session: string, status: string, source: Provider, readers: WorkerReaders): Promise<WorkerObservation> {
+async function fromTurn(record: TurnRecord, session: string, status: string, source: Provider, readers: WorkerReaders, recovered?: FinalTurn): Promise<WorkerObservation> {
   const base = { session, hook: true as const };
   if (status === "blocked") return { state: "blocked", ...base };
   const phase = turnPhase(record);
@@ -236,7 +238,7 @@ async function fromTurn(record: TurnRecord, session: string, status: string, sou
   if (phase.phase === "working" && !idle) return { state: "working", ...base };
   const now = (readers.now ?? Date.now)();
   const [final, children] = await Promise.all([
-    readers.finalTurn(source, session).catch(() => undefined),
+    recovered ?? readers.finalTurn(source, session).catch(() => undefined),
     readers.children ? readers.children(source, session).catch(() => 0) : Promise.resolve(0),
   ]);
   if (phase.phase === "working") {
@@ -329,29 +331,38 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
     if (expected && current && current !== expected) return { state: await intentionallyClosed(target) ? "closed" : "gone" };
     const lost = target.source === "codex" ? readers.lost?.(target.server, String(pane.pane_id), expected ?? current) : undefined;
     if (lost) return { state: "done", session: lost.threadId, completed: true, endedAt: lost.at, error: LOST_TURN };
-    const status = String(pane.agent_status);
+    let status = String(pane.agent_status);
     // The record counts only for the conversation this dispatch started, in
     // the terminal still there, and never for another dispatch's worker.
     const record = await readers.turn?.(target.server, pane, target.source).catch(() => undefined);
     const own = record && record.terminal === pane.terminal_id && record.source === target.source
       && record.session === (expected ?? current ?? record.session)
       && !(target.dispatch && record.dispatch && target.dispatch !== record.dispatch) ? record : undefined;
-    if (own) {
-      const seen = await fromTurn(own, own.session, status, target.source, readers);
+    const session = expected ?? current ?? own?.session;
+    const phase = own && turnPhase(own);
+    let recovered: FinalTurn | undefined;
+    if (target.source === "codex" && session && phase?.phase !== "ended" && !["blocked", "waiting"].includes(status)
+      && (status === "working" || phase?.phase === "working")) {
+      recovered = await recoverCodexEnd(own, () => readers.finalTurn("codex", session),
+        readers.screen ? () => readers.screen!(target.server, pane!) : undefined);
+      if (recovered) status = "done";
+      else if (phase?.phase === "working") status = "working";
+    }
+    if (own && !(recovered && phase?.phase === "unprompted")) {
+      const seen = await fromTurn(own, own.session, status, target.source, readers, recovered);
       const full = targetSchema.safeParse({ ...target, session: seen.session });
       const prs = full.success && seen.state === "done" ? await workerPrs(full.data, own) : undefined;
       return { ...seen, ...(prs ? { prs } : {}), ...await unfinished(seen, own.stop?.cwd ?? paneDirectory(pane), readers, s, pane, prs),
         ...await limitCheckout(seen, own.stop?.cwd ?? paneDirectory(pane), readers), ...(full.success && seen.state === "working"
           ? await stallFields(full.data, { ...pane, agent_status: "working" }, liveReader(own, target.source, own.session, readers), readers) : {}) };
     }
-    const session = expected ?? current;
     const state = (["working", "idle", "done", "blocked"] as const).find(value => value === status) ?? "unknown";
     if ((state !== "idle" && state !== "done") || !session) {
       const full = targetSchema.safeParse({ ...target, session });
       return { state, ...(session ? { session } : {}), ...(full.success && state === "working"
         ? await stallFields(full.data, pane, liveReader(undefined, target.source, full.data.session, readers), readers) : {}) };
     }
-    const turn = await readers.finalTurn(target.source, session).catch(() => undefined);
+    const turn = recovered ?? await readers.finalTurn(target.source, session).catch(() => undefined);
     const children = readers.children ? await readers.children(target.source, session).catch(() => 0) : 0;
     // A finished turn that left live work is still the worker's turn. With no
     // Stop record, the transcript's awaited shells and the running children are

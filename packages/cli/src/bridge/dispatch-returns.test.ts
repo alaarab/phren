@@ -55,6 +55,18 @@ function receipt(overrides: Partial<Receipt> = {}): Receipt {
 }
 
 describe("the receiving Hook's worker states", () => {
+  it("recovers a Codex completion despite stale working status, respecting the live interrupt line", async () => {
+    const target = { ...workingTarget, source: "codex" as const };
+    const snapshot = herdrSnapshot();
+    const pane = findPane(snapshot, workingTarget)!;
+    pane.agent = "codex";
+    const read = (screen: string) => workerStates({ targets: [target] }, {
+      ...readers(() => snapshot, { completed: true, lastAssistant: "Passed." }),
+      screen: async () => screen,
+    });
+    expect((await read("› Ask Codex to do anything\n GPT-6.3-Astra")).workers[0]).toMatchObject({ state: "done", reply: "Passed." });
+    expect((await read("• Working (2m • esc to interrupt)\n› Ask Codex to do anything\n GPT-6.3-Astra")).workers[0].state).toBe("working");
+  });
   it("reads working, finished, blocked and gone panes from the shared Herdr snapshot", async () => {
     const long = "é".repeat(REPLY_LIMIT);
     const answer = await workerStates({ targets: [workingTarget, workerTarget,
