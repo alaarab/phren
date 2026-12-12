@@ -24,7 +24,7 @@ export interface WorkerTag {
   provider?: "codex" | "opencode" | "claude";
   model?: string;
 }
-export interface Ticket { id: string; pid: number; priority: number; createdAt: number; label: string; state: "waiting" | "running"; startedAt?: number; worker?: WorkerTag }
+export interface Ticket { idle?: boolean; id: string; pid: number; priority: number; createdAt: number; label: string; state: "waiting" | "running"; startedAt?: number; worker?: WorkerTag }
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROVIDERS = new Set(["codex", "opencode", "claude"]);
@@ -117,7 +117,7 @@ export interface AcquireOptions {
   worker?: WorkerTag;
 }
 
-export interface Held { id: string; release: () => void; waitedMs: number }
+export interface Held { setIdle: (idle: boolean) => void; id: string; release: () => void; waitedMs: number }
 
 /** Waits for a slot. Throws `QueueTimeout` after `timeoutMs`; the ticket is removed either way. */
 export async function acquire(options: AcquireOptions): Promise<Held> {
@@ -143,7 +143,7 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
       if (decision.start) {
         const waited = now() - began;
         options.report(`${decision.warning ? `warning: ${decision.warning}. ` : ""}started${waited >= 1_000 ? ` after waiting ${minutes(waited)}` : ""}`);
-        return { id, release, waitedMs: waited };
+        return { id, release, waitedMs: waited, setIdle(idle) { ticket.idle = idle || undefined; write(); } };
       }
       if (decision.reason !== said) { said = decision.reason; options.report(`queued: ${decision.reason}`); }
       if (options.timeoutMs !== undefined && now() - began >= options.timeoutMs) throw new QueueTimeout(`gave up after ${minutes(now() - began)} in the queue: ${said}`);

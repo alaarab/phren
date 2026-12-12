@@ -1,3 +1,4 @@
+import { monitorIdle } from "../heavy/idle.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as yaml from "js-yaml";
@@ -64,6 +65,7 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
     if (error instanceof QueueTimeout) { console.error(`phren fanout: not started, ${error.message}`); return 75; }
     throw error;
   }
+  const monitor = monitorIdle(held.setIdle, false);
   try {
     const usage = await readUsage(), errors = recentProviderErrors(), needsSwift = /\b(swift|xcodebuild|ios)\b/i.test(prompt);
     fs.mkdirSync(jobsRoot(store), { recursive: true, mode: 0o700 });
@@ -77,6 +79,6 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
       const options = { ...chosen, store, label, worktree, prompt, review: tier === "review", resume: previous?.session, variant: flags.variant, extra };
       return { options, reservation: createJob(options) };
     });
-    return await launch(reserved.options, reserved.reservation);
-  } finally { held.release(); }
+    return await launch({ ...reserved.options, onOutput: monitor.output }, reserved.reservation);
+  } finally { monitor.stop(); held.release(); }
 }

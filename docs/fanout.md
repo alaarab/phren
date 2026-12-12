@@ -95,6 +95,9 @@ holds while another job in the pool runs, so the first worker always starts
 
 ### Heavy jobs: `phren heavy`
 
+`phren heavy status` marks live holders as `running (idle)` (`idle: true` in JSON) after 20 minutes without output and under 1% average CPU across their process tree. Set `idleMinutes` in budget.yaml to change the window. Sampling starts with new jobs. A dead PID loses its ticket on the next queue or status read. Live idle jobs keep theirs.
+
+
 ```sh
 phren heavy -- pnpm test
 phren heavy --priority release --label "0.3.80 RC" -- pnpm test

@@ -131,3 +131,17 @@ describe("a workers ticket names the fan-out worker it waits for", () => {
     held.release();
   });
 });
+
+it("keeps live idle slots but reclaims a dead holder before admitting a waiter", async () => {
+  const { take } = pool();
+  const live = await take("quiet");
+  live.setIdle(true);
+  await expect(take("blocked", { timeoutMs: 0 })).rejects.toThrow(QueueTimeout);
+  expect(poolStatus("heavy", temp!.path)[0]).toMatchObject({ idle: true, pid: process.pid });
+  live.release();
+  const file = path.join(temp!.path, "heavy", "dead.json");
+  fs.writeFileSync(file, JSON.stringify({ pid: 2147483647, state: "running", id: "dead" }));
+  const next = await take("next", { timeoutMs: 0 });
+  expect(fs.existsSync(file)).toBe(false);
+  next.release();
+});

@@ -1,3 +1,4 @@
+import { monitorIdle } from "./idle.js";
 import { spawn } from "node:child_process";
 import { budgetFile, describePressure, readBudget, readPressure } from "./budget.js";
 import type { ComputerReport } from "../computers/read.js";
@@ -61,9 +62,13 @@ export async function runHeavy(args: string[]): Promise<number> {
     if (error instanceof QueueTimeout) { say(`not started, ${error.message}`); return 75; }
     throw error;
   }
+  const inherited = process.platform === "linux";
+  const monitor = monitorIdle(held.setIdle, inherited);
   try {
     return await new Promise<number>(resolve => {
-      const child = spawn(command[0], command.slice(1), { stdio: "inherit", env: { ...process.env, PHREN_HEAVY_POOL: pool } });
+      const child = spawn(command[0], command.slice(1), { stdio: inherited ? "inherit" : ["inherit", "pipe", "pipe"], env: { ...process.env, PHREN_HEAVY_POOL: pool } });
+      child.stdout?.on("data", monitor.output).pipe(process.stdout, { end: false });
+      child.stderr?.on("data", monitor.output).pipe(process.stderr, { end: false });
       // Pass the person's or agent's interrupt on and keep the slot until the job is gone.
       const forward = (signal: NodeJS.Signals) => () => { try { child.kill(signal); } catch { /* Gone. */ } };
       const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(signal => [signal, forward(signal)] as const);
@@ -72,7 +77,7 @@ export async function runHeavy(args: string[]): Promise<number> {
       child.once("error", error => { say(`${command[0]}: ${error.message}`); done(127); });
       child.once("exit", (code, signal) => done(code ?? (signal ? 128 + (({ SIGINT: 2, SIGTERM: 15, SIGHUP: 1, SIGKILL: 9 } as Record<string, number>)[signal] ?? 1) : 1)));
     });
-  } finally { held.release(); }
+  } finally { monitor.stop(); held.release(); }
 }
 
 async function status(args: string[]): Promise<number> {
@@ -87,7 +92,7 @@ async function status(args: string[]): Promise<number> {
   for (const { pool, tickets } of report.pools) {
     if (!tickets.length) continue;
     console.log(`\n${pool}`);
-    for (const t of tickets) console.log(`  ${t.state === "running" ? "running" : "waiting"}\t${minutes(now - (t.startedAt ?? t.createdAt))}\t${priorityName(t.priority)}\tpid ${t.pid}\t${t.label}`);
+    for (const t of tickets) console.log(`  ${t.idle ? "running (idle)" : t.state === "running" ? "running" : "waiting"}\t${minutes(now - (t.startedAt ?? t.createdAt))}\t${priorityName(t.priority)}\tpid ${t.pid}\t${t.label}`);
   }
   return 0;
 }
