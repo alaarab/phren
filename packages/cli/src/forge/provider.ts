@@ -75,12 +75,12 @@ function isPull(row: Json): boolean {
   return row.kind === "pr" || Boolean(row.pull_request);
 }
 
-export function issueUrl(repo: RepoRef, number: number): string {
-  const prefix = repoParts(repo).kind === "gitlab" ? "/-" : "";
+export function issueUrl(repo: RepoRef, number: number, kind: ForgeKind = "github"): string {
+  const prefix = kind === "gitlab" ? "/-" : "";
   return `https://${repo}${prefix}/issues/${number}`;
 }
 
-function normalize(repo: RepoRef, row: Json): Issue {
+function normalizeIssue(kind: ForgeKind, repo: RepoRef, row: Json): Issue {
   if (isPull(row)) throw forgeFailure(404);
   const number = row.index ?? row.number;
   if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1
@@ -91,7 +91,7 @@ function normalize(repo: RepoRef, row: Json): Issue {
   const computer = labels.find(workingOn)?.slice(WORKING_ON.length);
   const user = assignees[0];
   return {
-    repo, number, url: issueUrl(repo, number), title: row.title, body, state: row.state, labels, assignees,
+    repo, number, url: issueUrl(repo, number, kind), title: row.title, body, state: row.state, labels, assignees,
     checklist: parseChecklist(body),
     ...(computer || user ? { claimedBy: { ...(user ? { user } : {}), ...(computer ? { computer } : {}) } } : {}),
     updatedAt: typeof row.updated_at === "string" ? row.updated_at : "",
@@ -122,7 +122,8 @@ function editPatch(current: Issue, edit: IssueEdit): IssuePatch {
   return patch;
 }
 
-export function issueProvider(kind: ForgeKind, connect: (repo: ReturnType<typeof repoParts>) => Promise<IssueBackend>): IssueProvider {
+export function issueProvider(kind: ForgeKind, connect: (repo: Awaited<ReturnType<typeof repoParts>>) => Promise<IssueBackend>): IssueProvider {
+  const normalize = (repo: RepoRef, row: Json) => normalizeIssue(kind, repo, row);
   const writes = new Map<string, Promise<Issue>>();
   const repository = (input: RepoRef) => repoParts(input, kind);
   const issueRef = ({ repo, number }: IssueRef) => {
@@ -131,7 +132,7 @@ export function issueProvider(kind: ForgeKind, connect: (repo: ReturnType<typeof
   };
   // Serialize read/modify/write operations from this process on the same issue.
   async function write(ref: IssueRef, operation: (backend: IssueBackend, current: Issue) => Promise<Issue>): Promise<Issue> {
-    const location = issueRef(ref);
+    const location = await issueRef(ref);
     const key = `${lower(location.repo)}#${ref.number}`;
     const pending = (writes.get(key)?.catch(() => {}) ?? Promise.resolve()).then(async () => {
       const backend = await connect(location);
@@ -157,7 +158,7 @@ export function issueProvider(kind: ForgeKind, connect: (repo: ReturnType<typeof
       const state = query.state ?? "open";
       const search = lower(query.search?.trim() ?? "");
       const issues: Issue[] = [];
-      const repos = new Map(query.repos.map(repository).map(location => [lower(location.repo), location]));
+      const repos = new Map((await Promise.all(query.repos.map(repository))).map(location => [lower(location.repo), location]));
       for (const location of repos.values()) {
         const backend = await connect(location);
         const assignee = query.assignee === "me" ? await backend.currentUser() : query.assignee;
@@ -175,12 +176,12 @@ export function issueProvider(kind: ForgeKind, connect: (repo: ReturnType<typeof
       return orderIssues(issues).slice(0, limit);
     },
     async get(ref) {
-      const location = issueRef(ref);
+      const location = await issueRef(ref);
       const backend = await connect(location);
       return normalize(location.repo, await backend.get(ref.number));
     },
     async create(input) {
-      const location = repository(input.repo);
+      const location = await repository(input.repo);
       const backend = await connect(location);
       const text = input.body ?? "";
       const body = input.checklist ? rewriteChecklist(text, input.checklist.map(text => ({ text, done: false }))) : text;
@@ -195,7 +196,7 @@ export function issueProvider(kind: ForgeKind, connect: (repo: ReturnType<typeof
       return write(ref, (backend, current) => update(backend, current, editPatch(current, edit)));
     },
     async comment(ref, body) {
-      const location = issueRef(ref);
+      const location = await issueRef(ref);
       const backend = await connect(location);
       normalize(location.repo, await backend.get(ref.number));
       return backend.comment(ref.number, body);
@@ -203,7 +204,7 @@ export function issueProvider(kind: ForgeKind, connect: (repo: ReturnType<typeof
     async claim(ref, computer, release = false) {
       const label = WORKING_ON + computer.trim();
       if (!computer.trim() || /[\r\n]/.test(computer)) throw new ForgeError("invalid", "Use a valid computer name.");
-      const location = issueRef(ref);
+      const location = await issueRef(ref);
       const { repo } = location;
       const { number } = ref;
       const backend = await connect(location);

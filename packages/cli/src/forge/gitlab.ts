@@ -7,13 +7,14 @@ import { issueProvider, issueUrl, record, records } from "./provider.js";
 export const gitlabIssues = issueProvider("gitlab", async ({ domain, path, repo }) => {
   const credentials = await resolveHostToken("gitlab", domain);
   if (!credentials) throw new ForgeError("auth", `Sign in with glab or set GITLAB_HOST and GITLAB_TOKEN for ${domain}.`);
+  const { token } = credentials;
   const api = await apiRoot(process.cwd(), domain, `https://${domain}/api/v4`);
   const base = `/projects/${encodeURIComponent(path)}`;
   const issues = `${base}/issues`;
   const item = (number: number) => `${issues}/${number}`;
   async function call(endpoint: string, method: HostRequest["method"] = "GET", body?: Json) {
     try {
-      return (await hostJson(api + endpoint, { token: credentials!.token, scheme: "private-token", method, body })).json;
+      return (await hostJson(api + endpoint, { token, scheme: "private-token", method, body })).json;
     } catch (error) {
       throw forgeFailure(error instanceof HostApiError ? error.status : 0);
     }
@@ -75,7 +76,7 @@ export const gitlabIssues = issueProvider("gitlab", async ({ domain, path, repo 
     async comment(number, body) {
       const { id } = record(await call(`${item(number)}/notes`, "POST", { body }));
       if (typeof id !== "number") throw forgeFailure(0);
-      return { url: `${issueUrl(repo, number)}#note_${id}` };
+      return { url: `${issueUrl(repo, number, "gitlab")}#note_${id}` };
     },
     async currentUser() {
       return remember(record(await call("/user")));

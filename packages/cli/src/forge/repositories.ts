@@ -1,3 +1,5 @@
+import { configuredForge } from "../config/forges.js";
+import { hostJson } from "../bridge/git-host-http.js";
 import path from "node:path";
 import { parseRemoteUrl } from "../bridge/git-remote-url.js";
 import { git, gitRoot } from "../bridge/projects.js";
@@ -39,17 +41,41 @@ export async function parseRepoForProject(text: string, project?: string, store?
   return parseRepo(text, repo?.split("/")[0]);
 }
 
-export function forgeKind(domain: string): ForgeKind {
+const probes = new Map<string, { expires: number; result: Promise<boolean> }>();
+
+function probeGitLab(domain: string): Promise<boolean> {
+  const cached = probes.get(domain);
+  if (cached && cached.expires > Date.now()) return cached.result;
+  // Never send credentials or follow redirects while identifying an unknown host.
+  const result = hostJson<{ version?: unknown }>(`https://${domain}/api/v4/version`, {
+    scheme: "private-token", timeoutMs: 3_000,
+  }).then(({ json }) => typeof json?.version === "string" && !!json.version, () => false);
+  if (probes.size >= 256) probes.delete(probes.keys().next().value!);
+  probes.set(domain, { expires: Date.now() + 300_000, result });
+  return result;
+}
+
+async function knownForge(domain: string, store?: string): Promise<ForgeKind | undefined> {
   if (domain === "github.com") return "github";
   if (domain.startsWith("gitboy.")) return "gitboy";
   if (domain.startsWith("gitlab.")) return "gitlab";
-  throw new ForgeError("invalid", "Unsupported issue forge.");
+  const root = store ?? findPhrenPath();
+  return root ? configuredForge(root, domain) : undefined;
 }
 
-export function repoParts(input: RepoRef, expected?: ForgeKind) {
+export async function forgeKind(domain: string, store?: string): Promise<ForgeKind> {
+  domain = domain.toLowerCase();
+  if (!DOMAIN.test(domain)) throw new ForgeError("invalid", "Invalid forge domain.");
+  const configured = await knownForge(domain, store);
+  if (configured) return configured;
+  if (await probeGitLab(domain)) return "gitlab";
+  throw new ForgeError("invalid", "Unsupported issue forge. Configure the host in .config/forges.json.");
+}
+
+export async function repoParts(input: RepoRef, expected?: ForgeKind, store?: string) {
   const repo = parseRepo(input);
   const [domain, ...parts] = repo.split("/");
-  const kind = forgeKind(domain);
+  const kind = await forgeKind(domain, store);
   if (parts.length > 2 && kind !== "gitlab") throw new ForgeError("invalid", "Nested groups require GitLab.");
   if (expected && expected !== kind) throw new ForgeError("invalid", "The repository belongs to a different forge.");
   return { repo, domain, kind, path: parts.join("/") };
@@ -69,11 +95,11 @@ export async function walkUpIssueCheckout(store: string, cwd = process.cwd()): P
   return gitRoot(cwd);
 }
 
-export async function repoForCheckout(directory: string): Promise<RepoRef | undefined> {
+export async function repoForCheckout(directory: string, store?: string): Promise<RepoRef | undefined> {
   const origin = await checkoutRepo(directory, "origin");
-  if (origin?.startsWith("github.com/")) {
+  if (origin && await knownForge(origin.split("/")[0], store) === "github") {
     const gitboy = await checkoutRepo(directory, "gitboy");
-    if (gitboy?.startsWith("gitboy.")) return gitboy;
+    if (gitboy && await knownForge(gitboy.split("/")[0], store) === "gitboy") return gitboy;
   }
   return origin;
 }
@@ -92,7 +118,7 @@ export async function repoForProject(project: string, store?: string): Promise<R
   const currentCheckout = storeName ? undefined : await walkUpIssueCheckout(root);
   if (currentCheckout && (projectName === projectSlugFromPath(currentCheckout)
     || projectName === readRootManifest(root)?.primaryProject || source === currentCheckout)) {
-    return repoForCheckout(currentCheckout);
+    return repoForCheckout(currentCheckout, root);
   }
 
   const override = config.issues;
@@ -100,9 +126,9 @@ export async function repoForProject(project: string, store?: string): Promise<R
     throw new ForgeError("invalid", "The project's issues setting must be a repository reference.");
   }
   const configured = override?.trim();
-  if (configured && !isShorthand(configured)) return repoParts(configured).repo;
+  if (configured && !isShorthand(configured)) return parseRepo(configured);
 
   const directory = projectCheckoutCandidates(projectName, source).find(isGitRepository);
-  const checkout = directory ? await repoForCheckout(directory) : undefined;
+  const checkout = directory ? await repoForCheckout(directory, root) : undefined;
   return configured ? parseRepo(configured, checkout?.split("/")[0]) : checkout;
 }

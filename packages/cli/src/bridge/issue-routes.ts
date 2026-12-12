@@ -96,12 +96,12 @@ export interface IssueRouteDeps {
 
 const forgeDeps: IssueRouteDeps = {
   list: query => listAcross(query),
-  get: ref => providerFor(ref.repo).get(ref),
-  create: input => providerFor(input.repo).create(input),
-  edit: (ref, edit) => providerFor(ref.repo).edit(ref, edit),
-  comment: (ref, body) => providerFor(ref.repo).comment(ref, body),
-  claim: (ref, computer, release) => providerFor(ref.repo).claim(ref, computer, release),
-  close: (ref, comment) => providerFor(ref.repo).close(ref, comment),
+  get: async ref => (await providerFor(ref.repo)).get(ref),
+  create: async input => (await providerFor(input.repo)).create(input),
+  edit: async (ref, edit) => (await providerFor(ref.repo)).edit(ref, edit),
+  comment: async (ref, body) => (await providerFor(ref.repo)).comment(ref, body),
+  claim: async (ref, computer, release) => (await providerFor(ref.repo)).claim(ref, computer, release),
+  close: async (ref, comment) => (await providerFor(ref.repo)).close(ref, comment),
   projects: async store => listAllProjects(store).map(entry => `${entry.store.name}/${entry.projectName}`),
   repoFor: (project, store) => repoForProject(project, store),
   now: Date.now,

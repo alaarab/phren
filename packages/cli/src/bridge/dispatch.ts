@@ -1398,7 +1398,7 @@ export class DispatchService {
       // Prompts are sent over the pipe, never stored in the dispatch ledger.
       const { prompt: originalPrompt, issue, ...metadata } = data;
       const body = peer.local ? originalPrompt : redactPeerHandoff(originalPrompt);
-      const issueBlock = issue ? issueBriefBlock(issue) : undefined;
+      const issueBlock = issue ? await issueBriefBlock(issue) : undefined;
       const prompt = issueBlock ? `${body.trimEnd()}\n\n${issueBlock}` : body;
       if (issueBlock && prompt.length > DISPATCH_PROMPT_LIMIT)
         throw new BridgeError(400, "The prompt and issue instructions exceed the worker brief limit. Shorten the prompt.");

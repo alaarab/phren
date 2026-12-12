@@ -3,7 +3,7 @@ import { forgeFailure, ForgeError } from "./errors.js";
 import { gitboyIssues } from "./gitboy.js";
 import { githubIssues } from "./github.js";
 import { issueLimit, orderIssues } from "./provider.js";
-import { forgeKind, parseRepo, repoParts } from "./repositories.js";
+import { parseRepo, repoParts } from "./repositories.js";
 
 export { ForgeError } from "./errors.js";
 export { parseRepo, parseRepoForProject, repoForProject } from "./repositories.js";
@@ -58,8 +58,8 @@ export interface IssueProvider {
   close(ref: IssueRef, comment?: string): Promise<Issue>;
 }
 
-export function providerFor(repo: RepoRef): IssueProvider {
-  return { github: githubIssues, gitboy: gitboyIssues, gitlab: gitlabIssues }[repoParts(repo).kind];
+export async function providerFor(repo: RepoRef): Promise<IssueProvider> {
+  return { github: githubIssues, gitboy: gitboyIssues, gitlab: gitlabIssues }[(await repoParts(repo)).kind];
 }
 
 export interface IssueListFailure { repo: RepoRef; code: ForgeError["code"]; error: string }
@@ -80,7 +80,6 @@ export async function listAcross(query: IssueQuery): Promise<IssueList> {
     let repo = "(invalid repository)";
     try {
       repo = parseRepo(input);
-      forgeKind(repo.split("/")[0]);
       repos.set(repo.toLowerCase(), repo);
     } catch {
       errors.push({ repo, code: "invalid", error: "Unsupported issue repository." });
@@ -92,7 +91,7 @@ export async function listAcross(query: IssueQuery): Promise<IssueList> {
   await Promise.all(Array.from({ length: Math.min(4, repos.size) }, async () => {
     for (const repo of pending) {
       try {
-        issues.push(...await providerFor(repo).list({ ...query, repos: [repo] }));
+        issues.push(...await (await providerFor(repo)).list({ ...query, repos: [repo] }));
         successful++;
       } catch (error) {
         const failure = error instanceof ForgeError ? error : forgeFailure(0);

@@ -1,3 +1,4 @@
+import { resolveDispatchIssue } from "./dispatch-issue.js";
 import { ownerInboxSchema } from "./owner-inbox.js";
 import { prsSchema } from "./return-contract.js";
 import { createReadStream } from "node:fs";
@@ -159,6 +160,7 @@ export async function dispatchInputFromArgs(args: string[], stdin: Readable = pr
     const flag = (path: PropertyKey[]) => path.length ? (["computer", "project"].includes(String(path[0])) ? `<${String(path[0])}>` : `--${String(path[0]).replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`) : "input";
     throw new Error(`phren dispatch: ${parsed.error.issues.map(issue => `${flag(issue.path)} ${issue.code === "invalid_type" && /received undefined/.test(issue.message) ? "is required" : issue.message}`).join("; ")}. Run phren dispatch for usage.`);
   }
+  if (parsed.data.issue) parsed.data.issue = await resolveDispatchIssue(parsed.data.issue, parsed.data.project);
   return parsed.data;
 }
 
