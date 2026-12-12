@@ -24,7 +24,7 @@ export interface WorkerTag {
   provider?: "codex" | "opencode" | "claude";
   model?: string;
 }
-export interface Ticket { id: string; pid: number; priority: number; createdAt: number; label: string; state: "waiting" | "running"; startedAt?: number; worker?: WorkerTag }
+export interface Ticket { idle?: boolean; id: string; pid: number; priority: number; createdAt: number; label: string; state: "waiting" | "running"; startedAt?: number; worker?: WorkerTag }
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROVIDERS = new Set(["codex", "opencode", "claude"]);
@@ -60,16 +60,18 @@ export function priorityName(priority: number): PriorityName {
   return (Object.keys(PRIORITIES) as PriorityName[]).find(name => PRIORITIES[name] === priority) ?? "normal";
 }
 
+type QueueTicket = Ticket & { lease?: { token: string; until: number; budget: Budget; pool: string } };
+
 /** Tickets of a pool, with dead holders' and waiters' tickets removed. */
-export function readTickets(dir: string, isAlive: (pid: number) => boolean = alive): Ticket[] {
+export function readTickets(dir: string, isAlive: (pid: number) => boolean = alive): QueueTicket[] {
   let names: string[];
   try { names = fs.readdirSync(dir); } catch { return []; }
-  const tickets: Ticket[] = [];
+  const tickets: QueueTicket[] = [];
   for (const name of names.filter(n => n.endsWith(".json"))) {
     const file = path.join(dir, name);
     try {
-      const ticket = JSON.parse(fs.readFileSync(file, "utf8")) as Ticket;
-      if (!Number.isInteger(ticket.pid) || !isAlive(ticket.pid)) { fs.rmSync(file, { force: true }); continue; }
+      const ticket = JSON.parse(fs.readFileSync(file, "utf8")) as QueueTicket;
+      if ((ticket.lease && ticket.lease.until <= Date.now()) || !Number.isInteger(ticket.pid) || !isAlive(ticket.pid)) { fs.rmSync(file, { force: true }); continue; }
       tickets.push(ticket);
     } catch { /* Partly written or removed meanwhile. */ }
   }
@@ -107,6 +109,7 @@ export function minutes(ms: number): string {
 }
 
 export interface AcquireOptions {
+  fleet?: boolean; reserve?: string; redeem?: string;
   pool: string; slots: number; priority: number; label: string; budget: Budget;
   pressure: () => Promise<Pressure | undefined>;
   /** Called each time the reason for waiting changes, and once on start. */
@@ -117,7 +120,7 @@ export interface AcquireOptions {
   worker?: WorkerTag;
 }
 
-export interface Held { id: string; release: () => void; waitedMs: number }
+export interface Held { setIdle: (idle: boolean) => void; id: string; release: () => void; waitedMs: number }
 
 /** Waits for a slot. Throws `QueueTimeout` after `timeoutMs`; the ticket is removed either way. */
 export async function acquire(options: AcquireOptions): Promise<Held> {
@@ -125,25 +128,71 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
   const dir = path.join(options.root ?? slotsRoot(), options.pool), now = options.now ?? Date.now;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = `${now()}-${randomBytes(6).toString("hex")}`, file = path.join(dir, `${id}.json`), began = now();
-  const ticket: Ticket = { id, pid: options.pid ?? process.pid, priority: options.priority, createdAt: began, label: options.label.slice(0, 120), state: "waiting",
+  const ticket: QueueTicket = { id, pid: options.pid ?? process.pid, priority: options.priority, createdAt: began, label: options.label.slice(0, 120), state: "waiting",
     ...(options.worker ? { worker: options.worker } : {}) };
-  const write = () => { const tmp = `${file}.tmp`; fs.writeFileSync(tmp, JSON.stringify(ticket), { mode: 0o600 }); fs.renameSync(tmp, file); };
-  const release = () => { fs.rmSync(file, { force: true }); };
-  write();
+  const workers = path.join(options.root ?? slotsRoot(), "workers");
+  const paired = (options.fleet || options.redeem) && options.pool === "heavy";
+  const mirror = path.join(workers, path.basename(file));
+  if (paired) fs.mkdirSync(workers, { recursive: true, mode: 0o700 });
+  const write = () => {
+    for (const target of paired && ticket.state === "running" ? [file, mirror] : [file]) {
+      const tmp = target + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(ticket), { mode: 0o600 });
+      fs.renameSync(tmp, target);
+    }
+  };
+  const release = () => {
+    fs.rmSync(file, { force: true });
+    if (paired) fs.rmSync(mirror, { force: true });
+  };
+  if (!options.redeem) write();
   const sleep = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   let said = "";
   try {
     for (;;) {
       const pressure = await options.pressure().catch(() => undefined);
-      const decision = withFileLock(path.join(dir, ".queue"), () => {
-        const result = decide(readTickets(dir), id, options.slots, pressure, options.budget, now());
-        if (result.start) { ticket.state = "running"; ticket.startedAt = now(); write(); }
+      const attempt = (): Decision => {
+        const tickets = readTickets(dir);
+        const budget = options.budget;
+        const fleet = options.fleet || options.redeem;
+        if (options.reserve && tickets.some(t => t.lease?.token === options.reserve)) throw new QueueTimeout("Duplicate reservation");
+        const prior = tickets.find(t => t.lease && t.lease.token === options.redeem && t.lease.pool === options.pool);
+        if (options.redeem && !prior) throw new QueueTimeout("Fleet reservation expired or already used");
+        if (prior?.lease) {
+          const caps = prior.lease.budget;
+          budget.workers = Math.min(budget.workers, caps.workers);
+          budget.heavySlots = Math.min(budget.heavySlots, caps.heavySlots);
+          budget.maxLoadPerCore = Math.min(budget.maxLoadPerCore, caps.maxLoadPerCore);
+          budget.minFreeBytes = Math.max(budget.minFreeBytes, caps.minFreeBytes);
+        }
+        if (fleet) {
+          const reason = !pressure ? "Unknown pressure" : pressureReason(pressure, budget);
+          if (reason) return { start: false, reason };
+          if (paired && budget.lightOnly) throw new QueueTimeout("Light-only computer");
+          if (paired && readTickets(workers).filter(t => prior ? t.id !== prior.id && t.state === "running" : true).length >= budget.workers)
+            return { start: false, reason: "worker budget full" };
+        }
+        const slots = fleet ? Math.min(options.slots, paired ? budget.heavySlots : budget.workers) : options.slots;
+        const result = decide(tickets.filter(t => !prior || t.id !== prior.id), id, slots, pressure, budget, now());
+        if (result.start) {
+          if (options.reserve) ticket.lease = { token: options.reserve, until: now() + 300_000, budget, pool: options.pool };
+          ticket.state = "running";
+          ticket.startedAt = now();
+          write();
+          if (prior) {
+            const old = path.basename(prior.id) + ".json";
+            fs.rmSync(path.join(dir, old), { force: true });
+            if (paired) fs.rmSync(path.join(workers, old), { force: true });
+          }
+        }
         return result;
-      });
+      };
+      const decision = withFileLock(path.join(dir, ".queue"), () =>
+        paired ? withFileLock(path.join(workers, ".queue"), attempt) : attempt());
       if (decision.start) {
         const waited = now() - began;
         options.report(`${decision.warning ? `warning: ${decision.warning}. ` : ""}started${waited >= 1_000 ? ` after waiting ${minutes(waited)}` : ""}`);
-        return { id, release, waitedMs: waited };
+        return { id, release, waitedMs: waited, setIdle(idle) { ticket.idle = idle || undefined; write(); } };
       }
       if (decision.reason !== said) { said = decision.reason; options.report(`queued: ${decision.reason}`); }
       if (options.timeoutMs !== undefined && now() - began >= options.timeoutMs) throw new QueueTimeout(`gave up after ${minutes(now() - began)} in the queue: ${said}`);
@@ -156,7 +205,7 @@ export class QueueTimeout extends Error {}
 
 export function poolStatus(pool: string, root = slotsRoot()): Ticket[] {
   const dir = path.join(root, pool);
-  const tickets = readTickets(dir);
+  const tickets = readTickets(dir).map(({ lease: _lease, ...ticket }) => ticket);
   return [...tickets.filter(t => t.state === "running").sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0)), ...queueOrder(tickets)];
 }
 

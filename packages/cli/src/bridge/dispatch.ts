@@ -1,3 +1,4 @@
+import { reservationSchema } from "../heavy/reservation.js";
 import { dispatchIssueSchema, issueBriefBlock, writeDispatchIssue } from "./dispatch-issue.js";
 import type { ContinuationLaunch } from "./continuation-launch.js";
 import { redactPeerHandoff } from "./peer-handoff.js";
@@ -62,7 +63,7 @@ const dispatchMetadataSchema = z.object({
   parent: dispatchParentSchema.optional().describe("Explicit local conversation parent for work-tree attachment."),
   parentTarget: targetSchema.optional().describe("Complete live target for the explicit parent."),
 }).strict();
-export const dispatchSchema = dispatchMetadataSchema.extend({ issue: dispatchIssueSchema.optional() });
+export const dispatchSchema = dispatchMetadataSchema.extend({ fleet: reservationSchema.optional(), issue: dispatchIssueSchema.optional() });
 export type DispatchInput = z.infer<typeof dispatchSchema>;
 /** Where a session moves to (session-move.ts): a harness with its account, model and effort, as a dispatch names them. */
 export const moveToSchema = z.object({
@@ -1470,7 +1471,7 @@ export class DispatchService {
         // The brief goes with the launch: a Hook that can start the harness
         // with it says so, and any other types it below.
         const launched = await peer.request(`/v1/workspaces/launch?server=${encodeURIComponent(peer.server)}`,
-          { project: data.project, kind: data.harness, model: data.model, ...(data.effort ? { effort: data.effort } : {}), ...(data.account ?? policyChoice?.account ? { account: data.account ?? policyChoice!.account } : {}), ...(data.permissionMode ? { permissionMode: data.permissionMode } : {}), ...(worktree ? { worktree: { branch: worktree } } : {}), startingToken, ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey, dispatchId: receipt.id, ...(keyed?.paths ? { phrenPaths: keyed.paths } : {}) } : {}), label: peer.local ? data.label : redactPeerHandoff(data.label), brief: { id: receipt.id, text: prompt }, ...(issue ? { issue } : {}) });
+          { ...(data.fleet ? { fleet: data.fleet } : {}), project: data.project, kind: data.harness, model: data.model, ...(data.effort ? { effort: data.effort } : {}), ...(data.account ?? policyChoice?.account ? { account: data.account ?? policyChoice!.account } : {}), ...(data.permissionMode ? { permissionMode: data.permissionMode } : {}), ...(worktree ? { worktree: { branch: worktree } } : {}), startingToken, ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey, dispatchId: receipt.id, ...(keyed?.paths ? { phrenPaths: keyed.paths } : {}) } : {}), label: peer.local ? data.label : redactPeerHandoff(data.label), brief: { id: receipt.id, text: prompt }, ...(issue ? { issue } : {}) });
         const parsedLaunched = remoteTarget.safeParse(launched.target);
         if (typeof launched.cloneDir === "string") receipt.cloneDir = launched.cloneDir;
         if (typeof launched.gitConfigFile === "string") receipt.gitConfigFile = launched.gitConfigFile;

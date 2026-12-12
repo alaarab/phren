@@ -95,6 +95,12 @@ holds while another job in the pool runs, so the first worker always starts
 
 ### Heavy jobs: `phren heavy`
 
+`phren heavy status` marks live holders as `running (idle)` (`idle: true` in JSON) after 20 minutes without output and under 1% average CPU across their process tree. Set `idleMinutes` in budget.yaml to change the window. Sampling starts with new jobs. A dead PID loses its ticket on the next queue or status read. Live idle jobs keep theirs.
+
+Piped output and fanout events reset the window. Terminals stay attached.
+For terminal jobs Linux counts descendant writes, including files. Where
+process counters are unavailable the monitor withholds the idle flag.
+
 ```sh
 phren heavy -- pnpm test
 phren heavy --priority release --label "0.3.80 RC" -- pnpm test
@@ -116,16 +122,34 @@ When `phren heavy` queues for memory or load, it asks the Hook for its
 enrolled computers and names the least pressed one that is not stressed, with
 the dispatch an agent can use: push the branch, then
 `phren dispatch <computer> <project> --worktree --prompt "Check out <branch>, run <command>, report the exit code and failures"`
-and `phren dispatch wait <id>`. The job itself still waits locally. Dispatch
-moves agents, not commands, so a direct route is missing:
+and `phren dispatch wait <id>`. The job itself still waits locally.
+Use `phren heavy --anywhere -- pnpm test` or `phren fanout run --anywhere`
+to try local admission first, then dispatch once to the peer with the most
+free slots in that pool. Queued work counts against capacity. Both need a
+worker slot. Only heavy jobs need a heavy slot. Check
+`phren heavy status --fleet [--json]` for both pools and offline hosts.
 
-- a Hook route that runs an allowlisted command (the project's test script) in
-  a fresh worktree at a pushed commit, without an agent turn or its quota;
-- streaming that command's output and exit code back to the waiting shell, so
-  `phren heavy --elsewhere -- pnpm test` behaves like a local run;
-- taking a `heavy` slot on the receiving computer, so routed runs queue there
-  instead of piling on;
-- syncing an unpushed commit (today the branch must be on the remote first).
+The Hook reports each computer's own budget. The sending computer can
+tighten it in budget.yaml, for example
+
+```yaml
+machines:
+  mac: { lightOnly: true }
+  laptop.local: { lightOnly: true }
+  builder: { workers: 6, heavySlots: 2, minFreeGB: 8, maxLoadPerCore: 1.2 }
+```
+
+Push the clean branch to origin first. Dispatch uses the repository directory
+name as the project slug. The receiving Hook reserves capacity before launch
+and releases it on launch failure. An unused reservation expires after five
+minutes. The agent clones the source branch inside a fresh dispatch worktree,
+checks the commit and runs from the same relative directory. The destination
+queue verifies the reservation, pressure and caps before the job starts.
+A zero cap disables that pool for placement. Both Hooks need the fleet update.
+Remote success means dispatch accepted. Use the printed receipt with
+`phren dispatch wait <id>` for the result. The brief includes arguments and
+fanout input. Shell stdin, local files and environment variables do not travel.
+Without a suitable peer, jobs keep waiting locally unless marked light-only.
 
 ### Leftovers: `phren reap`
 

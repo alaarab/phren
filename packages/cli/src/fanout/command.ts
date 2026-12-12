@@ -1,3 +1,4 @@
+import { monitorIdle } from "../heavy/idle.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as yaml from "js-yaml";
@@ -8,7 +9,7 @@ import { defaultPolicy, policySchema, pick, type Candidate, type Tier } from "./
 import { readUsage, recentProviderErrors } from "./usage.js";
 import { createJob, jobsRoot, launch, listJobs, nearestAgent, readJob, swiftBuildCount } from "./launcher.js";
 import { readBudget, readPressure } from "../heavy/budget.js";
-import { acquire, PRIORITIES, QueueTimeout, workerTag, type Held, type PriorityName } from "../heavy/slots.js";
+import { type AcquireOptions, acquire, PRIORITIES, QueueTimeout, workerTag, type Held, type PriorityName } from "../heavy/slots.js";
 
 export async function runFanout(args: string[], ctx: CliContext): Promise<number | void> {
   const [action, ...rest] = args, store = ctx.phrenPath();
@@ -25,7 +26,9 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
   if (!["run", "resume", "review"].includes(action)) throw new Error("Usage: phren fanout run|usage|resume|review|list|archive");
   const previous = action === "run" ? undefined : readJob(store, rest.shift() ?? "");
   const flags: Record<string, string> = {}, extra: string[] = [];
+  let anywhere = false;
   while (rest.length) {
+    if (action === "run" && rest[0] === "--anywhere") { anywhere = true; rest.shift(); continue; }
     const key = rest.shift()!, value = rest.shift();
     if (!["--tier", "--provider", "--model", "--label", "--worktree", "--variant", "--extra", "--priority", "--wait"].includes(key) || !value) throw new Error(`Invalid fan-out option ${key}`);
     if (key === "--extra") extra.push(value); else flags[key.slice(2)] = value;
@@ -48,16 +51,23 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
   const waitMinutes = flags.wait === undefined ? 120 : Number(flags.wait);
   if (!Number.isFinite(waitMinutes) || waitMinutes < 0) throw new Error("--wait takes minutes (0 to fail at once when the computer is full).");
   const budget = readBudget((await readPressure()).totalBytes), slots = Math.min(budget.workers, policy.computerCap);
-  let held: Held;
+  let held: Held | number;
   try {
     const worker = workerTag([], process.env, () => nearestAgent(), { provider: flags.provider ?? previous?.provider, model: flags.model ?? previous?.model });
-    held = await acquire({ pool: "workers", slots, priority: PRIORITIES[(flags.priority ?? "normal") as PriorityName], label, budget,
+    const redeem = process.env.PHREN_FLEET_TICKET;
+    if (redeem) delete process.env.PHREN_FLEET_TICKET;
+    const admission: AcquireOptions = { redeem, pool: "workers", slots, priority: PRIORITIES[(flags.priority ?? "normal") as PriorityName], label, budget,
       pressure: () => readPressure(), timeoutMs: waitMinutes * 60_000, report: message => console.error(`phren fanout: ${message} (worker budget ${slots} on this computer)`),
-      ...(worker ? { worker } : {}) });
+      ...(worker ? { worker } : {}) };
+    const remote = Object.entries(flags).flatMap(([key, value]) => ["--" + key, key === "worktree" ? "." : value]);
+    held = anywhere ? await (await import("../heavy/fleet.js")).place(admission, worktree,
+      ["phren", "fanout", "run", ...remote, ...extra.flatMap(value => ["--extra", value])], prompt) : await acquire(admission);
+    if (typeof held === "number") return held;
   } catch (error) {
     if (error instanceof QueueTimeout) { console.error(`phren fanout: not started, ${error.message}`); return 75; }
     throw error;
   }
+  const monitor = monitorIdle(held.setIdle, false);
   try {
     const usage = await readUsage(), errors = recentProviderErrors(), needsSwift = /\b(swift|xcodebuild|ios)\b/i.test(prompt);
     fs.mkdirSync(jobsRoot(store), { recursive: true, mode: 0o700 });
@@ -71,6 +81,6 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
       const options = { ...chosen, store, label, worktree, prompt, review: tier === "review", resume: previous?.session, variant: flags.variant, extra };
       return { options, reservation: createJob(options) };
     });
-    return await launch(reserved.options, reserved.reservation);
-  } finally { held.release(); }
+    return await launch({ ...reserved.options, onOutput: monitor.output }, reserved.reservation);
+  } finally { monitor.stop(); held.release(); }
 }

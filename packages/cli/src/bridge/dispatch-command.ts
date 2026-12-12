@@ -15,7 +15,7 @@ import { dispatchIdFromEnv } from "./launch-brief.js";
 import { addGrant, grantSchema, listNamedGrants, removeGrant } from "./grants.js";
 import { sessionId, type Json } from "./protocol.js";
 
-export async function runDispatch(args: string[]): Promise<number> {
+export async function runDispatch(args: string[], fleet?: DispatchInput["fleet"]): Promise<number> {
   if (args[0] === "report") {
     const { values } = parseArgs({ args: args.slice(1), options: { prs: { type: "string" }, issue: { type: "string" } } });
     const origin = await terminalPaneFromEnv();
@@ -84,7 +84,7 @@ export async function runDispatch(args: string[]): Promise<number> {
   const input = await dispatchInputFromArgs(args);
   // Run inside an agent's pane, the dispatch remembers that pane for return notices.
   const origin = await terminalPaneFromEnv();
-  const result = await hookRequest("/v1/dispatch", { ...input, ...(origin ? { origin } : {}) }, undefined, 180_000);
+  const result = await hookRequest("/v1/dispatch", { ...input, ...(fleet ? { fleet } : {}), ...(origin ? { origin } : {}) }, undefined, 180_000);
   console.log(JSON.stringify(result, null, 2));
   return result.ok === true || result.existing === true ? 0 : 1;
 }

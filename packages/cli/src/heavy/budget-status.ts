@@ -1,3 +1,4 @@
+import { workerCap } from "./worker-cap.js";
 import { pressureReason, readBudget, type Pressure } from "./budget.js";
 import { poolStatus, priorityName, slotsRoot, type Ticket } from "./slots.js";
 
@@ -19,6 +20,7 @@ export interface AgentBudget {
   heavy: PoolView;
   minFreeBytes: number;
   maxLoadPerCore: number;
+  lightOnly?: boolean;
   overBudget?: string;
 }
 
@@ -41,7 +43,8 @@ export function agentBudget(pressure: Pressure, now = Date.now(), root = slotsRo
   const budget = readBudget(pressure.totalBytes, env);
   const overBudget = pressureReason(pressure, budget);
   return {
-    workers: view(poolStatus("workers", root), budget.workers, now),
+    ...(budget.lightOnly ? { lightOnly: true } : {}),
+    workers: view(poolStatus("workers", root), workerCap(budget.workers, env.PHREN_PATH), now),
     heavy: view(poolStatus("heavy", root), budget.heavySlots, now),
     minFreeBytes: budget.minFreeBytes,
     maxLoadPerCore: budget.maxLoadPerCore,

@@ -1,10 +1,11 @@
+import { monitorIdle } from "./idle.js";
 import { spawn } from "node:child_process";
 import { budgetFile, describePressure, readBudget, readPressure } from "./budget.js";
 import type { ComputerReport } from "../computers/read.js";
-import { acquire, minutes, poolStatus, pools, PRIORITIES, priorityName, QueueTimeout, workerTag, type PriorityName } from "./slots.js";
+import { type AcquireOptions, acquire, minutes, poolStatus, pools, PRIORITIES, priorityName, QueueTimeout, workerTag, type PriorityName } from "./slots.js";
 
-const USAGE = `Usage: phren heavy [--priority release|normal|low] [--slots N] [--pool NAME] [--label TEXT] [--timeout MINUTES] -- <command...>
-       phren heavy status [--json]`;
+const USAGE = `Usage: phren heavy [--anywhere] [--priority release|normal|low] [--slots N] [--pool NAME] [--label TEXT] [--timeout MINUTES] -- <command...>
+       phren heavy status [--fleet] [--json]`;
 
 /**
  * `phren heavy -- pnpm test`: run one heavy job (a full test run, a native
@@ -18,8 +19,10 @@ export async function runHeavy(args: string[]): Promise<number> {
   const split = args.indexOf("--");
   if (split < 0 || split === args.length - 1) throw new Error(USAGE);
   const options = args.slice(0, split), command = args.slice(split + 1);
+  let anywhere = false;
   const flags: Record<string, string> = {};
   for (let i = 0; i < options.length; i += 2) {
+    if (options[i] === "--anywhere") { anywhere = true; i--; continue; }
     const key = options[i], value = options[i + 1];
     if (!["--priority", "--slots", "--pool", "--label", "--timeout"].includes(key) || value === undefined) throw new Error(USAGE);
     flags[key.slice(2)] = value;
@@ -29,7 +32,7 @@ export async function runHeavy(args: string[]): Promise<number> {
   const pressure = await readPressure(), budget = readBudget(pressure.totalBytes);
   const pool = flags.pool ?? "heavy";
   const slots = flags.slots ? Number(flags.slots) : pool === "workers" ? budget.workers : budget.heavySlots;
-  if (!Number.isInteger(slots) || slots < 1 || slots > 64) throw new Error("--slots takes a whole number from 1 to 64.");
+  if (!Number.isInteger(slots) || slots < (anywhere && !flags.slots ? 0 : 1) || slots > 64) throw new Error("--slots takes a whole number from 1 to 64.");
   const timeout = flags.timeout === undefined ? undefined : Number(flags.timeout);
   if (timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)) throw new Error("--timeout takes minutes.");
   const label = (flags.label ?? command.join(" ")).replace(/\s+/g, " ").slice(0, 120);
@@ -38,7 +41,7 @@ export async function runHeavy(args: string[]): Promise<number> {
   const report = (message: string) => {
     say(`${message} [${pool}: ${slots} slot${slots === 1 ? "" : "s"}, ${priority}]`);
     // Held back by this computer's memory or load: name an enrolled computer with room, once.
-    if (hinted || !/^queued: .*(memory available|load \d)/.test(message)) return;
+    if (anywhere || hinted || !/^queued: .*(memory available|load \d)/.test(message)) return;
     hinted = true;
     void import("../computers/read.js").then(read => Promise.race([read.readComputers({ peers: true }),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("slow")), 4_000).unref())]))
@@ -49,15 +52,25 @@ export async function runHeavy(args: string[]): Promise<number> {
   const nearest = pool === "workers" ? (await import("../fanout/launcher.js")).nearestAgent : undefined;
   const worker = nearest ? workerTag(command, process.env, () => nearest()) : undefined;
   try {
-    held = await acquire({ pool, slots, priority: PRIORITIES[priority], label, budget, pressure: () => readPressure(), report,
-      ...(timeout !== undefined ? { timeoutMs: timeout * 60_000 } : {}), ...(worker ? { worker } : {}) });
+    const redeem = process.env.PHREN_FLEET_TICKET;
+    if (redeem) delete process.env.PHREN_FLEET_TICKET;
+    const admission: AcquireOptions = { redeem, pool, slots, priority: PRIORITIES[priority], label, budget, pressure: () => readPressure(), report,
+      ...(timeout !== undefined ? { timeoutMs: timeout * 60_000 } : {}), ...(worker ? { worker } : {}) };
+    const remote = Object.entries(flags).filter(([key]) => key !== "slots").flatMap(([key, value]) => ["--" + key, value]);
+    held = anywhere ? await (await import("./fleet.js")).place(admission, process.cwd(),
+      ["phren", "heavy", ...remote, "--", ...command]) : await acquire(admission);
+    if (typeof held === "number") return held;
   } catch (error) {
     if (error instanceof QueueTimeout) { say(`not started, ${error.message}`); return 75; }
     throw error;
   }
+  const inherited = Boolean(process.stdout.isTTY || process.stderr.isTTY);
+  const monitor = monitorIdle(held.setIdle, inherited);
   try {
     return await new Promise<number>(resolve => {
-      const child = spawn(command[0], command.slice(1), { stdio: "inherit", env: { ...process.env, PHREN_HEAVY_POOL: pool } });
+      const child = spawn(command[0], command.slice(1), { stdio: ["inherit", process.stdout.isTTY ? "inherit" : "pipe", process.stderr.isTTY ? "inherit" : "pipe"], env: { ...process.env, PHREN_HEAVY_POOL: pool } });
+      child.stdout?.on("data", monitor.output).pipe(process.stdout, { end: false });
+      child.stderr?.on("data", monitor.output).pipe(process.stderr, { end: false });
       // Pass the person's or agent's interrupt on and keep the slot until the job is gone.
       const forward = (signal: NodeJS.Signals) => () => { try { child.kill(signal); } catch { /* Gone. */ } };
       const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(signal => [signal, forward(signal)] as const);
@@ -66,11 +79,12 @@ export async function runHeavy(args: string[]): Promise<number> {
       child.once("error", error => { say(`${command[0]}: ${error.message}`); done(127); });
       child.once("exit", (code, signal) => done(code ?? (signal ? 128 + (({ SIGINT: 2, SIGTERM: 15, SIGHUP: 1, SIGKILL: 9 } as Record<string, number>)[signal] ?? 1) : 1)));
     });
-  } finally { held.release(); }
+  } finally { monitor.stop(); held.release(); }
 }
 
 async function status(args: string[]): Promise<number> {
-  if (args.some(arg => arg !== "--json")) throw new Error(USAGE);
+  if (args.some(arg => arg !== "--json" && arg !== "--fleet")) throw new Error(USAGE);
+  if (args.includes("--fleet")) return (await import("./fleet.js")).fleetStatus(args.includes("--json"));
   const pressure = await readPressure(), budget = readBudget(pressure.totalBytes), now = Date.now();
   const report = { pressure, budget, budgetFile: budgetFile(),
     pools: pools().map(pool => ({ pool, tickets: poolStatus(pool) })) };
@@ -80,7 +94,7 @@ async function status(args: string[]): Promise<number> {
   for (const { pool, tickets } of report.pools) {
     if (!tickets.length) continue;
     console.log(`\n${pool}`);
-    for (const t of tickets) console.log(`  ${t.state === "running" ? "running" : "waiting"}\t${minutes(now - (t.startedAt ?? t.createdAt))}\t${priorityName(t.priority)}\tpid ${t.pid}\t${t.label}`);
+    for (const t of tickets) console.log(`  ${t.idle ? "running (idle)" : t.state === "running" ? "running" : "waiting"}\t${minutes(now - (t.startedAt ?? t.createdAt))}\t${priorityName(t.priority)}\tpid ${t.pid}\t${t.label}`);
   }
   return 0;
 }

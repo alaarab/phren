@@ -11,7 +11,7 @@ import { uuid, type LaunchOptions, type Provider } from "./adapters/types.js";
 import { LoopWatchdog, stderrRefusal } from "./watchdog.js";
 export const adapters = { codex, opencode, claude };
 const TERMINATION_GRACE_MS = 5_000;
-export interface JobOptions extends Omit<LaunchOptions, "job"> { store: string; provider: Provider; label: string; reason: string; prompt: string }
+export interface JobOptions extends Omit<LaunchOptions, "job"> { onOutput?: () => void; store: string; provider: Provider; label: string; reason: string; prompt: string }
 export function jobsRoot(store: string): string { return path.join(store, ".runtime", "agent-fanouts"); }
 export function readJob(store: string, id: string): FanoutManifest {
   if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(id)) throw new Error("Invalid job id.");
@@ -132,6 +132,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
   const watchdog = new LoopWatchdog();
   const record = (session: string | undefined) => { if (session && !manifest.session) { manifest.session = session; writeManifest(job, manifest); } };
   const events = (chunk: Buffer | string) => {
+    options.onOutput?.();
     fs.writeSync(out, typeof chunk === "string" ? chunk : chunk.toString("utf8")); pending += chunk.toString();
     let newline: number;
     while ((newline = pending.indexOf("\n")) >= 0) {
@@ -141,7 +142,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
     if (pending.length > 1_048_576) pending = "";
   };
   if (!adapter.drive) child.stdout?.on("data", events);
-  child.stderr?.on("data", (chunk: Buffer) => { fs.writeSync(err, chunk); stderr = (stderr + chunk.toString("utf8")).slice(-16_384); });
+  child.stderr?.on("data", (chunk: Buffer) => { options.onOutput?.(); fs.writeSync(err, chunk); stderr = (stderr + chunk.toString("utf8")).slice(-16_384); });
   child.stdin?.on("error", () => {});
   child.stdin?.end(adapter.drive ? undefined : options.prompt);
   const closed = new Promise<number>(resolve => {
