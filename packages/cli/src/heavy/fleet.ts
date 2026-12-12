@@ -2,23 +2,36 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { readComputers, type ComputerReport } from "../computers/read.js";
-import { workerCap } from "./worker-cap.js";
 import { redactPeerHandoff } from "../bridge/peer-handoff.js";
-import { budgetConfig, machineConfig } from "./budget.js";
+import { budgetConfig, defaultBudget, machineConfig } from "./budget.js";
 import { acquire, QueueTimeout, type AcquireOptions } from "./slots.js";
 
 type Pool = "workers" | "heavy";
 type Counts = { slots: number; running: number; queued: number; free: number };
-interface FleetRow { name: string; local: boolean; online: boolean; reason?: string; workers?: Counts; heavy?: Counts; minFreeBytes?: number; maxLoadPerCore?: number; room?: number; load?: number; lightOnly?: boolean }
+interface FleetRow { derived?: boolean; name: string; local: boolean; online: boolean; reason?: string; workers?: Counts; heavy?: Counts; minFreeBytes?: number; maxLoadPerCore?: number; room?: number; load?: number; lightOnly?: boolean }
+function derivedBudget(totalBytes: number) {
+  const budget = defaultBudget(totalBytes);
+  const empty = (slots: number) => ({ slots, running: 0, waiting: 0 });
+  return { ...budget, workers: empty(budget.workers), heavy: empty(budget.heavySlots), overBudget: undefined };
+}
+
 export function fleetRows(computers: ComputerReport[], config = budgetConfig()): FleetRow[] {
-  return computers.map(({ name, local, online, resources: r }) => {
-    const b = r?.budget, m = machineConfig(name, config);
+  return computers.map(({ name, local, online, enrolled, resources: r }) => {
+    const m = machineConfig(name, config);
     const limit = (key: string, fallback: number) => typeof m[key] === "number" && m[key] >= 0 ? m[key] : fallback;
     const row = { name, local, online };
-    if (!online || !r?.cpu || !r.memory || !b?.workers || !b.heavy) return { ...row, reason: online ? "unknown budget" : "offline" };
+    if (enrolled === false || m.workers === 0) {
+      const disabled = { slots: 0, running: 0, queued: 0, free: 0 };
+      return { ...row, workers: disabled, heavy: disabled, reason: enrolled === false ? "not enrolled" : "workers disabled" };
+    }
+    if (!online || !r?.cpu || !r.memory) return { ...row, reason: online ? "unknown resources" : "offline" };
+    const b = r.budget ?? derivedBudget(r.memory.totalBytes);
+    if (!b.workers || !b.heavy) return { ...row, reason: "unknown budget" };
     const pool = (key: Pool) => {
       const { slots, running, waiting } = b[key];
-      const cap = Math.min(slots, Math.floor(limit(key === "heavy" ? "heavySlots" : key, slots)));
+      const setting = key === "heavy" ? "heavySlots" : key;
+      const cap = !b.workers.slots || m[setting] === 0 ? 0
+        : r.budget ? slots : Math.min(slots, Math.floor(limit(setting, slots)));
       return { slots: cap, running, queued: waiting, free: Math.max(0, cap - running - waiting) };
     };
     const workers = pool("workers"), heavy = pool("heavy");
@@ -27,7 +40,7 @@ export function fleetRows(computers: ComputerReport[], config = budgetConfig()):
     const minFreeBytes = Math.max(b.minFreeBytes, limit("minFreeGB", 0) * 1024 ** 3);
     const room = available - minFreeBytes, maxLoadPerCore = Math.min(b.maxLoadPerCore, limit("maxLoadPerCore", Infinity));
     const ok = !b.overBudget && room >= 0 && load <= maxLoadPerCore;
-    return { ...row, workers, heavy, room, load, minFreeBytes, maxLoadPerCore, lightOnly: b.lightOnly || m.lightOnly === true,
+    return { ...row, ...(!r.budget && { derived: true }), workers, heavy, room, load, minFreeBytes, maxLoadPerCore, lightOnly: b.lightOnly || m.lightOnly === true,
       reason: ok ? undefined : b.overBudget ?? "memory or load limit" };
   });
 }
@@ -50,7 +63,7 @@ export async function fleetStatus(json: boolean) {
         const p = r[key];
         return p ? `${key}: ${p.slots} slots, ${p.running} running, ${p.queued} queued` : "";
       };
-      console.log([r.name, show("workers"), show("heavy"), r.lightOnly && "light-only", r.reason].filter(Boolean).join("\t"));
+      console.log([r.name, r.derived && "(derived)", show("workers"), show("heavy"), r.lightOnly && "light-only", r.reason].filter(Boolean).join("\t"));
     }
   }
   return 0;
@@ -83,7 +96,7 @@ export function remoteArgs(name: string, cwd: string, argv: string[], stdin?: st
 export async function place(options: AcquireOptions, cwd: string, argv: string[], stdin?: string) {
   const pool = options.pool;
   if (pool !== "workers" && pool !== "heavy") throw new Error("--anywhere requires the workers or heavy pool.");
-  options = { ...options, fleet: true, budget: { ...options.budget, workers: workerCap(options.budget.workers) } };
+  options = { ...options, fleet: true };
   try { return await acquire({ ...options, timeoutMs: 0 }); }
   catch (error) { if (!(error instanceof QueueTimeout)) throw error; }
   const rows = fleetRows((await readComputers()).computers);

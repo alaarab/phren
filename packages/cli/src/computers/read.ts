@@ -17,6 +17,7 @@ export interface ComputerReport {
   /** This computer, the one whose Hook answered. */
   local: boolean;
   online: boolean;
+  enrolled?: boolean;
   resources?: ComputerResources;
   error?: string;
 }
@@ -75,9 +76,10 @@ export async function readComputers(options: { peers?: boolean; request?: Reques
   const computers: ComputerReport[] = [{ name: computerName(answer.computer, hostname()), local: true, online: true, resources: answer.resources as ComputerResources }];
   for (const peer of Array.isArray(answer.peers) ? answer.peers as Json[] : []) {
     const name = computerName(peer.computer, String(peer.name ?? "peer"));
+    const enrolled = peer.enrolled !== false && peer.code !== "peer-key-not-enrolled";
     computers.push(peer.resources && !peer.error
-      ? { name, local: false, online: true, resources: peer.resources as ComputerResources }
-      : { name, local: false, online: false, error: typeof peer.error === "string" ? peer.error : "Unavailable" });
+      ? { name, ...(enrolled ? {} : { enrolled }), local: false, online: true, resources: peer.resources as ComputerResources }
+      : { name, ...(enrolled ? {} : { enrolled }), local: false, online: false, error: typeof peer.error === "string" ? peer.error : "Unavailable" });
   }
   return { computers, ...(typeof answer.peerError === "string" ? { peerError: answer.peerError } : {}) };
 }

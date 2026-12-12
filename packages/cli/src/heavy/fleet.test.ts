@@ -33,7 +33,7 @@ it("never loosens peer caps and accounts for waiting jobs", async () => {
     { name: "memory", resources: { ...health(4), memory: { totalBytes: 2 ** 30, availablePercent: 10 } } },
     { name: "limited", resources: health(4) },
   ] }) });
-  const rows = fleetRows(computers, { machines: { load: { maxLoadPerCore: 8 }, limited: { workers: 1 } } });
+  const rows = fleetRows(computers, { machines: { load: { maxLoadPerCore: 8 }, limited: { workers: 0 } } });
   expect(choose(rows, "workers")).toBeUndefined();
   expect(choose(rows, "heavy")).toBeUndefined();
 });
@@ -79,4 +79,43 @@ it("reserves both pools once and transfers the lease to the job without raising 
     await expect(acquire({ ...options, budget: { ...options.budget, workers: 0 } })).rejects.toThrow(QueueTimeout);
     await expect(acquire({ ...options, budget: { ...options.budget, minFreeBytes: 9 } })).rejects.toThrow(QueueTimeout);
   } finally { temp.cleanup(); }
+});
+
+it("uses the reporting Hook's own budget for status and placement", async () => {
+  const temp = makeTempDir("fleet-budget-");
+  try {
+    const { agentBudget } = await import("./budget-status.js");
+    const { writeFileSync } = await import("node:fs");
+    mkdirSync(join(temp.path, "phren"));
+    writeFileSync(join(temp.path, "phren/budget.yaml"), "workers: 20\nheavySlots: 8\n");
+    const budget = agentBudget({ totalBytes: 16 * 2 ** 30, cores: 4, load1: 1 }, Date.now(), temp.path,
+      { XDG_CONFIG_HOME: temp.path, PHREN_PATH: temp.path });
+    const { computers } = await readComputers({ request: async () => ({ peers: [
+      { name: "builder", resources: { ...health(1), budget } }, { name: "other", resources: health(10) },
+    ] }) });
+    const rows = fleetRows(computers, { machines: { builder: { workers: 6, heavySlots: 4 } } });
+    expect(rows[1]).toMatchObject({ workers: { slots: 20, free: 20 }, heavy: { slots: 8 } });
+    expect(choose(rows, "workers")).toBe("builder");
+  } finally { temp.cleanup(); }
+});
+
+it("marks memory-derived slots for older Hooks", async () => {
+  const { cpu, memory } = health(1);
+  const { computers } = await readComputers({ request: async () => ({ peers: [{ name: "legacy", resources: { cpu, memory } }] }) });
+  const rows = fleetRows(computers, {});
+  expect(rows[1]).toMatchObject({ derived: true, workers: { slots: 2 }, heavy: { slots: 1 } });
+  expect(choose(rows, "workers")).toBe("legacy");
+});
+
+it("never places either pool on disabled or unenrolled computers", async () => {
+  const disabled = health(8);
+  disabled.budget.workers.slots = 0;
+  const { computers } = await readComputers({ request: async () => ({ peers: [
+    { name: "disabled", resources: disabled }, { name: "storage", enrolled: false, resources: health(8) },
+    { name: "unlinked", code: "peer-key-not-enrolled", error: "not enrolled" },
+  ] }) });
+  const rows = fleetRows(computers, {});
+  expect(rows.slice(1).map(r => r.workers?.slots)).toEqual([0, 0, 0]);
+  expect(choose(rows, "workers")).toBeUndefined();
+  expect(choose(rows, "heavy")).toBeUndefined();
 });

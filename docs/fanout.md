@@ -129,14 +129,22 @@ free slots in that pool. Queued work counts against capacity. Both need a
 worker slot. Only heavy jobs need a heavy slot. Check
 `phren heavy status --fleet [--json]` for both pools and offline hosts.
 
-The Hook reports each computer's own budget. The sending computer can
-tighten it in budget.yaml, for example
+Fleet status and placement use the worker and heavy slots from each computer's
+own `phren heavy status`. Fanout still enforces its separate `computerCap` when
+launching agents. If a Hook omits its budget, the row says `(derived)` and uses
+memory-based estimates with no known running or queued jobs.
+
+The sender's `machines` entries in `budget.yaml` can restrict load, memory
+and job type. Positive slot limits apply only to derived estimates. Set
+`workers: 0` to exclude a computer from both pools or `heavySlots: 0` to
+exclude heavy jobs. For example
 
 ```yaml
 machines:
   mac: { lightOnly: true }
   laptop.local: { lightOnly: true }
-  builder: { workers: 6, heavySlots: 2, minFreeGB: 8, maxLoadPerCore: 1.2 }
+  builder: { minFreeGB: 8, maxLoadPerCore: 1.2 }
+  storage: { workers: 0 }
 ```
 
 Push the clean branch to origin first. Dispatch uses the repository directory
