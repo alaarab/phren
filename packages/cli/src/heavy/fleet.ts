@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { workerCap } from "./worker-cap.js";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { readComputers, type ComputerReport } from "../computers/read.js";
-import { budgetConfig, machineConfig, pressureReason } from "./budget.js";
+import { workerCap } from "./worker-cap.js";
+import { redactPeerHandoff } from "../bridge/peer-handoff.js";
+import { budgetConfig, machineConfig } from "./budget.js";
 import { acquire, QueueTimeout, type AcquireOptions } from "./slots.js";
 
 type Pool = "workers" | "heavy";
@@ -14,7 +15,7 @@ export function fleetRows(computers: ComputerReport[], config = budgetConfig()):
     const b = r?.budget, m = machineConfig(name, config);
     const limit = (key: string, fallback: number) => typeof m[key] === "number" && m[key] >= 0 ? m[key] : fallback;
     const row = { name, local, online };
-    if (!online || !r || !b?.workers || !b.heavy) return { ...row, reason: online ? "unknown budget" : "offline" };
+    if (!online || !r?.cpu || !r.memory || !b?.workers || !b.heavy) return { ...row, reason: online ? "unknown budget" : "offline" };
     const pool = (key: Pool) => {
       const { slots, running, waiting } = b[key];
       const cap = Math.min(slots, Math.floor(limit(key === "heavy" ? "heavySlots" : key, slots)));
@@ -74,6 +75,7 @@ export function remoteArgs(name: string, cwd: string, argv: string[], stdin?: st
     'test "$(git rev-parse HEAD)" = ' + sha,
     "cd " + quote("./" + prefix), command,
   ].join("\n");
+  if (redactPeerHandoff(prompt) !== prompt) throw new Error("Dispatch would redact part of the command");
   return [name, project, "--label", label.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 200) || "Fleet job", "--worktree", "--branch", "fleet/" + token, "--prompt", prompt];
 }
 
@@ -91,7 +93,7 @@ export async function place(options: AcquireOptions, cwd: string, argv: string[]
     const id = randomUUID();
     let args;
     try { args = remoteArgs(name, cwd, argv, stdin, options.label, id); }
-    catch { console.error("Remote placement needs a clean Git worktree on a named branch pushed to origin."); }
+    catch { console.error("Keeping the job local. Dispatch needs a clean, pushed branch and a brief free of credentials."); }
     if (args) return (await import("../bridge/dispatch-command.js")).runDispatch(args, {
       id, pool, workers: row.workers!.slots, heavySlots: row.heavy!.slots,
       maxLoadPerCore: row.maxLoadPerCore!, minFreeBytes: row.minFreeBytes!,

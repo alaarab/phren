@@ -122,7 +122,7 @@ When `phren heavy` queues for memory or load, it asks the Hook for its
 enrolled computers and names the least pressed one that is not stressed, with
 the dispatch an agent can use: push the branch, then
 `phren dispatch <computer> <project> --worktree --prompt "Check out <branch>, run <command>, report the exit code and failures"`
-and `phren dispatch wait <id>`. The job itself still waits locally. 
+and `phren dispatch wait <id>`. The job itself still waits locally.
 Use `phren heavy --anywhere -- pnpm test` or `phren fanout run --anywhere`
 to try local admission first, then dispatch once to the peer with the most
 free slots in that pool. Queued work counts against capacity. Both need a

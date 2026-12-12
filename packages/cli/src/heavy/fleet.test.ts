@@ -49,6 +49,7 @@ it("submits a valid dispatch on the same branch and pins the commit and relative
     git("remote", "add", "origin", cwd);
     mkdirSync(join(cwd, "app"));
     const args = remoteArgs("builder", join(cwd, "app"), ["phren", "heavy", "--", "echo", "it's fine"], undefined, "build");
+    expect(() => remoteArgs("builder", cwd, ["phren", "heavy", "--", "tool", "--password", "example"])).toThrow(/redact/);
     const input = await dispatchInputFromArgs(args);
     expect(input).toMatchObject({ computer: "builder", project: "demo", branch: expect.stringMatching(/^fleet\//), worktree: true, label: "build" });
     expect(input.prompt).toContain("--branch 'feature/build'");

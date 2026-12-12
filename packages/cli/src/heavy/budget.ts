@@ -15,8 +15,8 @@ export interface Pressure { totalBytes: number; availableBytes?: number; load1: 
  * test run, a native build) per 12 GB keep it out of swap.
  */
 export interface Budget {
-  /** Agent workers started through `phren fanout run` at once. */
   lightOnly?: boolean;
+  /** Agent workers started through `phren fanout run` at once. */
   workers: number;
   /** Jobs run through `phren heavy` at once. */
   heavySlots: number;
