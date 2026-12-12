@@ -1,0 +1,96 @@
+import { execFileSync } from "node:child_process";
+import path from "node:path";
+import { readComputers, type ComputerReport } from "../computers/read.js";
+import { budgetConfig, machineConfig, pressureReason } from "./budget.js";
+import { acquire, QueueTimeout, type AcquireOptions } from "./slots.js";
+
+type Pool = "workers" | "heavy";
+type Counts = { slots: number; running: number; queued: number; free: number };
+interface FleetRow { name: string; local: boolean; online: boolean; reason?: string; workers?: Counts; heavy?: Counts; room?: number; load?: number; lightOnly?: boolean }
+export function fleetRows(computers: ComputerReport[], config = budgetConfig()): FleetRow[] {
+  return computers.map(({ name, local, online, resources: r }) => {
+    const b = r?.budget, m = machineConfig(name, config);
+    const limit = (key: string, fallback: number) => typeof m[key] === "number" && m[key] >= 0 ? m[key] : fallback;
+    const row = { name, local, online };
+    if (!online || !r || !b?.workers || !b.heavy) return { ...row, reason: online ? "unknown budget" : "offline" };
+    const pool = (key: Pool) => {
+      const { slots, running, waiting } = b[key];
+      const cap = Math.min(slots, Math.floor(limit(key === "heavy" ? "heavySlots" : key, slots)));
+      return { slots: cap, running, queued: waiting, free: cap - running - waiting };
+    };
+    const workers = pool("workers"), heavy = pool("heavy");
+    const available = r.memory.totalBytes * (r.memory.availablePercent ?? NaN) / 100;
+    const load = r.cpu.load1 / r.cpu.cores;
+    const room = available - Math.max(b.minFreeBytes, limit("minFreeGB", 0) * 1024 ** 3);
+    const ok = !b.overBudget && room >= 0 && load <= Math.min(b.maxLoadPerCore, limit("maxLoadPerCore", Infinity));
+    return { ...row, workers, heavy, room, load, lightOnly: b.lightOnly || m.lightOnly === true,
+      reason: ok ? undefined : b.overBudget ?? "memory or load limit" };
+  });
+}
+
+export function choose(rows: FleetRow[], pool: Pool) {
+  return rows.filter(r => !r.local && !r.reason && r.workers && r.workers.free > 0 &&
+    (pool === "workers" || (!r.lightOnly && r.heavy!.free > 0)))
+    .sort((a, b) => b[pool]!.free - a[pool]!.free || b.workers!.free - a.workers!.free ||
+      b.room! - a.room! || a.load! - b.load!)[0]?.name;
+}
+
+export async function fleetStatus(json: boolean) {
+  const { computers, hookError, peerError } = await readComputers();
+  const rows = fleetRows(computers);
+  if (json) console.log(JSON.stringify({ computers: rows, hookError, peerError }, null, 2));
+  else {
+    if (hookError || peerError) console.error(hookError ?? peerError);
+    for (const r of rows) {
+      const show = (key: Pool) => {
+        const p = r[key];
+        return p ? `${key}: ${p.slots} slots, ${p.running} running, ${p.queued} queued` : "";
+      };
+      console.log([r.name, show("workers"), show("heavy"), r.lightOnly && "light-only", r.reason].filter(Boolean).join("\t"));
+    }
+  }
+  return 0;
+}
+
+const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
+
+export function remoteArgs(name: string, cwd: string, argv: string[], stdin?: string) {
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trimEnd();
+  const branch = git("symbolic-ref", "--short", "HEAD"), sha = git("rev-parse", "HEAD");
+  if (git("status", "--porcelain")) throw new Error("Uncommitted work");
+  const project =
+    path.basename(path.dirname(git("rev-parse", "--path-format=absolute", "--git-common-dir")));
+  const prefix = git("rev-parse", "--show-prefix");
+  const command = (stdin === undefined ? "" : "printf %s " + quote(stdin) + " | ") + argv.map(quote).join(" ");
+  const prompt = [
+    "Run this shell script once in your fresh dispatch worktree. Stop on any failure. Report exit code and failures.",
+    "set -e", 'cd "$(git rev-parse --show-toplevel)"',
+    'test "$(git branch --show-current)" = ' + quote(branch),
+    'git fetch origin ' + quote("refs/heads/" + branch),
+    'test "$(git rev-parse FETCH_HEAD)" = ' + sha,
+    'git merge --ff-only ' + sha,
+    'test "$(git rev-parse HEAD)" = ' + sha,
+    "cd " + quote("./" + prefix), command,
+  ].join("\n");
+  return [name, project, "--worktree", "--branch", branch, "--prompt", prompt];
+}
+
+// Probe through the real queue under its lock. Never retry locally after a dispatch attempt.
+export async function place(options: AcquireOptions, cwd: string, argv: string[], stdin?: string) {
+  const pool = options.pool;
+  if (pool !== "workers" && pool !== "heavy") throw new Error("--anywhere requires the workers or heavy pool.");
+  const pressure = await options.pressure();
+  if (!(pool === "heavy" && options.budget.lightOnly) && pressure && !pressureReason(pressure, options.budget)) {
+    try { return await acquire({ ...options, timeoutMs: 0 }); }
+    catch (error) { if (!(error instanceof QueueTimeout)) throw error; }
+  }
+  const name = choose(fleetRows((await readComputers()).computers), pool);
+  if (name) {
+    let args;
+    try { args = remoteArgs(name, cwd, argv, stdin); }
+    catch { console.error("Remote placement needs a clean Git worktree on a named branch."); }
+    if (args) return (await import("../bridge/dispatch-command.js")).runDispatch(args);
+  }
+  if (pool === "heavy" && options.budget.lightOnly) throw new QueueTimeout("light-only computer and no eligible peer");
+  return acquire(options);
+}

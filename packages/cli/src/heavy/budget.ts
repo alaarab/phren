@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { cpus, freemem, homedir, loadavg, totalmem } from "node:os";
+import { hostname, cpus, freemem, homedir, loadavg, totalmem } from "node:os";
 import * as path from "node:path";
 import * as yaml from "js-yaml";
 
@@ -16,6 +16,7 @@ export interface Pressure { totalBytes: number; availableBytes?: number; load1: 
  */
 export interface Budget {
   /** Agent workers started through `phren fanout run` at once. */
+  lightOnly?: boolean;
   workers: number;
   /** Jobs run through `phren heavy` at once. */
   heavySlots: number;
@@ -41,18 +42,15 @@ export function defaultBudget(totalBytes: number): Budget {
 /** Defaults from the memory size, then budget.yaml, then the environment. Invalid values are ignored. */
 export function readBudget(totalBytes: number, env: NodeJS.ProcessEnv = process.env, file = budgetFile(env)): Budget {
   const budget = defaultBudget(totalBytes);
-  let config: Record<string, unknown> = {};
-  try {
-    const parsed = yaml.load(fs.readFileSync(file, "utf8"), { schema: yaml.CORE_SCHEMA });
-    if (parsed && typeof parsed === "object") config = parsed as Record<string, unknown>;
-  } catch { /* No file or unreadable: defaults. */ }
+  const config = budgetConfig(file);
+  const machine = machineConfig(hostname(), config);
   const value = (key: keyof typeof budgetKeys) => {
-    const raw = env[budgetKeys[key]] ?? config[key];
+    const raw = env[budgetKeys[key]] ?? machine[key] ?? config[key];
     const n = typeof raw === "number" ? raw : typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
     return Number.isFinite(n) && n > 0 ? n : undefined;
   };
   const workers = value("workers"), heavySlots = value("heavySlots"), minFree = value("minFreeGB"), load = value("maxLoadPerCore");
-  return { workers: workers ? Math.floor(workers) : budget.workers, heavySlots: heavySlots ? Math.floor(heavySlots) : budget.heavySlots,
+  return { ...(machine.lightOnly === true || config.lightOnly === true ? { lightOnly: true } : {}), workers: workers ? Math.floor(workers) : budget.workers, heavySlots: heavySlots ? Math.floor(heavySlots) : budget.heavySlots,
     minFreeBytes: minFree ? minFree * GB : budget.minFreeBytes, maxLoadPerCore: load ?? budget.maxLoadPerCore };
 }
 
@@ -80,4 +78,19 @@ export function pressureReason(pressure: Pressure, budget: Budget): string | und
 
 export function describePressure(pressure: Pressure): string {
   return `${pressure.availableBytes === undefined ? "memory unknown" : `${gb(pressure.availableBytes)} of ${gb(pressure.totalBytes)} memory available`}, load ${pressure.load1.toFixed(1)} on ${pressure.cores} cores`;
+}
+
+type Config = Record<string, unknown>;
+export function budgetConfig(file = budgetFile()): Config {
+  try {
+    const config = yaml.load(fs.readFileSync(file, "utf8"), { schema: yaml.CORE_SCHEMA });
+    if (config && typeof config === "object") return config as Config;
+  } catch { /* Missing or invalid configuration uses defaults. */ }
+  return {};
+}
+
+export function machineConfig(name: string, config: Config): Config {
+  const key = (s: string) => s.toLowerCase().replace(/\.local$/, "");
+  const row = Object.entries(config.machines ?? {}).find(([host]) => key(host) === key(name))?.[1];
+  return row && typeof row === "object" ? row as Config : {};
 }

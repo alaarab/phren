@@ -292,7 +292,7 @@ export const REGISTRY: Command[] = [
   },
   {
     name: "heavy", topic: "core", standalone: true,
-    usage: "phren heavy [--priority release|normal|low] [--slots N] [--pool NAME] [--label TEXT] [--timeout MINUTES] -- <command...> | phren heavy status [--json]",
+    usage: "phren heavy [--anywhere] [--priority release|normal|low] [--slots N] [--pool NAME] [--label TEXT] [--timeout MINUTES] -- <command...> | phren heavy status [--fleet] [--json]",
     summary: "Run a heavy job (full test run, native build) once this computer has a slot: N at once, release work first, waiting while memory or load is over budget",
     run: async args => (await import("./heavy/command.js")).runHeavy(args),
   },
@@ -720,7 +720,7 @@ export const REGISTRY: Command[] = [
   {
     name: "fanout",
     topic: "config",
-    usage: "phren fanout run|usage|resume|review|list|archive [--priority release|normal|low] [--wait MINUTES]",
+    usage: "phren fanout run [--anywhere]|usage|resume|review|list|archive [--priority release|normal|low] [--wait MINUTES]",
     summary: "Launch and manage usage-aware agent workers",
     run: async (args, ctx) => (await import("./fanout/command.js")).runFanout(args, ctx),
   },

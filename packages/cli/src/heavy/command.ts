@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { budgetFile, describePressure, readBudget, readPressure } from "./budget.js";
 import type { ComputerReport } from "../computers/read.js";
-import { acquire, minutes, poolStatus, pools, PRIORITIES, priorityName, QueueTimeout, workerTag, type PriorityName } from "./slots.js";
+import { type AcquireOptions, acquire, minutes, poolStatus, pools, PRIORITIES, priorityName, QueueTimeout, workerTag, type PriorityName } from "./slots.js";
 
-const USAGE = `Usage: phren heavy [--priority release|normal|low] [--slots N] [--pool NAME] [--label TEXT] [--timeout MINUTES] -- <command...>
-       phren heavy status [--json]`;
+const USAGE = `Usage: phren heavy [--anywhere] [--priority release|normal|low] [--slots N] [--pool NAME] [--label TEXT] [--timeout MINUTES] -- <command...>
+       phren heavy status [--fleet] [--json]`;
 
 /**
  * `phren heavy -- pnpm test`: run one heavy job (a full test run, a native
@@ -18,8 +18,10 @@ export async function runHeavy(args: string[]): Promise<number> {
   const split = args.indexOf("--");
   if (split < 0 || split === args.length - 1) throw new Error(USAGE);
   const options = args.slice(0, split), command = args.slice(split + 1);
+  let anywhere = false;
   const flags: Record<string, string> = {};
   for (let i = 0; i < options.length; i += 2) {
+    if (options[i] === "--anywhere") { anywhere = true; i--; continue; }
     const key = options[i], value = options[i + 1];
     if (!["--priority", "--slots", "--pool", "--label", "--timeout"].includes(key) || value === undefined) throw new Error(USAGE);
     flags[key.slice(2)] = value;
@@ -38,7 +40,7 @@ export async function runHeavy(args: string[]): Promise<number> {
   const report = (message: string) => {
     say(`${message} [${pool}: ${slots} slot${slots === 1 ? "" : "s"}, ${priority}]`);
     // Held back by this computer's memory or load: name an enrolled computer with room, once.
-    if (hinted || !/^queued: .*(memory available|load \d)/.test(message)) return;
+    if (anywhere || hinted || !/^queued: .*(memory available|load \d)/.test(message)) return;
     hinted = true;
     void import("../computers/read.js").then(read => Promise.race([read.readComputers({ peers: true }),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("slow")), 4_000).unref())]))
@@ -49,8 +51,12 @@ export async function runHeavy(args: string[]): Promise<number> {
   const nearest = pool === "workers" ? (await import("../fanout/launcher.js")).nearestAgent : undefined;
   const worker = nearest ? workerTag(command, process.env, () => nearest()) : undefined;
   try {
-    held = await acquire({ pool, slots, priority: PRIORITIES[priority], label, budget, pressure: () => readPressure(), report,
-      ...(timeout !== undefined ? { timeoutMs: timeout * 60_000 } : {}), ...(worker ? { worker } : {}) });
+    const admission: AcquireOptions = { pool, slots, priority: PRIORITIES[priority], label, budget, pressure: () => readPressure(), report,
+      ...(timeout !== undefined ? { timeoutMs: timeout * 60_000 } : {}), ...(worker ? { worker } : {}) };
+    const remote = Object.entries(flags).filter(([key]) => key !== "slots").flatMap(([key, value]) => ["--" + key, value]);
+    held = anywhere ? await (await import("./fleet.js")).place(admission, process.cwd(),
+      ["phren", "heavy", ...remote, "--", ...command]) : await acquire(admission);
+    if (typeof held === "number") return held;
   } catch (error) {
     if (error instanceof QueueTimeout) { say(`not started, ${error.message}`); return 75; }
     throw error;
@@ -70,7 +76,8 @@ export async function runHeavy(args: string[]): Promise<number> {
 }
 
 async function status(args: string[]): Promise<number> {
-  if (args.some(arg => arg !== "--json")) throw new Error(USAGE);
+  if (args.some(arg => arg !== "--json" && arg !== "--fleet")) throw new Error(USAGE);
+  if (args.includes("--fleet")) return (await import("./fleet.js")).fleetStatus(args.includes("--json"));
   const pressure = await readPressure(), budget = readBudget(pressure.totalBytes), now = Date.now();
   const report = { pressure, budget, budgetFile: budgetFile(),
     pools: pools().map(pool => ({ pool, tickets: poolStatus(pool) })) };

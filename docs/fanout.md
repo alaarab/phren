@@ -116,16 +116,32 @@ When `phren heavy` queues for memory or load, it asks the Hook for its
 enrolled computers and names the least pressed one that is not stressed, with
 the dispatch an agent can use: push the branch, then
 `phren dispatch <computer> <project> --worktree --prompt "Check out <branch>, run <command>, report the exit code and failures"`
-and `phren dispatch wait <id>`. The job itself still waits locally. Dispatch
-moves agents, not commands, so a direct route is missing:
+and `phren dispatch wait <id>`. The job itself still waits locally. 
+Use `phren heavy --anywhere -- pnpm test` or `phren fanout run --anywhere`
+to try local admission first, then dispatch once to the peer with the most
+free slots in that pool. Queued work counts against capacity. Both need a
+worker slot. Only heavy jobs need a heavy slot. Check
+`phren heavy status --fleet [--json]` for both pools and offline hosts.
 
-- a Hook route that runs an allowlisted command (the project's test script) in
-  a fresh worktree at a pushed commit, without an agent turn or its quota;
-- streaming that command's output and exit code back to the waiting shell, so
-  `phren heavy --elsewhere -- pnpm test` behaves like a local run;
-- taking a `heavy` slot on the receiving computer, so routed runs queue there
-  instead of piling on;
-- syncing an unpushed commit (today the branch must be on the remote first).
+The Hook reports each computer's own budget. The sending computer can
+tighten it in budget.yaml, for example
+
+```yaml
+machines:
+  mac: { lightOnly: true }
+  Alas-MacBook-Pro.local: { lightOnly: true }
+  builder: { workers: 6, heavySlots: 2, minFreeGB: 8, maxLoadPerCore: 1.2 }
+```
+
+Push the clean branch to origin first. Dispatch uses the repository directory
+name as the project slug and creates a fresh worktree with the same branch
+name. The remote agent verifies the commit, fast-forwards and runs the
+command from the same relative directory through the destination queue.
+An existing branch there or a divergent checkout can prevent that run.
+Remote success means dispatch accepted. Use the printed receipt with
+`phren dispatch wait <id>` for the result. The brief includes arguments and
+fanout input. Shell stdin, local files and environment variables do not travel.
+Without a suitable peer, jobs keep waiting locally unless marked light-only.
 
 ### Leftovers: `phren reap`
 

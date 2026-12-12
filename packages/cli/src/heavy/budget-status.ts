@@ -19,6 +19,7 @@ export interface AgentBudget {
   heavy: PoolView;
   minFreeBytes: number;
   maxLoadPerCore: number;
+  lightOnly?: boolean;
   overBudget?: string;
 }
 
@@ -41,6 +42,7 @@ export function agentBudget(pressure: Pressure, now = Date.now(), root = slotsRo
   const budget = readBudget(pressure.totalBytes, env);
   const overBudget = pressureReason(pressure, budget);
   return {
+    ...(budget.lightOnly ? { lightOnly: true } : {}),
     workers: view(poolStatus("workers", root), budget.workers, now),
     heavy: view(poolStatus("heavy", root), budget.heavySlots, now),
     minFreeBytes: budget.minFreeBytes,
