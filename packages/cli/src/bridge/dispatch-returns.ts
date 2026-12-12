@@ -138,7 +138,7 @@ export interface WorkerReaders {
   /** The turn a Codex pane lost with its app-server, which no Stop will end. */
   lost?: (server: string, pane: string, session?: string) => LostTurn | undefined;
   /** Tracked files with uncommitted changes in the worker's checkout. */
-  uncommitted?: (directory: string) => Promise<Uncommitted>;
+  uncommitted?: (directory: string, startedAt?: number) => Promise<Uncommitted>;
   /** Whether other panes' folders share the worker's checkout, whose changes then are not only its own. */
   shared?: (directory: string, folders: readonly unknown[]) => Promise<boolean>;
   /** The branch checked out in a folder. */
@@ -180,7 +180,7 @@ const defaultReaders: WorkerReaders = {
   stall: (target, pane, live) => dispatchStalls.observeWorker(target, pane, live),
   resetStall: target => dispatchStalls.reset(target),
   lost: (server, pane, session) => codexServers.lostTurn(server, pane, session),
-  uncommitted: directory => recentUncommitted(directory),
+  uncommitted: (directory, startedAt) => startedAt ? recentUncommitted(directory, Date.now(), undefined, startedAt) : recentUncommitted(directory),
   shared: sharedCheckout,
   branch: checkedOutBranch,
 };
@@ -291,13 +291,14 @@ async function stallFields(target: Target, pane: Json, live: () => Promise<numbe
  * the worker's. A cut reply is read by its whole text or kept closing part
  * (`closings`); with neither, only the checkout is asked. */
 async function unfinished(seen: WorkerObservation, directory: unknown, readers: WorkerReaders, s: Json, pane: Json,
-  prs?: readonly PullRequest[]): Promise<Pick<WorkerObservation, "unfinished" | "waiting" | "unchecked">> {
-  if ((seen.state !== "done" && seen.state !== "idle") || !seen.completed || seen.error || seen.interrupted) return {};
+  prs?: readonly PullRequest[], startedAt?: string): Promise<Pick<WorkerObservation, "unfinished" | "waiting" | "unchecked">> {
+  if ((seen.state !== "done" && seen.state !== "idle") || !seen.completed || seen.error || seen.interrupted || seen.background) return {};
   let folder = typeof directory === "string" && directory ? directory : undefined;
   const others = objects(s.panes).filter(other => other.pane_id !== pane.pane_id).flatMap(other => [other.foreground_cwd, other.cwd]);
   if (folder && readers.shared && await readers.shared(folder, others).catch(() => true)) folder = undefined;
   const reply = closings.get(seen) ?? (seen.truncated ? undefined : seen.reply);
-  const marked = await unfinishedTurn({ reply, prs, directory: folder }, readers.uncommitted);
+  const marked = await unfinishedTurn({ reply, prs, directory: folder },
+    startedAt && readers.uncommitted ? dir => readers.uncommitted!(dir, Date.parse(startedAt)) : readers.uncommitted);
   return marked.waiting ? { ...marked, unfinished: `${WAIT_UNFINISHED_PREFIX}${marked.waiting}` } : marked;
 }
 const paneDirectory = (pane: Json): unknown => pane.foreground_cwd || pane.cwd;
@@ -352,7 +353,7 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       const seen = await fromTurn(own, own.session, status, target.source, readers, recovered);
       const full = targetSchema.safeParse({ ...target, session: seen.session });
       const prs = full.success && seen.state === "done" ? await workerPrs(full.data, own) : undefined;
-      return { ...seen, ...(prs ? { prs } : {}), ...await unfinished(seen, own.stop?.cwd ?? paneDirectory(pane), readers, s, pane, prs),
+      return { ...seen, ...(prs ? { prs } : {}), ...await unfinished(seen, own.stop?.cwd ?? paneDirectory(pane), readers, s, pane, prs, own.startedAt),
         ...await limitCheckout(seen, own.stop?.cwd ?? paneDirectory(pane), readers), ...(full.success && seen.state === "working"
           ? await stallFields(full.data, { ...pane, agent_status: "working" }, liveReader(own, target.source, own.session, readers), readers) : {}) };
     }
@@ -544,7 +545,7 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   const unfinishedReason = compat !== undefined ? undefined : seen.unfinished;
   // A turn that stopped mid-task needs a nudge, not a close: it returns as
   // needs-you with the reason, never as done.
-  const question = failed || !seen.completed ? undefined : (seen.reply ? ownerQuestion(seen.reply) : undefined) ?? unfinishedReason;
+  const question = failed || !seen.completed || seen.background ? undefined : (seen.reply ? ownerQuestion(seen.reply) : undefined) ?? unfinishedReason;
   // What the reply says the turn waits on: CI, background work or a queue —
   // not the owner, so it returns as waiting. An owner question beats it.
   const waitingFor = !failed && seen.completed && !question ? seen.waiting ?? compat : undefined;

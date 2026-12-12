@@ -55,6 +55,14 @@ function receipt(overrides: Partial<Receipt> = {}): Receipt {
 }
 
 describe("the receiving Hook's worker states", () => {
+  it("defers dirty checkout warnings while background tasks still run", async () => {
+    const snapshot = herdrSnapshot();
+    findPane(snapshot, workerTarget)!.cwd = "/repo";
+    const result = await workerStates({ targets: [workerTarget] }, {
+      ...readers(() => snapshot, { completed: true, lastAssistant: "Checks started.", background: 1 }), uncommitted: async () => 1,
+    });
+    expect(result.workers[0].unfinished).toBeUndefined();
+  });
   it("recovers a Codex completion despite stale working status, respecting the live interrupt line", async () => {
     const target = { ...workingTarget, source: "codex" as const };
     const snapshot = herdrSnapshot();
