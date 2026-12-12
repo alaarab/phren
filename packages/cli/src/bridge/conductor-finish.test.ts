@@ -602,3 +602,71 @@ describe("finished worker lifecycle", () => {
     expect(await closeFinishedWorker({ target, dispatch, turn: wrong })).toHaveProperty("closed", false); expect(closePane).not.toHaveBeenCalled();
   });
 });
+
+describe("remote Codex pane lifecycle", () => {
+  const codex = { ...target, source: "codex" as const };
+  const origin = { server: target.server, workspace: target.workspace, tab: target.tab, pane: target.pane };
+  const peer = { name: "Desk", server: "default" } as never;
+  beforeEach(async () => {
+    pane.agent = "codex";
+    pane.agent_status = "working";
+    await rm(turnPath(target.server, target.pane));
+    await noteTurn(target.server, target.pane, { event: "UserPromptSubmit", terminal: "term1", source: "codex", session: target.session, dispatch });
+    readScreen.mockResolvedValue("› Ask Codex to do anything");
+    vi.mocked(readFinalTurn).mockResolvedValue({ completed: true, completedAt: Date.now() + 1,
+      lastAssistant: "Close requested successfully. The pane will close when this turn ends." });
+  });
+  it("closes a recovered task_complete over the peer link after delivery, preserving the unread return", async () => {
+    await save({ ...receipt(), harness: "codex", target: codex, origin: { ...origin, agent: "claude", terminal: "lead" } });
+    const returns = new DispatchReturns({ peers: async () => [peer], forward: async () => ({ delivered: true }),
+      request: async (_, route, data) => route === "/v1/dispatch/workers" ? workerStates(data) : closeFinishedWorker(data) });
+    await returns.poll(); await returns.cleanup();
+    expect(closePane).not.toHaveBeenCalled();
+    await returns.notify(); await returns.cleanup();
+    expect(closePane).toHaveBeenCalledExactlyOnceWith(target.server, target.pane);
+    expect(await returns.take()).toMatchObject([{ state: "done", id: dispatch }]);
+  });
+  it("binds close-self to one Codex prompt even without full Herdr variables", async () => {
+    vi.mocked(recentServers).mockResolvedValue([{ session: target.server }]);
+    await expect(closeOwnPane({ thread: codex.session, pane: "other" })).rejects.toThrow(/unique pane/);
+    expect(await closeOwnPane({ origin, thread: dispatch })).toMatchObject({ closed: false, reason: expect.stringContaining("left open") });
+    expect(await closeOwnPane({ thread: codex.session, pane: codex.pane })).toMatchObject({ pending: true, dispatch });
+    const read = async () => (await workerStates({ targets: [{ ...codex, dispatch }] })).workers[0];
+    const seen = await read();
+    expect(seen.closeSelf).toBe(true);
+    const value = { ...receipt(), harness: "codex" as const, target: codex, closeOnFinish: false };
+    observe(value, seen, Date.now());
+    await save(value);
+    await noteTurn(target.server, target.pane, { event: "UserPromptSubmit", terminal: "term1", source: "codex", session: target.session, dispatch });
+    expect((await read()).closeSelf).toBeUndefined();
+    vi.mocked(readFinalTurn).mockResolvedValue({ completed: true, completedAt: Date.now() + 1000, lastAssistant: seen.reply });
+    const close = vi.fn((current: Receipt) => closeFinishedWorker({ target: codex, dispatch, turn: current.closePending!.turn }));
+    await new DispatchReturns({ peers: async () => [peer], close }).take();
+    expect(close).toHaveBeenCalledOnce();
+    expect(closePane).not.toHaveBeenCalled();
+  });
+  it("requires the target Hook's recorded dispatch and exact conversation for cancellation", async () => {
+    const { closeRemoteDispatch } = await import("./worker-close.js");
+    const input = { cancel: true, dispatch, target: codex };
+    await expect(closeRemoteDispatch(input)).rejects.toThrow(/does not own/);
+    await mkdir(path.join(root, "briefs", dispatch), { recursive: true });
+    await recordBriefArrival(dispatch, "UserPromptSubmit", codex);
+    await expect(closeRemoteDispatch({ ...input, target: { ...codex, session: dispatch } })).rejects.toThrow(/does not own/);
+    expect(closePane).not.toHaveBeenCalled();
+    expect(await closeRemoteDispatch(input)).toMatchObject({ closed: true });
+    expect(closePane).toHaveBeenCalledExactlyOnceWith(target.server, target.pane);
+  });
+  it("routes explicit close to the receipt's peer without touching a same-address local pane", async () => {
+    const { cancelDispatch } = await import("./worker-close.js");
+    const peers = await import("./peers.js");
+    const list = vi.spyOn(peers, "hookPeers").mockResolvedValue([peer]);
+    const send = vi.spyOn(peers, "peerRequest").mockResolvedValue({ ok: true, closed: true });
+    try {
+      await save({ ...receipt(), harness: "codex", target: codex });
+      expect(await cancelDispatch({ dispatch })).toMatchObject({ closed: true });
+      expect(send).toHaveBeenCalledWith(peer, "/v1/dispatch/close", { dispatch, target: codex, cancel: true });
+      expect(closePane).not.toHaveBeenCalled();
+      expect((await dispatchStatus())[0].closedAt).toBeTruthy();
+    } finally { list.mockRestore(); send.mockRestore(); }
+  });
+});

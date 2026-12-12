@@ -1940,7 +1940,11 @@ gate adds `ownerInboxClose` (the signed close route) and `ownerInboxPush` (the
   send every receipt, a megabyte once the ledger holds a few hundred.
 - `POST /v1/dispatch/close-self` accepts `{origin:{server,workspace,tab,pane},dispatch?}`
   from an agent closing its own pane. The CLI command is `phren dispatch close-self`.
-  It supplies `PHREN_DISPATCH_ID` when present, and the Hook can also identify a
+  Codex supplies `thread` from `CODEX_THREAD_ID` or `CODEX_SESSION_ID` and
+  `pane` from `HERDR_PANE_ID` when available. If the full origin is missing,
+  the Hook requires a unique matching conversation. A dispatched Codex worker
+  sends the close request with that prompt's observation to the receipt owner.
+  The CLI supplies `PHREN_DISPATCH_ID` when present, and the Hook can also identify a
   dispatch from the turn record or a matching local receipt. The Hook anchors a
   deferred close to the terminal, conversation and prompt recorded when the
   request arrives. OpenCode uses the busy timestamp for its prompt. A new prompt
@@ -1975,6 +1979,9 @@ gate adds `ownerInboxClose` (the signed close route) and `ownerInboxPush` (the
   carry `replayed:true`. The route rechecks the ended turn, terminal, current
   status and pending hand-offs. False means the worker has resumed or cannot
   safely close. An unreachable Hook leaves the sender's close request pending.
+  A recovered Codex completion requires a fresh matching transcript timestamp.
+  Explicit remote cancellation uses `{target,dispatch,cancel:true}` and requires
+  a matching launch arrival and live conversation on the worker computer.
   It never closes another pane in the same tab.
 
 ### Owner inbox phone contract

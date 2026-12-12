@@ -77,6 +77,7 @@ export function announcedNextStep(reply: string | undefined): string | undefined
  * else undefined. */
 export function awaitedInReply(reply: string | undefined): string | undefined {
   const found = (reply ? closingLines(reply) : []).flatMap(sentences).find(sentence => !OWNER.test(sentence) && !NEGATED.test(sentence)
+    && !/^(?:the |this )?pane will close (?:when|after|once) (?:this|the) turn ends[.!]?$/i.test(sentence)
     && (WAITS.test(sentence) || (ONCE_DONE.test(sentence) && FUTURE.test(sentence))));
   return found?.slice(0, 160);
 }

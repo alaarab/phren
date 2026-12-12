@@ -23,7 +23,7 @@ import { listMoves, moveSessionFields, readMove, type MoveRecord, type SessionMo
 import { ownerInboxView } from "./owner-inbox-view.js";
 import { inboxWire, type OwnerInbox } from "./owner-inbox.js";
 import { issueItemRoute, issueListRoute, issueWriteRoute } from "./issue-routes.js";
-import { cancelDispatch, closeFinishedWorker, closeOwnPane } from "./worker-close.js";
+import { cancelDispatch, closeFinishedWorker, closeRemoteDispatch, closeOwnPane } from "./worker-close.js";
 import { reportWorker, readIntegrator, setIntegrator } from "./worker-reports.js";
 import { sessionStalls } from "./stalls.js";
 import type { HandOffQueue } from "./hand-off-queue.js";
@@ -1292,7 +1292,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         } else if (url.pathname === "/v1/dispatch/report") {
           result = await reportWorker(data);
         } else if (url.pathname === "/v1/dispatch/close") {
-          result = await closeFinishedWorker(data, ctx.handOffs);
+          result = data.cancel === true ? await closeRemoteDispatch(data) : await closeFinishedWorker(data, ctx.handOffs);
         } else if (url.pathname === "/v1/dispatch/cancel") {
           // Cancel a running dispatch by id: stop its agent and close its pane.
           if (request.headers?.["x-phren-origin"] === "peer") throw new BridgeError(403, "A peer cannot cancel a dispatch on this computer.");

@@ -1319,8 +1319,12 @@ Restarting the worker Hook resets draft deduplication, so the same draft may be 
 ## Finish cleanup and PR-ready reports
 
 Dispatches default to `closeOnFinish:true`. Pass `closeOnFinish:false` or CLI
-`--keep-open` for a worker you will reuse. Reading a done return records a
-pending close on the sender's Hook. The worker's Hook rechecks the conversation,
+`--keep-open` for a worker you will reuse. Delivery of the done notice or a read
+of the done return schedules a close on the sender's Hook. The full return
+remains available until read. Run `phren dispatch close <id>` on the sender
+to explicitly close a remote worker. Its Hook checks the dispatch's recorded
+arrival and current conversation. A Codex worker can request closure for its
+current turn with `phren dispatch close-self`, including a keep-open worker. The worker's Hook rechecks the conversation,
 terminal and ended turn before closing only that pane. New work, background
 work, queued messages and uncertain hand-offs keep it open. Offline close
 requests remain pending across restarts. Intentional pane, tab and workspace

@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { atomicInPrivateDir, BridgeError, bridgeRoot, objects, provider, type Json, type Target, type StartingTarget, targetSchema, startingTargetSchema } from "./protocol.js";
+import { atomicInPrivateDir, BridgeError, bridgeRoot, id, objects, provider, type Json, type Target, type StartingTarget, targetSchema, startingTargetSchema } from "./protocol.js";
 import { validateTarget, paneIdentity, paneChatState, paneStartingToken, clearStartingToken, clearStartingTokenByToken } from "./herdr.js";
 import { terminalProvider } from "./terminal.js";
 import { claudeComposerState, readClaudeComposerScreen } from "./claude-suggestion.js";
-import { briefId } from "./launch-brief.js";
+import { hookPeers, peerRequest } from "./peers.js";
+import { isLocalComputer, peerFingerprint } from "./dispatch-hosts.js";
+import { briefArrival, briefId } from "./launch-brief.js";
 import { paneTurn, workerStates, workerTurnKey, type WorkerObservation } from "./dispatch-returns.js";
 import type { TurnRecord } from "./turn-records.js";
 import type { HandOffQueue } from "./hand-off-queue.js";
@@ -182,6 +184,48 @@ async function closeKeyedWorker(receipt: Receipt, duringPlacement: boolean, clea
   return finalize(true);
 }
 
+/** A peer may explicitly close only the conversation recorded on arrival
+ * for this dispatch. Never accept a peer-supplied local receipt or file path. */
+export async function closeRemoteDispatch(input: unknown): Promise<Json> {
+  const { dispatch, target } = z.object({ cancel: z.literal(true), dispatch: z.string().uuid(), target: targetSchema }).strict().parse(input);
+  if (await dispatchReceipt(dispatch)) throw new BridgeError(403, "Only the local dispatcher can cancel its own receipt.");
+  const arrival = await briefArrival(dispatch);
+  const bound = arrival?.accepted?.target ?? arrival?.started?.target;
+  if (!bound || bound.server !== target.server || bound.workspace !== target.workspace || bound.tab !== target.tab
+    || bound.pane !== target.pane || bound.source !== target.source || bound.session !== target.session) throw new BridgeError(409, "This dispatch does not own that conversation.");
+  const { snapshot, findPane } = await import("./herdr.js");
+  if (!findPane(await snapshot(target.server), target)) return { ok: true, closed: false, gone: true };
+  const pane = await validateTarget(target, false, true);
+  await closeBoundPane(target, pane);
+  const remaining = findPane(await snapshot(target.server), target);
+  if (remaining?.terminal_id === pane.terminal_id) {
+    await rm(file(target), { force: true });
+    return { ok: true, closed: false, pending: true };
+  }
+  clearStartingToken(target.server, pane);
+  return { ok: true, closed: true };
+}
+
+async function cancelOnPeer(receipt: Receipt, duringPlacement: boolean): Promise<Json> {
+  const move = receipt.moves?.slice().reverse().find(row => row.to.computer);
+  const peer = (await hookPeers()).find(row => row.name === receipt.computer);
+  if (!peer || (move && (move.computerFingerprint !== peerFingerprint(peer) || peer.server !== receipt.target?.server)))
+    throw new BridgeError(503, "The worker's verified computer is unavailable.");
+  const target = receipt.target;
+  if (!target || !("session" in target)) return { ok: true, dispatch: receipt.id, closed: false, pending: true };
+  const answer = await peerRequest(peer, "/v1/dispatch/close", { dispatch: move?.id ?? receipt.id, target, cancel: true });
+  if (answer.closed === true || answer.gone === true) {
+    if (receipt.returned && ["done", "waiting", "needs-you"].includes(receipt.returned.state)) await updateReceipt(receipt.id, current => {
+      if (current.returned?.at !== receipt.returned?.at) return false;
+      current.closedAt = new Date().toISOString();
+      delete current.closePending;
+      return true;
+    }, { duringPlacement });
+    else await finalizeCancelled(receipt.id, duringPlacement);
+  }
+  return { ...answer, dispatch: receipt.id };
+}
+
 /** The one close path: exact binding, confirmed snapshot, terminal return only after it is gone. */
 export async function closeVerifiedWorker(receipt: Receipt): Promise<Json> {
   const dispatchId = receipt.id;
@@ -190,11 +234,12 @@ export async function closeVerifiedWorker(receipt: Receipt): Promise<Json> {
     ? dispatchClonePaths(receipt.id)
     : { cloneDir: receipt.cloneDir, gitConfigFile: receipt.gitConfigFile, agentTokenFile: receipt.agentTokenFile };
   if (receipt.idempotencyKey) return closeKeyedWorker(receipt, duringPlacement, cleanupPaths);
+  const localId = receipt.computerId ? (await readFile(path.join(bridgeRoot(), "computer-id"), "utf8").catch(() => "")).trim() : undefined;
+  if (receipt.computerId && localId ? localId !== receipt.computerId : !isLocalComputer(receipt.computer)) return cancelOnPeer(receipt, duringPlacement);
   let target = receipt.target;
   if (!target) {
     // A launch whose reply was lost may still have started its worker: take
     // the binding from the worker's own arrival record when there is one.
-    const { briefArrival } = await import("./launch-brief.js");
     const arrival = await briefArrival(dispatchId).catch(() => undefined);
     target = arrival?.accepted?.target ?? arrival?.started?.target;
     if (target) {
@@ -300,7 +345,7 @@ async function closeBoundPane(target: Target, pane: Json): Promise<void> {
   }
 }
 
-/** Called on the worker's computer only after the sender read the done return.
+/** Called on the worker's computer after delivery or reading of the done return.
  * Recheck this exact ended turn and skip any new work, background work or inbox. */
 export async function closeFinishedWorker(input: unknown, queue?: HandOffQueue): Promise<Json> {
   const data = z.object({ target: targetSchema, turn: z.string().regex(/^[a-f0-9]{16}$/), dispatch: z.string().uuid() }).strict().parse(input);
@@ -308,22 +353,27 @@ export async function closeFinishedWorker(input: unknown, queue?: HandOffQueue):
   const { snapshot, findPane } = await import("./herdr.js");
   if (await intentionallyClosed(data.target) && !findPane(await snapshot(data.target.server), data.target)) return { ok: true, closed: true, replayed: true };
   const pane = await validateTarget(data.target, false, true);
-  if (!["idle", "done"].includes(String(pane.agent_status))) return { ok: true, closed: false };
+  const canCheck = (row: Json) => ["idle", "done"].includes(String(row.agent_status))
+    || (data.target.source === "codex" && row.agent_status === "working");
+  if (!canCheck(pane)) return { ok: true, closed: false };
   const seen = (await workerStates({ targets: [{ ...data.target, dispatch: data.dispatch }] })).workers[0];
   const turn = workerTurnKey(seen);
   // A turn still working, one that stopped mid-task, waits on CI or a queue,
   // has background work running, or whose checkout could not be read, keeps its pane.
-  if ((seen.state !== "done" && seen.state !== "idle") || !seen.completed || seen.background || seen.error || seen.unfinished || seen.waiting || seen.unchecked || turn !== data.turn) return { ok: true, closed: false };
+  if ((seen.state !== "done" && seen.state !== "idle") || !seen.completed || seen.background || seen.error || seen.interrupted || seen.unfinished || seen.waiting || seen.unchecked || turn !== data.turn) return { ok: true, closed: false };
   // One final fresh binding before the terminal mutation.
   const current = await validateTarget(data.target, false, true);
-  if (current.terminal_id !== pane.terminal_id || !["idle", "done"].includes(String(current.agent_status))) throw new BridgeError(409, "The worker resumed before it could close.");
+  if (current.terminal_id !== pane.terminal_id || !canCheck(current)) throw new BridgeError(409, "The worker resumed before it could close.");
   // The owner can type after the done observation without submitting a new
   // prompt or changing the Stop record. Check the composer, then the turn in
   // case the owner submitted a prompt during the screen read.
   if (data.target.source === "claude" && claudeComposerState(await readClaudeComposerScreen(data.target)) !== "verified-empty")
     return { ok: true, closed: false };
   const record = await paneTurn(data.target.server, current, data.target.source);
-  if ((seen.stopSeq !== undefined || record?.prompt) && (!record?.stop || (record.prompt && record.stop.seq <= record.prompt.seq) || record.terminal !== current.terminal_id
+  if (data.target.source === "codex" && seen.stopSeq === undefined && record?.prompt) {
+    if (!seen.endedAt || !await recoveredCompletion(data.target, current, record, seen)) return { ok: true, closed: false };
+  } else if (current.agent_status === "working") return { ok: true, closed: false };
+  else if ((seen.stopSeq !== undefined || record?.prompt) && (!record?.stop || (record.prompt && record.stop.seq <= record.prompt.seq) || record.terminal !== current.terminal_id
     || record.session !== data.target.session || workerTurnKey({ endedAt: record.stop.at, stopSeq: record.stop.seq }) !== data.turn)) return { ok: true, closed: false };
   await closeBoundPane(data.target, current);
   // Clean up files only for the dispatch durably bound to this exact pane and
@@ -336,6 +386,19 @@ export async function closeFinishedWorker(input: unknown, queue?: HandOffQueue):
   if (bound) await releaseClosedFiles(data.dispatch);
   clearStartingToken(data.target.server, pane);
   return { ok: true, closed: true };
+}
+
+/** Herdr can still say working after Codex lost its Stop callback. Require
+ * fresh task_complete evidence for the same prompt, never screen-only idle. */
+async function recoveredCompletion(target: Target, pane: Json, record: TurnRecord, seen: WorkerObservation): Promise<boolean> {
+  if (record.session !== target.session || record.terminal !== pane.terminal_id || record.source !== "codex" || !record.prompt
+    || (record.stop && record.stop.seq >= record.prompt.seq) || !seen.endedAt) return false;
+  const { recoverCodexEnd, codexScreen } = await import("./session-activity.js");
+  const { readFinalTurn } = await import("./schedule-watch.js");
+  const final = await recoverCodexEnd(record, () => readFinalTurn("codex", target.session), () => codexScreen(target.server, pane));
+  if (!final?.completedAt || final.completedAt !== Date.parse(seen.endedAt) || final.error || final.interrupted) return false;
+  const latest = await paneTurn(target.server, pane, target.source);
+  return latest?.terminal === record.terminal && latest.session === record.session && latest.seq === record.seq && latest.prompt?.at === record.prompt.at;
 }
 
 /** A close-self settles only on a finished observation of the anchored prompt. */
@@ -355,6 +418,30 @@ function settledForClose(own: TurnRecord, turn: TurnRecord | undefined, seen: Wo
  * default (15 s for a dispatched pane, 10 s otherwise). */
 export interface CloseSelfTiming { recheckMs?: number; deadlineMs?: number }
 
+// Like the local deferred close, this request expires and belongs to one
+// prompt. Its origin owns the receipt, even when this Hook has none.
+const selfRequests = new Map<string, TurnRecord>();
+export function requestedClose(dispatch: string, turn: TurnRecord): boolean {
+  const own = selfRequests.get(dispatch);
+  return !!own?.prompt && own.terminal === turn.terminal && own.session === turn.session
+    && own.prompt.at === turn.prompt?.at && own.prompt.seq === turn.prompt.seq;
+}
+
+async function codexOrigin(thread: string, paneId?: string) {
+  const { recentServers, snapshot } = await import("./herdr.js");
+  const matches = [];
+  for (const row of await recentServers()) {
+    const server = String(row.session);
+    for (const pane of objects((await snapshot(server)).panes)) {
+      if (pane.agent !== "codex" || (paneId && pane.pane_id !== paneId)) continue;
+      if (await paneIdentity(server, pane, true) === thread)
+        matches.push(originPaneSchema.parse({ server, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id }));
+    }
+  }
+  if (matches.length !== 1) throw new BridgeError(409, "Cannot identify a unique pane for this Codex thread.");
+  return matches[0];
+}
+
 /** An agent closing the pane it runs in, once its work is committed and reported:
  * the sanctioned form of `herdr pane close`, which an agent's auto mode refuses.
  * Only the caller's own pane (named by its terminal variables) is ever closed,
@@ -366,17 +453,19 @@ export interface CloseSelfTiming { recheckMs?: number; deadlineMs?: number }
  * open past its bound rather than force the close. */
 export async function closeOwnPane(input: unknown, timing: number | CloseSelfTiming = {}, queue?: HandOffQueue): Promise<Json> {
   const { recheckMs, deadlineMs } = typeof timing === "number" ? { recheckMs: timing } : timing;
-  const data = z.object({ origin: originPaneSchema, dispatch: briefId.optional() }).strict().parse(input);
+  const data = z.object({ origin: originPaneSchema.optional(), dispatch: briefId.optional(), thread: z.string().uuid().optional(), pane: id.optional() })
+    .strict().refine(row => !!(row.origin || row.thread) && (!row.pane || !!row.thread)).parse(input);
+  const origin = data.origin ?? await codexOrigin(data.thread!, data.pane);
   const { snapshot, findPane } = await import("./herdr.js");
-  const pane = findPane(await snapshot(data.origin.server), data.origin);
+  const pane = findPane(await snapshot(origin.server), origin);
   if (!pane) return { ok: true, closed: false, reason: "The pane is already gone." };
   const source = provider.safeParse(pane.agent);
-  const record = source.success ? await paneTurn(data.origin.server, pane, source.data) : undefined;
-  const session = await paneIdentity(data.origin.server, pane, true).catch(() => undefined);
+  const record = source.success ? await paneTurn(origin.server, pane, source.data) : undefined;
+  const session = await paneIdentity(origin.server, pane, true).catch(() => undefined);
   const own = record && record.source === pane.agent && record.terminal === pane.terminal_id && (!session || record.session === session) ? record : undefined;
-  const parsed = targetSchema.safeParse({ ...data.origin, source: pane.agent, session: session ?? own?.session });
+  const parsed = targetSchema.safeParse({ ...origin, source: pane.agent, session: session ?? own?.session });
   const unanchored = { ok: true, closed: false, reason: "Pane left open: the conversation and its current prompt could not be verified." };
-  if (!parsed.success) return unanchored;
+  if (!parsed.success || (data.thread && (pane.agent !== "codex" || parsed.data.session !== data.thread || (data.pane && data.pane !== origin.pane)))) return unanchored;
   const target = parsed.data;
   const terminal = pane.terminal_id;
   const dispatch = data.dispatch ?? own?.dispatch ?? (await dispatchStatus()).find(value => value.target && paneRunsTarget(value.target, pane, { sessionId: target.session })
@@ -385,6 +474,12 @@ export async function closeOwnPane(input: unknown, timing: number | CloseSelfTim
   if (dispatch && z.string().uuid().safeParse(dispatch).success) {
     if (!own?.prompt) return { ok: true, closed: false, pending: true, dispatch, pane: target.pane,
       reason: "The conductor can close this pane after reading its done return. The Hook has no recorded prompt to recheck locally." };
+    if (target.source === "codex") {
+      selfRequests.set(dispatch, own);
+      setTimeout(() => { if (selfRequests.get(dispatch) === own) selfRequests.delete(dispatch); }, deadlineMs ?? 600_000).unref();
+      return { ok: true, closed: false, pending: true, dispatch, pane: target.pane,
+        reason: "Finish this turn. The dispatching Hook will close this pane after delivery of its done return." };
+    }
     // Retry for ten minutes, but never close without this turn's recorded return.
     const timer = setTimeout(() => { void (async () => {
       if (!findPane(await snapshot(target.server), target)) return;
@@ -413,9 +508,13 @@ export async function closeOwnPane(input: unknown, timing: number | CloseSelfTim
     const close = async () => {
       const current = await validateTarget(target, false, true).catch(() => undefined);
       if (!current || current.terminal_id !== terminal) return { closed: false, cancelled: true };
-      const settled = settledForClose(own, await paneTurn(target.server, current, target.source), seen);
+      const turn = await paneTurn(target.server, current, target.source);
+      const settled = settledForClose(own, turn, seen);
       if (settled === "cancel") return { closed: false, cancelled: true };
-      if (!settled || !["idle", "done"].includes(String(current.agent_status))) return { closed: false };
+      const recovered = target.source === "codex" && turn && seen.state === "done" && seen.completed && !seen.error
+        && !seen.background && !seen.unchecked && !seen.unfinished && !seen.waiting && !seen.interrupted
+        && ["working", "idle", "done"].includes(String(current.agent_status)) && await recoveredCompletion(target, current, turn, seen);
+      if (!recovered && (!settled || !["idle", "done"].includes(String(current.agent_status)))) return { closed: false };
       await closeBoundPane(target, current);
       return { closed: true };
     };
