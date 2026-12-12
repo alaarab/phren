@@ -9,7 +9,8 @@ import { BridgeError, object, objects, type Json, type Provider } from "./protoc
  * uses: the newest tool call in its transcript, or that it is writing or
  * reading. Bounded to the tail; cached until the file changes. */
 const cache = new Map<string, { key: string; step?: string }>();
-const modelCache = new Map<string, { key: string; model?: string }>();
+interface ModelActivity { model?: string; codexEventAt?: number }
+const modelCache = new Map<string, { key: string; value: ModelActivity }>();
 const TAIL_ROWS = 24, MODEL_TAIL_ROWS = 200, LIMIT = 40;
 // A command often opens with `export FOO=1`-style assignments; they name the
 // computer's setup, not the work, and can carry an absolute path.
@@ -45,26 +46,32 @@ export async function currentStep(source: Provider, session: string): Promise<st
 /** The model the agent's newest answer ran on, for the lock screen's row
  * label. Codex names it once per turn; Claude stamps it on every assistant
  * row, and its raw id reads as the family and version the phone shows. */
-export async function currentModel(source: Provider, session: string): Promise<string | undefined> {
+export async function modelAndActivity(source: Provider, session: string): Promise<ModelActivity | undefined> {
   let file: string;
   try { file = await transcriptPath(source, session); await refreshTranscript(file, source, session); } catch (error) { if (error instanceof BridgeError) return undefined; throw error; }
   return withTranscriptIndex(file, async (handle, index) => {
     const key = `${index.revision}:${index.lines}`;
     const cached = modelCache.get(file);
-    if (cached?.key === key) return cached.model;
-    let model: string | undefined;
+    if (cached?.key === key) return cached.value;
+    const value: ModelActivity = {};
     for await (const row of index.rows(handle, index.lines, Math.max(0, index.lines - MODEL_TAIL_ROWS))) {
       if (!row.bytes) continue;
       let raw: Json | undefined;
       // Model metadata need not be a visible transcript row (OpenCode strips it).
       try { raw = object(JSON.parse(row.bytes.toString())); } catch { continue; }
       if (!raw) continue;
-      const decided = modelOf(raw, source);
-      if (decided) { model = decided; break; }
+      // Herdr's state counter can stand still for an entire Codex turn.
+      // Include bookkeeping events even when there is no visible chat row.
+      if (source === "codex" && value.codexEventAt === undefined && typeof raw.timestamp === "string") {
+        const at = Date.parse(raw.timestamp);
+        if (Number.isFinite(at) && at <= Date.now()) value.codexEventAt = at;
+      }
+      value.model ??= modelOf(raw, source);
+      if (value.model && (source !== "codex" || value.codexEventAt !== undefined)) break;
     }
-    modelCache.delete(file); modelCache.set(file, { key, model });
+    modelCache.delete(file); modelCache.set(file, { key, value });
     while (modelCache.size > 128) modelCache.delete(modelCache.keys().next().value!);
-    return model;
+    return value;
   });
 }
 

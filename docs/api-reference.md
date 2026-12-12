@@ -296,7 +296,7 @@ and refuses a target that is not the dialog's own.
 
 List every live agent session on this computer and each enrolled computer:
 computer, project (none for a conductor), harness, status, `idleFor` (seconds
-since the tab last changed, when the Hook has seen it change), role, branch,
+since the latest observed tab change or Codex rollout event), role, branch,
 model and the `target` that `hand_off` takes. Computers that could not be
 reached come back in `unreachable`. Computers registered in the store's
 `machines.yaml` but not linked in `hooks.yaml` come back in

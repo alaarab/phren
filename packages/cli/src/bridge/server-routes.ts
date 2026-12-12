@@ -87,7 +87,7 @@ import type { ModelSwitcher } from "./model-switch.js";
 import type { PermissionModeSwitcher } from "./permission-mode.js";
 import type { SettingsSwitcher } from "./settings-switch.js";
 import type { SideQuestions } from "./side-questions.js";
-import { currentModel, currentStep } from "./steps.js";
+import { modelAndActivity, currentStep } from "./steps.js";
 import { type AccountUsageReader, capacityRoom, usageForCaller } from "./usage.js";
 import { pressureReason, readBudget, readPressure } from "../heavy/budget.js";
 import type { ResourceMonitor } from "./resources.js";
@@ -450,6 +450,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       return agents.length === 1 && provider.safeParse(agents[0].agent).success && typeof session === "string"
         ? { source: agents[0].agent as Provider, session, pane: agents[0] } : undefined;
     };
+    const codexEvents = new Map<Json, number>();
     const enrich = Promise.all([
       records.then(() => {
         if (expired) return;
@@ -476,8 +477,10 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       eachTab(async ({ group, tab }) => {
         const identity = identified(group, tab);
         if (!identity) return;
-        const model = await currentModel(identity.source, identity.session).catch(() => undefined);
-        if (!expired && model) tab.model = model;
+        const result = await modelAndActivity(identity.source, identity.session).catch(() => undefined);
+        if (expired || !result) return;
+        if (result.model) tab.model = result.model;
+        if (result.codexEventAt !== undefined) codexEvents.set(tab, result.codexEventAt);
       }),
       eachTab(async ({ group, tab }) => {
         const identity = identified(group, tab);
@@ -503,6 +506,9 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
     for (const { group, tab } of tabs) {
       const stamp = activity.get(tabActivityKey(group.id, tab.id));
       if (stamp) { tab.lastChangedAt = stamp.lastChangedAt; tab.statusSince = stamp.statusSince; }
+      // Rollout activity advances the idle clock without resetting statusSince.
+      const event = codexEvents.get(tab);
+      if (event !== undefined && (!stamp || event > Date.parse(stamp.lastChangedAt))) tab.lastChangedAt = new Date(event).toISOString();
     }
     const mux = terminalMux(server);
     // A diverged or long-unsynced store, for the computer list (health.ts storeWarning).

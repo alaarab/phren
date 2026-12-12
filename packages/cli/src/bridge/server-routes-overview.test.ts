@@ -10,12 +10,12 @@ import { paneAccountKey, recordPaneAccount } from "./pane-accounts.js";
 // Git never answers: a starved machine where a branch read outlasts the phone's patience.
 const reads = vi.hoisted(() => ({
   prefix: "session-", session: undefined as string | undefined,
-  model: vi.fn(async (): Promise<string> => "opus"),
+  model: vi.fn(async () => ({ model: "opus" })),
   children: vi.fn(async (): Promise<unknown[]> => [{ state: "running", provider: "claude", children: [] }]),
 }));
 vi.mock("./projects.js", async importOriginal => ({ ...await importOriginal<object>(), repositoryBranch: () => new Promise<never>(() => {}) }));
 vi.mock("./herdr.js", async importOriginal => ({ ...await importOriginal<object>(), paneChatState: async (_server: string, pane: Json) => ({ sessionId: reads.session ?? `${reads.prefix}${pane.pane_id}` }) }));
-vi.mock("./steps.js", () => ({ currentModel: reads.model, currentStep: async () => undefined }));
+vi.mock("./steps.js", () => ({ modelAndActivity: reads.model, currentStep: async () => undefined }));
 vi.mock("./transcripts.js", async importOriginal => ({ ...await importOriginal<object>(), childAgentTree: reads.children }));
 
 const { workspacesReader, OVERVIEW_ENRICH_BUDGET_MS } = await import("./server-routes.js");
@@ -78,7 +78,7 @@ describe("the overview on a loaded computer", () => {
       expect(objects(old.groups).flatMap(group => objects(group.children)).every(tab => tab.runningChildren === undefined)).toBe(true);
     } finally {
       reads.prefix = "session-";
-      reads.model.mockResolvedValue("opus");
+      reads.model.mockResolvedValue({ model: "opus" });
       reads.children.mockResolvedValue([]);
     }
   });
