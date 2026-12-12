@@ -99,6 +99,15 @@ describe("the Herdr provider", () => {
     ]);
   });
 
+  it("runs remote Codex under a single retry loop in the Herdr pane", async () => {
+    vi.mocked(rpc).mockImplementation(async () => ({ process_info: { shell_pid: 10, foreground_process_group_id: 10,
+      foreground_processes: [{ pid: 20, cmdline: "codex resume thread --remote unix:///tmp/app.sock" }] } }));
+    await herdrTerminal.startAgent("s", "p", { name: "worker", kind: "codex", args: ["resume", "thread", "--remote", "unix:///tmp/app.sock"], timeoutMs: 1000 });
+    const writes = vi.mocked(rpc).mock.calls.filter(call => call[1] === "pane.send_text");
+    expect(writes).toHaveLength(1);
+    expect(writes[0][2]).toMatchObject({ text: expect.stringMatching(/^\/bin\/sh -c .* -S .*codex resume thread --remote unix:\/\/\/tmp\/app.sock; exit$/) });
+  });
+
   it("types phren agent at the pane's shell, waits for it, then reports and names it", async () => {
     let polls = 0;
     vi.mocked(rpc).mockImplementation(async (_server, method) => {

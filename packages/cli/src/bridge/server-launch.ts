@@ -634,24 +634,30 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
     ...(kind === "codex" ? ["-c", "check_for_update_on_startup=false"] : [])];
   if (keyedDispatchId) await markSubmitted(keyedDispatchId);
   try {
-    await (kind === "codex" ? startCodex : startWhenShellReady)(server, created.paneId, { name, kind, args: agentArgs, timeoutMs: timeout, ...(launchEnv ? { env: launchEnv } : {}), ...(keyedEnv ? { envExact: true, freshPane: !options.into } : {}) });
+    await (kind === "codex" && !appServer?.threadId ? startCodex : startWhenShellReady)(server, created.paneId, { name, kind, args: agentArgs, timeoutMs: timeout, ...(launchEnv ? { env: launchEnv } : {}), ...(keyedEnv ? { envExact: true, freshPane: !options.into } : {}) });
   } catch (error) {
-    if (appServer && !agentNotReady(error)) await codexServers.stop(appServer).catch(() => undefined);
-    if (error instanceof BridgeError && error.message.startsWith("Codex exited at start:")) throw error;
-    // A first-run screen (Claude's folder trust, a login notice) holds the
-    // agent at startup. It did start: hand the pane back so the owner answers
-    // that screen from the chat instead of stranding the workspace.
-    const blocked = agentNotReady(error);
-    if (!blocked) {
-    // A keyed worker may have started before the error (a snapshot read can
-    // fail after the harness runs): its token stays for the confirmed-
-    // termination cleanup, which knows the path from the receipt.
-    if (!keyedEnv) await removeAgentTokenFile(agentTokenFile);
-    const host = terminalName(server);
-    const reason = error instanceof BridgeError && error.status === 504 ? "it did not become ready in time"
-      : error instanceof BridgeError && error.message.startsWith(`${host}: `) ? error.message.slice(host.length + 2) : `${host} reported an error`;
-    if (options.into) throw new BridgeError(409, `${host} couldn't start ${kind} in the "${label}" pane (${reason}). The pane is still open at its shell prompt.`);
-    throw new BridgeError(409, `${host} couldn't start ${kind} in the new "${label}" pane (${reason}). The workspace was created and is still open on the computer — open it from ${host === "Herdr" ? "Herdr workspaces" : "its tmux session"}.`);
+    // The brief may already be running. A terminal error must not kill
+    // the server or cause the caller to send the same work twice.
+    if (appServer && briefTurn) {
+      logger.warn("launch", `Codex pane attachment failed for ${appServer.id}: ${error instanceof Error ? error.message : String(error)}`);
+    } else {
+      if (appServer && !agentNotReady(error)) await codexServers.stop(appServer).catch(() => undefined);
+      if (error instanceof BridgeError && error.message.startsWith("Codex exited at start:")) throw error;
+      // A first-run screen (Claude's folder trust, a login notice) holds the
+      // agent at startup. It did start: hand the pane back so the owner answers
+      // that screen from the chat instead of stranding the workspace.
+      const blocked = agentNotReady(error);
+      if (!blocked) {
+        // A keyed worker may have started before the error (a snapshot read can
+        // fail after the harness runs): its token stays for the confirmed-
+        // termination cleanup, which knows the path from the receipt.
+        if (!keyedEnv) await removeAgentTokenFile(agentTokenFile);
+        const host = terminalName(server);
+        const reason = error instanceof BridgeError && error.status === 504 ? "it did not become ready in time"
+          : error instanceof BridgeError && error.message.startsWith(`${host}: `) ? error.message.slice(host.length + 2) : `${host} reported an error`;
+        if (options.into) throw new BridgeError(409, `${host} couldn't start ${kind} in the "${label}" pane (${reason}). The pane is still open at its shell prompt.`);
+        throw new BridgeError(409, `${host} couldn't start ${kind} in the new "${label}" pane (${reason}). The workspace was created and is still open on the computer — open it from ${host === "Herdr" ? "Herdr workspaces" : "its tmux session"}.`);
+      }
     }
   }
   // Without a brief the pane's TUI started the thread; the Hook heard it.

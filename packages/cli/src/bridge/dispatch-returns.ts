@@ -315,6 +315,12 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
   const snapshots = new Map<string, Promise<Json>>();
   const freshSnapshots = new Map<string, Promise<Json>>();
   const observeOne = async (target: WorkerTarget): Promise<WorkerObservation> => {
+    const expected = "session" in target ? target.session : undefined;
+    // A failed attachment can leave no Codex pane for findPane to match.
+    const lost = target.source === "codex" ? readers.lost?.(target.server, target.pane, expected) : undefined;
+    if (lost && (!target.dispatch || !lost.dispatchId || lost.dispatchId === target.dispatch) && (expected || target.dispatch && lost.dispatchId === target.dispatch))
+      return { state: "done", session: lost.threadId, completed: true, endedAt: lost.at, error: lost.reason ? `failed to start: ${lost.reason}. Re-dispatch.` : LOST_TURN };
+    const owned = target.source === "codex" && "session" in target ? codexServers.forTarget(target) : undefined;
     let s: Json;
     try {
       if (!snapshots.has(target.server)) snapshots.set(target.server, readers.snapshot(target.server));
@@ -329,13 +335,17 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
         pane = findPane(s, target);
       } catch { return { state: "unavailable" }; }
     }
+    if (!pane && expected && owned?.dispatchId && owned.dispatchId === target.dispatch) {
+      const final = await readers.finalTurn("codex", expected).catch(() => undefined);
+      if (final?.interrupted) return { state: "done", session: expected, completed: true, interrupted: true };
+      if (final?.completed) return { state: "done", session: expected, completed: true,
+        ...(final.error ? { error: final.error } : {}), ...replyFields(final.lastAssistant) };
+      return { state: "working", session: expected };
+    }
     if (!pane) return { state: await intentionallyClosed(target) ? "closed" : "gone" };
     const current = await readers.identity(target.server, pane).catch(() => undefined);
-    const expected = "session" in target ? target.session : undefined;
     // Another conversation in the same pane means the worker is gone.
     if (expected && current && current !== expected) return { state: await intentionallyClosed(target) ? "closed" : "gone" };
-    const lost = target.source === "codex" ? readers.lost?.(target.server, String(pane.pane_id), expected ?? current) : undefined;
-    if (lost) return { state: "done", session: lost.threadId, completed: true, endedAt: lost.at, error: LOST_TURN };
     let status = String(pane.agent_status);
     // The record counts only for the conversation this dispatch started, in
     // the terminal still there, and never for another dispatch's worker.
@@ -637,6 +647,8 @@ export function noticeLine(receipts: readonly Receipt[]): string {
   const waitedOn = { ci: "CI", background: "background work", queue: "the queue", other: "work" } as const;
   const describe = (receipt: Receipt, room: number) => {
     const returned = receipt.returned!;
+    if (returned.state === "failed" && returned.error?.startsWith("failed to start: "))
+      return `Worker ${clean(receipt.label, 80)} on ${clean(receipt.computer, 60)} ${clean(returned.error, 160)}`;
     const asking = returned.state === "blocked" ? receipt.approval : undefined;
     const detail = asking ? asking.request ?? asking.title ?? asking.tool : returned.state === "needs-you" ? returned.question : returned.state === "failed" ? returned.error
       : returned.state === "waiting" ? returned.waitingFor : returned.state === "done" ? returned.reply?.split("\n").find(line => line.trim()) : undefined;

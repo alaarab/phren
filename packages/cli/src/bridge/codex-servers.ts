@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -28,6 +28,7 @@ const REGISTRY = "codex-servers";
 const MAX_SOCKET_PATH = 100;
 /** A pane that shows no Codex for this long no longer runs the worker. */
 const AGENT_GONE_MS = 120_000;
+const FIRST_TURN_MS = 180_000;
 const CLIENT_NAME = "phren_hook";
 /** How long a turn lost with its server is reported to the returns loop. */
 const LOST_MS = 24 * 60 * 60 * 1000;
@@ -155,6 +156,8 @@ interface Live {
    * A thread is resumable only once it has a turn, so a thread the pane's
    * TUI started is joined on the next tick after its first turn. */
   subscribed?: boolean;
+  /** A restart can miss turn/started but still resume an active thread. */
+  resumedActive?: boolean;
   /** The thread's model as `thread/start` or `thread/resume` last reported it;
    * a collaboration mode has to name one. */
   model?: string;
@@ -168,7 +171,7 @@ interface Live {
 
 /** A turn whose server ended before it did: the Hook restarted with the
  * server inside its service, or the server crashed. Nothing will finish it. */
-export interface LostTurn { threadId: string; turn: string; dispatchId?: string; at: string }
+export interface LostTurn { threadId: string; turn: string; dispatchId?: string; at: string; reason?: string }
 export const LOST_TURN = "The worker's Codex server stopped before its turn finished (the Phren Hook restarted with it, or it crashed), so the turn will not finish. Resume the thread or dispatch the work again.";
 
 /** Nothing was sent: the server could not be reached. */
@@ -300,12 +303,17 @@ export class CodexServers {
   async adopt(): Promise<void> {
     this.closed = false;
     const names = await readdir(codexServersRoot()).catch(() => [] as string[]);
-    for (const name of names.slice(0, 256)) {
+    for (const name of names) {
       if (!codexServerId.safeParse(name).success || [...this.live.values()].some(live => live.entry.id === name)) continue;
       const entry = await readEntry(name);
-      if (!entry || !this.deps.alive(entry.pid)) { if (entry) this.markLost(entry); await this.forget(name); continue; }
+      // A concurrent launch may not have committed server.json yet. A read
+      // or schema error is never permission to unlink a listening socket.
+      if (!entry) continue;
+      if (!this.deps.alive(entry.pid)) { this.markLost(entry); await this.forget(name); continue; }
       const live: Live = { entry };
       this.live.set(name, live);
+      await this.checkDispatch(live, Date.now(), false);
+      if (this.closed) return;
       await this.connect(live).catch(error => logger.warn("codex-servers", `Could not reconnect to Codex server ${name}: ${error instanceof Error ? error.message : String(error)}`));
     }
   }
@@ -463,6 +471,23 @@ export class CodexServers {
     return entry ? { ...(entry.activeTurn ? { activeTurn: entry.activeTurn } : {}), ...(entry.lastTurn ? { lastTurn: entry.lastTurn } : {}) } : undefined;
   }
 
+  /** A missing TUI is not evidence that a dispatched thread stopped.
+   * In particular the shared snapshot can predate the launch. */
+  private async checkDispatch(live: Live, now: number, checkTimeout = true): Promise<boolean> {
+    const { entry } = live;
+    if (!entry.dispatchId || !entry.threadId || (!entry.activeTurn && entry.lastTurn)) return false;
+    const socket = await stat(entry.socket).then(info => info.isSocket(), error => error.code !== "ENOENT");
+    if (!socket) this.markLost(entry, "Codex app-server socket disappeared");
+    else if (checkTimeout && !entry.activeTurn && !live.resumedActive && !entry.lastTurn && now - Date.parse(entry.startedAt) >= FIRST_TURN_MS) {
+      // A Stop may have arrived while the Hook was down.
+      const { readFinalTurn } = await import("./schedule-watch.js");
+      const final = await readFinalTurn("codex", entry.threadId).catch(() => undefined);
+      if (final?.completed) return false;
+      if (!entry.activeTurn && !entry.lastTurn) this.markLost(entry, final?.interrupted ? "first Codex turn interrupted" : "no Codex turn within three minutes");
+    }
+    return !!entry.activeTurn || !!live.resumedActive || !this.lostTurn(entry.server, entry.pane, entry.threadId);
+  }
+
   /** One Hook tick for `server`: forget servers whose process ended, stop
    * servers whose pane closed (or has shown no Codex for two minutes), and
    * reconnect a client that dropped. */
@@ -473,8 +498,10 @@ export class CodexServers {
       if (entry.server !== server) continue;
       if (!this.deps.alive(entry.pid)) { this.markLost(entry); await this.drop(live); continue; }
       const pane = panes.find(candidate => candidate.pane_id === entry.pane);
-      if (!pane) { await this.stop(entry); continue; }
-      if (pane.agent === "codex") live.agentGoneSince = undefined;
+      const dispatched = await this.checkDispatch(live, now);
+      if (this.closed || !this.live.has(entry.id)) continue;
+      if (!pane && !entry.dispatchId) { await this.stop(entry); continue; }
+      if (dispatched || pane?.agent === "codex") live.agentGoneSince = undefined;
       else {
         live.agentGoneSince ??= now;
         if (now - live.agentGoneSince >= AGENT_GONE_MS) { await this.stop(entry); continue; }
@@ -491,6 +518,7 @@ export class CodexServers {
     for (const live of [...this.live.values()]) {
       if (running.includes(live.entry.server)) continue;
       if (!this.deps.alive(live.entry.pid)) { this.markLost(live.entry); await this.drop(live); continue; }
+      if (await this.checkDispatch(live, now) || this.closed || !this.live.has(live.entry.id)) continue;
       live.agentGoneSince ??= now;
       if (now - live.agentGoneSince >= AGENT_GONE_MS) await this.stop(live.entry);
     }
@@ -517,6 +545,7 @@ export class CodexServers {
       for (const request of live.client.pending.values()) if (request.threadId === undefined || request.threadId === previous) this.sink?.resolved(target, request.requestId);
     }
     entry.threadId = threadId;
+    live.resumedActive = false;
     delete entry.activeTurn; delete entry.lastTurn;
     live.subscribed = false;
     void this.save(entry).catch(() => undefined);
@@ -560,6 +589,7 @@ export class CodexServers {
     if (live.entry.threadId !== threadId) return;
     live.subscribed = true;
     if (typeof resumed.model === "string") live.model = resumed.model;
+    live.resumedActive = object(object(resumed.thread).status).type === "active";
     // A turn that ended while no client listened: the recorded one is stale.
     if (object(object(resumed.thread).status).type === "idle") delete live.entry.activeTurn;
   }
@@ -628,9 +658,13 @@ export class CodexServers {
       }
       const turn = object(event.params.turn);
       if (event.method === "turn/started" && typeof turn.id === "string") {
+        this.lost.delete(paneKey(entry.server, entry.pane));
         entry.activeTurn = turn.id;
         void this.save(entry).catch(() => undefined);
       } else if (event.method === "turn/completed" && typeof turn.id === "string") {
+        live.resumedActive = false;
+        if (entry.dispatchId && !entry.lastTurn && Date.now() - Date.parse(entry.startedAt) < FIRST_TURN_MS && (turn.status === "interrupted" || turn.status === "failed"))
+          this.markLost(entry, "first Codex turn " + turn.status);
         if (entry.activeTurn === turn.id) delete entry.activeTurn;
         entry.lastTurn = { id: turn.id, status: typeof turn.status === "string" ? turn.status : "completed", at: new Date().toISOString() };
         void this.save(entry).catch(() => undefined);
@@ -642,11 +676,12 @@ export class CodexServers {
     live.off = () => { off(); offClose?.(); };
   }
 
-  /** A server that ended on its own mid-turn: the returns loop reports the turn failed. */
-  private markLost(entry: CodexServerEntry): void {
-    if (!entry.activeTurn || !entry.threadId) return;
-    logger.warn("codex-servers", `The Codex server for ${entry.server} ${entry.pane} ended during turn ${entry.activeTurn}`);
-    this.lost.set(paneKey(entry.server, entry.pane), { threadId: entry.threadId, turn: entry.activeTurn,
+  /** The returns loop reports a failed launch even when no turn id arrived. */
+  private markLost(entry: CodexServerEntry, cause = "Codex app-server exited"): void {
+    if (!entry.threadId || (!entry.activeTurn && (!entry.dispatchId || entry.lastTurn))) return;
+    if (this.lostTurn(entry.server, entry.pane, entry.threadId)) return;
+    logger.warn("codex-servers", `${entry.server} ${entry.pane}: ${cause} (${entry.activeTurn ?? "startup"})`);
+    this.lost.set(paneKey(entry.server, entry.pane), { threadId: entry.threadId, turn: entry.activeTurn ?? "startup", ...(entry.dispatchId ? { reason: cause } : {}),
       ...(entry.dispatchId ? { dispatchId: entry.dispatchId } : {}), at: new Date().toISOString() });
   }
 

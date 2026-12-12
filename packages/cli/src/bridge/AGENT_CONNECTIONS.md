@@ -378,7 +378,9 @@ WebSocket-on-UDS (`codex-app-server.ts`) as client `phren_hook`.
 - With a brief, the Hook calls `thread/start` (`cwd`, `model`,
   `config.model_reasoning_effort`), sends the brief text as `turn/start`, records
   the brief as accepted on the returned turn id, and starts the pane with
-  `codex resume <thread> --remote unix://<socket>`. Without one, a thread with no
+  `codex resume <thread> --remote unix://<socket>`. The pane waits up to
+  about a minute for the socket and retries failed attachments with backoff.
+  A clean exit closes the pane. Without a brief, a thread with no
   turn cannot be resumed, so the pane runs `codex --remote unix://<socket>`
   (`--model`, `-c model_reasoning_effort=`) and the Hook takes the first
   top-level `thread/started` in the pane's folder as the pane's thread, joining
@@ -391,7 +393,11 @@ WebSocket-on-UDS (`codex-app-server.ts`) as client `phren_hook`.
   so stopping the Hook's service does not end it. A record removed with a
   running turn is kept in memory for a day as a lost turn, and
   `/v1/dispatch/workers` reports that pane's dispatch `done` with an error, so
-  the dispatcher records it `failed`.
+  the dispatcher records it `failed`. A cached snapshot missing a new pane
+  cannot stop its dispatched server. A lost socket, an aborted startup or
+  three minutes without a first turn also returns a failure to the lead.
+  The overview can identify a headless worker from its registry entry or a
+  dispatch record in the same terminal and uses recent rollout activity.
 - `/new` or `/resume` in the pane is followed: a top-level `thread/started`
   in the pane's folder, or the pane's trusted SessionStart callback naming
   another thread, rebinds the record to that thread (its old cards are

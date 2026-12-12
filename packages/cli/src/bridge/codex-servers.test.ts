@@ -428,6 +428,47 @@ describe.skipIf(process.platform === "win32")("a restarted Hook", () => {
 describe.skipIf(process.platform === "win32")("reaping", () => {
   const pane = (agent?: string) => ({ panes: [{ pane_id: "w1:p1", ...(agent ? { agent } : {}) }] });
 
+  it("keeps a dispatch across a pre-launch snapshot, a Hook restart and a missing TUI", async () => {
+    const entry = await launched({ dispatchId: "dispatch-1234" });
+    await servers.reap("default", { panes: [] });
+    expect((await stat(entry.socket)).isSocket()).toBe(true);
+    servers.reset();
+    await servers.adopt();
+    await servers.reap("default", pane(), 1000);
+    await servers.reap("default", pane(), 125000);
+    expect(servers.forThread("thread-1")?.id).toBe(entry.id);
+    expect(killed).toEqual([]);
+  });
+
+  it.each(["socket", "process", "timeout"])("reports dispatch startup loss before turn/started (%s)", async cause => {
+    const entry = await launched({ dispatchId: "dispatch-1234" });
+    if (cause === "socket") await rm(entry.socket);
+    if (cause === "process") alive.clear();
+    await servers.reap("default", pane(), Date.parse(entry.startedAt) + (cause === "timeout" ? 181000 : 1000));
+    expect(servers.lostTurn("default", entry.pane, entry.threadId)).toMatchObject({
+      dispatchId: entry.dispatchId, reason: expect.stringMatching(/socket|server|turn/),
+    });
+  });
+
+  it("reports an aborted first turn even when Codex acknowledged turn/start", async () => {
+    const entry = await launched({ dispatchId: "dispatch-1234" });
+    const { turnId } = await servers.prompt(entry, "work");
+    fakes[0].send({ method: "turn/started", params: { threadId: entry.threadId, turn: { id: turnId } } });
+    fakes[0].send({ method: "turn/completed", params: { threadId: entry.threadId, turn: { id: turnId, status: "interrupted" } } });
+    await until(() => !!entry.lastTurn, "aborted turn");
+    expect(servers.lostTurn("default", entry.pane, entry.threadId)?.reason).toContain("interrupted");
+  });
+
+  it("trusts a resumed active thread even if the old Hook missed turn/started", async () => {
+    const entry = await launched({ dispatchId: "dispatch-1234" });
+    fakes[0].threadStatus = "active";
+    servers.reset();
+    await servers.adopt();
+    await servers.sweep([], Date.parse(entry.startedAt) + 181000);
+    expect(servers.lostTurn("default", entry.pane)).toBeUndefined();
+    expect(servers.forThread("thread-1")).toBeDefined();
+  });
+
   it("stops the server when its pane closes", async () => {
     const entry = await launched();
     await servers.reap("default", pane("codex"));
