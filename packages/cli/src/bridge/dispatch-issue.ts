@@ -3,14 +3,17 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
 import { ForgeError, providerFor, type IssueRef } from "../forge/issues.js";
-import { repoParts } from "../forge/repositories.js";
+import { isShorthand, parseRepo, parseRepoForProject, repoParts } from "../forge/repositories.js";
 import { tryFileLock } from "../governance/locks.js";
 import { parseForgeUrl } from "../forge/links.js";
 import { atomic, atomicInPrivateDir, BridgeError, bridgeRoot } from "./protocol.js";
 
 const dispatchId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
 const repoSchema = z.string().max(300).transform((value, ctx) => {
-  try { return repoParts(value).repo; }
+  try {
+    const repo = parseRepo(value);
+    return isShorthand(value) ? value.trim() : repo;
+  }
   catch {
     ctx.addIssue({ code: "custom", message: "Use a GitHub or gitboy repository." });
     return z.NEVER;
@@ -25,6 +28,10 @@ export const dispatchIssueSchema = z.union([
     return { repo, number: Number(number) };
   }).pipe(issueRefSchema),
 ]).describe("Forge issue as domain/owner/name#N or {repo, number}.");
+
+export async function resolveDispatchIssue(issue: IssueRef, project: string, store?: string): Promise<IssueRef> {
+  return { ...issue, repo: await parseRepoForProject(issue.repo, project, store) };
+}
 
 export function issueReference(issue: IssueRef): string { return `${issue.repo}#${issue.number}`; }
 export function issueBriefBlock(issue: IssueRef): string {

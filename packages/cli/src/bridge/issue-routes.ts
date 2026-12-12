@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { listAcross, ForgeError, IssueListError, parseRepo, providerFor, repoForProject, type Issue, type IssueEdit, type IssueList, type IssueListFailure, type IssueQuery, type IssueRef, type NewIssue, type RepoRef } from "../forge/issues.js";
+import { listAcross, ForgeError, IssueListError, parseRepoForProject, providerFor, repoForProject, type Issue, type IssueEdit, type IssueList, type IssueListFailure, type IssueQuery, type IssueRef, type NewIssue, type RepoRef } from "../forge/issues.js";
 import { listAllProjects } from "../store-routing.js";
 import { BridgeError, type Json } from "./protocol.js";
 
@@ -19,6 +19,7 @@ const DEFAULT_REPO_TTL_MS = 5 * 60_000;
 
 const issueNumber = z.number().int().min(1).max(2_147_483_647);
 const repoRef = z.string().trim().min(3).max(300);
+const projectRef = z.string().trim().min(1).max(200).optional();
 const issueText = z.string().max(100_000);
 
 export const issueListQuerySchema = z.object({
@@ -30,11 +31,11 @@ export const issueListQuerySchema = z.object({
   limit: z.number().int().min(1).max(200).optional(),
 }).strict();
 
-export const issueItemQuerySchema = z.object({ repo: repoRef, number: issueNumber }).strict();
+export const issueItemQuerySchema = z.object({ project: projectRef, repo: repoRef, number: issueNumber }).strict();
 
 /** The bodies mirror the MCP issue tools (../forge/issues.ts types). */
 export const issueCreateSchema = z.object({
-  repo: repoRef,
+  project: projectRef, repo: repoRef,
   title: z.string().trim().min(1).max(1_000),
   body: issueText.optional(),
   checklist: z.array(z.string().trim().min(1).max(1_000)).max(200).optional(),
@@ -42,7 +43,7 @@ export const issueCreateSchema = z.object({
 }).strict();
 
 export const issueEditSchema = z.object({
-  repo: repoRef,
+  project: projectRef, repo: repoRef,
   number: issueNumber,
   title: z.string().trim().min(1).max(1_000).optional(),
   body: issueText.optional(),
@@ -52,10 +53,10 @@ export const issueEditSchema = z.object({
   state: z.enum(["open", "closed"]).optional(),
 }).strict();
 
-export const issueCommentSchema = z.object({ repo: repoRef, number: issueNumber, body: z.string().trim().min(1).max(100_000) }).strict();
+export const issueCommentSchema = z.object({ project: projectRef, repo: repoRef, number: issueNumber, body: z.string().trim().min(1).max(100_000) }).strict();
 /** `computer` defaults to the Hook's own computer name. */
-export const issueClaimSchema = z.object({ repo: repoRef, number: issueNumber, computer: z.string().trim().min(1).max(253).optional(), release: z.boolean().optional() }).strict();
-export const issueCloseSchema = z.object({ repo: repoRef, number: issueNumber, comment: z.string().trim().min(1).max(100_000).optional() }).strict();
+export const issueClaimSchema = z.object({ project: projectRef, repo: repoRef, number: issueNumber, computer: z.string().trim().min(1).max(253).optional(), release: z.boolean().optional() }).strict();
+export const issueCloseSchema = z.object({ project: projectRef, repo: repoRef, number: issueNumber, comment: z.string().trim().min(1).max(100_000).optional() }).strict();
 
 /** Forge failures reach the phone as stable HTTP statuses and `forge-<code>` codes. */
 const FORGE_STATUS: Record<ForgeError["code"], number> = {
@@ -233,24 +234,28 @@ export async function issueListRoute(url: URL, store: string): Promise<Json> {
     ...(search === undefined ? {} : { search }),
     ...(limit === undefined ? {} : { limit }),
   });
-  const resolved = query.repos?.length ? query : { ...query, repos: await defaultIssueRepos(store) };
-  return boundedList(await mapped(() => deps.list(resolved)));
+  const project = projectRef.parse(param(url, "project"));
+  const resolved = { ...query, repos: query.repos?.length
+    ? await mapped(() => Promise.all(repos.map(repo => parseRepoForProject(repo, project, store))))
+    : project ? [await mapped(async () => deps.repoFor(project, store))].filter((repo): repo is string => !!repo)
+      : await defaultIssueRepos(store) };
+  return boundedList(await mapped(async () => deps.list(resolved)));
 }
 
 /** `GET /v1/issues/item`: one issue with its full body. */
-export async function issueItemRoute(url: URL): Promise<Json> {
-  const query = issueItemQuerySchema.parse({ repo: param(url, "repo"), number: numberParam(param(url, "number")) });
-  const issue = await mapped(() => deps.get({ repo: parseRepo(query.repo), number: query.number }));
+export async function issueItemRoute(url: URL, store?: string): Promise<Json> {
+  const query = issueItemQuerySchema.parse({ project: param(url, "project"), repo: param(url, "repo"), number: numberParam(param(url, "number")) });
+  const issue = await mapped(async () => deps.get({ repo: await parseRepoForProject(query.repo, query.project, store), number: query.number }));
   return { issue };
 }
 
 /** `POST /v1/issues/{create,edit,comment,claim,close}` */
-export async function issueWriteRoute(pathname: string, data: Json, computer: string): Promise<Json> {
+export async function issueWriteRoute(pathname: string, data: Json, computer: string, store?: string): Promise<Json> {
   switch (pathname) {
     case "/v1/issues/create": {
       const input = issueCreateSchema.parse(data);
-      const issue = await mapped(() => deps.create({
-        repo: parseRepo(input.repo), title: input.title,
+      const issue = await mapped(async () => deps.create({
+        repo: await parseRepoForProject(input.repo, input.project, store), title: input.title,
         ...(input.body === undefined ? {} : { body: input.body }),
         ...(input.checklist === undefined ? {} : { checklist: input.checklist }),
         ...(input.labels === undefined ? {} : { labels: input.labels }),
@@ -259,23 +264,23 @@ export async function issueWriteRoute(pathname: string, data: Json, computer: st
     }
     case "/v1/issues/edit": {
       const input = issueEditSchema.parse(data);
-      const { repo, number, ...edit } = input;
-      const issue = await mapped(() => deps.edit({ repo: parseRepo(repo), number }, edit));
+      const { repo, number, project, ...edit } = input;
+      const issue = await mapped(async () => deps.edit({ repo: await parseRepoForProject(repo, project, store), number }, edit));
       return { ok: true, issue };
     }
     case "/v1/issues/comment": {
       const input = issueCommentSchema.parse(data);
-      const url = await mapped(() => deps.comment({ repo: parseRepo(input.repo), number: input.number }, input.body));
+      const url = await mapped(async () => deps.comment({ repo: await parseRepoForProject(input.repo, input.project, store), number: input.number }, input.body));
       return { ok: true, url: url.url };
     }
     case "/v1/issues/claim": {
       const input = issueClaimSchema.parse(data);
-      const issue = await mapped(() => deps.claim({ repo: parseRepo(input.repo), number: input.number }, input.computer ?? computer, input.release));
+      const issue = await mapped(async () => deps.claim({ repo: await parseRepoForProject(input.repo, input.project, store), number: input.number }, input.computer ?? computer, input.release));
       return { ok: true, issue };
     }
     case "/v1/issues/close": {
       const input = issueCloseSchema.parse(data);
-      const issue = await mapped(() => deps.close({ repo: parseRepo(input.repo), number: input.number }, input.comment));
+      const issue = await mapped(async () => deps.close({ repo: await parseRepoForProject(input.repo, input.project, store), number: input.number }, input.comment));
       return { ok: true, issue };
     }
     default: throw new BridgeError(404, "Unknown Phren Hook route.");

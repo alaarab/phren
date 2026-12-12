@@ -1,4 +1,4 @@
-import { ForgeError } from "../forge/issues.js";
+import { ForgeError, parseRepo } from "../forge/issues.js";
 import { dispatchIssueSchema, issueReference, linkIssuePulls, readDispatchIssue } from "./dispatch-issue.js";
 import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
@@ -48,6 +48,7 @@ export async function reportWorker(input: unknown): Promise<Json> {
   try {
     const boundId = arrived ? dispatch : turn?.dispatch;
     const bound = boundId ? await readDispatchIssue(boundId) : undefined;
+    if (data.issue) data.issue.repo = parseRepo(data.issue.repo, bound?.repo.split("/")[0]);
     if (bound && data.issue && issueReference(bound).toLowerCase() !== issueReference(data.issue).toLowerCase())
       throw new BridgeError(409, "The reported issue differs from the dispatch's issue.");
     const issue = bound ?? data.issue;

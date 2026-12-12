@@ -26,7 +26,7 @@ export function parseRepo(text: string, defaultDomain = "github.com"): RepoRef {
   return `${domain}/${owner}/${repo}`;
 }
 
-function isShorthand(text: string): boolean {
+export function isShorthand(text: string): boolean {
   return /^[\w.-]+\/[\w.-]+\/*$/.test(text.trim());
 }
 
@@ -50,10 +50,10 @@ export function repoParts(input: RepoRef, expected?: ForgeKind) {
   return { repo, domain, kind, path: `${owner}/${name}` };
 }
 
-async function checkoutRepo(directory: string, remote: string): Promise<ReturnType<typeof repoParts> | undefined> {
+async function checkoutRepo(directory: string, remote: string): Promise<RepoRef | undefined> {
   try {
     const url = (await git(directory, "config", "--get", `remote.${remote}.url`)).trim();
-    return parseRemoteUrl(url) ? repoParts(url) : undefined;
+    return parseRemoteUrl(url) ? parseRepo(url) : undefined;
   } catch {
     return undefined;
   }
@@ -66,11 +66,11 @@ export async function walkUpIssueCheckout(store: string, cwd = process.cwd()): P
 
 export async function repoForCheckout(directory: string): Promise<RepoRef | undefined> {
   const origin = await checkoutRepo(directory, "origin");
-  if (origin?.kind === "github") {
+  if (origin?.startsWith("github.com/")) {
     const gitboy = await checkoutRepo(directory, "gitboy");
-    if (gitboy?.kind === "gitboy") return gitboy.repo;
+    if (gitboy?.startsWith("gitboy.")) return gitboy;
   }
-  return origin?.repo;
+  return origin;
 }
 
 export async function repoForProject(project: string, store?: string): Promise<RepoRef | undefined> {

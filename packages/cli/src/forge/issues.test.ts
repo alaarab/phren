@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dispatchIssueSchema, resolveDispatchIssue } from "../bridge/dispatch-issue.js";
 import { setProjectConfigField } from "../project-config.js";
 import { makeTempDir } from "../test-helpers.js";
 import { listAcross, parseRepo, parseRepoForProject, providerFor, repoForProject } from "./issues.js";
@@ -530,6 +531,11 @@ describe("repository resolution", () => {
       expect(await repoForProject(project, store)).toBe("gitboy.example/example/moved");
       git("remote", "remove", "gitboy");
       expect(await repoForProject(project, store)).toBe(github);
+      for (const domain of ["gitboy.example.com", "gitlab.com", "github.com"]) {
+        git("remote", "set-url", "origin", `https://${domain}/example/widgets.git`);
+        const issue = dispatchIssueSchema.parse("owner/name#4");
+        expect(await resolveDispatchIssue(issue, project, store)).toEqual({ repo: `${domain}/owner/name`, number: 4 });
+      }
       git("remote", "remove", "origin");
       expect(await repoForProject(project, store)).toBeUndefined();
       expect(await parseRepoForProject("example/widgets", project, store)).toBe(github);
