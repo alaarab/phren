@@ -172,3 +172,17 @@ it("observes an unacknowledged first prompt without adding a recovery Enter", as
   expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text);
   expect(sendKeys).not.toHaveBeenCalled();
 });
+
+it.each(["codex", "claude"] as const)("uses the %s hand-off submit key without claiming submission", async source => {
+  pane.agent = source;
+  pane.agent_status = source === "codex" ? "working" : "idle";
+  if (source === "codex") readScreen.mockResolvedValue("Working (esc to interrupt)\n›\nTab to queue message");
+  const { paneRouteOnce } = await import("./server-pane-routes.js");
+  const reply = paneRouteOnce(context, new URL("http://phren.local/v1/prompt"), {
+    target: { ...target, source }, text, deliveryId: id, hookQueued: true,
+  }, {} as never, () => {}, {}, undefined, true);
+  const check = expect(reply).resolves.not.toHaveProperty("delivered", true);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await check;
+  expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text, undefined, source === "codex" ? "Tab" : "Enter");
+});

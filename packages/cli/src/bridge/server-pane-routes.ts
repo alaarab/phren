@@ -26,7 +26,7 @@ import { PERMISSION_MODE_VALUES, refuseAgentOrigin, type PermissionModeSwitcher 
 import { ownerRequest } from "./request-origin.js";
 import type { SettingsSwitcher } from "./settings-switch.js";
 import { sessionWebServers } from "./session-servers.js";
-import { type PromptGuards, takesPrompt } from "./session-activity.js";
+import { codexQueueReady, codexScreen, type PromptGuards, takesPrompt } from "./session-activity.js";
 import { gitRoot, repositoryDiff, withGitReadDeadline } from "./projects.js";
 import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, startingTargetSchema, type Target, targetSchema } from "./protocol.js";
 import type { CodexQuestions } from "./questions.js";
@@ -469,7 +469,7 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   return promptOnce.run(id, scope, async typing => object(await paneRouteOnce(ctx, url, data, response, typing, headers)));
 }
 
-export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string): Promise<unknown> {
+export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string, handOff = false): Promise<unknown> {
   const { agentHooks, modelSwitcher, settingsSwitcher, permissionModeSwitcher, codexQuestions, sideQuestions } = ctx;
   let result: unknown;
   if (url.pathname === "/v1/git/worktrees/remove/preview" || url.pathname === "/v1/git/worktrees/remove") {
@@ -545,6 +545,9 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
   // blocked or waiting; the status check below is theirs alone.
   const pane = await validateTarget(target, false, sendsInput || url.pathname === "/v1/upload");
   if (sendsInput) assertAvailable();
+  const queueWithTab = handOff && target.source === "codex" && !codexServers.forTarget(target)
+    && typeof data.text === "string" && !data.text.trim().startsWith("/") && !promptGuards(agentHooks, target).held()
+    && codexQueueReady(await codexScreen(target.server, pane).catch(() => ""));
   const prepareAddressed = sessionTerminal === undefined ? typing : async () => {
     await typing();
     try {
@@ -565,7 +568,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // status Herdr cannot read. Otherwise the answer keys are the way.
     const status = String(pane.agent_status);
     // A Claude lead waiting on its background agents takes a prompt though Herdr reads it working (`takesPrompt`).
-    if (data.hookQueued === true && !await takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target))) throw new BridgeError(409, "The worker is busy; the hand-off remains queued.", { code: "hand-off-busy" });
+    if (data.hookQueued === true && !queueWithTab && !await takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target))) throw new BridgeError(409, "The worker is busy; the hand-off remains queued.", { code: "hand-off-busy" });
     if (data.hookQueued === true && target.source === "claude" && typeof data.text === "string" && await relaysSuggestion(target, data.text)) {
       throw new BridgeError(409, "That text is Claude's own suggested next prompt, drawn dim in the agent's empty input box. The owner did not send it, so it was not typed.", { code: "prompt-suggestion" });
     }
@@ -641,7 +644,9 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       try {
         await typing(); typed = true;
         await leaveClaudeSubagentView(agentHooks, target);
-        await terminalProvider().prompt(target.server, target.pane, text);
+        const submit = queueWithTab ? "Tab" : handOff && target.source === "claude" && !text.trim().startsWith("/") ? "Enter" : undefined;
+        if (submit) await terminalProvider().prompt(target.server, target.pane, text, undefined, submit);
+        else await terminalProvider().prompt(target.server, target.pane, text);
       } catch (error) {
         // Nothing reached the pane: the reservation failed first, the agent was not ready, or Herdr refused the
         // request (its `agent.prompt` is one call). The record goes, or it would hold the pane's hand-offs.

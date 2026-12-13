@@ -54,12 +54,14 @@ it.each([
   { ok: true, deliveryUncertain: true },
   { ok: true, delivered: true, deliveryUncertain: true },
   { ok: true, unsubmitted: true },
+  { ok: true, delivered: true, submitted: false, state: "typed" },
 ])("does not report transport-only or uncertain replies as delivered: %j", async result => {
   const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "codex",
     session: "aaaaaaaa-1111-4111-8111-111111111111" };
   vi.mocked(hookRequest).mockResolvedValueOnce({ groups: [{ children: [{ target }] }] }).mockResolvedValueOnce(result);
   expect(await handOff({ session: target.session, text: "Review the tests" })).toEqual({
     ok: false, delivered: false, target, deliveryUncertain: true,
+    ...("submitted" in result ? { submitted: false, state: "typed" } : {}),
     ...("unsubmitted" in result ? { unsubmitted: true } : {}),
   });
   expect(vi.mocked(hookRequest).mock.calls.filter(call => call[0] === "/v1/hand-off")).toHaveLength(1);

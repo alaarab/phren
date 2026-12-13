@@ -616,7 +616,9 @@ the ordinary `/v1/prompt` path and returns `ok`, `delivered`, `target` and an
 optional matching grant label. It does not launch a new agent. The MCP input
 also accepts `project` for project-scoped grant matching.
 
-The default `mode: "queue"` waits for idle. With `mode: "now"`, the receiving
+The default `mode: "queue"` waits for idle unless a busy Codex terminal
+shows it can queue a message. The Hook then submits the paste with Tab.
+For Claude the Hook waits for the paste to register before pressing Enter. With `mode: "now"`, the receiving
 Hook interrupts a working turn once, using Escape in Claude and Codex panes.
 The receipt shows `state: "interrupted"` while the Hook waits for the idle
 prompt. Codex must leave its mid-turn Tab prompt before the Hook submits
@@ -630,13 +632,20 @@ identifies the sender by the invoking shell. A standalone MCP client keeps
 its identity for the life of its connection. Already typed messages remain.
 
 `delivered: true` requires the harness to acknowledge the prompt, through its
-submission hook or its API. A successful terminal paste and Enter alone leaves
+submission hook or its API. While the agent holds the text, the receipt shows `state: "typed"` and
+`submitted: false`. Poll with the same delivery ID. Acknowledgement changes
+the receipt to `state: "delivered"` and `submitted: true`.
+A terminal paste without confirmation leaves
 `ok: false`, `delivered: false`, `deliveryUncertain: true`, including when a busy
 pane may have queued the text. A Codex `resume --remote` composer can retain the
 paste without submitting it. The Hook does not resend that text or press Enter
 again for Codex. Inspect the pane before sending another hand-off. If the prompt
 route reports `unsubmitted`, hand-off preserves that flag. An older Hook that
 returns only `ok` cannot confirm delivery either.
+
+After `phren bridge update`, running MCP servers reload tool schemas and
+handlers from their CLI installation and notify clients of the changed tool
+list. Servers started before this feature need a one-time restart.
 
 Text in a Claude pane's empty input box is not a message from the owner.
 After a turn, Claude Code draws its own guess at the owner's next message

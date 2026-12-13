@@ -5,6 +5,8 @@ import { logger } from "../logger.js";
 import { MCP_RESPONSE_MAX_CHARS, clipText } from "../response-budget.js";
 
 export interface McpContext {
+  /** Stable across tool refreshes on the same MCP connection. */
+  senderId?: string;
   phrenPath: string;
   profile: string;
   db: () => SqlJsDatabase;

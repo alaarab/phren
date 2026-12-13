@@ -80,7 +80,7 @@ import { copyClaudeConversation, SessionMover, transcriptTail } from "./session-
 import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import { paneAccount, paneAccountKey } from "./pane-accounts.js";
 import { readTurn } from "./turn-records.js";
-import { codexPromptReady, codexScreen, takesPrompt } from "./session-activity.js";
+import { codexPromptReady, codexQueueReady, codexScreen, takesPrompt } from "./session-activity.js";
 import { readLaunchBrief } from "./launch-brief.js";
 import { conductorPane, readRoleState } from "./conductor-role.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
@@ -173,8 +173,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const settingsSwitcher = new SettingsSwitcher(agentHooks);
   const permissionModeSwitcher = new PermissionModeSwitcher(agentHooks);
   const sideQuestions = new SideQuestions();
-  const sendPrompt = async (target: Target, text: string, deliveryId: string, typing: () => Promise<void>, sessionTerminal?: string) => await paneRouteOnce({ agentHooks, modelSwitcher, settingsSwitcher, permissionModeSwitcher, codexQuestions, sideQuestions },
-    new URL("http://phren.local/v1/prompt"), { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, sessionTerminal) as Record<string, unknown>;
+  const sendPrompt = async (target: Target, text: string, deliveryId: string, typing: () => Promise<void>, sessionTerminal?: string, handOff = false) => await paneRouteOnce({ agentHooks, modelSwitcher, settingsSwitcher, permissionModeSwitcher, codexQuestions, sideQuestions },
+    new URL("http://phren.local/v1/prompt"), { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, sessionTerminal, handOff) as Record<string, unknown>;
   const turnQueue = new TurnQueue(path.join(root, "turn-queue.json"), {
     current: turnQueuePaneReader(agentHooks),
     holding: (target, exceptId) => agentHooks.deliveries.holding(target, exceptId),
@@ -199,12 +199,15 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       return pane && session ? { session, terminal: pane.terminal_id } : undefined;
     },
     notify: (target, text, deliveryId, computer) => handOff({ computer, target, text, deliveryId }, { notifySender: false, bypassConductor: true }),
-    send: sendPrompt,
+    send: (target, text, id, typing, terminal) => sendPrompt(target, text, id, typing, terminal, !terminal),
     delivery: (target, deliveryId) => agentHooks.deliveries.status(deliveryId, target),
     confirmCodex: (target, id, terminal) => agentHooks.deliveries.confirmCodexHandOff(target, id, terminal),
     inFlight: target => agentHooks.deliveries.holding(target),
     held: (target, deliveryId) => agentHooks.deliveries.held(deliveryId, target),
     ready: async (target, pane, immediate) => {
+      if (!immediate && target.source === "codex" && pane.agent_status === "working" && !codexServers.forTarget(target)) {
+        return !promptGuards(agentHooks, target).held() && codexQueueReady(await codexScreen(target.server, pane));
+      }
       if (!await takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target))) return false;
       if (!immediate || target.source !== "codex" || codexServers.forTarget(target)) return true;
       // A stale idle snapshot may precede Codex dropping the mid-turn Tab hint.

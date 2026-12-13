@@ -12,11 +12,11 @@ import { machineHealthReport, readComputers } from "../computers/read.js";
 import { terminalPaneFromEnv } from "../bridge/terminal.js";
 import { dispatchIdFromEnv } from "../bridge/launch-brief.js";
 import { approvalDecisions } from "../bridge/protocol.js";
-import { mcpResponse } from "./types.js";
+import { mcpResponse, type McpContext } from "./types.js";
 
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
-export function register(server: McpServer): void {
+export function register(server: McpServer, ctx?: McpContext): void {
   server.registerTool("dispatch", {
     title: "◆ phren · dispatch",
     description: "Send a worker brief to an enrolled computer through the local Phren Hook. Returns a launch receipt and remote target. The worker's finish, question or exit comes back later through dispatch_returns. Never automatically retry an uncertain delivery.",
@@ -166,15 +166,15 @@ export function register(server: McpServer): void {
     }
   });
   // A client outside a terminal pane can supersede its own messages during this MCP session.
-  const senderId = randomBytes(32).toString("hex");
+  const senderId = ctx?.senderId ?? randomBytes(32).toString("hex");
   server.registerTool("hand_off", {
     title: "◆ phren · hand off",
-    description: "Deliver a prompt to an existing local or enrolled-computer agent session through Phren Hook. Busy workers queue by default. Set mode to now to interrupt and deliver at idle. replaceQueued withdraws your older queued messages to this session. Keep deliveryId on retries. Use status:true with deliveryId and target or session to read queued, interrupted, delivered, uncertain or failed without sending. Uncertain delivery is never retried automatically.",
+    description: "Deliver a prompt to an existing local or enrolled-computer agent session through Phren Hook. Busy workers queue by default. Set mode to now to interrupt and deliver at idle. replaceQueued withdraws your older queued messages to this session. Keep deliveryId on retries. Use status:true with deliveryId and target or session to read queued, interrupted, typed (awaiting submission), delivered, uncertain or failed without sending. Uncertain delivery is never retried automatically.",
     inputSchema: handOffSchema,
   }, async input => {
     try {
       const result = await handOff(input, { senderId });
-      return mcpResponse({ ok: result.ok, data: result, message: result.interrupted && result.queued ? "Turn interrupted. Waiting for the idle prompt." : result.delivered ? "Prompt delivered to the existing session." : result.queued ? `Prompt queued as ${result.deliveryId}. The Hook will deliver it at idle and notify the sender.` : "Prompt delivery was not confirmed; do not resend with a new id." });
+      return mcpResponse({ ok: result.ok, data: result, message: result.interrupted && result.queued ? "Turn interrupted. Waiting for the idle prompt." : result.state === "typed" ? "Prompt typed. Check status with the same deliveryId until submitted." : result.delivered ? "Prompt delivered to the existing session." : result.queued ? `Prompt queued as ${result.deliveryId}. The Hook will deliver it at idle and notify the sender.` : "Prompt delivery was not confirmed; do not resend with a new id." });
     } catch (error) {
       return mcpResponse({ ok: false, error: error instanceof Error ? error.message : "Hand-off failed." });
     }
