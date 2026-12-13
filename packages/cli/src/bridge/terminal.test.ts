@@ -204,3 +204,16 @@ describe("the Herdr provider", () => {
     ]);
   });
 });
+
+it.each([["codex", "Tab"], ["claude", "Enter"]] as const)("submits one bracketed paste to foreground %s", async (agent, key) => {
+  vi.mocked(rpc).mockReset().mockImplementation(async (_, method) => {
+    if (method === "pane.get") return { pane: { agent, agent_status: "working" } };
+    if (method === "pane.process_info") return { process_info: { shell_pid: 1, foreground_process_group_id: 2, foreground_processes: [{ cmdline: agent }] } };
+    return {};
+  });
+  await herdrTerminal.prompt("s", "p", "review", undefined, key);
+  expect(vi.mocked(rpc).mock.calls.filter(call => call[1].startsWith("pane.send"))).toEqual([
+    ["s", "pane.send_text", { pane_id: "p", text: "\x1b[200~review\x1b[201~" }, undefined],
+    ["s", "pane.send_keys", { pane_id: "p", keys: [key] }, undefined],
+  ]);
+});

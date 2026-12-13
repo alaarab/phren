@@ -148,6 +148,12 @@ describe("the tmux provider", () => {
       ["send-keys", "-t", "%1", "-l", "--", "hi"], ["send-keys", "-t", "%1", "Space"], ["send-keys", "-t", "%1", "-l", "--", "-x"]]);
   });
 
+  it("queues a busy Codex hand-off with Tab alone", async () => {
+    const fake = fakeTmux(); restore = fake.restore;
+    await tmuxTerminal.prompt("tmux", "p1", "review", undefined, "Tab");
+    expect(fake.calls.filter(c => c.args[0] === "send-keys").map(c => c.args.at(-1))).toEqual(["Tab"]);
+  });
+
   it("pastes a prompt through a buffer on stdin, then presses Enter", async () => {
     const fake = fakeTmux(); restore = fake.restore;
     const text = "line one\n$(rm -rf ~) `id` ; kill-server";

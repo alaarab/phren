@@ -267,11 +267,12 @@ async function main() {
   // client sees. `core` (the default) exposes ten tools and folds the rest
   // behind phren_admin; `full` is the whole surface. See mcp/profile.ts.
   const mcpProfile = resolveMcpProfile(phrenPath);
-  const gate = createToolGate({
+  type Registration = () => { remove(): void };
+  const makeGate = (registrations: Registration[]) => createToolGate({
     profile: mcpProfile,
     modules: enabledModules,
     alwaysLoad: ALWAYS_LOAD_TOOLS,
-    register: (name, config, handler) => origRegisterTool(name as RegisterToolArgs[0], config as RegisterToolArgs[1], handler as unknown as RegisterToolArgs[2]),
+    register: (name, config, handler) => registrations.push(() => origRegisterTool(name as RegisterToolArgs[0], config as RegisterToolArgs[1], handler as unknown as RegisterToolArgs[2])),
     wrap: (registeredName, handler) => {
       const readsIndex = registeringIndexModule;
       return async (...args: unknown[]) => {
@@ -320,10 +321,10 @@ async function main() {
       };
     },
   });
-  server.registerTool = gate.registerTool as unknown as typeof server.registerTool;
 
   // Register all tool handlers from domain modules
   const ctx: McpContext = {
+    senderId: (await import("node:crypto")).randomBytes(32).toString("hex"),
     phrenPath,
     get profile() { return profile; },
     db: () => readers.get(),
@@ -338,7 +339,7 @@ async function main() {
   // Lazy-imported tool registries — only the MCP server needs them. Registration
   // order is irrelevant (each module registers a disjoint set of tools).
   const codeAvailable = hasModule("code") && !!(await (await import("./modules/code-package.js")).loadCodePackage(phrenPath));
-  const toolModules = await Promise.all([
+  const loadTools = () => Promise.all([
     import("./tools/search.js"),
     import("./tools/finding.js"),
     import("./tools/memory.js"),
@@ -357,12 +358,39 @@ async function main() {
     ...(codeAvailable ? [import("./tools/code.js")] : []),
     ...(hasModule("conductor") ? [import("./tools/dispatch.js"), import("./tools/helper.js")] : []),
   ]);
-  for (const mod of toolModules) {
-    registeringIndexModule = "readsIndex" in mod && mod.readsIndex === true;
-    try { mod.register(server, ctx); }
-    finally { registeringIndexModule = false; }
-  }
-  gate.finish();
+  let active: Registration[] = [];
+  let handles: ReturnType<Registration>[] = [];
+  const installTools = async () => {
+    const toolModules = await loadTools();
+    const staged: Registration[] = [];
+    const gate = makeGate(staged);
+    server.registerTool = gate.registerTool as unknown as typeof server.registerTool;
+    for (const mod of toolModules) {
+      registeringIndexModule = "readsIndex" in mod && mod.readsIndex === true;
+      try { mod.register(server, ctx); }
+      finally { registeringIndexModule = false; }
+    }
+    gate.finish();
+    // Synchronous swap. Batch the SDK's per-tool notifications and restore
+    // the previous catalog if the SDK refuses any replacement.
+    const notify = server.sendToolListChanged;
+    server.sendToolListChanged = () => {};
+    const swap = (tools: Registration[]) => {
+      for (const handle of handles) handle.remove();
+      handles = [];
+      for (const register of tools) handles.push(register());
+    };
+    try { swap(staged); active = staged; }
+    catch (error) { swap(active); throw error; }
+    finally { server.sendToolListChanged = notify; }
+    return gate;
+  };
+  const gate = await installTools();
+  const { watchToolUpdates } = await import("./mcp/tool-refresh.js");
+  const stopWatching = watchToolUpdates(import.meta.url, async () => {
+    await installTools();
+    server.sendToolListChanged();
+  });
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
@@ -387,6 +415,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     structuredLog("info", "shutdown", `Received ${signal}, draining write queue...`);
+    stopWatching();
     await polling.stop();
     try {
       await writeQueue;

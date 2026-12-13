@@ -47,3 +47,10 @@ const proseFields = new Set(["text", "prompt", "reply", "error", "message", "not
 export function redactPeerPayload<T>(data: T): T {
   return JSON.parse(JSON.stringify(data, (key, value) => typeof value === "string" && proseFields.has(key) ? redactPeerHandoff(value) : value));
 }
+
+/** A successor's queue acknowledgement is still pending at the destination. */
+export function handOffSubmitted(reply: Record<string, unknown>): boolean {
+  return reply.ok === true && reply.delivered === true && reply.submitted !== false &&
+    (reply.state === undefined || reply.state === "delivered") && reply.queued !== true &&
+    reply.deliveryUncertain !== true && reply.unsubmitted !== true;
+}

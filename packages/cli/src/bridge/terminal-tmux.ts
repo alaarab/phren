@@ -440,14 +440,14 @@ export const tmuxTerminal: TerminalProvider = {
     for (const call of sendKeysCalls(target, keys)) await tmux(server, call);
   },
   async shellCommand(server, pane, command) { await tmuxTerminal.prompt(server, pane, command); },
-  async prompt(server, pane, text, signal) {
+  async prompt(server, pane, text, signal, submit) {
     const target = toTmuxId(pane, "p"), buffer = `phren-${process.pid}-${Date.now().toString(36)}`;
     // The text reaches tmux on stdin and the pane as one bracketed paste
     // (-p), newlines kept (-r), then Enter submits it.
     await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
     await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
-    await deps.sleep(150, signal);
-    await tmux(server, ["send-keys", "-t", target, "Enter"], { signal });
+    await deps.sleep(submit === "Enter" ? 350 : 150, signal);
+    await tmux(server, ["send-keys", "-t", target, submit ?? "Enter"], { signal });
   },
   async create(server, { workspace, label, cwd }) {
     const directory = cwd && path.isAbsolute(cwd) ? ["-c", tmuxLiteral(cwd)] : [];

@@ -378,3 +378,9 @@ it("redacts embedded short credentials in forwarded operations, notices and resp
     expect(outbound).toContain("secret_key=[redacted]");
   }
 });
+
+it("does not promote a queued successor notice to delivered", async () => {
+  const f = await fixture(); await f.begin(); await f.commit();
+  vi.spyOn(f.b, "notice").mockResolvedValue({ ok: true, queued: true, delivered: false });
+  expect(await f.a.forward(from, "pending", "notice-12345678901234567890123456789012")).toMatchObject({ delivered: false });
+});

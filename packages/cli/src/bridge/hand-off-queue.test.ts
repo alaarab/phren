@@ -188,7 +188,7 @@ describe("durable Hook hand-off queue", () => {
     validate.mockImplementation(async (where: Target) => where.pane === "sender" ? senderPane : pane);
     pane.agent_status = "idle";
     send.mockImplementation(async (_t, _s, id, typing) => { await typing(); states.set(id, "queued"); return { ok: true, queued: true, state: "queued" }; });
-    expect(await q.enqueue({ ...message(), origin })).toMatchObject({ state: "uncertain" });
+    expect(await q.enqueue({ ...message(), origin })).toMatchObject({ state: "typed" });
     await q.tick();
     expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser"]);
     states.set("handoff-0001", "delivered");
@@ -253,7 +253,7 @@ describe("durable Hook hand-off queue", () => {
     });
     const q = new HandOffQueue({ root, validate, send, forward, now: () => clock, delivery: (where, id) => store.status(id, where),
       inFlight: where => store.holding(where), held: (where, id) => store.held(id, where) });
-    expect(await q.enqueue({ deliveryId: "handoff-0001", target: copilot, text: "Review parser", origin })).toMatchObject({ state: "uncertain" });
+    expect(await q.enqueue({ deliveryId: "handoff-0001", target: copilot, text: "Review parser", origin })).toMatchObject({ state: "typed" });
     await q.enqueue({ deliveryId: "handoff-0002", target: copilot, text: "Next change" });
     await q.tick();
     expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser"]);
@@ -391,4 +391,15 @@ it("replaces only queued messages from the same sender and computer to this sess
   pane.agent_status = "idle";
   await q.tick();
   expect(send.mock.calls[0][1]).toBe("Stop");
+});
+
+it("keeps a transport acknowledgement typed until submission is recorded", async () => {
+  pane.agent_status = "idle";
+  let submitted = false;
+  const q = new HandOffQueue({ root, validate, send, held: () => !submitted,
+    delivery: () => ({ state: submitted ? "delivered" : "queued" }) });
+  expect(await q.enqueue(message())).toMatchObject({ state: "typed", delivered: false, submitted: false });
+  submitted = true;
+  expect(await q.status(message().deliveryId, target)).toMatchObject({ state: "delivered", delivered: true, submitted: true });
+  expect(send).toHaveBeenCalledTimes(1);
 });

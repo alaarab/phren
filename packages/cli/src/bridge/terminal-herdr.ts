@@ -35,8 +35,9 @@ export function phrenCommandLine(args: string[]): string {
  * detects there (phren-agent counts by report alone, as Herdr cannot detect
  * it). For a prompt Herdr must also read the agent at rest or at work, so
  * text never lands in a starting harness or answers a dialog it draws. */
-async function typableAgent(server: string, pane: string, forPrompt: boolean): Promise<boolean> {
+async function typableAgent(server: string, pane: string, forPrompt: boolean, expected?: string): Promise<boolean> {
   const info = object((await rpc(server, "pane.get", { pane_id: pane }).catch((): Json => ({}))).pane);
+  if (expected && info.agent !== expected) return false;
   if (info.agent === "phren") return true;
   if (typeof info.agent !== "string" || !info.agent) return false;
   if (forPrompt && !["idle", "working", "done"].includes(String(info.agent_status))) return false;
@@ -173,7 +174,19 @@ export const herdrTerminal: TerminalProvider = {
     await rpc(server, "pane.send_text", { pane_id: pane, text: command });
     await rpc(server, "pane.send_keys", { pane_id: pane, keys: ["Enter"] });
   },
-  async prompt(server, pane, text, signal) {
+  async prompt(server, pane, text, signal, submit) {
+    if (submit) {
+      if (!await typableAgent(server, pane, true, submit === "Tab" ? "codex" : "claude")) {
+        throw new BridgeError(409, "Waiting for the foreground agent.", { code: "agent_not_ready" });
+      }
+      // agent.prompt always uses Enter. Give Claude time to process the
+      // bracketed paste before submitting, and queue mid-turn Codex with Tab.
+      await rpc(server, "pane.send_text", { pane_id: pane, text: `\x1b[200~${text}\x1b[201~` }, signal);
+      await new Promise(resolve => setTimeout(resolve, submit === "Enter" ? 350 : 150));
+      try { await rpc(server, "pane.send_keys", { pane_id: pane, keys: [submit] }, signal); }
+      catch { throw new Error("Hand-off pasted but submission could not be confirmed."); }
+      return;
+    }
     try {
       if (signal) await rpc(server, "agent.prompt", { target: pane, text }, signal);
       else await rpc(server, "agent.prompt", { target: pane, text });

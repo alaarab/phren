@@ -1,5 +1,5 @@
 import type { PeerIdentity } from "./request-origin.js";
-import { redactPeerPayload } from "./peer-handoff.js";
+import { handOffSubmitted, redactPeerPayload } from "./peer-handoff.js";
 import { deliveryIdSchema } from "./prompt-once.js";
 import type { OriginPane } from "./dispatch.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -458,7 +458,7 @@ export class ConductorSuccessionService {
     const sent = await this.request(peer, "/v1/conductor/move/notice", { id: state.id, generation: state.generation, deliveryId }, 10_000);
     const current = (await readRoleState(this.options.root))?.succession;
     if (current?.id !== state.id || current.generation !== state.generation || current.phase !== "committed") return { delivered: false };
-    return { delivered: sent.delivered === true || sent.queued === true };
+    return { delivered: handOffSubmitted(sent) };
   }
   async notice(input: unknown): Promise<Json> {
     const data = z.object({ id: z.string().uuid(), generation: z.string().uuid(), deliveryId: deliveryIdSchema.unwrap() }).strict().parse(input);

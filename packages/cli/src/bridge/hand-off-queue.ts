@@ -151,8 +151,9 @@ export class HandOffQueue {
     return drop.size ? rows.filter(row => !drop.has(row.deliveryId)) : rows;
   }
   private reply(row: Row): Json {
-    return { ok: row.state === "delivered" || row.state === "queued", delivered: row.state === "delivered", queued: row.state === "queued",
-      deliveryId: row.deliveryId, state: row.interruptedAt && row.state === "queued" ? "interrupted" : row.state, target: row.target,
+    const typed = this.stillHeld(row) && this.options.delivery?.(row.target, row.deliveryId).state === "queued";
+    return { submitted: row.state === "delivered", ok: row.state === "delivered" || row.state === "queued", delivered: row.state === "delivered", queued: row.state === "queued",
+      deliveryId: row.deliveryId, state: typed ? "typed" : row.interruptedAt && row.state === "queued" ? "interrupted" : row.state, target: row.target,
       ...(row.interruptedAt ? { interrupted: true, interruptedAt: row.interruptedAt } : {}),
       ...(row.state === "uncertain" ? { deliveryUncertain: true } : {}), ...(row.error ? { error: row.error } : {}) };
   }
@@ -299,7 +300,9 @@ export class HandOffQueue {
       };
       const delivery = [row.target, row.text, row.deliveryId, persistAttempt] as const;
       const result = row.ciFailure ? await this.options.send(...delivery, row.terminal) : await this.options.send(...delivery);
-      row.state = result.delivered === true && result.deliveryUncertain !== true && result.unsubmitted !== true ? "delivered" : "uncertain";
+      // A transport acknowledgement cannot override a pending submission.
+      const receipt = this.options.delivery?.(row.target, row.deliveryId);
+      row.state = (!receipt || receipt.state === "delivered") && result.delivered === true && result.deliveryUncertain !== true && result.unsubmitted !== true ? "delivered" : "uncertain";
     } catch (error) {
       if (agentNotReady(error) || (error instanceof BridgeError && error.details?.code === "hand-off-busy")) row.state = "queued"; // Herdr guarantees no input was written.
       else if (row.ciFailure && error instanceof BridgeError && error.details?.promptNotSent === true) {
