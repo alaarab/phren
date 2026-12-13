@@ -146,7 +146,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     localAnswer: (target, actionId, decision) => agentHooks.answer(target, actionId, decision),
     // A worker's request the worker's own Hook did not push reaches this Hook's phone.
     onApproval: (receipt, approval) => {
-      if (approval.pushed || !agentHooks.push.available) return;
+      if (approval.questions || approval.pushed || !agentHooks.push.available) return;
       agentHooks.pushForwarded({ provider: receipt.harness, computer: receipt.computer, project: receipt.project,
         request: approval.request ?? approval.title ?? approval.tool, ...(approval.requestKind ? { requestKind: approval.requestKind } : {}) },
       decision => returns!.answerApproval(receipt.id, decision, approval.actionId));

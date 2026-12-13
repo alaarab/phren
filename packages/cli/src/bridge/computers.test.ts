@@ -62,6 +62,10 @@ describe("computer enrollment", () => {
     const [peer] = await hookPeers(root);
     const args = peerSSHArgs(peer, "known_hosts", "id_ed25519_dispatch");
     expect(args).toEqual(expect.arrayContaining(["/dev/null", "StrictHostKeyChecking=yes", "IdentityAgent=none", "GlobalKnownHostsFile=/dev/null", "ClearAllForwardings=yes", "HostKeyAlias=phren-peer"]));
+    expect(args).toEqual(expect.arrayContaining(["ControlMaster=auto", "ControlPersist=60"]));
+    const socket = (pin: string) => peerSSHArgs({ ...peer, hostKey: pin }, "other_hosts", "id_ed25519_dispatch").find(arg => arg.startsWith("ControlPath="));
+    expect(args).toContain(socket(peer.hostKey));
+    expect(socket(peer.hostKey)).not.toBe(socket("rotated"));
     expect(args.slice(-3)).toEqual(["--", "desk.example", "phren-hook v1 pipe"]);
     await writeFile(file, JSON.stringify({ version: 1, computers: [peer, peer] }));
     await expect(hookPeers(root)).rejects.toThrow("duplicate");

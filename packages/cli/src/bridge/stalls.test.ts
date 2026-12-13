@@ -1,8 +1,29 @@
 import { describe, expect, it, vi } from "vitest";
-import { StallDetector } from "./stalls.js";
+import { pendingCommand, StallDetector } from "./stalls.js";
 import { BACKGROUND_STALE_MS } from "./session-activity.js";
 import type { Target } from "./protocol.js";
 const target: Target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "claude", session: "11111111-1111-4111-8111-111111111111" };
+it("keeps unanswered rollout questions distinct from commands and drops answered ones", () => {
+  const questions = [{ title: "Start runner?", options: ["Yes", "No"] }];
+  const call = JSON.stringify({ type: "response_item", payload: { type: "function_call", call_id: "q", name: "request_user_input", arguments: JSON.stringify({ questions }) } });
+  expect(pendingCommand(call)).toMatchObject({ questions });
+  expect(pendingCommand(call + "\n" + JSON.stringify({ type: "response_item", payload: { type: "function_call_output", call_id: "q" } }))).toBeUndefined();
+});
+
+it("pairs shell calls with their own results in Codex and Claude histories", () => {
+  const call = JSON.stringify({ type: "response_item", payload: { type: "function_call", call_id: "a", name: "exec_command", arguments: '{"cmd":"gh run watch"}' } });
+  const done = JSON.stringify({ type: "response_item", payload: { type: "function_call_output", call_id: "a" } });
+  expect(pendingCommand(call)).toEqual({ commandId: "a", waitingFor: "gh run watch" });
+  const running = done.replace('"call_id":"a"', '"call_id":"a","output":"Process running with session ID 45"');
+  for (const id of ["poll1", "poll2"]) {
+    const poll = JSON.stringify({ type: "response_item", payload: { type: "function_call", name: "write_stdin", call_id: id, arguments: '{"session_id":45}' } });
+    expect(pendingCommand([call, running, poll].join("\n"))).toEqual({ commandId: "session:45", waitingFor: "gh run watch" });
+  }
+  const bash = JSON.stringify({ message: { content: [{ type: "tool_use", id: "b", name: "Bash", input: { command: "pnpm test" } }] } });
+  expect(pendingCommand([call, bash, done].join("\n"))).toEqual({ commandId: "b", waitingFor: "pnpm test" });
+  expect(pendingCommand([call, done].join("\n"))).toBeUndefined();
+});
+
 describe("working session stall clock", () => {
   it("requires both unchanged sources, resets on either change, and reports a configurable duration", async () => {
     let now = 0, screen = "running script", transcript = "tool call";

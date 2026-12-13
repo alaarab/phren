@@ -51,7 +51,10 @@ Revoke SSH access separately on the receiving computers.
 
 Enrollment uses a dedicated ed25519 key, pinned SSH host
 keys and the restricted `phren-hook v1 pipe` command. The directory holds at
-most 32 peers. A peer's name selects its configured address, user, port, pin
+most 32 peers. OpenSSH multiplexes channels to the same peer and keeps the
+connection for 60 seconds after its last channel closes. Changing the
+destination, host pin or dispatch key selects a separate control socket.
+A peer's name selects its configured address, user, port, pin
 and Herdr server; a tool argument cannot supply a new connection.
 
 `phren bridge enroll-computer Desk` prints the enrollment material. The
@@ -929,9 +932,14 @@ about 45 seconds, and the Hook forwards what the worker waits on in its
 line and whether it is a terminal dialog (a trust prompt or a numbered choice
 the pane draws itself). The request's full text is not sent.
 
-The dispatching Hook records a new request as a `blocked` return whose
-`question` starts with `Approval:`, and the row carries `approval` with its
-`actionId`. `dispatch_approve` (MCP, `POST /v1/dispatch/approve`) answers it
+The Hook tracks the worker as blocked. In `dispatch_returns` a live request
+appears as `needs-you` with `questions` (titles and options) and `approval.actionId`.
+For Codex input questions pass an ordered array of labels or text as
+`decision` to `dispatch_approve`. The worker's Hook replies to the pending
+app-server request even before a terminal attaches. A question seen only in
+the rollout has no answerable action until the RPC is available.
+
+For a permission request, `dispatch_approve` (MCP, `POST /v1/dispatch/approve`) answers it
 with `approve` or `deny`; the answer goes to the worker's Hook through its
 `/v1/approvals/answer`, which types the pane's own keys for a terminal dialog.
 Your [standing grants](#standing-grants) already answer the `dispatch` and
@@ -1364,7 +1372,9 @@ terminal produces a retained failed record. An offline worker remains queued.
 Working sessions whose visible screen and transcript both stay unchanged for
 `PHREN_STALL_MS` (default 300000, zero disables) carry `stalled:true`,
 `stalledSince` and `stallFor` in seconds in the overview and `live_sessions`.
-Their dispatch produces a `stalled` return with the same fields. Progress resets
+Their dispatch produces a `stalled` return with the same fields. When the
+transcript identifies an outstanding shell call, `waitingFor` names the
+command. The same call produces one notice across clock resets. Progress resets
 the flag. Failed reads do not count as inactivity. Awaited background work
 (a build, a running child agent) restarts the clock for at most two hours, so
 work that never ends does not hide a stall. A stall is a supervision
