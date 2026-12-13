@@ -185,6 +185,11 @@ function projectAgents(
       path,
       callId,
       state: raw.failed === true ? "failed" : childState,
+      ...(childState === "running" && raw.failed !== true && raw.queued === true ? {
+        queued: true,
+        ...(typeof raw.queuedAt === "string" && Number.isFinite(Date.parse(raw.queuedAt)) ? { queuedAt: raw.queuedAt } : {}),
+        ...(typeof raw.position === "number" && Number.isSafeInteger(raw.position) && raw.position > 0 ? { position: raw.position } : {}),
+      } : childState === "running" && raw.failed !== true && raw.starting === true ? { starting: true } : {}),
       ...(typeof raw.finishedAt === "string" && Number.isFinite(Date.parse(raw.finishedAt)) ? { finishedAt: raw.finishedAt } : {}),
       ...(typeof raw.reason === "string" && raw.reason.length > 0 && raw.reason.length <= 500 ? { reason: raw.reason } : {}),
       ...(typeof raw.model === "string" && raw.model.length > 0 && raw.model.length <= 200 ? { model: raw.model } : {}),

@@ -35,7 +35,7 @@ async function fixture(status: "running" | "completed" = "completed", provider: 
     : provider === "claude" ? { type: "assistant", session_id: claudeSession, message: { role: "assistant", content: [{ type: "text", text: "Original reply" }] } }
     : { type: "text", part: { type: "text", text: "Original reply" } };
   await writeFile(path.join(directory, "events.jsonl"), JSON.stringify(original) + "\n");
-  const env = { ...process.env, PHREN_PATH: store };
+  const env: NodeJS.ProcessEnv = { ...process.env, PHREN_PATH: store };
   const validate = vi.fn(async () => ({}));
   const tree = () => fanoutChildren("codex", parent, env);
   const service = new FanoutMessages(env, { validate, tree }); services.push(service);
@@ -199,4 +199,45 @@ describe("POST /v1/subagents/archive-finished", () => {
     await expect(f.service.archiveFinished({ target, child: f.child })).rejects.toThrow();
     expect(await fanoutChildren("codex", parent, f.env)).toHaveLength(1);
   });
+});
+
+it.skipIf(process.platform === "win32")("stops only the selected lead's local supervised round through run.sh", async () => {
+  const { service, store, directory, child, manifest, env, finish } = await fixture("running");
+  const scripts = path.join(store, "global/skills/fanout/scripts");
+  await mkdir(scripts, { recursive: true });
+  await writeFile(path.join(scripts, "run.sh"), '#!/bin/bash\nprintf "%s\\n" "$@" > "$PHREN_PATH/args"\n', { mode: 0o700 });
+  env.PHREN_BRIDGE_HOME = store;
+  await writeFile(path.join(store, "computer-id"), "local");
+  const request = { target, child };
+  await expect(service.stop({ target, child: "0".repeat(32) })).rejects.toMatchObject({ status: 404 });
+  await expect(service.stop(request)).rejects.toMatchObject({ status: 409 });
+  const live = { v: 1, computer: "local", pgid: 123, wrapperPid: 123, childPid: 124,
+    wrapperStart: "start", childStart: "start", round: manifest.startedAt };
+  const save = (computer: string) => writeFile(path.join(directory, "liveness.json"), JSON.stringify({ ...live, computer }));
+  await save("peer");
+  await expect(service.stop(request)).rejects.toMatchObject({ status: 409 });
+  await save("local");
+  await expect(service.stop(request)).resolves.toEqual({ ok: true });
+  expect(await readFile(path.join(store, "args"), "utf8")).toBe("--stop\n" + directory + "\n");
+  await finish();
+  await expect(service.stop(request)).rejects.toMatchObject({ status: 409 });
+});
+
+it("accepts the original queue id for messages once a worker has its thread", async () => {
+  const f = await fixture("running");
+  const alias = "a".repeat(32);
+  const service = new FanoutMessages(f.env, { validate: f.validate, tree: async () =>
+    (await fanoutChildren("codex", parent, f.env)).map(row => ({ ...row, aliases: [alias] })) });
+  const result = await service.send({ target, child: alias, text: "Next round" });
+  expect((await service.list(target, f.child)).messages).toEqual([result.message]);
+});
+
+it.skipIf(process.platform === "win32")("stops a resumed child without signalling its Hook", async () => {
+  const f = await fixture();
+  await writeFile(path.join(f.store, "bin/codex"), "#!/bin/sh\nexec sleep 8\n");
+  await f.service.send({ target, child: f.child, text: "Continue" });
+  await expect(f.service.stop({ target, child: f.child })).resolves.toEqual({ ok: true });
+  await vi.waitFor(async () => {
+    expect(JSON.parse(await readFile(path.join(f.directory, "manifest.json"), "utf8")).status).toBe("cancelled");
+  }, { timeout: 4000 });
 });

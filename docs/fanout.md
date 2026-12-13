@@ -212,10 +212,11 @@ workers started directly with `claude -p`.
 On Linux and macOS, `phren fanout run` records a private `liveness.json` sidecar
 with `v: 1`, the computer id (or `null` when unknown), the launcher and
 provider PIDs, their `ps` start times in the C locale and UTC, and the
-manifest round (`startedAt`). Older Hooks can still
-read the manifest. The Hook reports a `queued` or `running` worker as `gone`
+manifest round (`startedAt`). Store supervisors can also record the process
+group and native Codex process. On Linux they identify processes by boot id
+and start ticks so clock corrections leave the worker live. The Hook reports a `queued` or `running` worker as `gone`
 when the version 1 sidecar matches the local computer and current round and
-both processes have exited. Reused PIDs and zombies count as exited. This is
+all recorded processes have exited. Reused PIDs and zombies count as exited. This is
 a read-only status in the Hook response.
 
 Capacity accounting and archival for workers reported as `gone` still use the
@@ -373,6 +374,21 @@ own. The Hook reads only the final 16 KiB of their `stderr.log` when no
 `blocked.json` exists, and the last matching refusal becomes the failure reason
 `blocked: <type> <pattern>`. Explicit failed or cancelled manifest states are
 also preserved internally even when an exit code is absent.
+
+## Worker status and stop
+
+A waiting worker has `queued: true` and a one-based `position` when the queue
+provides one. After admission, `starting: true` lasts until Codex reports its
+thread. The Hook accepts the ticket id while that ticket exists. Clients should
+switch to the manifest row's id when it appears. The lead's target stays the same.
+
+On Hooks advertising `fanoutStop`, send `POST /v1/subagents/stop` with
+`{ target, child }` to the worker's computer. The Hook checks the live lead
+and resolves the worker directory. For a supervised store job it runs
+`run.sh --stop` with that directory. For a continuation it launched itself,
+it cancels only that round. A successful request returns `{ ok: true }`.
+Refresh the row for the final state. Queue tickets without a job have no
+process to stop. A missing or stale local supervisor returns HTTP 409.
 
 ## Continue a worker from chat
 

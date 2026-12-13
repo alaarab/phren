@@ -100,6 +100,8 @@ export interface FanoutChild {
   reason?: string;
   /** Actual launch time from a validated manifest; queued jobs omit it. */
   startedAt?: string;
+  /** Codex has a manifest but has not announced its thread. */
+  starting?: true;
   /** The manifest says queued: the worker has not started. */
   queued?: true;
   queuedAt?: string;
@@ -211,6 +213,9 @@ export const livenessSchema = z.object({
   wrapperStart: z.string().min(1).max(120),
   childPid: z.number().int().positive(),
   childStart: z.string().min(1).max(120),
+  pgid: z.number().int().positive().optional(),
+  nativePid: z.number().int().positive().optional(),
+  nativeStart: z.string().min(1).max(120).optional(),
   round: timestamp,
 }).strict();
 
@@ -223,12 +228,26 @@ export async function localComputerID(env: NodeJS.ProcessEnv): Promise<string | 
 
 const startIdentity = (value: string) => value.trim().replace(/\s+/g, " ");
 
+/** jobs.py records Linux start ticks since boot. The command in stat
+ * can itself contain spaces and closing parentheses. */
+export function linuxProcessGone(start: string, boot: string, statRow: string): boolean {
+  const fields = statRow.slice(statRow.lastIndexOf(") ") + 2).split(/\s+/);
+  if (!boot.trim() || !/^\d+$/.test(fields[19] ?? "")) return false;
+  return fields[0] === "Z" || start !== `linux:${boot.trim()}:${fields[19]}`;
+}
+
 /** A recorded process is gone when its pid is unused, is a zombie, or now
  * belongs to another process. `ps -o lstart=` is the start identity both the
  * launchers and the Hook read with the C locale and UTC, on Linux and macOS. */
 async function processGone(pid: number, start: string): Promise<boolean> {
   try { process.kill(pid, 0); }
   catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  if (start.startsWith("linux:")) {
+    try {
+      const [boot, row] = await Promise.all([readFile("/proc/sys/kernel/random/boot_id", "utf8"), readFile(`/proc/${pid}/stat`, "utf8")]);
+      return linuxProcessGone(start, boot, row);
+    } catch { return false; }
+  }
   let row: string;
   try {
     row = (await exec("ps", ["-o", "stat=", "-o", "lstart=", "-p", String(pid)],
@@ -242,17 +261,22 @@ async function processGone(pid: number, start: string): Promise<boolean> {
   return startIdentity(rest.join(" ")) !== startIdentity(start);
 }
 
-/** The sidecar says the worker was killed, not merely quiet: it is this
- * computer's, it names the current manifest round, and both pids are gone. */
-async function livenessGone(jobRoot: string, manifest: FanoutManifest, env: NodeJS.ProcessEnv): Promise<boolean> {
+/** A synced store may carry a peer's process ids or a previous round. */
+export async function localLiveness(jobRoot: string, manifest: FanoutManifest, env: NodeJS.ProcessEnv) {
   const file = await regularContainedFile(jobRoot, path.join(jobRoot, "liveness.json"), MAX_LIVENESS_BYTES);
-  if (!file) return false;
+  if (!file) return;
   let sidecar: z.infer<typeof livenessSchema>;
-  try { sidecar = livenessSchema.parse(JSON.parse(await readFile(file, "utf8"))); } catch { return false; }
-  if (!sidecar.computer || sidecar.round !== manifest.startedAt) return false;
-  if (sidecar.computer !== await localComputerID(env)) return false;
-  if (!(await processGone(sidecar.wrapperPid, sidecar.wrapperStart))) return false;
-  return processGone(sidecar.childPid, sidecar.childStart);
+  try { sidecar = livenessSchema.parse(JSON.parse(await readFile(file, "utf8"))); } catch { return; }
+  if (!sidecar.computer || sidecar.round !== manifest.startedAt) return;
+  if (sidecar.computer !== await localComputerID(env)) return;
+  return sidecar;
+}
+
+async function livenessGone(jobRoot: string, manifest: FanoutManifest, env: NodeJS.ProcessEnv): Promise<boolean> {
+  const sidecar = await localLiveness(jobRoot, manifest, env);
+  if (!sidecar || !(await processGone(sidecar.wrapperPid, sidecar.wrapperStart))) return false;
+  if (!(await processGone(sidecar.childPid, sidecar.childStart))) return false;
+  return !sidecar.nativePid || !sidecar.nativeStart || processGone(sidecar.nativePid, sidecar.nativeStart);
 }
 
 async function readBlocked(jobRoot: string): Promise<Blocked | undefined> {
@@ -372,6 +396,7 @@ export async function fanoutChildren(parentProvider: Provider, parentSession: st
         path: manifest.taskLabel, callId: `fanout:${id}`,
         state: blocked || manifest.status === "failed" || manifest.status === "cancelled" ? "failed" : gone ? "gone" : ["queued", "running"].includes(manifest.status) ? "running" : "completed",
         ...(blocked ? { reason: blockedReason(blocked) } : gone ? { reason: "gone: worker process exited" } : asking ? { reason: `needs-you: ${String(asking.message ?? asking.type)}`.slice(0, 500) } : {}),
+        ...(manifest.status === "running" && manifest.provider === "codex" && !session && !gone && !blocked ? { starting: true } : {}),
         ...(manifest.status === "queued" && !gone && !blocked ? { queued: true, queuedAt: manifest.createdAt } : {}),
         ...(manifest.status === "queued" ? {} : { startedAt: manifest.startedAt }), ...(finishedAt ? { finishedAt } : {}), transcript,
         fanout: { resumable: session !== undefined }, children: [] });

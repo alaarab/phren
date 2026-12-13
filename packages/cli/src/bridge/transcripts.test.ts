@@ -201,10 +201,10 @@ describe("child agent relationships", () => {
       const tree = await childAgentTree("claude", lead);
       expect(publicChildAgents(tree)).toEqual([
         { id: expect.stringMatching(/^[a-f0-9]{32}$/), provider: "codex", model: "gpt-6.2-sol", path: "ios issues (sol)", callId: expect.stringMatching(/^fanout:/),
-          state: "running", queued: true, queuedAt: new Date(1_795_000_000_000).toISOString(), children: [] },
+          state: "running", queued: true, position: 1, queuedAt: new Date(1_795_000_000_000).toISOString(), children: [] },
         // The picker has not chosen a harness: Phren's queue holds it.
         { id: expect.stringMatching(/^[a-f0-9]{32}$/), provider: "phren", path: "picker job", callId: expect.stringMatching(/^fanout:/),
-          state: "running", queued: true, queuedAt: new Date(1_795_000_000_500).toISOString(), children: [] },
+          state: "running", queued: true, position: 2, queuedAt: new Date(1_795_000_000_500).toISOString(), children: [] },
       ]);
       // Nothing to open yet: a queued worker has no transcript.
       expect(childAgent(tree, tree[0].id)).toBeUndefined();
@@ -225,6 +225,11 @@ describe("child agent relationships", () => {
         schemaVersion: 1, id: "ios", parent: ticket.worker.parent, provider: "codex", taskLabel: ticket.label,
         cwd: root, worktree: root, eventLog: "events.jsonl", createdAt: stamp, startedAt: stamp, updatedAt: stamp, status: "running",
       }));
+      await writeFile(path.join(directory, "events.jsonl"), "");
+      const launching = await childAgentTree("claude", lead);
+      expect(liveWorkers(launching)[0]).toMatchObject({ starting: true, resumable: false });
+      expect(listedChildAgent(launching, tree[0].id)).toEqual({ waiting: launching[0] });
+      expect(publicChildAgents(launching)[0]).toMatchObject({ starting: true });
       await writeFile(path.join(directory, "events.jsonl"), JSON.stringify({ type: "thread.started", thread_id: session }) + "\n");
       const running = await childAgentTree("claude", lead);
       expect(running).toHaveLength(2);

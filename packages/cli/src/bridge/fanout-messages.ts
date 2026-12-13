@@ -1,10 +1,12 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { appendFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { archiveFinishedFanouts, codexEventThread, containedFanoutRoot, fanoutChildID, manifestSchema, storeRoot, type FanoutManifest } from "./fanouts.js";
+import { archiveFinishedFanouts, codexEventThread, containedFanoutRoot, fanoutChildID, localLiveness, manifestSchema, storeRoot, type FanoutManifest } from "./fanouts.js";
 import { atomic, BridgeError, targetSchema, type Target } from "./protocol.js";
-import { childAgent, type ChildAgentRelation } from "./transcripts.js";
+import { listedChildAgent, type ChildAgentRelation } from "./transcripts.js";
 import { countTick } from "./metrics.js";
 
 export const fanoutMessageSchema = z.object({
@@ -29,6 +31,7 @@ interface Dependencies {
 export class FanoutMessages {
   private timer?: ReturnType<typeof setInterval>;
   private ticking = false;
+  private readonly resumes = new Map<string, { round: string; controller: AbortController }>();
   constructor(private readonly env: NodeJS.ProcessEnv, private readonly deps: Dependencies) {}
 
   start(): void {
@@ -61,16 +64,47 @@ export class FanoutMessages {
     return codexEventThread(job.manifest, path.join(job.directory, job.manifest.eventLog));
   }
 
-  private async selected(target: Target, child: string): Promise<Job> {
+  private async selected(target: Target, child: string, action: "resume" | "stop" = "resume"): Promise<Job> {
     await this.deps.validate(target);
-    const relation = childAgent(await this.deps.tree(target), child);
-    if (!relation?.fanout?.resumable) throw new BridgeError(404, "That resumable worker is not part of this conversation.");
+    const found = listedChildAgent(await this.deps.tree(target), child);
+    const relation = found && ("relation" in found ? found.relation : found.waiting);
+    if (!relation?.fanout || (action === "resume" && !relation.fanout.resumable)) {
+      throw new BridgeError(404, "That worker is not available in this conversation.");
+    }
     const root = await containedFanoutRoot(this.env);
-    const job = (await this.jobs()).find(job => root && fanoutChildID(root, job.manifest) === child);
-    if (!job || !await this.session(job) || !["codex", "opencode", "claude"].includes(job.manifest.provider)) {
+    // A running ticket can still be addressed by its original queue id.
+    const job = (await this.jobs()).find(job => root && fanoutChildID(root, job.manifest) === relation.id);
+    if (!job || (action === "resume" && !await this.session(job))) {
       throw new BridgeError(404, "That worker does not belong to this store.");
     }
     return job;
+  }
+
+  async stop(input: unknown): Promise<{ ok: true }> {
+    const { target, child } = fanoutMessageSchema.omit({ text: true }).parse(input);
+    const job = await this.selected(target, child, "stop");
+    const resume = this.resumes.get(job.directory);
+    if (resume && resume.round === job.manifest.startedAt && job.manifest.status === "running") {
+      resume.controller.abort();
+      return { ok: true };
+    }
+    const live = await localLiveness(job.directory, job.manifest, this.env);
+    // Only the store supervisor owns a process group. An in-process resume
+    // can name the Hook itself as wrapper and must never go to --stop.
+    if (job.manifest.status !== "running" || !live?.pgid || live.pgid !== live.wrapperPid || live.wrapperPid === process.pid) {
+      throw new BridgeError(409, "This worker has no running local supervisor.");
+    }
+    const store = await realpath(storeRoot(this.env));
+    const script = path.join(store, "global/skills/fanout/scripts/run.sh");
+    try {
+      if (await realpath(script) !== script) throw new Error("Redirected launcher");
+      await promisify(execFile)(script, ["--stop", job.directory], {
+        env: { ...this.env, PHREN_PATH: store }, timeout: 30_000, maxBuffer: 64 * 1024,
+      });
+    } catch {
+      throw new BridgeError(409, "The worker supervisor could not stop this job.");
+    }
+    return { ok: true };
   }
 
   async send(input: unknown): Promise<{ ok: true; message: FanoutMessage }> {
@@ -186,10 +220,12 @@ export class FanoutMessages {
         type: "phren/fanout-message", timestamp: now, id: message.id, text: message.text,
       }) + "\n", { mode: 0o600 });
       const run = this.deps.run ?? (async (job: Job, text: string) => {
+        const controller = new AbortController();
+        this.resumes.set(job.directory, { round: job.manifest.startedAt, controller });
         const { launch } = await import("../fanout/launcher.js");
         return launch({ store: storeRoot(this.env), provider: job.manifest.provider, label: job.manifest.taskLabel,
           reason: job.manifest.reason ?? "Continue worker", model: job.manifest.model ?? "", worktree: job.manifest.worktree,
-          resume: job.manifest.session ?? session, prompt: text }, { job: job.directory, manifest: job.manifest });
+          signal: controller.signal, resume: job.manifest.session ?? session, prompt: text }, { job: job.directory, manifest: job.manifest });
       });
       launched = true;
       void run({ ...fresh, manifest }, message.text).then(async code => {
@@ -197,7 +233,10 @@ export class FanoutMessages {
       }).catch(async () => {
         await atomic(sentFile, JSON.stringify({ ...message, status: "failed" }));
         await atomic(path.join(fresh.directory, "manifest.json"), JSON.stringify({ ...manifest, status: "failed", finishedAt: new Date().toISOString() }));
-      }).finally(async () => { await rm(lock, { recursive: true, force: true }); }).catch(() => {});
+      }).finally(async () => {
+        this.resumes.delete(job.directory);
+        await rm(lock, { recursive: true, force: true });
+      }).catch(() => {});
     } catch (error) {
       if (!pending) throw error;
       // Once accepted, report a failed receipt instead of leaving a hidden queued
