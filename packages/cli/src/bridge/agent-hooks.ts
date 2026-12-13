@@ -1092,7 +1092,8 @@ export class AgentHooks {
     if (!["approve", "deny"].includes(String(effective))) throw new BridgeError(409, "This approval is no longer pending.");
     if (updatedInput !== undefined && effective !== "approve") throw new BridgeError(400, "Answers go with an approval.");
     const answered = updatedInput === undefined ? undefined : answeredQuestionInput(entry.tool, entry.input, updatedInput);
-    await validateTarget(target);
+    // The parked RPC is bound to the full target above and resolves without a terminal.
+    if (!entry.appServer) await validateTarget(target);
     if (this.pending.get(id) !== entry || entry.response.destroyed) throw new BridgeError(409, "This approval is no longer pending.");
     if (grantAnswer) {
       const conductor = entry.conductor!;

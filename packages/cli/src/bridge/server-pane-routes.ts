@@ -533,6 +533,16 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     }
   } else {
   const target = targetSchema.parse(data.target);
+  // These handlers verify the request against the complete target themselves.
+  // A Codex app-server may be waiting before its TUI has even attached.
+  if (target.source === "codex" && url.pathname === "/v1/questions/answer" && String(data.toolUseId).startsWith("request:")) {
+    await codexQuestions.answer(target, data);
+    return { ok: true };
+  }
+  if (target.source === "codex" && url.pathname === "/v1/approvals/answer" && z.string().uuid().safeParse(data.actionId).success) {
+    await agentHooks.answer(target, String(data.actionId), data.decision, data.updatedInput);
+    return { ok: true };
+  }
   // Uploads store bytes without answering or interrupting the agent.
   // They still require fresh identity, just like prompt mutations.
   const sendsInput = ["/v1/prompt", "/v1/prompt/queue", "/v1/keys", "/v1/secret", "/v1/model", "/v1/settings", "/v1/agents/permission-mode"].includes(url.pathname);

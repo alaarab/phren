@@ -258,15 +258,18 @@ CLI equivalent: `phren dispatch returns`. `phren dispatch returns --watch` print
 
 The Hook route behind it, `POST /v1/dispatch/returns`, takes the unread returns (marks them read). With `?peek=1` it lists the same rows and leaves them unread; a peek is answered by this Hook itself, never forwarded to a conductor's successor, and refused from a peer. `POST /v1/dispatch/returns/ack { "dispatch": "<uuid>" }` marks only that dispatch's return read (used by `phren dispatch wait`), and is refused from a peer the same way.
 
-A `blocked` row with an `approval` object is a permission request the worker is
-waiting on, forwarded by its Hook: `actionId`, `tool`, and, when known,
+A `needs-you` row includes `questions` with titles and options when a worker
+asks for input or permission. A live request carries an `approval` object with `actionId`, `tool`, and, when known,
 `request`, `title` and `terminal` (a dialog the pane draws itself). Answer it
 with `dispatch_approve`. See [Worker approvals](conductor.md#worker-approvals).
 
 ### `dispatch_approve`
 
-Answer the permission request a dispatched worker is waiting on, forwarded from
-its computer. Parameters: `id` (the dispatch ID from `dispatch_returns`),
+For a Codex input request, send `decision` as one string per question in order,
+for example `["Yes", "Run the quick checks"]`. Each string is an offered label
+or free text where allowed. The Hook replies directly to the parked request.
+
+For permission requests, supply `id` (the dispatch ID from `dispatch_returns`),
 `decision` (`approve` or `deny`) and `actionId` (required: the approval's
 `actionId`, so a request that has changed since is never answered blind).
 Only the agent that dispatched the worker can answer: the tool sends the
@@ -278,7 +281,7 @@ requests they cover. Fails with 409 when the worker is not waiting on an
 approval. In the core profile use `phren_admin(action: "dispatch_approve")`.
 
 Route: `POST /v1/dispatch/approve` with `{ "id": "<uuid>", "decision":
-"approve" | "deny" | "allow-project" | "allow-everywhere", "actionId"?: "<id>" }`
+"approve" | "deny" | "allow-project" | "allow-everywhere" | string[], "actionId": "<id>" }`
 returns `{ "ok": true }`. The two grant scopes answer an OpenCode worker's
 permission ask with `always`. The Hook sends the answer to the worker's Hook at
 `POST /v1/approvals/answer`.

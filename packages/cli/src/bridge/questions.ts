@@ -17,7 +17,7 @@ import { IMAGE_NAME, sessionUpload } from "./uploads.js";
 const exec = promisify(execFile);
 const text = z.string().trim().min(1).max(4000).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t));
 const question = z.object({ title: text, options: z.array(text).max(12).nullable().optional() });
-const questionSet = z.array(question).min(1).max(8);
+export const questionSet = z.array(question).min(1).max(8);
 type Question = z.infer<typeof question>;
 
 /** Codex's asynchronous questions return {accepted:true} immediately. Their
@@ -138,7 +138,7 @@ export async function answerAttachments(session: string, data: Json): Promise<st
   const requested = z.array(z.string().max(4096)).max(8).optional().parse(data.attachments) ?? [];
   return Promise.all(requested.map(file => sessionUpload(session, file)));
 }
-const requestKey = (requestId: AppServerRequestId) => `request:${JSON.stringify(requestId)}`;
+export const requestKey = (requestId: AppServerRequestId) => `request:${JSON.stringify(requestId)}`;
 const choose = (label: string, options: string[], typed: boolean) => {
   if (!typed && !options.includes(label)) throw new BridgeError(400, "Choose one of the offered answers.");
   return label;
@@ -222,7 +222,10 @@ export class CodexQuestions {
       const shown = serverQuestion(request);
       return shown ? [{ toolUseId: requestKey(request.requestId), isAsync: true, submitted: false, questions: asPrompt(shown.questions) }] : [];
     }) : [];
-    return [...parked, ...await this.transcriptPending(target)];
+    return [...parked, ...await this.transcriptPending(target).catch(error => {
+      if (!parked.length) throw error;
+      return []; // A live request can precede the first rollout write.
+    })];
   }
   private async transcriptPending(target: Target): Promise<Json[]> {
     if (Date.now() - (this.failedSnapshots.get(target.session) ?? 0) < 5000) throw new BridgeError(503, "Pending question history is unavailable.");
@@ -248,7 +251,8 @@ export class CodexQuestions {
   async answer(target: Target, data: Json): Promise<void> {
     const id = z.string().min(1).max(512).parse(data.toolUseId);
     const entry = target.source === "codex" ? this.served?.forTarget(target) : undefined;
-    if (entry && id.startsWith("request:")) {
+    if (id.startsWith("request:")) {
+      if (!entry) throw new BridgeError(409, "This question is no longer pending.");
       // A question parked on the Hook's own app-server: the answer is the
       // reply to that request, exactly once, from whichever client is first.
       const request = this.served!.questions(entry).find(candidate => requestKey(candidate.requestId) === id);

@@ -22,6 +22,7 @@ describe.skipIf(process.platform === "win32")("approvals from the Hook's own Cod
 
   it("shows a server request as an approval card with no hold timer and answers it over RPC", async () => {
     hooks.codexRequest(target, command, result => answers.push(result));
+    vi.mocked(validateTarget).mockRejectedValue(new Error("no pane"));
     const card = hooks.approval(target)!;
     expect(card).toMatchObject({ toolName: "Bash", request: "Run: touch approved.txt", terminalOnly: false });
     // Answerable long after the 55-second hold of a PermissionRequest callback.

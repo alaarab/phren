@@ -1130,7 +1130,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           if (action === "hand_off") return handOff(payload, { bypassConductor: true, caller: origin });
           if (action === "returns") return { returns: await ctx.returns!.take(!remote, origin) };
           if (action === "approve") {
-            const parsed = z.object({ id: z.string().uuid(), decision: z.enum(approvalDecisions), actionId: z.string().min(1).max(200) }).strict().parse(payload);
+            const parsed = z.object({ id: z.string().uuid(), decision: z.union([z.enum(approvalDecisions), z.array(z.string().trim().min(1).max(4000)).min(1).max(8)]), actionId: z.string().min(1).max(200) }).strict().parse(payload);
             await ctx.returns!.answerApproval(parsed.id, parsed.decision, parsed.actionId, origin); return { ok: true };
           }
           if (action === "grants-list") return { grants: await listGrants() };
@@ -1367,7 +1367,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           const origin = originPaneSchema.optional().parse(data.origin);
           result = await conductorCall("returns", {}, origin, async () => ({ returns: await ctx.returns!.take(true, origin) }));
         } else if (url.pathname === "/v1/dispatch/approve") {
-          const body = z.object({ id: z.string().uuid(), decision: z.enum(approvalDecisions), actionId: z.string().min(1).max(200), origin: originPaneSchema.optional() }).strict().parse(data);
+          const body = z.object({ id: z.string().uuid(), decision: z.union([z.enum(approvalDecisions), z.array(z.string().trim().min(1).max(4000)).min(1).max(8)]), actionId: z.string().min(1).max(200), origin: originPaneSchema.optional() }).strict().parse(data);
           const { origin, ...answer } = body;
           result = await conductorCall("approve", answer, origin, async () => { await ctx.returns!.answerApproval(body.id, body.decision, body.actionId, origin); return { ok: true }; });
         } else if (url.pathname === "/v1/approval-rules") {

@@ -8,7 +8,7 @@ import { BACKGROUND_WAIT_MS, LAUNCH_GRACE_MS, DispatchReturns, hookWorkers, NOTI
 import { waitForDispatch } from "./dispatch-wait.js";
 import { repointDispatchOrigins } from "./dispatch.js";
 import { findPane } from "./herdr.js";
-import { LOST_TURN } from "./codex-servers.js";
+import { codexServers, LOST_TURN } from "./codex-servers.js";
 import { localHost } from "./dispatch-hosts.js";
 import { hookPeers, peerRequest } from "./peers.js";
 import { object, objects, provider, type Json } from "./protocol.js";
@@ -655,7 +655,8 @@ describe("worker approvals", () => {
     expect(line).toMatch(/^\s*returns?:\s+[^\n]+\bCall dispatch_returns\.\s*$/i);
     expect(noticeLine([value, receipt({ id: "40000000-0000-4000-8000-000000000002" })].map(item => { if (!item.returned) observe(item, { state: "gone" }, 2000); return item; })))
       .toMatch(/^Returns: 2 dispatches \(Devbox parser checks needs approval, Run: rm -rf build; .*\)\. Call dispatch_returns\.$/);
-    expect(returnRow(value)).toMatchObject({ state: "blocked", approval: { actionId: "action-1", tool: "Bash", request: "Run: rm -rf build", terminal: true } });
+    expect(returnRow(value)).toMatchObject({ state: "needs-you", questions: [{ title: "Run: rm -rf build", options: ["approve", "deny"] }] });
+    expect(returnRow(value)).toMatchObject({ state: "needs-you", approval: { actionId: "action-1", tool: "Bash", request: "Run: rm -rf build", terminal: true } });
     expect(returnRow(value).approval).not.toHaveProperty("expiresAt");
   });
 
@@ -745,6 +746,18 @@ describe("worker approvals", () => {
       expect((await dispatchStatus())[0].approval).toBeDefined();
     });
 
+    it("routes a parked question answer to the peer RPC without typing a prompt", async () => {
+      const target = { ...workerTarget, source: "codex" as const };
+      const value = await seed({ target, harness: "codex" });
+      const questions = [{ title: "Start runner?", options: ["Yes", "No"] }];
+      observed = { state: "working", stalled: true, approval: { actionId: "request:7", tool: "request_user_input", questions } };
+      const returns = loop();
+      await returns.poll();
+      expect(await returns.take(false)).toMatchObject([{ state: "needs-you", question: "Start runner?", questions }]);
+      await returns.answerApproval(value.id, ["Yes"], "request:7");
+      expect(request).toHaveBeenCalledWith(peer, "/v1/questions/answer", { target, toolUseId: "request:7", answers: [{ optionIndexes: [], text: "Yes" }] });
+    });
+
     it("sends the decision to the worker's peer and clears the approval", async () => {
       const value = await seed();
       const returns = loop();
@@ -804,6 +817,40 @@ describe("worker approvals", () => {
   });
 });
 
+
+it("reads a parked Codex question and replies without an attached pane", async () => {
+  const target = { ...workerTarget, source: "codex" as const };
+  const entry = { ...target, threadId: target.session } as never;
+  const owned = vi.spyOn(codexServers, "forTarget").mockReturnValue(entry);
+  const parked = vi.spyOn(codexServers, "questions").mockReturnValue([{ requestId: 7, method: "item/tool/requestUserInput",
+    params: { questions: [{ id: "runner", question: "Start runner?", options: [{ label: "Yes" }, { label: "No" }] }] } }]);
+  const answer = vi.spyOn(codexServers, "answerQuestion").mockReturnValue(true);
+  try {
+    const { workers } = await workerStates({ targets: [target] }, readers(() => { throw new Error("detached"); }));
+    const current = receipt({ target, harness: "codex" });
+    observe(current, workers[0], 1000);
+    expect(returnRow(current)).toMatchObject({ state: "needs-you", approval: { actionId: "request:7" },
+      questions: [{ title: "Start runner?", options: ["Yes", "No"] }] });
+    const { paneRouteOnce } = await import("./server-pane-routes.js");
+    const { CodexQuestions } = await import("./questions.js");
+    await paneRouteOnce({ codexQuestions: new CodexQuestions(undefined, codexServers) } as never,
+      new URL("http://localhost/v1/questions/answer"), { target, toolUseId: "request:7", answers: [{ optionIndexes: [1] }] }, {} as never, () => {});
+    expect(answer).toHaveBeenCalledWith(entry, 7, { answers: { runner: { answers: ["No"] } } });
+  } finally { owned.mockRestore(); parked.mockRestore(); answer.mockRestore(); }
+});
+
+it("names a long command once across stall clock resets", () => {
+  const current = receipt();
+  const stalled = { state: "working", stalled: true, commandId: "call1", waitingFor: "gh run watch" };
+  observe(current, stalled, 301000);
+  expect(noticeLine([current])).toContain("waiting on gh run watch");
+  current.returned!.read = true;
+  observe(current, { state: "working" }, 302000);
+  observe(current, stalled, 603000);
+  expect(current.returned!.read).toBe(true);
+  observe(current, { ...stalled, commandId: "call2" }, 904000);
+  expect(current.returned!.read).toBe(false);
+});
 
 it("returns a stall once, then watches progress without claiming completion", () => {
   const current = receipt();

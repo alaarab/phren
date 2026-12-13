@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { execProbe as run } from "./probe-processes.js";
 import { z } from "zod";
+import { CodexQuestions, questionSet, requestKey, serverQuestion } from "./questions.js";
 import { logger } from "../logger.js";
 import { arrivalOf, boundWorkerGone, clearWorkerEnded, dispatchPhase, dispatchStatus, freshSnapshots, updateReceipt, type OriginPane, type Receipt, type SnapshotReader, type WorkerState } from "./dispatch.js";
 import { briefArrival, briefId, type BriefArrival } from "./launch-brief.js";
@@ -97,6 +98,8 @@ export interface WorkerObservation {
   /** A permission request the pane's worker is waiting on, forwarded by its Hook (`AgentHooks.workerApproval`). */
   approval?: Json;
   prs?: PullRequest[];
+  questions?: z.infer<typeof questionSet>;
+  commandId?: string; waitingFor?: string;
   stalled?: boolean; stalledSince?: string; stallFor?: number;
   /** Why a turn that ended is not done (worker-unfinished.ts): it announced a
    * next step or left uncommitted work and no PR. Also carries parked waits. */
@@ -320,7 +323,21 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
     const lost = target.source === "codex" ? readers.lost?.(target.server, target.pane, expected) : undefined;
     if (lost && (!target.dispatch || !lost.dispatchId || lost.dispatchId === target.dispatch) && (expected || target.dispatch && lost.dispatchId === target.dispatch))
       return { state: "done", session: lost.threadId, completed: true, endedAt: lost.at, error: lost.reason ? `failed to start: ${lost.reason}. Re-dispatch.` : LOST_TURN };
+    const starting = target.source === "codex" && !expected && target.dispatch ? codexServers.forPane(target.server, target.pane) : undefined;
+    if (starting?.threadId && starting.dispatchId === target.dispatch && starting.workspace === target.workspace && starting.tab === target.tab) {
+      return observeOne({ server: target.server, workspace: target.workspace, tab: target.tab, pane: target.pane,
+        source: "codex", session: starting.threadId, dispatch: target.dispatch });
+    }
     const owned = target.source === "codex" && "session" in target ? codexServers.forTarget(target) : undefined;
+    if ("session" in target && owned && (!target.dispatch || !owned.dispatchId || owned.dispatchId === target.dispatch)) {
+      for (const request of codexServers.questions(owned)) {
+        const shown = serverQuestion(request);
+        if (shown) return { state: "blocked", session: expected, approval: { actionId: requestKey(request.requestId),
+          tool: "request_user_input", requestKind: "question", questions: shown.questions, request: shown.questions[0].title.slice(0, 500) } };
+      }
+      const approval = readers.approval?.(target);
+      if (approval) return { state: "blocked", session: expected, approval };
+    }
     let s: Json;
     try {
       if (!snapshots.has(target.server)) snapshots.set(target.server, readers.snapshot(target.server));
@@ -412,6 +429,7 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
     const hasDraft = seen.unfinished === DRAFT_REASON && seen.stalledSince !== undefined;
     if (seen.state === "done" || seen.state === "blocked" || (seen.state === "idle" && !hasDraft)) readers.resetStall?.(target);
     const full = "session" in target ? targetSchema.safeParse(target) : undefined;
+    if (seen.approval) return seen;
     const approval = full?.success && seen.state !== "gone" && seen.state !== "closed" && seen.state !== "unavailable" ? readers.approval?.(full.data) : undefined;
     return approval ? { ...seen, approval } : seen;
   }) };
@@ -424,6 +442,8 @@ const observationSchema = z.object({
   closeSelf: z.literal(true).optional(), stopSeq: z.number().int().nonnegative().optional(),
   hook: z.boolean().optional(), endedAt: z.string().max(40).optional(), background: z.number().int().min(0).max(999).optional(),
   prs: prsSchema.optional(),
+  questions: questionSet.optional(),
+  commandId: z.string().max(512).optional(), waitingFor: z.string().max(200).optional(),
   stalled: z.boolean().optional(), stalledSince: z.string().datetime().optional(), stallFor: z.number().nonnegative().optional(),
   interrupted: z.boolean().optional(), approval: z.unknown().optional(), unfinished: z.string().max(200).optional(),
   waiting: z.string().max(200).optional(), ended: z.literal(true).optional(), unchecked: z.boolean().optional(),
@@ -475,6 +495,7 @@ function observeMove(receipt: Receipt, value: unknown, peers: readonly HookPeer[
 /** A worker's forwarded permission request as its Hook sent it; an invalid one is ignored, not a reason to drop the state. */
 const approvalObservation = z.object({
   actionId: z.string().min(1).max(200), tool: z.string().max(200).default("action"), title: z.string().max(200).optional(), request: z.string().max(500).optional(),
+  questions: questionSet.optional(),
   requestKind: z.enum(["command", "tool", "edit", "question", "other"]).optional(), terminal: z.boolean().optional(),
   conductor: z.object({ action: z.enum(["dispatch", "hand_off"]), project: z.string().max(200).optional(), computer: z.string().max(200).optional() }).strict().optional(),
   expiresAt: z.string().max(40).optional(), pushed: z.boolean().optional(),
@@ -501,7 +522,8 @@ export function observe(receipt: Receipt, value: unknown, now: number, peers: re
   if (parsed.data.state === "closed") { receipt.closedAt = new Date(now).toISOString(); return true; }
   if (parsed.data.state === "gone" && receipt.brief === "launch" && !receipt.worker?.sawWorking && !receipt.returned
     && now - Date.parse(receipt.createdAt) < LAUNCH_GRACE_MS) return moved;
-  const state = observeState(receipt, parsed.data, now, lastDraftTurn);
+  const asking = approvalObservation.safeParse(parsed.data.approval).success;
+  const state = observeState(receipt, asking ? { ...parsed.data, state: "blocked" } : parsed.data, now, lastDraftTurn);
   return observeApproval(receipt, parsed.data.approval, now) || state || moved;
 }
 
@@ -559,13 +581,15 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   const unfinishedReason = compat !== undefined ? undefined : seen.unfinished;
   // A turn that stopped mid-task needs a nudge, not a close: it returns as
   // needs-you with the reason, never as done.
-  const question = failed || !seen.completed || seen.background ? undefined : (seen.reply ? ownerQuestion(seen.reply) : undefined) ?? unfinishedReason;
+  const question = seen.stalled && seen.questions ? seen.questions[0].title.slice(0, 200)
+    : failed || !seen.completed || seen.background ? undefined : (seen.reply ? ownerQuestion(seen.reply) : undefined) ?? unfinishedReason;
   // What the reply says the turn waits on: CI, background work or a queue —
   // not the owner, so it returns as waiting. An owner question beats it.
   const waitingFor = !failed && seen.completed && !question ? seen.waiting ?? compat : undefined;
   let next: WorkerState;
   if (seen.state === "gone") next = "gone";
-  else if (seen.state === "working") next = seen.stalled ? "stalled" : "working";
+  else if (seen.state === "working" && seen.stalled) next = seen.questions ? "needs-you" : "stalled";
+  else if (seen.state === "working") next = "working";
   else if (seen.state === "blocked") next = "blocked";
   else if (failed) next = "failed";
   else if (seen.completed) next = question ? "needs-you" : waitingFor ? "waiting" : "done";
@@ -576,7 +600,8 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   const returned = receipt.returned;
   // Draft returns have no submitted turn. Use the first stall's time as the
   // return identity, in the existing slot used to dedupe finished returns.
-  const turn = draftSince ? turnKey("draft:" + draftSince)
+  const turn = seen.stalled && seen.commandId ? turnKey("command:" + seen.commandId)
+    : draftSince ? turnKey("draft:" + draftSince)
     : next === "done" || next === "needs-you" || next === "waiting" || next === "failed" ? workerTurnKey(seen, failed) : undefined;
   const previous = receipt.worker?.state;
   // The same finished state with a different final reply is a new turn: the
@@ -595,7 +620,10 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   // Correct legacy waits in place so the same turn keeps its read and notice history.
   const legacyWait = next === "waiting" && sameTurn && returned?.state === "needs-you"
     && returned.question?.startsWith(WAIT_UNFINISHED_PREFIX) ? returned : undefined;
-  const repeated = reread || (previous === next && (draftSince ? repeatedDraft : !(turn && returned?.turn && !sameTurn)));
+  // A redraw resets the stall clock without changing the command. Restore
+  // the worker state but preserve the first notice and its read marker.
+  const sameWait = seen.stalled && turn && sameTurn;
+  const repeated = seen.stalled && turn ? sameTurn && previous === next : reread || (previous === next && (draftSince ? repeatedDraft : !(turn && returned?.turn && !sameTurn)));
   // A turn whose Stop or completed final exists but whose background work
   // still runs is waiting on that work: said on the worker row, no return.
   const workingWait = next === "working" && seen.ended === true && !!seen.background ? "background" : undefined;
@@ -621,16 +649,16 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
     legacyWait.waitingOn = waitingOn(waitingFor!);
     legacyWait.waitingFor = waitingFor!.slice(0, 200);
     delete legacyWait.question;
-  } else if (next !== "working" && !repeatedDraft && !keepPrReturn) {
+  } else if (next !== "working" && !sameWait && !repeatedDraft && !keepPrReturn) {
     receipt.returned = { state: next, at, read: false,
       ...(next === "done" && seen.closeSelf ? { closeSelf: true } : {}),
       // A worker stopped by its usage limit keeps its last reply: the dispatch that continues it hands it over.
       ...(seen.reply && (next === "done" || next === "needs-you" || next === "waiting" || next === "failed" && isClaudeUsageLimit(failed)) ? { reply: seen.reply, ...(seen.truncated ? { truncated: true } : {}) } : {}),
       ...(next === "failed" && seen.checkout ? { checkout: seen.checkout } : {}),
       ...(next === "done" && seen.prs ? { prs: seen.prs } : {}),
-      ...(next === "stalled" ? { stalledSince: seen.stalledSince, stallFor: seen.stallFor } : {}),
+      ...(next === "stalled" ? { stalledSince: seen.stalledSince, stallFor: seen.stallFor, waitingFor: seen.waitingFor } : {}),
       ...(next === "waiting" ? { waitingOn: waitingOn(waitingFor!), waitingFor: waitingFor!.slice(0, 200) } : {}),
-      ...(failed ? { error: failed } : {}), ...(question ? { question } : {}), ...(turn ? { turn } : {}),
+      ...(failed ? { error: failed } : {}), ...(question ? { question, questions: seen.questions } : {}), ...(turn ? { turn } : {}),
       ...((next === "done" || next === "needs-you" || next === "waiting") && seen.background ? { background: seen.background } : {}),
       // Nothing still running: say what it waited on.
       ...((next === "done" || next === "needs-you" || next === "waiting") && !seen.background && background ? { waited: background } : {}) };
@@ -651,11 +679,12 @@ export function noticeLine(receipts: readonly Receipt[]): string {
       return `Worker ${clean(receipt.label, 80)} on ${clean(receipt.computer, 60)} ${clean(returned.error, 160)}`;
     const asking = returned.state === "blocked" ? receipt.approval : undefined;
     const detail = asking ? asking.request ?? asking.title ?? asking.tool : returned.state === "needs-you" ? returned.question : returned.state === "failed" ? returned.error
+      : returned.state === "stalled" && returned.waitingFor ? `waiting on ${returned.waitingFor}`
       : returned.state === "waiting" ? returned.waitingFor : returned.state === "done" ? returned.reply?.split("\n").find(line => line.trim()) : undefined;
     const excerpt = detail ? clean(detail.replace(/[*_`#>]+/g, ""), room) : "";
     const tasks = (count: number) => `${count} background task${count === 1 ? "" : "s"}`;
     const left = returned.background ? ` (${tasks(returned.background)} still running)` : returned.waited ? ` (after ${tasks(returned.waited)} finished)` : "";
-    const how = asking ? "needs approval" : returned.state === "waiting" ? `waiting on ${waitedOn[returned.waitingOn ?? "other"]}` : word[returned.state];
+    const how = asking?.questions ? "needs you" : asking ? "needs approval" : returned.state === "waiting" ? `waiting on ${waitedOn[returned.waitingOn ?? "other"]}` : word[returned.state];
     const pane = receipt.target && ["done", "failed", "needs-you"].includes(returned.state) ? `. Pane ${clean(receipt.target.pane, 80)}` : "";
     return `${clean(receipt.computer, 60)} ${clean(receipt.label, 80)} ${how}${left}${excerpt ? `, ${pane ? excerpt.replace(/\.$/, "") : excerpt}` : ""}${pane}`;
   };
@@ -672,6 +701,7 @@ export function returnRow(receipt: Receipt, issue?: IssueRef): Json {
   const returned = receipt.returned!;
   return { id: receipt.id, computer: receipt.computer, project: receipt.project, label: receipt.label, harness: receipt.harness,
     ...(issue ? { issue } : {}),
+    ...(returned.questions ? { questions: returned.questions } : {}),
     ...(returned.prs ? { prs: returned.prs } : {}),
     ...(returned.integratorDelivery ? { integratorDelivery: returned.integratorDelivery } : {}),
     ...(returned.state === "stalled" ? { stalled: true, stalledSince: returned.stalledSince, stallFor: returned.stallFor } : {}),
@@ -681,7 +711,12 @@ export function returnRow(receipt: Receipt, issue?: IssueRef): Json {
     ...(returned.truncated ? { truncated: true } : {}), ...(returned.error ? { error: returned.error } : {}), ...(returned.question ? { question: returned.question } : {}),
     ...(returned.background ? { background: returned.background } : {}),
     ...(returned.waited && !returned.background ? { waited: returned.waited } : {}),
-    ...(receipt.approval && returned.state === "blocked" ? { approval: { actionId: receipt.approval.actionId, tool: receipt.approval.tool,
+    ...(receipt.approval && returned.state === "blocked" ? {
+      state: "needs-you",
+      question: receipt.approval.questions?.[0].title ?? returned.question,
+      questions: receipt.approval.questions ?? [{ title: receipt.approval.request ?? receipt.approval.title ?? receipt.approval.tool,
+        options: ["approve", "deny"] }],
+      approval: { actionId: receipt.approval.actionId, tool: receipt.approval.tool,
       ...(receipt.approval.request ? { request: receipt.approval.request } : {}), ...(receipt.approval.title ? { title: receipt.approval.title } : {}),
       ...(receipt.approval.terminal ? { terminal: true } : {}) } } : {}),
     ...(receipt.account ? { account: receipt.account } : {}), ...(receipt.accountChoice ? { accountChoice: receipt.accountChoice } : {}),
@@ -861,26 +896,35 @@ export class DispatchReturns {
   }
 
   /** Send a decision for a worker's request to the Hook that runs it. */
-  private async sendAnswer(receipt: Receipt, actionId: string, decision: ApprovalDecision): Promise<void> {
+  private async sendAnswer(receipt: Receipt, actionId: string, decision: ApprovalDecision | string[]): Promise<void> {
     const target = receipt.target;
     if (!target || !("session" in target)) throw new BridgeError(409, "This worker is not waiting on an approval.");
+    const question = Array.isArray(decision) ? { toolUseId: actionId, answers: decision.map(text => ({ optionIndexes: [], text })) } : undefined;
     const peer = this.isSelf(receipt) ? undefined : (await this.peers().catch(() => [] as HookPeer[])).find(candidate => candidate.name === receipt.computer);
     if (peer) {
       if (!await this.verifiedMovedPeer(receipt, peer)) throw new BridgeError(503, "The moved worker's destination identity is no longer verified; its approval was retained.");
-      await this.request(peer, "/v1/approvals/answer", { target, actionId, decision }); return;
+      if (question) await this.request(peer, "/v1/questions/answer", { target, ...question });
+      else await this.request(peer, "/v1/approvals/answer", { target, actionId, decision });
+      return;
     }
     if (!this.isSelf(receipt) && receipt.moves?.some(move => move.to.computer)) throw new BridgeError(503, "The moved worker's verified destination is not reachable; its approval was retained.");
-    if (!this.localAnswer || !(this.isSelf(receipt) || this.isLocal(receipt.computer))) throw new BridgeError(503, `${receipt.computer} is not reachable from here.`);
+    if (question && (this.isSelf(receipt) || this.isLocal(receipt.computer))) {
+      await new CodexQuestions(undefined, codexServers).answer(target, question);
+      return;
+    }
+    if (!this.localAnswer || Array.isArray(decision) || !(this.isSelf(receipt) || this.isLocal(receipt.computer))) throw new BridgeError(503, `${receipt.computer} is not reachable from here.`);
     await this.localAnswer(target, actionId, decision);
   }
 
   /** Answer the permission request a dispatched worker is waiting on. It is
    * cleared from the receipt once answered, or once its Hook says it is no
    * longer pending (answered in the terminal, or timed out). */
-  async answerApproval(id: string, decision: ApprovalDecision, actionId: string, caller?: OriginPane): Promise<void> {
+  async answerApproval(id: string, decision: ApprovalDecision | string[], actionId: string, caller?: OriginPane): Promise<void> {
     const receipt = (await dispatchStatus()).find(candidate => candidate.id === id);
     const approval = receipt?.approval;
     if (!receipt || !approval || approval.actionId !== actionId) throw new BridgeError(409, "This worker is not waiting on an approval.");
+    if (Array.isArray(decision) !== !!approval.questions || (approval.questions && (!actionId.startsWith("request:") || receipt.target?.source !== "codex")))
+      throw new BridgeError(400, "Use an ordered answer list for a question and a decision for a permission.");
     // A caller pane is an agent asking over MCP: only the one that dispatched the worker, never the worker itself. No pane (phone, CLI) answers as the owner.
     if (caller) {
       const same = (pane?: { server: string; pane: string }) => !!pane && pane.server === caller.server && pane.pane === caller.pane;

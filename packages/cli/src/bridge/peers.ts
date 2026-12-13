@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { startProbe } from "./probe-processes.js";
 import { localHostKeyLine } from "./host-key.js";
@@ -228,12 +229,15 @@ function hooksYamlError(error: unknown): string {
   return `hooks.yaml could not be parsed: ${first}`.slice(0, 300);
 }
 
-export function peerSSHArgs(peer: HookPeer, knownHosts: string, key: string): string[] {
+export function peerSSHArgs(peer: HookPeer, knownHosts: string, key: string, keyStamp = ""): string[] {
+  // A multiplexed channel skips authentication. Never share across identities,
+  // host pin changes or a replaced dispatch key. The child runs in bridgeRoot.
+  const socket = createHash("sha256").update(JSON.stringify([peer.address, peer.port, peer.username, peer.hostKey, key, keyStamp])).digest("hex").slice(0, 32);
   return ["-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
     "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlias=phren-peer", "-o", `UserKnownHostsFile=${knownHosts}`,
     "-o", "GlobalKnownHostsFile=/dev/null", "-o", "UpdateHostKeys=no", "-o", "HostKeyAlgorithms=ssh-ed25519",
     "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no", "-o", "ForwardAgent=no",
-    "-o", "ClearAllForwardings=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ConnectTimeout=10",
+    "-o", "ClearAllForwardings=yes", "-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o", `ControlPath=./mux-${socket}`, "-o", "ConnectTimeout=10",
     "-i", key, "-p", String(peer.port), "-l", peer.username, "--", peer.address, "phren-hook v1 pipe"];
 }
 
@@ -278,7 +282,7 @@ async function dialPeer(peer: HookPeer, route: string, data?: Json, timeout?: nu
   try {
     const knownHosts = path.join(temporary, "known_hosts");
     await writeFile(knownHosts, `phren-peer ${peer.hostKey}\n`, { mode: 0o600 });
-    const ssh = startProbe(() => spawn("ssh", peerSSHArgs(peer, knownHosts, key), { stdio: ["pipe", "pipe", "pipe"] }));
+    const ssh = startProbe(() => spawn("ssh", peerSSHArgs(peer, path.resolve(knownHosts), path.resolve(key), `${info.ino}:${info.ctimeMs}`), { cwd: root, stdio: ["pipe", "pipe", "pipe"] }));
     child = ssh;
     stream = new Duplex({
       read() { ssh.stdout.resume(); },

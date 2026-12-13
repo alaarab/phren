@@ -7,6 +7,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { questionSet } from "./questions.js";
 import { logger } from "../logger.js";
 import { homeDir } from "../home-paths.js";
 import { getMachineName } from "../machine-identity.js";
@@ -138,6 +139,7 @@ const receiptSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
       .describe("Where a worker that failed was working, for the dispatch that continues it."),
     prs: prsSchema.optional(),
     integratorDelivery: z.object({ deliveryId: z.string(), state: z.enum(["pending", "queued", "delivered", "uncertain", "failed"]), at: timestamp, integrator: integratorSchema.optional() }).strict().optional(),
+    questions: questionSet.optional(),
     stalledSince: timestamp.optional(), stallFor: z.number().nonnegative().optional(),
     turn: z.string().regex(/^[a-f0-9]{16}$/).optional(), read: z.boolean(), closeSelf: z.literal(true).optional(), notifiedAt: timestamp.optional(),
     background: z.number().int().min(1).max(999).optional().describe("Background tasks the worker left running when it was counted done."),
@@ -145,6 +147,7 @@ const receiptSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
   }).optional().describe("The latest return: the worker finished, is parked waiting on CI, background work or a queue, needs the owner, failed, is blocked or is gone."),
   approval: z.object({
     actionId: z.string().min(1).max(200), tool: z.string().max(200), title: z.string().max(200).optional(), request: z.string().max(500).optional(),
+    questions: questionSet.optional(),
     requestKind: z.enum(["command", "tool", "edit", "question", "other"]).optional(), terminal: z.boolean().optional(),
     conductor: z.object({ action: z.enum(["dispatch", "hand_off"]), project: z.string().max(200).optional(), computer: z.string().max(200).optional() }).strict().optional(),
     expiresAt: z.string().max(40).optional(), at: timestamp, pushed: z.boolean().optional(),

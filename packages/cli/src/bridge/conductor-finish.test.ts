@@ -135,7 +135,7 @@ describe("a stalled Claude dispatch", () => {
     approval = { actionId: "approve-fixture", tool: "Read" };
     await tick(STALL_MS);
     expect(remoteSource((await dispatchStatus())[0])).toMatchObject({ kind: "blocked", actionId: "approve-fixture" });
-    expect(await returns.take()).toMatchObject([{ state: "blocked" }]);
+    expect(await returns.take()).toMatchObject([{ state: "needs-you", approval: { actionId: "approve-fixture" } }]);
     approval = undefined;
     await tick(STALL_MS);
     expect(await returns.take()).toEqual([]);
