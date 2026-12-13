@@ -9,7 +9,7 @@ import { type Json, object, type Provider, sessionId } from "./protocol.js";
 import { countGit } from "./metrics.js";
 import { claudeHomes } from "./claude-accounts.js";
 import { readOpencodeRequest } from "./opencode-approvals.js";
-import { slotsRoot } from "../heavy/slots.js";
+import { compareTickets, slotsRoot } from "../heavy/slots.js";
 
 const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_EVENT_LOG_BYTES = 64 * 1024 * 1024;
@@ -367,13 +367,14 @@ export async function fanoutChildren(parentProvider: Provider, parentSession: st
         ?? (gone ? manifest.updatedAt : undefined)
         ?? (ARCHIVED_STATUSES.has(manifest.status)
           ? (await stat(path.join(jobRoot, "exit.txt")).catch(() => undefined))?.mtime.toISOString() ?? manifest.updatedAt : undefined);
-      children.push({ id, provider: manifest.provider, session: manifest.session, model: manifest.model, ...worktree, cwd: manifest.worktree,
+      const session = await codexEventThread(manifest, transcript);
+      children.push({ id, provider: manifest.provider, session, model: manifest.model, ...worktree, cwd: manifest.worktree,
         path: manifest.taskLabel, callId: `fanout:${id}`,
         state: blocked || manifest.status === "failed" || manifest.status === "cancelled" ? "failed" : gone ? "gone" : ["queued", "running"].includes(manifest.status) ? "running" : "completed",
         ...(blocked ? { reason: blockedReason(blocked) } : gone ? { reason: "gone: worker process exited" } : asking ? { reason: `needs-you: ${String(asking.message ?? asking.type)}`.slice(0, 500) } : {}),
         ...(manifest.status === "queued" && !gone && !blocked ? { queued: true, queuedAt: manifest.createdAt } : {}),
         ...(manifest.status === "queued" ? {} : { startedAt: manifest.startedAt }), ...(finishedAt ? { finishedAt } : {}), transcript,
-        fanout: { resumable: (manifest.session ?? await codexEventThread(manifest, transcript)) !== undefined }, children: [] });
+        fanout: { resumable: session !== undefined }, children: [] });
     } catch { /* Torn, old, or untrusted manifests do not become child agents. */ }
   }
   return children.sort((a, b) => a.path.localeCompare(b.path) || a.id.localeCompare(b.id));
@@ -384,14 +385,15 @@ const MAX_TICKET_BYTES = 4 * 1024;
 const ticketSchema = z.object({
   id: z.string().regex(/^[0-9]{1,16}-[0-9a-f]{12}$/),
   pid: z.number().int().positive(),
-  createdAt: z.number().int().nonnegative(),
+  createdAt: z.number().int().nonnegative().max(8.64e15),
+  priority: z.number().default(1),
   label: z.string().min(1).max(200),
   state: z.enum(["waiting", "running"]),
   worker: z.object({
     parent: z.object({ provider: z.enum(["codex", "claude"]), session: sessionId }),
     provider: z.enum(["codex", "opencode", "claude"]).optional(),
     model: z.string().min(1).max(200).optional(),
-  }),
+  }).optional(),
 }).passthrough();
 
 /** A fan-out worker still waiting in this computer's `workers` queue (`phren
@@ -404,44 +406,52 @@ export interface QueuedFanout {
   model?: string;
   label: string;
   queuedAt: string;
+  position: number;
 }
 
 /** A worker-slot ticket that started: its queued id, so a phone that opened
  * the worker while it waited still finds it once its manifest exists. */
-export interface StartedTicket { id: string; label: string; provider?: "codex" | "opencode" | "claude"; createdAt: number }
+export interface StartedTicket { model?: string; id: string; label: string; provider?: "codex" | "opencode" | "claude"; createdAt: number }
 
-async function parentTickets(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv) {
-  if (!sessionId.safeParse(parentSession).success) return [];
-  const dir = path.join(slotsRoot(env), "workers");
+/** Rank the whole pool before selecting this parent's workers. Reading the
+ * overview must never reap tickets or count a dead waiter ahead of a job. */
+export async function workerTickets(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv = process.env) {
+  const [workers, heavy] = await Promise.all(["workers", "heavy"].map(pool => poolTickets(pool, parentProvider, parentSession, env)));
+  // Fleet heavy jobs mirror their running ticket in the workers pool.
+  return { waiting: [...workers.waiting, ...heavy.waiting],
+    started: [...workers.started, ...heavy.started.filter(job => !workers.started.some(other => other.id === job.id))] };
+}
+
+async function poolTickets(pool: string, parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv) {
+  const waiting: QueuedFanout[] = [], started: StartedTicket[] = [];
+  if (!sessionId.safeParse(parentSession).success) return { waiting, started };
+  const dir = path.join(slotsRoot(env), pool);
   const names = (await readdir(dir).catch(() => [])).filter(name => /^[0-9]{1,16}-[0-9a-f]{12}\.json$/.test(name)).sort();
-  const tickets: Array<z.infer<typeof ticketSchema> & { publicId: string }> = [];
-  for (const name of names) {
-    if (tickets.length >= MAX_QUEUED * 4) break;
+  const tickets: z.infer<typeof ticketSchema>[] = [];
+  for (const name of names.slice(0, MAX_QUEUED * 4)) {
     try {
       const file = path.join(dir, name), metadata = await lstat(file);
       if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size > MAX_TICKET_BYTES) continue;
       const ticket = ticketSchema.parse(JSON.parse(await readFile(file, "utf8")));
-      const { parent } = ticket.worker;
-      if (`${ticket.id}.json` !== name || parent.provider !== parentProvider
-        || parent.session.toLowerCase() !== parentSession.toLowerCase() || pidGone(ticket.pid)) continue;
-      tickets.push({ ...ticket, publicId: createHash("sha256").update(`${dir}\0${parent.provider}\0${parent.session}\0${ticket.id}`).digest("hex").slice(0, 32) });
-    } catch { /* Torn, foreign or untagged tickets name no worker. */ }
+      if (`${ticket.id}.json` === name && !pidGone(ticket.pid)) tickets.push(ticket);
+    } catch { /* Torn or invalid ticket. */ }
   }
-  return tickets;
+  let position = 0;
+  for (const ticket of tickets.sort(compareTickets)) {
+    if (ticket.state === "waiting") position++;
+    if (!ticket.worker) continue;
+    const { parent, provider, model } = ticket.worker;
+    if (parent.provider !== parentProvider || parent.session.toLowerCase() !== parentSession.toLowerCase()) continue;
+    const id = createHash("sha256").update(`${path.join(slotsRoot(env), "workers")}\0${parent.provider}\0${parent.session}\0${ticket.id}`).digest("hex").slice(0, 32);
+    const job = { id, label: ticket.label, provider, model };
+    if (ticket.state === "running") started.push({ ...job, createdAt: ticket.createdAt });
+    else waiting.push({ ...job, position, queuedAt: new Date(ticket.createdAt).toISOString() });
+  }
+  return { waiting, started };
 }
 
-/** Queued tickets whose launcher named this parent, oldest first. Read only:
- * the queue's own readers drop a dead waiter's ticket, this skips it. */
-export async function queuedFanouts(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv = process.env): Promise<QueuedFanout[]> {
-  return (await parentTickets(parentProvider, parentSession, env)).filter(ticket => ticket.state === "waiting").slice(0, MAX_QUEUED)
-    .map(({ publicId, worker: { provider, model }, label, createdAt }) => ({ id: publicId,
-      ...(provider ? { provider } : {}), ...(model ? { model } : {}), label, queuedAt: new Date(createdAt).toISOString() }));
-}
-
-/** Tickets of this parent whose worker left the queue and is starting or running. */
-export async function startedTickets(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv = process.env): Promise<StartedTicket[]> {
-  return (await parentTickets(parentProvider, parentSession, env)).filter(ticket => ticket.state === "running")
-    .map(({ publicId, label, worker: { provider }, createdAt }) => ({ id: publicId, label, ...(provider ? { provider } : {}), createdAt }));
+export async function queuedFanouts(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv = process.env) {
+  return (await workerTickets(parentProvider, parentSession, env)).waiting;
 }
 
 /** The started worker a ticket became: same parent and label, the first

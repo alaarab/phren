@@ -29,6 +29,11 @@ export interface Ticket { idle?: boolean; id: string; pid: number; priority: num
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROVIDERS = new Set(["codex", "opencode", "claude"]);
 
+export function wrapperProvider(command: readonly string[]): string | undefined {
+  const script = command[command.indexOf("--supervise") + 1];
+  return /^(codex|opencode|claude)\.sh$/.exec(path.basename(script ?? ""))?.[1];
+}
+
 /** The worker a queued command will start, read from the launcher's own
  * environment and command line the way the fan-out wrappers and `phren fanout
  * run` choose a manifest's parent: Codex's thread id unless the nearest agent
@@ -42,7 +47,7 @@ export function workerTag(command: readonly string[], env: NodeJS.ProcessEnv, ne
     : claude ? { provider: "claude" as const, session: claude.toLowerCase() } : undefined;
   if (!parent) return undefined;
   const flag = (name: string) => { const at = command.indexOf(name); return at >= 0 ? command[at + 1] : undefined; };
-  const script = /^(codex|opencode|claude)\.sh$/.exec(path.basename(command[0] ?? ""))?.[1];
+  const script = wrapperProvider(command);
   const provider = [known.provider, flag("--provider"), script].find(value => value && PROVIDERS.has(value)) as WorkerTag["provider"];
   const model = (known.model ?? flag("--model"))?.trim().slice(0, 200);
   return { parent, ...(provider ? { provider } : {}), ...(model ? { model } : {}) };
@@ -78,9 +83,13 @@ export function readTickets(dir: string, isAlive: (pid: number) => boolean = ali
   return tickets;
 }
 
+export function compareTickets(a: Pick<Ticket, "priority" | "createdAt" | "id">, b: Pick<Ticket, "priority" | "createdAt" | "id">): number {
+  return b.priority - a.priority || a.createdAt - b.createdAt || a.id.localeCompare(b.id);
+}
+
 /** Waiters in the order they will start: release work first, then by arrival. */
 export function queueOrder(tickets: readonly Ticket[]): Ticket[] {
-  return tickets.filter(t => t.state === "waiting").sort((a, b) => b.priority - a.priority || a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+  return tickets.filter(t => t.state === "waiting").sort(compareTickets);
 }
 
 type Decision = { start: true; warning?: string } | { start: false; reason: string };

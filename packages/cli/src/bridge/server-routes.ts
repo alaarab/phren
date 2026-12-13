@@ -1,3 +1,4 @@
+import { workingCount, type LiveWorker } from "./live-workers.js";
 import { CI_FAILURE_BODY_CAP, CI_FAILURE_PATH, CI_FAILURE_SCOPE } from "./ci-failure-contract.js";
 import { authenticatedCiReporter, CI_PROOF_HEADER, CI_REPORTER_HEADER } from "./ci-authority.js";
 import { receiveCiFailure } from "./ci-failures.js";
@@ -540,7 +541,12 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
     const mux = terminalMux(server);
     // A diverged or long-unsynced store, for the computer list (health.ts storeWarning).
     const storeWarnings = cachedStoreWarnings(defaultPhrenPath());
-    return { ...workspaces, kind: mux.kind, mux, phren: info, ...(storeWarnings.length ? { storeWarnings } : {}) };
+    const working = workingCount(tabs.map(({ tab }) => {
+      const workers = tab.workers as LiveWorker[] | undefined;
+      if (workers) tab.workers = workers.map(worker => ({ ...worker, computer: info.computer.name }));
+      return { status: String(tab.agentStatus), workers };
+    }));
+    return { ...workspaces, working, kind: mux.kind, mux, phren: info, ...(storeWarnings.length ? { storeWarnings } : {}) };
   };
 }
 

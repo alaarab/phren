@@ -307,7 +307,17 @@ aliases; registered names sharing a first label are one entry. `enrolled` counts
 says why none were read when `hooks.yaml` is broken. No parameters. In the
 core profile use `phren_admin(action: "live_sessions")`.
 
-CLI equivalent: `phren dispatch sessions`.
+The CLI equivalent is `phren dispatch sessions`. Each lead can have a
+`workers` array for its headless fanout and heavy jobs. The same array appears
+on the lead tab in `GET /v1/workspaces` and `WS /v1/overview`. Each worker has
+an opaque `id`, `computer`, `label`, `resumable` and `state` (queued, running,
+done, failed or orphan). The Hook includes `provider` and `model` when known,
+one-based `position` for waiting tickets, `starting` during launch, and
+`session` once Codex reports its thread. Open `WS /v1/transcripts` on the
+lead's computer with the lead's target fields and `child=<worker.id>`.
+Refresh the id from the latest overview when the manifest replaces a ticket.
+The top-level `working` count adds running workers to working tabs. The
+lead's `backgroundTasks` already overlaps these rows.
 
 ### `account_usage`
 

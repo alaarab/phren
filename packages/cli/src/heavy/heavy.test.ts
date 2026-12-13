@@ -100,6 +100,14 @@ it("names the least pressed other computer that is not stressed for a job held b
 // its ticket names the lead so the phone can show it queued under that lead.
 describe("a workers ticket names the fan-out worker it waits for", () => {
   const lead = "18688F28-520A-42B7-B33B-3B5D7D754191", thread = "cccccccc-3333-4333-8333-333333333333";
+  it("tags the supervised child just like a direct harness wrapper", () => {
+    const child = ["/scripts/codex.sh", "--model", "gpt-6.3-astra"];
+    for (const command of [child, ["python3", "/scripts/jobs.py", "--supervise", ...child]]) {
+      expect(workerTag(command, { CLAUDE_CODE_SESSION_ID: lead }, () => undefined))
+        .toMatchObject({ provider: "codex", model: "gpt-6.3-astra" });
+    }
+  });
+
   const wrapper = ["/store/global/skills/fanout/scripts/codex.sh", "--label", "review", "--worktree", "/wt", "--model", "gpt-6.2-sol"];
 
   it("takes the parent the manifest would, and the harness and model from the command", () => {

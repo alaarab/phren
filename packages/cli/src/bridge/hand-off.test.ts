@@ -213,3 +213,23 @@ it("passes immediate replacement and the conductor caller to a peer and reads th
   expect(await handOff({ ...input, status: true }, options)).toMatchObject({ ...receipt, state: "delivered", delivered: true });
   expect(peerRequest).toHaveBeenLastCalledWith(peer, "/v1/hand-off/status", { target, deliveryId: input.deliveryId });
 });
+
+it("keeps headless jobs under their own local or linked lead and counts running jobs once", async () => {
+  const workers = ["queued", "running", "done", "failed", "orphan"].map((state, i) => ({
+    id: String(i).repeat(32), state, label: state, provider: "codex", model: "gpt-6.3-astra", resumable: i > 0,
+    ...(i === 0 ? { position: 2 } : { session: "cccccccc-3333-4333-8333-333333333333" }),
+  }));
+  const overview = { groups: [{ children: [{ agent: "claude", agentStatus: "working", backgroundTasks: 2, workers }] }] };
+  vi.mocked(hookRequest).mockResolvedValueOnce({ computer: { name: "Desk" } }).mockResolvedValueOnce(overview)
+    .mockResolvedValueOnce({}).mockResolvedValueOnce({ peers: [{ peer: { name: "Mini" }, answers: [
+      { route: "/v1/workspaces", data: overview }, { route: "/v1/health", data: { computer: { name: "Mini" } } },
+    ] }] });
+  vi.mocked(peerRequest).mockResolvedValue({});
+  const live = await listLiveSessions({ store: null });
+  expect(live.working).toBe(4);
+  expect(live.sessions).toHaveLength(2);
+  for (const [index, computer] of ["Desk", "Mini"].entries()) {
+    expect(live.sessions[index]).toMatchObject({ computer, local: index === 0,
+      workers: workers.map(worker => ({ ...worker, computer })) });
+  }
+});
