@@ -254,3 +254,17 @@ it("asks the peer for the fleet view including detached workers and omitting sta
   expect(result.sessions[5]).toMatchObject({ dispatch, headless: true, computer: "Remote", local: false });
   expect(result.working).toBe(1);
 });
+
+it.each([true, false])("uses the local registry name for sessions and Claude accounts (Hook fanout %s)", async fanout => {
+  const { readPeers } = await import("./peer-fanout.js");
+  vi.mocked(optionalHookPeers).mockResolvedValue({ peers: [], registryNames: ["Mini", "Mac"] });
+  const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "claude",
+    session: "aaaaaaaa-1111-4111-8111-111111111111" };
+  vi.mocked(hookRequest).mockResolvedValueOnce({ computer: { name: "Mac.attlocal.net" } })
+    .mockResolvedValueOnce({ groups: [{ children: [{ agent: "claude", target }] }] })
+    .mockResolvedValueOnce({ accounts: [{ source: "claude", account: { id: "default", label: "Personal", key: "claude:a" }, windows: [] }] });
+  if (fanout) vi.mocked(hookRequest).mockResolvedValueOnce(await readPeers([]));
+  expect(await listLiveSessions({ store: null })).toMatchObject({
+    sessions: [{ computer: "Mini" }], claudeAccounts: [{ computer: "Mini" }],
+  });
+});

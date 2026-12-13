@@ -319,12 +319,13 @@ export interface LiveSessions {
  * An unreachable computer is reported, never silently dropped. */
 export async function listLiveSessions(options: { store?: string | null } = {}): Promise<LiveSessions> {
   const health = await hookRequest("/v1/health");
-  const here = typeof object(health.computer).name === "string" ? String(object(health.computer).name) : "this computer";
   const [overview, localUsage] = await Promise.all([hookRequest("/v1/workspaces?fleet=1"), hookRequest(CLAUDE_USAGE_ROUTE, undefined, undefined, 10_000).catch(() => undefined)]);
+  // Through the Hook, which knows which peers are off: a process of its own would wait out each one's SSH timeout.
+  const { peers, peerError, ask, localName } = await peersThroughHook(["/v1/workspaces?fleet=1", "/v1/health", CLAUDE_USAGE_ROUTE]);
+  const host = object(health.computer).name;
+  const here = localName ?? (typeof host === "string" ? host : "this computer");
   const sessions = sessionsFrom(overview, here, true);
   const claudeAccounts: ClaudeAccountRoom[] = localUsage ? claudeAccountRooms(localUsage, here) : [];
-  // Through the Hook, which knows which peers are off: a process of its own would wait out each one's SSH timeout.
-  const { peers, peerError, ask } = await peersThroughHook(["/v1/workspaces?fleet=1", "/v1/health", CLAUDE_USAGE_ROUTE]);
   const unreachable: LiveSessions["unreachable"] = [];
   // Names each peer answers to (its hostname, Bonjour name), so a computer
   // registered under another of its names is not reported as unlinked.
