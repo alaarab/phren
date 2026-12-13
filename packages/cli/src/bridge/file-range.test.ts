@@ -69,5 +69,6 @@ it("rejects invalid ranges and a changed file on resume", async () => {
   expect(rangeInteger(null, 100)).toBe(100);
   expect(fileContentType("REPORT.PDF")).toBe("application/pdf");
   expect(fileContentType("clip.m4a")).toBe("audio/mp4");
+  expect(fileContentType("voice.OPUS")).toBe("audio/ogg");
   expect(fileContentType("unknown.bin")).toBe("application/octet-stream");
 });
