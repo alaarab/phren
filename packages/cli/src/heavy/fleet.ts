@@ -16,14 +16,15 @@ function derivedBudget(totalBytes: number) {
   return { ...budget, workers: empty(workerCap({}, budget.workers, false)), heavy: empty(budget.heavySlots), overBudget: undefined };
 }
 
-export function fleetRows(computers: ComputerReport[], config = budgetConfig()): FleetRow[] {
+export function fleetRows(computers: ComputerReport[], config = budgetConfig(), harness = "codex"): FleetRow[] {
   return computers.map(({ name, local, online, enrolled, resources: r }) => {
     const m = machineConfig(name, config);
     const limit = (key: string, fallback: number) => typeof m[key] === "number" && m[key] >= 0 ? m[key] : fallback;
     const row = { name, local, online };
-    if (enrolled === false || m.workers === 0) {
+    const unavailable = r?.usableHarnesses && !r.usableHarnesses.includes(harness);
+    if (enrolled === false || m.workers === 0 || unavailable) {
       const disabled = { slots: 0, running: 0, queued: 0, free: 0 };
-      return { ...row, workers: disabled, heavy: disabled, reason: enrolled === false ? "not enrolled" : "workers disabled" };
+      return { ...row, workers: disabled, heavy: disabled, reason: enrolled === false ? "not enrolled" : unavailable ? `no usable ${harness}` : "workers disabled" };
     }
     if (!online || !r?.cpu || !r.memory) return { ...row, reason: online ? "unknown resources" : "offline" };
     const b = r.budget ?? derivedBudget(r.memory.totalBytes);

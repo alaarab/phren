@@ -810,7 +810,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             const overBudget = pressure ? pressureReason(pressure, readBudget(pressure.totalBytes)) : undefined;
             result = { product: "phren-hook", protocol: PROTOCOL, computer: info.computer, servers: live.map(server => server.session), ...linksBack,
               working: snapshots.reduce((sum, value) => sum + objects(value.panes).filter(pane => pane.agent && pane.agent_status === "working").length, 0),
-              ...(inventory ? { harnesses: inventory.harnesses } : {}), ...(limits ? { usage: capacityRoom(limits, Date.now()) } : {}),
+              ...(launchCheckOff() ? {} : { harnesses: inventory?.harnesses ?? [] }), ...(limits ? { usage: capacityRoom(limits, Date.now()) } : {}),
               ...(overBudget ? { overBudget } : {}) };
             break;
           }
@@ -956,7 +956,9 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             result = await readPeers(fanoutRoutes(url.searchParams.getAll("route"))); break;
           }
           case "/v1/resources": {
-            result = { computer: info.computer, resources: await resources.read() };
+            const [reading, inventory] = await Promise.all([resources.read(), launchCheckOff() ? undefined : harnessInventoryWithin(2_500)]);
+            const usableHarnesses = inventory?.harnesses.filter(h => h.installed && h.usable).map(h => h.source) ?? [];
+            result = { computer: info.computer, resources: { ...reading, ...(launchCheckOff() ? {} : { usableHarnesses }) } };
             if (url.searchParams.get("peers") === "1") result = { ...result as Json, ...await fromPeers("/v1/resources") };
             break;
           }

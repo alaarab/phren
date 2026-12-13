@@ -217,6 +217,19 @@ describe("dispatch receipts and selection", () => {
     await expect(new DispatchService().dispatch(brief)).rejects.toMatchObject({ status: 503, message: "No connected computer has codex quota left right now.", details: { code: "out_of_quota" } });
   });
 
+  it("skips an idle NAS with no harness and a peer with only another CLI", async () => {
+    vi.mocked(hookPeers).mockResolvedValue(["nas", "studio"].map(name => ({
+      name, address: "peer.example", username: "worker", port: 22, hostKey: "unused", server: "default",
+    })));
+    vi.mocked(peerRequest).mockImplementation(async peer => ({
+      product: "phren-hook", protocol: 1, computer: { id: remoteID }, servers: ["default"], working: 0,
+      harnesses: peer.name === "nas" ? [] : [{ source: "claude", installed: true, usable: true }],
+    }));
+    expect(await new DispatchService().dispatch(brief)).toMatchObject({
+      computer: "Laptop", skipped: [{ computer: "nas" }, { computer: "studio" }],
+    });
+  });
+
   it("passes over a computer past its memory or load budget, and holds an agent that names one", async () => {
     const over = "1.2 GB of 31.0 GB memory available, under the 3.0 GB floor";
     const probe = (budget: Record<string, string>) => vi.mocked(peerRequest).mockImplementation(async (peer, route) => route === "/v1/dispatch/capacity"

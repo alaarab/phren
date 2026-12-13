@@ -263,6 +263,12 @@ server. Peers that fail it sit out and are named with their reason in the
 receipt's `skipped` list (and in the error when none is left). Placement
 currently requires Herdr.
 
+Only computers with a usable requested harness qualify when the Hook checks
+launches. `phren heavy status --fleet` shows both pools as zero without usable
+Codex, the harness used for remote fleet jobs. To disable workers on a NAS,
+set `workers: 0` in its local `$XDG_CONFIG_HOME/phren/budget.yaml`
+(default `~/.config/phren/budget.yaml`).
+
 Pass `issue` to the MCP tool or `POST /v1/dispatch` as `"domain/owner/name#N"`
 or `{"repo":"domain/owner/name","number":N}`. The brief includes the issue
 reference and URL and asks the worker to post one summary comment when it

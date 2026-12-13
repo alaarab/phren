@@ -75,6 +75,8 @@ export interface ComputerResources {
   health?: HealthFinding[];
   /** The budget for agent work and its two pools (heavy/budget-status.ts). */
   budget?: AgentBudget;
+  /** Launchable CLI names only. Account details stay on the capacity route. */
+  usableHarnesses?: string[];
 }
 
 /** What the computer is, read once per Hook run: "MacBook Pro", "Apple M1 Max",
