@@ -7,6 +7,17 @@ import { expect, it } from "vitest";
 import { readComputers } from "../computers/read.js";
 import { choose, fleetRows, remoteArgs } from "./fleet.js";
 
+it("offers neither pool on a NAS or a computer without the requested CLI", async () => {
+  const { computers } = await readComputers({ request: async () => ({ peers: [
+    { name: "nas", resources: { ...health(12), usableHarnesses: [] } },
+    { name: "studio", resources: { ...health(4), usableHarnesses: ["claude"] } },
+  ] }) });
+  for (const row of fleetRows(computers, {}).slice(1)) {
+    expect(row).toMatchObject({ workers: { slots: 0, free: 0 }, heavy: { slots: 0, free: 0 } });
+  }
+  expect(choose(fleetRows(computers, {}, "claude"), "workers")).toBe("studio");
+});
+
 function health(slots: number) {
   return { budget: { workers: { slots, running: 1, waiting: 0 }, heavy: { slots, running: 0, waiting: 1 },
     minFreeBytes: 2 ** 30, maxLoadPerCore: 1.5 }, cpu: { cores: 4, load1: 3 },

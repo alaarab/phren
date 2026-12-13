@@ -41,7 +41,7 @@ export const DISPATCH_PROMPT_LIMIT = 32768;
 export const PEER_COPILOT_REASON = "Copilot cannot continue on another computer: its harness does not confirm launch-brief arrival. Continue locally or choose another harness.";
 export const DISPATCH_HARNESSES = ["codex", "claude", "opencode", "copilot"] as const;
 const dispatchMetadataSchema = z.object({
-  computer: z.union([z.literal("anywhere"), computerName]).describe("Enrolled computer name, local for this computer, or anywhere for the least busy connected computer."),
+  computer: z.union([z.literal("anywhere"), computerName]).describe("Enrolled computer name, local for this computer, or anywhere for the connected computer with the most free worker slots."),
   project: projectName.describe("Project slug registered on the receiving computer."),
   harness: z.enum(DISPATCH_HARNESSES).describe("Agent harness on the receiving computer."),
   model: text(200).optional().describe("Explicit model, otherwise the remote harness default."),
@@ -935,7 +935,7 @@ async function readDispatchStatus(): Promise<Receipt[]> {
  * `outside` is a peer in another set, which a conductor does not dispatch to. */
 type Room = { source: string; account?: string; leftPercent?: number; exhausted?: boolean; until?: string; fiveHour?: WindowRoom; week?: WindowRoom };
 const windowRoom = z.object({ leftPercent: z.number().min(0).max(100).optional(), resetsAt: z.string().max(40).optional() }).passthrough().optional();
-async function capacity(host: DispatchHost, caller?: string): Promise<{ working: number; computerId: string; harnesses?: HarnessInventory["harnesses"]; usage?: Room[]; outside?: true; overBudget?: string }> {
+async function capacity(host: DispatchHost, caller?: string): Promise<{ working: number; freeWorkers?: number; computerId: string; harnesses?: HarnessInventory["harnesses"]; usage?: Room[]; outside?: true; overBudget?: string }> {
   const value = await host.request(caller && !host.local ? `/v1/dispatch/capacity?${caller}` : "/v1/dispatch/capacity");
   const result = z.object({ product: z.literal("phren-hook"), protocol: z.literal(PROTOCOL), working: z.number().int().nonnegative(),
     servers: z.array(z.string()), computer: z.object({ id: z.string().uuid() }).passthrough(),
@@ -945,13 +945,19 @@ async function capacity(host: DispatchHost, caller?: string): Promise<{ working:
     // Missing from an older Hook or a slow read: that computer's quota is unknown, so it is never ruled out by it.
     usage: z.array(z.object({ source: z.string(), account: z.string().optional(), leftPercent: z.number().min(0).max(100).optional(),
       exhausted: z.boolean().optional(), until: z.string().max(40).optional(), fiveHour: windowRoom, week: windowRoom }).passthrough()).max(64).optional(),
+    workerSlots: z.number().int().nonnegative().optional(),
+    running: z.number().int().nonnegative().optional(),
+    waiting: z.number().int().nonnegative().optional(),
     knowsCaller: z.boolean().optional(),
     // Missing from an older Hook: its memory and load are unknown, never a reason to pass it over.
     overBudget: z.string().max(500).optional() }).parse(value);
   // This computer places on whichever Herdr server its own Hook runs.
   if (host.local && !result.servers.includes(host.server) && result.servers[0]) host.server = result.servers[0];
   if (!result.servers.includes(host.server)) throw new BridgeError(503, "Herdr is not running on the selected computer. Headless dispatch is not installed yet.");
-  return { working: result.working, computerId: result.computer.id, ...(result.harnesses ? { harnesses: result.harnesses as HarnessInventory["harnesses"] } : {}),
+  // A running ticket may also appear as a working pane. Count that load once.
+  const freeWorkers = result.workerSlots === undefined ? undefined
+    : result.workerSlots - Math.max(result.working, result.running ?? 0) - (result.waiting ?? 0);
+  return { working: result.working, freeWorkers, computerId: result.computer.id, ...(result.harnesses ? { harnesses: result.harnesses as HarnessInventory["harnesses"] } : {}),
     ...(result.usage ? { usage: result.usage } : {}), ...(result.overBudget ? { overBudget: result.overBudget } : {}),
     ...(caller && result.knowsCaller === false ? { outside: true as const } : {}) };
 }
@@ -1312,7 +1318,8 @@ export class DispatchService {
       let remoteComputerID: string | undefined;
       const skipped: Skipped[] = [];
       let incapable = false, spentSeen = false;
-      const pooledOut: string[] = [], overBudget: string[] = [];
+      const pooledOut: string[] = [];
+      let capacityBlocked = false;
       // Pools and roles (account-policy.ts): which Claude account may run this on each computer.
       const projectPools = projectRule(phrenStoreRoot(), data.project);
       const limits = data.harness === "claude" ? await readAccountLimits() : [];
@@ -1343,20 +1350,31 @@ export class DispatchService {
           const refused = poolCheck(item.peer, item);
           if (refused) { pooledOut.push(item.peer.name); skipped.push({ computer: item.peer.name, reason: refused.slice(0, 200) }); }
           // Out of memory or CPU by its own budget: a worker started there would stall it and every agent on it.
-          if (!refused && item.overBudget) { overBudget.push(item.peer.name); skipped.push({ computer: item.peer.name, reason: `over budget: ${item.overBudget}`.slice(0, 200) }); return false; }
+          if (!refused && item.overBudget) { capacityBlocked = true; skipped.push({ computer: item.peer.name, reason: `over budget: ${item.overBudget}`.slice(0, 200) }); return false; }
+          if (!refused && item.freeWorkers !== undefined && item.freeWorkers <= this.inFlight(item.peer.name)) {
+            capacityBlocked = true;
+            skipped.push({ computer: item.peer.name, reason: "no free worker slot" });
+            return false;
+          }
           return !refused;
         });
         skipped.sort((a, b) => a.computer.localeCompare(b.computer));
         // A computer that could only use a last-resort account comes after every computer with another account that fits.
         const lastResort = (name: string) => Number(pooled.get(name)?.lastResort === true);
+        // Older Hooks report only working panes. Prefer confirmed room, then use the old load ordering.
+        const spare = (item: typeof capable[number]) => item.freeWorkers === undefined ? 0 : item.freeWorkers - this.inFlight(item.peer.name);
         const selected = capable
           .sort((a, b) => lastResort(a.peer.name) - lastResort(b.peer.name)
+            || spare(b) - spare(a)
             || a.working + this.inFlight(a.peer.name) - b.working - this.inFlight(b.peer.name) || a.peer.name.localeCompare(b.peer.name))[0];
         peer = selected?.peer;
         remoteComputerID = selected?.computerId;
+        if (!peer && capacityBlocked) {
+          const reasons = skipped.map(item => `${item.computer}: ${item.reason}`).join("; ");
+          throw new BridgeError(503, `No computer has room for ${data.harness}. ${reasons}`, { code: "over_budget", skipped });
+        }
         // Pools ruled some computers out: say so whatever ruled out the rest, with each computer's reason in `skipped`.
         if (!peer && pooledOut.length) throw new BridgeError(409, `No connected computer has a Claude account that may do this work: pools and roles rule out ${pooledOut.join(", ")}${spentSeen || incapable ? ", and the others are out of quota or can't run it" : ""}.`.slice(0, 500), { code: "account_pool", skipped });
-        if (!peer && overBudget.length) throw new BridgeError(503, `Every connected computer that could run this is over its memory or load budget (${overBudget.join(", ")}); try again when one has room.`.slice(0, 500), { code: "over_budget", skipped });
         if (!peer && spentSeen) throw new BridgeError(503, `No connected computer has ${data.harness}${data.harness === "claude" ? ` account ${data.account ?? "default"}` : ""} quota left right now.`, { code: "out_of_quota", skipped });
         if (!peer) throw new BridgeError(503, incapable ? `No enrolled computer with a running Herdr can run ${data.harness}${data.account ? ` account ${data.account}` : ""}.` : "No enrolled computer with a running Herdr is connected.", skipped.length ? { skipped } : undefined);
       } else {

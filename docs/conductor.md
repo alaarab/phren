@@ -255,13 +255,24 @@ hostname, the hostname's first label, its Bonjour name, or `local`) or
 model, label and prompt. The receiving Hook resolves the project's checkout.
 Callers do not pass a checkout path. This computer needs no `hooks.yaml` entry
 and no SSH enrollment: its placement goes through its own Hook's socket, and
-the returns loop reads its workers in process. `anywhere` chooses the least
-busy responding computer, this one included, with names breaking ties. A
+the returns loop reads its workers in process. `anywhere` chooses the computer with the most free worker slots,
+including this one. It skips computers over their memory or load budget and
+subtracts queued workers and launches in progress. Fewer working agents,
+then computer name, break ties. Older Hooks without slot counts rank behind
+confirmed free slots. If none has room, the error lists the skipped computers
+and their reasons. Use `local` with `--idempotency-key`. Keyed dispatches
+run on this computer only and fail if `anywhere` selects a peer. A
 computer whose account for the dispatch (Codex's, or the named Claude home,
 `default` when none) has no quota left sits out; low quota does not. Capacity preflight requires a compatible Hook and the configured Herdr
 server. Peers that fail it sit out and are named with their reason in the
 receipt's `skipped` list (and in the error when none is left). Placement
 currently requires Herdr.
+
+Only computers with a usable requested harness qualify when the Hook checks
+launches. `phren heavy status --fleet` shows both pools as zero without usable
+Codex, the harness used for remote fleet jobs. To disable workers on a NAS,
+set `workers: 0` in its local `$XDG_CONFIG_HOME/phren/budget.yaml`
+(default `~/.config/phren/budget.yaml`).
 
 Pass `issue` to the MCP tool or `POST /v1/dispatch` as `"domain/owner/name#N"`
 or `{"repo":"domain/owner/name","number":N}`. The brief includes the issue

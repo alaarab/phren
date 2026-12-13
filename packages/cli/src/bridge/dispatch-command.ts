@@ -94,7 +94,7 @@ export async function runDispatch(args: string[], fleet?: DispatchInput["fleet"]
   return result.ok === true || result.existing === true ? 0 : 1;
 }
 
-const DISPATCH_USAGE = "Usage: phren dispatch <computer|anywhere|local> <project> --prompt <brief> | --prompt-file <path|-> [--harness codex|claude|opencode|copilot] [--label <label>] [--issue <repo#N>] [--idempotency-key <key>] [--worktree [--branch <name>]] [--model <model>] [--effort minimal|low|medium|high|xhigh|max] [--account <id>] [--permission-mode supervised|auto-edits|auto|full-access] [explicit parent flags]";
+const DISPATCH_USAGE = "Usage: phren dispatch <computer|anywhere|local> <project> --prompt <brief> | --prompt-file <path|-> [--harness codex|claude|opencode|copilot] [--label <label>] [--issue <repo#N>] [--idempotency-key <key>] [--worktree [--branch <name>]] [--model <model>] [--effort minimal|low|medium|high|xhigh|max] [--account <id>] [--permission-mode supervised|auto-edits|auto|full-access] [explicit parent flags]\nKeyed dispatches (--idempotency-key) run on this computer only. Use local.";
 
 /** The brief limit shared with dispatchSchema. */
 export const PROMPT_LIMIT = DISPATCH_PROMPT_LIMIT;
