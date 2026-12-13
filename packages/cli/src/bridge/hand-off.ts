@@ -199,6 +199,7 @@ export async function moveSession(input: unknown, options: { waitMs?: number; po
 
 /** One live agent pane, on this computer or an enrolled one. */
 export interface LiveSession {
+  dispatch?: string; headless?: boolean; session?: string;
   workers?: (LiveWorker & { computer: string })[];
   computer: string; local: boolean; project?: string; label?: string; title?: string; agent?: string;
   status?: string; role?: string; branch?: string; model?: string; target?: Target;
@@ -254,7 +255,7 @@ export function claudeMoveAccounts(answer: Json): Array<{ id: string; email?: st
 function sessionsFrom(overview: Json, computer: string, local: boolean, now = Date.now()): LiveSession[] {
   const sessions: LiveSession[] = [];
   for (const group of objects(overview.groups)) for (const tab of objects(group.children)) {
-    if (typeof tab.agent !== "string") continue;
+    if (typeof tab.agent !== "string" || !tab.agent) continue;
     // A worker opened as a tab in the conductor's workspace is named by its
     // tab (Herdr's bare tab numbers do not count), never as the conductor.
     const inConductorWorkspace = tab.role !== "conductor" && objects(group.children).some(other => other.role === "conductor");
@@ -268,7 +269,8 @@ function sessionsFrom(overview: Json, computer: string, local: boolean, now = Da
       return parsed.success ? [{ ...parsed.data, computer }] : [];
     });
     // A conductor sits in the store, not a project.
-    sessions.push({ computer, local, ...(workers.length ? { workers } : {}), project: tab.role === "conductor" ? undefined : text(paneProject(cwd)), label: text(label),
+    sessions.push({ computer, local, ...(workers.length ? { workers } : {}), project: tab.role === "conductor" ? undefined : text(tab.project) ?? text(paneProject(cwd)), label: text(label) ?? (tab.headless ? text(tab.label) : undefined),
+      ...(tab.headless ? { headless: true, session: text(tab.session) } : {}), ...(text(tab.dispatch) ? { dispatch: text(tab.dispatch) } : {}),
       title: text(tab.title), agent: tab.agent, status: text(tab.agentStatus), role: text(tab.role),
       branch: text(tab.branch), model: text(tab.model), ...(typeof object(tab.account).id === "string" ? { account: String(object(tab.account).id) } : {}), ...(target.success ? { target: target.data } : {}),
       ...(typeof tab.backgroundTasks === "number" && tab.backgroundTasks > 0 ? { backgroundTasks: tab.backgroundTasks } : {}),
@@ -318,18 +320,18 @@ export interface LiveSessions {
 export async function listLiveSessions(options: { store?: string | null } = {}): Promise<LiveSessions> {
   const health = await hookRequest("/v1/health");
   const here = typeof object(health.computer).name === "string" ? String(object(health.computer).name) : "this computer";
-  const [overview, localUsage] = await Promise.all([hookRequest("/v1/workspaces"), hookRequest(CLAUDE_USAGE_ROUTE, undefined, undefined, 10_000).catch(() => undefined)]);
+  const [overview, localUsage] = await Promise.all([hookRequest("/v1/workspaces?fleet=1"), hookRequest(CLAUDE_USAGE_ROUTE, undefined, undefined, 10_000).catch(() => undefined)]);
   const sessions = sessionsFrom(overview, here, true);
   const claudeAccounts: ClaudeAccountRoom[] = localUsage ? claudeAccountRooms(localUsage, here) : [];
   // Through the Hook, which knows which peers are off: a process of its own would wait out each one's SSH timeout.
-  const { peers, peerError, ask } = await peersThroughHook(["/v1/workspaces", "/v1/health", CLAUDE_USAGE_ROUTE]);
+  const { peers, peerError, ask } = await peersThroughHook(["/v1/workspaces?fleet=1", "/v1/health", CLAUDE_USAGE_ROUTE]);
   const unreachable: LiveSessions["unreachable"] = [];
   // Names each peer answers to (its hostname, Bonjour name), so a computer
   // registered under another of its names is not reported as unlinked.
   const peerNames = new Map<string, string[]>();
   await Promise.all(peers.map(async peer => {
     try {
-      const [overview, health, usage] = await Promise.all([ask(peer, "/v1/workspaces"), ask(peer, "/v1/health").catch(() => ({})),
+      const [overview, health, usage] = await Promise.all([ask(peer, "/v1/workspaces?fleet=1"), ask(peer, "/v1/health").catch(() => ({})),
         ask(peer, CLAUDE_USAGE_ROUTE).catch(() => undefined)]);
       sessions.push(...sessionsFrom(overview, peer.name, false));
       if (usage) claudeAccounts.push(...claudeAccountRooms(usage, peer.name));

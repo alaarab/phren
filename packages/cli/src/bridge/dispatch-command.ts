@@ -1,3 +1,4 @@
+import { stopSession } from "./session-stop.js";
 import { findPhrenPath } from "../phren-paths.js";
 import { phrenStoreRoot } from "./transcripts.js";
 import { resolveDispatchIssue } from "./dispatch-issue.js";
@@ -79,6 +80,12 @@ export async function runDispatch(args: string[], fleet?: DispatchInput["fleet"]
     const seconds = values.timeout === undefined ? undefined : Number(values.timeout);
     if (seconds !== undefined && (!Number.isFinite(seconds) || seconds < 0)) throw new Error("--timeout is a non-negative number of seconds.");
     return waitForDispatch(positionals[0], { timeoutMs: seconds === undefined ? undefined : seconds * 1000 });
+  }
+  if (args[0] === "stop") {
+    const { values } = parseArgs({ args: args.slice(1), options: { session: { type: "string" }, dispatch: { type: "string" } } });
+    const result = await stopSession(values);
+    console.log(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
   }
   if (args[0] === "close") {
     const result = await hookRequest("/v1/dispatch/cancel", closeRequestFromArgs(args.slice(1)));

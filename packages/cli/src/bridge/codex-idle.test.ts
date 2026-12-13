@@ -42,7 +42,7 @@ it("uses live Codex rollout events for idleFor during a two-hour turn and keeps 
       journal: { record: async () => {} } as never, tabActivity, contextUsage: { read: async () => new Map() } as never });
     const live = async () => {
       const overview = await read("default", snapshot, false);
-      vi.mocked(hookRequest).mockImplementation(async route => route === "/v1/workspaces" ? overview : {});
+      vi.mocked(hookRequest).mockImplementation(async route => route === "/v1/workspaces?fleet=1" ? overview : {});
       return (await listLiveSessions({ store: null })).sessions.find(row => row.target?.pane === pane.pane_id);
     };
     expect(await live()).toMatchObject({ status: "working", idleFor: 40 });
