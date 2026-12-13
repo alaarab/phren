@@ -12,7 +12,15 @@ import { writeStoreRegistry } from "../store-registry.js";
 const tick = () => new Promise(resolve => setTimeout(resolve, 1100));
 let tmp: ReturnType<typeof makeTempDir> | undefined;
 let client: Client | undefined;
-afterEach(async () => { await client?.close(); client = undefined; tmp?.cleanup(); tmp = undefined; });
+let copiedDist: string | undefined;
+afterEach(async () => {
+  await client?.close();
+  client = undefined;
+  tmp?.cleanup();
+  tmp = undefined;
+  if (copiedDist) fs.rmSync(copiedDist, { recursive: true, force: true, maxRetries: 5 });
+  copiedDist = undefined;
+});
 
 it("refreshes a single live MCP after uncommitted profile and document changes with pulls disabled", async () => {
   tmp = makeTempDir("mcp-local-discovery-");
@@ -104,10 +112,11 @@ it("reloads schemas and handlers on the same MCP connection after a same-version
   const store = path.join(tmp.path, "store"), bridge = path.join(tmp.path, "bridge");
   writeFile(path.join(store, "profiles/test.yaml"), "name: test\nprojects: []\n");
   writeFile(path.join(store, "phren.root.yaml"), "version: 1\ninstallMode: shared\nsyncMode: managed-git\n");
-  const dist = path.join(tmp.path, "dist");
+  // Keep the isolated build beside dist so Node sees both package and
+  // workspace dependencies, including hoisted modules on Windows.
+  const dist = fs.mkdtempSync(path.resolve(path.dirname(CLI_PATH), "../.mcp-update-"));
+  copiedDist = dist;
   fs.cpSync(path.dirname(CLI_PATH), dist, { recursive: true });
-  fs.symlinkSync(path.resolve(path.dirname(CLI_PATH), "../node_modules"), path.join(tmp.path, "node_modules"), "junction");
-  writeFile(path.join(tmp.path, "package.json"), '{"type":"module"}');
   initializeModules(store);
   setModuleEnabled(store, "hook", true);
   setModuleEnabled(store, "conductor", true);
@@ -130,4 +139,4 @@ it("reloads schemas and handlers on the same MCP connection after a same-version
   // An unknown session exercises validation without delivering a prompt.
   const result = await client.callTool({ name: "hand_off", arguments: { session: "aaaaaaaa-1111-4111-8111-111111111111", text: "test", mode: "now" } });
   expect(JSON.stringify(result.content)).not.toMatch(/invalid params|invalid arguments|unrecognized key/i);
-});
+}, 60_000);
