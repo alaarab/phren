@@ -15,12 +15,11 @@ includes signed provenance. [npm provenance documentation](https://docs.npmjs.co
    and `release.yml` for the workflow filename. Leave the environment blank
    while the release job has no environment. In **Allowed actions**, enable
    direct publishing with `npm publish`.
-3. Confirm trusted publishing works for each package on a release with a new
-   version of that package. npm requires the first successful publish within
-   two days of creating each connection. The workflow tries OIDC first and
-   uses the `NPM_TOKEN` repository secret as a fallback.
-4. Delete the fallback with `gh secret delete NPM_TOKEN -R alaarab/phren`, then
-   revoke the token on npmjs.com.
+3. Confirm all three settings before dispatching Release. The job uses GitHub
+   Actions OIDC exclusively. A reused version verifies the install but does
+   not exercise that package's publishing permission.
+4. Only after owner confirmation and a successful OIDC release, remove the
+   `NPM_TOKEN` repository secret and revoke the token on npmjs.com.
 
 [npm trusted publishing documentation](https://docs.npmjs.com/trusted-publishers/)
 
@@ -51,8 +50,9 @@ dependencies, builds, lints, validates docs, and publishes the CLI, agent, and
 code packages in order.
 
 After each publish or reuse of an existing version, the workflow waits up to
-10 minutes for the exact version to resolve on npm. It then performs a clean
-install with lifecycle scripts disabled and checks the installed version.
+10 minutes for the exact version to resolve on npm and retries failed installs
+within that same window. Each attempt uses a fresh directory and cache with
+lifecycle scripts disabled. The workflow checks the installed version.
 The CLI must pass before the agent publishes, and the agent install also
 resolves its exact CLI dependency. All three checks must pass before the
 workflow creates and pushes the `vX.Y.Z` git tag.

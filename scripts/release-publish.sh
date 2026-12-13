@@ -19,7 +19,10 @@ spec="$name@$version"
 
 lookup_release() {
   local found
-  found=$(npm view "$spec" version gitHead --json --prefer-online 2>/dev/null || true)
+  if ! found=$(npm view "$spec" version gitHead --json --prefer-online 2>/dev/null) && [ -z "$found" ]; then
+    echo "::error::npm view failed for $spec without a registry response." >&2
+    return 1
+  fi
   # One lookup for both fields, so a registry error can't pass for missing gitHead.
   FOUND="$found" PACKAGE_VERSION="$version" node -e '
   const text = process.env.FOUND.trim();
@@ -70,23 +73,26 @@ fi
 
 # Verify with public reads, without the publishing credential. Revalidate npm's
 # cached metadata on every attempt so it can see a version that just went live.
-export NODE_AUTH_TOKEN=
 wait_seconds=${NPM_VERIFY_TIMEOUT_SECONDS:-600}
 interval_seconds=${NPM_VERIFY_INTERVAL_SECONDS:-15}
 deadline=$((SECONDS + wait_seconds))
 remaining=$wait_seconds
+wait_for_retry() {
+  remaining=$((deadline - SECONDS))
+  if (( remaining <= 0 )); then
+    echo "::error::$1"
+    exit 1
+  fi
+  sleep "$((remaining < interval_seconds ? remaining : interval_seconds))"
+  remaining=$((deadline - SECONDS))
+}
+
 while true; do
   if resolved=$(npm view "$spec" version --prefer-online --fetch-retries=0 \
     --fetch-timeout="$((remaining > 0 ? remaining * 1000 : 1000))" 2>/dev/null) && [ "$resolved" = "$version" ]; then
     break
   fi
-  remaining=$((deadline - SECONDS))
-  if (( remaining <= 0 )); then
-    echo "::error::$spec did not resolve on npm within ${wait_seconds}s. The publish may be staged for 2FA approval."
-    exit 1
-  fi
-  sleep "$((remaining < interval_seconds ? remaining : interval_seconds))"
-  remaining=$((deadline - SECONDS))
+  wait_for_retry "$spec did not resolve on npm within ${wait_seconds}s. The publish may be staged for 2FA approval."
 done
 
 if "$publish_conflict"; then
@@ -96,13 +102,19 @@ fi
 
 install_dir=$(mktemp -d "${TMPDIR:-/tmp}/phren-npm-verify.XXXXXXXX")
 trap 'rm -rf "$install_dir"' EXIT
-printf '{"private":true}\n' > "$install_dir/package.json"
-if ! (
-  cd "$install_dir" && npm install --no-save --ignore-scripts --no-audit --no-fund --cache "$install_dir/cache" "$spec"
-); then
-  echo "::error::Clean npm install of $spec failed."
-  exit 1
-fi
+# Metadata can reach the registry before the tarball. Never reuse a partial install.
+while true; do
+  attempt=$(mktemp -d "$install_dir/attempt.XXXXXXXX")
+  printf '{"private":true}\n' > "$attempt/package.json"
+  if (
+    cd "$attempt" && npm install --no-save --ignore-scripts --no-audit --no-fund \
+      --prefer-online --fetch-retries=0 --cache "$attempt/cache" "$spec"
+  ); then
+    break
+  fi
+  rm -rf "$attempt"
+  wait_for_retry "Clean npm install of $spec failed."
+done
 node -e '
 const [manifest, expected] = process.argv.slice(1);
 try {
@@ -112,5 +124,5 @@ try {
   require("node:fs").writeSync(2, "::error::Could not verify the installed package version: " + error.message + "\n");
   process.exitCode = 1;
 }
-' "$install_dir/node_modules/$name/package.json" "$version"
+' "$attempt/node_modules/$name/package.json" "$version"
 echo "$publication Verified that $spec resolves and installs from npm." >> "$GITHUB_STEP_SUMMARY"
