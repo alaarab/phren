@@ -150,7 +150,7 @@ export class AccountFailover {
       return;
     }
     const [original, issue] = await Promise.all([this.brief(receipt), readDispatchIssue(receipt.id)]);
-    const block = issue ? `\n\n${issueBriefBlock(issue)}` : "";
+    const block = issue ? `\n\n${await issueBriefBlock(issue)}` : "";
     const originalText = original?.trimEnd();
     const body = block && originalText?.endsWith(block) ? originalText.slice(0, -block.length) : original;
     const prompt = continuationBrief(receipt, body, plan.computer, receipt.computer, PROMPT_LIMIT - block.length);

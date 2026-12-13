@@ -96,7 +96,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     "list_issues",
     {
       title: "◆ phren · issues",
-      description: "List forge issues (GitHub or gitboy) for one or more repositories, or for a project. Defaults to open issues, 50 results (max 200), newest update first. Results include per-repository errors. If every repository fails, the tool returns an error.",
+      description: "List forge issues (GitHub, GitLab or gitboy) for one or more repositories, or for a project. Defaults to open issues, 50 results (max 200), newest update first. Results include per-repository errors. If every repository fails, the tool returns an error.",
       inputSchema: z.object({
         repos: z.array(z.string()).optional().describe("Repository references: owner/name, domain/owner/name, or a URL. Omit to use project, or every project with a resolvable repository."),
         project: projectField,
@@ -151,7 +151,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     async input => {
       try {
         const ref: IssueRef = { repo: await resolveRepo(ctx, input), number: input.number };
-        const issue = await providerFor(ref.repo).get(ref);
+        const issue = await (await providerFor(ref.repo)).get(ref);
         return mcpResponse({ ok: true, message: issueMessage(issue), data: issue });
       } catch (error) {
         return failure(error);
@@ -176,7 +176,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     async input => {
       try {
         const repo = await resolveRepo(ctx, input);
-        const issue = await providerFor(repo).create({
+        const issue = await (await providerFor(repo)).create({
           repo,
           title: input.title,
           ...(input.body !== undefined ? { body: input.body } : {}),
@@ -216,7 +216,7 @@ export function register(server: McpServer, ctx: McpContext): void {
           ...(input.remove_labels?.length ? { removeLabels: input.remove_labels } : {}),
           ...(input.state !== undefined ? { state: input.state } : {}),
         };
-        const issue = await providerFor(ref.repo).edit(ref, edit);
+        const issue = await (await providerFor(ref.repo)).edit(ref, edit);
         return mcpResponse({ ok: true, message: issueMessage(issue), data: issue });
       } catch (error) {
         return failure(error);
@@ -239,7 +239,7 @@ export function register(server: McpServer, ctx: McpContext): void {
         const ref: IssueRef = { repo: await resolveRepo(ctx, input), number: input.number };
         const { computerDisplayName } = await import("../bridge/pair.js");
         const computer = await computerDisplayName();
-        const issue = await providerFor(ref.repo).claim(ref, computer, input.release === true);
+        const issue = await (await providerFor(ref.repo)).claim(ref, computer, input.release === true);
         return mcpResponse({ ok: true, message: issueMessage(issue), data: issue });
       } catch (error) {
         return failure(error);
@@ -260,7 +260,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     async input => {
       try {
         const ref: IssueRef = { repo: await resolveRepo(ctx, input), number: input.number };
-        const result = await providerFor(ref.repo).comment(ref, input.body);
+        const result = await (await providerFor(ref.repo)).comment(ref, input.body);
         return mcpResponse({ ok: true, message: `Commented on ${ref.repo}#${ref.number}: ${result.url}`, data: result });
       } catch (error) {
         return failure(error);
@@ -281,7 +281,7 @@ export function register(server: McpServer, ctx: McpContext): void {
     async input => {
       try {
         const ref: IssueRef = { repo: await resolveRepo(ctx, input), number: input.number };
-        const issue = await providerFor(ref.repo).close(ref, input.comment);
+        const issue = await (await providerFor(ref.repo)).close(ref, input.comment);
         return mcpResponse({ ok: true, message: issueMessage(issue), data: issue });
       } catch (error) {
         return failure(error);

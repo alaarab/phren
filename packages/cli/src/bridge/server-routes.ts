@@ -968,7 +968,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           }
           case "/v1/issues/item": {
             if (!ownerRequest(request, {})) throw new BridgeError(403, "Only the owner reads issues.");
-            result = await issueItemRoute(url); break;
+            result = await issueItemRoute(url, modules.store); break;
           }
           case "/v1/housekeeping": {
             // The newest housekeeping report (docs/housekeeping.md); null before the first pass.
@@ -1245,7 +1245,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           // Owner-only, owner-proof signed once the phone signs (owner-proof.ts). The
           // bodies are the MCP issue tools' schemas (issue-routes.ts).
           if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner changes issues.");
-          result = await issueWriteRoute(url.pathname, data, info.computer.name);
+          result = await issueWriteRoute(url.pathname, data, info.computer.name, modules.store);
         } else if (url.pathname === "/v1/housekeeping/scan") {
           // Owner-only: a fresh inventory (sizes take a while); the answer comes back through the view's revision.
           if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner starts a housekeeping scan.");

@@ -1,16 +1,43 @@
 # Forge issues
 
-Phren's issue layer reads and updates work in GitHub and gitboy repositories. It supports listing, creating, editing, claiming, commenting on, and closing issues. Lists default to open issues and 50 results, with a maximum of 200 results. A list spanning several repositories can return results from reachable repositories alongside typed errors for the others. If every repository fails, the list fails and preserves the repository errors. Gitboy pages by issue number. Phren reads until it has enough matches or reaches five pages of up to 100 issues per repository, then sorts the matches by last update.
+Phren's issue layer reads and updates work in GitHub, GitLab and gitboy repositories. It supports listing, creating, editing, claiming, commenting on, and closing issues. Lists default to open issues and 50 results, with a maximum of 200 results. A list spanning several repositories can return results from reachable repositories alongside typed errors for the others. If every repository fails, the list fails and preserves the repository errors. Gitboy pages by issue number. Phren reads until it has enough matches or reaches five pages of up to 100 issues per repository, then sorts the matches by last update.
 
-Use a repository reference such as `github.com/example/widgets` or a repository URL. To select a project's issue repository explicitly, set `issues: github.com/example/widgets` in its store's `phren.project.yaml`. Otherwise Phren looks at the project's local checkout, using the same search as the code index. A gitboy origin takes precedence. With a GitHub origin, Phren uses a gitboy repository if the checkout has a `gitboy` remote pointing to one. A bare `owner/name` defaults to GitHub. In the project's `issues` setting, it inherits the forge domain from the checkout when available.
+Use a repository reference such as `github.com/example/widgets` or a repository URL. To select a project's issue repository explicitly, set `issues: github.com/example/widgets` in its store's `phren.project.yaml`. Otherwise Phren looks at the project's local checkout, using the same search as the code index. A gitboy origin takes precedence. With a GitHub origin, Phren uses a gitboy repository if the checkout has a `gitboy` remote pointing to one. With a project, a bare `owner/name` inherits the domain of the project's issue repository, including when you use `--issue owner/name#4` in dispatch. This also applies to the CLI, MCP issue tools and Hook issue routes (pass `project` in the query or write body). Without a project or a resolved remote, shorthand defaults to github.com. An explicit domain always wins.
 
 When Phren discovers an accepted store above the working directory, it uses
 the current checkout's Git remotes for that checkout's project. An explicit
 repository reference still takes precedence.
 
+## Supported forges and authentication
+
+GitLab uses REST v4 and supports nested namespaces, for example `gitlab.com/example/subgroup/widgets#4` or `https://gitlab.com/example/subgroup/widgets/-/issues/4`. Use the project's issue number (IID). Set `GITLAB_TOKEN` for gitlab.com. For a self-hosted instance, set `GITLAB_HOST` to its hostname alongside the token. Phren can also read a host-specific Hook credential or the token stored by `glab auth login --hostname code.example.com`. Claiming requires permission to create and delete project labels and assign issues.
+
 GitHub uses the local `gh` sign-in. Fine-grained GitHub tokens need Issues read permission for listing and viewing issues and Issues write permission for changes.
 
 Gitboy uses the Hook's host credentials or the `GITBOY_HOST` and `GITBOY_TOKEN` pair. Give the token `read:issue` for reading, plus `write:issue` for writes and `read:user` for claiming or listing issues assigned to the signed-in user. Label and assignee changes also require repository write access.
+
+## Self-hosted forges
+
+Phren recognizes `github.com`, hosts starting with `gitboy.`, and `gitlab.com` or other hosts starting with `gitlab.`. For other names, add a domain map to `.config/forges.json` in the Phren store. Use lowercase hostnames without a scheme or path. Keep tokens out of this file.
+
+```json
+{
+  "forges": {
+    "code.example.com": "gitlab",
+    "enterprise.example.com": "github",
+    "work.example.com": "gitboy"
+  }
+}
+```
+
+For an unmapped host, Phren tries an anonymous HTTPS request to `/api/v4/version` and caches the result for five minutes. Use the map if the server requires sign-in for that endpoint. An unknown host that fails detection produces an error.
+
+```bash
+phren issue show code.example.com/example/subgroup/widgets#4
+phren issue show owner/name#4 --project widgets
+```
+
+## Claims and checklists
 
 A claim adds `working-on:<computer>` and assigns the signed-in user only if no other computer holds the issue. A competing claim fails with `claimed by <computer>`. To transfer a claim, release it on the holding computer and then claim it on the destination. Release removes that computer's label and keeps the assignee if another computer's claim label appears.
 
@@ -43,4 +70,4 @@ An issue reference (`<ref>`) is `repo#N` (the repository may be `owner/name`, `d
 
 ## Dispatch and the owner Inbox
 
-Pass `--issue github.com/example/widgets#12` to `phren dispatch`. The worker brief asks for one summary comment and a closing reference in any PR. `dispatch_report` attaches PR URLs to the issue. Dispatch returns include the issue reference. A worker keeps its issue binding when moved to another Hook. Use `phren owner-inbox add --issue github.com/example/widgets#12 <title>` for a related owner action.
+Pass `--issue github.com/example/widgets#12` to `phren dispatch`. The worker brief asks for one summary comment and a closing reference in the pull request or merge request. GitLab briefs use `Closes #12` for a merge request in the same project. `dispatch_report` attaches pull request or merge request URLs to the issue. Dispatch returns include the issue reference. A worker keeps its issue binding when moved to another Hook. Use `phren owner-inbox add --issue github.com/example/widgets#12 <title>` for a related owner action.

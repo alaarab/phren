@@ -1,18 +1,22 @@
+import { issueUrl } from "../forge/provider.js";
 import { lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { z } from "zod";
 import { ForgeError, providerFor, type IssueRef } from "../forge/issues.js";
-import { repoParts } from "../forge/repositories.js";
+import { isShorthand, parseRepo, parseRepoForProject, repoParts } from "../forge/repositories.js";
 import { tryFileLock } from "../governance/locks.js";
 import { parseForgeUrl } from "../forge/links.js";
 import { atomic, atomicInPrivateDir, BridgeError, bridgeRoot } from "./protocol.js";
 
 const dispatchId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
 const repoSchema = z.string().max(300).transform((value, ctx) => {
-  try { return repoParts(value).repo; }
+  try {
+    const repo = parseRepo(value);
+    return isShorthand(value) ? value.trim() : repo;
+  }
   catch {
-    ctx.addIssue({ code: "custom", message: "Use a GitHub or gitboy repository." });
+    ctx.addIssue({ code: "custom", message: "Use a GitHub, GitLab or gitboy repository." });
     return z.NEVER;
   }
 });
@@ -26,13 +30,18 @@ export const dispatchIssueSchema = z.union([
   }).pipe(issueRefSchema),
 ]).describe("Forge issue as domain/owner/name#N or {repo, number}.");
 
+export async function resolveDispatchIssue(issue: IssueRef, project: string, store?: string): Promise<IssueRef> {
+  return { ...issue, repo: await parseRepoForProject(issue.repo, project, store) };
+}
+
 export function issueReference(issue: IssueRef): string { return `${issue.repo}#${issue.number}`; }
-export function issueBriefBlock(issue: IssueRef): string {
+export async function issueBriefBlock(issue: IssueRef): Promise<string> {
   const ref = issueReference(issue);
-  const { kind, path: repo } = repoParts(issue.repo);
+  const { kind, path: repo } = await repoParts(issue.repo);
   const closing = kind === "github" ? `PRs say Closes ${repo}#${issue.number}.`
+    : kind === "gitlab" ? `Merge requests against ${issue.repo} say Closes #${issue.number}.`
     : `PRs against ${issue.repo} say Closes #${issue.number}.`;
-  return `Issue: ${ref} (https://${issue.repo}/issues/${issue.number})\nPost ONE summary comment on ${ref} when you finish (comment_issue or phren issue comment).\n${closing}`;
+  return `Issue: ${ref} (${issueUrl(issue.repo, issue.number, kind)})\nPost ONE summary comment on ${ref} when you finish (comment_issue or phren issue comment).\n${closing}`;
 }
 
 function sidecar(id: string): string {
@@ -103,7 +112,7 @@ async function postPullLink(file: string, issue: IssueRef, url: string): Promise
     // reopens it for retry. A lost reply or a restart can leave it pending.
     await atomic(file, JSON.stringify("pending"));
     try {
-      await providerFor(issue.repo).comment(issue, `PR ${url}`);
+      await (await providerFor(issue.repo)).comment(issue, `${url.includes("/-/merge_requests/") ? "MR" : "PR"} ${url}`);
     } catch (error) {
       if (error instanceof ForgeError && error.code !== "unavailable") {
         await unlink(file);

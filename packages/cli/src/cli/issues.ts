@@ -106,7 +106,7 @@ function positiveInteger(text: string, label: string): number {
 export function splitIssueRef(text: string): { repo?: string; number: number } {
   const input = text.trim();
   if (!input) throw new UsageError("An issue reference is required: repo#N, a URL, or #N with --repo or --project.");
-  const url = /^((?:https?:\/\/)?\S+?)\/issues\/(\d+)\/?(?:#\S*)?$/i.exec(input);
+  const url = /^((?:https?:\/\/)?\S+?)(?:\/-)?\/issues\/(\d+)\/?(?:#\S*)?$/i.exec(input);
   if (url) return { repo: url[1], number: positiveInteger(url[2], "The issue number") };
   const hash = /^(.*)#(\d+)$/.exec(input);
   if (hash) {
@@ -265,7 +265,7 @@ async function list(args: ParsedArgs, store: string, profile: string): Promise<n
 async function showIssue(args: ParsedArgs, store: string): Promise<void> {
   only(args.flags, ["--repo", "--project", "--json"]);
   const ref = await resolveIssueRef(singleRef(args.positionals), { repo: one(args.flags, "--repo"), project: one(args.flags, "--project"), store });
-  const issue = await providerFor(ref.repo).get(ref);
+  const issue = await (await providerFor(ref.repo)).get(ref);
   if (has(args.flags, "--json")) json(issue);
   else renderIssue(issue);
 }
@@ -284,7 +284,7 @@ async function create(args: ParsedArgs, store: string): Promise<void> {
   const body = one(args.flags, "--body");
   const checklist = many(args.flags, "--check");
   const labels = many(args.flags, "--label");
-  const issue = await providerFor(repo).create({
+  const issue = await (await providerFor(repo)).create({
     repo,
     title,
     ...(body !== undefined ? { body } : {}),
@@ -307,7 +307,7 @@ async function edit(args: ParsedArgs, store: string): Promise<void> {
   const added = many(args.flags, "--check-add");
   if (done.length || added.length) edit.checklistChanges = { done, added };
   if (!Object.keys(edit).length) throw new UsageError("Pass --title, --body, --check-done or --check-add.");
-  const issue = await providerFor(ref.repo).edit(ref, edit);
+  const issue = await (await providerFor(ref.repo)).edit(ref, edit);
   if (has(args.flags, "--json")) json(issue);
   else renderWrite(issue, "Updated");
 }
@@ -319,7 +319,7 @@ async function claim(args: ParsedArgs, store: string): Promise<void> {
   // The Hook's own name for this computer, loaded only when a claim is made.
   const { computerDisplayName } = await import("../bridge/pair.js");
   const computer = await computerDisplayName();
-  const issue = await providerFor(ref.repo).claim(ref, computer, release);
+  const issue = await (await providerFor(ref.repo)).claim(ref, computer, release);
   if (has(args.flags, "--json")) json(issue);
   else renderWrite(issue, release ? `Released (${computer}):` : `Claimed for ${computer}:`);
 }
@@ -329,7 +329,7 @@ async function comment(args: ParsedArgs, store: string): Promise<void> {
   if (args.positionals.length < 2) throw new UsageError("Comment text is required: phren issue comment <ref> <text>.");
   const text = args.positionals.slice(1).join(" ").trim();
   const ref = await resolveIssueRef(args.positionals[0] ?? "", { repo: one(args.flags, "--repo"), project: one(args.flags, "--project"), store });
-  const result = await providerFor(ref.repo).comment(ref, text);
+  const result = await (await providerFor(ref.repo)).comment(ref, text);
   if (has(args.flags, "--json")) json(result);
   else console.log(`Commented on ${ref.repo}#${ref.number}: ${result.url}`);
 }
@@ -337,7 +337,7 @@ async function comment(args: ParsedArgs, store: string): Promise<void> {
 async function close(args: ParsedArgs, store: string): Promise<void> {
   only(args.flags, ["--repo", "--project", "--comment", "--json"]);
   const ref = await resolveIssueRef(singleRef(args.positionals), { repo: one(args.flags, "--repo"), project: one(args.flags, "--project"), store });
-  const issue = await providerFor(ref.repo).close(ref, one(args.flags, "--comment"));
+  const issue = await (await providerFor(ref.repo)).close(ref, one(args.flags, "--comment"));
   if (has(args.flags, "--json")) json(issue);
   else renderWrite(issue, "Closed");
 }

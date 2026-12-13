@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dispatchInputFromArgs } from "../bridge/dispatch-command.js";
 import { setProjectConfigField } from "../project-config.js";
 import { makeTempDir } from "../test-helpers.js";
 import { listAcross, parseRepo, parseRepoForProject, providerFor, repoForProject } from "./issues.js";
@@ -63,7 +64,7 @@ describe("checklists", () => {
     const before = "Notes\r\n- [ ] Outside\r\n\r\n";
     const after = "\r\n\r\n  - [X] Also outside\r\nEnd  ";
     const body = before + [OPEN, "- [x] Old step", CLOSE].join("\r\n") + after;
-    const provider = githubIssueBodyFixture(body);
+    const provider = await githubIssueBodyFixture(body);
     const ref = { repo: github, number: 1 };
     const initial = await provider.get(ref);
     expect(initial.checklist).toEqual([
@@ -80,7 +81,7 @@ describe("checklists", () => {
   it("ticks handwritten and managed source checkboxes in place, skipping fenced examples", async () => {
     const lines = ["Intro", "~~~markdown", "- [ ] Example", "~~~", "  - [ ] Add tests  ", "",
       OPEN, "- [ ] Ship", CLOSE, "Footer"];
-    const provider = githubIssueBodyFixture(lines.join("\r\n"));
+    const provider = await githubIssueBodyFixture(lines.join("\r\n"));
     const ref = { repo: github, number: 1 };
     const edit = { checklistChanges: { done: [1, 2], added: ["Announce it"] } };
     const updated = await provider.edit(ref, edit);
@@ -100,10 +101,10 @@ describe("checklists", () => {
       const payload = JSON.parse(String(init?.body));
       return Response.json({ ...details, ...payload, index: 2, kind: "issue" });
     });
-    const created = await providerFor(gitboy).create({ repo: gitboy, title: "Widget", body: gitboyBody, checklist: ["Test it"] });
+    const created = await (await providerFor(gitboy)).create({ repo: gitboy, title: "Widget", body: gitboyBody, checklist: ["Test it"] });
     expect(created.body).toBe(gitboyBody + `\n${OPEN}\n- [ ] Test it\n${CLOSE}`);
 
-    const provider = githubIssueBodyFixture(plain);
+    const provider = await githubIssueBodyFixture(plain);
     const ref = { repo: github, number: 1 };
     const first = await provider.edit(ref, { checklist: [{ text: "New step", done: false }] });
     expect(first.body).toBe(plain + `\n\n${OPEN}\n- [ ] New step\n${CLOSE}`);
@@ -116,21 +117,21 @@ describe("checklists", () => {
     const prefix = ["Notes  ", "  ```markdown", OPEN, "- [ ] Example", CLOSE, "  ```", "",
       OPEN, "- [x] Earlier block", CLOSE, "", "Last block below", ""].join("\r\n");
     const suffix = "\r\n\r\nFooter  ";
-    const provider = githubIssueBodyFixture(prefix + [OPEN, "- [ ] Replace", CLOSE].join("\r\n") + suffix);
+    const provider = await githubIssueBodyFixture(prefix + [OPEN, "- [ ] Replace", CLOSE].join("\r\n") + suffix);
     const issue = await provider.edit({ repo: github, number: 1 }, { checklist: [{ text: "New", done: true }] });
     expect(issue.body).toBe(prefix + [OPEN, "- [x] New", CLOSE].join("\r\n") + suffix);
   });
 
   it("appends a block when the only markers appear in a tilde fence", async () => {
     const body = ["~~~markdown", "~~~still code", OPEN, "- [ ] Example  ", CLOSE, "~~~~", "End  "].join("\n");
-    const provider = githubIssueBodyFixture(body);
+    const provider = await githubIssueBodyFixture(body);
     const issue = await provider.edit({ repo: github, number: 1 }, { checklist: [{ text: "New", done: false }] });
     expect(issue.body).toBe(body + `\n\n${OPEN}\n- [ ] New\n${CLOSE}`);
   });
 
   it("keeps a new checklist outside an unclosed fence", async () => {
     const body = ["Intro", "````markdown", "```", OPEN, "- [ ] Example", CLOSE].join("\n");
-    const provider = githubIssueBodyFixture(body);
+    const provider = await githubIssueBodyFixture(body);
     const issue = await provider.edit({ repo: github, number: 1 }, { checklist: [{ text: "New", done: false }] });
     expect(issue.body).toBe(`${OPEN}\n- [ ] New\n${CLOSE}\n\n${body}`);
   });
@@ -280,7 +281,7 @@ describe("claims", () => {
 
   it.each([[gitboy, gitboyClaimFixture], [github, githubClaimFixture]] as const)("refuses another computer’s claim, then permits claiming after release on %s", async (repo, fixture) => {
     fixture();
-    const provider = providerFor(repo);
+    const provider = await providerFor(repo);
     const ref = { repo, number: 1 };
     await expect(provider.claim(ref, "desk")).rejects.toMatchObject({ code: "conflict", message: "claimed by old" });
     await provider.claim(ref, "old", true);
@@ -295,7 +296,7 @@ describe("claims", () => {
 
   it("converges when retrying a gitboy claim after the label write fails", async () => {
     gitboyClaimFixture({ initial: { labels: ["bug"], assignees: [] } })(503);
-    const provider = providerFor(gitboy);
+    const provider = await providerFor(gitboy);
     const ref = { repo: gitboy, number: 1 };
     await expect(provider.claim(ref, "desk")).rejects.toMatchObject({ code: "unavailable" });
     await expect(provider.claim(ref, "desk")).resolves.toMatchObject({ labels: ["bug", "working-on:desk"], assignees: ["alex"] });
@@ -310,7 +311,7 @@ describe("claims", () => {
       onLockCollision: signalCollision,
       beforeAssign: () => collision,
     });
-    const provider = providerFor(gitboy);
+    const provider = await providerFor(gitboy);
     const reads = await Promise.all([provider.get(ref), provider.get(ref)]);
     expect(reads.map(issue => issue.claimedBy)).toEqual([undefined, undefined]);
 
@@ -329,7 +330,7 @@ describe("claims", () => {
 
   it("reads the GitHub winner even after its temporary lock has gone", async () => {
     githubClaimFixture({ initial: { labels: ["bug"], assignees: [] }, releasedLockRace: otherClaim });
-    const provider = providerFor(github);
+    const provider = await providerFor(github);
     const ref = { repo: github, number: 1 };
     await expect(provider.claim(ref, "desk")).rejects.toMatchObject({ code: "conflict", message: "claimed by other" });
     expect(await provider.get(ref)).toMatchObject(otherClaim);
@@ -340,7 +341,7 @@ describe("claims", () => {
       initial: { labels: ["bug"], assignees: [] },
       beforeRead: read => read === 2 ? { ...deskClaim, assignees: ["riley"] } : undefined,
     });
-    const provider = providerFor(gitboy);
+    const provider = await providerFor(gitboy);
     await expect(provider.claim(ref, "desk")).resolves.toMatchObject(deskClaim);
   });
 
@@ -349,7 +350,7 @@ describe("claims", () => {
       initial: { labels: ["bug"], assignees: [] },
       beforeRead: read => read === 2 ? otherClaim : undefined,
     });
-    const provider = providerFor(gitboy);
+    const provider = await providerFor(gitboy);
     await expect(provider.claim(ref, "desk")).rejects.toMatchObject({ code: "conflict", message: "claimed by other" });
     expect(await provider.get(ref)).toMatchObject(otherClaim);
   });
@@ -359,13 +360,13 @@ describe("claims", () => {
     otherClaim,
   ])("leaves a release with no matching claim unchanged ($labels)", async current => {
     gitboyClaimFixture({ initial: current });
-    await expect(providerFor(gitboy).claim(ref, "desk", true)).resolves.toMatchObject(current);
+    await expect((await providerFor(gitboy)).claim(ref, "desk", true)).resolves.toMatchObject(current);
     expect(fetchForge.mock.calls.some(([, request]) => request?.method === "PUT")).toBe(false);
   });
 
   it("retries release when the claimant and the label reappear after the writes", async () => {
     gitboyClaimFixture({ initial: deskClaim, beforeRead: read => read === 2 ? deskClaim : undefined });
-    const provider = providerFor(gitboy);
+    const provider = await providerFor(gitboy);
     const released = { labels: ["bug"], assignees: [] };
     await expect(provider.claim(ref, "desk", true)).resolves.toMatchObject(released);
     await expect(provider.get(ref)).resolves.toMatchObject(released);
@@ -373,7 +374,7 @@ describe("claims", () => {
 
   it("preserves a GitHub claim another computer verified after the initial release read", async () => {
     githubClaimFixture({ initial: deskClaim, afterFirstRead: otherClaim });
-    const provider = providerFor(github);
+    const provider = await providerFor(github);
     const ref = { repo: github, number: 1 };
     await expect(provider.claim(ref, "desk", true)).resolves.toMatchObject(otherClaim);
     await expect(provider.get(ref)).resolves.toMatchObject(otherClaim);
@@ -381,7 +382,7 @@ describe("claims", () => {
 
   it("keeps a Gitboy claim that appears at the release verification read", async () => {
     gitboyClaimFixture({ initial: deskClaim, beforeRead: read => read === 2 ? otherClaim : undefined });
-    const provider = providerFor(gitboy);
+    const provider = await providerFor(gitboy);
     await expect(provider.claim(ref, "desk", true)).resolves.toMatchObject(otherClaim);
     await expect(provider.get(ref)).resolves.toMatchObject(otherClaim);
   });
@@ -395,7 +396,7 @@ describe("listing and errors", () => {
         ? { items: [{ ...details, index: 3, kind: "issue", body: "Meet the MATCH.", labels: [{ name: "bug" }], assignees: [{ username: "alex" }] }], next_cursor: "3" }
         : { items: [{ ...details, index: 4, kind: "pr", body: "Meet the MATCH.", labels: [{ name: "bug" }], assignees: [{ username: "alex" }] }], next_cursor: "4" });
     });
-    const issues = await providerFor(gitboy).list({ repos: [gitboy], assignee: "alex", label: "bug", search: "match", limit: 1 });
+    const issues = await (await providerFor(gitboy)).list({ repos: [gitboy], assignee: "alex", label: "bug", search: "match", limit: 1 });
     expect(issues.map(issue => issue.number)).toEqual([3]);
     expect(fetchForge).toHaveBeenCalledTimes(2);
   });
@@ -412,14 +413,14 @@ describe("listing and errors", () => {
         next_cursor: index > 595 ? String(index) : null,
       });
     });
-    const issues = await providerFor(gitboy).list({ repos: [gitboy], label: "bug", limit: 3 });
+    const issues = await (await providerFor(gitboy)).list({ repos: [gitboy], label: "bug", limit: 3 });
     expect(issues.map(issue => issue.number)).toEqual([597, 600]);
     expect(fetchForge).toHaveBeenCalledTimes(5);
   });
 
   it("refuses to edit a gitboy pull request through the shared issue route", async () => {
     fetchForge.mockResolvedValueOnce(Response.json({ ...details, index: 1, kind: "pr" }));
-    await expect(providerFor(gitboy).edit({ repo: gitboy, number: 1 }, { title: "Changed" })).rejects.toMatchObject({ code: "not-found" });
+    await expect((await providerFor(gitboy)).edit({ repo: gitboy, number: 1 }, { title: "Changed" })).rejects.toMatchObject({ code: "not-found" });
     expect(fetchForge).toHaveBeenCalledTimes(1);
   });
 
@@ -429,7 +430,7 @@ describe("listing and errors", () => {
     fetchForge.mockResolvedValueOnce(Response.json({ message: "fixture-token" }, { status }));
     gh.mockRejectedValueOnce(ghFailure(status));
     for (const repo of [gitboy, github]) {
-      const read = providerFor(repo).get({ repo, number: 1 });
+      const read = (await providerFor(repo)).get({ repo, number: 1 });
       await expect(read).rejects.toMatchObject({ name: "ForgeError", code });
       await expect(read).rejects.not.toThrow("fixture-token");
     }
@@ -437,7 +438,7 @@ describe("listing and errors", () => {
 
   it("recognizes GitHub secondary rate limits reported as HTTP 403", async () => {
     gh.mockRejectedValueOnce(ghFailure(403, "You have exceeded a secondary rate limit."));
-    await expect(providerFor(github).get({ repo: github, number: 1 })).rejects.toMatchObject({ code: "rate-limited" });
+    await expect((await providerFor(github)).get({ repo: github, number: 1 })).rejects.toMatchObject({ code: "rate-limited" });
   });
 
   it("reports a total failure with typed errors, but accepts an empty successful repo", async () => {
@@ -495,9 +496,9 @@ describe("repository resolution", () => {
     expect(parseRepo(input)).toBe(expected);
   });
 
-  it("rejects malformed references and routes only supported forges", () => {
+  it("rejects malformed references and routes only supported forges", async () => {
     expect(() => parseRepo("https://github.com/example")).toThrow("Use owner/name");
-    expect(() => providerFor("gitlab.example/example/widgets")).toThrow("Use a github.com or gitboy repository");
+    await expect(providerFor("unknown.example.com/example/widgets")).rejects.toThrow("Unsupported issue forge");
   });
 
   it("uses a supplied default domain only for a bare owner and name", () => {
@@ -530,6 +531,12 @@ describe("repository resolution", () => {
       expect(await repoForProject(project, store)).toBe("gitboy.example/example/moved");
       git("remote", "remove", "gitboy");
       expect(await repoForProject(project, store)).toBe(github);
+      vi.stubEnv("PHREN_PATH", store);
+      for (const domain of ["gitboy.example.com", "gitlab.com", "github.com"]) {
+        git("remote", "set-url", "origin", `https://${domain}/example/widgets.git`);
+        const input = await dispatchInputFromArgs(["local", project, "--prompt", "Example", "--issue", "owner/name#4"]);
+        expect(input.issue).toEqual({ repo: `${domain}/owner/name`, number: 4 });
+      }
       git("remote", "remove", "origin");
       expect(await repoForProject(project, store)).toBeUndefined();
       expect(await parseRepoForProject("example/widgets", project, store)).toBe(github);
@@ -542,7 +549,7 @@ describe("repository resolution", () => {
 describe("gitboy without a token", () => {
   it("names the exact command that connects the host", async () => {
     vi.stubEnv("GITBOY_TOKEN", "");
-    const failure = await providerFor(gitboy).get({ repo: gitboy, number: 1 }).catch((error: unknown) => error as Error & { code?: string });
+    const failure = await (await providerFor(gitboy)).get({ repo: gitboy, number: 1 }).catch((error: unknown) => error as Error & { code?: string });
     expect(failure).toMatchObject({ code: "auth" });
     expect((failure as Error).message).toBe("No gitboy token for gitboy.example on this computer. Run phren bridge git-host set gitboy.example gitboy "
       + "and paste a gitboy access token (it is read from stdin), or connect the host from the desktop's Changes pane.");
