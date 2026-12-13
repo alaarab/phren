@@ -455,7 +455,10 @@ nothing to that checkout.
   from `~/.local/state/opencode/service.json` (OpenCode's file, read only);
   nothing about the service is written to the registry above;
   `<bridge>/conductor.yaml` holds standing grants and `<bridge>/hooks.yaml`
-  holds the verified peer directory.
+  holds the verified peer directory until migration. After migration,
+  `<bridge>/computer-store` points to the private store whose synced
+  `computers.yaml` holds names, aliases, connection details, public host
+  keys and removed pins.
 
 A Code note ("Remember this about …") writes a finding linked to that function or type to the selected store before
 optional agent delivery. Browsing the index itself does not edit source files.

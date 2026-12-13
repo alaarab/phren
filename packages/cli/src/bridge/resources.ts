@@ -1,3 +1,4 @@
+import { cpuUtilization } from "../heavy/cpu.js";
 import { readdir, readFile, statfs } from "node:fs/promises";
 import { cpus, loadavg, totalmem, uptime } from "node:os";
 import path from "node:path";
@@ -56,7 +57,7 @@ export interface ComputerResources {
   collectedAt: string;
   platform: string;
   uptimeSeconds: number;
-  cpu: { cores: number; load1: number; load5: number; load15: number; loadPerCore: number };
+  cpu: { cores: number; load1: number; load5: number; load15: number; loadPerCore: number; utilization?: number };
   memory: {
     totalBytes: number; availablePercent?: number; pressure?: "normal" | "warn" | "critical"; swapUsedBytes?: number;
     swapTotalBytes?: number;
@@ -325,7 +326,7 @@ export function parseMeminfo(text: string): ComputerResources["memory"] {
 
 /** Gauge fill and warnings from the numbers. */
 export function assess(value: Omit<ComputerResources, "pressure" | "level" | "warnings">): Pick<ComputerResources, "pressure" | "level" | "warnings"> {
-  const cpu = Math.min(1, value.cpu.loadPerCore / 2);
+  const cpu = value.cpu.utilization ?? Math.min(1, value.cpu.loadPerCore / 2);
   const memory = value.memory.pressure === "critical" ? 1
     : Math.max(value.memory.pressure === "warn" ? 0.75 : 0, value.memory.availablePercent === undefined ? 0 : 1 - value.memory.availablePercent / 100);
   const free = value.disk?.freeBytes, total = value.disk?.totalBytes;
@@ -334,7 +335,7 @@ export function assess(value: Omit<ComputerResources, "pressure" | "level" | "wa
     : free >= 50 * GB ? 0.5 * (1 - free / total) : Math.min(1, 0.5 + (50 * GB - free) / (80 * GB));
   const round = (n: number) => Math.round(Math.max(0, n) * 100) / 100;
   const warnings: ComputerResources["warnings"] = [];
-  if (value.cpu.loadPerCore > 2) warnings.push("load-high");
+  if (value.cpu.utilization === undefined && value.cpu.loadPerCore > 2) warnings.push("load-high");
   if (value.memory.pressure === "critical" || (value.memory.availablePercent ?? 100) < 5) warnings.push("memory-low");
   if (free !== undefined && free < LOW_DISK_BYTES) warnings.push("disk-low");
   if (value.battery && !value.battery.onAC && value.battery.percent < 15) warnings.push("battery-low");
@@ -475,7 +476,7 @@ export async function collectResources(deps: ResourceDeps): Promise<ComputerReso
   const cores = cpus().length || 1;
   const platform = deps.platform;
   const registry = deps.jobs ?? new JobRegistry();
-  const [memory, disk, battery, rows, registered, hardware] = await Promise.all([
+  const [memory, disk, battery, rows, registered, hardware, utilization] = await Promise.all([
     readMemory(platform),
     statfs(deps.home()).then(info => ({ path: "~", totalBytes: info.blocks * info.bsize, freeBytes: info.bavail * info.bsize })).catch(() => undefined),
     platform === "darwin" ? run("/usr/bin/pmset", ["-g", "batt"]).then(parsePmset).catch(() => undefined)
@@ -483,6 +484,7 @@ export async function collectResources(deps: ResourceDeps): Promise<ComputerReso
     deps.processes().catch(() => [] as ProcessRow[]),
     registry.list().catch(() => [] as TrackedJob[]),
     (deps.hardware ?? (() => computerHardware(platform)))().catch(() => undefined),
+    cpuUtilization(platform),
   ]);
   // Pane pids cost one terminal call per pane: only when there is a job to name.
   const preliminary = heavyProcesses(rows, new Map(), registered);
@@ -493,11 +495,11 @@ export async function collectResources(deps: ResourceDeps): Promise<ComputerReso
   const round = (n: number) => Math.round(n * 100) / 100;
   const value = {
     collectedAt: new Date(deps.now()).toISOString(), platform, uptimeSeconds: Math.round(uptime()),
-    cpu: { cores, load1: round(one), load5: round(five), load15: round(fifteen), loadPerCore: round(one / cores) },
+    cpu: { cores, load1: round(one), load5: round(five), load15: round(fifteen), loadPerCore: round(one / cores), ...(utilization !== undefined ? { utilization } : {}) },
     memory, ...(disk ? { disk } : {}), ...(battery ? { battery } : {}), ...(hardware ? { hardware } : {}),
     heavy: owners.size || jobs.length ? heavyProcesses(rows, owners, jobs) : preliminary,
   };
-  const pressureNow: Pressure = { totalBytes: memory.totalBytes, load1: one, cores,
+  const pressureNow: Pressure = { totalBytes: memory.totalBytes, load1: one, cores, utilization,
     ...(memory.availablePercent !== undefined ? { availableBytes: Math.round(memory.totalBytes * memory.availablePercent / 100) } : {}) };
   const budget = deps.budget ? (() => { try { return deps.budget!(pressureNow); } catch { return undefined; } })() : undefined;
   const result: ComputerResources = { ...value, ...assess(value), ...(budget ? { budget } : {}) };

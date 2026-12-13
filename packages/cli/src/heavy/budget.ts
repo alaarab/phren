@@ -1,3 +1,4 @@
+import { cpuUtilization, placementLimit } from "./cpu.js";
 import * as fs from "node:fs";
 import { hostname, cpus, freemem, homedir, loadavg, totalmem } from "node:os";
 import * as path from "node:path";
@@ -6,7 +7,7 @@ import * as yaml from "js-yaml";
 const GB = 1024 ** 3;
 
 /** What this computer can take right now. */
-export interface Pressure { totalBytes: number; availableBytes?: number; load1: number; cores: number }
+export interface Pressure { totalBytes: number; availableBytes?: number; load1: number; cores: number; utilization?: number }
 
 /**
  * The per-machine budget for agent work. Measured on a 31 GB Linux box
@@ -62,10 +63,10 @@ export function readBudgetSettings(totalBytes: number, env: NodeJS.ProcessEnv = 
 /** Memory comes from the resources gauge's reader (bridge/resources.ts), so the budget and the Hook's gauge agree. */
 export async function readPressure(platform: NodeJS.Platform = process.platform): Promise<Pressure> {
   const { readMemory } = await import("../bridge/resources.js");
-  const memory = await readMemory(platform).catch(() => ({ totalBytes: totalmem(), availablePercent: undefined }));
+  const [utilization, memory] = await Promise.all([cpuUtilization(platform), readMemory(platform).catch(() => ({ totalBytes: totalmem(), availablePercent: undefined }))]);
   const totalBytes = memory.totalBytes || totalmem();
   return { totalBytes, availableBytes: memory.availablePercent === undefined ? freemem() : Math.round(totalBytes * memory.availablePercent / 100),
-    load1: loadavg()[0], cores: cpus().length || 1 };
+    utilization, load1: loadavg()[0], cores: cpus().length || 1 };
 }
 
 const gb = (bytes: number) => `${(bytes / GB).toFixed(1)} GB`;
@@ -76,8 +77,9 @@ export function pressureReason(pressure: Pressure, budget: Budget): string | und
   if (pressure.availableBytes !== undefined && pressure.availableBytes < budget.minFreeBytes) {
     reasons.push(`${gb(pressure.availableBytes)} of ${gb(pressure.totalBytes)} memory available, under the ${gb(budget.minFreeBytes)} floor`);
   }
-  const perCore = pressure.load1 / pressure.cores;
-  if (perCore > budget.maxLoadPerCore) reasons.push(`load ${pressure.load1.toFixed(1)} on ${pressure.cores} cores, over ${budget.maxLoadPerCore} per core`);
+  const perCore = pressure.utilization ?? pressure.load1 / pressure.cores;
+  const limit = placementLimit(budget.maxLoadPerCore, pressure.utilization);
+  if (perCore > limit) reasons.push(pressure.utilization !== undefined ? `CPU utilization ${Math.round(perCore * 100)}% over ${limit * 100}%` : `load ${pressure.load1.toFixed(1)} on ${pressure.cores} cores, over ${budget.maxLoadPerCore} per core`);
   return reasons.length ? reasons.join("; ") : undefined;
 }
 

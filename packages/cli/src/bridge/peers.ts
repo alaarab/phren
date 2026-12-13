@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { startProbe } from "./probe-processes.js";
-import { lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { localHostKeyLine } from "./host-key.js";
+import { localNames } from "./computer-names.js";
+import { mkdir, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Duplex } from "node:stream";
 import { dump, load } from "js-yaml";
@@ -23,9 +25,116 @@ const peerSchema = z.object({
   hostKey: z.string().transform(publicComputerKey),
   server: serverName.default("default"),
 }).strict();
-export type HookPeer = z.infer<typeof peerSchema>;
+const registrySchema = z.object({
+  version: z.literal(1),
+  computers: z.array(peerSchema.extend({ aliases: z.array(computerName).optional() })).max(33),
+  removed: z.array(z.string().transform(publicComputerKey)),
+}).strict();
+type Registry = z.infer<typeof registrySchema>;
+export type HookPeer = Registry["computers"][number];
 
+const names = (peer: HookPeer) => [peer.name, ...(peer.aliases ?? [])];
+const matches = (peer: HookPeer, name: string) => names(peer).some(n => n.toLowerCase() === name.toLowerCase());
+const registryFile = (store: string) => path.join(store, "computers.yaml");
+const pointer = (root: string) => path.join(root, "computer-store");
+
+async function selectedStore(root: string) {
+  return readFile(pointer(root), "utf8").catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return undefined;
+  });
+}
+
+async function registry(store: string): Promise<Registry> {
+  const file = registryFile(store);
+  const info = await lstat(file);
+  if (!info.isFile() || info.size > 262144) throw new BridgeError(409, "Invalid computers.yaml file.");
+  const data = registrySchema.parse(load(await readFile(file, "utf8")));
+  const seen = new Set(data.removed);
+  for (const peer of data.computers) {
+    if (seen.has(peer.hostKey) || names(peer).some(name => data.computers.some(other => other !== peer && matches(other, name)))) {
+      throw new BridgeError(409, "Conflicting computer names or pins in computers.yaml.");
+    }
+    seen.add(peer.hostKey);
+  }
+  return data;
+}
+
+function mergePeer(data: Registry, peer: HookPeer, migrating: boolean) {
+  if (migrating && data.removed.includes(peer.hostKey)) return false;
+  const same = data.computers.find(other => other.hostKey === peer.hostKey);
+  const clash = data.computers.find(other => other !== same && (matches(other, peer.name) ||
+    (other.address === peer.address && other.port === peer.port && other.server === peer.server)));
+  if (clash || (same && (peer.username !== same.username || peer.server !== same.server || peer.port !== same.port))) {
+    throw new BridgeError(409, "Conflicting computer registration. Check the pin and connection details before migrating.");
+  }
+  if (same) {
+    if (!names(same).includes(peer.name)) (same.aliases ??= []).push(peer.name);
+    return false;
+  }
+  data.removed = data.removed.filter(key => key !== peer.hostKey);
+  data.computers.push(peer);
+  return true;
+}
+
+async function saveRegistry(store: string, data: Registry) {
+  await atomic(registryFile(store), dump(registrySchema.parse(data), { lineWidth: -1 }));
+}
+
+/** Explicitly select the owner's private store. Never trust a registry discovered in a checkout. */
+export async function migratePeers(store: string, root = bridgeRoot()) {
+  if (path.resolve(root) === path.resolve(store)) throw new BridgeError(409, "Use a separate store and Hook directory.");
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  await lockedHooksYaml(root, async () => {
+    if (await selectedStore(root)) return;
+    const peers = await legacyPeers(root).catch(error => {
+      if (error instanceof BridgeError && error.details?.hooksYaml === "missing") return [];
+      throw error;
+    });
+    await lockedHooksYaml(store, async () => {
+      const data = await registry(store).catch((error): Registry => {
+        if (error.code !== "ENOENT") throw error;
+        return { version: 1, computers: [], removed: [] };
+      });
+      for (const peer of peers) mergePeer(data, peer, true);
+      await saveRegistry(store, data);
+      await atomic(pointer(root), path.resolve(store));
+    });
+  });
+}
+
+export async function removePeer(name: string, root = bridgeRoot()) {
+  const store = await selectedStore(root);
+  if (!store) throw new BridgeError(409, "Run phren bridge migrate-computers first.");
+  await lockedHooksYaml(store, async () => {
+    const data = await registry(store);
+    const peer = data.computers.find(row => matches(row, name));
+    if (!peer) throw new BridgeError(404, "Unknown computer.");
+    data.computers.splice(data.computers.indexOf(peer), 1);
+    data.removed.push(peer.hostKey);
+    await saveRegistry(store, data);
+  });
+}
+
+let localPin: Promise<string | undefined> | undefined;
 export async function hookPeers(root = bridgeRoot()): Promise<HookPeer[]> {
+  return (await directory(root)).peers;
+}
+
+interface Directory { peers: HookPeer[]; registryNames?: string[]; peerError?: string }
+
+async function directory(root: string): Promise<Directory> {
+  const store = await selectedStore(root);
+  if (!store) return { peers: await legacyPeers(root) };
+  const data = await registry(store);
+  const pin = await (localPin ??= localHostKeyLine().then(line => line && publicComputerKey(line)));
+  const local = localNames().map(name => name.toLowerCase());
+  const self = data.computers.find(peer => pin ? peer.hostKey === pin :
+    [...names(peer), peer.address].some(name => local.includes(name.toLowerCase())));
+  return { peers: data.computers.filter(peer => peer !== self), registryNames: self ? names(self) : [] };
+}
+
+async function legacyPeers(root = bridgeRoot()): Promise<HookPeer[]> {
   const file = path.join(root, "hooks.yaml");
   const info = await lstat(file).catch(error => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -45,7 +154,16 @@ export async function hookPeers(root = bridgeRoot()): Promise<HookPeer[]> {
  */
 export async function addHookPeer(input: unknown, root = bridgeRoot()): Promise<{ added: boolean; peer: HookPeer }> {
   const peer = peerSchema.parse(input);
-  return lockedHooksYaml(root, () => addHookPeerNow(peer, root));
+  return lockedHooksYaml(root, async () => {
+    const store = await selectedStore(root);
+    if (!store) return addHookPeerNow(peer, root);
+    return lockedHooksYaml(store, async () => {
+      const data = await registry(store);
+      const added = mergePeer(data, peer, false);
+      await saveRegistry(store, data);
+      return { added, peer };
+    });
+  });
 }
 
 /** One hooks.yaml change at a time, in this process and across processes, so
@@ -88,8 +206,8 @@ async function addHookPeerNow(peer: HookPeer, root: string): Promise<{ added: bo
  * peers; a broken one is logged and returned as `peerError` so the response
  * can say why remote agents are missing instead of hiding them.
  */
-export async function optionalHookPeers(root = bridgeRoot()): Promise<{ peers: HookPeer[]; peerError?: string }> {
-  try { return { peers: await hookPeers(root) }; } catch (error) {
+export async function optionalHookPeers(root = bridgeRoot()): Promise<Directory> {
+  try { return await directory(root); } catch (error) {
     if (error instanceof BridgeError && error.details?.hooksYaml === "missing") return { peers: [] };
     const peerError = hooksYamlError(error);
     // Polled routes call this often; log each distinct problem once.

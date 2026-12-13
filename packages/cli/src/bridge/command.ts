@@ -1,3 +1,5 @@
+import { defaultPhrenPath } from "../phren-paths.js";
+import { migratePeers, removePeer } from "./peers.js";
 import { readFile } from "node:fs/promises";
 import { serve } from "./server.js";
 import { dispatch, health } from "./transport.js";
@@ -30,6 +32,13 @@ const LINK_USAGE = "Usage: phren bridge link <ssh-host> [--name <its name here>]
 
 export async function runBridge(args: string[], version: string): Promise<number> {
   switch (args[0]) {
+    case "migrate-computers":
+      await migratePeers(defaultPhrenPath());
+      break;
+    case "remove-computer":
+      if (args.length !== 2) throw new Error("Usage: phren bridge remove-computer <name>");
+      await removePeer(args[1]);
+      break;
     case "enroll-computer": {
       if (args.length === 2) console.log(await enrollComputer(args[1]));
       else if (args.length === 4 && args[2] === "--accept") {
@@ -266,7 +275,7 @@ export async function runBridge(args: string[], version: string): Promise<number
       if (push.warning) console.error(`warning: ${push.warning}`);
       break;
     }
-    default: throw new Error("Usage: phren bridge <install|status|busy|doctor|usage|update|rollback|uninstall|enroll-computer|accounts|discover|link|fanouts archive|git-host|git-credential|speech-key set|speech-voice|speech-model|speech-region>");
+    default: throw new Error("Usage: phren bridge <install|status|busy|doctor|usage|update|rollback|uninstall|migrate-computers|remove-computer|enroll-computer|accounts|discover|link|fanouts archive|git-host|git-credential|speech-key set|speech-voice|speech-model|speech-region>");
   }
   return 0;
 }

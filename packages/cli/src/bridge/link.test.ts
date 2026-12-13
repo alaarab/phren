@@ -55,3 +55,23 @@ it.skipIf(process.platform === "win32")("keeps every peer when links run at once
   await pending;
   expect((await hookPeers(root)).map(p => p.name)).toHaveLength(5);
 });
+
+it.skipIf(process.platform === "win32")("shares migrated pins and aliases and prevents stale imports after removal", async () => {
+  const { migratePeers, removePeer } = await import("./peers.js");
+  const { mkdir } = await import("node:fs/promises");
+  const store = path.join(root, "store");
+  await mkdir(store);
+  const roots = ["Studio", "Work", "Old"].map(name => path.join(root, name));
+  for (const dir of roots) {
+    await mkdir(dir);
+    await addHookPeer({ name: path.basename(dir), address: "studio.local", username: "user", hostKey: key }, dir);
+  }
+  await migratePeers(store, roots[0]);
+  await migratePeers(store, roots[1]);
+  expect(await hookPeers(roots[0])).toMatchObject([{ name: "Studio", aliases: ["Work"], hostKey: key }]);
+  const { linkedComputer } = await import("./computer-identity.js");
+  expect(await linkedComputer("WORK", roots[1])).toEqual({ peer: "Studio" });
+  await removePeer("work", roots[0]);
+  await migratePeers(store, roots[2]);
+  expect(await hookPeers(roots[1])).toEqual([]);
+});

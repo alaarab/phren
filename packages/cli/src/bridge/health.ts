@@ -249,7 +249,7 @@ export async function listsCaller(caller: { name?: string; hostKey?: string }): 
   let key: string | undefined;
   try { key = caller.hostKey ? publicComputerKey(caller.hostKey) : undefined; } catch { key = undefined; }
   const knowsCaller = peers.some(peer => (key !== undefined && peer.hostKey === key)
-    || (name !== undefined && (short(peer.name) === name || short(peer.address) === name)));
+    || (name !== undefined && ([peer.name, peer.address, ...(peer.aliases ?? [])].some(alias => short(alias) === name))));
   return { computers: peers.map(peer => peer.name), knowsCaller };
 }
 
