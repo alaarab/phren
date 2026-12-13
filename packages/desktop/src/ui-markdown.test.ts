@@ -237,3 +237,10 @@ describe("text that is hostile to read", () => {
     expect(performance.now() - started).toBeLessThan(BUDGET_MS);
   });
 });
+
+it("recognizes complete audio lines only in chat, outside fences", () => {
+  const clips = ["a.mp3", "~/b.m4a", "/out/c.wav", "d.ogg", "e.opus", "f.flac", "https://example.org/g.AAC?q=1"];
+  const text = [...clips, "play h.mp3", "```", "ignored.wav", "```"].join("\n");
+  expect(parseMarkdown(text, { audio: true }).filter((n: any) => n.type === "audio").map((n: any) => n.path)).toEqual(clips);
+  expect(parseMarkdown(text).some((n: any) => n.type === "audio")).toBe(false);
+});
