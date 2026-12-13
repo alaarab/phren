@@ -510,6 +510,14 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
   let deliveries: { method: string; session: string }[];
   let extraWorkspaces: Record<string, unknown>[] = [], extraTabs: Record<string, unknown>[] = [], extraPanes: Record<string, unknown>[] = [], failAgentStart = false, busyAgentStarts = 0, blockAgentStart = false, promptNotReady = 0;
   let helperPIDs: number[] = [];
+  // Most identity tests borrow the runner PID. A real close must never
+  // signal that PID, which is also the Hook's parent.
+  let foregroundJob: ChildProcess | undefined;
+  function disposableForeground() {
+    foregroundJob = spawn("sleep", ["60"], { stdio: "ignore" });
+    foregroundPID = foregroundJob.pid!;
+    return foregroundJob;
+  }
   let paneLines = "", drawConfirmation = false;
   // Outbound HTTPS from the Hook (ElevenLabs) goes to this proxy, which records
   // the CONNECT target and refuses it, so no test reaches the internet.
@@ -764,6 +772,8 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
   }
   async function stopFixture(): Promise<void> {
     releaseSnapshot?.();
+    await stopHook(foregroundJob, "Foreground job");
+    foregroundJob = undefined;
     await stopHook(hook, "Hook");
     await stopHook(remoteHook, "Remote Hook");
     // A client that never hung up must not hold the fake Herdr open.
@@ -2923,8 +2933,10 @@ schedules:
     });
 
     it("suppresses gone after an explicit pane close through a real Hook", async () => {
+      const job = disposableForeground();
       const closed = await api("/v1/workspaces/close", { paneId: target.pane });
       expect(closed.status, JSON.stringify(closed.data)).toBe(200);
+      await waitFor(async () => job.signalCode === "SIGTERM");
       expect(commands.filter(c => c.method === "pane.close")).toHaveLength(1);
       expect((await api("/v1/dispatch/workers", { targets: [target] })).data.workers[0]).toHaveProperty("state", "closed");
     });
@@ -2962,6 +2974,7 @@ schedules:
     });
 
     it("reports PRs, queues the integrator, closes after a read and suppresses gone in a real Hook", async () => {
+      disposableForeground();
       const workerId = "70000000-0000-4000-8000-000000000002";
       const hookEvent = (event: string, extra: object = {}) => new Promise<void>((resolve, reject) => {
         const payload = JSON.stringify({ target, event, dispatchId: workerId, ...extra });
@@ -3402,6 +3415,7 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
     });
 
     it("runs the canary: launches and closes its own conductor, reads an idle transcript, never types into a pane", async () => {
+      disposableForeground();
       agentStatus = "idle";
       const run = await api("/v1/canary", {});
       expect(run.status, JSON.stringify(run.data)).toBe(200);
@@ -3419,6 +3433,7 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
     });
 
     it("closes the canary's workspace and reports Herdr's reason when the conductor cannot start", async () => {
+      disposableForeground();
       failAgentStart = true;
       const run = await api("/v1/canary", {});
       expect(run.status).toBe(200);
