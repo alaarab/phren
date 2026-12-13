@@ -107,13 +107,14 @@ export async function childAgentTree(source: Provider, session: string, depth = 
 /** Explicit wire projection prevents a provider's private transcript identity
  * from being returned if relation internals grow later. */
 export function publicChildAgents(tree: ChildAgentRelation[]): Json[] {
-  return tree.map(({ id, provider, path: agentPath, callId, state, reason, startedAt, finishedAt, queued, queuedAt, model, worktreeName, branch, computer, remote, fanout, children }) =>
+  return tree.map(({ id, provider, path: agentPath, callId, state, reason, startedAt, finishedAt, queued, queuedAt, position, starting, model, worktreeName, branch, computer, remote, fanout, children }) =>
     // A blocked worker is finished; the phone's relation contract has no failed
     // state, so the reason carries what happened without breaking old clients.
     // A queued one is likewise `running` with `queued: true`.
     ({ id, provider, path: agentPath, callId, state: state === "failed" || state === "gone" ? "completed" : state,
       ...(state === "failed" || state === "gone" ? { failed: true } : {}),
-      ...(queued && state === "running" ? { queued: true, ...(queuedAt ? { queuedAt } : {}) } : {}),
+      ...(queued && state === "running" ? { queued: true, ...(queuedAt ? { queuedAt } : {}), ...(position ? { position } : {}) } : {}),
+      ...(starting ? { starting } : {}),
       ...(startedAt ? { startedAt } : {}), ...(finishedAt ? { finishedAt } : {}),
       ...(reason !== undefined ? { reason } : {}), ...(model !== undefined ? { model } : {}),
       ...(worktreeName !== undefined ? { worktreeName } : {}), ...(branch !== undefined ? { branch } : {}),
@@ -137,8 +138,8 @@ export function listedChildAgent(tree: ChildAgentRelation[], id: string):
   for (const node of tree) {
     if (node.remote !== undefined) continue;
     if (node.id === id || node.aliases?.includes(id)) {
-      if (node.session !== undefined && node.transcript !== undefined) return { relation: node as LocalChildAgentRelation };
       if (node.queued || node.starting) return { waiting: node };
+      if (node.session !== undefined && node.transcript !== undefined) return { relation: node as LocalChildAgentRelation };
     }
     const nested = listedChildAgent(node.children, id); if (nested) return nested;
   }

@@ -170,3 +170,15 @@ it("keeps a remote worker's continuation capability with its destination child i
   expect(nested.remote).toEqual({ target: remoteTarget(), child: id });
   expect(publicChildAgents(tree)[0]).toMatchObject({ children: [{ fanout: { resumable: true }, remote: { child: id } }] });
 });
+
+it("retains remote worker positions and startup state alongside finished workers", async () => {
+  const tree = await remoteChildren(parent, [receipt()], { agents: [
+    agent("a".repeat(32), { queued: true, position: 3, queuedAt: "2026-01-01T00:00:00Z" }),
+    agent("b".repeat(32), { starting: true }),
+    agent("c".repeat(32), { state: "completed", fanout: { resumable: true } }),
+  ] });
+  expect(publicChildAgents(tree)[0]).toMatchObject({ children: [
+    { queued: true, position: 3, queuedAt: "2026-01-01T00:00:00Z" },
+    { starting: true }, { state: "completed", fanout: { resumable: true } },
+  ] });
+});

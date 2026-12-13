@@ -2167,7 +2167,7 @@ schedules:
       try {
         const listed = (await api("/v1/subagents?" + new URLSearchParams({ ...target, remote: "0" }))).data.agents as any[];
         const queued = listed.find(agent => agent.path === "nw-unit-slinger");
-        expect(queued).toMatchObject({ provider: "codex", state: "running", queued: true });
+        expect(queued).toMatchObject({ provider: "codex", state: "running", queued: true, position: 1 });
         for (const agent of listed) {
           const page = await api("/v1/subagents/transcript?" + new URLSearchParams({ ...target, child: agent.id }));
           expect(page.status, `${agent.path}: ${JSON.stringify(page.data)}`).toBe(200);
@@ -2198,6 +2198,9 @@ schedules:
         const started = (await api("/v1/subagents?" + new URLSearchParams({ ...target, remote: "0" }))).data.agents.find((agent: any) => agent.path === "nw-unit-slinger");
         expect(started).toMatchObject({ state: "running", fanout: { resumable: true } });
         expect(started).not.toHaveProperty("queued");
+        expect((await api("/v1/subagents/messages?" + new URLSearchParams({ ...target, child: queued.id }))).status).toBe(200);
+        // No local supervisor sidecar. Refuse without signalling the lead.
+        expect((await api("/v1/subagents/stop", { target, child: started.id })).status).toBe(409);
       } finally { await rm(workers, { recursive: true, force: true }); await rm(directory, { recursive: true, force: true }); }
     });
 

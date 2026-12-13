@@ -684,3 +684,21 @@ describe("phren bridge fanouts archive flags", () => {
     expect(() => parseFanoutArchiveFlags(["--all"])).toThrow(/Usage/);
   });
 });
+
+it("keeps a supervised worker while the native process survives and detects its exit", async () => {
+  const { directory, env } = await codexFixture("supervised");
+  const nativeStart = await startOf(process.pid);
+  await sidecar(directory, { pgid: 999, nativePid: process.pid, nativeStart });
+  expect((await fanoutChildren("codex", parent, env))[0].state).toBe("running");
+  await sidecar(directory, { pgid: 999, nativePid: await deadPid(), nativeStart });
+  expect(liveWorkers(await fanoutChildren("codex", parent, env))[0].state).toBe("orphan");
+});
+
+it("compares Linux boot and start ticks independently of wall time", async () => {
+  const { linuxProcessGone } = await import("./fanouts.js");
+  const row = "42 (worker ) helper) S " + "0 ".repeat(18) + "12345 0";
+  expect(linuxProcessGone("linux:boot:12345", "boot\n", row)).toBe(false);
+  expect(linuxProcessGone("linux:boot:12344", "boot", row)).toBe(true);
+  expect(linuxProcessGone("linux:previous:12345", "boot", row)).toBe(true);
+  expect(linuxProcessGone("linux:boot:12345", "boot", row.replace(") S ", ") Z "))).toBe(true);
+});
