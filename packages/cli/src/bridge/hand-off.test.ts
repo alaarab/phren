@@ -224,7 +224,7 @@ it("keeps headless jobs under their own local or linked lead and counts running 
   const overview = { groups: [{ children: [{ agent: "claude", agentStatus: "working", backgroundTasks: 2, workers }] }] };
   vi.mocked(hookRequest).mockResolvedValueOnce({ computer: { name: "Desk" } }).mockResolvedValueOnce(overview)
     .mockResolvedValueOnce({}).mockResolvedValueOnce({ peers: [{ peer: { name: "Mini" }, answers: [
-      { route: "/v1/workspaces", data: overview }, { route: "/v1/health", data: { computer: { name: "Mini" } } },
+      { route: "/v1/workspaces?fleet=1", data: overview }, { route: "/v1/health", data: { computer: { name: "Mini" } } },
     ] }] });
   vi.mocked(peerRequest).mockResolvedValue({});
   const live = await listLiveSessions({ store: null });
@@ -234,4 +234,23 @@ it("keeps headless jobs under their own local or linked lead and counts running 
     expect(live.sessions[index]).toMatchObject({ computer, local: index === 0,
       workers: workers.map(worker => ({ ...worker, computer })) });
   }
+});
+
+it("asks the peer for the fleet view including detached workers and omitting stale shells", async () => {
+  const dispatch = "60000000-0000-4000-8000-000000000001";
+  const children = [...Array.from({ length: 5 }, () => ({ agent: "claude" })),
+    { agent: "codex", dispatch, headless: true, agentStatus: "working" }];
+  vi.mocked(hookRequest).mockImplementation(async route => {
+    if (!route.startsWith("/v1/peers/read")) return {};
+    const fleet = new URL(route, "http://local").searchParams.getAll("route").includes("/v1/workspaces?fleet=1");
+    return { peers: [{ peer: { name: "Remote" }, answers: [
+      { route: fleet ? "/v1/workspaces?fleet=1" : "/v1/workspaces", data: { groups: [{ children: fleet ? children : [{ agent: "shell" }] }] } },
+      { route: "/v1/health", data: {} }, { route: "/v1/usage?sources=claude&accounts=all", data: {} },
+    ] }] };
+  });
+  const result = await listLiveSessions({ store: null });
+  expect(result.sessions.filter(row => row.agent === "claude")).toHaveLength(5);
+  expect(result.sessions.some(row => row.agent === "shell")).toBe(false);
+  expect(result.sessions[5]).toMatchObject({ dispatch, headless: true, computer: "Remote", local: false });
+  expect(result.working).toBe(1);
 });

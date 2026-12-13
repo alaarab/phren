@@ -16,6 +16,24 @@ const overview = { groups: [{ id: "w1", children: [{ id: "t1", target }] }] };
 
 describe("dispatch entry points", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.resetAllMocks(); });
+  it.each(["core", "full"] as const)("stops a session through the %s MCP profile", async profile => {
+    const exposed = new Map<string, ToolHandler>();
+    const gate = createToolGate({ profile, register: (name, _config, handler) => exposed.set(name, handler) });
+    register({ registerTool: gate.registerTool } as unknown as McpServer); gate.finish();
+    vi.mocked(hookRequest).mockResolvedValue({ closed: true });
+    const tool = exposed.get(profile === "full" ? "stop_session" : "phren_admin")!;
+    await tool({ session, ...(profile === "core" ? { action: "stop_session" } : {}) });
+    expect(hookRequest).toHaveBeenCalledWith("/v1/sessions/stop", { session }, undefined, 30_000);
+  });
+
+  it("does not treat an unconfirmed dispatch stop as success", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.mocked(hookRequest).mockResolvedValue({ pending: true });
+    const context = { phrenPath: () => "unused", profile: () => "unused" };
+    expect(await lookupCommand("dispatch")!.run(["stop", "--dispatch", session], context)).toBe(1);
+    expect(hookRequest).toHaveBeenCalledWith("/v1/sessions/stop", { dispatch: session }, undefined, 30_000);
+  });
+
   it.each(["core", "full"] as const)("dispatches an issue through the %s MCP profile", async profile => {
     const exposed = new Map<string, BuiltTool>();
     const gate = createToolGate({ profile, register: (name, config, handler) => exposed.set(name, { name, config, handler }) });

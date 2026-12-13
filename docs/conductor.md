@@ -347,6 +347,8 @@ phren dispatch local gitboy --harness claude --idempotency-key "gitboy:<host>:<s
   --worktree --prompt-file -
 phren dispatch wait <dispatch-id> --json
 phren dispatch close <dispatch-id>
+phren dispatch stop --dispatch <dispatch-id>
+phren dispatch stop --session <local-session-id>
 phren dispatch close --idempotency-key "gitboy:<host>:<session id>"
 ```
 
@@ -415,10 +417,10 @@ durable worker identity file `<clone>.worker` before the harness execs: the
 explicit command records the shell's PID and start time, then `exec`s the
 harness, so the recorded PID is the harness's. The launch handler holds
 `<clone>.launching` from before clone preparation until it returns or fails.
-Cancel and reconciliation never finalize while that lock's owner is alive: a
-live worker is closed only when the pane's foreground process is the recorded
-PID; otherwise the recorded PID is sent SIGTERM, then SIGKILL after 10 s, after
-re-checking its start time. A replacement process in the same pane has another
+Cancel and reconciliation never finalize while that lock's owner is alive: the
+Hook verifies the recorded PID and start time, then sends SIGTERM to the
+worker and descendants. After 1.2 seconds it sends SIGKILL to survivors
+whose process identities still match. A replacement process in the same pane has another
 PID or start time and is never touched. A gone worker finalizes and its token
 is removed; an unknown liveness keeps the token and stays pending. The token is
 removed only on confirmed termination; a failed or interrupted return alone

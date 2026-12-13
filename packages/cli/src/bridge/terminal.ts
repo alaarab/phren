@@ -48,6 +48,7 @@ export interface TerminalPane {
 
 /** The processes a pane runs. */
 export interface PaneProcesses {
+  agent?: string;
   shellPid?: number;
   /** The pane's foreground process group, in the multiplexer's order. */
   foregroundPids: number[];
@@ -148,6 +149,22 @@ export function terminalMux(server: string): { id: string; kind: "herdr" | "tmux
 }
 const route = (server: string): TerminalProvider => terminalKind(server) === "tmux" ? tmuxTerminal : herdrTerminal;
 
+/** Stop the foreground job and the separately hosted Codex server before
+ * the multiplexer loses the process list. Leave the login shell to the mux. */
+async function stopPane(server: string, pane: string): Promise<void> {
+  const { codexServers } = await import("./codex-servers.js");
+  const { terminateTrees, processTable } = await import("./process-tree.js");
+  const entry = codexServers.forPane(server, pane);
+  const info = await route(server).processes(server, pane);
+  const table = info.foregroundPids.length ? await processTable() : undefined;
+  const roots = info.foregroundPids.flatMap(pid => {
+    const row = table?.get(pid);
+    if (!row || (pid === info.shellPid && /^-?(bash|zsh|fish|sh|dash|ksh|nu)$/.test(row.command))) return [];
+    return [{ pid, start: row.start }];
+  });
+  await Promise.all([terminateTrees(roots), entry && codexServers.stop(entry)]);
+}
+
 /** The provider for each server by its name: Herdr's or tmux's. */
 export const routedTerminal: TerminalProvider = {
   kind: "routed",
@@ -168,9 +185,23 @@ export const routedTerminal: TerminalProvider = {
   paneEnv: (server, place) => route(server).paneEnv?.(server, place),
   reportAgent: async (server, pane, agent, state) => { await route(server).reportAgent?.(server, pane, agent, state); },
   focusPane: (server, pane) => route(server).focusPane(server, pane),
-  closePane: (server, pane) => route(server).closePane(server, pane),
+  async closePane(server, pane) {
+    await stopPane(server, pane);
+    try { await route(server).closePane(server, pane); }
+    catch (error) {
+      // A directly exec'd agent can take the pane with it.
+      if ((await route(server).listPanes(server)).some(row => row.pane === pane)) throw error;
+    }
+  },
   renamePane: (server, pane, label) => route(server).renamePane(server, pane, label),
-  groupAction: (server, operation, group, label) => route(server).groupAction(server, operation, group, label),
+  async groupAction(server, operation, group, label) {
+    if (operation === "close") {
+      const panes = (await route(server).listPanes(server)).filter(row =>
+        (!group.workspace || row.workspace === group.workspace) && (!group.tab || row.tab === group.tab));
+      await Promise.all(panes.map(row => stopPane(server, row.pane)));
+    }
+    return route(server).groupAction(server, operation, group, label);
+  },
 };
 
 /** True when a start or prompt was refused because the agent is still

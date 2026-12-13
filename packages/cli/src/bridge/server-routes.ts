@@ -1,3 +1,4 @@
+import { fleetOverview } from "./fleet.js";
 import { workingCount, type LiveWorker } from "./live-workers.js";
 import { CI_FAILURE_BODY_CAP, CI_FAILURE_PATH, CI_FAILURE_SCOPE } from "./ci-failure-contract.js";
 import { authenticatedCiReporter, CI_PROOF_HEADER, CI_REPORTER_HEADER } from "./ci-authority.js";
@@ -24,7 +25,7 @@ import { listMoves, moveSessionFields, readMove, type MoveRecord, type SessionMo
 import { ownerInboxView } from "./owner-inbox-view.js";
 import { inboxWire, type OwnerInbox } from "./owner-inbox.js";
 import { issueItemRoute, issueListRoute, issueWriteRoute } from "./issue-routes.js";
-import { cancelDispatch, closeFinishedWorker, closeRemoteDispatch, closeOwnPane } from "./worker-close.js";
+import { stopLocal, cancelDispatch, closeFinishedWorker, closeRemoteDispatch, closeOwnPane } from "./worker-close.js";
 import { reportWorker, readIntegrator, setIntegrator } from "./worker-reports.js";
 import { sessionStalls } from "./stalls.js";
 import type { HandOffQueue } from "./hand-off-queue.js";
@@ -604,6 +605,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
     modelCatalog, accountUsage, resources, launches, locatedDirectories, fanoutMessages, canary } = ctx;
   const { conversationReader, childConversationReader, emptyPage } = ctx.streams;
   const readWorkspaces = workspacesReader(ctx);
+  const fleet = async () => fleetOverview(readWorkspaces, (await servers()).filter(row => row.running !== false).map(row => String(row.session)));
   const gitWrites = new GitWriteDiagnostics();
   const paneContext = { ...ctx, gitWrites };
   return async (request, response) => {
@@ -1010,6 +1012,10 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             break;
           }
           case "/v1/workspaces": {
+            if (url.searchParams.get("fleet") === "1") {
+              result = await fleet();
+              break;
+            }
             const server = selectedServer(url);
             result = muxReplyForClient(await readWorkspaces(server, await snapshot(server), url.searchParams.get("watchApprovals") === "1"), typedMuxRequest(url));
             break;
@@ -1318,6 +1324,9 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = await reportWorker(data);
         } else if (url.pathname === "/v1/dispatch/close") {
           result = data.cancel === true ? await closeRemoteDispatch(data) : await closeFinishedWorker(data, ctx.handOffs);
+        } else if (url.pathname === "/v1/sessions/stop") {
+          if (request.headers?.["x-phren-origin"] === "peer") throw new BridgeError(403, "Stop sessions locally or cancel from the dispatching computer.");
+          result = await stopLocal(data, fleet);
         } else if (url.pathname === "/v1/dispatch/cancel") {
           // Cancel a running dispatch by id: stop its agent and close its pane.
           if (request.headers?.["x-phren-origin"] === "peer") throw new BridgeError(403, "A peer cannot cancel a dispatch on this computer.");

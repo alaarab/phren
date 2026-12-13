@@ -1,6 +1,6 @@
 # MCP API Reference
 
-Phren exposes 82 MCP tools across 18 modules, through two presentation profiles. Runtime availability is controlled by the seven built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
+Phren exposes 83 MCP tools across 18 modules, through two presentation profiles. Runtime availability is controlled by the seven built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
 
 
 ## Core profile
@@ -292,7 +292,21 @@ a held request, or `dialog-<uuid>` for a terminal dialog; `POST
 /v1/approvals/answer` accepts both, refuses `updatedInput` for a `dialog-` id,
 and refuses a target that is not the dialog's own.
 
+### `stop_session`
+
+Pass exactly one of `session` (local conversation ID) or `dispatch` (dispatch ID
+on the sender, including workers on linked computers). In core use
+`phren_admin(action: "stop_session", session: "...")`. The CLI equivalents are
+`phren dispatch stop --session <id>` and `phren dispatch stop --dispatch <id>`.
+The Hook signals the agent and descendants with SIGTERM, then sends SIGKILL
+to survivors. An unconfirmed stop returns an error. Refresh the listing
+before retrying.
+
 ### `live_sessions`
+
+The Hook checks all running terminal servers and skips bare shells.
+A standalone worker has `headless: true` and no pane target. Use its
+`dispatch` or local `session` when available to stop it.
 
 List every live agent session on this computer and each enrolled computer:
 computer, project (none for a conductor), harness, status, `idleFor` (seconds

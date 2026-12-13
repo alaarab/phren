@@ -1,8 +1,9 @@
+import { codexServers } from "./codex-servers.js";
 import { createHash } from "node:crypto";
 import { lstat, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { atomicInPrivateDir, BridgeError, bridgeRoot, id, objects, provider, type Json, type Target, type StartingTarget, targetSchema, startingTargetSchema } from "./protocol.js";
+import { atomicInPrivateDir, BridgeError, bridgeRoot, id, object, sessionId, objects, provider, type Json, type Target, type StartingTarget, targetSchema, startingTargetSchema } from "./protocol.js";
 import { validateTarget, paneIdentity, paneChatState, paneStartingToken, clearStartingToken, clearStartingTokenByToken } from "./herdr.js";
 import { terminalProvider } from "./terminal.js";
 import { claudeComposerState, readClaudeComposerScreen } from "./claude-suggestion.js";
@@ -194,6 +195,7 @@ export async function closeRemoteDispatch(input: unknown): Promise<Json> {
   if (!bound || bound.server !== target.server || bound.workspace !== target.workspace || bound.tab !== target.tab
     || bound.pane !== target.pane || bound.source !== target.source || bound.session !== target.session) throw new BridgeError(409, "This dispatch does not own that conversation.");
   const { snapshot, findPane } = await import("./herdr.js");
+  if (await stopDetached(dispatch, target.session)) return { ok: true, closed: true };
   if (!findPane(await snapshot(target.server), target)) return { ok: true, closed: false, gone: true };
   const pane = await validateTarget(target, false, true);
   await closeBoundPane(target, pane);
@@ -237,6 +239,10 @@ export async function closeVerifiedWorker(receipt: Receipt): Promise<Json> {
   const localId = receipt.computerId ? (await readFile(path.join(bridgeRoot(), "computer-id"), "utf8").catch(() => "")).trim() : undefined;
   if (receipt.computerId && localId ? localId !== receipt.computerId : !isLocalComputer(receipt.computer)) return cancelOnPeer(receipt, duringPlacement);
   let target = receipt.target;
+  if (await stopDetached(dispatchId, target && "session" in target ? target.session : undefined)) {
+    await retainCancelled(dispatchId, duringPlacement, cleanupPaths);
+    return { ok: true, dispatch: dispatchId, closed: true };
+  }
   if (!target) {
     // A launch whose reply was lost may still have started its worker: take
     // the binding from the worker's own arrival record when there is one.
@@ -524,4 +530,45 @@ export async function closeOwnPane(input: unknown, timing: number | CloseSelfTim
   timer.unref();
   return { ok: true, closed: false, pending: true, pane: target.pane,
     reason: "Close pending. Write your final report and end this turn. The Hook rechecks for up to 10 minutes and closes once the turn, background work and queued hand-offs have cleared." };
+}
+
+/** An app-server can outlive its TUI or the entire multiplexer. In that
+ * case the registry owns the process, never a replacement pane. */
+async function stopDetached(dispatch: string, session?: string): Promise<boolean> {
+  const entry = codexServers.entries().find(row => row.dispatchId === dispatch);
+  if (!entry) return false;
+  if (session && entry.threadId !== session) throw new BridgeError(409, "The dispatched server changed conversations.");
+  const { snapshot, findPane } = await import("./herdr.js");
+  const s = await snapshot(entry.server).catch(() => undefined);
+  if (s && findPane(s, { ...entry, source: "codex" })) return false;
+  await codexServers.stop(entry);
+  return true;
+}
+
+export async function stopLocal(input: unknown, overview: () => Promise<Json>): Promise<Json> {
+  const data = z.union([z.object({ dispatch: z.string().uuid() }).strict(), z.object({ session: sessionId }).strict()]).parse(input);
+  if ("dispatch" in data) {
+    if (!await dispatchReceipt(data.dispatch) && await stopDetached(data.dispatch)) return { ...data, closed: true };
+    return cancelDispatch(data);
+  }
+  const rows = objects((await overview()).groups).flatMap(group => objects(group.children))
+    .filter(row => row.session === data.session || object(row.target).session === data.session);
+  if (rows.length !== 1) throw new BridgeError(409, "Expected one live local session. Refresh live_sessions.");
+  const row = rows[0];
+  if (row.headless && typeof row.dispatch === "string") {
+    if (await stopDetached(row.dispatch, data.session)) return { ...data, closed: true };
+    throw new BridgeError(409, "The server changed. Refresh live_sessions.");
+  }
+  if (row.headless && row.agent === "claude") {
+    const { liveClaude } = await import("./claude-live.js");
+    const { processTable, terminateTrees } = await import("./process-tree.js");
+    const sessions = (await liveClaude(await processTable())).filter(item => item.tab.session === data.session);
+    if (sessions.length !== 1) throw new BridgeError(409, "Claude session changed.");
+    await terminateTrees(sessions);
+    return { ...data, closed: true };
+  }
+  const target = targetSchema.parse(row.target);
+  const pane = await validateTarget(target, false, true);
+  await closeBoundPane(target, pane);
+  return { ...data, closed: true };
 }

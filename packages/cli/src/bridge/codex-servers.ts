@@ -1,3 +1,6 @@
+import { terminateTrees } from "./process-tree.js";
+import { execProbe } from "./probe-processes.js";
+import { processStartTime } from "./worker-identity.js";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
@@ -79,7 +82,7 @@ export interface CodexServerDeps {
   connect: typeof connectAppServer;
   /** True while `pid` is a running process. */
   alive(pid: number): boolean;
-  kill(pid: number): void;
+  kill(pid: number, socket: string): void | Promise<void>;
   /** The systemd scope a new server runs in, or undefined to run it in the Hook's own process tree. */
   scope?(serverId: string): string | undefined;
 }
@@ -88,9 +91,14 @@ const defaultDeps: CodexServerDeps = {
   spawn: spawnAppServer,
   connect: connectAppServer,
   alive: pid => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; } },
-  kill: pid => {
-    // The detached server leads its own process group: end the group.
-    try { process.kill(-pid, "SIGTERM"); } catch { try { process.kill(pid, "SIGTERM"); } catch { /* already gone */ } }
+  async kill(pid, socket) {
+    // A registry file can outlive its process. Verify this server's private
+    // socket in the command before accepting even a live PID.
+    const start = await processStartTime(pid);
+    if (!start) return;
+    const { stdout } = await execProbe("ps", ["-ww", "-p", String(pid), "-o", "args="], { timeout: 3000 });
+    if (!stdout.includes("app-server") || !stdout.includes(`unix://${socket}`)) throw new Error("Codex server identity changed.");
+    await terminateTrees([{ pid, start }]);
   },
   scope: serverId => process.platform === "linux" && serviceCgroup() ? `phren-codex-${serverId}.scope` : undefined,
 };
@@ -556,7 +564,7 @@ export class CodexServers {
   /** Ends the server and forgets it. */
   async stop(entry: CodexServerEntry): Promise<void> {
     const live = this.live.get(entry.id);
-    if (this.deps.alive(entry.pid)) this.deps.kill(entry.pid);
+    if (this.deps.alive(entry.pid)) await this.deps.kill(entry.pid, entry.socket);
     if (live) await this.drop(live); else await this.forget(entry.id);
   }
 

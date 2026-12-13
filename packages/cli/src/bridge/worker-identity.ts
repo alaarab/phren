@@ -1,3 +1,4 @@
+import { terminateTrees } from "./process-tree.js";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -231,20 +232,8 @@ export async function removeWorkerFile(id: string): Promise<void> {
   await unlink(file).catch(() => undefined);
 }
 
-/** SIGTERM the recorded process, then SIGKILL it if the same process is still alive after 10 s. */
+/** Signal only the worker whose durable identity still matches. */
 export async function terminateWorker(pid: number, start: string): Promise<void> {
-  if (await processMatches(pid, start) !== "alive") return;
-  try { process.kill(pid, "SIGTERM"); } catch { return; }
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline) {
-    if (await processMatches(pid, start) !== "alive") return;
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
-  if (await processMatches(pid, start) !== "alive") return;
-  try { process.kill(pid, "SIGKILL"); } catch { return; }
-  const killDeadline = Date.now() + 5_000;
-  while (Date.now() < killDeadline) {
-    if (await processMatches(pid, start) !== "alive") return;
-    await new Promise(resolve => setTimeout(resolve, 200));
-  }
+  if (!start) return;
+  await terminateTrees([{ pid, start: normalize(start) }]);
 }
