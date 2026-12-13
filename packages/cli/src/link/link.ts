@@ -42,6 +42,7 @@ import {
 import { writeSkillMd, isManagedSymlink } from "./skills.js";
 import { resolveManagementCapabilities, type ManagementCapabilities } from "../init/management-preset.js";
 import { syncScopeSkillsToDir } from "../skill/files.js";
+import { buildSkillManifest, skillMirrorPath } from "../skill/registry.js";
 import { teamStoreProjectCheckouts } from "./refresh.js";
 import { findProjectDir } from "../project-locator.js";
 import {
@@ -347,6 +348,44 @@ function linkGlobal(phrenPath: string, tools: Set<string>, caps: ManagementCapab
 
   if (!caps.installSkillLinks && !caps.linkGlobalClaudeMd) {
     log("  global symlinks skipped (management preset does not write into ~/.claude)");
+  }
+}
+
+/** Restore missing repo artifacts without running installation, sparse checkout,
+ * or MCP configuration in the Hook. Leave existing repo files alone. */
+export function repairMissingRepoLinks(phrenPath: string): void {
+  const caps = resolveManagementCapabilities(phrenPath);
+  if (!caps.selfHeal || !caps.repoMirroring) return;
+  const profile = lookupProfile(phrenPath, getMachineName());
+  const file = profile && findProfileFile(phrenPath, profile);
+  if (!file) return;
+  for (const project of getProfileProjects(file)) {
+    if (project === "global") continue;
+    try {
+      const config = readProjectConfig(phrenPath, project);
+      if (getProjectOwnershipMode(phrenPath, project, config) !== "phren-managed") continue;
+      const target = findProjectDir(project);
+      if (!target) continue;
+      const restored: string[] = [];
+      for (const name of ["AGENTS.md", "REFERENCE.md", FINDINGS_FILENAME]) {
+        const src = path.join(phrenPath, project, name);
+        const dest = path.join(target, name);
+        if (!fs.existsSync(src) || fs.lstatSync(dest, { throwIfNoEntry: false })) continue;
+        if (symlinkFile(src, dest, phrenPath)) restored.push(name);
+      }
+      if (restored.length) addGitExcludes(target, restored);
+      if (config.skills === false) continue;
+      const parent = path.join(target, ".claude");
+      const dir = path.join(parent, "skills");
+      if (!fs.existsSync(path.join(parent, "skill-manifest.json"))
+        || !fs.existsSync(path.join(parent, "skill-commands.json"))
+        || buildSkillManifest(phrenPath, profile, project, dir).skills.some(skill =>
+          skill.visibleToAgents && !fs.existsSync(skillMirrorPath(dir, skill)))) {
+        syncScopeSkillsToDir(phrenPath, project, dir);
+      }
+    } catch (err) {
+      debugLog(`repair repo links for ${project}: ${errorMessage(err)}`);
+    }
   }
 }
 

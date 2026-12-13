@@ -402,6 +402,36 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   // Both generated home files are self-heal surfaces; under a preset without
   // selfHeal a missing one is expected, not a failure.
   const notSelfHealed = `not re-created under ${managementPreset} preset`;
+  // Repair before the context, mirror, hook and wrapper checks below, so they report what
+  // --fix left behind: the relink is what writes codex.json, the Copilot and
+  // Cursor hook files and the wrappers.
+  if (fix) {
+    const repaired = repairPreexistingInstall(phrenPath);
+    const details: string[] = [];
+    if (repaired.removedLegacyProjects > 0) details.push(`removed ${repaired.removedLegacyProjects} legacy sample profile entries`);
+    if (repaired.createdContextFile) details.push("recreated ~/.phren-context.md");
+    if (repaired.createdRootMemory) details.push("recreated generated MEMORY.md");
+    if (details.length === 0) details.push("baseline repair complete");
+    checks.push({ name: "baseline-repair", ok: true, detail: details.join("; ") });
+  }
+
+  if (fix && invalidProjectDirs.length > 0) {
+    const migration = migrateInvalidProjectNames(phrenPath);
+    const unresolved = migration.outcomes.filter((o) => o.action !== "renamed");
+    checks.push({
+      name: "project-names-migrate",
+      ok: unresolved.length === 0,
+      detail: formatMigrationSummary(migration),
+    });
+  }
+
+  if (fix && profile && profileFile) {
+    await runLink(phrenPath, { machine, profile });
+    checks.push({ name: "self-heal", ok: true, detail: "relinked hooks, symlinks, context, memory pointers" });
+  } else if (fix) {
+    checks.push({ name: "self-heal", ok: false, detail: "relink blocked: machine/profile not fully configured" });
+  }
+
   const contextFile = homePath(".phren-context.md");
   checks.push({
     name: "context-file",
@@ -500,6 +530,7 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
         detail: ok ? "ok" : linkProblem(dest, project),
       });
     }
+    if (config.skills === false) continue;
     pushSkillMirrorChecks(
       checks,
       project,
@@ -805,36 +836,6 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
       ok: false,
       detail: `index build/query failed: ${errorMessage(err)}`,
     });
-  }
-
-  // Repair before the hook and wrapper checks below, so they report what
-  // --fix left behind: the relink is what writes codex.json, the Copilot and
-  // Cursor hook files and the wrappers.
-  if (fix) {
-    const repaired = repairPreexistingInstall(phrenPath);
-    const details: string[] = [];
-    if (repaired.removedLegacyProjects > 0) details.push(`removed ${repaired.removedLegacyProjects} legacy sample profile entries`);
-    if (repaired.createdContextFile) details.push("recreated ~/.phren-context.md");
-    if (repaired.createdRootMemory) details.push("recreated generated MEMORY.md");
-    if (details.length === 0) details.push("baseline repair complete");
-    checks.push({ name: "baseline-repair", ok: true, detail: details.join("; ") });
-  }
-
-  if (fix && invalidProjectDirs.length > 0) {
-    const migration = migrateInvalidProjectNames(phrenPath);
-    const unresolved = migration.outcomes.filter((o) => o.action !== "renamed");
-    checks.push({
-      name: "project-names-migrate",
-      ok: unresolved.length === 0,
-      detail: formatMigrationSummary(migration),
-    });
-  }
-
-  if (fix && profile && profileFile) {
-    await runLink(phrenPath, { machine, profile });
-    checks.push({ name: "self-heal", ok: true, detail: "relinked hooks, symlinks, context, memory pointers" });
-  } else if (fix) {
-    checks.push({ name: "self-heal", ok: false, detail: "relink blocked: machine/profile not fully configured" });
   }
 
   const detected = detectInstalledTools();

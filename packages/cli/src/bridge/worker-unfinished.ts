@@ -96,16 +96,17 @@ export async function uncommittedFiles(directory: string, timeoutMs = 3000, star
   if (!path.isAbsolute(directory)) return undefined;
   countGit("worker-unfinished");
   try {
-    const { stdout } = await exec("git", ["-C", directory, "--no-pager", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=no", "-z"], {
+    const { stdout } = await exec("git", ["-C", directory, "--no-pager", "-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--untracked-files=no", "-z"], {
       timeout: timeoutMs, maxBuffer: 1_048_576, env: nonInteractiveGitEnv({ ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_CONFIG_NOSYSTEM: "1" }),
     });
-    // -z: renames carry their source as a second entry with no status.
+    // Porcelain v2 distinguishes a changed submodule HEAD (SC..) from
+    // edits inside it. Keep staged changes and conflicts, including gitlinks.
     const rows = stdout.split("\0"), changes: string[] = [];
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
-      if (!/^[ MADRCTU?!]{2} /.test(row)) continue;
-      changes.push(row);
-      if (/^[RC]/.test(row)) i++;
+      if (row.startsWith("1 .M SC.. ")) continue;
+      if (row.startsWith("2 ")) i++; // -z renames/copies include a second path
+      if (/^[12u] /.test(row)) changes.push(row);
     }
     // Porcelain paths are repository-relative. Only an ordinary unstaged
     // edit has a useful file timestamp. Keep staged, deleted and uncertain
@@ -114,8 +115,10 @@ export async function uncommittedFiles(directory: string, timeoutMs = 3000, star
     const root = await checkoutRoot(directory);
     if (!root) return changes.length;
     const counts = await Promise.all(changes.map(async row => {
-      if (!row.startsWith(" M ")) return true;
-      const file = await lstat(path.join(root, row.slice(3))).catch(() => undefined);
+      if (!row.startsWith("1 .M ")) return true;
+      // Ordinary records have eight space-separated fields before the path.
+      const relative = row.split(" ").slice(8).join(" ");
+      const file = await lstat(path.join(root, relative)).catch(() => undefined);
       return !file?.isFile() || file.mtimeMs >= startedAt;
     }));
     return counts.filter(Boolean).length;

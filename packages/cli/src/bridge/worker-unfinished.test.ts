@@ -153,6 +153,23 @@ describe("a turn that ended mid-task", () => {
   describe("in a real checkout", () => {
     let repo: string | undefined;
     afterEach(async () => { if (repo) await rm(repo, { recursive: true, force: true }); repo = undefined; });
+    it("ignores a moved submodule pointer but counts edits inside it", async () => {
+      repo = await mkdtemp(path.join(tmpdir(), "phren-pointer-"));
+      const git = (...args: string[]) => execFileSync("git", ["-C", repo!, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "ignore" });
+      git("init", "-q");
+      git("init", "-q", "vendor");
+      const file = path.join(repo, "vendor/a");
+      await writeFile(file, "initial");
+      git("-C", "vendor", "add", ".");
+      git("-C", "vendor", "commit", "-qm", "initial");
+      git("add", "vendor");
+      git("commit", "-qm", "pin");
+      git("-C", "vendor", "commit", "--allow-empty", "-qm", "move");
+      expect(await uncommittedFiles(repo)).toBe(0);
+      await writeFile(file, "edited");
+      expect(await uncommittedFiles(repo)).toBe(1);
+    });
+
     it("counts tracked changes, staged or not, and leaves untracked files out", async () => {
       repo = await mkdtemp(path.join(tmpdir(), "phren-unfinished-"));
       const git = (...args: string[]) => execFileSync("git", ["-C", repo!, "-c", "user.email=t@t", "-c", "user.name=t", ...args], { stdio: "ignore" });

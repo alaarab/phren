@@ -437,6 +437,10 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   if (codexAuth) setTimeout(() => { void codexAuth.tick().catch(() => {}); }, 60_000).unref();
   // Every store converges with its remote even when no agent session runs here (store-sync.ts).
   const storeSync = startStoreSyncLoop(scheduleStore);
+  // Repo cleanup can remove ignored links even when the store never changes.
+  const linkTimer = setInterval(() => {
+    void import("../link/link.js").then(({ repairMissingRepoLinks }) => repairMissingRepoLinks(scheduleStore)).catch(() => {});
+  }, 15 * 60_000);
   const canaryTimer = setInterval(() => { countTick("canary"); void dailyCanaryDue().then(due => due ? canary("daily") : undefined).catch(() => {}); }, 10 * 60_000);
   // A new high machine health finding reaches the phone once (machine-health-alerts.ts).
   const healthAlerts = new HealthAlerts(finding => agentHooks.push.notifyMachineHealth({ computer: hostname(), ...finding }));
@@ -505,7 +509,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       const macWindowsStopped = stopMacWindows();
       closeMacWindowStreams();
       browsers.close(); gitboyWebhooks.stop(); storePulls.stop(); storeSync.stop(); fanoutMessages.close(); stopRetention();
-      for (const timer of [scheduleTimer, dreamTimer, canaryTimer, healthTimer, housekeepingTimer, inventoryTimer, codexAuthTimer, activityTimer]) clearInterval(timer);
+      for (const timer of [linkTimer, scheduleTimer, dreamTimer, canaryTimer, healthTimer, housekeepingTimer, inventoryTimer, codexAuthTimer, activityTimer]) clearInterval(timer);
       scheduler?.close(); codeReindexer?.close(); codexServers.close(); gitWatch.close(); agentHooks.close();
       ws.clients.forEach(c => c.terminate()); terminateClosing(); ws.close(); http.close(() => resolve(macWindowsStopped)); http.closeAllConnections();
       stopProbes();
