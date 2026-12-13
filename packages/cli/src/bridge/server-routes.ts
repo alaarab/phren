@@ -91,7 +91,8 @@ import type { SideQuestions } from "./side-questions.js";
 import { codexServers } from "./codex-servers.js";
 import { modelAndActivity, currentStep } from "./steps.js";
 import { type AccountUsageReader, capacityRoom, usageForCaller } from "./usage.js";
-import { pressureReason, readBudget, readPressure } from "../heavy/budget.js";
+import { readPressure } from "../heavy/budget.js";
+import { agentBudget } from "../heavy/budget-status.js";
 import type { ResourceMonitor } from "./resources.js";
 import type { Housekeeper } from "./housekeeping/housekeeper.js";
 import { SCHEDULE_EVENT_BODY_CAP } from "./schedule-events.js";
@@ -801,15 +802,17 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             const caller = z.object({ name: z.string().max(253).optional(), hostKey: z.string().max(512).optional() })
               .parse({ name: url.searchParams.get("name") ?? undefined, hostKey: url.searchParams.get("hostKey") ?? undefined });
             const linksBack = caller.name || caller.hostKey ? { knowsCaller: (await listsCaller(caller)).knowsCaller } : {};
-            // Both bounded so a peer's capacity probe never waits on a cold `claude auth status` or usage read; missing means unknown.
+            // Both bounded so a peer's capacity probe never waits on a cold `claude auth status` or usage read. A pending inventory offers no harnesses.
             // PHREN_LAUNCH_CHECK=off turns this Hook's availability checks off, including what it advertises to dispatch.
             // `usage` is the room left per Codex and Claude account, so `anywhere` can break a tie by it.
             const [inventory, limits, pressure] = await Promise.all([launchCheckOff() ? undefined : harnessInventoryWithin(2_500), within(2_500, accountUsage.limits(true)),
               within(2_500, readPressure())]);
             // Memory or load past this computer's budget (heavy/budget.ts): `anywhere` passes it over, and an agent may not name it.
-            const overBudget = pressure ? pressureReason(pressure, readBudget(pressure.totalBytes)) : undefined;
+            const budget = pressure && agentBudget(pressure);
+            const overBudget = budget ? budget.overBudget : "resource check timed out";
+            const working = snapshots.reduce((sum, value) => sum + objects(value.panes).filter(pane => pane.agent && pane.agent_status === "working").length, 0);
             result = { product: "phren-hook", protocol: PROTOCOL, computer: info.computer, servers: live.map(server => server.session), ...linksBack,
-              working: snapshots.reduce((sum, value) => sum + objects(value.panes).filter(pane => pane.agent && pane.agent_status === "working").length, 0),
+              working, ...(budget ? { workerSlots: budget.workers.slots, running: budget.workers.running, waiting: budget.workers.waiting } : {}),
               ...(launchCheckOff() ? {} : { harnesses: inventory?.harnesses ?? [] }), ...(limits ? { usage: capacityRoom(limits, Date.now()) } : {}),
               ...(overBudget ? { overBudget } : {}) };
             break;
