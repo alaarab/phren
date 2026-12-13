@@ -18,7 +18,7 @@ const MAX_ROUTES = 4;
 const PEER_TIMEOUT_MS = 15_000;
 
 export interface PeerAnswer { route: string; data?: Json; error?: string; status?: number; code?: string }
-export interface PeerAnswers { peers: { peer: HookPeer; answers: PeerAnswer[] }[]; peerError?: string }
+export interface PeerAnswers { peers: { peer: HookPeer; answers: PeerAnswer[] }[]; localName?: string; peerError?: string }
 
 /** `/v1/workspaces` asks each peer for its own Herdr server when hooks.yaml names one. */
 const routeFor = (peer: HookPeer, route: string) =>
@@ -34,7 +34,7 @@ export function fanoutRoutes(values: string[]): string[] {
 
 /** The Hook's side: each named route of each linked peer, through `peerRead` so an offline peer answers at once. */
 export async function readPeers(routes: string[], read: typeof peerRead = peerRead): Promise<Json> {
-  const { peers, peerError } = await optionalHookPeers();
+  const { peers, peerError, registryNames } = await optionalHookPeers();
   const rows = await Promise.all(peers.map(async peer => ({ peer: peer as unknown as Json, answers: await Promise.all(routes.map(async route => {
     try { return { route, data: await read(peer, routeFor(peer, route), { timeout: PEER_TIMEOUT_MS }) }; }
     catch (error) {
@@ -43,7 +43,7 @@ export async function readPeers(routes: string[], read: typeof peerRead = peerRe
         ...(error instanceof BridgeError ? { status: error.status } : {}), ...(code ? { code } : {}) };
     }
   })) })));
-  return { peers: rows, ...(peerError ? { peerError } : {}) } as unknown as Json;
+  return { peers: rows, ...(registryNames?.[0] ? { localName: registryNames[0] } : {}), ...(peerError ? { peerError } : {}) } as unknown as Json;
 }
 
 /** One peer read as the caller asked it: the answer, or the error the peer (or ssh) gave. */
@@ -54,13 +54,13 @@ export type PeerAsk = (peer: HookPeer, route: string) => Promise<Json>;
  * Routes not in `routes` (or a Hook without the route) dial directly with `peerRequest`.
  */
 export async function peersThroughHook(routes: string[], hook: (route: string) => Promise<Json> = route => hookRequest(route, undefined, undefined, 30_000)):
-  Promise<{ peers: HookPeer[]; peerError?: string; ask: PeerAsk }> {
+  Promise<{ peers: HookPeer[]; localName?: string; peerError?: string; ask: PeerAsk }> {
   let answer: Json | undefined;
   try { answer = await hook(`${PEER_FANOUT_ROUTE}?${new URLSearchParams(routes.map(route => ["route", route]))}`); }
   catch (error) { if (!(error instanceof BridgeError && error.status === 404)) throw error; }
   if (!answer) {
-    const { peers, peerError } = await optionalHookPeers();
-    return { peers, ...(peerError ? { peerError } : {}), ask: (peer, route) => peerRequest(peer, routeFor(peer, route)) };
+    const { peers, peerError, registryNames } = await optionalHookPeers();
+    return { peers, ...(registryNames?.[0] ? { localName: registryNames[0] } : {}), ...(peerError ? { peerError } : {}), ask: (peer, route) => peerRequest(peer, routeFor(peer, route)) };
   }
   const rows = (Array.isArray(answer.peers) ? answer.peers : []).map(row => object(row));
   const peers = rows.map(row => object(row.peer) as unknown as HookPeer);
@@ -71,5 +71,5 @@ export async function peersThroughHook(routes: string[], hook: (route: string) =
     if (found.error !== undefined) throw new BridgeError(found.status ?? 502, found.error, found.code ? { code: found.code } : undefined);
     return object(found.data);
   };
-  return { peers, ...(typeof answer.peerError === "string" ? { peerError: answer.peerError } : {}), ask };
+  return { peers, ...(typeof answer.localName === "string" ? { localName: answer.localName } : {}), ...(typeof answer.peerError === "string" ? { peerError: answer.peerError } : {}), ask };
 }
