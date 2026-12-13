@@ -196,3 +196,20 @@ it("hands off to this computer by its own name when no computer is enrolled", as
 });
 
 vi.mock("./terminal.js", async original => ({ ...await original<object>(), terminalPaneFromEnv: async () => undefined }));
+
+it("passes immediate replacement and the conductor caller to a peer and reads the interruption receipt", async () => {
+  const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "codex", session: "aaaaaaaa-1111-4111-8111-111111111111" };
+  const origin = { ...target, pane: "p2", source: "claude" };
+  const peer = { name: "Desk", server: "default" } as Awaited<ReturnType<typeof hookPeers>>[number];
+  vi.mocked(hookPeers).mockResolvedValue([peer]);
+  vi.mocked(hookRequest).mockResolvedValueOnce({ groups: [{ children: [{ target: origin }] }] }).mockResolvedValueOnce({ computer: { name: "Laptop" } });
+  const input = { computer: peer.name, session: target.session, deliveryId: "urgent-001" };
+  const receipt = { ok: true, deliveryId: input.deliveryId, interrupted: true, interruptedAt: "2026-12-12T12:00:00.000Z" };
+  vi.mocked(peerRequest).mockImplementation(async (_, route) => route.startsWith("/v1/workspaces") ? { groups: [{ children: [{ target }] }] }
+    : route.endsWith("/status") ? { ...receipt, state: "delivered", delivered: true } : { ...receipt, state: "interrupted", queued: true });
+  const options = { bypassConductor: true, caller: origin };
+  expect(await handOff({ ...input, text: "Pause", mode: "now", replaceQueued: true }, options)).toMatchObject({ ...receipt, state: "interrupted", delivered: false });
+  expect(peerRequest).toHaveBeenLastCalledWith(peer, "/v1/hand-off", { target, deliveryId: input.deliveryId, origin, originComputer: "Laptop", text: "Pause", mode: "now", replaceQueued: true });
+  expect(await handOff({ ...input, status: true }, options)).toMatchObject({ ...receipt, state: "delivered", delivered: true });
+  expect(peerRequest).toHaveBeenLastCalledWith(peer, "/v1/hand-off/status", { target, deliveryId: input.deliveryId });
+});

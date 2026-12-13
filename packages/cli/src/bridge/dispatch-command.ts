@@ -9,6 +9,8 @@ import { ownerHookRequest, hookRequest } from "./client.js";
 import { DISPATCH_PROMPT_LIMIT, dispatchSchema, type DispatchInput } from "./dispatch.js";
 import { idempotencyKeySchema } from "./dispatch-idempotency.js";
 import { waitForDispatch } from "./dispatch-wait.js";
+import { createHash } from "node:crypto";
+import { hostname, homedir } from "node:os";
 import { handOff, moveSession } from "./hand-off.js";
 import { terminalPaneFromEnv } from "./terminal.js";
 import { dispatchIdFromEnv } from "./launch-brief.js";
@@ -178,11 +180,14 @@ export function closeRequestFromArgs(args: string[]): { dispatch: string } | { i
 
 export async function runHandOff(args: string[]): Promise<number> {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    mode: { type: "string" }, "replace-queued": { type: "boolean" },
     "delivery-id": { type: "string" }, status: { type: "boolean" }, session: { type: "string" }, text: { type: "string" }, project: { type: "string" }, account: { type: "string" },
   } });
-  if (positionals.length !== 1 || !values.session || (!values.status && !values.text) || (values.status && !values["delivery-id"])) throw new Error("Usage: phren hand-off <computer|local> --session <id> --text <prompt> [--project <slug>] [--account <id>]");
+  if (positionals.length !== 1 || !values.session || (!values.status && !values.text) || (values.status && !values["delivery-id"])) throw new Error("Usage: phren hand-off <computer|local> --session <id> --text <prompt> [--mode queue|now] [--replace-queued] [--project <slug>] [--account <id>]");
   const computer = positionals[0] === "local" ? undefined : positionals[0];
-  const result = await handOff({ ...(computer ? { computer } : {}), project: values.project, ...(values.account ? { account: values.account } : {}), session: sessionId.parse(values.session), ...(values.status ? { status: true } : { text: values.text }), ...(values["delivery-id"] ? { deliveryId: values["delivery-id"] } : {}) });
+  // Outside an agent pane, scope replacement to invocations from this shell.
+  const senderId = createHash("sha256").update(JSON.stringify([hostname(), homedir(), process.ppid])).digest("hex");
+  const result = await handOff({ ...(computer ? { computer } : {}), project: values.project, ...(values.account ? { account: values.account } : {}), session: sessionId.parse(values.session), ...(values.status ? { status: true } : { text: values.text, mode: values.mode, replaceQueued: values["replace-queued"] }), ...(values["delivery-id"] ? { deliveryId: values["delivery-id"] } : {}) }, { senderId });
   console.log(JSON.stringify(result, null, 2));
   return result.ok ? 0 : 1;
 }

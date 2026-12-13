@@ -65,6 +65,15 @@ function uploadBody(data: Json): { name: string; bytes: Buffer } {
   return { name, bytes };
 }
 
+/** Stop a served turn through its API or send Escape to the terminal. */
+export async function interruptTurn(agentHooks: AgentHooks, target: Target): Promise<void> {
+  if (await agentHooks.servedKeys(target, ["Escape"], "working", { abortTurn: true })) return;
+  agentHooks.cancelHeldQuestion(target);
+  const owned = codexServers.forTarget(target);
+  if (owned && await codexServers.interrupt(owned).catch(() => false)) { agentHooks.clearTerminalPrompt(target); return; }
+  await terminalProvider().sendKeys(target.server, target.pane, ["esc"]);
+}
+
 /** The repository a git route acts on: the pane's trusted directory, a
  * spawned child's own worktree exactly as /v1/diff resolves it, or one of the
  * pane repository's other worktrees as `/v1/git/worktrees` lists it. */

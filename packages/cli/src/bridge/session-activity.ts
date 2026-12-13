@@ -135,6 +135,10 @@ function currentCompletion(record?: TurnRecord, final?: FinalTurn): boolean {
   return !!final?.completed && (final.screenOnly || !record?.prompt || (final.completedAt ?? 0) >= Date.parse(record.prompt.at));
 }
 
+export function codexPromptReady(screen: string): boolean {
+  return !/tab to queue/i.test(screen.split("\n").slice(-4).join("\n")) && codexStartupStatus(screen) === "idle";
+}
+
 export async function codexScreen(server: string, pane: Json): Promise<string> {
   const { terminalProvider } = await import("./terminal.js");
   return terminalProvider().readScreen(server, String(pane.pane_id), { scope: "pane", source: "visible", lines: 60, timeoutMs: 500 });

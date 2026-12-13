@@ -23,7 +23,7 @@ import { sessionStalls } from "./stalls.js";
 import { TurnQueue } from "./turn-queue.js";
 import { turnQueuePaneReader } from "./turn-queue-pane.js";
 import { HandOffQueue } from "./hand-off-queue.js";
-import { allPaneSessions, paneRouteOnce, promptGuards } from "./server-pane-routes.js";
+import { allPaneSessions, interruptTurn, paneRouteOnce, promptGuards } from "./server-pane-routes.js";
 import { FanoutMessages } from "./fanout-messages.js";
 import { activateModules as moduleSnapshot } from "../modules/runtime.js";
 import { disabledHint } from "../modules/registry.js";
@@ -80,7 +80,7 @@ import { copyClaudeConversation, SessionMover, transcriptTail } from "./session-
 import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import { paneAccount, paneAccountKey } from "./pane-accounts.js";
 import { readTurn } from "./turn-records.js";
-import { takesPrompt } from "./session-activity.js";
+import { codexPromptReady, codexScreen, takesPrompt } from "./session-activity.js";
 import { readLaunchBrief } from "./launch-brief.js";
 import { conductorPane, readRoleState } from "./conductor-role.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
@@ -185,6 +185,13 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   agentHooks.onTurnStopped = () => { setImmediate(() => { void turnQueue.tick().catch(() => {}); }); };
   const handOffs = dispatches ? new HandOffQueue({
     forward: (target, text, deliveryId) => succession?.forward(target, text, deliveryId) ?? Promise.resolve(undefined),
+    interrupt: async (target, terminal) => {
+      const pane = await validateTarget(target, true, true);
+      if (pane.terminal_id !== terminal) throw new BridgeError(409, "The terminal changed before interruption.");
+      if (pane.agent_status !== "working") return false;
+      await interruptTurn(agentHooks, target);
+      return true;
+    },
     validate: target => validateTarget(target, false, true),
     current: async target => {
       const pane = findPane(await snapshot(target.server), target);
@@ -197,7 +204,13 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     confirmCodex: (target, id, terminal) => agentHooks.deliveries.confirmCodexHandOff(target, id, terminal),
     inFlight: target => agentHooks.deliveries.holding(target),
     held: (target, deliveryId) => agentHooks.deliveries.held(deliveryId, target),
-    ready: (target, pane) => takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target)),
+    ready: async (target, pane, immediate) => {
+      if (!await takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target))) return false;
+      if (!immediate || target.source !== "codex" || codexServers.forTarget(target)) return true;
+      // A stale idle snapshot may precede Codex dropping the mid-turn Tab hint.
+      const screen = await codexScreen(target.server, pane);
+      return codexPromptReady(screen);
+    },
   }) : undefined;
   // Moving a session to another agent (session-move.ts): its hand-off request
   // takes the hand_off path, and the new agent starts through the launch path.

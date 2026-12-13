@@ -100,7 +100,7 @@ import { scheduleFingerprintSchema } from "./schedule-approvals.js";
 import { cachedStoreWarnings, healthDetails, listsCaller } from "./health.js";
 import { defaultPhrenPath } from "../shared.js";
 import { loadCodePackage, loadedFrom } from "../modules/code-package.js";
-import { gitRepository, paneRoute, uploadBody } from "./server-pane-routes.js";
+import { interruptTurn, gitRepository, paneRoute, uploadBody } from "./server-pane-routes.js";
 import { renameSession } from "./session-rename.js";
 import { launchSession, makeConductor, stopConductor, workspaceAction } from "./server-launch.js";
 import { conductorAnswer, linkSetMember, nameSet, readSets } from "./conductor-sets.js";
@@ -1110,7 +1110,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         if (url.pathname.startsWith("/v1/conductor/move/")) await ctx.succession!.authorize(z.string().uuid().parse(data.id), requestPeer(request), url.pathname.endsWith("/prepare") ? z.string().uuid().parse(data.originId) : undefined);
         const executeConductor: ConductorExecutor = async (action, payload, origin, remote = false) => {
           if (action === "dispatch") return dispatches!.dispatch(payload, { server: origin.server, workspace: origin.workspace, tab: origin.tab, pane: origin.pane });
-          if (action === "hand_off") return handOff(payload, { bypassConductor: true });
+          if (action === "hand_off") return handOff(payload, { bypassConductor: true, caller: origin });
           if (action === "returns") return { returns: await ctx.returns!.take(!remote, origin) };
           if (action === "approve") {
             const parsed = z.object({ id: z.string().uuid(), decision: z.enum(approvalDecisions), actionId: z.string().min(1).max(200) }).strict().parse(payload);
@@ -1167,16 +1167,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can interrupt a move's agent.");
           if (!ctx.mover) throw new BridgeError(503, "Session moves are unavailable.");
           const { id } = z.object({ id: z.string().uuid(), interrupt: z.literal(true), origin: z.unknown().optional() }).strict().parse(data);
-          // Esc as /v1/keys sends it: a served OpenCode pane or a Codex pane on the Hook's own app-server stops
-          // its turn over its API; otherwise the key goes to the pane. A question the Hook holds is declined
-          // first, and the turn is still stopped: a declined question alone lets the turn carry on.
-          const escape = async (target: Target) => {
-            if (await agentHooks.servedKeys(target, ["Escape"], "working", { abortTurn: true })) return;
-            agentHooks.cancelHeldQuestion(target);
-            const owned = codexServers.forTarget(target);
-            if (owned && await codexServers.interrupt(owned).catch(() => false)) { agentHooks.clearTerminalPrompt(target); return; }
-            await terminalProvider().sendKeys(target.server, target.pane, ["esc"]);
-          };
+          const escape = (target: Target) => interruptTurn(agentHooks, target);
           result = { ok: true, ...await ctx.mover.interrupt(id, ctx.handOffs, escape) };
         } else if (url.pathname === "/v1/sessions/move") {
           // Answers once the move is checked and recorded; the hand-off and relaunch run on, and GET says where it is.

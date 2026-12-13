@@ -93,10 +93,10 @@ describe("dispatch entry points", () => {
     const gate = createToolGate({ profile, register: (name, _config, handler) => exposed.set(name, handler) });
     register({ registerTool: gate.registerTool } as unknown as McpServer); gate.finish();
     vi.mocked(hookRequest).mockImplementation(async route => route === "/v1/workspaces" ? overview : { ok: true, delivered: true });
-    const input = { session, text: "Please take this next step" };
+    const input = { session, mode: "now", replaceQueued: true, text: "Please take this next step" };
     const result = await exposed.get(profile === "full" ? "hand_off" : "phren_admin")!({ ...input, ...(profile === "core" ? { action: "hand_off" } : {}) });
     expect(JSON.parse((result as { content: { text: string }[] }).content[0].text).data).toMatchObject({ ok: true, delivered: true, target });
-    expect(hookRequest).toHaveBeenLastCalledWith("/v1/hand-off", { target, text: input.text, deliveryId: expect.any(String) });
+    expect(hookRequest).toHaveBeenLastCalledWith("/v1/hand-off", { target, mode: "now", replaceQueued: true, senderId: expect.any(String), text: input.text, deliveryId: expect.any(String) });
   });
 
   it("hands off through a named peer and resolves its session from that peer's overview", async () => {
@@ -108,7 +108,7 @@ describe("dispatch entry points", () => {
     vi.mocked(peerRequest).mockImplementation(async (_peer, route) => route.startsWith("/v1/workspaces") ? overview : { ok: true, delivered: true });
     const result = await exposed.get("hand_off")!({ computer: "Desk", session, text: "Review the current work" });
     expect(JSON.parse((result as { content: { text: string }[] }).content[0].text).data).toMatchObject({ delivered: true, target });
-    expect(peerRequest).toHaveBeenLastCalledWith(peer, "/v1/hand-off", { target, text: "Review the current work", deliveryId: expect.any(String) });
+    expect(peerRequest).toHaveBeenLastCalledWith(peer, "/v1/hand-off", { target, senderId: expect.any(String), text: "Review the current work", deliveryId: expect.any(String) });
     expect(hookRequest).not.toHaveBeenCalled();
   });
 
@@ -117,8 +117,8 @@ describe("dispatch entry points", () => {
     vi.mocked(hookRequest).mockImplementation(async route => route === "/v1/workspaces" ? overview : { ok: true, delivered: true });
     const command = lookupCommand("hand-off")!;
     const context = { phrenPath: () => "unused", profile: () => "unused" };
-    expect(await command.run(["local", "--session", session, "--text", "Continue here"], context)).toBe(0);
-    expect(hookRequest).toHaveBeenLastCalledWith("/v1/hand-off", { target, text: "Continue here", deliveryId: expect.any(String) });
+    expect(await command.run(["local", "--session", session, "--text", "Continue here", "--mode", "now", "--replace-queued"], context)).toBe(0);
+    expect(hookRequest).toHaveBeenLastCalledWith("/v1/hand-off", { target, mode: "now", replaceQueued: true, senderId: expect.any(String), text: "Continue here", deliveryId: expect.any(String) });
   });
 });
 
