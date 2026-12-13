@@ -1,3 +1,4 @@
+import { liveWorkers } from "./live-workers.js";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, truncate, utimes, writeFile } from "node:fs/promises";
@@ -268,6 +269,11 @@ describe("fan-out manifests", () => {
 
   it("returns Codex fan-outs and enforces provider-matching sessions", async () => {
     const thread = "cccccccc-3333-4333-8333-333333333333";
+    const running = await codexFixture("job-early");
+    const early = await fanoutChildren("codex", parent, running.env);
+    expect(liveWorkers(early)).toMatchObject([{ state: "running", session: thread, resumable: true }]);
+    await sidecar(running.directory);
+    expect(liveWorkers(await fanoutChildren("codex", parent, running.env))).toMatchObject([{ state: "orphan", session: thread }]);
     const bound = await codexFixture("job-codex", thread);
     const found = await fanoutChildren("codex", parent, bound.env);
     expect(found).toHaveLength(1);
@@ -490,6 +496,7 @@ describe("fan-out workers waiting in the queue", () => {
       ["android remove tasks", "opencode", "opencode-go/deepseek-v4.1-flash"],
       ["picker job", undefined, undefined],
     ]);
+    expect(queued.map(job => job.position)).toEqual([2, 3, 6]);
     expect(queued[0].queuedAt).toBe(new Date(1_795_000_000_000).toISOString());
     expect(new Set(queued.map(job => job.id)).size).toBe(3);
     for (const job of queued) expect(job.id).toMatch(/^[a-f0-9]{32}$/);

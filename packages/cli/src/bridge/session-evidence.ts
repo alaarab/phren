@@ -1,3 +1,4 @@
+import { liveWorkers, type LiveWorker } from "./live-workers.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import type { CodexQuestions } from "./questions.js";
 import { type Json, type Provider, type Target, provider, bridgeRoot } from "./protocol.js";
@@ -7,7 +8,7 @@ import { codexScreen, recoverCodexEnd, paneRecord, type EffectiveStatusInput } f
 import { turnPhase, type TurnRecord } from "./turn-records.js";
 const CHILD_ACTIVITY_CACHE_MS = 5_000;
 const CHILD_ACTIVITY_PENDING_MS = 30_000;
-interface ChildActivity { runningChildren: number; childProviders: Provider[] }
+interface ChildActivity { workers?: LiveWorker[]; runningChildren: number; childProviders: Provider[] }
 const childActivityCache = new Map<string, { at: number; startedAt: number; stopKey: string; pending: boolean; result: Promise<ChildActivity> }>();
 
 export async function childActivity(source: Provider, session: string, record?: TurnRecord): Promise<ChildActivity> {
@@ -19,7 +20,8 @@ export async function childActivity(source: Provider, session: string, record?: 
   if (cached && cached.stopKey === stopKey && (cached.pending ? now - cached.startedAt < CHILD_ACTIVITY_PENDING_MS : now - cached.at < CHILD_ACTIVITY_CACHE_MS)) return cached.result;
   const result = childAgentTree(source, session, 0, new Set(), "local", stop).then(tree => {
     const running = runningChildAgents(tree);
-    return { runningChildren: running.length, childProviders: [...new Set(running.map(child => child.provider))].sort() };
+    const workers = liveWorkers(tree);
+    return { ...(workers.length ? { workers } : {}), runningChildren: running.length, childProviders: [...new Set(running.map(child => child.provider))].sort() };
   });
   const entry = { at: now, startedAt: now, stopKey, pending: true, result };
   // A failure is held for 5 s like an answer, as a backoff, so a missing transcript is not rescanned every tick.

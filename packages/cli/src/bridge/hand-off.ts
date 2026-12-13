@@ -1,3 +1,4 @@
+import { liveWorker, workingCount, type LiveWorker } from "./live-workers.js";
 import { redactPeerHandoff } from "./peer-handoff.js";
 import { randomUUID } from "node:crypto";
 import { deliveryIdSchema } from "./prompt-once.js";
@@ -184,6 +185,7 @@ export async function moveSession(input: unknown, options: { waitMs?: number; po
 
 /** One live agent pane, on this computer or an enrolled one. */
 export interface LiveSession {
+  workers?: (LiveWorker & { computer: string })[];
   computer: string; local: boolean; project?: string; label?: string; title?: string; agent?: string;
   status?: string; role?: string; branch?: string; model?: string; target?: Target;
   /** Claude account id, when the Hook knows it; absent means the default account or an unknown one. */
@@ -247,8 +249,12 @@ function sessionsFrom(overview: Json, computer: string, local: boolean, now = Da
     const cwd = typeof tab.cwd === "string" ? tab.cwd : "";
     const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
     const changedAt = typeof tab.lastChangedAt === "string" ? Date.parse(tab.lastChangedAt) : NaN;
+    const workers = objects(tab.workers).flatMap(row => {
+      const parsed = liveWorker.safeParse(row);
+      return parsed.success ? [{ ...parsed.data, computer }] : [];
+    });
     // A conductor sits in the store, not a project.
-    sessions.push({ computer, local, project: tab.role === "conductor" ? undefined : text(paneProject(cwd)), label: text(label),
+    sessions.push({ computer, local, ...(workers.length ? { workers } : {}), project: tab.role === "conductor" ? undefined : text(paneProject(cwd)), label: text(label),
       title: text(tab.title), agent: tab.agent, status: text(tab.agentStatus), role: text(tab.role),
       branch: text(tab.branch), model: text(tab.model), ...(typeof object(tab.account).id === "string" ? { account: String(object(tab.account).id) } : {}), ...(target.success ? { target: target.data } : {}),
       ...(typeof tab.backgroundTasks === "number" && tab.backgroundTasks > 0 ? { backgroundTasks: tab.backgroundTasks } : {}),
@@ -281,6 +287,7 @@ export function notLinkedComputers(store: string | null, here: string, linked: r
 }
 
 export interface LiveSessions {
+  working: number;
   sessions: LiveSession[];
   unreachable: { computer: string; error: string; code?: string }[];
   /** Registered in the store but not linked in hooks.yaml: unknown, not idle. */
@@ -328,5 +335,5 @@ export async function listLiveSessions(options: { store?: string | null } = {}):
     if (room?.fiveHour || room?.week) session.quota = { ...(room.fiveHour ? { fiveHour: room.fiveHour } : {}), ...(room.week ? { week: room.week } : {}) };
   }
   claudeAccounts.sort((a, b) => a.computer.localeCompare(b.computer) || a.account.localeCompare(b.account));
-  return { sessions, unreachable, notLinked, enrolled: peers.length, ...(claudeAccounts.length ? { claudeAccounts } : {}), ...(peerError ? { peerError } : {}) };
+  return { sessions, working: workingCount(sessions), unreachable, notLinked, enrolled: peers.length, ...(claudeAccounts.length ? { claudeAccounts } : {}), ...(peerError ? { peerError } : {}) };
 }
