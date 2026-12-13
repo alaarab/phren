@@ -7,7 +7,7 @@ import * as yaml from "js-yaml";
 import { isVersionNewer } from "./init/init.js";
 import { getMachineName } from "./machine-identity.js";
 import { PACKAGE_NAME } from "./package-metadata.js";
-import { runLink, runDoctor, parseSkillFrontmatter, validateSkillFrontmatter, validateSkillsDir, readSkillManifestHooks, updateFileChecksums, verifyFileChecksums } from "./link/link.js";
+import { repairMissingRepoLinks, runLink, runDoctor, parseSkillFrontmatter, validateSkillFrontmatter, validateSkillsDir, readSkillManifestHooks, updateFileChecksums, verifyFileChecksums } from "./link/link.js";
 import { linkSkillsDir, detectSkillCollisions } from "./link/skills.js";
 
 describe("link", () => {
@@ -786,6 +786,47 @@ describe("link", () => {
       expect(repairedProfile).not.toContain("my-frontend");
       expect(fs.existsSync(path.join(phrenPath, ".runtime"))).toBe(true);
       expect(fs.existsSync(path.join(phrenPath, ".config"))).toBe(true);
+    });
+
+    it("doctor --fix restores deleted repo links and reports the repaired state", async () => {
+      process.env.PROJECTS_DIR = path.join(tmpRoot, "projects");
+      const repo = path.join(process.env.PROJECTS_DIR, "demo");
+      const source = path.join(phrenPath, "demo");
+      fs.mkdirSync(repo, { recursive: true });
+      fs.mkdirSync(path.join(source, "skills"), { recursive: true });
+      fs.mkdirSync(path.join(phrenPath, "profiles"));
+      fs.writeFileSync(path.join(phrenPath, "profiles/test.yaml"), yaml.dump({ name: "test", projects: ["demo"] }));
+      fs.writeFileSync(path.join(phrenPath, "machines.yaml"), `${getMachineName()}: test\n`);
+      fs.writeFileSync(path.join(source, "AGENTS.md"), "# Demo");
+      fs.writeFileSync(path.join(source, "skills/verify.md"), "---\nname: verify\ndescription: local\n---\nbody\n");
+      await runLink(phrenPath, { machine: getMachineName(), profile: "test" });
+      const agents = path.join(repo, "AGENTS.md");
+      const skill = path.join(repo, ".claude/skills/verify/SKILL.md");
+      fs.unlinkSync(agents);
+      fs.rmSync(path.join(repo, ".claude"), { recursive: true });
+      const result = await runDoctor(phrenPath, true);
+      expect(fs.lstatSync(agents).isSymbolicLink()).toBe(true);
+      expect(fs.lstatSync(skill).isSymbolicLink()).toBe(true);
+      expect(result.checks.filter(c => c.name.includes(":demo") && !c.ok)).toEqual([]);
+
+      fs.unlinkSync(agents);
+      fs.unlinkSync(skill);
+      repairMissingRepoLinks(phrenPath);
+      expect(fs.lstatSync(agents).isSymbolicLink()).toBe(true);
+      expect(fs.lstatSync(skill).isSymbolicLink()).toBe(true);
+
+      fs.unlinkSync(agents);
+      fs.writeFileSync(agents, "repo instructions");
+      fs.rmSync(path.join(repo, ".claude"), { recursive: true });
+      repairMissingRepoLinks(phrenPath);
+      expect(fs.readFileSync(agents, "utf8")).toBe("repo instructions");
+      expect(fs.existsSync(path.join(repo, ".claude/skill-commands.json"))).toBe(true);
+      expect(fs.existsSync(path.join(repo, ".claude/skill-manifest.json"))).toBe(true);
+
+      fs.writeFileSync(path.join(source, "phren.project.yaml"), "ownership: detached\n");
+      fs.unlinkSync(agents);
+      repairMissingRepoLinks(phrenPath);
+      expect(fs.existsSync(agents)).toBe(false);
     });
 
     it("doctor --fix reports the Codex hooks config its relink wrote", async () => {

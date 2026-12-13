@@ -197,8 +197,12 @@ export async function handleHookSessionStart() {
         };
   // Loaded here, not at the top: link.js pulls in the Hook installer (~200 modules, ~120 ms) and this module is
   // also loaded by every prompt hook, which never runs doctor.
-  const { runDoctor } = await import("../link/link.js");
+  const { runDoctor, repairMissingRepoLinks } = await import("../link/link.js");
   const doctor = await runDoctor(phrenPath, false);
+  if (doctor.checks.some(check => !check.ok && !check.name.includes(":global") && /^(symlink|skills-(manifest|commands|mirror)):/.test(check.name))) {
+    try { repairMissingRepoLinks(phrenPath); }
+    catch (err) { debugLog(`hook-session-start repo links: ${errorMessage(err)}`); }
+  }
   const maintenanceScheduled = scheduleBackgroundMaintenance(phrenPath);
   const unsyncedCommits = hasRemote ? await countUnsyncedCommits(phrenPath) : 0;
 
