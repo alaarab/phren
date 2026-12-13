@@ -260,7 +260,7 @@ it.each([true, false])("uses the local registry name for sessions and Claude acc
   vi.mocked(optionalHookPeers).mockResolvedValue({ peers: [], registryNames: ["Mini", "Mac"] });
   const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "claude",
     session: "aaaaaaaa-1111-4111-8111-111111111111" };
-  vi.mocked(hookRequest).mockResolvedValueOnce({ computer: { name: "Mac.attlocal.net" } })
+  vi.mocked(hookRequest).mockResolvedValueOnce({ computer: { name: "Mac.example.net" } })
     .mockResolvedValueOnce({ groups: [{ children: [{ agent: "claude", target }] }] })
     .mockResolvedValueOnce({ accounts: [{ source: "claude", account: { id: "default", label: "Personal", key: "claude:a" }, windows: [] }] });
   if (fanout) vi.mocked(hookRequest).mockResolvedValueOnce(await readPeers([]));
