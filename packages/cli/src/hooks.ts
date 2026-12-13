@@ -89,7 +89,8 @@ function resolveToolBinary(tool: string): string | null {
   // cache makes this check free at sites that probed the tool already.
   if (!commandExists(tool)) return null;
   try {
-    const wrapperPath = path.resolve(homePath(".local", "bin", tool));
+    const wrapperPath = path.resolve(homePath(".local", "bin", process.platform === "win32" ? `${tool}.cmd` : tool));
+    const wrapper = fs.statSync(wrapperPath, { throwIfNoEntry: false });
     const whichCmd = process.platform === "win32" ? "where.exe" : "which";
     const whichArgs = process.platform === "win32" ? [tool] : ["-a", tool];
     const raw = execFileSync(whichCmd, whichArgs, {
@@ -100,7 +101,10 @@ function resolveToolBinary(tool: string): string | null {
     const candidates = raw.split("\n").map((line) => line.trim()).filter(Boolean);
     for (const candidate of candidates) {
       const resolved = path.resolve(candidate);
-      if (resolved !== wrapperPath) return candidate;
+      if (resolved === wrapperPath) continue;
+      const target = fs.statSync(resolved, { throwIfNoEntry: false });
+      if (!target || (wrapper && wrapper.dev === target.dev && wrapper.ino === target.ino)) continue;
+      return resolved;
     }
   } catch (err: unknown) {
     debugLog(`resolveToolBinary: failed for ${tool}: ${errorMessage(err)}`);
@@ -435,7 +439,20 @@ PHREN_PATH="\${PHREN_PATH:-$DEFAULT_PHREN_PATH}"
 ENTRY_SCRIPT=${shellEscape(entry || "")}
 export PHREN_HOOK_TOOL="${tool}"
 
-if [ ! -x "$REAL_BIN" ]; then
+# Account dispatchers look up the tool again. Remove every route back to
+# this wrapper, including symlinked directories, without splitting on spaces.
+rest="\${PATH:-}:"
+clean=
+while [ -n "$rest" ]; do
+  dir=\${rest%%:*}
+  rest=\${rest#*:}
+  [ -n "$dir" ] || continue
+  [ "$dir/${tool}" -ef "$0" ] && continue
+  clean="\${clean:+$clean:}$dir"
+done
+export PATH="\${clean:-/dev/null}"
+
+if [ ! -x "$REAL_BIN" ] || [ "$REAL_BIN" -ef "$0" ]; then
   echo "phren wrapper error: real ${tool} binary not executable: $REAL_BIN" >&2
   exit 127
 fi

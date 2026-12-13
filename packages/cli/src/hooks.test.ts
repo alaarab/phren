@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { commandExists, detectInstalledTools, buildLifecycleCommands, buildSharedLifecycleCommands, configureAllHooks, readCustomHooks, runCustomHooks, runPrePromptHooks, getRegisteredPrePromptSiblingCommands, clearHookPrefsCache } from "./hooks.js";
 import { upsertCustomPrePromptSiblings, type HookMap } from "./init/config.js";
@@ -181,6 +182,32 @@ describe("hooks", () => {
       const config = JSON.parse(fs.readFileSync(path.join(cursorDir, "hooks.json"), "utf8"));
       expect(config.customField).toBe("preserved");
       expect(config.version).toBe(1);
+    });
+
+    it.skipIf(process.platform === "win32")("delegates through a PATH dispatcher without revisiting the wrapper", () => {
+      setupFakeBinaries();
+      const wrapper = wrapperFor("codex");
+      const local = path.dirname(wrapper);
+      const alias = path.join(tmpRoot, "alias");
+      const dispatcher = path.join(tmpRoot, "accounts");
+      fs.mkdirSync(local, { recursive: true });
+      fs.symlinkSync(local, alias);
+      fs.mkdirSync(dispatcher);
+      fs.writeFileSync(path.join(dispatcher, "codex"), `#!/bin/sh
+[ -z "$DISPATCHED" ] || exit 42
+export DISPATCHED=yes
+PATH=$(printf '%s' "$PATH" | sed "s|$ACCOUNTS:||g")
+exec codex "$@"
+`, { mode: 0o755 });
+      fs.writeFileSync(path.join(tmpRoot, "bin", "codex"), '#!/bin/sh\necho "$DISPATCHED $1"\n');
+      process.env.PATH = [local, alias, dispatcher, local, process.env.PATH].join(":");
+      const options = { tools: new Set(["codex"]) };
+      configureAllHooks(phrenPath, options);
+      expect(execFileSync(wrapper, ["--version"], {
+        env: { ...process.env, ACCOUNTS: dispatcher }, encoding: "utf8", timeout: 3000,
+      })).toBe("yes --version\n");
+      configureAllHooks(phrenPath, options);
+      expect(fs.readFileSync(wrapper, "utf8")).toContain(path.join(dispatcher, "codex"));
     });
 
     it.skipIf(process.platform === "win32")("session wrappers use POSIX shebang", () => {
