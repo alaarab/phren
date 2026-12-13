@@ -1,3 +1,4 @@
+import { audioPath, audioCard } from "./audio.js";
 import { el as h } from "../dom.js";
 // A small, safe Markdown renderer for the chat transcript. `parseMarkdown`
 // is pure and returns a node-description tree (no DOM), so it runs under Node
@@ -24,7 +25,7 @@ import { el as h } from "../dom.js";
  *  @typedef {{ type: "table", header: MdInline[][], rows: MdInline[][][] }} MdTable
  *  @typedef {{ type: "quote", children: MdNode[] }} MdQuote
  *  @typedef {{ type: "rule" }} MdRule
- *  @typedef {MdParagraph | MdHeading | MdList | MdFence | MdTable | MdQuote | MdRule} MdNode */
+ *  @typedef {{ type: "audio", path: string } | MdParagraph | MdHeading | MdList | MdFence | MdTable | MdQuote | MdRule} MdNode */
 
 const HEADING = /^(#{1,6})\s+(.*)$/;
 const LIST_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/;
@@ -276,10 +277,10 @@ function startsBlock(line, nextLine) {
 /** Markdown into a block tree: paragraphs, headings, lists, quotes, rules, fenced code, tables. */
 export function parseMarkdown(text, options = {}) {
   const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
-  return blocks(lines, options.partial === true, 0);
+  return blocks(lines, options.partial === true, 0, options.audio);
 }
 
-function blocks(lines, partial, depth) {
+function blocks(lines, partial, depth, audio = false) {
   /** @type {MdNode[]} */ const nodes = [];
   let paragraph = [];
   const flushParagraph = () => {
@@ -295,6 +296,12 @@ function blocks(lines, partial, depth) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     atEnd = i === lines.length - 1;
+    const path = audio && audioPath(line);
+    if (path) {
+      flushParagraph();
+      nodes.push({ type: "audio", path });
+      continue;
+    }
     const fence = FENCE.exec(line);
     if (fence) {
       flushParagraph();
@@ -516,7 +523,14 @@ export function renderMarkdown(text) {
 }
 
 /** Replace `el`'s content with the rendered markdown. */
-export function renderMarkdownInto(el, text) {
+export function renderMarkdownInto(el, text, audio) {
+  if (audio) {
+    el.replaceChildren();
+    for (const node of parseMarkdown(text, { audio: true })) {
+      el.append(node.type === "audio" ? audioCard(node.path, audio, el) : renderNode(node));
+    }
+    return el;
+  }
   el.replaceChildren(renderMarkdown(text));
   return el;
 }
@@ -526,14 +540,14 @@ export function renderMarkdownInto(el, text) {
  * `set(text)` redraws only the blocks that changed, so what is already on
  * screen stays put. `onBlock(el)` sees every block it draws.
  */
-export function createMarkdownView(el, { onBlock } = {}) {
+export function createMarkdownView(el, { onBlock, audio } = {}) {
   /** @type {{ key: string, node: MdNode, el: HTMLElement }[]} */
   let drawn = [];
   return {
     /** The element of the last block drawn, or null. */
     last() { return drawn.length ? drawn[drawn.length - 1].el : null; },
     set(text) {
-      const nodes = parseMarkdown(text, { partial: true });
+      const nodes = parseMarkdown(text, { partial: true, audio: !!audio });
       const keys = nodes.map((node) => JSON.stringify(node));
       let same = 0;
       while (same < drawn.length && same < keys.length && drawn[same].key === keys[same]) same++;
@@ -546,7 +560,7 @@ export function createMarkdownView(el, { onBlock } = {}) {
       }
       for (const stale of drawn.splice(same)) stale.el.remove();
       for (let i = same; i < nodes.length; i++) {
-        const block = renderNode(nodes[i]);
+        const block = nodes[i].type === "audio" ? audioCard(nodes[i].path, audio, el) : renderNode(nodes[i]);
         onBlock?.(block);
         el.append(block);
         drawn.push({ key: keys[i], node: nodes[i], el: block });

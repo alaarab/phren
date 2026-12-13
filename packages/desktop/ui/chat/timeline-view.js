@@ -389,7 +389,7 @@ export function createTimelineView(container, ctx = {}) {
 
   /** Rendered markdown, with path-like inline code made clickable. */
   function renderMarkdown(el, text) {
-    renderMarkdownInto(el, text);
+    renderMarkdownInto(el, text, ctx);
     if (ctx.openFile) for (const code of el.querySelectorAll("code.ct-md-code")) linkCodePath(code);
     return el;
   }
@@ -814,6 +814,7 @@ export function createTimelineView(container, ctx = {}) {
     body.append(caret);
     row.append(body);
     const view = createMarkdownView(body, {
+      audio: ctx,
       onBlock: (block) => { if (ctx.openFile) for (const code of block.querySelectorAll("code.ct-md-code")) linkCodePath(code); },
     });
     const reveal = createReveal({
