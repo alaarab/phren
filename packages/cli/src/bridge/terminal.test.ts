@@ -1,3 +1,4 @@
+import { readFile, unlink } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentHooks } from "./agent-hooks.js";
 import { rpc, validateTarget } from "./herdr.js";
@@ -105,7 +106,16 @@ describe("the Herdr provider", () => {
     await herdrTerminal.startAgent("s", "p", { name: "worker", kind: "codex", args: ["resume", "thread", "--remote", "unix:///tmp/app.sock"], timeoutMs: 1000 });
     const writes = vi.mocked(rpc).mock.calls.filter(call => call[1] === "pane.send_text");
     expect(writes).toHaveLength(1);
-    expect(writes[0][2]).toMatchObject({ text: expect.stringMatching(/^\/bin\/sh -c .* -S .*codex resume thread --remote unix:\/\/\/tmp\/app.sock; exit$/) });
+    const line = String(writes[0][2]?.text);
+    expect(line).toMatch(/^exec \/bin\/sh .*phren-attach-[\da-f-]+'?$/);
+    expect(line).not.toMatch(/socket=|codex resume|thread|app\.sock/);
+    const file = line.slice("exec /bin/sh ".length).replace(/^'|'$/g, "");
+    try {
+      const script = await readFile(file, "utf8");
+      expect(script).toContain('rm -f "$0"');
+      expect(script).toContain("Retrying attachment");
+      expect(script).toContain("codex resume thread --remote unix:///tmp/app.sock");
+    } finally { await unlink(file); }
   });
 
   it("types phren agent at the pane's shell, waits for it, then reports and names it", async () => {

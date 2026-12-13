@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { browserEnv } from "./browser-env.js";
 // Herdr as the Hook's terminal provider: each method is one call on Herdr's
 // socket API. It calls herdr.ts's exported `rpc`, the seam the bridge tests
@@ -74,6 +78,26 @@ async function startPhren(server: string, pane: string, { name, args, timeoutMs 
   await rpc(server, "agent.rename", { target: pane, name }).catch(() => undefined);
 }
 
+/** Herdr starts a shell before it knows the agent. Keep the retry loop and
+ * launch arguments out of its line editor, scrollback and history. */
+async function startAttach(command: string, send: (line: string) => Promise<void>): Promise<void> {
+  const file = join(tmpdir(), `phren-attach-${randomUUID()}`);
+  const script = `rm -f "$0"
+printf '\\033[2J\\033[H'
+${command}
+`;
+  await writeFile(file, script, { flag: "wx", mode: 0o600 });
+  const cleanup = () => unlink(file).catch(() => undefined);
+  try {
+    await send(`exec /bin/sh ${shellWord(file)}`);
+    // A closed pane may never have read the script.
+    setTimeout(cleanup, 60_000).unref();
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+}
+
 /** The exact command Herdr types for a keyed launch. */
 export function herdrExplicitCommand(agent: AgentStart): string {
   return explicitAgentCommand(agent.kind, agent.args, agent.env ?? {});
@@ -113,8 +137,13 @@ async function startExplicit(server: string, pane: string, { kind, args, timeout
   }
   await rpc(server, "pane.send_keys", { pane_id: pane, keys: ["ctrl+u"] });
   await new Promise(resolve => setTimeout(resolve, 50));
-  await rpc(server, "pane.send_text", { pane_id: pane, text: herdrExplicitCommand({ name: "", kind, args, timeoutMs, env, freshPane }) });
-  await rpc(server, "pane.send_keys", { pane_id: pane, keys: ["Enter"] });
+  const send = async (line: string) => {
+    await rpc(server, "pane.send_text", { pane_id: pane, text: line });
+    await rpc(server, "pane.send_keys", { pane_id: pane, keys: ["Enter"] });
+  };
+  const command = herdrExplicitCommand({ name: "", kind, args, timeoutMs, env, freshPane });
+  if (codexAttach(kind, args)) await startAttach(command, send);
+  else await send(command);
   const deadline = Date.now() + Math.min(timeoutMs, 30_000);
   for (;;) {
     const info = object((await rpc(server, "pane.process_info", { pane_id: pane })).process_info);
@@ -217,7 +246,7 @@ export const herdrTerminal: TerminalProvider = {
     const attach = codexAttach(kind, args);
     if (attach) {
       if (attach.some(arg => /[\x00-\x1f\x7f]/.test(arg))) throw new BridgeError(400, "Invalid Codex attach argument.");
-      await herdrTerminal.shellCommand!(server, pane, attach.map(shellWord).join(" ") + "; exit");
+      await startAttach(`exec ${attach.map(shellWord).join(" ")}`, line => herdrTerminal.shellCommand!(server, pane, line));
       const deadline = Date.now() + Math.min(timeoutMs, 5000);
       while (Date.now() < deadline) {
         const info = object((await rpc(server, "pane.process_info", { pane_id: pane })).process_info);
