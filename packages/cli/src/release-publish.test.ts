@@ -11,7 +11,7 @@ function run(
   viewOutput: string,
   viewExit = 0,
   args = ["@phren/cli", "."],
-  options: { publishError?: string; visibility?: "delayed" | "staged"; installedVersion?: string } = {},
+  options: { publishError?: string; visibility?: "delayed" | "staged"; install?: "delayed" | "failed"; installedVersion?: string } = {},
 ) {
   const version = args[2] ?? "1.2.3";
   mkdirSync(scratch, { recursive: true });
@@ -55,6 +55,14 @@ case "$1" in
     case "$PWD" in "$FAKE_NPM_DIR"/*) ;; *) exit 2 ;; esac
     for spec in "$@"; do :; done
     test "$spec" = "$PACKAGE_NAME@$PACKAGE_VERSION" || exit 2
+    if [ "$INSTALL" = failed ]; then exit 1; fi
+    if [ "$INSTALL" = delayed ]; then
+      if [ ! -f "$FAKE_NPM_DIR/first" ]; then
+        echo "$PWD" > "$FAKE_NPM_DIR/first"
+        exit 1
+      fi
+      test "$PWD" != "$(cat "$FAKE_NPM_DIR/first")" || exit 2
+    fi
     mkdir -p "node_modules/$PACKAGE_NAME"
     printf '{"version":"%s"}\n' "$INSTALLED_VERSION" > "node_modules/$PACKAGE_NAME/package.json"
     ;;
@@ -74,10 +82,11 @@ esac
       GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
       PACKAGE_NAME: args[0],
       PACKAGE_VERSION: version,
-      NPM_VERIFY_TIMEOUT_SECONDS: options.visibility === "delayed" ? "2" : "0",
+      NPM_VERIFY_TIMEOUT_SECONDS: options.visibility === "delayed" || options.install === "delayed" ? "2" : "0",
       NPM_VERIFY_INTERVAL_SECONDS: "0",
       VISIBILITY: options.visibility ?? "",
       PUBLISH_ERROR: options.publishError ?? "",
+      INSTALL: options.install ?? "",
       INSTALLED_VERSION: options.installedVersion ?? version,
     },
   });
@@ -98,6 +107,25 @@ describe.skipIf(process.platform === "win32")("release-publish.sh", () => {
 
   it("publishes when npm answers nothing", () => {
     expect(run("").published).toBeDefined();
+  });
+
+  it("stops before publishing if npm view fails without a response", () => {
+    const result = run("", 1);
+    expect(result.status).not.toBe(0);
+    expect(result.published).toBeUndefined();
+  });
+
+  it("retries an unavailable agent tarball in a fresh directory", () => {
+    const result = run("", 0, ["@phren/agent", "phren-agent-1.2.3.tgz"], { install: "delayed" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.published).toContain("publish phren-agent-1.2.3.tgz --access public --provenance");
+  });
+
+  it("blocks a resumed release if the existing CLI cannot install", () => {
+    const result = run('{"version":"1.2.3","gitHead":"abc"}', 0, undefined, { install: "failed" });
+    expect(result.published).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Clean npm install of @phren/cli@1.2.3 failed");
   });
 
   it("fails when npm accepts the publish but keeps the version staged", () => {

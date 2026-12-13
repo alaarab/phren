@@ -36,7 +36,6 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 26
-          registry-url: "https://registry.npmjs.org"
 
       - name: Ensure npm supports trusted publishing
         run: |
@@ -129,26 +128,19 @@ jobs:
             ' "$(command -v npm)"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      # Each step verifies the exact version from the public registry, including
-      # versions reused on a rerun. Keep the token scoped to these steps as a
-      # fallback until trusted publishing is configured and NPM_TOKEN is deleted.
-      # An absent secret is empty, so npm authenticates with OIDC alone.
+      # npm exchanges the job's OIDC identity for each trusted publisher.
+      # Verify reused versions too, before publishing dependents or tagging.
       - name: Publish and verify CLI package
         working-directory: packages/cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: bash ../../scripts/release-publish.sh "@phren/cli" .
 
       - name: Publish and verify agent package
         # The exact @phren/cli version must install before the agent is published.
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: bash scripts/release-publish.sh "@phren/agent" "$RUNNER_TEMP/phren-agent-$INPUT_VERSION.tgz"
 
       - name: Publish and verify code package
         # Code has its own version. Later CLI releases reuse published code.
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           CODE_VERSION: ${{ steps.pack-code.outputs.version }}
         run: bash scripts/release-publish.sh "@phren/code" "$RUNNER_TEMP/phren-code-$CODE_VERSION.tgz" "$CODE_VERSION"
 
