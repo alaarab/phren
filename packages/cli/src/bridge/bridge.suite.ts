@@ -3443,7 +3443,7 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
       expect(commands.some(c => c.method === "workspace.create" || c.method === "agent.start")).toBe(false);
     });
 
-    it("reports only running workers and their providers in the workspace overview", async () => {
+    it("lists finished and running workers but counts only active children in the workspace overview", async () => {
       const fanoutRoot = path.join(root, ".phren/.runtime/agent-fanouts");
       for (const worker of [{ id: "running-worker", status: "running", provider: "opencode" },
         { id: "completed-worker", status: "completed", provider: "codex" }] as const) {
@@ -3456,7 +3456,10 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
           startedAt: "2026-09-20T12:00:00.000Z", updatedAt: "2026-09-20T12:00:00.000Z", status: worker.status }));
       }
       const tab = (await api("/v1/workspaces")).data.groups[0].children[0];
-      expect(tab).toMatchObject({ runningChildren: 1, childProviders: ["opencode"] });
+      expect(tab).toMatchObject({ runningChildren: 1, childProviders: ["opencode"], workers: [
+        { label: "completed-worker", state: "done", provider: "codex", computer: expect.any(String) },
+        { label: "running-worker", state: "running", provider: "opencode", computer: expect.any(String) },
+      ] });
     });
 
     it("presses answer keys only while the agent waits, and never anything typed", async () => {

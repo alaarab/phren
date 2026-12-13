@@ -3,7 +3,7 @@ import { monitorIdle } from "./idle.js";
 import { spawn } from "node:child_process";
 import { budgetFile, describePressure, readBudget, readPressure } from "./budget.js";
 import type { ComputerReport } from "../computers/read.js";
-import { type AcquireOptions, acquire, minutes, poolStatus, pools, PRIORITIES, priorityName, QueueTimeout, workerTag, type PriorityName } from "./slots.js";
+import { type AcquireOptions, acquire, minutes, poolStatus, pools, PRIORITIES, priorityName, QueueTimeout, workerTag, wrapperProvider, type PriorityName } from "./slots.js";
 
 const USAGE = `Usage: phren heavy [--anywhere] [--priority release|normal|low] [--slots N] [--pool NAME] [--label TEXT] [--timeout MINUTES] -- <command...>
        phren heavy status [--fleet] [--json]`;
@@ -50,7 +50,7 @@ export async function runHeavy(args: string[]): Promise<number> {
   };
   // A fan-out wrapper waiting here has no manifest yet: the ticket names its
   // parent, so the phone shows it queued under the agent that launched it.
-  const nearest = pool === "workers" ? (await import("../fanout/launcher.js")).nearestAgent : undefined;
+  const nearest = pool === "workers" || (pool === "heavy" && wrapperProvider(command)) ? (await import("../fanout/launcher.js")).nearestAgent : undefined;
   const worker = nearest ? workerTag(command, process.env, () => nearest()) : undefined;
   try {
     const redeem = process.env.PHREN_FLEET_TICKET;

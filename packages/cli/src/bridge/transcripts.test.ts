@@ -1,3 +1,4 @@
+import { liveWorkers } from "./live-workers.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -209,6 +210,27 @@ describe("child agent relationships", () => {
       expect(childAgent(tree, tree[0].id)).toBeUndefined();
       // But the transcript routes open it, as an empty, waiting conversation.
       expect(listedChildAgent(tree, tree[0].id)).toEqual({ waiting: tree[0] });
+      expect(liveWorkers(tree)[0]).toMatchObject({ provider: "codex", state: "queued", position: 1 });
+      const file = path.join(root, "workers", "1795000000001-aaaaaaaaaaaa.json");
+      const ticket = JSON.parse(await readFile(file, "utf8"));
+      await writeFile(file, JSON.stringify({ ...ticket, state: "running" }));
+      const starting = await childAgentTree("claude", lead);
+      expect(liveWorkers(starting)[0]).toMatchObject({ id: tree[0].id, provider: "codex", state: "running", starting: true });
+      expect(listedChildAgent(starting, tree[0].id)).toEqual({ waiting: starting[0] });
+      const directory = path.join(root, "store/.runtime/agent-fanouts/ios");
+      await mkdir(directory, { recursive: true });
+      const stamp = new Date(ticket.createdAt + 2000).toISOString();
+      const session = "cccccccc-3333-4333-8333-333333333333";
+      await writeFile(path.join(directory, "manifest.json"), JSON.stringify({
+        schemaVersion: 1, id: "ios", parent: ticket.worker.parent, provider: "codex", taskLabel: ticket.label,
+        cwd: root, worktree: root, eventLog: "events.jsonl", createdAt: stamp, startedAt: stamp, updatedAt: stamp, status: "running",
+      }));
+      await writeFile(path.join(directory, "events.jsonl"), JSON.stringify({ type: "thread.started", thread_id: session }) + "\n");
+      const running = await childAgentTree("claude", lead);
+      expect(running).toHaveLength(2);
+      expect(liveWorkers(running)[0]).toMatchObject({ session, state: "running", model: ticket.worker.model });
+      expect(childAgent(running, tree[0].id)?.session).toBe(session);
+      await rm(directory, { recursive: true });
       // With no workers at all, a missing transcript is still the error it was.
       await rm(path.join(root, "workers"), { recursive: true });
       await expect(childAgentTree("claude", lead)).rejects.toThrow();
