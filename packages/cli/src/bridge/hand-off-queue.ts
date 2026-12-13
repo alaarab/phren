@@ -10,18 +10,22 @@ import { ciDigest, ciFailureSchema, type CiFailure } from "./ci-failure-contract
 
 export const queuedHandOffSchema = z.object({
   target: targetSchema, text: z.string().min(1).max(32768).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t)),
+  mode: z.enum(["queue", "now"]).optional(), replaceQueued: z.boolean().optional(),
+  senderId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   deliveryId: deliveryIdSchema, origin: targetSchema.optional(), originComputer: computerName.optional(),
 }).strict();
 const rowSchema = queuedHandOffSchema.extend({
   deliveryId: deliveryIdSchema.unwrap(), terminal: z.string().min(1).max(200),
   state: z.enum(["queued", "attempting", "delivered", "uncertain", "failed"]),
   createdAt: z.string().datetime(), updatedAt: z.string().datetime(), error: z.string().max(500).optional(),
+  interruptedAt: z.string().datetime().optional(),
   notified: z.boolean().optional(),
   ciFailure: ciFailureSchema.optional(),
   ciContentHash: ciDigest.optional(),
 });
 type Row = z.infer<typeof rowSchema>;
 export interface QueueOptions {
+  interrupt?: (target: Target, terminal: string) => Promise<boolean>;
   validate: (target: Target) => Promise<Json>;
   send: (target: Target, text: string, deliveryId: string, typing: () => Promise<void>, sessionTerminal?: string) => Promise<Json>;
   forward?: (target: Target, text: string, deliveryId: string) => Promise<{ delivered: boolean } | undefined>;
@@ -42,7 +46,7 @@ export interface QueueOptions {
   /** Whether the target's agent takes a typed prompt now (session-activity.ts `takesPrompt`): idle or
    * done, or a Claude turn that ended while its background agents run on, which Herdr reads working.
    * Without it, only an idle or done pane is typed into. */
-  ready?: (target: Target, pane: Json) => Promise<boolean>;
+  ready?: (target: Target, pane: Json, immediate: boolean) => Promise<boolean>;
   now?: () => number;
   root?: string;
 }
@@ -56,6 +60,18 @@ export const HAND_OFF_MAX_ROWS = 512;
 const settled = (row: Row) => row.state !== "queued" && row.state !== "attempting";
 /** A row follows its pane's conversation, so it is found by pane. */
 const samePane = (a: Target, b: Target) => ["server", "workspace", "tab", "pane", "source"].every(key => a[key as keyof Target] === b[key as keyof Target]);
+
+function replaces(row: Row, older: Row): boolean {
+  if (older.state !== "queued" || older.ciFailure || older.terminal !== row.terminal ||
+      !samePane(row.target, older.target) || row.target.session !== older.target.session ||
+      row.originComputer !== older.originComputer) return false;
+  if (row.origin) return !!older.origin && samePane(row.origin, older.origin) && row.origin.session === older.origin.session;
+  return !older.origin && !!row.senderId && row.senderId === older.senderId;
+}
+
+function notice(row: Row): string {
+  return `Hand-off ${row.deliveryId}: ${row.interruptedAt ? "interrupted, then " : ""}${row.state}.`;
+}
 
 /** A durable outbox on the receiving Hook. Persist 'attempting' before input,
  * so a crash in the input/ack gap recovers as uncertain, never as a retry.
@@ -136,7 +152,8 @@ export class HandOffQueue {
   }
   private reply(row: Row): Json {
     return { ok: row.state === "delivered" || row.state === "queued", delivered: row.state === "delivered", queued: row.state === "queued",
-      deliveryId: row.deliveryId, state: row.state, target: row.target,
+      deliveryId: row.deliveryId, state: row.interruptedAt && row.state === "queued" ? "interrupted" : row.state, target: row.target,
+      ...(row.interruptedAt ? { interrupted: true, interruptedAt: row.interruptedAt } : {}),
       ...(row.state === "uncertain" ? { deliveryUncertain: true } : {}), ...(row.error ? { error: row.error } : {}) };
   }
   enqueue(input: unknown): Promise<Json> {
@@ -185,9 +202,17 @@ export class HandOffQueue {
     if (typeof pane.terminal_id !== "string") throw new BridgeError(409, "This agent has no terminal binding.");
     const at = new Date(this.now()).toISOString();
     Object.assign(row, { terminal: pane.terminal_id, state: "queued", createdAt: at, updatedAt: at });
+    if (row.replaceQueued && !row.origin && !row.senderId) throw new BridgeError(409, "Cannot replace another sender's messages.");
     await this.save(row);
-    // Older queued messages take precedence even if this one arrives at idle.
-    const ahead = (await this.prune(await this.rows())).some(other => other.deliveryId !== row.deliveryId && samePane(other.target, row.target) && other.state === "queued");
+    const older = (await this.prune(await this.rows())).filter(other => other.deliveryId !== row.deliveryId);
+    if (row.replaceQueued) for (const other of older) {
+      if (!replaces(row, other)) continue;
+      other.state = "failed";
+      other.error = "Replaced by a newer hand-off from the same sender.";
+      await this.save(other);
+    }
+    const ahead = older.some(other => samePane(other.target, row.target) && other.state === "queued" &&
+      (row.mode !== "now" || other.mode === "now"));
     if (!ahead) await this.attempt(row, pane);
     return this.reply(row);
   }
@@ -231,7 +256,7 @@ export class HandOffQueue {
    * that is no longer there. Saved by the caller's next state change. */
   private async validate(row: Row): Promise<Json> {
     try { return await this.options.validate(row.target); } catch (error) {
-      if (row.ciFailure || !(error instanceof BridgeError) || error.status !== 409 || !this.options.current) throw error;
+      if (row.mode === "now" || row.replaceQueued || row.ciFailure || !(error instanceof BridgeError) || error.status !== 409 || !this.options.current) throw error;
       const now = await this.options.current(row.target).catch(() => undefined);
       if (!now || now.session === row.target.session || (row.terminal && now.terminal !== row.terminal)) throw error;
       row.target = { ...row.target, session: now.session };
@@ -242,13 +267,28 @@ export class HandOffQueue {
     if (row.ciFailure && !row.ciContentHash) {
       row.state = "failed"; row.error = "This CI failure had no verified submission origin."; await this.save(row); return;
     }
+    const initial = !!pane;
     const session = row.target.session;
     try { pane ??= await this.validate(row); if (row.target.session !== session) await this.save(row); } catch (error) {
       if (error instanceof BridgeError && [404, 409].includes(error.status)) { row.state = "failed"; row.error = error.message.slice(0, 500); await this.save(row); }
       return; // Offline is not gone and does not discard a queued message.
     }
     if (pane.terminal_id !== row.terminal) { row.state = "failed"; row.error = "The worker's terminal changed before delivery."; await this.save(row); return; }
-    if (!(this.options.ready ? await this.options.ready(row.target, pane).catch(() => false) : ["idle", "done"].includes(String(pane.agent_status)))) return;
+    const ready = this.options.ready ? await this.options.ready(row.target, pane, row.mode === "now").catch(() => undefined)
+      : ["idle", "done"].includes(String(pane.agent_status));
+    if (!ready) {
+      // Only the original request can stop a turn. A sweep or replay might see a different turn.
+      if (initial && ready === false && row.mode === "now" && pane.agent_status === "working" && this.options.interrupt) {
+        try {
+          if (await this.options.interrupt(row.target, row.terminal)) row.interruptedAt = new Date(this.now()).toISOString();
+        } catch (error) {
+          row.state = "failed";
+          row.error = (error instanceof Error ? error.message : "Interrupt failed.").slice(0, 500);
+        }
+        await this.save(row);
+      }
+      return;
+    }
     // Herdr reads a pane idle for a few seconds after a prompt was submitted, while the agent runs its
     // hooks; typing the next message then left both in the input line (2026-10-17, five 5 s apart).
     if (this.options.inFlight?.(row.target)) return;
@@ -284,6 +324,8 @@ export class HandOffQueue {
       let rows = await this.rows();
       if (this.now() - this.lastPrune >= DAY) rows = await this.prune(rows);
       const attempted = new Set<string>(), remote: Row[] = [];
+      // Preserve FIFO within each priority, including while waiting for Esc to take effect.
+      rows.sort((a, b) => Number(b.mode === "now") - Number(a.mode === "now"));
       for (const row of rows) if (row.state === "queued") {
         const key = JSON.stringify({ ...row.target, session: undefined });
         if (attempted.has(key)) continue;
@@ -292,7 +334,7 @@ export class HandOffQueue {
       // A sender hears the outcome once there is one: not "uncertain" for a message the agent still holds.
       for (const row of rows) if (row.origin && !row.notified && ["delivered", "failed", "uncertain"].includes(row.state) && !this.stillHeld(row)) {
         if (row.originComputer) { remote.push(row); continue; }
-        const forwarded = await this.options.forward?.(row.origin, `Hand-off ${row.deliveryId}: ${row.state}.`, this.noticeId(row)).catch(() => ({ delivered: false }));
+        const forwarded = await this.options.forward?.(row.origin, notice(row), this.noticeId(row)).catch(() => ({ delivered: false }));
         if (forwarded) {
           if (forwarded.delivered) { row.notified = true; await this.save(row); }
           continue;
@@ -303,7 +345,7 @@ export class HandOffQueue {
           const pane = await this.options.validate(row.origin).catch(() => undefined);
           if (!pane || typeof pane.terminal_id !== "string") continue;
           const at = new Date(this.now()).toISOString();
-          await this.save({ deliveryId: id, target: row.origin, text: `Hand-off ${row.deliveryId}: ${row.state}.`, terminal: pane.terminal_id,
+          await this.save({ deliveryId: id, target: row.origin, text: notice(row), terminal: pane.terminal_id,
             state: "queued", createdAt: at, updatedAt: at });
         }
         row.notified = true; await this.save(row);
@@ -314,7 +356,7 @@ export class HandOffQueue {
     // while it waits on this one, and two Hooks each waiting on the other
     // left both refusing every hand-off until a peer request timed out.
     await Promise.all(remote.map(async row => {
-      const result = await this.options.notify?.(row.origin!, `Hand-off ${row.deliveryId}: ${row.state}.`, this.noticeId(row), row.originComputer!).catch(() => undefined);
+      const result = await this.options.notify?.(row.origin!, notice(row), this.noticeId(row), row.originComputer!).catch(() => undefined);
       if (!result || (!result.queued && !result.delivered && !result.deliveryUncertain)) return;
       await this.serial(async () => {
         const current = await this.read(row.deliveryId);

@@ -337,7 +337,7 @@ export const REGISTRY: Command[] = [
     run: async args => (await import("./bridge/dispatch-command.js")).runOwnerInbox(args),
   },
   {
-    name: "hand-off", topic: "core", usage: "phren hand-off <computer|local> --session <id> --text <prompt> [--account <id>]",
+    name: "hand-off", topic: "core", usage: "phren hand-off <computer|local> --session <id> --text <prompt> [--mode queue|now] [--replace-queued] [--account <id>]",
     summary: "Send work to an existing agent session through Phren Hook",
     run: async args => (await import("./bridge/dispatch-command.js")).runHandOff(args),
   },

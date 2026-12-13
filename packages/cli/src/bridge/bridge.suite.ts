@@ -2876,13 +2876,15 @@ schedules:
     beforeEach(startFixture, HOOK_START_MS + 8_000);
     afterEach(stopFixture);
 
-    it("queues a busy hand-off in a real Hook and delivers it once on the next idle", async () => {
-      const message = { target, deliveryId: "route-handoff-001", text: "Review the parser next" };
+    it.each(["queue", "now"])("delivers a busy hand-off through a real Hook once at idle (%s)", async mode => {
+      const message = { target, deliveryId: "route-handoff-001", text: "Review the parser next", mode };
       const queued = await api("/v1/hand-off", message);
       expect(queued.status, JSON.stringify(queued.data)).toBe(200);
-      expect(queued.data).toMatchObject({ ok: true, queued: true, state: "queued" });
+      expect(queued.data).toMatchObject({ ok: true, queued: true, state: mode === "now" ? "interrupted" : "queued" });
       expect(commands.filter(c => c.method === "agent.prompt")).toHaveLength(0);
       expect((await api("/v1/hand-off", message)).data).toHaveProperty("replayed", true);
+      expect(commands.filter(c => c.method === "agent.send_keys").map(c => c.params.keys)).toEqual(mode === "now" ? [["esc"]] : []);
+      paneLines = "› Ask Codex to do anything\n? for shortcuts";
       expect((await api("/v1/hand-off", { ...message, text: "another message" })).status).toBe(409);
       agentStatus = "idle";
       await waitFor(() => commands.some(c => c.method === "agent.prompt" && c.params.text === message.text), 8_000);

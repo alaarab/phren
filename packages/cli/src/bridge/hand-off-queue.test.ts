@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HAND_OFF_MAX_ROWS, HAND_OFF_RETENTION_MS, HandOffQueue } from "./hand-off-queue.js";
 import { IN_FLIGHT_MS, PromptDeliveries } from "./prompt-deliveries.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
-import { takesPrompt } from "./session-activity.js";
+import { codexPromptReady, takesPrompt } from "./session-activity.js";
 import { noteTurn } from "./turn-records.js";
 
 const target: Target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "claude", session: "11111111-1111-4111-8111-111111111111" };
@@ -331,4 +331,64 @@ describe("durable Hook hand-off queue", () => {
       expect(left).toContain("handoff-0007.json");
     });
   });
+});
+
+it.each(["codex", "claude"] as const)("interrupts a busy %s once, then waits for idle and confirmed submission", async source => {
+  const where = { ...target, source };
+  const interrupt = vi.fn(async () => true);
+  let screen = "›\nTab to queue message";
+  const q = new HandOffQueue({ root, validate, send, interrupt,
+    ready: async (t, current, immediate) => await takesPrompt(t.server, current, t.session)
+      && (!immediate || source !== "codex" || codexPromptReady(screen)) });
+  const request = { ...message(), target: where, mode: "now" };
+  const receipt = await q.enqueue(request);
+  expect(receipt).toMatchObject({ state: "interrupted", interrupted: true, delivered: false, queued: true });
+  await q.enqueue(request);
+  await q.tick();
+  expect(interrupt).toHaveBeenCalledExactlyOnceWith(where, "term1");
+  expect(send).not.toHaveBeenCalled();
+  pane.agent_status = "idle";
+  if (source === "codex") {
+    await q.tick();
+    expect(send).not.toHaveBeenCalled();
+    screen = "› Ask Codex to do anything\n? for shortcuts";
+  }
+  await q.tick();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await q.status(request.deliveryId, where)).toMatchObject({
+    state: "delivered", delivered: true, interrupted: true, interruptedAt: receipt.interruptedAt,
+  });
+});
+
+it("does not count a paste retained by the composer as delivery or paste twice", async () => {
+  const q = new HandOffQueue({ root, validate, send, interrupt: async () => true });
+  const where = { ...target, source: "codex" as const };
+  await q.enqueue({ ...message(), target: where, mode: "now" });
+  pane.agent_status = "idle";
+  send.mockResolvedValueOnce({ delivered: false });
+  await q.tick();
+  await q.tick();
+  expect(await q.status(message().deliveryId, where)).toMatchObject({ state: "uncertain", delivered: false, interrupted: true });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("replaces only queued messages from the same sender and computer to this session", async () => {
+  const q = queue();
+  const origin = { ...target, pane: "p2" };
+  const from = { origin, originComputer: "Desk" };
+  await q.enqueue({ ...message("old-msg-01"), ...from });
+  await q.enqueue({ ...message("old-msg-02"), ...from });
+  await q.enqueue({ ...message("other-001"), ...from, originComputer: "Laptop" });
+  await q.enqueue({ ...message("other-002"), ...from, origin: { ...origin, pane: "p3" } });
+  await q.enqueue({ ...message("other-003"), ...from, target: { ...target, session: "22222222-1111-4111-8111-111111111111" } });
+  await q.enqueue(message("internal-1"));
+  const request = { ...message("urgent-01", "Stop"), ...from, mode: "now", replaceQueued: true };
+  await q.enqueue(request);
+  await q.enqueue({ ...message("new-msg-1"), ...from });
+  await q.enqueue(request);
+  for (const id of ["old-msg-01", "old-msg-02"]) expect(await q.status(id, target)).toMatchObject({ state: "failed", error: expect.stringContaining("Replaced") });
+  for (const id of ["other-001", "other-002", "other-003", "internal-1", "new-msg-1"]) expect(await q.status(id, target)).toMatchObject({ state: "queued" });
+  pane.agent_status = "idle";
+  await q.tick();
+  expect(send.mock.calls[0][1]).toBe("Stop");
 });

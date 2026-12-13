@@ -7,7 +7,7 @@ import { z } from "zod";
 import { computerName } from "./computers.js";
 import { hookRequest } from "./client.js";
 import { peersThroughHook } from "./peer-fanout.js";
-import { moveToSchema, projectName } from "./dispatch.js";
+import { moveToSchema, projectName, type OriginPane } from "./dispatch.js";
 import { paneProject } from "./approval-summary.js";
 import { isAccountSlug } from "./claude-accounts.js";
 import { accountWindows, type WindowRoom } from "./account-choice.js";
@@ -32,6 +32,8 @@ export const handOffSchema = z.object({
   project: projectName.optional().describe("Project slug this hand-off belongs to, for conductor grant matching."),
   account: z.string().refine(isAccountSlug, "Account must be default or a lowercase slug.").optional()
     .describe("Claude account id the session must run under (default, or a slug). A session of another account is refused; a row without an account counts as default."),
+  mode: z.enum(["queue", "now"]).optional().describe("Queue until idle (default), or interrupt a working turn and send at the idle prompt."),
+  replaceQueued: z.boolean().optional().describe("Withdraw this sender's older queued hand-offs to this session."),
   deliveryId: deliveryIdSchema.describe("Stable message id to keep on retries or to check status."),
   status: z.boolean().optional().describe("Read delivery status without sending; requires deliveryId."),
   text: promptText.optional().describe("Prompt to deliver to the existing session, at most 32768 characters."),
@@ -87,7 +89,7 @@ async function hookFor(computer: string | undefined): Promise<{ request: Request
   return { peer: found, request: (route, body) => peerRequest(found, route, body) };
 }
 
-export async function handOff(input: unknown, options: { deliveryId?: string; notifySender?: boolean; bypassConductor?: boolean } = {}): Promise<{ ok: boolean; delivered: boolean; target: Target; queued?: boolean; deliveryId?: string; state?: string; deliveryUncertain?: boolean; unsubmitted?: boolean; label?: string; granted?: string }> {
+export async function handOff(input: unknown, options: { deliveryId?: string; notifySender?: boolean; bypassConductor?: boolean; caller?: OriginPane; senderId?: string } = {}): Promise<{ ok: boolean; delivered: boolean; target: Target; queued?: boolean; deliveryId?: string; state?: string; interrupted?: boolean; interruptedAt?: string; error?: string; deliveryUncertain?: boolean; unsubmitted?: boolean; label?: string; granted?: string }> {
   const data = handOffSchema.parse(input);
   if (!options.bypassConductor) {
     const here = await terminalPaneFromEnv();
@@ -100,13 +102,21 @@ export async function handOff(input: unknown, options: { deliveryId?: string; no
   const grant = await findGrant({ action: "hand_off", project: data.project, computer: data.computer });
   let origin: Target | undefined;
   if (!data.status && options.notifySender !== false) {
-    const here = await terminalPaneFromEnv();
+    const here = options.caller ?? await terminalPaneFromEnv();
     if (here) origin = await findInOverview((route, body) => hookRequest(route, body), found => found.server === here.server && found.pane === here.pane, here.server).then(found => found?.target, () => undefined);
   }
   const originComputer = peer && origin ? await hookRequest("/v1/health").then(health => object(health.computer).name, () => undefined) : undefined;
+  const senderId = !origin && !options.caller ? options.senderId : undefined;
+  if (!data.status && data.replaceQueued && (!origin && !senderId || origin && peer && typeof originComputer !== "string")) {
+    throw new BridgeError(409, "Cannot replace messages without identifying the sender.");
+  }
   const deliveryId = data.deliveryId ?? options.deliveryId ?? randomUUID().replaceAll("-", "");
   const result = await request(data.status ? "/v1/hand-off/status" : "/v1/hand-off", { target, deliveryId,
-    ...(!data.status ? { text: peer ? redactPeerHandoff(data.text!) : data.text, ...(origin ? { origin, ...(typeof originComputer === "string" ? { originComputer } : {}) } : {}) } : {}) });
+    ...(!data.status ? {
+      ...(data.mode === "now" ? { mode: data.mode } : {}),
+      ...(data.replaceQueued ? { replaceQueued: true } : {}),
+      ...(senderId ? { senderId } : {}),
+      text: peer ? redactPeerHandoff(data.text!) : data.text, ...(origin ? { origin, ...(typeof originComputer === "string" ? { originComputer } : {}) } : {}) } : {}) });
   // A bare ok only acknowledges typing. Even an unchanged, busy Codex pane
   // may have kept the text in its composer instead of submitting a turn.
   const delivered = result.ok === true && result.delivered === true && result.deliveryUncertain !== true && result.unsubmitted !== true;
@@ -117,6 +127,9 @@ export async function handOff(input: unknown, options: { deliveryId?: string; no
       .then(found => found?.label, () => undefined);
   const queued = result.queued === true && result.deliveryUncertain !== true;
   return { ok: delivered || queued, delivered, target,
+    ...(result.interrupted === true ? { interrupted: true } : {}),
+    ...(typeof result.interruptedAt === "string" ? { interruptedAt: result.interruptedAt } : {}),
+    ...(typeof result.error === "string" ? { error: result.error } : {}),
     ...(queued ? { queued: true } : {}),
     ...(typeof result.deliveryId === "string" ? { deliveryId: result.deliveryId } : {}),
     ...(typeof result.state === "string" ? { state: result.state } : {}),

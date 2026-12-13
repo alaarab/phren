@@ -575,6 +575,7 @@ open chat, changes and questions through that computer's enrolled connection.
 ```sh
 phren hand-off local --session <session-id> --text 'Continue the review'
 phren hand-off Desk --session <session-id> --text 'Review the tests'
+phren hand-off Desk --session <session-id> --mode now --replace-queued --text 'Stop and report progress'
 ```
 
 `hand_off` takes exactly one of a complete `target` or a `session` to resolve
@@ -583,6 +584,19 @@ Hook. A remote target must belong to the configured Herdr server. Delivery uses
 the ordinary `/v1/prompt` path and returns `ok`, `delivered`, `target` and an
 optional matching grant label. It does not launch a new agent. The MCP input
 also accepts `project` for project-scoped grant matching.
+
+The default `mode: "queue"` waits for idle. With `mode: "now"`, the receiving
+Hook interrupts a working turn once, using Escape in Claude and Codex panes.
+The receipt shows `state: "interrupted"` while the Hook waits for the idle
+prompt. Codex must leave its mid-turn Tab prompt before the Hook submits
+with Enter. Check status with the same delivery ID. A confirmed receipt
+shows `state: "delivered"` and retains `interrupted: true` and `interruptedAt`.
+
+Immediate messages take priority over ordinary queued work. Add
+`replaceQueued: true` to retire earlier messages from the same sender to
+this session while they are still queued. The CLI outside an agent pane
+identifies the sender by the invoking shell. A standalone MCP client keeps
+its identity for the life of its connection. Already typed messages remain.
 
 `delivered: true` requires the harness to acknowledge the prompt, through its
 submission hook or its API. A successful terminal paste and Enter alone leaves

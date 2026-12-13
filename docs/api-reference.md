@@ -439,10 +439,16 @@ exposes `hand_off` directly. Supply exactly one of `target` or `session`.
 | `account` | string | no | Claude account id the `session` must run under. A session of another account is refused with 409 `account_mismatch`; an overview row without an account counts as `default`. Not checked for an explicit `target`. |
 | `target` | object | one of | Complete live Hook target. |
 | `session` | string | one of | Session id resolved through the selected Hook's workspace overview. |
-| `text` | string | yes | Prompt to deliver, up to 32768 characters. |
+| `text` | string | on send | Prompt to deliver, up to 32768 characters. |
+| `mode` | string | no | `queue` (default) waits for idle. `now` interrupts a working turn first. |
+| `replaceQueued` | boolean | no | Withdraw earlier untyped messages from this sender to this session. |
+| `deliveryId` | string | on status | Stable ID for retries and status checks. |
+| `status` | boolean | no | Read the receipt without sending text. |
 | `project` | string | no | Project scope for standing-grant matching. |
 
-Returns `{ ok, delivered, target, granted }`. CLI equivalent:
+Returns `ok`, `delivered`, `target`, a delivery ID and state, and any matching grant.
+An interrupted turn has state `interrupted` until submission and retains
+`interrupted` and `interruptedAt` on the delivered receipt. For example, the default mode applies to
 `phren hand-off local --session <id> --text 'Continue with the review'`.
 
 ### `move_session`
