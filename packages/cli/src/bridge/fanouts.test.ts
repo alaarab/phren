@@ -687,7 +687,8 @@ describe("phren bridge fanouts archive flags", () => {
 
 it("keeps a supervised worker while the native process survives and detects its exit", async () => {
   const { directory, env } = await codexFixture("supervised");
-  const nativeStart = await startOf(process.pid);
+  // Windows lacks POSIX ps. An unverifiable live process stays live.
+  const nativeStart = process.platform === "win32" ? "unavailable" : await startOf(process.pid);
   await sidecar(directory, { pgid: 999, nativePid: process.pid, nativeStart });
   expect((await fanoutChildren("codex", parent, env))[0].state).toBe("running");
   await sidecar(directory, { pgid: 999, nativePid: await deadPid(), nativeStart });
