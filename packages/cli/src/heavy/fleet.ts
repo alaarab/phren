@@ -1,3 +1,4 @@
+import { placementLimit } from "./cpu.js";
 import { workerCap } from "../fanout/picker.js";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -38,9 +39,9 @@ export function fleetRows(computers: ComputerReport[], config = budgetConfig(), 
     };
     const workers = pool("workers"), heavy = pool("heavy");
     const available = r.memory.totalBytes * (r.memory.availablePercent ?? NaN) / 100;
-    const load = r.cpu.load1 / r.cpu.cores;
+    const load = r.cpu.utilization ?? r.cpu.load1 / r.cpu.cores;
     const minFreeBytes = Math.max(b.minFreeBytes, limit("minFreeGB", 0) * 1024 ** 3);
-    const room = available - minFreeBytes, maxLoadPerCore = Math.min(b.maxLoadPerCore, limit("maxLoadPerCore", Infinity));
+    const room = available - minFreeBytes, maxLoadPerCore = placementLimit(Math.min(b.maxLoadPerCore, limit("maxLoadPerCore", Infinity)), r.cpu.utilization);
     const ok = !b.overBudget && room >= 0 && load <= maxLoadPerCore;
     return { ...row, ...(!r.budget && { derived: true }), workers, heavy, room, load, minFreeBytes, maxLoadPerCore, lightOnly: b.lightOnly || m.lightOnly === true,
       reason: ok ? undefined : b.overBudget ?? "memory or load limit" };

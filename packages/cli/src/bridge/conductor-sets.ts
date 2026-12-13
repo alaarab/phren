@@ -41,9 +41,11 @@ export const SETS_PEER_TIMEOUT_MS = 4_000;
 const DIRECTORY_TTL_MS = 60_000;
 
 export async function readSets(info: LocalInfo): Promise<Json> {
-  const [{ peers, peerError }, conductor, set, { computers }] = await Promise.all([optionalHookPeers(), localConductor(), readSetName(),
+  const [{ peers, peerError, registryNames }, conductor, set, { computers }] = await Promise.all([optionalHookPeers(), localConductor(), readSetName(),
     readComputers({ local: { id: info.computer.id } })]);
   const answers = await askPeers(peers, await localCaller(), peerReader(PEER_READ_TTL_MS), SETS_PEER_TIMEOUT_MS);
+  // A lagging peer cannot reintroduce a removed computer through its directory.
+  if (registryNames) for (const answer of answers) if (answer.ok) answer.peers = [];
   // Old /v1/conductor replies list peer names without ids. Resolve unknown
   // names through the existing identity directory, also on older Hooks.
   // Skip this extra round when names already identify every member.
@@ -59,7 +61,7 @@ export async function readSets(info: LocalInfo): Promise<Json> {
       });
     } catch { return []; } // Missing or offline identity directory keeps the name-only view.
   }))).flat() satisfies Pick<Computer, "id" | "name" | "aliases">[];
-  const view = buildSets({ local: { name: info.computer.name, id: info.computer.id, ...(conductor ? { conductor } : {}), ...(set ? { set } : {}),
+  const view = buildSets({ local: { name: registryNames?.[0] ?? info.computer.name, id: info.computer.id, ...(conductor ? { conductor } : {}), ...(set ? { set } : {}),
     names: [info.computer.name, ...(info.computer.aliases ?? []), ...localNames()] }, answers, computers, reportedComputers });
   return { ...view, ...(peerError ? { peerError } : {}) } as unknown as Json;
 }

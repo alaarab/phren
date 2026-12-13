@@ -103,7 +103,7 @@ export function pickComputer(computers: ComputerReport[], platform: PlatformChoi
   const candidates = computers.filter(c => c.online && c.resources && wanted(c.resources) && !skip.has(c.name.toLowerCase()));
   const rank = (c: ComputerReport) => {
     const r = c.resources!;
-    return [r.level === "stressed" ? 1 : 0, r.pressure.overall, r.cpu.loadPerCore, -(r.disk?.freeBytes ?? 0)];
+    return [r.level === "stressed" ? 1 : 0, r.pressure.overall, r.cpu.utilization ?? r.cpu.loadPerCore, -(r.disk?.freeBytes ?? 0)];
   };
   candidates.sort((a, b) => {
     const x = rank(a), y = rank(b);

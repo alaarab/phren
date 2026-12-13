@@ -26,10 +26,30 @@ working), `pressure` (the Hook's CPU, memory, disk, and overall values),
 and `level` (`ok`, `busy`, or `stressed`). A failed probe exits nonzero.
 A CI runner can poll every 30 seconds and defer work when `working` is true.
 
+On macOS the Hook samples busy CPU ticks over 250 ms for placement. The
+load averages remain visible for diagnostics and serve as a fallback when
+samples are unavailable. Limits up to one apply as CPU fractions. Higher
+load limits use the stressed threshold of 90% CPU.
+
 ## Enroll computers
 
-The Hook connects only to peers already configured in its private
-`<bridge>/hooks.yaml`. Enrollment uses a dedicated ed25519 key, pinned SSH host
+For a fleet sharing a **private, owner-only store**, run
+`phren bridge migrate-computers` on each computer in turn, syncing the store
+between imports. The command selects `PHREN_PATH` or `~/.phren`. Anyone who
+can write this store can change SSH destinations and pins. Keep separate
+stores for separate sets. The Hook reads `computers.yaml` on each lookup
+and excludes itself by SSH host key. The first imported name and address
+win. Other names for that key remain aliases. Conflicting pins for a name
+or address stop the import. Use an address reachable from all members.
+
+Until migration, the Hook uses its private `<bridge>/hooks.yaml`. Migration
+leaves that file as a backup. Later links update the registry. Each pair
+still needs SSH authorization. Run `phren bridge remove-computer <name>`
+once and sync to remove a member by name or alias. The removed pin stays
+recorded so late imports cannot restore it. An explicit link can restore it.
+Revoke SSH access separately on the receiving computers.
+
+Enrollment uses a dedicated ed25519 key, pinned SSH host
 keys and the restricted `phren-hook v1 pipe` command. The directory holds at
 most 32 peers. A peer's name selects its configured address, user, port, pin
 and Herdr server; a tool argument cannot supply a new connection.

@@ -130,3 +130,10 @@ it("never places either pool on disabled or unenrolled computers", async () => {
   expect(choose(rows, "workers")).toBeUndefined();
   expect(choose(rows, "heavy")).toBeUndefined();
 });
+
+it("places on an idle Mac despite a high load average", async () => {
+  const { computers } = await readComputers({ request: async () => ({ peers: [
+    { name: "studio", resources: { ...health(4), platform: "darwin", cpu: { cores: 4, load1: 12, utilization: 0.08 } } },
+  ] }) });
+  expect(choose(fleetRows(computers, {}), "workers")).toBe("studio");
+});

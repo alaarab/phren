@@ -24,7 +24,7 @@ export interface Computer {
 
 /** `name` and `address` come from hooks.yaml, which the owner writes. `names`
  * is what the peer's own Hook says it is called: display only, never trusted. */
-export interface PeerFacts { name: string; address: string; id?: string; names?: readonly string[]; reachable?: boolean }
+export interface PeerFacts { aliases?: readonly string[]; name: string; address: string; id?: string; names?: readonly string[]; reachable?: boolean }
 export interface IdentityFacts {
   local: { id?: string; names: readonly string[] };
   peers: readonly PeerFacts[];
@@ -74,6 +74,7 @@ export function foldComputers(facts: IdentityFacts, options: { trusted?: boolean
   });
   // Owner-written names first, so a peer's report can never take one of them.
   for (const { peer, row } of peers) addAlias(row, peer.address, linked);
+  for (const { peer, row } of peers) for (const alias of peer.aliases ?? []) addAlias(row, alias, linked);
   // `trusted` rows (grant matching) leave out what peers say about themselves.
   if (!options.trusted) for (const { peer, row } of peers) for (const name of peer.names ?? []) addAlias(row, name, linked);
   const votes = new Map<Computer, Map<string, number>>();
@@ -155,7 +156,7 @@ export interface ReadOptions {
 
 /** Never throws: a missing hooks.yaml or machines.yaml only means fewer rows. */
 export async function readComputers(options: ReadOptions = {}): Promise<{ computers: Computer[]; peerError?: string }> {
-  const { peers, peerError } = await optionalHookPeers(options.root ?? bridgeRoot()).catch(() => ({ peers: [], peerError: undefined }));
+  const { peers, peerError, registryNames } = await optionalHookPeers(options.root ?? bridgeRoot()).catch(() => ({ peers: [], peerError: undefined, registryNames: undefined }));
   const facts: PeerFacts[] = await Promise.all(peers.map(async peer => {
     let reachable: boolean | undefined;
     if (options.probe) {
@@ -170,14 +171,14 @@ export async function readComputers(options: ReadOptions = {}): Promise<{ comput
       } catch { reachable = false; } finally { clearTimeout(timer); }
     }
     const seen = peerHealth.get(peer.name);
-    return { name: peer.name, address: peer.address, ...(seen?.id ? { id: seen.id } : {}), names: seen?.names ?? [],
+    return { name: peer.name, address: peer.address, aliases: peer.aliases, ...(seen?.id ? { id: seen.id } : {}), names: seen?.names ?? [],
       ...(reachable === undefined ? {} : { reachable }) };
   }));
   const store = options.store !== undefined ? options.store : findPhrenPath();
   const machines = store ? listMachines(store) : undefined;
-  const computers = foldComputers({ local: { ...(options.local?.id ? { id: options.local.id } : {}), names: options.local?.names ?? localNames() },
+  const computers = foldComputers({ local: { ...(options.local?.id ? { id: options.local.id } : {}), names: [...(options.local?.names ?? localNames()), ...(registryNames ?? [])] },
     peers: facts, machines: machines?.ok ? machines.data : {} }, { trusted: options.trusted });
-  return { computers, ...(peerError ? { peerError } : {}) };
+  return { computers: registryNames ? computers.filter(row => row.linked) : computers, ...(peerError ? { peerError } : {}) };
 }
 
 /** What a dispatch or hand-off's `computer` names, by owner-written names only: an alias,
