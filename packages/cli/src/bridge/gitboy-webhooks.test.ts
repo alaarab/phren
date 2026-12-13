@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { createServer } from "node:net";
-import { networkInterfaces, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GitboyWebhooks } from "./gitboy-webhooks.js";
@@ -107,12 +107,11 @@ it("rejects malformed, oversized and wrong-route requests", async () => {
   expect(pull).not.toHaveBeenCalled();
 });
 
-const externalAddress = Object.values(networkInterfaces()).flat().find(info => info?.family === "IPv4" && !info.internal)?.address;
-it.skipIf(!externalAddress)("binds loopback only, leaving the port available on the computer's LAN address", async () => {
+it("binds loopback only on the configured port", async () => {
   await configure();
-  const other = createServer();
-  await new Promise<void>((resolve, reject) => { other.once("error", reject); other.listen(port, externalAddress!, resolve); });
-  await new Promise<void>(resolve => other.close(() => resolve()));
+  // A port allocated on loopback may already be occupied on another interface.
+  // Ask the kernel for the live listener's address instead of probing the LAN.
+  expect(receiver["server"]?.address()).toMatchObject({ address: "127.0.0.1", family: "IPv4", port });
 });
 
 it("loads a private secret file relative to the bridge directory", async () => {
