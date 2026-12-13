@@ -1219,7 +1219,7 @@ export class DispatchService {
    * `continues` names the dispatch whose worker hit its usage limit (account-failover.ts). */
   async dispatch(input: unknown, originValue?: unknown, continues?: string): Promise<Json> {
     const data = dispatchSchema.parse(input);
-    if (data.issue) data.issue = await resolveDispatchIssue(data.issue, data.project);
+    if (data.issue) data.issue = await resolveDispatchIssue(data.issue, data.project, phrenStoreRoot());
     if (data.idempotencyKey && data.worktree !== true) {
       throw new BridgeError(400, "A dispatch with an idempotency key requires --worktree: keyed workers run only in a Phren-managed clone.");
     }

@@ -86,6 +86,25 @@ afterEach(async () => {
 });
 
 describe("issue routes are owner-only", () => {
+  it("applies the project forge to list, item and signed write shorthand", async () => {
+    await mkdir(path.join(store, "widgets"), { recursive: true });
+    await writeFile(path.join(store, "widgets", "phren.project.yaml"), "issues: gitlab.example.com/example/widgets\n");
+    const repo = "gitlab.example.com/owner/name";
+    restore = setIssueRouteDeps({
+      ...forged,
+      list: async query => ({ issues: [issue(4, { repo: query.repos?.[0] })], errors: [] }),
+      get: async ref => issue(ref.number, ref),
+    });
+    const list = await request("GET", "/v1/issues?project=widgets&repos=owner/name", undefined, {}, store);
+    expect(list.body).toMatchObject({ issues: [{ repo }] });
+    const item = await request("GET", "/v1/issues/item?project=widgets&repo=owner/name&number=4", undefined, {}, store);
+    expect(item.body).toMatchObject({ issue: { repo, number: 4 } });
+    const data = { project: "widgets", repo: "owner/name", title: "Example" };
+    const route = "/v1/issues/create";
+    const created = await request("POST", route, data, { [OWNER_PROOF_HEADER]: proofHeader("POST", route, JSON.stringify(data)) }, store);
+    expect(created.body).toMatchObject({ issue: { repo } });
+  });
+
   it("advertises the issues capability", () => {
     expect(capabilitiesForModules(modules as never).issues).toBe(1);
   });
