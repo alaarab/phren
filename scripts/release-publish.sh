@@ -50,10 +50,30 @@ check_existing_release() {
   fi
 }
 
+# Keep credentials out of registry reads, installs and the first publish.
+fallback_token=${NODE_AUTH_TOKEN:-}
+unset NODE_AUTH_TOKEN
+publish_package() (
+  if output=$(npm publish "$target" --access public --provenance 2>&1); then
+    printf '%s\n' "$output"
+    return 0
+  fi
+  printf '%s\n' "$output" >&2
+  # npm reports ENEEDAUTH when the trusted publisher exchange yielded no token.
+  if [ -z "$fallback_token" ] || ! grep -Eq 'code ENEEDAUTH([[:space:]]|$)' <<< "$output"; then
+    return 1
+  fi
+  echo "::notice::Using NPM_TOKEN fallback for $spec."
+  config=$(mktemp)
+  trap 'rm -f "$config"' EXIT
+  printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "$config"
+  NODE_AUTH_TOKEN="$fallback_token" NPM_CONFIG_USERCONFIG="$config" npm publish "$target" --access public --provenance
+)
+
 answer=$(lookup_release)
 publish_conflict=false
 if [ "$answer" = "absent" ]; then
-  if publish_output=$(npm publish "$target" --access public --provenance 2>&1); then
+  if publish_output=$(publish_package 2>&1); then
     printf '%s\n' "$publish_output"
     publication="Publish completed for $spec."
   else

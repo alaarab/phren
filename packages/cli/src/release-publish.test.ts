@@ -19,6 +19,7 @@ function run(
   dirs.push(dir);
   writeFileSync(path.join(dir, "view.json"), viewOutput);
   writeFileSync(path.join(dir, "npm"), `#!/usr/bin/env bash
+if [ "$1" != publish ] && [ -n "$NODE_AUTH_TOKEN" ]; then exit 2; fi
 case "$1" in
   view)
     test "$2" = "$PACKAGE_NAME@$PACKAGE_VERSION" || exit 2
@@ -45,6 +46,10 @@ case "$1" in
     ;;
   publish)
     echo "$*" > "$FAKE_NPM_DIR/published"
+    if [ -n "$NODE_AUTH_TOKEN" ]; then
+      test -f "$NPM_CONFIG_USERCONFIG" && test "$PUBLISH_ERROR" = "npm error code ENEEDAUTH" || exit 2
+      exit 0
+    fi
     if [ -n "$PUBLISH_ERROR" ]; then
       echo "$PUBLISH_ERROR" >&2
       exit 1
@@ -77,6 +82,7 @@ esac
       PATH: `${dir}${path.delimiter}${process.env.PATH}`,
       TMPDIR: dir,
       FAKE_NPM_DIR: dir,
+      NODE_AUTH_TOKEN: "test-only",
       INPUT_VERSION: "1.2.3",
       GITHUB_SHA: "abc",
       GITHUB_STEP_SUMMARY: path.join(dir, "summary"),
@@ -103,6 +109,12 @@ describe.skipIf(process.platform === "win32")("release-publish.sh", () => {
     const result = run(answer, 1);
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.published).toContain("publish . --access public --provenance");
+  });
+
+  it("retries missing OIDC login with a publish-only token", () => {
+    const result = run("", 0, undefined, { publishError: "npm error code ENEEDAUTH" });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("Using NPM_TOKEN fallback");
   });
 
   it("publishes when npm answers nothing", () => {
