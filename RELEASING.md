@@ -15,8 +15,9 @@ includes signed provenance. [npm provenance documentation](https://docs.npmjs.co
    and `release.yml` for the workflow filename. Leave the environment blank
    while the release job has no environment. In **Allowed actions**, enable
    direct publishing with `npm publish`.
-3. Confirm all three settings before dispatching Release. The job uses GitHub
-   Actions OIDC exclusively. A reused version verifies the install but does
+3. Release tries GitHub Actions OIDC first. Until migration is complete,
+   a missing login (ENEEDAUTH) retries with the repository secret `NPM_TOKEN`
+   when set. Check each publish log for the fallback notice. A reused version verifies the install but does
    not exercise that package's publishing permission.
 4. Only after owner confirmation and a successful OIDC release, remove the
    `NPM_TOKEN` repository secret and revoke the token on npmjs.com.
