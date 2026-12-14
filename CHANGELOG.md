@@ -5,6 +5,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-14
+
+### Added
+
+- List live sessions across the fleet, including headless fanout and heavy workers under their parent sessions. See which slots are idle and which workers have questions. Answer parked requests, interrupt a busy session or stop a selected worker and its validated child processes.
+- Place heavy jobs and fanout overflow on other computers. Anywhere dispatch checks each computer's own budget, current load and available harnesses. On macOS, placement now samples CPU use.
+- Share verified Hook peers through a private store. Use the configured computer name in live sessions and Claude account listings.
+- Resolve bare repository names from the project's remote, including GitLab. The Hook also recognises Ogg Opus audio in shared media folders.
+
+### Changed
+
+- Dispatch returns go to the lead that launched the worker. Leads can request silent dispatches. Return notices skip prompt recall, and a worker waiting for CI reports that it is waiting.
+- Large conversations open on the last page without parsing the full history. Peer reads reuse SSH connections and skip offline computers. Status reads health from the running Hook.
+- Faster prompts reuse compiled bytecode, load fewer modules and overlap Git status with index loading. Index updates reuse unchanged files and cached project topics.
+- CLI and MCP errors suggest likely commands and actions and identify invalid options or missing projects. Doctor explains ignored topic settings, distinguishes missing links from repository-owned files and suggests a next step.
+- npm releases try trusted publishing first and verify clean installs of every package before tagging, including when resuming a partial release.
+
+### Fixed
+
+- Hand-offs confirm submission before closing a worker. Codex checks the saved transcript position, recovers missed turn endings and uses rollout activity during long turns. Stale snapshots no longer lose starting workers, and launch failures reach the lead.
+- Queued fanout workers stay accessible when they start. Status, messages, cancellation and stop follow the selected worker to its Hook. Launchers handle early termination and avoid re-entering Phren wrappers. Codex attach arguments and retries stay out of Herdr pane input.
+- Bridge updates refresh tools in live MCP sessions and recognise a successful launchd restart after an I/O error. Dispatch repairs missing repository links and ignores unstaged submodule drift. Claude can read the launch brief folder.
+- Unfinished-work warnings wait for background jobs and ignore older edits. Secret command cancellation stops descendant processes. Hook errors respect JSON log levels, and image errors identify unshared folders.
+
+### Maintenance
+
+- Updated dependencies and expanded cross-platform coverage for live Hook sessions, OpenCode discovery, MCP refresh and Gitboy's loopback listener. Separately versioned work includes desktop chat audio playback in message order and a guard against indexing the current directory for a project without a checkout.
+
 ## [0.4.5] - 2026-11-29
 
 ### Changed
