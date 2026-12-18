@@ -17,6 +17,7 @@ describe("sensitiveAction", () => {
     ["Send", button("Send"), "send"],
     ["Submit on a message form", button("Submit", { submits: true, formFields: ["input email to", "textarea message"] }), "send"],
     ["Save on an always-ask site", button("Save", { submits: true }), "site", true],
+    ["Enter in a message box", { tag: "button", name: "", submits: false, enterSends: true, formFields: [] }, "send"],
   ] as const)("holds %s", (_label, target, category, site = false) => {
     expect(sensitiveAction(target as TargetInfo, site)).toBe(category);
   });

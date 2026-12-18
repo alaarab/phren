@@ -26,6 +26,8 @@ export interface TargetInfo {
   formFields: string[];
   /** The form's action URL, if any. */
   formAction?: string;
+  /** Enter in a message box (a textarea or an editable area): it sends, with or without a form. */
+  enterSends?: boolean;
 }
 
 const PAYMENT_FIELD = /\bcc-(?:number|csc|exp|exp-month|exp-year|name|type)\b|\b(?:card.?number|cardnumber|cvv|cvc|csc|security.?code|iban|routing.?number|account.?number|expir)/i;
@@ -40,6 +42,7 @@ const SEND_FIELD = /\b(?:message|comment|reply|body|subject|recipients?|to)\b/i;
 
 /** The category an action waits for the owner on, or undefined when it may go ahead. */
 export function sensitiveAction(target: TargetInfo, siteAsks: boolean): SensitiveCategory | undefined {
+  if (target.enterSends) return "send";
   const name = target.name.replace(/\s+/g, " ").trim();
   const clickable = target.submits || /^(?:button|a|summary)$/.test(target.tag) || /^(?:button|link|menuitem|tab|option|switch|checkbox|radio)$/.test(target.role ?? "")
     || target.tag === "input" && /^(?:submit|button|image|checkbox|radio|reset)$/.test(target.type ?? "");
