@@ -34,11 +34,12 @@ export function printBrowserEnv(session = process.env.PHREN_BROWSER_SESSION || p
 
 /** Ask sockets are independent of producer sockets; closing one cancels its help request. */
 export async function runBrowser(args: string[]): Promise<number> {
-  const usage = 'Usage: phren browser env [--session <name>] [--json | --fish] | phren browser ask "<reason>" [--browser <id>] [--timeout <seconds, default 900>] | phren browser host [status|start|stop] [--json] | phren browser install | phren browser do <op> [json-args] | phren browser task "<task>" [--harness <h>] | phren browser tasks [--json]';
+  const usage = 'Usage: phren browser env [--session <name>] [--json | --fish] | phren browser ask "<reason>" [--browser <id>] [--timeout <seconds, default 900>] | phren browser host [status|start|stop] [--json] | phren browser install | phren browser do <op> [json-args] | phren browser task "<task>" [--harness <h>] | phren browser tasks [--json] | phren browser check "<what to check>" --every <daily|weekly|interval|cron> [timing] [--harness <h>] [--name <n>]';
   if (args.length === 0 || args.includes("--help")) { console.log(usage + '\nStart Playwright after: eval "$(phren browser env)" (preserves NODE_OPTIONS).\nFish: phren browser env --fish | source\nBun: bun --preload <shim> run.mjs (also call shim.initPage({ page }); see env output).'); return 0; }
   if (args[0] === "host" || args[0] === "install") return runBrowserHostCommand(args);
   if (args[0] === "do") return runBrowserDo(args.slice(1));
   if (args[0] === "task" || args[0] === "tasks") return runBrowserTasks(args);
+  if (args[0] === "check") return runBrowserCheck(args);
   if (args[0] === "env") {
     let session: string | undefined, format: "shell" | "json" | "fish" = "shell";
     for (let i = 1; i < args.length; i++) {
@@ -172,6 +173,48 @@ async function runBrowserTasks(args: string[]): Promise<number> {
     return 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : "The Hook did not answer.");
+    return 1;
+  }
+}
+
+const browserDirForHint = () => path.join(bridgeRoot(), "browser");
+const CHECK_TIMING = new Set(["--every", "--at", "--days", "--interval", "--cron"]);
+
+/**
+ * A proactive browser check: a quiet schedule on this computer whose worker
+ * gets the browser brief, so the owner hears from it only when something
+ * needs them (docs/browser-agent.md). A morning brief is one check that lists
+ * what to look at.
+ */
+async function runBrowserCheck(args: string[]): Promise<number> {
+  const usage = 'Usage: phren browser check "<what to check>" --every daily|weekly|interval|cron [--at 07:30] [--days mon,fri] [--interval 6h] [--cron "0 7 * * 1-5"] [--harness <h>] [--name <name>]';
+  const task = args[1];
+  if (!task?.trim() || task.startsWith("--") || task.length > 6000) { console.error(usage); return 1; }
+  const timing: string[] = [];
+  let harness: string | undefined, name: string | undefined;
+  for (let i = 2; i < args.length; i += 2) {
+    const flag = args[i], value = args[i + 1];
+    if (!value || value.startsWith("--")) { console.error(usage); return 1; }
+    if (flag === "--harness") harness = value;
+    else if (flag === "--name") name = value;
+    else if (CHECK_TIMING.has(flag)) timing.push(flag, value);
+    else { console.error(usage); return 1; }
+  }
+  const every = timing[timing.indexOf("--every") + 1];
+  if (!timing.includes("--every") || every === "once" || every === "event") { console.error(usage); return 1; }
+  const [{ readBrowserConfig }, { browserTaskBrief }, { findPhrenPath }, { getMachineName }, { handleScheduleCommand }] = await Promise.all([
+    import("./browser-host-protocol.js"), import("./browser-tasks.js"), import("../phren-paths.js"), import("../machine-identity.js"), import("../cli/schedules.js")]);
+  const store = findPhrenPath();
+  if (!store) { console.error("No Phren store here. Run phren init first."); return 1; }
+  let config;
+  try { config = readBrowserConfig(); } catch (error) { console.error(error instanceof Error ? error.message : "Invalid browser config.json."); return 1; }
+  const label = name ?? `Browser check: ${task.replace(/\s+/g, " ").trim().slice(0, 60)}`;
+  try {
+    return await handleScheduleCommand(["add", config.taskProject, "--name", label, "--harness", harness ?? config.taskHarness,
+      "--computer", getMachineName(), "--session", "new", "--quiet", "--prompt", browserTaskBrief(task), ...timing], store);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "The check could not be added.");
+    console.error(`Browser checks are schedules of the project "${config.taskProject}" (taskProject in ${path.join(browserDirForHint(), "config.json")}); register that project on this computer or name another.`);
     return 1;
   }
 }

@@ -10,7 +10,7 @@ import { scheduleProblems } from "./schedule-problems.js";
 import { redactSecretsForLog } from "../content/secrets.js";
 import { getProjectDirs } from "../shared.js";
 import {
-  computerMatches, latestScheduleBatch, nextRun, readScheduleDocument, readScheduleRuns, reusableLaunches, runningStatuses, scheduleNotifications, scheduleSessionRoute,
+  computerMatches, isQuietReply, latestScheduleBatch, nextRun, quietPrompt, replyHeadline, readScheduleDocument, readScheduleRuns, reusableLaunches, runningStatuses, scheduleNotifications, scheduleSessionRoute,
   readScheduleDocumentSync, withScheduleLock, writeScheduleDocumentSync, writeScheduleRuns,
   type Schedule, type ScheduleLaunchRecord, type ScheduleLauncher, type ScheduleNotify, type ScheduleRun, type ScheduleRunOutcome, type SchedulePushSender, type ScheduleStatus,
 } from "./schedule-format.js";
@@ -258,6 +258,8 @@ export class Scheduler {
         }
         schedule = { ...schedule, prompt: rendered.prompt };
       }
+      // A quiet schedule's agent is told how to say there is nothing to report.
+      if (schedule.quiet) schedule = { ...schedule, prompt: quietPrompt(schedule.prompt) };
       if (matching.some(run => runningStatuses.has(run.status))) {
         throw new BridgeError(409, `Schedule "${schedule.name}" is already running.`);
       }
@@ -333,7 +335,7 @@ export class Scheduler {
         const running = await this.updateRun(child.run.id, { status: "running", launch: launched.launch });
         const notified = this.notifyRun(running, prepared.schedule, "scheduleStarted");
         if (launched.completion) void launched.completion.then(async result => {
-          await this.finishRun(child.run.id, prepared.schedule, result.status, result.reason, notified);
+          await this.finishRun(child.run.id, prepared.schedule, result.status, result.reason, notified, result.reply);
         }).catch(async error => {
           await this.finishRun(child.run.id, prepared.schedule, "failed",
             error instanceof Error ? error.message : "The scheduled agent failed.", notified);
@@ -358,11 +360,14 @@ export class Scheduler {
   }
 
   private async finishRun(id: string, schedule: Schedule, status: ScheduleRunOutcome["status"], reason?: string,
-    previousNotification?: Promise<unknown>): Promise<ScheduleRun> {
-    const run = await this.updateRun(id, { status, finishedAt: this.now().toISOString(), ...(reason ? { reason } : {}) });
+    previousNotification?: Promise<unknown>, reply?: string): Promise<ScheduleRun> {
+    // A quiet schedule that found nothing stays quiet; one that found something says what in its notification.
+    const quiet = schedule.quiet && status === "finished" && isQuietReply(reply);
+    const headline = schedule.quiet && status === "finished" && reply && !quiet ? replyHeadline(reply) : undefined;
+    const run = await this.updateRun(id, { status, finishedAt: this.now().toISOString(), ...(reason ? { reason } : {}), ...(quiet ? { quiet: true } : {}) });
     await previousNotification;
-    if (run.blockedStartupPrompt && run.blockNotified) return run;
-    await this.notifyRun(run, schedule, status === "failed" ? "scheduleFailed" : "scheduleFinished");
+    if (quiet || run.blockedStartupPrompt && run.blockNotified) return run;
+    await this.notifyRun(run, schedule, status === "failed" ? "scheduleFailed" : "scheduleFinished", headline);
     return run;
   }
 

@@ -387,7 +387,8 @@ export async function watchHerdrRun(server: string, target: { workspaceId: strin
         const turn = await finalTurn(startup.source, sessionId).catch(() => undefined);
         if (turn?.completed && turn.error) return { status: "failed", reason: turn.error };
         const question = turn?.completed && turn.lastAssistant ? ownerQuestion(turn.lastAssistant) : undefined;
-        return question ? { status: "needs-you", reason: question } : { status: "finished" };
+        const reply = turn?.completed && turn.lastAssistant ? turn.lastAssistant.slice(0, 4000) : undefined;
+        return question ? { status: "needs-you", reason: question, ...(reply ? { reply } : {}) } : { status: "finished", ...(reply ? { reply } : {}) };
       }
       if (!["working", "starting", "blocked", "waiting", "unknown"].includes(status)) {
         return { status: "failed", reason: "The scheduled agent stopped before the prompt finished." };

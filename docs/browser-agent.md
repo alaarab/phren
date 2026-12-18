@@ -1,6 +1,6 @@
 # Browser agent
 
-Status: in progress (browser host, guarded tools, credential bridge, task inbox and live view shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
+Status: shipped (browser host, guarded tools, credential bridge, task inbox, live view and proactive checks). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
 
 Phren does everyday tasks for you in a browser you own: check an order, renew a
 library book, fill in a form, collect a bill. It runs on one of your own
@@ -136,9 +136,23 @@ agent to it:
 
 ### Proactive checks
 
-A browser check is a scheduled prompt (`docs/schedules.md`) whose brief ends
-with either a message for you or `NOTHING_TO_REPORT`. The Hook notifies only
-on a message. A morning brief is one such schedule that runs several checks.
+A browser check is a [quiet schedule](schedules.md#quiet-schedules) on the
+computer that hosts the browser, with the browser task brief as its prompt:
+
+```bash
+phren browser check "Is anything due at the library this week?" --every daily --at 07:30
+phren browser check "Has the parcel tracking for my last order changed?" --every interval --interval 4h
+phren browser check "Morning brief: check my bank for new charges over 100, my library loans, and whether my prescription is ready" \
+  --every weekly --days mon,tue,wed,thu,fri --at 07:00 --name "Morning brief"
+```
+
+The check runs in the `taskProject` folder on `taskHarness` (or `--harness`),
+in a new session each time. When nothing needs you, the worker answers
+`NOTHING_TO_REPORT`: the run is recorded as quiet and nothing is pushed.
+Otherwise the push carries the first line of its answer, and the whole
+answer is in the schedule's history. A morning brief is one check that lists
+what to look at. Checks are ordinary schedules: list, run, disable or remove
+them with `phren schedule`, and they need the same local approval.
 
 ## Running the browser host
 
