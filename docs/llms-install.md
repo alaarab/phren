@@ -70,7 +70,7 @@ Team stores sync independently via git. Findings and notes in a team store are v
 
 Destructive maintenance commands (`prune` and `consolidate`) should be run with `--dry-run` first. On write paths that rewrite `FINDINGS.md`, phren creates/updates `FINDINGS.md.bak` and reports changed backup paths (for example, `Updated backups (1): <project>/FINDINGS.md.bak`). `--dry-run` previews changes without creating backups.
 
-## MCP Tools (83)
+## MCP Tools (91)
 
 ### Search and Browse
 
@@ -199,6 +199,21 @@ Skill system behavior:
 | `set_config` | `domain`, `settings`, `project?` | Update config for a domain (proactivity, findingSensitivity, retention, workflow, access, index, topic, dreaming). |
 
 Maintenance tools are CLI-only. Use `phren config` and `phren maintain` commands.
+
+### Browser
+
+With the `browser` module on, agents drive the owner's own browser on this computer through the Hook ([browser-agent.md](browser-agent.md)). Payments, sending, deleting and signing wait for the owner's approval in the Phren app.
+
+| Tool | Parameters | Description |
+|------|-----------|-------------|
+| `browser_open` | `url`, `newTab?` | Open a page in the persistent profile; starts the browser if needed. |
+| `browser_read` | `tab?`, `maxChars?` | The page as text, each link and control tagged with a ref; password values never shown. |
+| `browser_click` | `ref`, `tab?` | Click by ref. |
+| `browser_type` | `ref`, `text`, `submit?`, `tab?` | Replace a field's text, optionally pressing Enter. Password fields are refused. |
+| `browser_fill` | `fields`, `submit?`, `tab?` | Fill several fields, then optionally press a submit button. |
+| `browser_screenshot` | `tab?`, `fullPage?` | JPEG of the tab, password fields masked. |
+| `browser_download` | `ref`, `tab?` | Save a download (100 MB at most) and return its path. |
+| `browser_tabs` | `action?`, `tab?` | List, select or close tabs. |
 
 ### Code Index, Conductor and Stores
 

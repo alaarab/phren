@@ -52,6 +52,19 @@ describe("core profile", () => {
     for (const name of registered.keys()) expect(registered.get(name)!.config._meta).toMatchObject({ "anthropic/alwaysLoad": true });
   });
 
+  it("shows an enabled opt-in module's tools beside the core set, deferred", async () => {
+    const { BUILTIN_MODULES } = await import("../modules/registry.js");
+    const registered = new Map<string, { config: ToolConfig; handler: ToolHandler }>();
+    const gate = createToolGate({ profile: "core", modules: BUILTIN_MODULES.filter(module => ["memory", "hook", "browser"].includes(module.name)),
+      register: (n, c, h) => { registered.set(n, { config: c, handler: h }); } });
+    fakeModules(gate.registerTool, []);
+    gate.registerTool("browser_read", { title: "browser_read", description: "Read a page." }, async () => ok({}));
+    gate.finish();
+    expect(registered.has("browser_read")).toBe(true);
+    expect(registered.get("browser_read")!.config._meta).toBeUndefined();
+    expect(registered.has("toggle_hooks")).toBe(false);
+  });
+
   it("keeps everything reachable: the catalog still holds every registered tool", () => {
     const { gate } = gateWith("core");
     expect(gate.catalog.has("toggle_hooks")).toBe(true);

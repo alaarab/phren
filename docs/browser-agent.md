@@ -1,6 +1,6 @@
 # Browser agent
 
-Status: in progress (browser host shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
+Status: in progress (browser host and guarded tools shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
 
 Phren does everyday tasks for you in a browser you own: check an order, renew a
 library book, fill in a form, collect a bill. It runs on one of your own
@@ -60,9 +60,10 @@ Agents act through Hook routes (`POST /v1/browser/act`), exposed two ways:
 
 - MCP tools in Phren's server, in the `browser` module: `browser_open`,
   `browser_read`, `browser_click`, `browser_type`, `browser_fill`,
-  `browser_screenshot`, `browser_download`, `browser_tabs`, `browser_login`
-  (credential bridge) and `browser_ask` (owner help: a CAPTCHA, a second
-  factor). Every MCP-capable harness gets the same tools.
+  `browser_screenshot`, `browser_download` and `browser_tabs`; later
+  `browser_login` (credential bridge) and `browser_ask` (owner help: a
+  CAPTCHA, a second factor). Every MCP-capable harness gets the same tools,
+  listed in the `core` profile once the module is on.
 - A CLI, `phren browser do <op> --json`, for harnesses with a shell but no MCP.
 
 The MCP tools are thin clients; all checks run in the Hook. `browser_read`
@@ -160,11 +161,15 @@ Enforced in the Hook's action layer, before Playwright acts.
    phone can approve it. Deny or no answer within two minutes refuses it. With
    no phone paired, sensitive actions are refused. An agent cannot declare an
    action safe; it can only add caution.
-2. **Site allow and deny lists.** An owner-only `<bridge>/browser/policy.yaml`
-   with host patterns. Deny wins; a non-empty allow list blocks every other
-   host. Checked on every top-level navigation, redirect and popup, not only
-   on `browser_open`. Per-site rules can also mark a host "always ask" for
-   every submit. Agents cannot change the policy through any tool.
+2. **Site allow and deny lists.** An owner-only `<bridge>/browser/policy.json`
+   (`{ "allow": [], "deny": [], "ask": [] }`, host patterns such as
+   `example.com`, `*.example.com` or `*`). Deny wins; a non-empty allow
+   list blocks every other host. Checked on every page and frame navigation,
+   redirect and popup, not only on `browser_open`. Hosts in `ask` wait for
+   the owner on every form submit. A broken file blocks every host. Agents
+   cannot change the policy through any tool; an agent with a shell can edit
+   files you own, which is why the always-ask rule above is built in rather
+   than configured.
 3. **Secrets stay out of transcripts and memory.** Credentials are filled by
    the Hook, never returned. `browser_type` into a password field is refused.
    `browser_read` never returns password values or values the credential

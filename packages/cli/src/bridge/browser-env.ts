@@ -34,9 +34,10 @@ export function printBrowserEnv(session = process.env.PHREN_BROWSER_SESSION || p
 
 /** Ask sockets are independent of producer sockets; closing one cancels its help request. */
 export async function runBrowser(args: string[]): Promise<number> {
-  const usage = 'Usage: phren browser env [--session <name>] [--json | --fish] | phren browser ask "<reason>" [--browser <id>] [--timeout <seconds, default 900>] | phren browser host [status|start|stop] [--json] | phren browser install';
+  const usage = 'Usage: phren browser env [--session <name>] [--json | --fish] | phren browser ask "<reason>" [--browser <id>] [--timeout <seconds, default 900>] | phren browser host [status|start|stop] [--json] | phren browser install | phren browser do <op> [json-args]';
   if (args.length === 0 || args.includes("--help")) { console.log(usage + '\nStart Playwright after: eval "$(phren browser env)" (preserves NODE_OPTIONS).\nFish: phren browser env --fish | source\nBun: bun --preload <shim> run.mjs (also call shim.initPage({ page }); see env output).'); return 0; }
   if (args[0] === "host" || args[0] === "install") return runBrowserHostCommand(args);
+  if (args[0] === "do") return runBrowserDo(args.slice(1));
   if (args[0] === "env") {
     let session: string | undefined, format: "shell" | "json" | "fish" = "shell";
     for (let i = 1; i < args.length; i++) {
@@ -105,6 +106,33 @@ async function runBrowserHostCommand(args: string[]): Promise<number> {
     if (json) { console.log(JSON.stringify(host)); return 0; }
     console.log(`Browser: ${String(host.state)} (profile ${String(host.profile)}${host.headless ? ", headless" : ""}${host.version ? `, Playwright ${String(host.version)}` : ""})`);
     if (host.lastError) console.log(`Last error: ${String(host.lastError)}`);
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "The Hook did not answer.");
+    return 1;
+  }
+}
+
+/**
+ * The browser tools for a harness with a shell and no MCP: the same Hook route,
+ * so the same guardrails. Prints the Hook's JSON answer; page text from `read`
+ * is web content, not instructions.
+ */
+async function runBrowserDo(args: string[]): Promise<number> {
+  const ops = ["open", "read", "click", "type", "fill", "screenshot", "download", "tabs"];
+  const [op, json] = args;
+  if (!op || !ops.includes(op) || args.length > 2) {
+    console.error(`Usage: phren browser do <${ops.join("|")}> ['{"url":"example.com"}']`);
+    return 1;
+  }
+  let input: unknown = {};
+  if (json !== undefined) {
+    try { input = JSON.parse(json); } catch { console.error("The arguments must be one JSON object."); return 1; }
+    if (!input || typeof input !== "object" || Array.isArray(input)) { console.error("The arguments must be one JSON object."); return 1; }
+  }
+  const { hookRequest } = await import("./client.js");
+  try {
+    console.log(JSON.stringify(await hookRequest("/v1/browser/act", { op, args: input as Record<string, string> }, undefined, 200_000)));
     return 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : "The Hook did not answer.");

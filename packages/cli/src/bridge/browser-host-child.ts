@@ -1,6 +1,8 @@
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import type { BrowserContext } from "@playwright/test";
+import { BrowserActions } from "./browser-actions.js";
 import { bridgeRoot } from "./protocol.js";
 import { launchSchema, type HostCommand, type HostEvent, type LaunchMessage } from "./browser-host-protocol.js";
 
@@ -54,7 +56,14 @@ export async function launchContext(chromium: PwChromium, message: LaunchMessage
   }
 }
 
+const actions = new WeakMap<PwContext, BrowserActions>();
+
 export const baseOps: Record<string, HostOp> = {
+  async act(context, args) {
+    let runner = actions.get(context);
+    if (!runner) { runner = new BrowserActions(context as unknown as BrowserContext); actions.set(context, runner); }
+    return runner.act(args);
+  },
   async status(context) {
     const pages = context.pages().filter(page => !page.isClosed());
     return { pages: await Promise.all(pages.map(async page => ({ url: page.url(), title: await page.title().catch(() => "") }))) };
