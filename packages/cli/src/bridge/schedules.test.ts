@@ -521,12 +521,12 @@ describe("Scheduler", () => {
       claude: [{ type: "assistant", message: { content: [{ type: "text", text: "Working" }] } }, { type: "result", subtype: "success", result: "All clear." }],
       codex: [{ type: "item.completed", item: { type: "agent_message", text: "First" } }, { type: "item.completed", item: { type: "agent_message", text: "All clear." } }, { type: "turn.completed" }],
       copilot: [{ type: "assistant.message", data: { content: "All clear.", toolRequests: [] } }, { type: "assistant.turn_end", data: {} }, { type: "result", exitCode: 0 }],
-      opencode: [{ type: "text", part: { text: "All clear." } }],
+      opencode: [{ type: "step_start", part: {} }, { type: "text", part: { type: "text", text: "All clear." } }, { type: "step_finish", part: {} }],
     } as const;
     for (const [harness, events] of Object.entries(logs)) {
       const file = path.join(dir, `${harness}.jsonl`);
       await writeFile(file, `${events.map(event => JSON.stringify(event)).join("\n")}\nnot json\n`);
-      expect(await headlessReply(file, harness as Schedule["harness"])).toBe(harness === "opencode" ? undefined : "All clear.");
+      expect(await headlessReply(file, harness as Schedule["harness"])).toBe("All clear.");
     }
     expect(await headlessReply(path.join(dir, "missing.jsonl"), "claude")).toBeUndefined();
   });

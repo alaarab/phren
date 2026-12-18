@@ -274,9 +274,9 @@ async function writeManifest(jobDir: string, manifest: Record<string, unknown>):
 
 /**
  * A headless run's final answer from its JSON event log: Claude's `result`,
- * Codex's last `agent_message`, Copilot's last `assistant.message`. Undefined
- * for a harness whose log has no such record (OpenCode) or a log that cannot
- * be read; the run then notifies as any other.
+ * Codex's last `agent_message`, Copilot's last `assistant.message`,
+ * OpenCode's last `text` part. Undefined for a log that cannot be read; the
+ * run then notifies as any other.
  */
 export async function headlessReply(file: string, harness: Schedule["harness"]): Promise<string | undefined> {
   const text = await readFile(file, "utf8").catch(() => "");
@@ -288,7 +288,8 @@ export async function headlessReply(file: string, harness: Schedule["harness"]):
     const item = event.item as Record<string, unknown> | undefined, data = event.data as Record<string, unknown> | undefined;
     const reply = harness === "claude" && event.type === "result" ? event.result
       : harness === "codex" && event.type === "item.completed" && item?.type === "agent_message" ? item.text
-      : harness === "copilot" && event.type === "assistant.message" ? data?.content : undefined;
+      : harness === "copilot" && event.type === "assistant.message" ? data?.content
+      : harness === "opencode" && event.type === "text" ? (event.part as Record<string, unknown> | undefined)?.text : undefined;
     if (typeof reply === "string" && reply.trim()) return reply.slice(0, 4000);
   }
   return undefined;

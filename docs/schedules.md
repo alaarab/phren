@@ -101,7 +101,7 @@ A Herdr launch that does stall anyway is recorded rather than left silent. The H
 
 A check that usually finds nothing should not message the owner each time. For a schedule with `quiet: true`, the Hook adds one paragraph to the prompt at launch: end with exactly `NOTHING_TO_REPORT` when nothing needs the owner, and otherwise with what they need to know. The stored prompt is unchanged.
 
-When the run finishes, the Hook reads its final reply: from the transcript for a Herdr run, and from the JSON event log for a headless one (Claude's `result`, Codex's last `agent_message`, Copilot's last `assistant.message`). A reply that is just `NOTHING_TO_REPORT` records the run as `finished` with `quiet: true` and sends no finish notification. Any other reply sends the finish notification with the reply's first line as its `reason`. A reply that cannot be read (headless OpenCode has no such record) notifies as any other finish. Failures and needs-you are never quiet. `phren browser check` creates quiet schedules ([browser agent](browser-agent.md#proactive-checks)).
+When the run finishes, the Hook reads its final reply: from the transcript for a Herdr run, and from the JSON event log for a headless one (Claude's `result`, Codex's last `agent_message`, Copilot's last `assistant.message`, OpenCode's last `text` part). A reply that is just `NOTHING_TO_REPORT` records the run as `finished` with `quiet: true` and sends no finish notification. Any other reply sends the finish notification with the reply's first line as its `reason`. A reply that cannot be read notifies as any other finish. Failures and needs-you are never quiet. `phren browser check` creates quiet schedules ([browser agent](browser-agent.md#proactive-checks)).
 
 ## Continuing one session
 
