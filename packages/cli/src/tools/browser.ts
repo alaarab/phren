@@ -132,4 +132,16 @@ export function register(server: McpServer): void {
     const { result } = await act("tabs", input) as { result: { tabs: Act[] } };
     return mcpResponse({ ok: true, data: result, message: result.tabs.map(entry => `${entry.current ? "*" : " "} ${where(entry)}`).join("\n") || "No tabs." });
   }));
+
+  server.registerTool("browser_ask", {
+    title: "◆ phren · browser ask the owner",
+    description: "Hand the browser to the owner in the Phren app when only they can go on (a CAPTCHA, a code sent to their phone, a choice that is theirs), and wait until they hand it back. Say exactly what they need to do. Read the page again afterwards.",
+    inputSchema: {
+      reason: z.string().min(1).max(500).describe("What the owner needs to do, in one sentence."),
+      timeout: z.number().int().min(30).max(1800).optional().describe("Seconds to wait for the owner (default 600)."),
+    },
+  }, guarded(async input => {
+    const answer = await hookRequest("/v1/browser/act", { op: "ask", args: input }, undefined, ((input.timeout ?? 600) + 30) * 1000) as { result: { outcome: string; message: string } };
+    return mcpResponse({ ok: answer.result.outcome === "done", data: answer.result, message: answer.result.message });
+  }));
 }

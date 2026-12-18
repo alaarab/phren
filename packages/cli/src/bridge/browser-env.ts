@@ -120,7 +120,7 @@ async function runBrowserHostCommand(args: string[]): Promise<number> {
  * is web content, not instructions.
  */
 async function runBrowserDo(args: string[]): Promise<number> {
-  const ops = ["open", "read", "click", "type", "fill", "screenshot", "download", "tabs", "login"];
+  const ops = ["open", "read", "click", "type", "fill", "screenshot", "download", "tabs", "login", "ask"];
   const [op, json] = args;
   if (!op || !ops.includes(op) || args.length > 2) {
     console.error(`Usage: phren browser do <${ops.join("|")}> ['{"url":"example.com"}']`);
@@ -133,7 +133,9 @@ async function runBrowserDo(args: string[]): Promise<number> {
   }
   const { hookRequest } = await import("./client.js");
   try {
-    console.log(JSON.stringify(await hookRequest("/v1/browser/act", { op, args: input as Record<string, string> }, undefined, 200_000)));
+    // `ask` waits for the owner as long as it says (default 600 s).
+    const wait = op === "ask" ? (Number((input as { timeout?: number }).timeout) || 600) * 1000 + 30_000 : 200_000;
+    console.log(JSON.stringify(await hookRequest("/v1/browser/act", { op, args: input as Record<string, string> }, undefined, wait)));
     return 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : "The Hook did not answer.");

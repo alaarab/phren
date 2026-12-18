@@ -44,10 +44,13 @@ function hookEntry(): string {
   return path.basename(here) === "browser-host.js" && existsSync(sibling) ? sibling : here;
 }
 
+/** The session name the host's browser shows under in the phone's browser list. */
+export const HOST_SESSION = "phren-browser";
+
 function forkHost(): HostChild {
   // The browser-watching preload makes the host's pages watchable from the phone.
   let watch: Record<string, string> = {};
-  try { watch = browserEnv("phren-browser"); } catch { /* no preload installed: the browser still works, unwatched */ }
+  try { watch = browserEnv(HOST_SESSION); } catch { /* no preload installed: the browser still works, unwatched */ }
   const env = { ...process.env, ...watch };
   return fork(hookEntry(), ["browser-host"], { env, stdio: ["ignore", "ignore", "pipe", "ipc"], serialization: "json" }) as ChildProcess & HostChild;
 }
