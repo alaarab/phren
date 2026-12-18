@@ -1,6 +1,6 @@
 # Browser agent
 
-Status: in progress (browser host, guarded tools, credential bridge and task inbox shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
+Status: in progress (browser host, guarded tools, credential bridge, task inbox and live view shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
 
 Phren does everyday tasks for you in a browser you own: check an order, renew a
 library book, fill in a form, collect a bill. It runs on one of your own
@@ -121,8 +121,18 @@ refused (an agent starts its own workers with `dispatch`).
 ### Live view
 
 The phone app already shows a watched browser's screencast, can take control,
-and answers help requests (`phren browser ask`). The browser host reuses all
-of it; the app gains an entry point for the Hook's own browser.
+and answers help requests. The host's browser starts with the watching
+preload, so it is in `GET /v1/browsers` as session `phren-browser`, with its
+pages, frames and take-over, like any watched browser. Two things tie the
+agent to it:
+
+- **The owner's hands win.** While the owner holds control from the phone,
+  every browser action from an agent is refused (409 `browser-owner-control`)
+  and audited, so nothing the agent does can race what the owner is doing.
+- **`browser_ask`** (`phren browser do ask '{"reason":"..."}'`) hands the
+  browser to the owner when only they can go on: the reason shows as the
+  browser's help request on the phone, and the call returns `done` once they
+  take over and hand it back (or `timeout`). It needs a paired phone.
 
 ### Proactive checks
 

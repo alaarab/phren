@@ -303,6 +303,28 @@ it.each(["done", "timeout", "ended", "cancelled"] as const)("settles an ask conn
   expect(r.recordings.index(hello.browserId).meta.handoffs[0]).toMatchObject({ kind: "help", reason: "Log in", t: expect.any(Number) });
   expect(r.get(hello.browserId)?.live).toBe(outcome !== "ended");
 });
+it("asks the owner from inside the Hook: settles when they hand the browser back, withdraws on abort", async () => {
+  const r = registry(), owner = {};
+  r.accept(owner, { type: 1, data: { ...hello, session: "phren-browser" } });
+  expect(r.liveSession("phren-browser")?.id).toBe(hello.browserId);
+  expect(r.liveSession("another")).toBeUndefined();
+  const phone = {};
+  const asked = r.askOwner(hello.browserId, "Solve the CAPTCHA", 60);
+  expect(r.get(hello.browserId)?.help).toMatchObject({ reason: "Solve the CAPTCHA" });
+  r.take(hello.browserId, phone);
+  expect(r.controlled(hello.browserId)).toBe(true);
+  r.release(hello.browserId, phone);
+  expect(await asked).toBe("done");
+  expect(r.controlled(hello.browserId)).toBe(false);
+  // A cancelled request withdraws its ask from the phone.
+  const abort = new AbortController();
+  const withdrawn = r.askOwner(hello.browserId, "Enter the code", 60, abort.signal);
+  abort.abort();
+  expect(await withdrawn).toBe("ended");
+  expect(r.get(hello.browserId)?.help).toBeNull();
+  expect(await r.askOwner("00000000-0000-4000-8000-000000000000", "x", 60)).toBe("no-browser");
+});
+
 it("returns no-browser without registering an ask as a producer", async () => {
   const r = registry(); await r.start(); const cli = await peer(r);
   cli.socket.write(wire(5, { reason: "Captcha" }));

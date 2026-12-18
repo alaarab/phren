@@ -1,5 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { z } from "zod";
+import type { BrowserRegistry } from "./browser-registry.js";
+import { HOST_SESSION } from "./browser-host.js";
 import { BridgeError, type Json } from "./protocol.js";
 import type { BrowserHost } from "./browser-host.js";
 import type { Credential, CredentialLookup } from "./browser-credentials.js";
@@ -32,7 +34,24 @@ export interface BrowserActDeps {
   audit?: (row: Record<string, unknown>) => void;
   /** The owner's password-manager lookup (browser-credentials.ts); undefined when none is set up. */
   credentials?: () => CredentialLookup | undefined;
+  /** The phone's live view of the host's browser (browser-registry.ts); undefined when it is not watchable. */
+  view?: LiveView;
 }
+
+/** The host's browser as the phone sees it. */
+export interface LiveView {
+  /** Whether the owner has taken over the browser from the phone. */
+  controlled(): boolean;
+  /** Hand the browser to the owner with a reason; settles when they hand it back. */
+  ask(reason: string, timeout: number, signal: AbortSignal): Promise<"no-browser" | "done" | "ended" | "timeout">;
+}
+
+const askArgs = z.object({ reason: z.string().trim().min(1).max(500), timeout: z.number().int().min(30).max(1800).default(600) }).strict();
+const ASK_OUTCOME: Record<string, string> = {
+  done: "The owner handed the browser back. Read the page again before going on.",
+  timeout: "The owner did not take over in time. Nothing changed; report what is needed instead.",
+  ended: "The ask ended before the owner handed the browser back (the browser closed or the request was cancelled).",
+};
 
 const actRequest = z.object({ op: z.string().min(1).max(40), args: z.record(z.string(), z.unknown()).optional() }).strict();
 const heldSchema = z.object({ token: z.string().uuid(), category: z.string(), title: z.string().max(400), detail: z.string().max(2000) });
@@ -59,6 +78,12 @@ export async function browserActRoute(deps: BrowserActDeps, request: Pick<Incomi
   const { op, args = {} } = actRequest.parse(data ?? {});
   const row = auditTarget(op, args);
   const audit = (extra: Record<string, unknown>) => deps.audit?.({ t: new Date().toISOString(), ...row, ...extra });
+  if (op === "ask") return askOwner(deps, args, closed, audit);
+  // While the owner drives the browser from the phone, the agent waits: nothing it does can race their hands.
+  if (deps.view?.controlled()) {
+    audit({ decision: "refused", reason: "owner-control" });
+    throw new BridgeError(409, "The owner has taken over this browser in the Phren app, so nothing was done. Try again after they hand it back.", { code: "browser-owner-control" });
+  }
   try {
     let result = await deps.host.request("act", { op, args }, 90_000) as Record<string, unknown>;
     let approved = false;
@@ -92,4 +117,38 @@ export async function browserActRoute(deps: BrowserActDeps, request: Pick<Incomi
     if (!(error instanceof BridgeError && (error.status === 403 || error.status === 408))) audit({ decision: "error", error: error instanceof Error ? error.message.slice(0, 300) : "failed" });
     throw error;
   }
+}
+
+/** The phone's view of the host's browser, found in the registry by the session name the host registers under. */
+export function hostLiveView(registry: Pick<BrowserRegistry, "liveSession" | "controlled" | "askOwner">, session = HOST_SESSION): LiveView {
+  return {
+    controlled: () => { const browser = registry.liveSession(session); return !!browser && registry.controlled(browser.id); },
+    ask: async (reason, timeout, signal) => {
+      // The browser announces itself to the registry a moment after it starts.
+      let browser = registry.liveSession(session);
+      for (let waited = 0; !browser && waited < 5_000 && !signal.aborted; waited += 250) {
+        await new Promise(done => setTimeout(done, 250));
+        browser = registry.liveSession(session);
+      }
+      return browser ? registry.askOwner(browser.id, reason, timeout, signal) : "no-browser";
+    },
+  };
+}
+
+/** `ask`: the agent hands the browser to the owner (a CAPTCHA, a code sent to them) and waits for it back. */
+async function askOwner(deps: BrowserActDeps, raw: Record<string, unknown>, closed: Promise<void>, audit: (extra: Record<string, unknown>) => void): Promise<unknown> {
+  const args = askArgs.parse(raw);
+  if (!deps.view) throw new BridgeError(503, "The live view is not available on this computer, so the owner cannot take over. Update the Hook: phren bridge update", { code: "browser-no-live-view" });
+  if (!await deps.phonePaired()) {
+    audit({ decision: "refused" });
+    throw new BridgeError(403, "Handing the browser to the owner needs the Phren app, and no phone is paired with this computer.", { code: "browser-needs-phone" });
+  }
+  // The browser must be running for the phone to show it.
+  await deps.host!.start();
+  const abort = new AbortController();
+  void closed.then(() => abort.abort());
+  const outcome = await deps.view.ask(args.reason, args.timeout, abort.signal);
+  audit({ decision: outcome });
+  if (outcome === "no-browser") throw new BridgeError(503, "The browser is not showing in the Phren app (its watching preload did not load), so the owner cannot take over. Update the Hook: phren bridge update", { code: "browser-no-live-view" });
+  return { ok: true, op: "ask", result: { outcome, message: ASK_OUTCOME[outcome] } };
 }

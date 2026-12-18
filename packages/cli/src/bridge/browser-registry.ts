@@ -16,7 +16,7 @@ export class BrowserRegistry extends EventEmitter {
   private browsers = new Map<string, BrowserSession>();
   private owners = new Map<string, object>();
   private controls = new Map<string, { holder: object; since: number; lastInput: number; timer: ReturnType<typeof setTimeout> }>();
-  private asks = new Map<string, { socket: Socket; taken: boolean; timer: ReturnType<typeof setTimeout> }>();
+  private asks = new Map<string, { owner: object; settle: (outcome: BrowserOutcome) => void; taken: boolean; timer: ReturnType<typeof setTimeout> }>();
   private frames = new Map<string, Buffer>();
   private server?: Server;
   private sockets = new Set<Socket>();
@@ -112,19 +112,41 @@ export class BrowserRegistry extends EventEmitter {
     const ask = this.asks.get(id); if (!ask) return;
     clearTimeout(ask.timer); this.asks.delete(id);
     const browser = this.get(id); if (browser) browser.help = null;
-    if (outcome && !ask.socket.destroyed) ask.socket.end(browserWire(0x13, { outcome }));
+    if (outcome) ask.settle(outcome);
     this.controlChanged(id);
   }
   private ask(socket: Socket, request: Ask): void {
     const live = this.list().filter(b => b.live);
     const browser = request.browserId ? live.find(b => b.id === request.browserId) : live.find(b => request.session !== undefined && b.session === request.session) ?? live[0];
     if (!browser) { socket.end(browserWire(0x13, { outcome: "no-browser" })); return; }
-    this.finishAsk(browser.id, "timeout");
-    const timer = setTimeout(() => this.finishAsk(browser.id, "timeout"), (request.timeout ?? 900) * 1000); timer.unref();
-    this.asks.set(browser.id, { socket, timer, taken: this.controls.has(browser.id) });
-    browser.help = { reason: request.reason, t: Date.now() };
+    this.startAsk(browser, socket, request.reason, request.timeout ?? 900, outcome => { if (!socket.destroyed) socket.end(browserWire(0x13, { outcome })); });
     socket.write(browserWire(0x12, { browserId: browser.id }));
-    this.handoff(browser.id, "help", request.reason); this.controlChanged(browser.id);
+  }
+  private startAsk(browser: BrowserSession, owner: object, reason: string, timeout: number, settle: (outcome: BrowserOutcome) => void): void {
+    this.finishAsk(browser.id, "timeout");
+    const timer = setTimeout(() => this.finishAsk(browser.id, "timeout"), timeout * 1000); timer.unref();
+    this.asks.set(browser.id, { owner, settle, timer, taken: this.controls.has(browser.id) });
+    browser.help = { reason, t: Date.now() };
+    this.handoff(browser.id, "help", reason); this.controlChanged(browser.id);
+  }
+  /** The live browser a session name started (the Hook's own browser is "phren-browser"). */
+  liveSession(session: string): BrowserSession | undefined { return this.list().find(b => b.live && b.session === session); }
+  /** Whether a person on the phone has taken over this browser. */
+  controlled(id: string): boolean { return this.controls.has(id); }
+  /**
+   * Ask the owner to take over a browser from inside the Hook, as `phren browser ask`
+   * does over the socket: resolves when they hand it back, or with timeout / ended.
+   * Aborting the signal withdraws the ask.
+   */
+  askOwner(id: string, reason: string, timeout: number, signal?: AbortSignal): Promise<BrowserOutcome> {
+    const browser = this.get(id);
+    if (!browser?.live) return Promise.resolve("no-browser");
+    return new Promise(resolve => {
+      const owner = {};
+      const withdraw = () => { if (this.asks.get(id)?.owner === owner) this.finishAsk(id); resolve("ended"); };
+      signal?.addEventListener("abort", withdraw, { once: true });
+      this.startAsk(browser, owner, reason, timeout, outcome => { signal?.removeEventListener("abort", withdraw); resolve(outcome); });
+    });
   }
   disconnect(owner: object): void { for (const [id, who] of this.owners) if (who === owner) this.end(id); }
   private end(id: string): void {
@@ -160,7 +182,7 @@ export class BrowserRegistry extends EventEmitter {
         else throw new Error("Invalid producer message");
       } } catch { socket.destroy(); } });
       socket.on("error", () => {});
-      socket.on("close", () => { this.sockets.delete(socket); for (const [id, ask] of this.asks) if (ask.socket === socket) this.finishAsk(id); this.disconnect(socket); });
+      socket.on("close", () => { this.sockets.delete(socket); for (const [id, ask] of this.asks) if (ask.owner === socket) this.finishAsk(id); this.disconnect(socket); });
     });
     await new Promise<void>((resolve, reject) => { this.server!.once("error", reject); this.server!.listen(socketPath, resolve); });
     if (process.platform !== "win32") await fs.chmod(socketPath, 0o600);

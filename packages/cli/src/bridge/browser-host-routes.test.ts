@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { browserActRoute, type BrowserActDeps } from "./browser-host-routes.js";
+import { browserActRoute, hostLiveView, type BrowserActDeps, type LiveView } from "./browser-host-routes.js";
 import type { BrowserHost } from "./browser-host.js";
 import { BridgeError } from "./protocol.js";
 
@@ -7,11 +7,11 @@ const TOKEN = "11111111-1111-4111-8111-111111111111";
 const held = { held: { token: TOKEN, category: "payment", title: "Browser: click “Pay” on shop.example", detail: "Waiting because this looks like a payment." } };
 
 /** A host whose first answer holds the action and whose redeemed answer completes it. */
-function setup(options: { paired?: boolean; answer?: "approve" | "deny" | "timeout" } = {}) {
+function setup(options: { paired?: boolean; answer?: "approve" | "deny" | "timeout"; view?: LiveView } = {}) {
   const requests: unknown[] = [], audit: Record<string, unknown>[] = [], cards: string[] = [];
-  const host = { request: async (_op: string, args: { confirm?: string }) => { requests.push(args); return args.confirm ? { tab: 1, url: "https://shop.example/done", title: "Done" } : held; } } as unknown as BrowserHost;
+  const host = { start: async () => {}, request: async (_op: string, args: { confirm?: string }) => { requests.push(args); return args.confirm ? { tab: 1, url: "https://shop.example/done", title: "Done" } : held; } } as unknown as BrowserHost;
   const deps: BrowserActDeps = {
-    host, audit: row => audit.push(row),
+    host, audit: row => audit.push(row), ...(options.view ? { view: options.view } : {}),
     phonePaired: async () => options.paired ?? true,
     confirm: async title => {
       cards.push(title);
@@ -73,5 +73,34 @@ describe("browser act route", () => {
     const host = { request: async () => ({ needsCredential: { host: "shop.example", url: "https://shop.example/login" } }) } as unknown as BrowserHost;
     await expect(browserActRoute({ host, phonePaired: async () => true, confirm: async () => {} }, { headers: {} }, { op: "login" } as never, new Promise(() => {})))
       .rejects.toMatchObject({ status: 400, details: { code: "browser-no-credentials" } });
+  });
+
+  it("does nothing for the agent while the owner has taken over the browser", async () => {
+    const t = setup({ view: { controlled: () => true, ask: async () => "done" } });
+    await expect(t.run({ op: "click", args: { ref: "e3" } })).rejects.toMatchObject({ status: 409, details: { code: "browser-owner-control" } });
+    expect(t.requests).toEqual([]);
+    expect(t.audit).toEqual([expect.objectContaining({ op: "click", decision: "refused", reason: "owner-control" })]);
+  });
+
+  it("hands the browser to the owner and reports how it came back", async () => {
+    const reasons: string[] = [];
+    const view: LiveView = { controlled: () => false, ask: async (reason, timeout) => { reasons.push(`${reason} (${timeout})`); return "done"; } };
+    const t = setup({ view });
+    expect(await t.run({ op: "ask", args: { reason: "Type the code sent to your phone" } })).toEqual({ ok: true, op: "ask", result: { outcome: "done", message: expect.stringContaining("handed the browser back") } });
+    expect(reasons).toEqual(["Type the code sent to your phone (600)"]);
+    expect(t.audit).toEqual([expect.objectContaining({ op: "ask", decision: "done" })]);
+    expect(JSON.stringify(t.audit)).not.toContain("code sent");
+    await expect(setup({ view, paired: false }).run({ op: "ask", args: { reason: "x" } })).rejects.toMatchObject({ status: 403, details: { code: "browser-needs-phone" } });
+    await expect(setup().run({ op: "ask", args: { reason: "x" } })).rejects.toMatchObject({ status: 503, details: { code: "browser-no-live-view" } });
+  });
+
+  it("finds the host's browser in the registry once it has announced itself", async () => {
+    let live: { id: string } | undefined;
+    setTimeout(() => { live = { id: "b1" }; }, 300);
+    const registry = { liveSession: () => live as never, controlled: (id: string) => id === "b1", askOwner: async (id: string) => id === "b1" ? "done" as const : "no-browser" as const };
+    const view = hostLiveView(registry);
+    expect(view.controlled()).toBe(false);
+    expect(await view.ask("x", 60, new AbortController().signal)).toBe("done");
+    expect(view.controlled()).toBe(true);
   });
 });
