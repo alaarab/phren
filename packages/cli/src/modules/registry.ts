@@ -156,8 +156,8 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
     schemaVersion: 1, name: "browser", version: VERSION, defaultEnabled: false, requires: ["memory", "hook"],
     // Enabling the module is the opt-in, so its tools are listed in the core profile too (mcp/profile.ts).
     tools: core(["browser_open", "browser_read", "browser_click", "browser_type", "browser_fill", "browser_screenshot", "browser_download", "browser_tabs", "browser_login"]), cliCommands: [], agentHooks: [],
-    hookRoutes: [...routes("GET", ["/v1/browser/host"]), ...routes("POST", ["/v1/browser/host", "/v1/browser/act"])],
-    capabilities: ["browserHost"], storeFiles: [], localFiles: ["<bridge>/browser/**"],
+    hookRoutes: [...routes("GET", ["/v1/browser/host", "/v1/browser/tasks"]), ...routes("POST", ["/v1/browser/host", "/v1/browser/act", "/v1/browser/tasks"])],
+    capabilities: ["browserHost", "browserTasks"], storeFiles: [], localFiles: ["<bridge>/browser/**"],
     phoneScreens: [], skills: [],
   },
 ];

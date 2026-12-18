@@ -22,6 +22,10 @@ export const browserConfigSchema = z.object({
   executablePath: z.string().min(1).max(4096).optional(),
   headless: z.boolean().optional(),
   idleMinutes: z.number().int().min(1).max(24 * 60).default(10),
+  /** The project a browser task's worker starts in (browser-tasks.ts). */
+  taskProject: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/).default("browser"),
+  /** The harness a browser task runs on unless the task names one. */
+  taskHarness: z.enum(["claude", "codex", "opencode", "copilot"]).default("claude"),
 }).strict();
 export type BrowserConfig = z.infer<typeof browserConfigSchema>;
 
