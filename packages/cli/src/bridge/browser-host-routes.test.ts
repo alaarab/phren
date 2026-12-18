@@ -52,4 +52,26 @@ describe("browser act route", () => {
     await expect(t.run({ op: "click", args: { ref: "e3" } }, { "x-phren-origin": "peer" })).rejects.toMatchObject({ status: 403 });
     expect(t.requests).toEqual([]);
   });
+
+  it("looks a login up for the page's own host and returns only which fields were filled", async () => {
+    const requests: Record<string, unknown>[] = [], lookups: unknown[] = [], audit: Record<string, unknown>[] = [];
+    const host = { request: async (_op: string, args: Record<string, unknown>) => {
+      requests.push(args);
+      return args.secret ? { tab: 1, url: "https://shop.example/account", title: "Account", filled: ["username", "password"] } : { needsCredential: { host: "shop.example", url: "https://shop.example/login" } };
+    } } as unknown as BrowserHost;
+    const deps: BrowserActDeps = { host, audit: row => audit.push(row), phonePaired: async () => true, confirm: async () => {},
+      credentials: () => async request => { lookups.push(request); return { username: "sam", password: "hunter2" }; } };
+    const answer = await browserActRoute(deps, { headers: {} }, { op: "login", args: { account: "work" } } as never, new Promise(() => {}));
+    expect(lookups).toEqual([{ host: "shop.example", url: "https://shop.example/login", account: "work" }]);
+    expect(requests[1]).toEqual({ op: "login", args: { account: "work" }, secret: { username: "sam", password: "hunter2" } });
+    expect(JSON.stringify(answer)).not.toContain("hunter2");
+    expect(JSON.stringify(audit)).not.toContain("hunter2");
+    expect(audit).toEqual([expect.objectContaining({ op: "login", host: "shop.example", decision: "done" })]);
+  });
+
+  it("says when no password manager is set up", async () => {
+    const host = { request: async () => ({ needsCredential: { host: "shop.example", url: "https://shop.example/login" } }) } as unknown as BrowserHost;
+    await expect(browserActRoute({ host, phonePaired: async () => true, confirm: async () => {} }, { headers: {} }, { op: "login" } as never, new Promise(() => {})))
+      .rejects.toMatchObject({ status: 400, details: { code: "browser-no-credentials" } });
+  });
 });

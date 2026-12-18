@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import { z } from "zod";
 import { BridgeError, type Json } from "./protocol.js";
 import type { BrowserHost } from "./browser-host.js";
+import type { Credential, CredentialLookup } from "./browser-credentials.js";
 
 /**
  * The Hook's own browser answers this computer only: a linked computer reaches
@@ -29,6 +30,8 @@ export interface BrowserActDeps {
   /** Hold until the paired phone answers; throws on deny or timeout (owner-confirm.ts). */
   confirm: (title: string, detail: string, closed: Promise<void>) => Promise<void>;
   audit?: (row: Record<string, unknown>) => void;
+  /** The owner's password-manager lookup (browser-credentials.ts); undefined when none is set up. */
+  credentials?: () => CredentialLookup | undefined;
 }
 
 const actRequest = z.object({ op: z.string().min(1).max(40), args: z.record(z.string(), z.unknown()).optional() }).strict();
@@ -59,6 +62,18 @@ export async function browserActRoute(deps: BrowserActDeps, request: Pick<Incomi
   try {
     let result = await deps.host.request("act", { op, args }, 90_000) as Record<string, unknown>;
     let approved = false;
+    if (result?.needsCredential) {
+      // The host names the page's own host; the lookup is for that site and no other.
+      const page = z.object({ host: z.string().min(1).max(253), url: z.string().max(8192) }).parse(result.needsCredential);
+      row.host = page.host;
+      let lookup: CredentialLookup | undefined;
+      try { lookup = deps.credentials?.(); } catch (error) { throw new BridgeError(400, error instanceof Error ? error.message : "Invalid credentials.json."); }
+      if (!lookup) throw new BridgeError(400, "No password manager is set up for the browser. See docs/browser-agent.md (credentials.json).", { code: "browser-no-credentials" });
+      let secret: Credential;
+      try { secret = await lookup({ ...page, ...(typeof args.account === "string" ? { account: args.account } : {}) }); }
+      catch (error) { throw new BridgeError(422, error instanceof Error ? error.message : "The password manager did not answer."); }
+      result = await deps.host.request("act", { op, args, secret }, 90_000) as Record<string, unknown>;
+    }
     if (result?.held) {
       const held = heldSchema.parse(result.held);
       row.held = held.category;

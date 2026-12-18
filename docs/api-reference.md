@@ -1,6 +1,6 @@
 # MCP API Reference
 
-Phren exposes 91 MCP tools across 19 modules, through two presentation profiles. Runtime availability is controlled by the eight built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
+Phren exposes 92 MCP tools across 19 modules, through two presentation profiles. Runtime availability is controlled by the eight built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
 
 
 ## Core profile
@@ -682,6 +682,7 @@ The `browser` module's tools, `phren browser do <op> '<json>'` and `POST /v1/bro
 | `screenshot` | `tab?`, `fullPage?` | `jpeg` (base64) |
 | `download` | `ref`, `tab?` | `file`, `bytes`, `name` |
 | `tabs` | `action?` (`list`, `select`, `close`), `tab?` | `tabs: [{ tab, url, title, current }]` |
+| `login` | `account?`, `submit?`, `tab?` | `filled` (which of username, password, one-time code), plus `tab`, `url`, `title`. The Hook looks the login up for the page's own host through `credentials.json`; 400 `browser-no-credentials` when none is set up. Only on https pages (and loopback). |
 
 Refs (`e12`) come from the last `read` and fail once the element is gone. A click, Enter submit or download that looks like a payment, a send, a delete or a signature (or any submit on a host in the policy's `ask` list) is held: the paired phone gets an owner-confirm card naming the action, and the route answers with `approved: true` after the owner approves, or 403/408 with nothing done. With no paired phone it is refused at once (`code: "browser-needs-phone"`). Typing into a password field is refused. `GET /v1/browser/host` and `POST /v1/browser/host` (`{ action: "start" | "stop" }`) read and control the browser itself.
 
