@@ -1,6 +1,6 @@
 # Browser agent
 
-Status: in progress (browser host and guarded tools shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
+Status: in progress (browser host, guarded tools and credential bridge shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
 
 Phren does everyday tasks for you in a browser you own: check an order, renew a
 library book, fill in a form, collect a bill. It runs on one of your own
@@ -60,8 +60,8 @@ Agents act through Hook routes (`POST /v1/browser/act`), exposed two ways:
 
 - MCP tools in Phren's server, in the `browser` module: `browser_open`,
   `browser_read`, `browser_click`, `browser_type`, `browser_fill`,
-  `browser_screenshot`, `browser_download` and `browser_tabs`; later
-  `browser_login` (credential bridge) and `browser_ask` (owner help: a
+  `browser_screenshot`, `browser_download`, `browser_tabs` and
+  `browser_login` (credential bridge); later `browser_ask` (owner help: a
   CAPTCHA, a second factor). Every MCP-capable harness gets the same tools,
   listed in the `core` profile once the module is on.
 - A CLI, `phren browser do <op> --json`, for harnesses with a shell but no MCP.
@@ -81,6 +81,22 @@ names a site; the Hook fetches the entry at that moment, fills the fields
 itself and discards the values. The agent sees only `filled: username,
 password` or an error. Unlocking the manager stays the manager's business; when
 it needs you, the request goes to your phone.
+
+Set it up with `<bridge>/browser/credentials.json`:
+
+```json
+{ "command": ["/path/to/login-for-site", "{host}", "{account}"], "timeoutSeconds": 60 }
+```
+
+The command runs without a shell; `{host}`, `{url}` (origin and path) and
+`{account}` are filled into its arguments. It prints one JSON object,
+`{"username": "…", "password": "…", "totp": "123456"}` (`username` and `totp`
+optional) or `{"error": "why"}`. Its stderr is never read. Usually it is a
+few lines around your manager's own CLI. The host is always the open page's
+host, never a site the agent names, so a login only ever goes to its own site;
+logins fill only on https pages. Filled fields are hidden from `browser_read`
+and masked in screenshots. A form that looks like more than a sign-in is not
+submitted by `browser_login`.
 
 ### Task inbox and returns
 

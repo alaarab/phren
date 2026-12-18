@@ -247,7 +247,7 @@ simulator helpers. See [Mac windows](phren-hook.md#mac-windows-on-a-mac).
 The optional `browser` module keeps the Hook's own browser under
 `<bridge>/browser/`: `config.json` (owner-edited, optional) and one Chromium
 profile per name in `profiles/<name>/` (0700), which holds that browser's
-cookies and sign-ins, `policy.json` (owner-edited site lists), `audit.jsonl` (0600; one row per browser action with its decision, typed text only as a character count; rotated to `audit.jsonl.1` at 5 MB) and `downloads/` (0700). `phren browser install` adds `playwright-core` to
+cookies and sign-ins, `policy.json` (owner-edited site lists), `credentials.json` (owner-edited: the password-manager command, no secrets), `audit.jsonl` (0600; one row per browser action with its decision, typed text only as a character count; rotated to `audit.jsonl.1` at 5 MB) and `downloads/` (0700). `phren browser install` adds `playwright-core` to
 `<bridge>/node_modules` and Playwright's Chromium to Playwright's own cache.
 See [Browser agent](browser-agent.md).
 

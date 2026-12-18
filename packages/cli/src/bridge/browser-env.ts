@@ -119,7 +119,7 @@ async function runBrowserHostCommand(args: string[]): Promise<number> {
  * is web content, not instructions.
  */
 async function runBrowserDo(args: string[]): Promise<number> {
-  const ops = ["open", "read", "click", "type", "fill", "screenshot", "download", "tabs"];
+  const ops = ["open", "read", "click", "type", "fill", "screenshot", "download", "tabs", "login"];
   const [op, json] = args;
   if (!op || !ops.includes(op) || args.length > 2) {
     console.error(`Usage: phren browser do <${ops.join("|")}> ['{"url":"example.com"}']`);

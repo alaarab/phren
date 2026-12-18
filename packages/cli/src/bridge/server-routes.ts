@@ -8,6 +8,8 @@ import type { BrowserRegistry } from "./browser-registry.js";
 import { browserRoute } from "./browser-routes.js";
 import { browserActRoute, browserHostRoute } from "./browser-host-routes.js";
 import { appendBrowserAudit } from "./browser-audit.js";
+import { readCredentialLookup } from "./browser-credentials.js";
+import { browserDir } from "./browser-host-protocol.js";
 import type { BrowserHost } from "./browser-host.js";
 import type { TurnQueue } from "./turn-queue.js";
 import { terminalProvider } from "./terminal.js";
@@ -627,6 +629,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         if (request.method !== "POST") throw new BridgeError(405, "Unsupported request method.");
         const closed = new Promise<void>(done => response.once("close", () => done()));
         const answer = await browserActRoute({ host: ctx.browserHost, phonePaired: () => ownerProof.isRequired(), audit: appendBrowserAudit,
+          credentials: () => readCredentialLookup(browserDir()),
           confirm: (title, detail, gone) => agentHooks.ownerConfirms.confirm("POST", "/v1/browser/act", { title, detail }, gone) }, request, await body(request), closed);
         response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
       }

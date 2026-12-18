@@ -107,6 +107,20 @@ export function register(server: McpServer): void {
     return mcpResponse({ ok: true, data: result, message: `Saved ${String(result.name)} (${String(result.bytes)} bytes) to ${String(result.file)}.` });
   }));
 
+  server.registerTool("browser_login", {
+    title: "◆ phren · browser login",
+    description: "Sign in on the current page with the owner's login for this site from their password manager. The Hook looks the login up for the page's own host only, fills the username, password and one-time code fields itself, and never returns them: you see which fields were filled, not their values. Open the sign-in form first. Use this instead of typing credentials.",
+    inputSchema: {
+      tab,
+      account: z.string().min(1).max(200).optional().describe("Which login, when the owner has several for this site."),
+      submit: z.boolean().optional().describe("Press Enter in the password field afterwards."),
+    },
+  }, guarded(async input => {
+    const { result } = await act("login", input) as { result: Act };
+    const filled = Array.isArray(result.filled) ? result.filled.join(", ") : "nothing";
+    return mcpResponse({ ok: true, data: { tab: result.tab, url: result.url, title: result.title, filled: result.filled }, message: `Filled ${filled}${input.submit ? " and submitted" : ""}. ${where(result)}.` });
+  }));
+
   server.registerTool("browser_tabs", {
     title: "◆ phren · browser tabs",
     description: "List the browser's tabs, or select or close one by number.",

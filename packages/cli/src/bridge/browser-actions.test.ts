@@ -23,6 +23,11 @@ function site(): { server: Server; seen: string[] } {
     const port = (server.address() as AddressInfo).port;
     if (request.url === "/shop") response.end(page(`<h1>Shop</h1><form action="/order" method="post"><input name="card" autocomplete="cc-number" aria-label="Card"><button>Place order</button></form>`));
     else if (request.url === "/order") response.end(page("<h1>Thanks</h1>"));
+    else if (request.url === "/signin") response.end(page(`<h1>Sign in</h1><form action="/session" method="post"><input type="email" name="email" aria-label="Email"><input type="password" name="pw" aria-label="Password"><input name="code" autocomplete="one-time-code" aria-label="Code"><button>Sign in</button></form>`));
+    else if (request.url === "/session") {
+      let body = ""; request.on("data", chunk => { body += chunk; }); request.on("end", () => { seen.push(`BODY ${body}`); response.end(page("<h1>Signed in</h1>")); });
+      return;
+    }
     else response.end(page(`<h1>Home</h1><p>Welcome back.</p><a href="/shop">Shop</a> <a href="http://localhost:${port}/elsewhere">Elsewhere</a>
       <form action="/login" method="post"><input name="user" aria-label="User"><input type="password" name="pass" aria-label="Password" value="hunter2"><button>Sign in</button></form>`));
   });
@@ -82,6 +87,22 @@ describe.skipIf(!chromium)("BrowserActions in Chromium", () => {
     const again = await read();
     await expect(actions.act({ op: "fill", args: { fields: [{ ref: refOf(again, "Card"), value: "1" }], submit: refOf(again, "Place order") }, confirm: first.held.token }))
       .rejects.toThrow("The page changed after this was approved");
+  });
+
+  it("fills a login only when the Hook brings it, and keeps it out of what the agent reads", async () => {
+    await actions.act({ op: "open", args: { url: `${base}/signin` } });
+    expect(await actions.act({ op: "login" })).toEqual({ needsCredential: { host: "127.0.0.1", url: `${base}/signin` } });
+    await expect(actions.act({ op: "login", secret: { password: "x" }, args: {} })).resolves.toMatchObject({ filled: ["password"] });
+    const result = await actions.act({ op: "login", args: { submit: true }, secret: { username: "sam@example.com", password: "s3cret-pw", totp: "123456" } });
+    expect(result).toMatchObject({ filled: ["username", "password", "one-time code"], url: `${base}/session` });
+    expect(fixture.seen).toContain("BODY email=sam%40example.com&pw=s3cret-pw&code=123456");
+    await actions.act({ op: "open", args: { url: `${base}/signin` } });
+    await actions.act({ op: "login", args: {}, secret: { username: "sam@example.com", password: "s3cret-pw" } });
+    const text = await read();
+    expect(text).not.toContain("s3cret-pw");
+    expect(text).not.toContain("sam@example.com");
+    await actions.act({ op: "open", args: { url: `${base}/shop` } });
+    await expect(actions.act({ op: "login" })).rejects.toThrow("No visible password field");
   });
 
   it("keeps denied hosts out, including through a link", async () => {

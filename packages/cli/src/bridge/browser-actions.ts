@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, statSync, unlinkSync } from "node:fs";
 import path from "node:path";
-import type { BrowserContext, Page, Route } from "@playwright/test";
+import type { BrowserContext, Locator, Page, Route } from "@playwright/test";
 import { z } from "zod";
 import { CATEGORY_TITLE, blockedUrl, readBrowserPolicy, sensitiveAction, siteAsks, type BrowserPolicy, type SensitiveCategory, type TargetInfo } from "./browser-guard.js";
 import { browserDir } from "./browser-host-protocol.js";
+import { credentialSchema, type Credential } from "./browser-credentials.js";
 
 /**
  * The browser tools' operations, run inside the browser host (docs/browser-agent.md).
@@ -23,6 +24,7 @@ export const actSchemas = {
   screenshot: z.object({ tab, fullPage: z.boolean().optional() }).strict(),
   download: z.object({ tab, ref }).strict(),
   tabs: z.object({ action: z.enum(["list", "select", "close"]).default("list"), tab }).strict(),
+  login: z.object({ tab, account: z.string().min(1).max(200).optional(), submit: z.boolean().optional() }).strict(),
 } as const;
 export type ActOp = keyof typeof actSchemas;
 export const ACT_OPS = Object.keys(actSchemas) as ActOp[];
@@ -93,9 +95,7 @@ function snapshotScript({ maxChars }: { maxChars: number }) {
 }
 
 /** Runs in the page: what the guard needs to know about one element. */
-function targetScript({ ref, enter }: { ref: string; enter: boolean }) {
-  const el = document.querySelector(`[data-phren-ref="${ref}"]`) as HTMLElement | null;
-  if (!el) return null;
+function targetScript(el: Element, enter: boolean) {
   const clean = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
   const nameOf = (node: HTMLElement) => clean(node.getAttribute("aria-label") || node.innerText || (node as HTMLInputElement).value || node.getAttribute("title") || node.getAttribute("alt"));
   const form = (el as HTMLInputElement).form ?? el.closest("form");
@@ -108,7 +108,21 @@ function targetScript({ ref, enter }: { ref: string; enter: boolean }) {
   }
   const type = el.getAttribute("type")?.toLowerCase() ?? undefined;
   const submits = !!form && (el.tagName === "BUTTON" && (!type || type === "submit") || el.tagName === "INPUT" && (type === "submit" || type === "image"));
-  return { tag: el.tagName.toLowerCase(), role: el.getAttribute("role") ?? undefined, type, name: nameOf(el), submits, formFields, formAction: form?.action };
+  return { tag: el.tagName.toLowerCase(), role: el.getAttribute("role") ?? undefined, type, name: nameOf(el as HTMLElement), submits, formFields, formAction: form?.action };
+}
+
+/** Runs in the page: tags the visible sign-in fields (username, password, one-time code) with this call's nonce. */
+function loginFieldsScript(nonce: string) {
+  const shown = (el: Element) => { const box = el.getBoundingClientRect(); const style = getComputedStyle(el); return box.width > 0 && box.height > 0 && style.visibility !== "hidden" && style.display !== "none"; };
+  const inputs = [...document.querySelectorAll("input")].filter(el => !el.disabled && !el.readOnly && shown(el));
+  const pass = inputs.find(el => el.type === "password" && el.autocomplete !== "new-password") ?? inputs.find(el => el.type === "password");
+  const scope = pass?.form ?? document;
+  const candidates = inputs.filter(el => scope === document || el.form === scope);
+  const user = candidates.find(el => el.autocomplete === "username") ?? candidates.find(el => el.type === "email")
+    ?? candidates.find(el => el.type === "text" && /user|email|login|account|ident/i.test(`${el.name} ${el.id} ${el.getAttribute("aria-label") ?? ""}`));
+  const otp = inputs.find(el => el.autocomplete === "one-time-code") ?? inputs.find(el => /\b(?:otp|totp|2fa|mfa|one.?time|verification.?code)\b/i.test(`${el.name} ${el.id} ${el.getAttribute("aria-label") ?? ""}`));
+  for (const [el, kind] of [[user, "user"], [pass, "pass"], [otp, "otp"]] as const) el?.setAttribute("data-phren-login", `${nonce}-${kind}`);
+  return { username: !!user, password: !!pass, otp: !!otp };
 }
 
 export class BrowserActions {
@@ -122,7 +136,8 @@ export class BrowserActions {
   constructor(private readonly context: BrowserContext, private readonly dir = browserDir(), private readonly now = () => Date.now()) {}
 
   async act(raw: unknown): Promise<unknown> {
-    const input = z.object({ op: z.enum(ACT_OPS as [ActOp, ...ActOp[]]), args: z.unknown().optional(), confirm: z.string().uuid().optional() }).strict().parse(raw);
+    // `confirm` and `secret` come only from the Hook, which never takes them from a caller (browser-host-routes.ts).
+    const input = z.object({ op: z.enum(ACT_OPS as [ActOp, ...ActOp[]]), args: z.unknown().optional(), confirm: z.string().uuid().optional(), secret: credentialSchema.optional() }).strict().parse(raw);
     await this.applyPolicy();
     const args = actSchemas[input.op].parse(input.args ?? {});
     switch (input.op) {
@@ -134,6 +149,7 @@ export class BrowserActions {
       case "screenshot": return this.screenshot(args as z.infer<typeof actSchemas.screenshot>);
       case "download": return this.download(args as z.infer<typeof actSchemas.download>, input.confirm);
       case "tabs": return this.tabs(args as z.infer<typeof actSchemas.tabs>);
+      case "login": return this.login(args as z.infer<typeof actSchemas.login>, input.secret);
     }
   }
 
@@ -206,11 +222,15 @@ export class BrowserActions {
    * one-time token the Hook redeems after the phone says yes. The token is
    * bound to the tab, element and page, so a page that changed in between is refused.
    */
-  private async guard(page: Page, op: string, ref: string, enter: boolean, confirm: string | undefined, verb: string): Promise<Held | undefined> {
-    const target = await page.evaluate(targetScript, { ref, enter }) as TargetInfo | null;
-    if (!target) throw new Error(`${ref} is not on the page any more. Read the page again for fresh refs.`);
+  /** What the element is and whether acting on it waits for the owner. */
+  private async judge(page: Page, locator: Locator, enter: boolean): Promise<{ target: TargetInfo; category?: SensitiveCategory }> {
+    const target = await locator.evaluate(targetScript, enter) as TargetInfo;
     if (target.formAction) this.checkUrl(target.formAction);
-    const category = sensitiveAction(target, siteAsks(page.url(), this.policy));
+    return { target, category: sensitiveAction(target, siteAsks(page.url(), this.policy)) };
+  }
+
+  private async guard(page: Page, op: string, ref: string, enter: boolean, confirm: string | undefined, verb: string): Promise<Held | undefined> {
+    const { target, category } = await this.judge(page, await this.locate(page, ref), enter);
     if (!category) return undefined;
     const tabId = this.tabId(page), fingerprint = JSON.stringify([page.url(), target]);
     for (const [token, hold] of this.holds) if (hold.expires < this.now()) this.holds.delete(token);
@@ -311,6 +331,36 @@ export class BrowserActions {
     const bytes = statSync(file).size;
     if (bytes > MAX_DOWNLOAD_BYTES) { unlinkSync(file); throw new Error(`The download is larger than ${MAX_DOWNLOAD_BYTES / 1024 / 1024} MB and was discarded.`); }
     return { ...await this.where(page), file, bytes, name };
+  }
+
+  /**
+   * Fill a login from the password manager. Without a secret it names the page's
+   * host, the only site the Hook looks a login up for; with one it fills the
+   * page's own username, password and one-time code fields and keeps nothing.
+   */
+  private async login(args: z.infer<typeof actSchemas.login>, secret?: Credential) {
+    const page = this.page(args.tab);
+    let url: URL;
+    try { url = new URL(page.url()); } catch { throw new Error("Open the login page first."); }
+    const loopback = /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname);
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error("Logins are filled only on https pages.");
+    // Tags that only this call knows, so the page cannot point them at fields of its choosing.
+    const nonce = randomUUID();
+    const found = await page.evaluate(loginFieldsScript, nonce);
+    if (!found.password) throw new Error("No visible password field on this page. Open the sign-in form first.");
+    if (!secret) return { needsCredential: { host: url.hostname, url: `${url.origin}${url.pathname}` } };
+    const field = (kind: string) => page.locator(`[data-phren-login="${nonce}-${kind}"]`);
+    // A form that does more than sign in is not submitted on a login's say-so.
+    if (args.submit && (await this.judge(page, field("pass"), true)).category)
+      throw new Error("This form looks like more than a sign-in, so the login was not filled. Fill it without submit, then press its button with browser_click.");
+    const filled: string[] = [];
+    if (found.username && secret.username) { await field("user").fill(secret.username, { timeout: ACTION_TIMEOUT }); filled.push("username"); }
+    await field("pass").fill(secret.password, { timeout: ACTION_TIMEOUT }); filled.push("password");
+    if (found.otp && secret.totp) { await field("otp").fill(secret.totp, { timeout: ACTION_TIMEOUT }); filled.push("one-time code"); }
+    // Filled values stay hidden from read and masked in screenshots.
+    await page.evaluate(tag => { for (const el of document.querySelectorAll(`[data-phren-login^="${tag}-"]`)) el.setAttribute("data-phren-secret", ""); }, nonce);
+    if (args.submit) { await field("pass").press("Enter", { timeout: ACTION_TIMEOUT }); await this.settle(page); }
+    return { ...await this.where(page), filled };
   }
 
   private async tabs(args: z.infer<typeof actSchemas.tabs>) {

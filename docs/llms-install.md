@@ -70,7 +70,7 @@ Team stores sync independently via git. Findings and notes in a team store are v
 
 Destructive maintenance commands (`prune` and `consolidate`) should be run with `--dry-run` first. On write paths that rewrite `FINDINGS.md`, phren creates/updates `FINDINGS.md.bak` and reports changed backup paths (for example, `Updated backups (1): <project>/FINDINGS.md.bak`). `--dry-run` previews changes without creating backups.
 
-## MCP Tools (91)
+## MCP Tools (92)
 
 ### Search and Browse
 
@@ -214,6 +214,7 @@ With the `browser` module on, agents drive the owner's own browser on this compu
 | `browser_screenshot` | `tab?`, `fullPage?` | JPEG of the tab, password fields masked. |
 | `browser_download` | `ref`, `tab?` | Save a download (100 MB at most) and return its path. |
 | `browser_tabs` | `action?`, `tab?` | List, select or close tabs. |
+| `browser_login` | `account?`, `submit?`, `tab?` | Sign in with the owner's login for the page's own host from their password manager; values are never returned. |
 
 ### Code Index, Conductor and Stores
 
