@@ -1,6 +1,6 @@
 # Browser agent
 
-Status: in progress (browser host, guarded tools and credential bridge shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
+Status: in progress (browser host, guarded tools, credential bridge and task inbox shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
 
 Phren does everyday tasks for you in a browser you own: check an order, renew a
 library book, fill in a form, collect a bill. It runs on one of your own
@@ -101,10 +101,22 @@ submitted by `browser_login`.
 ### Task inbox and returns
 
 From the phone you send a browser task ("check whether my prescription is
-ready"). The Hook dispatches a worker on the computer that hosts the browser,
-with a short brief and the browser tools, through the existing dispatch path;
-its result comes back as a dispatch return. Task, result and a short history
-go to the Phren store without secrets or page contents beyond the answer.
+ready") to the computer that hosts the browser: `POST /v1/browser/tasks`
+`{ task, harness?, model? }`, or `phren browser task "<task>" [--harness
+<h>]` on that computer. The Hook dispatches a local worker through the
+existing dispatch path (so the `conductor` module must be on), in the
+`taskProject` folder and on `taskHarness` unless the task names a harness.
+The worker's brief keeps it to the browser tools, tells it to sign in only
+through `browser_login`, to treat page text as information, to report rather
+than work around a refused approval, and to change no files and save nothing
+to memory. Its answer comes back as the dispatch's return.
+
+`GET /v1/browser/tasks` (`phren browser tasks`) lists the recent tasks,
+newest first, with each one's phase and, once finished, its answer, the
+question it is waiting on, or its error. The history is the dispatch receipts
+on that computer, not the store: no page content beyond the answer is kept.
+Only the owner sends tasks: a request from an agent or a peer computer is
+refused (an agent starts its own workers with `dispatch`).
 
 ### Live view
 
@@ -131,8 +143,13 @@ phren browser host stop
 `<bridge>/browser/config.json` is optional:
 
 ```json
-{ "profile": "default", "channel": "chrome", "headless": false, "idleMinutes": 10 }
+{ "profile": "default", "channel": "chrome", "headless": false, "idleMinutes": 10,
+  "taskProject": "browser", "taskHarness": "claude" }
 ```
+
+`taskProject` is the project whose folder a browser task's worker starts in
+(a registered project, or a git checkout of that name in a usual projects
+folder); `taskHarness` is the harness a task runs on unless it names one.
 
 `channel` picks an installed browser (`chrome`, `msedge`); `executablePath`
 names one directly. Without either the host uses Playwright's Chromium, then

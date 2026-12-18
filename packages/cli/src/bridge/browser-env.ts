@@ -34,10 +34,11 @@ export function printBrowserEnv(session = process.env.PHREN_BROWSER_SESSION || p
 
 /** Ask sockets are independent of producer sockets; closing one cancels its help request. */
 export async function runBrowser(args: string[]): Promise<number> {
-  const usage = 'Usage: phren browser env [--session <name>] [--json | --fish] | phren browser ask "<reason>" [--browser <id>] [--timeout <seconds, default 900>] | phren browser host [status|start|stop] [--json] | phren browser install | phren browser do <op> [json-args]';
+  const usage = 'Usage: phren browser env [--session <name>] [--json | --fish] | phren browser ask "<reason>" [--browser <id>] [--timeout <seconds, default 900>] | phren browser host [status|start|stop] [--json] | phren browser install | phren browser do <op> [json-args] | phren browser task "<task>" [--harness <h>] | phren browser tasks [--json]';
   if (args.length === 0 || args.includes("--help")) { console.log(usage + '\nStart Playwright after: eval "$(phren browser env)" (preserves NODE_OPTIONS).\nFish: phren browser env --fish | source\nBun: bun --preload <shim> run.mjs (also call shim.initPage({ page }); see env output).'); return 0; }
   if (args[0] === "host" || args[0] === "install") return runBrowserHostCommand(args);
   if (args[0] === "do") return runBrowserDo(args.slice(1));
+  if (args[0] === "task" || args[0] === "tasks") return runBrowserTasks(args);
   if (args[0] === "env") {
     let session: string | undefined, format: "shell" | "json" | "fish" = "shell";
     for (let i = 1; i < args.length; i++) {
@@ -133,6 +134,39 @@ async function runBrowserDo(args: string[]): Promise<number> {
   const { hookRequest } = await import("./client.js");
   try {
     console.log(JSON.stringify(await hookRequest("/v1/browser/act", { op, args: input as Record<string, string> }, undefined, 200_000)));
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "The Hook did not answer.");
+    return 1;
+  }
+}
+
+/** Send a browser task (a worker on this computer with the browser tools), or list recent ones with their answers. */
+async function runBrowserTasks(args: string[]): Promise<number> {
+  const { hookRequest } = await import("./client.js");
+  const usage = 'Usage: phren browser task "<task>" [--harness claude|codex|opencode|copilot] | phren browser tasks [--json]';
+  try {
+    if (args[0] === "tasks") {
+      if (args.length > 2 || args.length === 2 && args[1] !== "--json") { console.error(usage); return 1; }
+      const result = await hookRequest("/v1/browser/tasks");
+      if (args[1] === "--json") { console.log(JSON.stringify(result)); return 0; }
+      const tasks = Array.isArray(result.tasks) ? result.tasks as Record<string, unknown>[] : [];
+      if (!tasks.length) console.log("No browser tasks yet.");
+      for (const task of tasks) {
+        const outcome = (task.result ?? {}) as Record<string, unknown>;
+        console.log(`${String(task.createdAt).slice(0, 16)}  ${String(task.phase).padEnd(11)} ${String(task.task)}`);
+        const said = outcome.answer ?? outcome.question ?? outcome.error ?? task.error;
+        if (said) console.log(`    ${String(said).replace(/\s+/g, " ").slice(0, 300)}`);
+      }
+      return 0;
+    }
+    const task = args[1];
+    let harness: string | undefined;
+    if (!task?.trim() || args.length !== 2 && !(args.length === 4 && args[2] === "--harness")) { console.error(usage); return 1; }
+    if (args.length === 4) harness = args[3];
+    const result = await hookRequest("/v1/browser/tasks", { task, ...(harness ? { harness } : {}) }, undefined, 180_000);
+    const sent = (result.task ?? {}) as Record<string, unknown>;
+    console.log(`Browser task sent to ${String(sent.harness)} (${String(sent.id)}). Follow it with: phren browser tasks`);
     return 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : "The Hook did not answer.");

@@ -6,10 +6,11 @@ import { receiveCiFailure } from "./ci-failures.js";
 import { storeDirectory } from "./store-directory.js";
 import type { BrowserRegistry } from "./browser-registry.js";
 import { browserRoute } from "./browser-routes.js";
-import { browserActRoute, browserHostRoute } from "./browser-host-routes.js";
+import { browserActRoute, browserHostRoute, requireLocal } from "./browser-host-routes.js";
+import { createBrowserTask, listBrowserTasks } from "./browser-tasks.js";
 import { appendBrowserAudit } from "./browser-audit.js";
 import { readCredentialLookup } from "./browser-credentials.js";
-import { browserDir } from "./browser-host-protocol.js";
+import { browserDir, readBrowserConfig } from "./browser-host-protocol.js";
 import type { BrowserHost } from "./browser-host.js";
 import type { TurnQueue } from "./turn-queue.js";
 import { terminalProvider } from "./terminal.js";
@@ -242,7 +243,7 @@ async function chatRepositories(target: Target, pane: Json) {
   return recentFileRepositories(await observedChatFolders(target, pane));
 }
 
-export const capabilities = { browsers: true, browserHost: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
+export const capabilities = { browsers: true, browserHost: true, browserTasks: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
   files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
 
@@ -631,6 +632,19 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         const answer = await browserActRoute({ host: ctx.browserHost, phonePaired: () => ownerProof.isRequired(), audit: appendBrowserAudit,
           credentials: () => readCredentialLookup(browserDir()),
           confirm: (title, detail, gone) => agentHooks.ownerConfirms.confirm("POST", "/v1/browser/act", { title, detail }, gone) }, request, await body(request), closed);
+        response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
+      }
+      if (url.pathname === "/v1/browser/tasks") {
+        requireLocal(request);
+        const method = request.method ?? "";
+        let answer: unknown;
+        if (method === "GET") answer = listBrowserTasks(await dispatchStatus(), dispatchPhase);
+        else if (method === "POST") {
+          const data = await body(request);
+          // The owner's own request, from the phone or a terminal; an agent dispatches its own workers.
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner sends browser tasks.");
+          answer = await createBrowserTask({ dispatch: ctx.dispatches ? input => ctx.dispatches!.dispatch(input as never) as unknown as Promise<Json> : undefined, config: () => readBrowserConfig() }, data);
+        } else { throw new BridgeError(405, "Unsupported request method."); }
         response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
       }
       if (url.pathname === "/v1/browser/host") {
