@@ -152,6 +152,13 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
     storeFiles: [], localFiles: ["<store>/.runtime/code/*.sqlite"],
     phoneScreens: [{ screen: "CodeView", capability: "code" }], skills: ["code"],
   },
+  {
+    schemaVersion: 1, name: "browser", version: VERSION, defaultEnabled: false, requires: ["memory", "hook"],
+    tools: [], cliCommands: [], agentHooks: [],
+    hookRoutes: [...routes("GET", ["/v1/browser/host"]), ...routes("POST", ["/v1/browser/host"])],
+    capabilities: ["browserHost"], storeFiles: [], localFiles: ["<bridge>/browser/**"],
+    phoneScreens: [], skills: [],
+  },
 ];
 
 const overrides = z.record(z.string(), z.boolean());

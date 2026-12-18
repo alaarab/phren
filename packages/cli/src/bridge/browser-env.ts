@@ -34,8 +34,9 @@ export function printBrowserEnv(session = process.env.PHREN_BROWSER_SESSION || p
 
 /** Ask sockets are independent of producer sockets; closing one cancels its help request. */
 export async function runBrowser(args: string[]): Promise<number> {
-  const usage = 'Usage: phren browser env [--session <name>] [--json | --fish] | phren browser ask "<reason>" [--browser <id>] [--timeout <seconds, default 900>]';
+  const usage = 'Usage: phren browser env [--session <name>] [--json | --fish] | phren browser ask "<reason>" [--browser <id>] [--timeout <seconds, default 900>] | phren browser host [status|start|stop] [--json] | phren browser install';
   if (args.length === 0 || args.includes("--help")) { console.log(usage + '\nStart Playwright after: eval "$(phren browser env)" (preserves NODE_OPTIONS).\nFish: phren browser env --fish | source\nBun: bun --preload <shim> run.mjs (also call shim.initPage({ page }); see env output).'); return 0; }
+  if (args[0] === "host" || args[0] === "install") return runBrowserHostCommand(args);
   if (args[0] === "env") {
     let session: string | undefined, format: "shell" | "json" | "fish" = "shell";
     for (let i = 1; i < args.length; i++) {
@@ -75,4 +76,38 @@ export async function runBrowser(args: string[]): Promise<number> {
     socket.on("error", () => finish("connection-error"));
     socket.on("close", () => finish("connection-closed"));
   });
+}
+
+/** Playwright for the Hook's own browser, installed beside the Hook (docs/browser-agent.md). */
+export const PLAYWRIGHT_RANGE = "^1.63.0";
+
+async function runBrowserHostCommand(args: string[]): Promise<number> {
+  if (args[0] === "install") {
+    if (args.length > 1) { console.error("Usage: phren browser install"); return 1; }
+    const { npm } = await import("../modules/code-package.js");
+    const root = bridgeRoot();
+    console.log(`Installing playwright-core into ${root}…`);
+    npm(["install", "--prefix", root, "--no-fund", "--no-audit", `playwright-core@${PLAYWRIGHT_RANGE}`], { stdio: "inherit", timeout: 600_000 });
+    const { execFileSync } = await import("node:child_process");
+    console.log("Downloading Chromium (skip it with Ctrl-C to use an installed Chrome instead)…");
+    execFileSync(process.execPath, [path.join(root, "node_modules", "playwright-core", "cli.js"), "install", "chromium"], { stdio: "inherit", timeout: 900_000 });
+    console.log("Done. Enable the module with: phren modules enable browser, then restart the Hook.");
+    return 0;
+  }
+  const json = args.includes("--json");
+  const rest = args.slice(1).filter(arg => arg !== "--json");
+  const action = rest[0] ?? "status";
+  if (rest.length > 1 || !["status", "start", "stop"].includes(action)) { console.error("Usage: phren browser host [status|start|stop] [--json]"); return 1; }
+  const { hookRequest } = await import("./client.js");
+  try {
+    const result = action === "status" ? await hookRequest("/v1/browser/host") : await hookRequest("/v1/browser/host", { action }, undefined, 90_000);
+    const host = (result.host ?? {}) as Record<string, unknown>;
+    if (json) { console.log(JSON.stringify(host)); return 0; }
+    console.log(`Browser: ${String(host.state)} (profile ${String(host.profile)}${host.headless ? ", headless" : ""}${host.version ? `, Playwright ${String(host.version)}` : ""})`);
+    if (host.lastError) console.log(`Last error: ${String(host.lastError)}`);
+    return 0;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "The Hook did not answer.");
+    return 1;
+  }
 }
