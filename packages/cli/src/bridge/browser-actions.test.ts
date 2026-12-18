@@ -23,7 +23,12 @@ function site(): { server: Server; seen: string[] } {
     const port = (server.address() as AddressInfo).port;
     if (request.url === "/shop") response.end(page(`<h1>Shop</h1><form action="/order" method="post"><input name="card" autocomplete="cc-number" aria-label="Card"><button>Place order</button></form>`));
     else if (request.url === "/order") response.end(page("<h1>Thanks</h1>"));
-    else if (request.url === "/signin") response.end(page(`<h1>Sign in</h1><form action="/session" method="post"><input type="email" name="email" aria-label="Email"><input type="password" name="pw" aria-label="Password"><input name="code" autocomplete="one-time-code" aria-label="Code"><button>Sign in</button></form>`));
+    else if (request.url === "/hop") { response.statusCode = 302; response.setHeader("Location", `http://localhost:${port}/landed`); response.end(); }
+    else if (request.url === "/chat") response.end(page(`<h1>Chat</h1><textarea aria-label="Message"></textarea><a href="/popup" target="_blank">Open popup</a>`));
+    else if (request.url === "/popup") response.end(page("<h1>Popup page</h1>"));
+    else if (request.url === "/terms") response.end(page(`<h1>Terms</h1><form action="/accept" method="post"><input type="hidden" name="action" value="save"><label><input type="checkbox" name="ok"> I agree to the terms</label><input name="nick" aria-label="Nickname"><button>Save</button></form>`));
+    else if (request.url === "/accept") response.end(page("<h1>Saved</h1>"));
+    else if (request.url === "/signin") response.end(page(`<h1>Sign in</h1><form action="/session" method="post"><input type="email" name="email" aria-label="Email"><input type="password" name="pw" id="pw" aria-label="Password"><input name="code" autocomplete="one-time-code" aria-label="Code"><button>Sign in</button></form><button onclick="document.getElementById('pw').type='text'">Show password</button>`));
     else if (request.url === "/session") {
       let body = ""; request.on("data", chunk => { body += chunk; }); request.on("end", () => { seen.push(`BODY ${body}`); response.end(page("<h1>Signed in</h1>")); });
       return;
@@ -98,11 +103,50 @@ describe.skipIf(!chromium)("BrowserActions in Chromium", () => {
     expect(fixture.seen).toContain("BODY email=sam%40example.com&pw=s3cret-pw&code=123456");
     await actions.act({ op: "open", args: { url: `${base}/signin` } });
     await actions.act({ op: "login", args: {}, secret: { username: "sam@example.com", password: "s3cret-pw" } });
+    // Even after the site's own "show password" toggle turns the field into plain text.
+    await actions.act({ op: "click", args: { ref: refOf(await read(), "Show password") } });
     const text = await read();
+    expect(text).toMatch(/\[e\d+ input text\] Password = "\(hidden\)"|Password = \(hidden\)/);
     expect(text).not.toContain("s3cret-pw");
     expect(text).not.toContain("sam@example.com");
     await actions.act({ op: "open", args: { url: `${base}/shop` } });
     await expect(actions.act({ op: "login" })).rejects.toThrow("No visible password field");
+  });
+
+  it("holds Enter in a message box outside any form, bound to the text it will send", async () => {
+    await actions.act({ op: "open", args: { url: `${base}/chat` } });
+    const box = refOf(await read(), "Message");
+    const first = await actions.act({ op: "type", args: { ref: box, text: "See you at 6", submit: true } }) as { held: { token: string; category: string; detail: string } };
+    expect(first.held).toMatchObject({ category: "send", detail: expect.stringContaining("Text: “See you at 6”") });
+    await expect(actions.act({ op: "type", args: { ref: box, text: "Something else", submit: true }, confirm: first.held.token })).rejects.toThrow("The page changed after this was approved");
+  });
+
+  it("moves to a tab a click opened", async () => {
+    await actions.act({ op: "open", args: { url: `${base}/chat` } });
+    expect(await actions.act({ op: "click", args: { ref: refOf(await read(), "Open popup") } })).toMatchObject({ url: `${base}/popup` });
+    expect(await read()).toContain("# Popup page");
+    await actions.act({ op: "tabs", args: { action: "close" } });
+  });
+
+  it("holds ticking an agreement, and submits a form with a field named action", async () => {
+    await actions.act({ op: "open", args: { url: `${base}/terms` } });
+    const text = await read();
+    const held = await actions.act({ op: "fill", args: { fields: [{ ref: refOf(text, "I agree to the terms"), value: true }] } }) as { held: { category: string } };
+    expect(held.held.category).toBe("sign");
+    expect(await actions.act({ op: "fill", args: { fields: [{ ref: refOf(text, "Nickname"), value: "sam" }], submit: refOf(text, "Save") } })).toMatchObject({ url: `${base}/accept` });
+  });
+
+  it("checks every hop of a redirect against the deny list", async () => {
+    writeFileSync(path.join(root, "policy.json"), JSON.stringify({ deny: ["localhost"] }));
+    try {
+      fixture.seen.length = 0;
+      await actions.act({ op: "open", args: { url: `${base}/hop` } }).catch(() => undefined);
+      expect(fixture.seen).toContain("GET 127.0.0.1 /hop");
+      expect(fixture.seen.some(line => line.startsWith("GET localhost"))).toBe(false);
+      // Without a list, the same redirect lands.
+      rmSync(path.join(root, "policy.json"));
+      expect(await actions.act({ op: "open", args: { url: `${base}/hop` } })).toMatchObject({ url: `http://localhost:${port}/landed` });
+    } finally { rmSync(path.join(root, "policy.json"), { force: true }); }
   });
 
   it("keeps denied hosts out, including through a link", async () => {

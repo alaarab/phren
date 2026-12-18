@@ -174,20 +174,32 @@ Enforced in the Hook's action layer, before Playwright acts.
    host, and any site rule. A sensitive action is held through the
    `OwnerConfirmBroker` (`src/bridge/owner-confirm.ts`): your phone shows
    what will happen ("Click 'Place order' on shop.example") and only the paired
-   phone can approve it. Deny or no answer within two minutes refuses it. With
+   phone can approve it. The approval is bound to the page, the elements,
+   the form's current values and any text about to be typed, and the card
+   shows that text and fields such as recipient and amount; if any of it
+   changes before the approval comes back, nothing is done. Actions run one
+   at a time. Enter in a message box counts as sending, form or not, and
+   ticking a checkbox is judged like clicking it ("I agree"). Deny or no
+   answer within two minutes refuses it. With
    no phone paired, sensitive actions are refused. An agent cannot declare an
    action safe; it can only add caution.
 2. **Site allow and deny lists.** An owner-only `<bridge>/browser/policy.json`
    (`{ "allow": [], "deny": [], "ask": [] }`, host patterns such as
    `example.com`, `*.example.com` or `*`). Deny wins; a non-empty allow
    list blocks every other host. Checked on every page and frame navigation,
-   redirect and popup, not only on `browser_open`. Hosts in `ask` wait for
+   on each hop of a redirect (the host fetches redirects one hop at a time,
+   because Playwright routes only a chain's first URL) and on popups, not
+   only on `browser_open`. Hosts in `ask` wait for
    the owner on every form submit. A broken file blocks every host. Agents
    cannot change the policy through any tool; an agent with a shell can edit
    files you own, which is why the always-ask rule above is built in rather
    than configured.
 3. **Secrets stay out of transcripts and memory.** Credentials are filled by
-   the Hook, never returned. `browser_type` into a password field is refused.
+   the Hook, never returned. `browser_type` into a password field (by type,
+   by `autocomplete`, or one the login filled) is refused. A password the
+   login filled stays redacted from `browser_read` and masked in screenshots
+   for an hour, even if the site's "show password" toggle reveals it; the
+   host keeps it in memory only for that.
    `browser_read` never returns password values or values the credential
    bridge filled; screenshots mask password fields. The audit log records the
    operation, host and target, and only the length of typed text. Browser
@@ -196,8 +208,10 @@ Enforced in the Hook's action layer, before Playwright acts.
 4. **Untrusted content is marked.** Page text is returned inside an
    untrusted-content marker, so the model treats it as data. This helps; the
    rules above do not depend on it.
-5. **Downloads are contained.** Saved under `<bridge>/browser/downloads/`
-   with a size cap, never opened or executed by the Hook.
+5. **Downloads are contained.** Only `browser_download` saves a file:
+   under `<bridge>/browser/downloads/`, cancelled after two minutes,
+   discarded over 100 MB, never opened or executed by the Hook. Any other
+   download a page starts is cancelled.
 6. **Every action is audited.** `<bridge>/browser/audit.jsonl`, rotated, with
    the decision for each held action.
 
