@@ -6,7 +6,8 @@ import { receiveCiFailure } from "./ci-failures.js";
 import { storeDirectory } from "./store-directory.js";
 import type { BrowserRegistry } from "./browser-registry.js";
 import { browserRoute } from "./browser-routes.js";
-import { browserHostRoute } from "./browser-host-routes.js";
+import { browserActRoute, browserHostRoute } from "./browser-host-routes.js";
+import { appendBrowserAudit } from "./browser-audit.js";
 import type { BrowserHost } from "./browser-host.js";
 import type { TurnQueue } from "./turn-queue.js";
 import { terminalProvider } from "./terminal.js";
@@ -622,6 +623,13 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
       macWindowAudit = macWindowsAuditTarget(url);
       requireRoute(modules, request.method ?? "", url.pathname);
       if (url.pathname === "/v1/browsers" || url.pathname.startsWith("/v1/browsers/")) { browserRoute(ctx.browsers, request.method ?? "", url, response); return; }
+      if (url.pathname === "/v1/browser/act") {
+        if (request.method !== "POST") throw new BridgeError(405, "Unsupported request method.");
+        const closed = new Promise<void>(done => response.once("close", () => done()));
+        const answer = await browserActRoute({ host: ctx.browserHost, phonePaired: () => ownerProof.isRequired(), audit: appendBrowserAudit,
+          confirm: (title, detail, gone) => agentHooks.ownerConfirms.confirm("POST", "/v1/browser/act", { title, detail }, gone) }, request, await body(request), closed);
+        response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
+      }
       if (url.pathname === "/v1/browser/host") {
         const method = request.method ?? "";
         const answer = await browserHostRoute(ctx.browserHost, method, request, method === "POST" ? await body(request) : undefined);

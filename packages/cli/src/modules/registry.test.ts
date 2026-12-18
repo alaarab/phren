@@ -123,7 +123,8 @@ describe("built-in registration declarations", () => {
     const declared = BUILTIN_MODULES.flatMap(module => module.tools.map(tool => tool.name));
     expect(new Set(declared).size).toBe(declared.length);
     expect([...declared].sort()).toEqual([...registered, "revise_finding", "session", "phren_admin"].sort());
-    expect(BUILTIN_MODULES.flatMap(module => module.tools.filter(tool => tool.profiles.includes("core")).map(tool => tool.name)).sort())
+    // The fixed core set, plus tools an opt-in module (off by default) puts beside it once enabled.
+    expect(BUILTIN_MODULES.filter(module => module.defaultEnabled || module.name === "memory").flatMap(module => module.tools.filter(tool => tool.profiles.includes("core")).map(tool => tool.name)).sort())
       .toEqual([...CORE_TOOLS].sort());
     expect(BUILTIN_MODULES.every(module => module.version === VERSION)).toBe(true);
   });
@@ -170,6 +171,7 @@ describe("built-in registration declarations", () => {
     currentPosts.add("/v1/store/pull-now");
     // The Hook's own browser, routed before the per-method blocks (browser-host-routes.ts).
     currentPosts.add("/v1/browser/host");
+    currentPosts.add("/v1/browser/act");
     expect(declared.filter(route => route.method === "POST").map(route => route.path).sort()).toEqual([...currentPosts].sort());
     expect(declared.filter(route => route.method === "WS").map(route => route.path)).toEqual(["/v1/transcripts", "/v1/status", "/v1/overview", "/v1/speech/transcribe", "/v1/speech/live", "/v1/simulators/stream", "/v1/browsers/stream", "/v1/mac/windows/stream", "/v1/git/watch"]);
   });

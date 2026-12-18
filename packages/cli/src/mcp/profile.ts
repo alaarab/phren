@@ -158,6 +158,7 @@ export function createToolGate(opts: {
   const allowed = opts.modules && new Set(opts.modules.flatMap(module => module.tools.map(tool => tool.name)));
   const core = opts.modules ? CORE_TOOLS.filter(name => opts.modules!.some(module => module.tools.some(tool => tool.name === name && tool.profiles.includes("core")))) : CORE_TOOLS;
   const alwaysLoad = new Set<string>([...core, ...(opts.alwaysLoad ?? [])]);
+  const moduleCore = new Set((opts.modules ?? []).flatMap(module => module.tools.filter(tool => tool.profiles.includes("core") && !CORE_TOOLS.includes(tool.name)).map(tool => tool.name)));
   const catalog: Catalog = new Map();
   const exposed = new Set<string>();
   const expose = (name: string, config: ToolConfig, handler: ToolHandler) => {
@@ -176,7 +177,8 @@ export function createToolGate(opts: {
     let entry: CatalogEntry = { name, config, handler: wrapped };
     if (name === "add_finding") entry = decorateAddFinding(entry, catalog);
     catalog.set(name, entry);
-    if (opts.profile === "core" && !core.includes(name)) return;
+    // Tools an opt-in module lists for core (the browser) show beside the fixed core set, without being always-loaded.
+    if (opts.profile === "core" && !core.includes(name) && !moduleCore.has(name)) return;
     expose(name, entry.config, entry.handler);
   };
   const finish = () => {

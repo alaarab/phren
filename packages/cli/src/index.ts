@@ -357,6 +357,7 @@ async function main() {
     import("./tools/dream.js"),
     ...(codeAvailable ? [import("./tools/code.js")] : []),
     ...(hasModule("conductor") ? [import("./tools/dispatch.js"), import("./tools/helper.js")] : []),
+    ...(hasModule("browser") ? [import("./tools/browser.js")] : []),
   ]);
   let active: Registration[] = [];
   let handles: ReturnType<Registration>[] = [];

@@ -48,6 +48,8 @@ export function describeOwnerAction(method: string, pathname: string, data: Json
     case "DELETE /v1/authority": return { title: `Remove the release authority entry${project ? ` for ${project}` : ""}` };
     case "POST /v1/agents/permission-mode": return { title: `Change a session's permission mode${text(data.mode, 40) ? ` to ${text(data.mode, 40)}` : ""}` };
     case "POST /v1/sets/link": return { title: `Link this computer${text(data.name) ? ` with ${text(data.name)}` : ""}` };
+    // Built by the Hook from what the browser host found, never from an agent's words (browser-host-routes.ts).
+    case "POST /v1/browser/act": return text(data.title, 200) ? { title: text(data.title, 200)!, ...(text(data.detail, 600) ? { detail: text(data.detail, 600) } : {}) } : undefined;
     // Push registration is the phone's own; housekeeping-free routes added later stay refused until described here.
     default: return undefined;
   }
