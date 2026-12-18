@@ -161,7 +161,10 @@ export class BrowserActions {
       // Downloads only land through the download tool, under its size and time limits.
       page.on("download", download => { if (!this.expectingDownload) void download.cancel().catch(() => {}); });
       // A navigation that got through anyway (a script, a cached redirect) is taken off the screen.
-      page.on("framenavigated", frame => { if (frame === page.mainFrame() && blockedUrl(frame.url(), this.policy) && this.routed) void page.goto("about:blank").catch(() => {}); });
+      // Only web pages: a blocked request's own error page is not something to navigate away from.
+      page.on("framenavigated", frame => {
+        if (frame === page.mainFrame() && this.routed && /^https?:/.test(frame.url()) && blockedUrl(frame.url(), this.policy)) void page.goto("about:blank").catch(() => {});
+      });
     };
     for (const page of context.pages()) watch(page);
     context.on("page", watch);
