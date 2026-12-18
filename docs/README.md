@@ -30,6 +30,7 @@ tectonic docs/whitepaper.tex --outdir docs
 - `docs/conductor.md`: Conductor launch, verified computers, dispatch, hand-off, standing grants and Siri controls.
 - `docs/fanout.md`: Worker selection, manifests, permission failures, phone visibility and archive retention.
 - `docs/schedules.md`: Scheduled prompts, run history and local reminders.
+- `docs/browser-agent.md`: The browser agent (design): a Hook-supervised Chromium profile, harness-neutral browser tools, threat model and guardrails.
 - `docs/dreaming.md`: Dreaming, the offline pass that corrects and reorganizes a project's memory from recent transcripts: config, cadences, propose vs apply, proposal acceptance, pages, the injected budget, outputs, undo and the eval.
 - `docs/desktop.md`: Phren desktop (owner-only, unreleased): linking computers, sections, tiles and keys, desk-first approvals, trust model, what needs the next CLI release.
 - `docs/api-reference.md`: MCP tools and Hook routes, including Code notes, model catalogues, file reads and live previews.
