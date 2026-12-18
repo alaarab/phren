@@ -28,7 +28,23 @@ export type ScheduleSession = typeof SCHEDULE_SESSIONS[number];
 export const SCHEDULE_RUN_STATUSES = ["launched", "running", "blocked", "finished", "needs-you", "failed", "skipped"] as const;
 export type ScheduleRunStatus = typeof SCHEDULE_RUN_STATUSES[number];
 /** How a run ended: done, done but waiting on the owner's answer, or not done. */
-export interface ScheduleRunOutcome { status: "finished" | "needs-you" | "failed"; reason?: string }
+/** `reply`: the run's final answer, when the harness's record of it could be read. */
+export interface ScheduleRunOutcome { status: "finished" | "needs-you" | "failed"; reason?: string; reply?: string }
+
+/** What a `quiet` schedule's run answers when the owner needs to hear nothing. */
+export const QUIET_REPLY = "NOTHING_TO_REPORT";
+/** The line the Hook adds to a `quiet` schedule's prompt. */
+export function quietPrompt(prompt: string): string {
+  return `${prompt.trimEnd()}\n\nOnly the owner's attention is scarce: if nothing here needs them, end with exactly ${QUIET_REPLY} and nothing else. Otherwise end with what they need to know, most important first, in a few plain sentences.`;
+}
+export function isQuietReply(reply: string | undefined): boolean {
+  return reply !== undefined && reply.trim().replace(/[.!`*]+$/g, "").replace(/^[`*]+/, "").trim() === QUIET_REPLY;
+}
+/** The first line of a reply, short enough for a notification. */
+export function replyHeadline(reply: string): string {
+  const line = reply.split("\n").map(part => part.replace(/^[#>*\-\s]+/, "").trim()).find(Boolean) ?? "";
+  return line.length > 200 ? `${line.slice(0, 199)}…` : line;
+}
 
 export interface Schedule {
   id: string;
@@ -40,6 +56,8 @@ export interface Schedule {
   /** Claude account id (a slug) the run uses; absent means the default account. */
   account?: string;
   notify?: ScheduleNotify[];
+  /** Notify on finish only when the run has something to report (docs/schedules.md). */
+  quiet?: boolean;
   /** Explicit targets; absent means the directory owning this schedule. */
   projects?: string[];
   /** Absent means `new`. */
@@ -87,6 +105,8 @@ export interface ScheduleRun {
   fields?: Record<string, string>;
   blockedStartupPrompt?: string;
   blockNotified?: boolean;
+  /** A `quiet` schedule's run that had nothing to report, so no one was notified. */
+  quiet?: boolean;
   notified?: boolean;
   notifyReason?: string;
   launch: ScheduleLaunchRecord;
@@ -195,6 +215,7 @@ export function parseSchedule(value: unknown): Schedule {
   if (raw.session !== undefined) schedule.session = z.enum(SCHEDULE_SESSIONS).parse(raw.session);
   if (raw.model !== undefined) schedule.model = singleLine(200).parse(raw.model);
   if (raw.account !== undefined) schedule.account = z.string().refine(isAccountSlug, "Account must be default or a lowercase slug.").parse(raw.account);
+  if (raw.quiet !== undefined) schedule.quiet = z.boolean().parse(raw.quiet);
   if (raw.notify !== undefined) schedule.notify = z.array(z.enum(SCHEDULE_NOTIFY)).max(3).parse(raw.notify)
     .filter((kind, index, kinds) => kinds.indexOf(kind) === index);
   if (every === "daily" || every === "weekly") schedule.at = clockTime.parse(raw.at);

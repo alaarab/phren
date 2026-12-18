@@ -12,6 +12,8 @@ import {
   ownerQuestion,
   computerMatches,
   headlessCommand,
+  headlessReply,
+  isQuietReply,
   nextRun,
   parseSchedule,
   resumeScheduleRun,
@@ -476,6 +478,59 @@ describe("Scheduler", () => {
     expect(pushes.map(push => push.kind)).toEqual(["scheduleFinished"]);
   });
 
+  it("keeps a quiet schedule silent when there is nothing to report, and puts the answer in its push when there is", async () => {
+    for (const [reply, expected] of [["NOTHING_TO_REPORT", undefined], ["Your library book is due tomorrow.\nRenew it at the desk.", "Your library book is due tomorrow."]] as const) {
+      const fixture = await storeFixture(schedule({ quiet: true }));
+      const pushes: SchedulePush[] = [], prompts: string[] = [];
+      const scheduler = new Scheduler({ now: () => new Date("2026-09-20T10:00:00.000Z"), store: fixture.store, runsFile: fixture.runs,
+        computer: "Desk", push: fakePush(pushes), launch: async context => { prompts.push(context.schedule.prompt);
+          return { launch: { mode: "headless" }, completion: Promise.resolve({ status: "finished" as const, reply }) }; } });
+      await scheduler.launchNow("demo", "7f3a2c1d");
+      const run = await waitForStatus(scheduler, "finished");
+      expect(prompts[0]).toContain("end with exactly NOTHING_TO_REPORT");
+      if (expected) {
+        await waitForPushes(pushes, 1);
+        expect(pushes).toMatchObject([{ kind: "scheduleFinished", status: "finished", reason: expected }]);
+      } else {
+        await new Promise(done => setTimeout(done, 50));
+        expect(pushes).toEqual([]);
+        expect((await readScheduleRuns(fixture.runs))[0]).toMatchObject({ status: "finished", quiet: true });
+        expect(run.status).toBe("finished");
+      }
+    }
+    // Without quiet, the prompt is the owner's and the push stays as it was.
+    const fixture = await storeFixture(schedule());
+    const pushes: SchedulePush[] = [], prompts: string[] = [];
+    const scheduler = new Scheduler({ now: () => new Date("2026-09-20T10:00:00.000Z"), store: fixture.store, runsFile: fixture.runs,
+      computer: "Desk", push: fakePush(pushes), launch: async context => { prompts.push(context.schedule.prompt);
+        return { launch: { mode: "headless" }, completion: Promise.resolve({ status: "finished" as const, reply: "NOTHING_TO_REPORT" }) }; } });
+    await scheduler.launchNow("demo", "7f3a2c1d");
+    await waitForPushes(pushes, 1);
+    expect(prompts[0]).not.toContain("NOTHING_TO_REPORT");
+    expect(pushes[0]).not.toHaveProperty("reason");
+  });
+
+  it("recognizes a quiet reply only when it is the whole answer", () => {
+    for (const reply of ["NOTHING_TO_REPORT", " NOTHING_TO_REPORT.\n", "`NOTHING_TO_REPORT`", "**NOTHING_TO_REPORT**"]) expect(isQuietReply(reply)).toBe(true);
+    for (const reply of [undefined, "", "The bill went up. NOTHING_TO_REPORT otherwise.", "nothing to report"]) expect(isQuietReply(reply)).toBe(false);
+  });
+
+  it("reads a headless run's final answer from each harness's own event log", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "phren-schedule-reply-")); temporary.push(dir);
+    const logs = {
+      claude: [{ type: "assistant", message: { content: [{ type: "text", text: "Working" }] } }, { type: "result", subtype: "success", result: "All clear." }],
+      codex: [{ type: "item.completed", item: { type: "agent_message", text: "First" } }, { type: "item.completed", item: { type: "agent_message", text: "All clear." } }, { type: "turn.completed" }],
+      copilot: [{ type: "assistant.message", data: { content: "All clear.", toolRequests: [] } }, { type: "assistant.turn_end", data: {} }, { type: "result", exitCode: 0 }],
+      opencode: [{ type: "step_start", part: {} }, { type: "text", part: { type: "text", text: "All clear." } }, { type: "step_finish", part: {} }],
+    } as const;
+    for (const [harness, events] of Object.entries(logs)) {
+      const file = path.join(dir, `${harness}.jsonl`);
+      await writeFile(file, `${events.map(event => JSON.stringify(event)).join("\n")}\nnot json\n`);
+      expect(await headlessReply(file, harness as Schedule["harness"])).toBe("All clear.");
+    }
+    expect(await headlessReply(path.join(dir, "missing.jsonl"), "claude")).toBeUndefined();
+  });
+
   it("records and logs a missing push configuration without throwing", async () => {
     const fixture = await storeFixture(schedule({ notify: ["start"] }));
     const logs: string[] = [];
@@ -508,8 +563,8 @@ describe("a scheduled turn that finished", () => {
   }
 
   it("records a done pane after a completed Claude turn as finished", async () => {
-    expect(await watchUntil("done", claudeLines(report))).toEqual({ status: "finished" });
-    expect(await watchUntil("idle", claudeLines(report))).toEqual({ status: "finished" });
+    expect(await watchUntil("done", claudeLines(report))).toEqual({ status: "finished", reply: report });
+    expect(await watchUntil("idle", claudeLines(report))).toEqual({ status: "finished", reply: report });
   });
 
   it("records a done pane with no readable transcript as finished", async () => {
@@ -518,12 +573,12 @@ describe("a scheduled turn that finished", () => {
 
   it("records needs-you when the final reply asks the owner to choose", async () => {
     const reply = `${report}\n\nWhich one should I answer first?\n1. The billing request\n2. The access request`;
-    expect(await watchUntil("done", claudeLines(reply))).toEqual({ status: "needs-you", reason: "Which one should I answer first?" });
+    expect(await watchUntil("done", claudeLines(reply))).toEqual({ status: "needs-you", reason: "Which one should I answer first?", reply });
   });
 
   it("records needs-you with the first line of a closing question", async () => {
     const reply = `${report}\n\n**Should I send the two replies now,\nor hold them for review?**`;
-    expect(await watchUntil("idle", claudeLines(reply))).toEqual({ status: "needs-you", reason: "Should I send the two replies now," });
+    expect(await watchUntil("idle", claudeLines(reply))).toEqual({ status: "needs-you", reason: "Should I send the two replies now,", reply });
   });
 
   it("still fails a pane whose status is not one Herdr reports for a live agent", async () => {

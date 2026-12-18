@@ -249,7 +249,9 @@ async function launchHeadless(context: ScheduleLaunchContext, store: string, sta
     const finishedAt = new Date().toISOString(), ok = code === 0;
     await writeManifest(jobDir, { ...manifest, status: ok ? "completed" : "failed", updatedAt: finishedAt, finishedAt,
       ...(typeof code === "number" ? { exitCode: code } : {}) }).catch(() => {});
-    return ok ? { status: "finished" } : { status: "failed", reason: signal ? `The scheduled agent exited after ${signal}.` : `The scheduled agent exited with code ${code ?? "unknown"}.` };
+    if (!ok) return { status: "failed", reason: signal ? `The scheduled agent exited after ${signal}.` : `The scheduled agent exited with code ${code ?? "unknown"}.` };
+    const reply = await headlessReply(path.join(jobDir, eventLog), context.schedule.harness);
+    return { status: "finished", ...(reply ? { reply } : {}) };
   });
   return { launch: { mode: "headless", jobDir }, completion };
 }
@@ -268,4 +270,27 @@ export function headlessCommand(schedule: Schedule, cwd: string): { file: string
 
 async function writeManifest(jobDir: string, manifest: Record<string, unknown>): Promise<void> {
   await atomicInPrivateDir(path.join(jobDir, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+}
+
+/**
+ * A headless run's final answer from its JSON event log: Claude's `result`,
+ * Codex's last `agent_message`, Copilot's last `assistant.message`,
+ * OpenCode's last `text` part. Undefined for a log that cannot be read; the
+ * run then notifies as any other.
+ */
+export async function headlessReply(file: string, harness: Schedule["harness"]): Promise<string | undefined> {
+  const text = await readFile(file, "utf8").catch(() => "");
+  const lines = text.slice(-512 * 1024).split("\n").reverse();
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    let event: Record<string, unknown>;
+    try { event = JSON.parse(line); } catch { continue; }
+    const item = event.item as Record<string, unknown> | undefined, data = event.data as Record<string, unknown> | undefined;
+    const reply = harness === "claude" && event.type === "result" ? event.result
+      : harness === "codex" && event.type === "item.completed" && item?.type === "agent_message" ? item.text
+      : harness === "copilot" && event.type === "assistant.message" ? data?.content
+      : harness === "opencode" && event.type === "text" ? (event.part as Record<string, unknown> | undefined)?.text : undefined;
+    if (typeof reply === "string" && reply.trim()) return reply.slice(0, 4000);
+  }
+  return undefined;
 }

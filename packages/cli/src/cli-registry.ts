@@ -229,7 +229,7 @@ const TEAM_SUBCOMMANDS: Subcommand[] = [
 // ── Registry ─────────────────────────────────────────────────────────────────
 
 export const REGISTRY: Command[] = [
-  { name: "browser", topic: "setup", usage: "phren browser <env|ask|host|install|do|task|tasks>", summary: "Watch a browser, ask the owner for help, or run the Hook's own browser", standalone: true,
+  { name: "browser", topic: "setup", usage: "phren browser <env|ask|host|install|do|task|tasks|check>", summary: "Watch a browser, ask the owner for help, or run the Hook's own browser", standalone: true,
     subcommands: [
       { name: "env", usage: "phren browser env [--session <name>] [--json | --fish]", summary: 'Start Playwright after eval "$(phren browser env)"; see Bun preload guidance in output' },
       { name: "ask", usage: 'phren browser ask "<reason>" [--browser <id>] [--timeout <s>]', summary: "Wait for owner help (900 s default); Ctrl-C cancels" },
@@ -237,6 +237,7 @@ export const REGISTRY: Command[] = [
       { name: "install", usage: "phren browser install", summary: "Install Playwright and Chromium beside the Hook" },
       { name: "task", usage: 'phren browser task "<task>" [--harness <h>]', summary: "Send an everyday task to a browser worker on this computer" },
       { name: "tasks", usage: "phren browser tasks [--json]", summary: "Recent browser tasks with their answers" },
+      { name: "check", usage: 'phren browser check "<what to check>" --every <daily|weekly|interval|cron> [--at HH:MM]', summary: "Schedule a browser check that notifies only when something needs you" },
       { name: "do", usage: "phren browser do <op> [json-args]", summary: "One guarded browser action (open, read, click, type, fill, screenshot, download, tabs)" },
     ],
     run: async args => { const { runBrowser } = await import("./bridge/browser-env.js"); return runBrowser(args); } },

@@ -100,6 +100,7 @@ async function add(store: string, args: string[]): Promise<void> {
     ...(option(args, "--projects") ? { projects: option(args, "--projects")!.split(",").map(project => project.trim()) } : {}),
     ...(option(args, "--model") ? { model: option(args, "--model") } : {}),
     ...(option(args, "--account") ? { account: option(args, "--account") } : {}), ...(session ? { session } : {}), every, prompt, createdAt: now, updatedAt: now,
+    ...(args.includes("--quiet") ? { quiet: true } : {}),
     ...(option(args, "--at") ? { at: option(args, "--at") } : {}),
     ...(option(args, "--days") ? { days: option(args, "--days")!.split(",").map(day => day.trim().toLowerCase()) as Weekday[] } : {}),
     ...(option(args, "--interval") ? { interval: option(args, "--interval") } : {}),
