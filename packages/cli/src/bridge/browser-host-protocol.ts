@@ -1,0 +1,69 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { z } from "zod";
+import { bridgeRoot } from "./protocol.js";
+
+/**
+ * The Hook's own browser (docs/browser-agent.md): a persistent Chromium
+ * profile run by a child process the Hook forks. They talk only over the
+ * fork's IPC channel, so no socket or CDP port exists for another process to
+ * reach; every action goes through the Hook.
+ */
+
+export const PROFILE_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+export function browserDir(): string { return path.join(bridgeRoot(), "browser"); }
+export function profileDir(name: string): string { return path.join(browserDir(), "profiles", name); }
+
+export const browserConfigSchema = z.object({
+  profile: z.string().regex(PROFILE_NAME).default("default"),
+  /** A Playwright channel: chrome, chromium, msedge… Omit for Playwright's own Chromium, then installed Chrome. */
+  channel: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/).optional(),
+  executablePath: z.string().min(1).max(4096).optional(),
+  headless: z.boolean().optional(),
+  idleMinutes: z.number().int().min(1).max(24 * 60).default(10),
+}).strict();
+export type BrowserConfig = z.infer<typeof browserConfigSchema>;
+
+/** `<bridge>/browser/config.json`, owner-edited; missing means defaults. */
+export function readBrowserConfig(file = path.join(browserDir(), "config.json")): BrowserConfig {
+  if (!existsSync(file)) return browserConfigSchema.parse({});
+  let raw: unknown;
+  try { raw = JSON.parse(readFileSync(file, "utf8")); } catch { throw new Error(`Invalid JSON in ${file}.`); }
+  const parsed = browserConfigSchema.safeParse(raw);
+  if (!parsed.success) throw new Error(`Invalid ${file}: ${parsed.error.issues[0]?.path.join(".") || "value"} ${parsed.error.issues[0]?.message ?? ""}`.trim());
+  return parsed.data;
+}
+
+/** Headed where there is a display to show it on, headless where there is none. */
+export function defaultHeadless(platform = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (platform === "darwin" || platform === "win32") return false;
+  return !env.DISPLAY && !env.WAYLAND_DISPLAY;
+}
+
+export const launchSchema = z.object({
+  type: z.literal("launch"),
+  profileDir: z.string().min(1),
+  headless: z.boolean(),
+  channel: z.string().optional(),
+  executablePath: z.string().optional(),
+}).strict();
+export type LaunchMessage = z.infer<typeof launchSchema>;
+
+/** Hook → child. */
+export type HostCommand = LaunchMessage | { type: "request"; id: number; op: string; args: unknown } | { type: "close" };
+/** Child → Hook. */
+export type HostEvent =
+  | { type: "ready"; version: string; engine: string }
+  | { type: "failed"; error: string }
+  | { type: "response"; id: number; ok: true; result: unknown }
+  | { type: "response"; id: number; ok: false; error: string }
+  | { type: "closed"; reason: string };
+
+export const hostEventSchema: z.ZodType<HostEvent> = z.union([
+  z.object({ type: z.literal("ready"), version: z.string().max(64), engine: z.string().max(64) }),
+  z.object({ type: z.literal("failed"), error: z.string().max(4000) }),
+  z.object({ type: z.literal("response"), id: z.number().int(), ok: z.literal(true), result: z.unknown() }),
+  z.object({ type: z.literal("response"), id: z.number().int(), ok: z.literal(false), error: z.string().max(4000) }),
+  z.object({ type: z.literal("closed"), reason: z.string().max(200) }),
+]) as z.ZodType<HostEvent>;

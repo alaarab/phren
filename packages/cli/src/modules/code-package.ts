@@ -32,7 +32,7 @@ function npmPath(): string {
 
 /** Run npm. On Windows npm is `npm.cmd`, which only a shell can start (a
  * plain spawn of it fails with EINVAL), and the shell needs each argument quoted. */
-function npm(args: string[], options: { encoding?: "utf8"; stdio?: "inherit"; timeout: number }): string {
+export function npm(args: string[], options: { encoding?: "utf8"; stdio?: "inherit"; timeout: number }): string {
   const env = { ...process.env, PATH: npmPath() };
   if (process.platform !== "win32") return String(execFileSync("npm", args, { ...options, env }) ?? "");
   return String(execFileSync("npm.cmd", args.map(arg => `"${arg}"`), { ...options, env, shell: true }) ?? "");

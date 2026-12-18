@@ -244,6 +244,13 @@ error. Typed text is never written, only its character count. The `wincap`,
 `wininput` and `winbadge` helpers compile into `<bridge>/native/` beside the
 simulator helpers. See [Mac windows](phren-hook.md#mac-windows-on-a-mac).
 
+The optional `browser` module keeps the Hook's own browser under
+`<bridge>/browser/`: `config.json` (owner-edited, optional) and one Chromium
+profile per name in `profiles/<name>/` (0700), which holds that browser's
+cookies and sign-ins. `phren browser install` adds `playwright-core` to
+`<bridge>/node_modules` and Playwright's Chromium to Playwright's own cache.
+See [Browser agent](browser-agent.md).
+
 The Hook keeps the shipped conductor instructions at
 `<bridge>/conductor/brief.md` (0600). Its agent-only socket returns a bounded
 role reminder for the recorded conductor's turn; OpenCode and phren-agent ask through

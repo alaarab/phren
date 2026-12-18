@@ -40,6 +40,11 @@ let sandboxHome: string | null = null;
  */
 function sandboxHomeDir(): void {
   sandboxHome = fs.mkdtempSync(path.join(os.tmpdir(), "phren-test-home-"));
+  // Playwright finds its downloaded browsers under the real home; keep that
+  // read-only cache visible to the browser tests (browser-host.test.ts).
+  const browsers = process.platform === "darwin" ? path.join(os.homedir(), "Library/Caches/ms-playwright")
+    : process.platform === "win32" ? path.join(process.env.LOCALAPPDATA ?? os.homedir(), "ms-playwright") : path.join(os.homedir(), ".cache/ms-playwright");
+  if (!process.env.PLAYWRIGHT_BROWSERS_PATH && fs.existsSync(browsers)) process.env.PLAYWRIGHT_BROWSERS_PATH = browsers;
   process.env.HOME = sandboxHome;
   process.env.USERPROFILE = sandboxHome;
   // findPhrenPath walks up from the cwd before it tries $HOME/.phren. The

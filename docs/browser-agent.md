@@ -1,6 +1,6 @@
 # Browser agent
 
-Status: design. Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
+Status: in progress (browser host shipped). Tracked in [#1132](https://github.com/alaarab/phren/issues/1132).
 
 Phren does everyday tasks for you in a browser you own: check an order, renew a
 library book, fill in a form, collect a bill. It runs on one of your own
@@ -100,6 +100,27 @@ of it; the app gains an entry point for the Hook's own browser.
 A browser check is a scheduled prompt (`docs/schedules.md`) whose brief ends
 with either a message for you or `NOTHING_TO_REPORT`. The Hook notifies only
 on a message. A morning brief is one such schedule that runs several checks.
+
+## Running the browser host
+
+```bash
+phren browser install          # playwright-core beside the Hook, plus Chromium
+phren modules enable browser   # then restart the Hook: phren bridge update
+phren browser host start       # or let the first browser action start it
+phren browser host             # state, profile, last error
+phren browser host stop
+```
+
+`<bridge>/browser/config.json` is optional:
+
+```json
+{ "profile": "default", "channel": "chrome", "headless": false, "idleMinutes": 10 }
+```
+
+`channel` picks an installed browser (`chrome`, `msedge`); `executablePath`
+names one directly. Without either the host uses Playwright's Chromium, then
+an installed Chrome. A browser that fails three times in ten minutes stays
+down until the window passes; `phren browser host` says why.
 
 ## Threat model
 

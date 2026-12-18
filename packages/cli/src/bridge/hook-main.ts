@@ -9,6 +9,12 @@ async function main(): Promise<number> {
     const { secretAskpass } = await import("./secret.js");
     return secretAskpass();
   }
+  // The Hook's own browser, forked by browser-host.ts; it talks only over the fork's IPC channel.
+  if (args[0] === "browser-host" && args.length === 1 && process.send) {
+    const { runBrowserHost } = await import("./browser-host-child.js");
+    await runBrowserHost();
+    return new Promise<number>(() => {});
+  }
   if (args[0] === "askpass") {
     const { askpass } = await import("./sudo.js");
     return askpass(args[1]);
