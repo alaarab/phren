@@ -21,6 +21,7 @@ import { register as registerCode } from "../tools/code.js";
 import { register as registerDispatch } from "../tools/dispatch.js";
 import { register as registerHelper } from "../tools/helper.js";
 import { register as registerDream } from "../tools/dream.js";
+import { register as registerBrowser } from "../tools/browser.js";
 import type { McpContext } from "../tools/types.js";
 
 // NOTE: this must list every module index.ts registers with the live MCP
@@ -46,6 +47,7 @@ const ALL_REGISTER_FNS = [
   registerDispatch,
   registerHelper,
   registerDream,
+  registerBrowser,
 ];
 
 function makeRecordingServer() {
