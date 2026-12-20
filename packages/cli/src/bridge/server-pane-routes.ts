@@ -32,7 +32,7 @@ import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, startin
 import type { CodexQuestions } from "./questions.js";
 import { childAgent, childAgentTree, conversationNamedPaths, targetTranscriptPath, type ChildAgentRelation } from "./transcripts.js";
 import { sideQuestionText, type SideQuestions } from "./side-questions.js";
-import { saveUpload } from "./uploads.js";
+import { PART_BYTES, saveUpload, saveUploadPart, type UploadPart } from "./uploads.js";
 import { writeRepoFile } from "./file-write.js";
 import { fileSearchSchema, listRepositoryFiles, searchRepository } from "./file-search.js";
 import { deliveryIdSchema, PromptOnce, promptScope } from "./prompt-once.js";
@@ -56,13 +56,29 @@ export interface PaneRouteContext {
   sideQuestions: SideQuestions;
 }
 
+const uploadName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_ .()-]{0,199}$/).refine(n => !n.includes(".."));
+
 export /** A file from the phone: a plain name and base64 bytes, bounded. */
 function uploadBody(data: Json): { name: string; bytes: Buffer } {
-  const name = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_ .()-]{0,199}$/).refine(n => !n.includes("..")).parse(data.name);
+  const name = uploadName.parse(data.name);
   const encoded = z.string().max(11_184_812).regex(/^[A-Za-z0-9+/]*={0,2}$/).parse(data.data);
   const bytes = Buffer.from(encoded, "base64");
   if (!bytes.length || bytes.length > MAX_FRAME) throw new BridgeError(413, "The file is empty or too large.");
   return { name, bytes };
+}
+
+/** One part of a video from the phone (`/v1/upload/part`); the counts are
+ * checked against each other in `saveUploadPart`. */
+function uploadPartBody(data: Json): UploadPart {
+  const fields = z.object({
+    upload: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
+    index: z.number().int().min(0),
+    count: z.number().int().min(1),
+    size: z.number().int().min(1),
+    name: uploadName,
+    data: z.string().max(Math.ceil(PART_BYTES / 3) * 4).regex(/^[A-Za-z0-9+/]*={0,2}$/),
+  }).parse(data);
+  return { upload: fields.upload, index: fields.index, count: fields.count, size: fields.size, name: fields.name, bytes: Buffer.from(fields.data, "base64") };
 }
 
 /** Stop a served turn through its API or send Escape to the terminal. */
@@ -553,7 +569,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
   // A key press is how a prompt the agent draws in its terminal gets
   // answered, so keys are the one input allowed while the agent is
   // blocked or waiting; the status check below is theirs alone.
-  const pane = await validateTarget(target, false, sendsInput || url.pathname === "/v1/upload");
+  const pane = await validateTarget(target, false, sendsInput || url.pathname === "/v1/upload" || url.pathname === "/v1/upload/part");
   if (sendsInput) assertAvailable();
   const queueWithTab = handOff && target.source === "codex" && !codexServers.forTarget(target)
     && typeof data.text === "string" && !data.text.trim().startsWith("/") && !promptGuards(agentHooks, target).held()
@@ -810,6 +826,8 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
   } else if (url.pathname === "/v1/upload") {
     const { name, bytes } = uploadBody(data);
     result = { ok: true, path: await saveUpload(target.session, name, bytes) };
+  } else if (url.pathname === "/v1/upload/part") {
+    result = await saveUploadPart(target.session, uploadPartBody(data));
   } else if (url.pathname === "/v1/web-servers/session") {
     // This session's own servers only; the machine-wide list is /v1/web-servers.
     result = await sessionWebServers(target, pane);

@@ -2616,6 +2616,21 @@ completion supplied, so a stale clear cannot remove a newer mark. The reply is
 is 404. The mark is written atomically in the Hook's bridge folder and survives
 a restart. Hook advertises `capabilities.sessionSeen`.
 
+`POST /v1/upload/part` takes a video too large for `/v1/upload` (8 MiB) in
+4 MiB parts. The body is the pane target plus `upload` (a lowercase UUID v4 the
+phone picks per file), `index` (0-based), `count` (1-80), `size` (total bytes,
+at most 300 MiB), `name` (the `/v1/upload` name rule, ending in `.mp4`, `.mov`
+or `.m4v`) and base64 `data`. Every part but the last decodes to exactly
+4,194,304 bytes and `count` must equal `ceil(size / 4 MiB)`. Parts may arrive in
+any order and a part sent again replaces the one held. While parts are missing
+the reply is `{ ok: true, received }`; the part that completes the set assembles
+the file in index order into `uploads/<session>/<upload>-<name>`, removes the
+parts and replies `{ ok: true, path }`, and any later part of that upload gets
+the same reply while the file exists. A different `count`, `size` or `name` for
+an upload id already held is 400. Held parts count toward the uploads folder's
+1 GiB cap (413 when it would be passed) and are removed after 24 hours
+untouched. Hook advertises `capabilities.uploadParts`.
+
 Existing HTTP transcript lookup failures carry 404 `code: "transcript-unavailable"`
 after route target validation. This code does not mean every 404 is a missing
 transcript. An identified conversation whose transcript has not been written
