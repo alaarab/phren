@@ -5,8 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-20
+
 ### Added
 
+- Browser agent (optional `browser` module, off by default): everyday tasks done in a Chromium profile on your own computer that stays signed in, driven by any harness. The Hook supervises the browser, and agents act through guarded tools over MCP (`browser_open`, `browser_read`, `browser_click`, `browser_type`, `browser_fill`, `browser_screenshot`, `browser_download`, `browser_tabs`, `browser_login`, `browser_ask`) or `phren browser do`. See [docs/browser-agent.md](docs/browser-agent.md).
+- Browser logins come from your password manager through a command you configure. The Hook fills the fields itself on https pages of the open site, and agents never see the values.
+- Send a browser task from the phone or with `phren browser task`; the answer comes back as a dispatch return. Watch the browser live from the phone and take over: while you hold control, the agent's actions are refused, and `browser_ask` hands you the browser when only you can go on.
+- Proactive browser checks (`phren browser check`): quiet schedules that message you only when something needs you, including a morning brief.
 - Send phone videos up to 300 MiB: `POST /v1/upload/part` takes an MP4, MOV or M4V in 4 MiB parts, in any order and safe to retry, and assembles the file when the last part arrives (capability `uploadParts`). The uploads folder's cap rises from 256 MiB to 1 GiB, counting held parts, which are removed after 24 hours untouched.
 
 ## [0.4.6] - 2026-12-14
