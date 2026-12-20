@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- Send phone videos up to 300 MiB: `POST /v1/upload/part` takes an MP4, MOV or M4V in 4 MiB parts, in any order and safe to retry, and assembles the file when the last part arrives (capability `uploadParts`). The uploads folder's cap rises from 256 MiB to 1 GiB, counting held parts, which are removed after 24 hours untouched.
+
 ## [0.4.6] - 2026-12-14
 
 ### Added

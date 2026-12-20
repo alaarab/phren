@@ -240,6 +240,7 @@ WebSockets on the same socket.
 | `POST /v1/side-question/dismiss` | `{ target, id }`: cancel a pending side question (Escape on its panel) or forget an answered one. |
 | `POST /v1/agents/permission-mode` | The phone's mode picker: `{ target, mode }` changes a Claude pane's permission mode. `mode` is Claude's own name — `default`, `acceptEdits`, `plan` or `auto` (`bypassPermissions` only where the session was launched allowing bypass). The Hook presses Shift+Tab through the pane's existing key path, re-reading the footer after each press, for at most one full cycle plus one press, and replies `{ ok, permissionMode, setBy: "owner" }`. It refuses 409 a working agent or an open permission prompt/dialog, and 422 another harness or a mode this session does not offer. This is the owner's own choice: the authority `maxPermissionMode` ceiling does not apply. A request naming a pane as `origin` (an agent) is refused with 403. |
 | `POST /v1/upload` | Bounded file/image upload under the selected conversation. |
+| `POST /v1/upload/part` | One part of an MP4, MOV or M4V video, at most 300 MiB: target fields plus `upload` (lowercase UUID v4 per file), `index`, `count` (1-80, equal to `ceil(size / 4 MiB)`), `size`, `name` and base64 `data`, exactly 4 MiB decoded except the last part. Replies `{ok, received}` until the set is complete; the completing part assembles `uploads/<session>/<upload>-<name>` in index order and replies `{ok, path}`, as does any later part of that upload while the file exists. A part sent again replaces the held one. A different count, size or name for a held upload id is 400; the 1 GiB storage cap is 413. Capability `uploadParts`. |
 | `GET, POST /v1/files` | List/store files sent by the phone outside any conversation. |
 | `POST /v1/files/delete` | Remove one of those files: `{path}` as the listing gave it. 404 unless it resolves to a regular file directly in that uploads folder. |
 | `GET /v1/uploads/image` | Bytes of one image the phone uploaded, by absolute `path`; only a real file inside the Hook's own uploads folder whose bytes are an image, at most 8 MiB. |
@@ -482,7 +483,9 @@ literal pathspecs. Status counts come from `git diff --numstat` and
 additions. Git commands run with `GIT_OPTIONAL_LOCKS=0` and a 10-second timeout;
 `gh` runs with a 15-second timeout and its absence is reported, not thrown.
 
-Uploads remain limited to 8 MiB each, 256 MiB total, and 14-day retention. Image
+Uploads are limited to 8 MiB each (videos up to 300 MiB through `/v1/upload/part`),
+1 GiB total counting held parts, and 14-day retention; a part set untouched for
+24 hours is removed. Image
 extensions require matching image bytes. Files are stored in private bridge
 upload folders with generated names.
 

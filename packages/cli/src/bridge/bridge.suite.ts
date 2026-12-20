@@ -2370,6 +2370,18 @@ schedules:
       expect((await api("/v1/upload", { target, name: "script.png", data: Buffer.from("#!/bin/sh").toString("base64") })).status).toBe(400);
     });
 
+    it("takes a video in 4 MiB parts and returns its path once every part is there", async () => {
+      const upload = "5d2c7a10-8b3e-4f6a-9c1d-2e3f4a5b6c7d", video = Buffer.alloc(4_194_304 + 5, 7);
+      const part = (index: number, bytes: Buffer) => api("/v1/upload/part", { target, upload, index, count: 2, size: video.length, name: "clip.mp4", data: bytes.toString("base64") });
+      expect((await part(1, video.subarray(4_194_304))).data).toEqual({ ok: true, received: 1 });
+      const done = await part(0, video.subarray(0, 4_194_304));
+      expect(done.status).toBe(200);
+      expect((await readFile(done.data.path)).equals(video)).toBe(true);
+      expect((await part(1, video.subarray(4_194_304))).data).toEqual({ ok: true, path: done.data.path });
+      expect((await api("/v1/upload/part", { target, upload, index: 0, count: 1, size: 3, name: "notes.txt", data: "AAAA" })).status).toBe(400);
+      expect((await api("/v1/upload/part", { target, upload: "not-a-uuid", index: 0, count: 1, size: 3, name: "clip.mp4", data: "AAAA" })).status).toBe(400);
+    });
+
     it("uploads while input is pending without sending a prompt, and still rejects a changed conversation", async () => {
       for (const status of ["blocked", "waiting", "unknown"]) {
         agentStatus = status;

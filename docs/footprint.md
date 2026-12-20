@@ -220,7 +220,9 @@ dispatch returns; a pane's `<pane>.seen.json` beside its record is the
 completion a person last marked seen, and `opencode-turns/<session>.json` is
 an OpenCode conversation's advancing Stop sequence), bounded `activity.jsonl` and
 `activity.jsonl.previous`, and `uploads/<conversation>/` remain on that computer.
-Uploads are limited to 8 MiB each and 256 MiB total; uploads older than 14 days
+Uploads are limited to 8 MiB each (MP4, MOV and M4V videos up to 300 MiB, sent
+in parts held under `uploads/<conversation>/.parts/<upload>/` and removed after
+24 hours untouched) and 1 GiB total, parts included; uploads older than 14 days
 are removed on the next upload. Activity stores status and project metadata,
 not conversation text. See [Phren Hook](phren-hook.md).
 
