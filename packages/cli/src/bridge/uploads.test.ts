@@ -38,7 +38,8 @@ describe("video uploads in parts", () => {
     const done = await send(parts, 1);
     expect(done).toEqual({ ok: true, path: path.join(home, "uploads", "session", `${upload}-clip.MOV`) });
     expect((await readFile((done as { path: string }).path)).equals(Buffer.concat(parts))).toBe(true);
-    expect((await stat((done as { path: string }).path)).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX permission bits (every file reads 0o666).
+    if (process.platform !== "win32") expect((await stat((done as { path: string }).path)).mode & 0o777).toBe(0o600);
     expect(await readdir(path.join(home, "uploads", "session", ".parts"))).toEqual([]);
     expect((await listUploads("session")).map(file => file.name)).toEqual(["clip.MOV"]);
     // Any part of the finished upload answers with the same path.
@@ -49,7 +50,7 @@ describe("video uploads in parts", () => {
     const parts = video(PART_BYTES + 10);
     expect(await send(parts, 0)).toEqual({ ok: true, received: 1 });
     expect(await send(parts, 0)).toEqual({ ok: true, received: 1 });
-    expect((await stat(path.join(home, "uploads", "session", ".parts", upload))).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect((await stat(path.join(home, "uploads", "session", ".parts", upload))).mode & 0o777).toBe(0o700);
     const done = await send(parts, 1) as { path: string };
     expect((await readFile(done.path)).equals(Buffer.concat(parts))).toBe(true);
   });
