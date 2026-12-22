@@ -22,6 +22,9 @@ GitHub release notes, and the app shows them when that version is available.
 - **The window opens in your theme** instead of Charcoal.
 - **One slow computer** no longer holds up the others in Conductor, Review, Trains, Schedules and Browsers. After a failed read these keep the last answer.
 - **Long chats** take new messages several times faster, and screens rest while the window is hidden.
+- **Quick open** in large repositories and searching thousands of findings keep up with typing.
+- **Ctrl-C** works at once during heavy terminal output.
+- **Memory and disk:** closed diff tabs release their memory, and old cached memory files are cleaned up.
 
 ## [0.2.0] - 2026-11-28
 

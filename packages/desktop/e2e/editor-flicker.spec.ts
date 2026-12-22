@@ -274,6 +274,21 @@ test("clearing the search drops the answer still on its way", async ({ page }) =
   await expect(page.locator("#pane .search-row")).toHaveCount(0);
 });
 
+test("a search replaced by the next one stops being asked for", async ({ page }) => {
+  const g = gate();
+  const dropped: string[] = [];
+  page.on("requestfailed", (r) => { if (r.url().includes("files/search")) dropped.push(r.postDataJSON().query); });
+  git["files/search"] = async (b) => { if (b.query !== "foobar") await g.wait; return hits("a.ts", "foobar"); };
+  await mount(page, "/search.js", "openSearch");
+  const query = page.locator("#pane .search-query-input");
+  await query.fill("foo");
+  await expect.poll(() => asked.filter((name) => name === "files/search").length).toBe(1);
+  await query.fill("foobar");
+  await expect(page.locator("#pane .search-row")).toHaveCount(1);
+  expect(dropped).toEqual(["foo"]);
+  g.open();
+});
+
 test("replace uses the search its results came from, not what is typed since", async ({ page }) => {
   git["files/search"] = () => hits("a.ts", "foo bar");
   const text = Buffer.from("foo bar\n");
@@ -339,6 +354,27 @@ test("a file tab closed while its file loads leaves no editor behind", async ({ 
   g.open();
   await page.waitForTimeout(500);
   expect(await page.evaluate(() => ({ editors: (window as any).monaco.editor.getEditors().length, models: (window as any).monaco.editor.getModels().length }))).toEqual({ editors: 0, models: 0 });
+});
+
+test("diff tabs opened and closed leave nothing of their editors in the page", async ({ page }) => {
+  git.diff = () => ({ repository: "/repo", files: [{ path: "src/a.ts", status: "M", sections: [{ kind: "unstaged", patch: "@@ -1 +1 @@\n-old\n+new\n" }] }] });
+  git["git/file"] = () => ({ text: "old\n" });
+  git["files/range"] = () => fileText("new\n");
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Performance.enable");
+  const cycle = async (times: number) => {
+    for (let i = 0; i < times; i++) {
+      await mount(page, "/editor.js", "openEditorDoc", { path: "src/a.ts", diff: true });
+      await expect(page.locator("#pane .dd-pos")).toHaveText("1/1", { timeout: 20_000 });
+      await page.evaluate(() => { (window as any).pane.close(); (window as any).pane = null; document.getElementById("pane")!.remove(); });
+    }
+    await page.waitForTimeout(300);
+    for (let i = 0; i < 3; i++) await cdp.send("HeapProfiler.collectGarbage");
+    const { metrics } = await cdp.send("Performance.getMetrics");
+    return metrics.find((m) => m.name === "JSEventListeners")!.value;
+  };
+  const before = await cycle(3);
+  expect(await cycle(6) - before).toBeLessThan(20);
 });
 
 test("a diff tab leaves its toolbar alone when nothing changed, and clears a read error once it reads again", async ({ page }) => {

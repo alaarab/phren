@@ -196,7 +196,7 @@ export function mountAgents(root) {
           onCloseRequest: () => tabs.close(id),
         });
         fileHandles.set(id, handle);
-        return handle;
+        return { ...handle, close() { if (fileHandles.get(id) === handle) fileHandles.delete(id); handle.close(); } };
       },
     };
   }

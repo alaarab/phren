@@ -1,4 +1,4 @@
-import { skillEnabled } from "../modules/provision.js";
+import { skillEnabledResolver } from "../modules/provision.js";
 import * as fs from "fs";
 import * as path from "path";
 import { getProjectDirs } from "../shared.js";
@@ -294,7 +294,8 @@ function toResolvedSkill(skill: SkillEntry): ResolvedSkill {
 
 export function getAllSkills(phrenPath: string, profile: string): SkillEntry[] {
   const skillState = readSkillEnabledState(phrenPath);
-  const isEnabled = (scope: string, name: string) => skillState(scope, name) && skillEnabled(phrenPath, name, profile || undefined);
+  const moduleOn = skillEnabledResolver(phrenPath, profile || undefined);
+  const isEnabled = (scope: string, name: string) => skillState(scope, name) && moduleOn(name);
   const all = getGlobalSkills(phrenPath, isEnabled);
   const projects = new Set(getProjectDirs(phrenPath, profile).map((dir) => path.basename(dir)));
   for (const store of getNonPrimaryStores(phrenPath)) {
@@ -310,14 +311,16 @@ export function getAllSkills(phrenPath: string, profile: string): SkillEntry[] {
 
 function getLocalSkills(phrenPath: string, scope: string): SkillEntry[] {
   const skillState = readSkillEnabledState(phrenPath);
-  const isEnabled = (scope: string, name: string) => skillState(scope, name) && skillEnabled(phrenPath, name);
+  const moduleOn = skillEnabledResolver(phrenPath);
+  const isEnabled = (scope: string, name: string) => skillState(scope, name) && moduleOn(name);
   if (scope.toLowerCase() === "global") return getGlobalSkills(phrenPath, isEnabled);
   return getProjectLocalSkills(phrenPath, scope, isEnabled);
 }
 
 export function buildSkillManifest(phrenPath: string, profile: string, scope: string, mirrorDir?: string): SkillManifest {
   const skillState = readSkillEnabledState(phrenPath);
-  const isEnabled = (scope: string, name: string) => skillState(scope, name) && skillEnabled(phrenPath, name, profile || undefined);
+  const moduleOn = skillEnabledResolver(phrenPath, profile || undefined);
+  const isEnabled = (scope: string, name: string) => skillState(scope, name) && moduleOn(name);
   const manifest = scope.toLowerCase() === "global"
     ? buildResolvedSkills(getGlobalSkills(phrenPath, isEnabled), mirrorDir)
     : buildResolvedSkills([...getGlobalSkills(phrenPath, isEnabled), ...getProjectLocalSkills(phrenPath, scope, isEnabled)], mirrorDir);

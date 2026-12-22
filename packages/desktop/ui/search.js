@@ -77,6 +77,7 @@ export function openSearch(el, ctx) {
   const toggles = { case: false, word: false, regex: false };
   let seq = 0;         // responses older than the newest request are ignored
   let timer = 0;       // the 250 ms debounce
+  let running = null;  // aborts the request on its way: its query was replaced
   let replaceOpen = false;
   let closed = false;
   let lastResults = null;
@@ -131,9 +132,16 @@ export function openSearch(el, ctx) {
     root.classList.toggle("can-replace", replaceOpen && replaceInput.value.trim() !== "");
   }
 
+  /** Give up the search on its way; its answer, if one still comes, is ignored. */
+  function supersede() {
+    running?.abort();
+    running = null;
+    return ++seq;
+  }
+
   function clearResults() {
     clearTimeout(timer);
-    seq++; // an answer still on its way is for the cleared query
+    supersede(); // an answer still on its way is for the cleared query
     lastResults = null;
     pendingSummary = "";
     results.replaceChildren();
@@ -253,7 +261,8 @@ export function openSearch(el, ctx) {
       clearResults();
       return;
     }
-    const mine = ++seq;
+    const mine = supersede();
+    const { signal } = running = new AbortController();
     const body = {
       target,
       query,
@@ -265,7 +274,7 @@ export function openSearch(el, ctx) {
     const include = parseInclude();
     if (include.length) body.include = include;
     try {
-      const res = await hookPost(ctx.computer, "/v1/files/search", body);
+      const res = await hookPost(ctx.computer, "/v1/files/search", body, { signal });
       if (mine !== seq) return; // a newer query already answered
       searched = body;
       renderResults(res);
@@ -464,7 +473,7 @@ export function openSearch(el, ctx) {
     close() {
       closed = true;
       clearTimeout(timer);
-      seq++; // ignore any in-flight response
+      supersede();
       el.replaceChildren();
     },
   };

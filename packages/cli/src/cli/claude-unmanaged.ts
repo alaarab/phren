@@ -4,13 +4,7 @@ import * as path from "node:path";
 import { homedir } from "node:os";
 import { jobsRoot, listJobs, readJob, writeManifest } from "../fanout/launcher.js";
 import { uuid } from "../fanout/adapters/types.js";
-
-export interface ClaudeHookPayload { session_id?: string; transcript_path?: string; cwd?: string; source?: string }
-
-export function readClaudeHookPayload(): ClaudeHookPayload | undefined {
-  if (process.stdin.isTTY) return;
-  try { return JSON.parse(fs.readFileSync(0, "utf8")) as ClaudeHookPayload; } catch { return; }
-}
+import type { ClaudeHookPayload } from "./claude-hook-payload.js";
 
 function claudeProcess(): { pid: number; headless: boolean } | undefined {
   let pid = process.ppid;

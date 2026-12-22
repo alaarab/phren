@@ -892,6 +892,8 @@ export const REGISTRY: Command[] = [
   },
 
   // Hidden - internal hooks (called by Claude/Cursor/etc., not by humans)
+  // Each loads its own handler file, not cli/hooks-session.js: that one re-exports every session handler, and a
+  // tool-call hook would load the fan-out launcher and the Hook's transcript readers it never runs.
   {
     name: "hook-prompt",
     topic: "core",
@@ -910,7 +912,7 @@ export const REGISTRY: Command[] = [
     summary: "Internal: SessionStart hook",
     hidden: true,
     run: async () => {
-      const { handleHookSessionStart } = await import("./cli/hooks-session.js");
+      const { handleHookSessionStart } = await import("./cli/session-start.js");
       await handleHookSessionStart();
     },
   },
@@ -921,7 +923,7 @@ export const REGISTRY: Command[] = [
     summary: "Internal: Stop hook",
     hidden: true,
     run: async () => {
-      const { handleHookStop } = await import("./cli/hooks-session.js");
+      const { handleHookStop } = await import("./cli/session-stop.js");
       await handleHookStop();
     },
   },
@@ -932,7 +934,7 @@ export const REGISTRY: Command[] = [
     summary: "Internal: context-injection hook",
     hidden: true,
     run: async () => {
-      const { handleHookContext } = await import("./cli/hooks-session.js");
+      const { handleHookContext } = await import("./cli/session-tool-hook.js");
       await handleHookContext();
     },
   },
@@ -943,7 +945,7 @@ export const REGISTRY: Command[] = [
     summary: "Internal: PostToolUse hook",
     hidden: true,
     run: async () => {
-      const { handleHookTool } = await import("./cli/hooks-session.js");
+      const { handleHookTool } = await import("./cli/session-tool-hook.js");
       await handleHookTool();
     },
   },
@@ -954,7 +956,7 @@ export const REGISTRY: Command[] = [
     summary: "Internal: background git sync",
     hidden: true,
     run: async () => {
-      const { handleBackgroundSync } = await import("./cli/hooks-session.js");
+      const { handleBackgroundSync } = await import("./cli/session-stop.js");
       await handleBackgroundSync();
     },
   },

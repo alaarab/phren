@@ -1368,4 +1368,30 @@ test.describe.serial("graph visualization e2e", () => {
     await page.keyboard.press("ArrowRight");
     await expect.poll(activeProject, { timeout: 8_000 }).not.toBe(firstActive);
   });
+
+  test("stops drawing while another tab is open and resumes on return", async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as any;
+      w.__draws = 0;
+      const proto = WebGL2RenderingContext.prototype as any;
+      for (const name of ["drawArrays", "drawElements"]) {
+        const draw = proto[name];
+        proto[name] = function (...args: unknown[]) { w.__draws++; return draw.apply(this, args); };
+      }
+    });
+    await openGraphTab(page);
+    const draws = () => page.evaluate(() => (window as any).__draws as number);
+    await expect.poll(draws, { timeout: 15_000 }).toBeGreaterThan(0);
+
+    await page.locator("button.nav-item").filter({ hasText: "Projects" }).click();
+    await expect(page.locator("#graph-canvas")).toBeHidden();
+    // Whatever was in flight when the tab closed may still land; then nothing.
+    await page.waitForTimeout(500);
+    const hidden = await draws();
+    await page.waitForTimeout(1_000);
+    expect(await draws()).toBe(hidden);
+
+    await page.locator("button.nav-item").filter({ hasText: "Graph" }).click();
+    await expect.poll(draws, { timeout: 15_000 }).toBeGreaterThan(hidden);
+  });
 });

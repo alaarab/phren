@@ -40,6 +40,10 @@ const UI_DIR = existsSync(resolve(MODULE_DIR, "../ui/index.html"))
 const MAX_BODY = 12 * 1024 * 1024;
 const COOKIE = "phren_desktop";
 const HEARTBEAT_MS = 20_000;
+/** Terminal output on its way to a page that acknowledges what it has drawn: the
+ * program pauses above the first and carries on below the second (characters). */
+const TERM_HIGH_WATER = 512 * 1024;
+const TERM_LOW_WATER = 64 * 1024;
 const VENDOR_PREFIXES = ["/vendor/xterm/", "/vendor/addon-fit/", "/vendor/addon-webgl/", "/vendor/monaco/", "/vendor/kit/"];
 
 /** The app's own files: only the app may frame them. Web previews
@@ -509,8 +513,17 @@ export const startServer: StartServer = async (o) => {
       return;
     }
     terminals.set(ws, term);
+    // A program printing faster than the page draws would pile up in the page, and
+    // Ctrl-C would show only once all of it was drawn.
+    const acks = url.searchParams.get("ack") === "1";
+    let undrawn = 0;
+    let paused = false;
     term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      if (ws.readyState !== WebSocket.OPEN) return;
+      ws.send(data);
+      if (!acks) return;
+      undrawn += data.length;
+      if (!paused && undrawn > TERM_HIGH_WATER) { paused = true; term.pause?.(); }
     });
     term.onExit(() => {
       if (ws.readyState === WebSocket.OPEN) ws.close(1000);
@@ -523,9 +536,12 @@ export const startServer: StartServer = async (o) => {
         return;
       }
       try {
-        const msg = JSON.parse(rawToBuffer(data).toString("utf8")) as { type?: string; cols?: number; rows?: number };
+        const msg = JSON.parse(rawToBuffer(data).toString("utf8")) as { type?: string; cols?: number; rows?: number; chars?: number };
         if (msg.type === "resize") {
           term.resize(intParam(String(msg.cols), cols), intParam(String(msg.rows), rows));
+        } else if (msg.type === "ack") {
+          undrawn = Math.max(0, undrawn - intParam(String(msg.chars), 0));
+          if (paused && undrawn < TERM_LOW_WATER) { paused = false; term.resume?.(); }
         }
       } catch {
         // Ignore malformed control frames.

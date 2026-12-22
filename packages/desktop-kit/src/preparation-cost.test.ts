@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatMessage } from "./message.js";
 import { ChatTranscriptPreparation, ToolOutputPreview, ToolPresentationCache } from "./timeline.js";
-import type { TranscriptMessage } from "./transcript.js";
+import { AgentChatHistory } from "./history.js";
+import type { TranscriptFrame, TranscriptMessage } from "./transcript.js";
 import { ToolPresentation } from "./tool-presentation.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -21,6 +22,19 @@ describe("the cost of one more row in a long transcript", () => {
     preparation.update([...messages, row(1_400, { role: "assistant", text: "Done." })]);
     expect(decoded).not.toHaveBeenCalled();
     expect(messages.every((message, i) => ToolPresentationCache.value(message) === first[i])).toBe(true);
+  });
+
+  it("sizes each retained message once, not on every frame", () => {
+    let reads = 0;
+    const counted = (line: number) => Object.defineProperty(row(line, { role: "assistant" }), "text", { get: () => { reads += 1; return "text"; } });
+    const frame = (kind: string, messages: TranscriptMessage[], totalLines: number) =>
+      ({ kind, source: "claude", messages, progressEvents: [], queueEvents: [], startLine: messages[0].line, totalLines, hasMore: false, reset: false, replacesConversation: false }) as unknown as TranscriptFrame;
+    const history = new AgentChatHistory();
+    history.receive(frame("backlog", Array.from({ length: 500 }, (_, i) => counted(i)), 500));
+    reads = 0;
+    for (let i = 500; i < 510; i++) history.receive(frame("append", [counted(i)], i + 1));
+    expect(history.messages).toHaveLength(510);
+    expect(reads).toBeLessThanOrEqual(20);
   });
 
   it("previews a long output from its start only, with whole characters", () => {

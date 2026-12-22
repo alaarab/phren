@@ -763,10 +763,28 @@ async function handleListProjects(ctx: McpContext, { page, page_size }: { page?:
   const badgeTypes = ["claude", "findings", "summary"] as const;
   const badgeLabels: Record<string, string> = { claude: "AGENTS.md", findings: "FINDINGS", summary: "summary" };
 
+  // One scan for the page (the project column has no index), leaving out the
+  // text of documents that cannot supply a brief.
+  const indexedNames = pageProjects.filter((entry) => !entry.store).map((entry) => entry.name);
+  const docsByProject = new Map<string, Array<{ type: string; content: string }>>();
+  if (indexedNames.length) {
+    const rows = queryRows(
+      db,
+      `SELECT project, type, CASE WHEN type IN ('summary', 'claude') THEN content ELSE '' END FROM docs WHERE project IN (${indexedNames.map(() => "?").join(", ")})`,
+      indexedNames,
+    ) ?? [];
+    for (const row of rows) {
+      const [project, type, content] = decodeStringRow(row, 3, "list_projects.docs");
+      const docs = docsByProject.get(project);
+      if (docs) docs.push({ type, content });
+      else docsByProject.set(project, [{ type, content }]);
+    }
+  }
+
   const projectList = pageProjects.map((entry) => {
-    // Primary store projects: query the DB for badge info
+    // Primary store projects: badge info from the index
     if (!entry.store) {
-      const rows = queryDocRows(db, "SELECT project, filename, type, content, path FROM docs WHERE project = ?", [entry.name]) ?? [];
+      const rows = docsByProject.get(entry.name) ?? [];
       const types = rows.map(row => row.type);
       const summaryRow = rows.find(row => row.type === "summary");
       const claudeRow = rows.find(row => row.type === "claude");

@@ -79,6 +79,61 @@ describe("overview hub", () => {
   });
 });
 
+describe("quiet computers", () => {
+  it("cost no frame for a heartbeat that says nothing new", async () => {
+    vi.useFakeTimers();
+    const hook = new EventEmitter() as EventEmitter & { terminate(): void };
+    hook.terminate = () => {};
+    const hub = createOverviewHub([DESK], async () => hook as unknown as WebSocket);
+    cleanup.push(() => hub.stop());
+    const frames: MergedOverview[] = [];
+    hub.on("change", (merged) => frames.push(merged));
+    hub.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const say = async (frame: object) => { hook.emit("message", Buffer.from(JSON.stringify(frame))); await vi.advanceTimersByTimeAsync(1_000); };
+    await say({ type: "overview", groups: [], phren: { version: "1", capabilities: { diff: true } } });
+    const before = frames.length;
+    for (let i = 0; i < 5; i++) await say({ type: "heartbeat", phren: { version: "1", capabilities: { diff: true } } });
+    expect(frames.length).toBe(before);
+    await say({ type: "heartbeat", phren: { version: "2", capabilities: { diff: true } } });
+    expect(frames.length).toBe(before + 1);
+    expect(frames.at(-1)!.computers[0].overview!.phren).toMatchObject({ version: "2" });
+  });
+});
+
+describe("terminal output", () => {
+  /** A program that prints a block whenever it is read. */
+  async function flood(query: string) {
+    let print: (data: string) => void = () => {};
+    const calls: string[] = [];
+    const { port } = await serve({ attachTerminal: () => ({ write() {}, resize() {}, onData: (fn) => { print = fn; }, onExit() {}, kill() {},
+      pause: () => { calls.push("pause"); }, resume: () => { calls.push("resume"); } }) });
+    const ws = open(port, `/pty?computer=Desk${query}`);
+    let got = 0;
+    ws.on("message", (data) => { got += String(data).length; });
+    await new Promise((done) => ws.once("open", done));
+    return { ws, calls, print: (n: number) => print("x".repeat(n)), got: () => got };
+  }
+
+  it("stops the program while the page has too much left to draw", async () => {
+    const { ws, calls, print, got } = await flood("&ack=1");
+    for (let i = 0; i < 9; i++) print(64 * 1024);
+    expect(calls).toEqual(["pause"]);
+    await vi.waitFor(() => expect(got()).toBe(9 * 64 * 1024));
+    ws.send(JSON.stringify({ type: "ack", chars: 64 * 1024 }));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(calls).toEqual(["pause"]);
+    ws.send(JSON.stringify({ type: "ack", chars: 8 * 64 * 1024 }));
+    await vi.waitFor(() => expect(calls).toEqual(["pause", "resume"]));
+  });
+
+  it("never waits for a page that does not acknowledge", async () => {
+    const { calls, print } = await flood("");
+    for (let i = 0; i < 20; i++) print(64 * 1024);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe("overview socket", () => {
   it("gives a client that fell behind the newest overview, not every one it missed", async () => {
     const pad = "x".repeat(1024 * 1024);

@@ -1,4 +1,4 @@
-import { el } from "../dom.js";
+import { el, placeChildren } from "../dom.js";
 import { shortDate } from "../time.js";
 import { citationData, freshnessChip, isStale, staleCount } from "../citation-freshness.js";
 // Memory: the phone's Memory screen at desktop scale. A rail of online
@@ -451,18 +451,22 @@ export function mountMemory(root) {
     renderFindingList(listEl);
   }
 
+  const findingRows = new WeakMap(); // finding -> its row, kept while the same answer is searched and filtered
   function renderFindingList(listEl) {
-    listEl.replaceChildren();
     const query = state.search.trim().toLowerCase();
     let items = state.findings.slice().sort(byDateDesc);
     if (state.type) items = items.filter((item) => findingTag(item) === state.type);
     if (state.stale) items = items.filter(isStale);
     if (query) items = items.filter((item) => `${findingBody(item)} ${item.citation ?? ""}`.toLowerCase().includes(query));
     if (!items.length) {
-      listEl.append(el("div", "mem-empty", state.findings.length ? "No matches." : "No findings in this project yet."));
+      listEl.replaceChildren(el("div", "mem-empty", state.findings.length ? "No matches." : "No findings in this project yet."));
       return;
     }
-    for (const item of items) listEl.append(findingRow(item));
+    placeChildren(listEl, items.map((item) => {
+      let row = findingRows.get(item);
+      if (!row) findingRows.set(item, row = findingRow(item));
+      return row;
+    }));
   }
 
   function findingRow(item) {

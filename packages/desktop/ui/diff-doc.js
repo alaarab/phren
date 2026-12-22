@@ -375,7 +375,9 @@ export function openDiffDoc(el, opts, env) {
         });
         diffEditor.setModel({ original: originalModel, modified: modifiedModel });
         const modified = diffEditor.getModifiedEditor();
-        if (env.askAction) modified.addAction(env.askAction(modified));
+        // Monaco registers an editor's actions page-wide, so each is released with the tab.
+        const addAction = (editor, action) => subs.push(editor.addAction(action));
+        if (env.askAction) addAction(modified, env.askAction(modified));
         if (!commit) for (const [editor,side] of [[diffEditor.getOriginalEditor(),'old'],[modified,'new']]) {
           const add = line => {
             if (!line || notes.busy) return;
@@ -386,12 +388,12 @@ export function openDiffDoc(el, opts, env) {
           subs.push(editor.onMouseDown(e => {
             if ([monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN,monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS].includes(e.target.type)) add(e.target.position?.lineNumber);
           }));
-          editor.addAction({id:`phren.diff.note.${side}`,label:'Add note on this diff line',contextMenuGroupId:'1_modification',run:() => add(editor.getPosition()?.lineNumber)});
+          addAction(editor, {id:`phren.diff.note.${side}`,label:'Add note on this diff line',contextMenuGroupId:'1_modification',run:() => add(editor.getPosition()?.lineNumber)});
         }
-        modified.addAction({ id: "phren.diff.next", label: "Next change", keybindings: [monaco.KeyCode.F7], run: () => go(1) });
-        modified.addAction({ id: "phren.diff.prev", label: "Previous change", keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.F5], run: () => go(-1) });
+        addAction(modified, { id: "phren.diff.next", label: "Next change", keybindings: [monaco.KeyCode.F7], run: () => go(1) });
+        addAction(modified, { id: "phren.diff.prev", label: "Previous change", keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.F5], run: () => go(-1) });
         if (canStage()) {
-          modified.addAction({ id: "phren.diff.stageHunk", label: "Stage or unstage this hunk", contextMenuGroupId: "1_modification",
+          addAction(modified, { id: "phren.diff.stageHunk", label: "Stage or unstage this hunk", contextMenuGroupId: "1_modification",
             keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyS], run: () => stageHunk() });
         }
         subs.push(diffEditor.onDidUpdateDiff(() => {
@@ -454,6 +456,8 @@ export function openDiffDoc(el, opts, env) {
       disposed = true; stopNotes(); stopLive(); stopShown(); clearInterval(poll);
       window.removeEventListener("phren:git-changed", onGitChanged);
       for (const s of subs) s.dispose?.();
+      // Without its models first: a Monaco 0.57 diff editor disposed with them stays on page-wide listeners, DOM and all.
+      diffEditor?.setModel(null);
       diffEditor?.dispose(); diffEditor = null;
       originalModel?.dispose(); modifiedModel?.dispose();
       el.replaceChildren();

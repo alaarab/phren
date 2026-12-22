@@ -9,6 +9,8 @@ try {
 }
 
 const RESIZE_MS = 100;
+// Output drawn before the daemon is told, in characters; it pauses the program while too much is undrawn.
+const ACK_CHARS = 32 * 1024;
 
 // Renders the xterm host inside `el` (the caller owns the header and the
 // bottom panel chrome) and streams it to the session's server over /pty.
@@ -54,7 +56,7 @@ export function openTerminal(el, computerName, server, options = {}) {
     `&server=${encodeURIComponent(server)}` +
     (options.pane ? `&pane=${encodeURIComponent(options.pane)}` : "") +
     (options.folder ? `&folder=${encodeURIComponent(options.folder)}` : "") +
-    `&cols=${term.cols}&rows=${term.rows}`;
+    `&ack=1&cols=${term.cols}&rows=${term.rows}`;
   const ws = new WebSocket(url);
   // The size the server has.
   let sentCols = term.cols, sentRows = term.rows;
@@ -66,7 +68,17 @@ export function openTerminal(el, computerName, server, options = {}) {
   term.onData((data) => {
     if (ws.readyState === WebSocket.OPEN) ws.send(encoder.encode(data));
   });
-  ws.addEventListener("message", (ev) => { if (!closed) term.write(ev.data); });
+  let drawn = 0;
+  ws.addEventListener("message", (ev) => {
+    if (closed) return;
+    const chars = ev.data.length;
+    term.write(ev.data, () => {
+      drawn += chars;
+      if (drawn < ACK_CHARS || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ type: "ack", chars: drawn }));
+      drawn = 0;
+    });
+  });
   ws.addEventListener("close", () => { if (!closed) term.write("\r\n[disconnected]\r\n"); });
 
   // Refit and tell the server the new size whenever the container resizes.

@@ -568,6 +568,8 @@ export async function buildGraph(phrenPath: string, profile?: string, focusProje
     );
     const refsByEntity = new Map<number, GraphDocRef[]>();
     const seenEntityDoc = new Set<string>();
+    // A document is linked from many entities; look it up and hash it once.
+    const scoreKeyByDoc = new Map<string, string | undefined>();
     if (refRows) {
       for (const row of refRows) {
         const entityId = typeof row[0] === "number" ? row[0] : -1;
@@ -578,10 +580,13 @@ export async function buildGraph(phrenPath: string, profile?: string, focusProje
         if (seenEntityDoc.has(entityDocKey)) continue;
         seenEntityDoc.add(entityDocKey);
         const project = projectFromSourceDoc(doc);
-        const docRow = queryDocBySourceKey(db, phrenPath, doc);
-        const content = docRow?.content ?? "";
-        const filename = docRow?.filename ?? "";
-        const scoreKey = project && filename && content ? entryScoreKey(project, filename, content) : undefined;
+        if (!scoreKeyByDoc.has(doc)) {
+          const docRow = queryDocBySourceKey(db, phrenPath, doc);
+          scoreKeyByDoc.set(doc, project && docRow?.filename && docRow.content
+            ? entryScoreKey(project, docRow.filename, docRow.content)
+            : undefined);
+        }
+        const scoreKey = scoreKeyByDoc.get(doc);
         const refs = refsByEntity.get(entityId) ?? [];
         refs.push({ doc, project, scoreKey });
         refsByEntity.set(entityId, refs);

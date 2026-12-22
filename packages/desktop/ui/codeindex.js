@@ -4,34 +4,40 @@
 import { hookGet, hookPost } from "./api.js";
 import { store } from "./shell/store.js";
 
-const projectCache = new Map(); // computer + "\0" + repository -> { project, available }
+const lookups = new Map(); // computer + "\0" + repository -> { at, settled, result: Promise<{ project, available }> }
+const NONE = { project: null, available: false };
+// A repository with no index yet may be registered or indexed any minute, so that answer is asked again.
+const NONE_MS = 60_000;
+
+async function lookUp(computer, repository) {
+  const { repos } = await hookGet(computer, "/v1/projects/repos");
+  const entry = (repos || []).find((r) => r.directory === repository && r.registered);
+  if (!entry) return NONE;
+  const codeStatus = await hookGet(computer, "/v1/code/status", { project: entry.name });
+  return { project: entry.name, available: codeStatus.available === true };
+}
 
 /**
  * Resolve the registered project behind a session's repository, once per
- * computer+repository. Never throws: any failure is "no index".
+ * computer+repository (sessions asking together share the lookup). Pass
+ * `repository` when git status was already read. Never throws: any failure is "no index".
  */
-export async function resolveProject(computer, target) {
+export async function resolveProject(computer, target, repository) {
   try {
     // The code index is only reachable when the Hook declares the code module;
     // without it no provider registers and the editor keeps its language kit.
-    if ((await store.capabilities(computer)).code !== true) return { project: null, available: false };
-    const status = await hookPost(computer, "/v1/git/status", { target });
-    const repository = status.repository;
-    if (!repository) return { project: null, available: false };
+    if ((await store.capabilities(computer)).code !== true) return NONE;
+    repository ||= (await hookPost(computer, "/v1/git/status", { target })).repository;
+    if (!repository) return NONE;
     const key = `${computer}\0${repository}`;
-    const hit = projectCache.get(key);
-    if (hit) return hit;
-    let result = { project: null, available: false };
-    const { repos } = await hookGet(computer, "/v1/projects/repos");
-    const entry = (repos || []).find((r) => r.directory === repository && r.registered);
-    if (entry) {
-      const codeStatus = await hookGet(computer, "/v1/code/status", { project: entry.name });
-      result = { project: entry.name, available: codeStatus.available === true };
-    }
-    projectCache.set(key, result);
-    return result;
+    const hit = lookups.get(key);
+    if (hit && (!hit.settled || hit.settled.available || Date.now() - hit.at < NONE_MS)) return await hit.result;
+    const lookup = { at: Date.now(), settled: null, result: lookUp(computer, repository) };
+    lookups.set(key, lookup);
+    try { return lookup.settled = await lookup.result; }
+    catch (error) { lookups.delete(key); throw error; }
   } catch {
-    return { project: null, available: false };
+    return NONE;
   }
 }
 

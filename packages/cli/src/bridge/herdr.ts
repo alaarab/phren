@@ -1,3 +1,4 @@
+import { snapshotForeground } from "./pane-foreground.js";
 import { paneBrowserWatch } from "./browser-watch.js";
 import { createHmac, randomBytes } from "node:crypto";
 import { paneAccount, paneAccountKey, notePaneTranscript } from "./pane-accounts.js";
@@ -370,6 +371,17 @@ const identityKey = (server: string, pane: Json, pids: number[]) => JSON.stringi
 /** The pane's identity and, when it had to look, the foreground PIDs it read,
  * so a caller that also needs them does not ask Herdr a second time. */
 async function resolveIdentity(server: string, pane: Json, fresh: boolean): Promise<PaneIdentity & { pids?: number[] }> {
+  // A tmux snapshot read every pane's foreground with the panes. A poller
+  // resolves from it, as old as the pane it asks about, and looks again only
+  // when that names no conversation; each look runs tmux and ps.
+  const seen = fresh ? undefined : snapshotForeground(pane);
+  if (seen?.length) {
+    const identity = await identityWith(server, pane, false, seen.slice(0, 16));
+    if (identity.sessionId) return identity;
+  }
+  return identityWith(server, pane, fresh);
+}
+async function identityWith(server: string, pane: Json, fresh: boolean, known?: number[]): Promise<PaneIdentity & { pids?: number[] }> {
   const reported = object(pane.agent_session);
   // Copilot's report lags a conversation switch (see copilotForegroundSession);
   // its own process log is read first and the report is the fallback.
@@ -380,7 +392,7 @@ async function resolveIdentity(server: string, pane: Json, fresh: boolean): Prom
   // same process, or name a finished nested `claude -p`. The cached foreground
   // probe decides even when the report and binding agree.
   if (pane.agent !== "copilot" && pane.agent !== "claude" && !owned && reported.kind === "id" && reported.agent === pane.agent && typeof reported.value === "string" && sessionId.safeParse(reported.value).success) { countIdentity("reported"); return { sessionId: reported.value, noTranscriptLogs: false }; }
-  const pids = await foregroundPids(server, pane);
+  const pids = known ?? await foregroundPids(server, pane);
   const key = identityKey(server, pane, pids);
   const cached = identities.get(key);
   // Cache process evidence, not the fallback report: a new snapshot can carry

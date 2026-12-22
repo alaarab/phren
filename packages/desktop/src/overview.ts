@@ -145,6 +145,8 @@ export const createOverviewHub: CreateOverviewHub = (computers, ws) => {
     }
     if (rec.type === "heartbeat") {
       if (sup.overview && rec.phren && typeof rec.phren === "object" && !Array.isArray(rec.phren)) {
+        // A quiet Hook repeats the same block every 20 s; only news is worth a frame to every window.
+        if (JSON.stringify(sup.overview.phren) === JSON.stringify(rec.phren)) return;
         sup.overview = { ...sup.overview, phren: rec.phren as HookOverview["phren"] };
         scheduleChange();
       }

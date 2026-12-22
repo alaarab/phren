@@ -143,6 +143,9 @@ export interface TerminalSession {
   onData(listener: (data: string) => void): void;
   onExit(listener: (code: number) => void): void;
   kill(): void;
+  /** Stop and restart reading the program's output, for a reader that cannot keep up. */
+  pause?(): void;
+  resume?(): void;
 }
 /** Attach a terminal to multiplexer `server` on computer c.
  * Remote: node-pty spawn "ssh" with sshArgs(c, `phren-hook v1 terminal ${server}`, {tty:true}).
@@ -162,7 +165,8 @@ export type AttachTerminal = (c: Computer, server: string, cols: number, rows: n
  *   ANY  /hosts/<name>/v1/...   → proxied with hookRequest (method, path+query, JSON body)
  *   WS   /hosts/<name>/v1/...   → proxied with hookWebSocket, frames passed both ways
  *   WS   /pty?computer=&server=&cols=&rows= → attachTerminal; client→server text
- *        frames are input except JSON {"type":"resize","cols","rows"}; server→client
+ *        frames are input except JSON {"type":"resize","cols","rows"} and, with
+ *        &ack=1, {"type":"ack","chars"} for output drawn; server→client
  *        frames are terminal output text. */
 export interface DesktopServerOptions {
   port: number;

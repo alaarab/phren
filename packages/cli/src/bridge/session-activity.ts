@@ -1,3 +1,4 @@
+import { snapshotForeground } from "./pane-foreground.js";
 import { briefLabel } from "./launch-brief.js";
 import { codexStartupStatus, screenDialogState } from "./pane-status.js";
 import { type Json, provider } from "./protocol.js";
@@ -43,7 +44,7 @@ export async function paneTurnRecord(server: string, pane: Json, session: string
   if (pane.agent !== "opencode") return paneRecord(server, pane, session);
   if (typeof pane.terminal_id !== "string") return undefined;
   const { terminalProvider } = await import("./terminal.js");
-  const pids = (await terminalProvider().processes(server, String(pane.pane_id))).foregroundPids;
+  const pids = snapshotForeground(pane) ?? (await terminalProvider().processes(server, String(pane.pane_id))).foregroundPids;
   return ownRecord(await opencodeTurn(pids, pane.terminal_id, session), pane, "opencode", session);
 }
 

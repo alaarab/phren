@@ -268,6 +268,20 @@ test("Memory keeps its scroll and search when another computer comes or goes", a
   await expect(page.locator(".mem-search")).toBeFocused();
 });
 
+test("searching Findings keeps the rows it still shows", async ({ page }) => {
+  h = await startHarness("sec-findings");
+  await page.route("**/api/memory/*/projects", (r) => r.fulfill({ json: { projects: [{ name: "phren", findings: 60 }] } }));
+  await page.route("**/api/memory/*/findings?*", (r) => r.fulfill({ json: { items: manyFindings } }));
+  await open(page, "memory");
+  await expect(page.locator(".mem-row")).toHaveCount(60);
+  await page.evaluate(() => { for (const row of document.querySelectorAll(".mem-row")) (row as any).seen = true; });
+  await page.locator(".mem-search").fill("number 5");
+  await expect(page.locator(".mem-row")).toHaveCount(11);
+  await page.locator(".mem-search").fill("");
+  await expect(page.locator(".mem-row")).toHaveCount(60);
+  expect(await page.evaluate(() => [...document.querySelectorAll(".mem-row")].filter((row) => !(row as any).seen).length)).toBe(0);
+});
+
 test("a sync reads Memory again behind the page: a review edit stays, and Findings keep their place and take the new entry", async ({ page }) => {
   let pulled = false;
   const sha = () => (pulled ? "b" : "a").repeat(40);

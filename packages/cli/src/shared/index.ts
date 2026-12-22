@@ -2288,8 +2288,9 @@ async function _buildIndexGuarded(phrenPath: string, profile?: string, requireFr
 export function findFtsCacheForPath(phrenPath: string, profile?: string): { exists: boolean; sizeBytes?: number } {
   const cacheDir = ftsCacheDir(phrenPath, profile);
   try {
-    const globResult = globAllFiles(phrenPath, profile);
-    const hash = computePhrenHash(phrenPath, profile, globResult.filePaths);
+    // The sentinel gives the same hash without listing the store again when nothing moved.
+    const hash = hashFromFreshSentinel(phrenPath, profile, getAllStoreProjectDirs(phrenPath, profile))
+      ?? computePhrenHash(phrenPath, profile, globAllFiles(phrenPath, profile).filePaths);
     const cacheFile = path.join(cacheDir, `${hash}.db`);
     if (fs.existsSync(cacheFile)) {
       const stat = fs.statSync(cacheFile);

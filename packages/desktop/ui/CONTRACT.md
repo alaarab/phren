@@ -66,6 +66,12 @@ Overview frames and polls mostly repeat themselves, so a render must leave uncha
 
 `shell/theme-boot.js` is a blocking script in `index.html` that puts back the colours `theme.js` saved under `phren.desktop.theme.boot` before the first paint.
 
+Heartbeats that repeat the last block send no overview frame. Store listeners
+also run about once a minute while the window shows, so ages keep moving.
+A read whose answer is no longer wanted is aborted with `hookPost(..., { signal })`;
+never abort a write. Monaco registers actions page-wide: dispose what `addAction`
+returns, and call `setModel(null)` on a diff editor before disposing it.
+
 ## Window (`electron/window-state.js`)
 
 `createWindow` opens the window with `restoredBounds(readWindowState(file), workAreas, defaults)` and `trackWindowState(win, file)` saves `{ x, y, width, height, maximized }` to `window-state.json` in Electron's user data folder 400 ms after a move or resize and on close (`getNormalBounds`, so the size to return to survives being maximized). A saved position is used only while at least 120 px of the window lands on a connected display with its title bar in reach; otherwise the size is kept, fitted to the display, and the window is centred. Outside macOS the window has `autoHideMenuBar`.
@@ -285,7 +291,9 @@ export function openTerminal(el, computerName, server) // returns { close() }
 - `POST /hosts/<computer>/v1/prompt` body `{target, text, deliveryId}` (deliveryId: crypto.randomUUID()).
 - `POST /hosts/<computer>/v1/keys` body `{target, keys:["Escape"]}` to stop.
 - `POST /hosts/<computer>/v1/approvals/answer` body `{target, actionId, decision:"approve"|"deny"}`.
-- `WS /pty?computer=&server=&cols=&rows=` → terminal output as text frames;
+- `WS /pty?computer=&server=&cols=&rows=` (with `&ack=1` the page sends
+  `{"type":"ack","chars":n}` after drawing, and the program pauses while more
+  than 512K characters are undrawn) → terminal output as text frames;
   send input as BINARY frames (UTF-8 bytes) and `{"type":"resize","cols","rows"}`
   as a text frame. Text frames are never written to the terminal.
 

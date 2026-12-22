@@ -363,6 +363,18 @@ describe("mcp-search: list_projects", () => {
     expect(res.data.projects).toHaveLength(1);
     expect(res.data.totalPages).toBeGreaterThanOrEqual(2);
   });
+
+  it("reads the documents table once for a page, not once per project", async () => {
+    const exec = vi.spyOn(db, "exec");
+    const res = parseResult(await server.call("list_projects", {}));
+    const reads = exec.mock.calls.filter(([sql]) => /content/.test(sql) && /FROM docs/.test(sql));
+    exec.mockRestore();
+    expect(reads).toHaveLength(1);
+    const alpha = res.data.projects.find((p: any) => p.name === "alpha");
+    expect(alpha).toMatchObject({ brief: "Alpha project for testing.", badges: ["FINDINGS", "summary"], fileCount: 2 });
+    const beta = res.data.projects.find((p: any) => p.name === "beta");
+    expect(beta).toMatchObject({ brief: "Beta project for testing.", badges: ["AGENTS.md", "summary"] });
+  });
 });
 
 describe("mcp-search: get_project_summary", () => {

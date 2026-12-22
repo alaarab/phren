@@ -116,10 +116,14 @@ class TranscriptIndex {
 
 // No on-disk transcript copies. Eviction affects speed only; an evicted reader
 // receives a fresh revision/backlog if it is subsequently reopened.
+// The bound sits above the panes one overview reads in a round: a smaller one
+// evicts every index before its next use, and each round reads every
+// transcript from its start and resets every open chat.
+const MAX_INDEXES = 256;
 const indexes = new Map<string, TranscriptIndex>();
 export function withTranscriptIndex<T>(file: string, read: (handle: FileHandle, index: TranscriptIndex) => Promise<T>, signal?: AbortSignal): Promise<T> {
   const index = indexes.get(file) ?? new TranscriptIndex(file);
   indexes.delete(file); indexes.set(file, index);
-  while (indexes.size > 32) indexes.delete(indexes.keys().next().value!);
+  while (indexes.size > MAX_INDEXES) indexes.delete(indexes.keys().next().value!);
   return index.use(read, signal);
 }

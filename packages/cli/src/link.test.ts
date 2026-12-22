@@ -684,6 +684,17 @@ describe("link", () => {
       }
     });
 
+    it("does not dial a remote the caller has just fetched from", async () => {
+      execFileSync("git", ["init", "-q", phrenPath]);
+      execFileSync("git", ["-C", phrenPath, "remote", "add", "origin", path.join(tmpRoot, "gone.git")]);
+      const remote = async (known?: { remoteReachable?: boolean }) =>
+        (await runDoctor(phrenPath, false, false, undefined, known)).checks.find(c => c.name === "git-remote")!.detail;
+      const asked = await remote();
+      const told = await remote({ remoteReachable: true });
+      expect(told).toBe(`origin=${path.join(tmpRoot, "gone.git")}`);
+      expect(asked).not.toBe(told);
+    });
+
     it("does not require project symlinks for detached projects", async () => {
       const profilesDir = path.join(phrenPath, "profiles");
       fs.mkdirSync(profilesDir, { recursive: true });

@@ -1,3 +1,4 @@
+import { snapshotForeground } from "./pane-foreground.js";
 import { approvalRuleContext, approvalRuleEffect } from "./approval-rules.js";
 import { recordedConductor } from "./conductor-role.js";
 import { conductorBrief, conductorContext } from "./conductor-context.js";
@@ -1517,7 +1518,7 @@ export class AgentHooks {
         const s = await snapshot(target.server);
         const pane = findPane(s, { workspace: target.workspace, tab: target.tab, pane: target.pane });
         if (!pane || (pane.agent && pane.agent !== target.source)) throw new Error("The pane changed");
-        const pids = (await terminalProvider().processes(target.server, target.pane)).foregroundPids;
+        const pids = snapshotForeground(pane) ?? (await terminalProvider().processes(target.server, target.pane)).foregroundPids;
         if (!pids.length) throw new Error("No foreground process");
         // Classify a submitted prompt before any prompt-boundary side effect. A
         // notification, teammate message or harness envelope belongs to the

@@ -22,10 +22,11 @@ async function parse(response) {
   return body;
 }
 
-/** POST a JSON body to a Hook route ("/v1/git/status"). Throws Error{status, code, body} on non-2xx. */
-export async function hookPost(computer, route, body) {
+/** POST a JSON body to a Hook route ("/v1/git/status"). Throws Error{status, code, body} on non-2xx.
+ * `signal` gives up a read nobody waits for, freeing its connection; never abort a write. */
+export async function hookPost(computer, route, body, { signal } = {}) {
   return parse(await fetch(base(computer) + route, {
-    method: "POST", headers: { "Content-Type": "application/json", "X-Phren-Desktop": "1" }, body: JSON.stringify(body),
+    method: "POST", headers: { "Content-Type": "application/json", "X-Phren-Desktop": "1" }, body: JSON.stringify(body), signal,
   }));
 }
 
