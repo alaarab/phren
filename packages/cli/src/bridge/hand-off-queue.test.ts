@@ -2,7 +2,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HAND_OFF_MAX_ROWS, HAND_OFF_RETENTION_MS, HandOffQueue } from "./hand-off-queue.js";
+import { HAND_OFF_MAX_ROWS, HAND_OFF_QUEUE_TIMEOUT_MS, HAND_OFF_RETENTION_MS, HandOffQueue } from "./hand-off-queue.js";
 import { IN_FLIGHT_MS, PromptDeliveries } from "./prompt-deliveries.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
 import { codexPromptReady, takesPrompt } from "./session-activity.js";
@@ -157,6 +157,35 @@ describe("durable Hook hand-off queue", () => {
     expect(await q.status("handoff-0001", target)).toMatchObject({ queued: true });
     pane.agent_status = "blocked"; await q.tick(); expect(send).not.toHaveBeenCalled();
   });
+  it("fails a hand-off left queued past the timeout and tells its sender it was not delivered", async () => {
+    const origin: Target = { ...target, workspace: "w9", pane: "p9", session: "22222222-2222-4222-8222-222222222222" };
+    const forward = vi.fn(async () => ({ delivered: true }));
+    let clock = Date.parse("2026-12-22T00:00:00.000Z");
+    pane = { terminal_id: "term1", agent_status: "working" }; // never ready → stays queued
+    const q = new HandOffQueue({ root, validate, send, forward, now: () => clock, ready: async () => false });
+    await q.enqueue({ ...message(), origin });
+    await q.tick();
+    expect(await q.status("handoff-0001", target)).toMatchObject({ queued: true });
+    expect(send).not.toHaveBeenCalled();
+    clock += HAND_OFF_QUEUE_TIMEOUT_MS + 1_000;
+    await q.tick();
+    expect(await q.status("handoff-0001", target)).toMatchObject({ state: "failed" });
+    expect(forward).toHaveBeenCalledTimes(1); // the sender hears it was not delivered, not silence
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("lets a timed-out head row stop blocking a newer hand-off to the same pane", async () => {
+    let clock = Date.parse("2026-12-22T00:00:00.000Z");
+    let allowReady = false;
+    pane = { terminal_id: "term1", agent_status: "working" };
+    const q = new HandOffQueue({ root, validate, send, now: () => clock, ready: async () => allowReady });
+    await q.enqueue(message("handoff-0001", "First"));
+    clock += HAND_OFF_QUEUE_TIMEOUT_MS + 1_000; // the head ages out
+    await q.enqueue(message("handoff-0002", "Second")); // fresh, behind the stuck head
+    allowReady = true;
+    await q.tick();
+    expect(await q.status("handoff-0001", target)).toMatchObject({ state: "failed" });
+    expect(send.mock.calls.map(call => call[1])).toEqual(["Second"]); // the newer row got its turn
+  });
   it("notifies the sender through another durable queued message without recursion", async () => {
     const origin = { ...target, pane: "sender" }, q = queue();
     await q.enqueue({ ...message(), origin }); pane.agent_status = "idle"; await q.tick(); await q.tick(); await q.tick();
@@ -298,10 +327,13 @@ describe("durable Hook hand-off queue", () => {
       send.mockImplementationOnce(async () => { throw new BridgeError(409, "gone"); });
       await q.enqueue(message("handoff-fail", "Other")); // failed before typing
       const other = { ...target, pane: "p2" };
+      // Age the settled rows past retention first, then add the live rows: a
+      // queued row younger than the delivery timeout stays queued through the sweep.
+      clock += HAND_OFF_RETENTION_MS + DAY;
       pane.agent_status = "working"; await q.enqueue({ deliveryId: "handoff-wait", target: other, text: "Later" }); // queued
       const file = path.join(root, "handoff-stuck.json");
       await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(path.join(root, "handoff-wait.json"), "utf8")), deliveryId: "handoff-stuck", target: { ...target, pane: "p3" }, state: "attempting" }));
-      clock += HAND_OFF_RETENTION_MS + DAY; await q.tick();
+      await q.tick();
       // The attempting row recovers as uncertain on read and is kept this sweep; the queued row stays queued.
       expect(await names()).toEqual(["handoff-stuck.json", "handoff-wait.json"]);
       expect(await q.status("handoff-wait", other)).toMatchObject({ queued: true });

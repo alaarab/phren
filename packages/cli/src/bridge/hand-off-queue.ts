@@ -55,6 +55,10 @@ const MAX_QUEUED_CI_FAILURES = 32;
 /** Settled rows (and notice tombstones) are kept this long, so a late retry of
  * an old delivery id still replays instead of typing again. */
 export const HAND_OFF_RETENTION_MS = 7 * DAY;
+/** A hand-off queued longer than this fails back to its sender rather than
+ * waiting silently: the worker never became ready to take it. Failing it also
+ * frees the pane's one delivery slot, so a stuck row cannot block later ones. */
+export const HAND_OFF_QUEUE_TIMEOUT_MS = 15 * 60 * 1000;
 /** At most this many rows stay on disk; the oldest settled rows go first. */
 export const HAND_OFF_MAX_ROWS = 512;
 const settled = (row: Row) => row.state !== "queued" && row.state !== "attempting";
@@ -330,6 +334,15 @@ export class HandOffQueue {
       // Preserve FIFO within each priority, including while waiting for Esc to take effect.
       rows.sort((a, b) => Number(b.mode === "now") - Number(a.mode === "now"));
       for (const row of rows) if (row.state === "queued") {
+        // A row that waited too long to become deliverable fails back to its
+        // sender (the notice loop below), and does not take the pane's one
+        // attempt, so a stuck head row no longer blocks newer hand-offs to it.
+        if (this.now() - Date.parse(row.createdAt) > HAND_OFF_QUEUE_TIMEOUT_MS) {
+          row.state = "failed";
+          row.error = `Not delivered: the worker did not take the hand-off within ${Math.round(HAND_OFF_QUEUE_TIMEOUT_MS / 60_000)} minutes.`;
+          await this.save(row);
+          continue;
+        }
         const key = JSON.stringify({ ...row.target, session: undefined });
         if (attempted.has(key)) continue;
         attempted.add(key); await this.attempt(row);
