@@ -158,11 +158,23 @@ overrides:
   brace-expansion: ^5.0.12
   markdown-it: ^15.0.2
   linkify-it: ^6.1.0
+  # parse5 DoS via incorrect low-surrogate pairing, fixed in 8.1.1. Reached
+  # only through @vscode/vsce when packaging the VS Code extension. Same major,
+  # drop-in.
+  parse5: ^8.1.1
 
 # Advisories the `advisories` CI job accepts, each with its reason. Remove an
 # entry as soon as a patched version exists.
 auditConfig:
   ignoreGhsas:
+    # plist uncontrolled recursion in its binary parser (GHSA-rwwr-mcmf-whxp).
+    # Reached only through electron-builder (app-builder-lib, @electron/osx-sign,
+    # @electron/universal) when packaging the desktop app; `pnpm audit --prod`
+    # is clean. The only patched versions (>=5.0.1) are ESM-only, which
+    # electron-builder's CommonJS `require("plist")` cannot load, so an override
+    # is not adoptable until electron-builder updates its own dependency. The
+    # plists parsed are our own build outputs, not untrusted input.
+    - GHSA-rwwr-mcmf-whxp
     # picomatch ReDoS on repeated extglobs. Every published version is
     # affected (<= 4.0.7, no patched release as of 2026-11-17) and it is
     # reached only through build and test tools (vite, vitest,
