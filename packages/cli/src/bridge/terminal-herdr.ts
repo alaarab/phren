@@ -46,9 +46,25 @@ async function typableAgent(server: string, pane: string, forPrompt: boolean, ex
   if (typeof info.agent !== "string" || !info.agent) return false;
   if (forPrompt && !["idle", "working", "done"].includes(String(info.agent_status))) return false;
   const processes = object((await rpc(server, "pane.process_info", { pane_id: pane }).catch((): Json => ({}))).process_info);
-  // The shell in the foreground would run the text as a command.
-  if (!Number.isSafeInteger(processes.foreground_process_group_id) || processes.foreground_process_group_id === processes.shell_pid) return false;
-  return objects(processes.foreground_processes).some(p => typeof p.cmdline === "string" && agentFromCommand(p.cmdline) === info.agent);
+  return foregroundIsAgent(processes, info.agent);
+}
+
+/**
+ * Whether a pane's foreground program is `agent`, and so safe for the Hook to
+ * type into. The foreground process group must be a real pid and not the pane's
+ * shell (so text never runs as a shell command or lands in a bare prompt), and
+ * a foreground process must resolve to that same agent. Herdr 0.9.3 on Linux
+ * omits `cmdline` for a process started as a bare command (e.g. "claude"),
+ * returning only name and pid; we then match on the process name. Any other
+ * program (name resolves to no agent, or to a different one) is refused.
+ */
+export function foregroundIsAgent(processInfo: Json, agent: string): boolean {
+  const group = processInfo.foreground_process_group_id;
+  if (!Number.isSafeInteger(group) || group === processInfo.shell_pid) return false;
+  return objects(processInfo.foreground_processes).some(p => {
+    const command = text(p.cmdline) ?? text(p.name);
+    return command !== undefined && agentFromCommand(command) === agent;
+  });
 }
 
 /** The refusal `typableAgent` answers: an agent Herdr does not hold as named. */
