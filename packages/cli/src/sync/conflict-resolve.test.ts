@@ -71,6 +71,9 @@ describe("conflictStrategy", () => {
     expect(conflictStrategy("demo/review.md")).toBe("union");
     expect(conflictStrategy("demo/notes/2026-09-24.md")).toBe("notes");
     expect(conflictStrategy("demo/journal/2026-09-24-sam.md")).toBe("union");
+    // Unknown hand-written Markdown unions both sides rather than aborting.
+    expect(conflictStrategy("dreamcourse/lead-state.md")).toBe("union");
+    expect(conflictStrategy("demo/CLAUDE.md")).toBe("union");
     expect(conflictStrategy("demo/settings.yaml")).toBeNull();
   });
 });
@@ -298,31 +301,36 @@ describe("store sync conflict resolution with two clones and a bare remote", () 
   });
 
   it("reports a blocked merge once in the inbox and retries when the upstream conflict is resolved", async () => {
-    const { local, writer, commit } = fixture({ "demo/notes.md": "base\n" });
+    const { local, writer, commit } = fixture({ "demo/settings.yaml": "base\n" });
     const inbox = new OwnerInbox(async () => storeSyncInboxSources(local), runtimeFile(local, "owner-inbox.json"));
-    commit(local, { "demo/notes.md": "local\n" }, "local");
-    commit(writer, { "demo/notes.md": "remote\n", "demo/remote.md": "unrelated remote change\n" }, "remote");
+    commit(local, { "demo/settings.yaml": "local\n" }, "local");
+    commit(writer, { "demo/settings.yaml": "remote\n", "demo/remote.md": "unrelated remote change\n" }, "remote");
     const localHead = git(local, "rev-parse", "HEAD");
     git(writer, "push");
 
     const result = await pullAtSessionStart(local);
 
     expect(result.ok).toBe(false);
-    expect(result.error).toContain("demo/notes.md");
+    expect(result.error).toContain("demo/settings.yaml");
     expect(git(local, "rev-parse", "HEAD")).toBe(localHead);
     expect(git(local, "status", "--porcelain")).toBe("");
     expect(fs.existsSync(path.join(local, ".git", "MERGE_HEAD"))).toBe(false);
     const log = fs.readFileSync(runtimeFile(local, "background-sync.log"), "utf8");
-    expect(log).toMatch(/session-start-pull: failed Merge aborted; manual resolution is required for: .*demo\/notes\.md/);
+    expect(log).toMatch(/session-start-pull: failed Merge aborted; manual resolution is required for: .*demo\/settings\.yaml/);
     expect(log).toContain("(ahead 1, behind 1)");
-    expect((await storeSyncState("personal", local)).warning).toContain("Store sync stopped: 1 file conflicts (demo/notes.md)");
+    expect((await storeSyncState("personal", local)).warning).toContain("Store sync stopped: 1 file conflicts (demo/settings.yaml)");
     const first = (await inbox.run({})).items;
     expect(first).toMatchObject([{ kind: "blocked", live: true, title: expect.stringContaining("Store sync stopped: 1 file conflicts") }]);
 
     expect((await syncStore(local, { source: "hook-sync" })).status).toBe("conflict");
-    expect((await inbox.run({})).items).toEqual(first);
+    // The same row is still open (reported once), even as its ahead/behind
+    // counts settle into the title; a stale sync does not mint a second alert.
+    const second = (await inbox.run({})).items;
+    expect(second).toHaveLength(1);
+    expect(second[0].id).toBe(first[0].id);
+    expect(second[0].title).toContain("Store sync stopped: 1 file conflicts");
 
-    commit(writer, { "demo/notes.md": "local\n" }, "resolve the upstream conflict");
+    commit(writer, { "demo/settings.yaml": "local\n" }, "resolve the upstream conflict");
     git(writer, "push");
     expect((await syncStore(local, { source: "hook-sync" })).status).toBe("pushed");
     expect(read(local, "demo/remote.md")).toBe("unrelated remote change\n");

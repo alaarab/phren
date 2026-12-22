@@ -68,6 +68,38 @@ function conflicted(): string {
   return root;
 }
 
+/**
+ * A conflicting merge where a file git auto-merged cleanly is overwritten by a
+ * session afterward, so `git merge --abort` fails with "Entry ... not uptodate".
+ * conflict.md (both sides rewrote it) stays unmerged; clean.md (disjoint edits)
+ * auto-merges and is then dirtied.
+ */
+function abortBlocked(): string {
+  const root = repo();
+  const conflict = path.join(root, "conflict.md");
+  const clean = path.join(root, "clean.md");
+  const numbered = Array.from({ length: 40 }, (_, i) => `${i + 1}`).join("\n") + "\n";
+  fs.writeFileSync(conflict, "conflict-base\n");
+  fs.writeFileSync(clean, numbered);
+  git(root, "add", ".");
+  git(root, "commit", "-m", "add files");
+  git(root, "checkout", "--quiet", "-b", "feature");
+  fs.writeFileSync(conflict, "feature\n");
+  fs.writeFileSync(clean, numbered.replace(/^2$/m, "two-feature"));
+  git(root, "add", ".");
+  git(root, "commit", "-m", "feature");
+  git(root, "checkout", "--quiet", "main");
+  fs.writeFileSync(conflict, "main\n");
+  fs.writeFileSync(clean, numbered.replace(/^38$/m, "thirty-eight-main"));
+  git(root, "add", ".");
+  git(root, "commit", "-m", "main");
+  try { git(root, "merge", "--no-ff", "feature"); } catch { /* expected conflict */ }
+  // A session writes to the cleanly auto-merged file after the merge staged it.
+  fs.writeFileSync(clean, "session edit\n");
+  expect(fs.existsSync(path.join(root, ".git", "MERGE_HEAD"))).toBe(true);
+  return root;
+}
+
 function age(file: string, now: number, ms: number): void {
   const at = new Date(now - ms);
   fs.utimesSync(file, at, at);
@@ -110,6 +142,26 @@ describe("cleanupStore", () => {
     expect(fs.existsSync(path.join(root, ".git", "MERGE_HEAD"))).toBe(true);
     expect(git(root, "status", "--porcelain")).toContain("UU file.txt");
     expect(done.some((line) => line.includes("aborted"))).toBe(false);
+  });
+
+  it("finishes an abandoned merge it cannot abort, keeping local edits, and says so", async () => {
+    const now = Date.now();
+    const root = abortBlocked();
+    age(path.join(root, ".git", "MERGE_HEAD"), now, STALE_GIT_STATE_MS + 60_000);
+    age(path.join(root, ".git", "index"), now, STALE_GIT_STATE_MS + 60_000);
+    // `git merge --abort` fails here, so the merge is finished rather than left open.
+    expect(() => git(root, "merge", "--abort")).toThrow();
+
+    const done = await cleanupStore(root, run, { now });
+
+    expect(fs.existsSync(path.join(root, ".git", "MERGE_HEAD"))).toBe(false);
+    expect(git(root, "status", "--porcelain")).toBe("");
+    // The conflicting Markdown unions both sides; the session's edit survives.
+    const conflict = fs.readFileSync(path.join(root, "conflict.md"), "utf8");
+    expect(conflict).toContain("feature");
+    expect(conflict).toContain("main");
+    expect(fs.readFileSync(path.join(root, "clean.md"), "utf8").replace(/\r\n/g, "\n")).toBe("session edit\n");
+    expect(done.some((line) => line.includes("finished a merge") && line.includes("keeping local edits"))).toBe(true);
   });
 
   it("deletes only backup refs past the keep window", async () => {

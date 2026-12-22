@@ -34,7 +34,7 @@ export interface StoreMergeOptions {
 /** The staged diff, added lines only, for `storeAutoCommitBlocker`. */
 export const STAGED_DIFF = ["diff", "--cached", "--no-color", "--no-ext-diff", "-U0"];
 
-const SENSITIVE_STORE_PATHSPECS = [".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"];
+export const SENSITIVE_STORE_PATHSPECS = [".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"];
 
 async function commitLocalStoreWrites(cwd: string, git: RunStoreGit, message: string): Promise<{ committed: boolean; error?: string }> {
   const add = await git(cwd, ["add", "--sparse", "-A"]);
