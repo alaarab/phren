@@ -3,8 +3,8 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DispatchService, dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
-import { BACKGROUND_WAIT_MS, LAUNCH_GRACE_MS, DispatchReturns, hookWorkers, NOTICE_MS, noticeLine, observe, POLL_MS, REPLY_LIMIT, returnRow, WATCH_MS, workerStates, type WorkerReaders } from "./dispatch-returns.js";
+import { DispatchService, dispatchPhase, dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
+import { BACKGROUND_WAIT_MS, LAUNCH_GRACE_MS, DispatchReturns, hookWorkers, NOTICE_MS, noticeLine, observe, POLL_MS, REPLY_LIMIT, returnRow, WAITING_NOTICE_MS, WATCH_MS, workerStates, type WorkerReaders } from "./dispatch-returns.js";
 import { waitForDispatch } from "./dispatch-wait.js";
 import { repointDispatchOrigins } from "./dispatch.js";
 import { findPane } from "./herdr.js";
@@ -839,17 +839,39 @@ it("reads a parked Codex question and replies without an attached pane", async (
   } finally { owned.mockRestore(); parked.mockRestore(); answer.mockRestore(); }
 });
 
-it("names a long command once across stall clock resets", () => {
+it("shows a running command as a waiting row with no return, until the notice window", () => {
   const current = receipt();
-  const stalled = { state: "working", stalled: true, commandId: "call1", waitingFor: "gh run watch" };
-  observe(current, stalled, 301000);
-  expect(noticeLine([current])).toContain("waiting on gh run watch");
-  current.returned!.read = true;
-  observe(current, { state: "working" }, 302000);
-  observe(current, stalled, 603000);
-  expect(current.returned!.read).toBe(true);
-  observe(current, { ...stalled, commandId: "call2" }, 904000);
-  expect(current.returned!.read).toBe(false);
+  const stalled = { state: "working", stalled: true, commandId: "call1", waitingFor: "gh run watch", stallFor: 301 };
+  // A command the worker ran that is still going (here, waiting on CI) is a
+  // wait, not a stall: shown on the worker row, with no return and so no notice.
+  expect(observe(current, stalled, 301000)).toBe(true);
+  expect(current.returned).toBeUndefined();
+  expect(current.worker).toMatchObject({ state: "working", waitingFor: "gh run watch", waitingOn: "ci" });
+  expect(dispatchPhase(current)).toBe("waiting");
+  // A different command updates the row in place, still with no return.
+  expect(observe(current, { ...stalled, commandId: "call2", waitingFor: "pnpm build", stallFor: 601 }, 601000)).toBe(true);
+  expect(current.returned).toBeUndefined();
+  expect(current.worker).toMatchObject({ state: "working", waitingFor: "pnpm build" });
+  expect(dispatchPhase(current)).toBe("waiting");
+});
+
+it("returns a running command as a stall once it runs past the notice window", () => {
+  const current = receipt();
+  const past = Math.floor(WAITING_NOTICE_MS / 1000) + 5;
+  const stalled = { state: "working", stalled: true, commandId: "call1", waitingFor: "pnpm build",
+    stalledSince: new Date(0).toISOString(), stallFor: past };
+  // A build silent past the window may be wedged: it returns as a stall, once.
+  expect(observe(current, stalled, past * 1000)).toBe(true);
+  expect(returnRow(current)).toMatchObject({ state: "stalled", stalled: true, waitingFor: "pnpm build" });
+  expect(noticeLine([current])).toContain("pnpm build");
+});
+
+it("returns a stalled command with a real question as needs-you, not a silent wait", () => {
+  const current = receipt();
+  const asking = { state: "working", stalled: true, commandId: "call1", waitingFor: "approve deploy?",
+    questions: [{ title: "approve deploy?", options: ["yes", "no"] }], stallFor: 301 };
+  expect(observe(current, asking, 301000)).toBe(true);
+  expect(returnRow(current)).toMatchObject({ state: "needs-you", question: "approve deploy?" });
 });
 
 it("returns a stall once, then watches progress without claiming completion", () => {
