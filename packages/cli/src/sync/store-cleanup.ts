@@ -8,7 +8,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { runtimeDir } from "../phren-paths.js";
 import { gitOperationRecovery, inProgressGitOperation } from "./git-state.js";
-import { BACKUP_REF_PREFIX, type RunStoreGit } from "./store-merge.js";
+import { resolveStoreConflicts } from "./conflict-resolve.js";
+import { BACKUP_REF_PREFIX, SENSITIVE_STORE_PATHSPECS, type RunStoreGit } from "./store-merge.js";
 
 /** Git state untouched this long is abandoned: no Phren step holds a merge open for minutes. */
 export const STALE_GIT_STATE_MS = 60 * 60 * 1000;
@@ -37,6 +38,23 @@ function pidAlive(pid: number): boolean {
   catch (error: unknown) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
+/**
+ * Finish an abandoned merge that `git merge --abort` refused (worktree files
+ * written after the merge staged them). Resolve what conflict-resolve.ts can,
+ * stage the worktree so no local edit is lost, and commit the merge. Returns
+ * false when a conflict still needs a person or the commit fails, so the
+ * caller can say the merge is stuck rather than silently claim success.
+ */
+async function finishAbandonedMerge(store: string, git: RunStoreGit): Promise<boolean> {
+  try {
+    if (resolveStoreConflicts(store).unresolved.length > 0) return false;
+    if (!(await git(store, ["add", "--sparse", "-A"])).ok) return false;
+    await git(store, ["reset", "HEAD", "--", ...SENSITIVE_STORE_PATHSPECS]);
+    const commit = await git(store, ["-c", "commit.gpgsign=false", "commit", "--no-edit"]);
+    return commit.ok && inProgressGitOperation(store) !== "merge";
+  } catch { return false; }
+}
+
 /** Removes abandoned sync leftovers and says what it removed, one line each. */
 export async function cleanupStore(store: string, git: RunStoreGit, options: CleanupOptions = {}): Promise<string[]> {
   const now = options.now ?? Date.now();
@@ -56,8 +74,20 @@ export async function cleanupStore(store: string, git: RunStoreGit, options: Cle
     // The newest of the marker and the index: someone resolving by hand keeps touching the index.
     const ages = [ageMs(path.join(dir, marker), now), ageMs(path.join(dir, "index"), now)].filter((age): age is number => age !== undefined);
     if (ages.length && Math.min(...ages) > STALE_GIT_STATE_MS) {
+      const hours = Math.round(Math.min(...ages) / 3_600_000);
       const abort = gitOperationRecovery(operation).split(" ").slice(1);
-      if ((await git(store, abort)).ok) done.push(`aborted a ${operation} abandoned ${Math.round(Math.min(...ages) / 3_600_000)} hours ago`);
+      if ((await git(store, abort)).ok) done.push(`aborted a ${operation} abandoned ${hours} hours ago`);
+      else if (operation === "merge") {
+        // `git merge --abort` refuses with "Entry ... not uptodate" once a
+        // session has written to a file the merge staged. Leaving the merge
+        // open makes every later sync abort, so finish it instead of aborting:
+        // resolve what conflict-resolve.ts can, keep the local edits, commit.
+        // Report the outcome either way so the stuck state is never silent.
+        const finished = await finishAbandonedMerge(store, git);
+        done.push(finished
+          ? `finished a merge abandoned ${hours} hours ago that could not be aborted, keeping local edits`
+          : `a merge abandoned ${hours} hours ago could not be aborted or finished; resolve it by hand (git status in the store)`);
+      }
     }
   }
 

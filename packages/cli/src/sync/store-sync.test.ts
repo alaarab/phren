@@ -129,10 +129,10 @@ describe("syncStore with real Git clones", () => {
 
   it("clears abandoned merge state and old backups before syncing", async () => {
     const { macbook, mini } = stores();
-    writeFile(path.join(mini, "demo", "AGENTS.md"), "mini\n");
+    writeFile(path.join(mini, "demo", "settings.yaml"), "mini\n");
     commitAll(mini, "mini");
     git(mini, "push", "--quiet");
-    writeFile(path.join(macbook, "demo", "AGENTS.md"), "macbook\n");
+    writeFile(path.join(macbook, "demo", "settings.yaml"), "macbook\n");
     commitAll(macbook, "macbook");
     git(macbook, "fetch", "--quiet");
     expect(() => git(macbook, "merge", "origin/main")).toThrow();
@@ -142,11 +142,12 @@ describe("syncStore with real Git clones", () => {
     const outcome = await syncStore(macbook, { now: later, source: "test" });
     expect(outcome.cleaned.some((line) => line.startsWith("aborted a merge"))).toBe(true);
     expect(outcome.cleaned.some((line) => line.startsWith("deleted backup"))).toBe(true);
-    // A hand-written file both sides edited is a real conflict: named, not guessed.
+    // A hand-written file with no merge strategy both sides edited is a real
+    // conflict: named, not guessed.
     expect(outcome.status).toBe("conflict");
-    expect(outcome.detail).toContain("demo/AGENTS.md");
+    expect(outcome.detail).toContain("demo/settings.yaml");
     expect(fs.existsSync(path.join(macbook, ".git", "MERGE_HEAD"))).toBe(false);
-    expect(getRuntimeHealth(macbook).lastSync?.lastError).toContain("demo/AGENTS.md");
+    expect(getRuntimeHealth(macbook).lastSync?.lastError).toContain("demo/settings.yaml");
   });
 });
 

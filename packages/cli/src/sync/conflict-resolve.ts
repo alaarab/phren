@@ -40,6 +40,11 @@ export function conflictStrategy(relFile: string): Strategy {
   if (/^(?:[^/]+\/)?tasks\.md$/i.test(file)) return "retired-tasks";
   if (/(^|\/)notes\/[^/]+\.md$/i.test(file)) return "notes";
   if (/(^|\/)journal\/[^/]+\.md$/i.test(file)) return "union";
+  // Hand-written Markdown with no structured merge (a lead's lead-state.md both
+  // computers edit, a stray CLAUDE.md or AGENTS.md): keep both sides with a line
+  // union rather than let one file abort the whole sync. A union never loses
+  // either side's lines; at worst it duplicates a few for a person to tidy.
+  if (name.endsWith(".md")) return "union";
   return null;
 }
 

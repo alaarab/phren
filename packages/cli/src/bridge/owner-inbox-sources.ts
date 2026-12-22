@@ -1,7 +1,8 @@
 import { getRuntimeHealth } from "../governance/policy.js";
 import { getMachineName } from "../machine-identity.js";
 import { resolveAllStores } from "../store-registry.js";
-import { syncConflictSummary } from "../sync/outcome.js";
+import { formatCounts, syncConflictSummary } from "../sync/outcome.js";
+import type { SyncStatus } from "../governance/policy.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import { dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
 import { isLocalComputer } from "./dispatch-hosts.js";
@@ -36,8 +37,29 @@ export function isOwnerInboxPushSource(item: Pick<InboxItem, "kind" | "source" |
   }
 }
 
+/** A store that synced successfully this long ago (or not within it) is flagged. */
+export const INBOX_STALE_MS = 12 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The newest successful pull or push, or undefined when none has succeeded. */
+function lastSuccessfulSync(sync: SyncStatus | undefined): number | undefined {
+  const times = [sync?.lastSuccessfulPullAt, sync?.lastSuccessfulPushAt]
+    .map((at) => (at ? Date.parse(at) : NaN)).filter((at) => !Number.isNaN(at));
+  return times.length ? Math.max(...times) : undefined;
+}
+
+function storeSyncTitle(name: string, count: number | undefined, sinceMs: number | undefined, sync: SyncStatus | undefined): string {
+  const parts: string[] = [];
+  if (count) parts.push(syncConflictSummary(count));
+  if (sinceMs !== undefined && sinceMs > INBOX_STALE_MS) parts.push(`has not synced for ${Math.round(sinceMs / 3_600_000)} h`);
+  return `${parts.join("; ")} in ${name}${formatCounts(sync)}. Run phren doctor for the file list.`;
+}
+
 export function storeSyncInboxSources(primary: string, now = Date.now()): InboxSource[] {
   const sources: InboxSource[] = [];
+  // A day bucket in the dedupe key mints a fresh row (and so a fresh alert)
+  // once a day, so a problem that lasts does not go silent after the first.
+  const day = Math.floor(now / DAY_MS);
   for (const store of resolveAllStores(primary, { migrateAttachments: false })) {
     if (store.available === false) continue;
     const auth = storeSyncAuthFinding(store, now);
@@ -45,11 +67,18 @@ export function storeSyncInboxSources(primary: string, now = Date.now()): InboxS
       source: auth.id, kind: "blocked", computer: getMachineName(),
       title: clean(`${auth.title}. ${auth.fix}`),
     });
-    const count = getRuntimeHealth(store.path).lastSync?.conflictFiles?.length;
-    if (!count) continue;
+    const sync = getRuntimeHealth(store.path).lastSync;
+    const count = sync?.conflictFiles?.length;
+    // Only flag staleness once a store has synced at least once: a store that
+    // never has may be brand new or deliberately offline, and the auth row
+    // already covers a credential failure.
+    const successAt = lastSuccessfulSync(sync);
+    const sinceMs = successAt !== undefined ? now - successAt : undefined;
+    const stale = !auth && sinceMs !== undefined && sinceMs > INBOX_STALE_MS;
+    if (!count && !stale) continue;
     sources.push({
-      source: `store-sync:${store.id}`, kind: "blocked", computer: getMachineName(),
-      title: clean(`${syncConflictSummary(count)} in ${store.name}. Run phren doctor for the file list.`),
+      source: `store-sync:${store.id}:${day}`, kind: "blocked", computer: getMachineName(),
+      title: clean(storeSyncTitle(store.name, count, sinceMs, sync)),
     });
   }
   return sources;
