@@ -127,7 +127,9 @@ const receiptSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
     background: z.number().int().min(0).max(999).optional().describe("The most background tasks seen running while the worker was working."),
     waitingSince: timestamp.optional().describe("When the dispatching Hook first saw the worker's finished turn waiting on background tasks; bounds that wait."),
     waitingOn: z.enum(["ci", "background", "queue", "other"]).optional()
-      .describe("What the worker waits on: background work while its finished turn still runs, or what its waiting return named.") }).strict().optional()
+      .describe("What the worker waits on: background work while its finished turn still runs, or what its waiting return named."),
+    waitingFor: z.string().max(200).optional()
+      .describe("The command the worker's working turn is waiting on (a build, a render, a timer), shown on the row with no return until it runs past the notice window.") }).strict().optional()
     .describe("The worker pane's last observed state."),
   returned: z.object({
     state: z.enum(["done", "needs-you", "failed", "blocked", "stalled", "gone", "waiting"]), at: timestamp,

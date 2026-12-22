@@ -66,6 +66,12 @@ export const DRAFT_REASON = "stopped with unsent text in its input box";
  * server the worker left running. It is then reported done with the count
  * still running. */
 export const BACKGROUND_WAIT_MS = 2 * 60 * 60 * 1000;
+/** How long a worker may sit waiting on a command it is running (a build, a
+ * render, a timer) before that wait earns a return and a notice. Under it the
+ * worker is shown waiting on its row, with no return, so the owner is not
+ * alarmed by a long build; past it the wait returns as a stall, in case the
+ * command is wedged. A real question the agent asks is never held this long. */
+export const WAITING_NOTICE_MS = 60 * 60 * 1000;
 /** How old a shared Herdr snapshot may be when answering a peer. */
 const SNAPSHOT_AGE_MS = 5_000;
 
@@ -586,9 +592,18 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   // What the reply says the turn waits on: CI, background work or a queue —
   // not the owner, so it returns as waiting. An owner question beats it.
   const waitingFor = !failed && seen.completed && !question ? seen.waiting ?? compat : undefined;
+  // A working worker is "stalled" only because its screen and transcript have
+  // not changed. When that is because a command it ran is still going (a
+  // build, a render, a timer — `stalls.ts` reads the pending command from the
+  // transcript as `commandId`/`waitingFor`) it is waiting on that command, not
+  // stalled: shown waiting on its row with no return and no notice, until the
+  // command runs past WAITING_NOTICE_MS (then it returns as a stall, in case it
+  // is wedged). A real question the agent asks (`seen.questions`) is not held.
+  const commandRunning = seen.state === "working" && seen.stalled === true && !seen.questions
+    && !!seen.commandId && (seen.stallFor ?? 0) * 1_000 < WAITING_NOTICE_MS;
   let next: WorkerState;
   if (seen.state === "gone") next = "gone";
-  else if (seen.state === "working" && seen.stalled) next = seen.questions ? "needs-you" : "stalled";
+  else if (seen.state === "working" && seen.stalled) next = seen.questions ? "needs-you" : commandRunning ? "working" : "stalled";
   else if (seen.state === "working") next = "working";
   else if (seen.state === "blocked") next = "blocked";
   else if (failed) next = "failed";
@@ -620,13 +635,21 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   // Correct legacy waits in place so the same turn keeps its read and notice history.
   const legacyWait = next === "waiting" && sameTurn && returned?.state === "needs-you"
     && returned.question?.startsWith(WAIT_UNFINISHED_PREFIX) ? returned : undefined;
+  // A turn whose Stop or completed final exists but whose background work
+  // still runs, or a working turn waiting on a command it is running, is
+  // waiting on that work: said on the worker row (`waitingOn`, plus the
+  // command text in `waitingFor`), with no return.
+  const workingWait = next === "working" && seen.ended === true && !!seen.background ? "background"
+    : commandRunning ? waitingOn(seen.waitingFor ?? "") : undefined;
+  const workingWaitFor = commandRunning ? seen.waitingFor?.slice(0, 200) : undefined;
   // A redraw resets the stall clock without changing the command. Restore
   // the worker state but preserve the first notice and its read marker.
   const sameWait = seen.stalled && turn && sameTurn;
-  const repeated = seen.stalled && turn ? sameTurn && previous === next : reread || (previous === next && (draftSince ? repeatedDraft : !(turn && returned?.turn && !sameTurn)));
-  // A turn whose Stop or completed final exists but whose background work
-  // still runs is waiting on that work: said on the worker row, no return.
-  const workingWait = next === "working" && seen.ended === true && !!seen.background ? "background" : undefined;
+  const repeated = seen.stalled && turn
+    // A command wait shown on the row (next working, no return) settles while
+    // the state and the command text hold; a new command updates it in place.
+    ? (next === "working" ? previous === next && receipt.worker?.waitingFor === workingWaitFor : sameTurn && previous === next)
+    : reread || (previous === next && (draftSince ? repeatedDraft : !(turn && returned?.turn && !sameTurn)));
   if (repeated && !legacyWait) {
     if (receipt.worker && receipt.worker.sawWorking !== sawWorking) { receipt.worker.sawWorking = sawWorking; changed = true; }
     if (receipt.worker && background > (receipt.worker.background ?? 0)) { receipt.worker.background = background; changed = true; }
@@ -638,12 +661,17 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
       if (workingWait) receipt.worker.waitingOn = workingWait; else delete receipt.worker.waitingOn;
       changed = true;
     }
+    if (receipt.worker && next === "working" && receipt.worker.waitingFor !== workingWaitFor) {
+      if (workingWaitFor) receipt.worker.waitingFor = workingWaitFor; else delete receipt.worker.waitingFor;
+      changed = true;
+    }
     return changed;
   }
   receipt.worker = { state: next, since: at, checkedAt: at, sawWorking, ...(background ? { background } : {}),
     ...(next === "working" && waitingSince ? { waitingSince } : {}),
     ...(next === "waiting" && waitingFor ? { waitingOn: waitingOn(waitingFor) } : {}),
-    ...(workingWait ? { waitingOn: workingWait } : {}) };
+    ...(workingWait ? { waitingOn: workingWait } : {}),
+    ...(workingWaitFor ? { waitingFor: workingWaitFor } : {}) };
   if (legacyWait) {
     legacyWait.state = "waiting";
     legacyWait.waitingOn = waitingOn(waitingFor!);
