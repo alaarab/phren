@@ -1,7 +1,8 @@
 // The Projects grid: filtered project cards.
 import { el } from "../../dom.js";
 import { skeleton } from "../../shell/skeleton.js";
-import { age, clear } from "./data.js";
+import { age } from "./data.js";
+import { patchChildren } from "../refresh.js";
 import { countOf } from "../../text.js";
 
 export function createGrid(ctx) {
@@ -24,24 +25,21 @@ export function createGrid(ctx) {
     return rows;
   }
   function renderGrid() {
-    clear(body);
+    if (!state.visible) return;
     const rows = visibleProjects();
     const loading = onlineComputers().some((c) => state.loading.has(c.computer));
     const failures = [...state.failures.values()];
-    if (!rows.length && (loading || !state.data.size)) {
-      body.append(loading
-        ? skeleton({ count: 6, wrapClass: "pj-grid", itemClass: "pj-card", widths: ["40%", "22%", "92%", "68%"], label: "Reading projects\u2026" })
-        : el("div", "pj-empty", "No computers are online."));
-      return;
-    }
     if (!rows.length) {
-      body.append(el("div", "pj-empty", state.query.trim() ? "No matching projects." : "No projects yet. Add one from a computer."));
+      const waiting = loading || !state.data.size;
+      patchChildren(body, [waiting && loading
+        ? { key: "loading", node: skeleton({ count: 6, wrapClass: "pj-grid", itemClass: "pj-card", widths: ["40%", "22%", "92%", "68%"], label: "Reading projects\u2026" }) }
+        : { key: "empty", node: el("div", "pj-empty", waiting ? "No computers are online." : state.query.trim() ? "No matching projects." : "No projects yet. Add one from a computer.") }]);
       return;
     }
-    const grid = el("div", "pj-grid");
-    for (const project of rows) grid.append(projectCard(project));
-    body.append(grid);
-    for (const message of failures) body.append(el("div", "pj-error", message));
+    // Overview frames arrive on every agent change: only the cards that changed are swapped.
+    const live = patchChildren(body, [{ key: "grid", node: el("div", "pj-grid") },
+      ...failures.map((message) => ({ key: `failure:${message}`, node: el("div", "pj-error", message) }))]);
+    patchChildren(live.get("grid"), rows.map((project) => ({ key: `${project.computer}/${project.name}`, node: projectCard(project) })));
   }
 
   function projectCard(project) {

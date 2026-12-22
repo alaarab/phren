@@ -1,6 +1,7 @@
 import { compareUsage, exhausted, limitingWindow, resetLabel, usedPercent, windowText } from "./usage-windows.js";
 import { dayUTC } from "../time.js";
 import { countOf } from "../text.js";
+import { placeChildren } from "../dom.js";
 // The titlebar usage rings. The daemon's /api/usage has already merged every
 // computer's account reports; this draws one small ring per account (filled by
 // its tightest window) and opens a popover listing every account and window,
@@ -293,26 +294,43 @@ export function mountUsageRings(el) {
     }
   }
 
-  function render() {
-    row.replaceChildren();
-    const accounts = snapshot?.accounts ?? [];
-    el.classList.toggle("empty", accounts.length === 0);
-    const titles = accountTitles(accounts);
-    for (const account of accounts) {
+  // One button per account for as long as it is reported, so a poll never drops its focus or tooltip.
+  const rings = new Map(); // account id -> { button, used }
+  function ringFor(id) {
+    if (!rings.has(id)) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "usage-ring";
+      button.addEventListener("click", (ev) => { ev.stopPropagation(); if (pop.hidden) openPopover(button); else closePopover(); });
+      rings.set(id, { button, used: undefined });
+    }
+    return rings.get(id);
+  }
+
+  function render() {
+    const accounts = snapshot?.accounts ?? [];
+    el.classList.toggle("empty", accounts.length === 0);
+    const titles = accountTitles(accounts);
+    placeChildren(row, accounts.map((account) => {
+      const ring = ringFor(account.id);
+      const { button } = ring;
       const tight = limitingWindow(account);
       const out = exhausted(tight);
       const used = out ? 100 : usedPercent(tight);
-      button.append(drawRing(used));
-      if (account.stale) button.style.opacity = "0.4";
+      if (ring.used !== used) { ring.used = used; button.replaceChildren(drawRing(used)); }
+      button.style.opacity = account.stale ? "0.4" : "";
       const reset = tight?.resetsIn || Date.parse(tight?.resetsAt) > Date.now() ? resetLabel(tight) : "";
-      button.title = `${titles.get(account.id) ?? title(account)} · ${out ? "Exhausted" : used === null ? "no limit" : `${used}% used`}${reset ? `, ${reset}` : ""}`;
-      button.addEventListener("click", (ev) => { ev.stopPropagation(); if (pop.hidden) openPopover(button); else closePopover(); });
-      row.append(button);
+      const label = `${titles.get(account.id) ?? title(account)} · ${out ? "Exhausted" : used === null ? "no limit" : `${used}% used`}${reset ? `, ${reset}` : ""}`;
+      if (button.title !== label) button.title = label;
+      return button;
+    }));
+    for (const id of rings.keys()) if (!accounts.some((account) => account.id === id)) rings.delete(id);
+    if (!pop.hidden) {
+      const scroll = pop.scrollTop;
+      renderPopover();
+      positionPopover();
+      pop.scrollTop = scroll;
     }
-    if (!pop.hidden) { renderPopover(); positionPopover(); }
   }
 
   async function load() {

@@ -16,6 +16,7 @@ export function buildApprovals(page) {
 
   let controller = null;
   let closed = false;
+  const shown = new Map(); // computer -> its section, kept with its rules between visits
 
   function section(name) {
     const box = el("section", "approval-computer");
@@ -52,8 +53,13 @@ export function buildApprovals(page) {
       return;
     }
     refreshBtn.disabled = true;
-    const sections = online.map((c) => ({ c, ...section(c.computer) }));
-    for (const s of sections) s.body.append(el("div", "settings-inline-note", "Loading…"));
+    for (const name of [...shown.keys()]) if (!online.some((c) => c.computer === name)) shown.delete(name);
+    const sections = online.map((c) => {
+      const kept = shown.get(c.computer) ?? section(c.computer);
+      shown.set(c.computer, kept);
+      if (!kept.body.childElementCount) kept.body.append(el("div", "settings-inline-note", "Loading…"));
+      return { c, ...kept };
+    });
     list.replaceChildren(...sections.map((s) => s.box));
     let total = 0;
     await Promise.all(sections.map(async ({ c, body }) => {

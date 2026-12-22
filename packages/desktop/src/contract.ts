@@ -113,8 +113,9 @@ export interface HookResponse { status: number; headers: Record<string, string>;
  * Content-Type application/json when body is set. 60 s timeout. */
 export type HookRequest = (c: Computer, method: string, path: string, body?: unknown, signal?: AbortSignal) => Promise<HookResponse>;
 /** A `ws` WebSocket client over a fresh pipe (use the `createConnection` option
- * to return the pipe; url `ws://phren.local<path>`, perMessageDeflate:false). */
-export type HookWebSocket = (c: Computer, path: string) => Promise<import("ws").WebSocket>;
+ * to return the pipe; url `ws://phren.local<path>`, perMessageDeflate:false).
+ * `signal` abandons a connection that has not opened yet, freeing its channel. */
+export type HookWebSocket = (c: Computer, path: string, signal?: AbortSignal) => Promise<import("ws").WebSocket>;
 
 // ---------------------------------------------------------------- overview.ts
 /** Holds one `WS /v1/overview` per computer, reconnecting with jittered backoff
@@ -165,6 +166,9 @@ export type AttachTerminal = (c: Computer, server: string, cols: number, rows: n
  *        frames are terminal output text. */
 export interface DesktopServerOptions {
   port: number;
+  /** With `port` 0: the port to try before any free one. The UI's localStorage
+   * belongs to the origin, port included, so the app asks for the port it had. */
+  preferPort?: number;
   token: string;
   computers: Computer[];
   hub: OverviewHub;

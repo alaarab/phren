@@ -8,6 +8,7 @@ import { el } from "../dom.js";
 import { hookGet, hookPost } from "../api.js";
 import { store } from "../shell/store.js";
 import { countOf } from "../text.js";
+import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_HREF = "./sections/previews.css";
 const SERVERS_POLL_MS = 15_000;
@@ -107,7 +108,6 @@ export function mountPreviews(root) {
     servers: new Map(),    // computer -> { servers:[], error }
     simulators: new Map(), // computer -> { simulators:[], error }
     preview: null,         // the open preview { id, computer, port, url, ... }
-    timers: [],
   };
 
   function setError(text) {
@@ -117,36 +117,35 @@ export function mountPreviews(root) {
 
   // ---- data ------------------------------------------------------------
 
-  async function loadComputer(computer) {
-    await Promise.all([loadServers(computer), loadSimulators(computer)]);
-  }
-
-  async function loadServers(computer) {
+  // Each list lands as its computer answers; one read at a time per computer.
+  const loadServers = createReads(async (computer) => {
     try {
       const body = await hookGet(computer, "/v1/web-servers");
       state.servers.set(computer, { servers: Array.isArray(body.servers) ? body.servers : [], error: null });
     } catch (err) {
       state.servers.set(computer, { servers: state.servers.get(computer)?.servers ?? [], error: err });
     }
-  }
+    renderServers();
+  });
 
-  async function loadSimulators(computer) {
+  const loadSimulators = createReads(async (computer) => {
     try {
       const body = await hookGet(computer, "/v1/simulators");
       state.simulators.set(computer, { simulators: Array.isArray(body.simulators) ? body.simulators : [], error: null });
     } catch (err) {
       state.simulators.set(computer, { simulators: state.simulators.get(computer)?.simulators ?? [], error: err });
     }
-  }
+    renderSimulators();
+  });
 
   async function refreshLists() {
     const online = (store.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
     state.computers = online;
-    statusEl.textContent = online.length ? `${countOf(online.length, "computer")} online` : "No computers online";
+    setText(statusEl, online.length ? `${countOf(online.length, "computer")} online` : "No computers online");
     for (const computer of [...state.servers.keys()]) if (!online.includes(computer)) state.servers.delete(computer);
     for (const computer of [...state.simulators.keys()]) if (!online.includes(computer)) state.simulators.delete(computer);
-    await Promise.all(online.map(loadComputer));
     render();
+    await Promise.all([loadServers(online), loadSimulators(online)]);
   }
 
   // ---- preview ---------------------------------------------------------
@@ -193,23 +192,13 @@ export function mountPreviews(root) {
 
   // ---- mount lifecycle -------------------------------------------------
 
-  function startTimers() {
-    stopTimers();
-    state.timers.push(setInterval(() => { void refreshLists(); }, SERVERS_POLL_MS));
-    state.timers.push(setInterval(refreshScreenshots, SCREENSHOT_MS));
-  }
+  const listTimer = createPoll(refreshLists, SERVERS_POLL_MS);
+  const screenTimer = createPoll(refreshScreenshots, SCREENSHOT_MS);
 
-  function stopTimers() {
-    for (const timer of state.timers) clearInterval(timer);
-    state.timers = [];
-  }
-
+  /** Ask each simulator for a new screen, unless the last one is still coming: setting `src` again would drop it. */
   function refreshScreenshots() {
-    if (!state.visible) return;
     for (const img of simsEl.querySelectorAll("img[data-udid]")) {
-      const computer = img.dataset.computer;
-      const udid = img.dataset.udid;
-      img.src = screenshotUrl(computer, udid);
+      if (img.complete) img.src = screenshotUrl(img.dataset.computer, img.dataset.udid);
     }
   }
 
@@ -238,24 +227,23 @@ export function mountPreviews(root) {
   }
 
   function renderServers() {
-    serversEl.replaceChildren();
+    const nodes = [];
     let total = 0;
-    const computers = state.computers;
-    if (!computers.length) { serversEl.append(el("div", "pv-empty-row", "No computers online")); serversCount.textContent = ""; return; }
-    for (const computer of computers) {
+    if (!state.computers.length) nodes.push({ key: "none", node: el("div", "pv-empty-row", "No computers online") });
+    for (const computer of state.computers) {
       const entry = state.servers.get(computer);
       const servers = entry?.servers ?? [];
       total += servers.length;
-      serversEl.append(el("div", "pv-computer", computer));
-      if (entry?.error && !servers.length) {
-        serversEl.append(el("div", "pv-warn", entry.error?.message ?? String(entry.error)));
-        continue;
-      }
-      if (!servers.length) { serversEl.append(el("div", "pv-empty-row", "No web servers running")); continue; }
+      nodes.push({ key: `head:${computer}`, node: el("div", "pv-computer", computer) });
+      const note = (cls, text) => nodes.push({ key: `note:${computer}`, node: el("div", cls, text) });
+      if (!entry) note("pv-empty-row", "Loading\u2026");
+      else if (entry.error && !servers.length) note("pv-warn", entry.error?.message ?? String(entry.error));
+      else if (!servers.length) note("pv-empty-row", "No web servers running");
       const sorted = [...servers].sort((a, b) => Number(!serverName(a)) - Number(!serverName(b)) || a.port - b.port);
-      for (const server of sorted) serversEl.append(serverRow(computer, server));
+      for (const server of sorted) nodes.push({ key: `server:${computer}:${server.port}`, node: serverRow(computer, server) });
     }
-    serversCount.textContent = total ? String(total) : "";
+    patchChildren(serversEl, nodes);
+    setText(serversCount, total ? String(total) : "");
   }
 
   /** The page's own title, or "" when the Hook only knows a placeholder or an error page. */
@@ -279,19 +267,24 @@ export function mountPreviews(root) {
   }
 
   function renderSimulators() {
-    simsEl.replaceChildren();
+    const nodes = [];
     let total = 0;
-    if (!state.computers.length) { simsEl.append(el("div", "pv-empty-row", "No computers online")); simsCount.textContent = ""; return; }
+    if (!state.computers.length) nodes.push({ key: "none", node: el("div", "pv-empty-row", "No computers online") });
     for (const computer of state.computers) {
       const entry = state.simulators.get(computer);
       const simulators = entry?.simulators ?? [];
       total += simulators.length;
-      simsEl.append(el("div", "pv-computer", computer));
-      if (entry?.error) { simsEl.append(el("div", "pv-warn", entry.error?.message ?? String(entry.error))); continue; }
-      if (!simulators.length) { simsEl.append(el("div", "pv-empty-row", "No simulator is booted")); continue; }
-      for (const simulator of simulators) simsEl.append(simulatorRow(computer, simulator));
+      nodes.push({ key: `head:${computer}`, node: el("div", "pv-computer", computer) });
+      const note = (cls, text) => nodes.push({ key: `note:${computer}`, node: el("div", cls, text) });
+      if (!entry) note("pv-empty-row", "Loading\u2026");
+      else if (entry.error && !simulators.length) note("pv-warn", entry.error?.message ?? String(entry.error));
+      else if (!simulators.length) note("pv-empty-row", "No simulator is booted");
+      // A row stays while its simulator does, with the last screen and an open Apps menu.
+      for (const simulator of simulators) nodes.push({ key: `sim:${computer}:${simulator.udid}`, node: simulatorRow(computer, simulator) });
     }
-    simsCount.textContent = total ? String(total) : "";
+    patchChildren(simsEl, nodes);
+    for (const img of simsEl.querySelectorAll("img[data-udid]:not([src])")) img.src = screenshotUrl(img.dataset.computer, img.dataset.udid);
+    setText(simsCount, total ? String(total) : "");
   }
 
   function simulatorRow(computer, simulator) {
@@ -301,7 +294,6 @@ export function mountPreviews(root) {
     img.alt = simulator.name;
     img.dataset.computer = computer;
     img.dataset.udid = simulator.udid;
-    img.src = screenshotUrl(computer, simulator.udid);
     screen.append(img);
     row.append(screen);
     const main = el("div", "pv-row-main");
@@ -361,12 +353,15 @@ export function mountPreviews(root) {
     show() {
       state.visible = true;
       void refreshLists();
-      startTimers();
+      refreshScreenshots();
+      listTimer.start();
+      screenTimer.start();
     },
     hide() {
       state.visible = false;
-      stopTimers();
+      listTimer.stop();
+      screenTimer.stop();
     },
-    destroy() { stopTimers(); unsubscribe(); },
+    destroy() { listTimer.stop(); screenTimer.stop(); unsubscribe(); },
   };
 }

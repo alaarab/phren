@@ -5,6 +5,7 @@ import { el } from "../dom.js";
 // ask-first; pressing one confirms the action through the Hook.
 import { DISPATCH_LIST, hookGet, hookPost } from "../api.js";
 import { projectOf, sessions, store } from "../shell/store.js";
+import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "trains-css";
 const POLL_MS = 15_000;
@@ -119,6 +120,7 @@ export function mountTrains(container) {
     selected: null,
     confirm: null,           // { key, action, project, computer, status, note }
     visible: false,
+    settled: false,          // every computer has answered (or failed) at least once
     error: "",
   };
 
@@ -127,26 +129,35 @@ export function mountTrains(container) {
 
   // ---- data -----------------------------------------------------------
 
-  async function loadReturns(computer) {
-    const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST).catch(() => null);
-    state.returns.set(computer, Array.isArray(body?.dispatches) ? body.dispatches : []);
-  }
+  // Reads go to every computer at once and each lands as it answers, one at a time per computer and
+  // route. A failed read keeps the last answer; only a Hook without the route (404) has none.
+  const reader = (read) => createReads(async (computer) => { await read(computer); render(); });
 
-  async function loadAuthority(computer) {
+  const loadReturns = reader(async (computer) => {
+    try {
+      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST);
+      state.returns.set(computer, Array.isArray(body?.dispatches) ? body.dispatches : []);
+    } catch (err) { if (err?.status === 404) state.returns.delete(computer); }
+  });
+
+  const loadAuthority = reader(async (computer) => {
     try {
       const body = await hookGet(computer, "/v1/authority");
       const list = Array.isArray(body?.projects) ? body.projects : [];
       state.authority.set(computer, { source: body?.source, list, byProject: new Map(list.map((p) => [p.project, p])) });
-    } catch { state.authority.delete(computer); }
-  }
+    } catch (err) { if (err?.status === 404) state.authority.delete(computer); }
+  });
 
-  async function loadIntegrator(computer) {
-    const body = await hookGet(computer, "/v1/conductor/integrator").catch(() => null);
-    state.integrators.set(computer, body?.integrator ?? null);
-  }
+  const loadIntegrator = reader(async (computer) => {
+    try {
+      const body = await hookGet(computer, "/v1/conductor/integrator");
+      state.integrators.set(computer, body?.integrator ?? null);
+    } catch (err) { if (err?.status === 404) state.integrators.set(computer, null); }
+  });
 
-  async function loadPull(computer, project, target) {
-    const key = `${computer}\u0000${project}`;
+  const pullTargets = new Map(); // computer + project -> { computer, target }, from the latest overview
+  const readPulls = reader(async (key) => {
+    const { computer, target } = pullTargets.get(key);
     try {
       const body = await hookPost(computer, "/v1/git/pulls", { target });
       state.pulls.set(key, {
@@ -155,32 +166,30 @@ export function mountTrains(container) {
         current: body?.current ?? null, error: "",
       });
     } catch (err) {
-      state.pulls.set(key, { available: false, pulls: [], current: null, error: err?.message || String(err) });
+      const last = state.pulls.get(key);
+      if (last?.available) last.error = err?.message || String(err);
+      else state.pulls.set(key, { available: false, pulls: [], current: null, error: err?.message || String(err) });
     }
-  }
+  });
 
-  async function loadPulls() {
-    const seen = new Set();
-    const jobs = [];
+  function loadPulls() {
+    const keys = new Set();
     for (const row of sessions()) {
       if (!isOnline(row.computer)) continue;
       const project = projectOf(row.child);
       const key = `${row.computer}\u0000${project}`;
-      if (!project || seen.has(key)) continue;
-      seen.add(key);
-      jobs.push(loadPull(row.computer, project, row.child.target));
+      if (!project || keys.has(key)) continue;
+      keys.add(key);
+      pullTargets.set(key, { computer: row.computer, target: row.child.target });
     }
-    await Promise.all(jobs);
+    return readPulls([...keys]);
   }
 
   async function poll() {
     const computers = onlineComputers();
-    await Promise.all([
-      ...computers.map(loadReturns),
-      ...computers.map(loadAuthority),
-      ...computers.map(loadIntegrator),
-      loadPulls(),
-    ]);
+    render();
+    await Promise.all([loadReturns(computers), loadAuthority(computers), loadIntegrator(computers), loadPulls()]);
+    if (computers.length) state.settled = true;
     render();
   }
 
@@ -232,6 +241,7 @@ export function mountTrains(container) {
     };
 
     for (const [computer, list] of state.returns) {
+      if (!isOnline(computer)) continue;
       for (const receipt of list) {
         const prs = receipt.returned?.prs;
         if (!Array.isArray(prs) || !prs.length) continue;
@@ -334,16 +344,15 @@ export function mountTrains(container) {
   }
 
   function renderRepos() {
-    reposEl.replaceChildren();
     if (!repos.length) {
       const text = !onlineComputers().length ? "No computer online."
-        : state.error || "No open pull requests waiting.";
-      reposEl.append(el("div", "trains-empty", text));
+        : state.error || (state.settled ? "No open pull requests waiting." : "Loading\u2026");
+      patchChildren(reposEl, [{ key: "empty", node: el("div", "trains-empty", text) }]);
       return;
     }
     const head = el("div", "trains-group");
     head.append(el("span", "trains-group-label", "Repositories"), el("span", "trains-group-count", String(repos.length)));
-    reposEl.append(head, ...repos.map(repoRow));
+    patchChildren(reposEl, [{ key: "head", node: head }, ...repos.map((group) => ({ key: `repo:${group.key}`, node: repoRow(group) }))]);
   }
 
   function prRow(group, pr) {
@@ -395,9 +404,11 @@ export function mountTrains(container) {
   }
 
   function renderDetail() {
-    detailEl.replaceChildren();
     const group = repos.find((g) => g.key === state.selected) ?? null;
-    if (!group) { detailEl.append(el("div", "trains-empty", "Select a repository.")); return; }
+    if (!group) {
+      patchChildren(detailEl, [{ key: "empty", node: el("div", "trains-empty", "Select a repository.") }]);
+      return;
+    }
 
     const head = el("div", "trains-head");
     const top = el("div", "trains-head-top");
@@ -409,27 +420,24 @@ export function mountTrains(container) {
     meta.append(el("span", "trains-meta-label", "integrator"), el("span", "trains-integrator", integratorLabel(group)));
     head.append(meta);
     head.append(authorityLine(group));
-    detailEl.append(head);
 
     const section = el("section");
     const label = el("h3", "trains-section-label");
     label.append(document.createTextNode("Pull requests"), el("span", "trains-section-count", String(group.prs.size)));
-    section.append(label);
     const prs = [...group.prs.values()].sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
-    if (!prs.length) section.append(el("div", "trains-note", "No open pull requests for this repository."));
-    else {
-      const list = el("div", "trains-prs");
-      for (const pr of prs) list.append(prRow(group, pr));
-      section.append(list);
-    }
-    detailEl.append(section);
+    const live = patchChildren(detailEl, [{ key: `head:${group.key}`, node: head }, { key: `prs:${group.key}`, node: section }]);
+    const body = patchChildren(live.get(`prs:${group.key}`), [{ key: "label", node: label }, prs.length
+      ? { key: "list", node: el("div", "trains-prs") }
+      : { key: "none", node: el("div", "trains-note", "No open pull requests for this repository.") }]);
+    // A row carries its own confirmation, so it is redrawn when that changes and left alone otherwise.
+    if (prs.length) patchChildren(body.get("list"), prs.map((pr) => ({ key: pr.key, node: prRow(group, pr), data: group.authority?.project ?? group.project })));
   }
 
   function render() {
     repos = buildRepos();
     if (!repos.some((g) => g.key === state.selected)) { state.selected = repos[0]?.key ?? null; state.confirm = null; }
-    subEl.textContent = onlineComputers().length
-      ? `${repos.length} repositor${repos.length === 1 ? "y" : "ies"}` : "No computer online";
+    setText(subEl, onlineComputers().length
+      ? `${repos.length} repositor${repos.length === 1 ? "y" : "ies"}` : "No computer online");
     renderRepos();
     renderDetail();
   }
@@ -491,9 +499,7 @@ export function mountTrains(container) {
 
   // ---- wiring ---------------------------------------------------------
 
-  let timer = null;
-  function startPoll() { if (!timer) timer = setInterval(() => { void poll(); }, POLL_MS); }
-  function stopPoll() { if (timer) { clearInterval(timer); timer = null; } }
+  const timer = createPoll(poll, POLL_MS);
 
   // Overview frames arrive on every agent change; only a computer coming or going
   // needs a poll ahead of the timer.
@@ -506,8 +512,8 @@ export function mountTrains(container) {
   });
 
   return {
-    show() { state.visible = true; startPoll(); void poll(); },
-    hide() { state.visible = false; stopPoll(); },
-    destroy() { stopPoll(); unsubscribe(); },
+    show() { state.visible = true; timer.start(); void poll(); },
+    hide() { state.visible = false; timer.stop(); },
+    destroy() { timer.stop(); unsubscribe(); },
   };
 }

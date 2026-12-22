@@ -760,13 +760,6 @@ export function mountAgents(root) {
   }
   store.subscribe((merged) => {
     renderSidebar(sidebarEl, merged, handlers);
-    // Compact rows show only the ring, so carry the title onto the row for hover.
-    for (const row of sidebarEl.querySelectorAll(".sb-row")) {
-      row.title = row.querySelector(".sb-title")?.textContent || row.querySelector(".sb-project")?.textContent || "";
-    }
-    for (const row of sidebarEl.querySelectorAll(".sb-computer-row")) {
-      row.title = row.querySelector(".sb-cname")?.textContent || "";
-    }
     if (pendingLayout) {
       const states = new Map((merged.computers ?? []).map((c) => [c.computer, c.state]));
       const waiting = [...savedComputers(pendingLayout)].some((name) => states.has(name) && states.get(name) === "connecting");
@@ -793,6 +786,8 @@ export function mountAgents(root) {
   });
 
   return {
+    /** Back on screen: read the pull request numbers that went stale while it was hidden. */
+    show() { if (store.merged) renderSidebar(sidebarEl, store.merged, handlers); },
     openPane(computer, target) {
       return tabs.open(consoleDoc(computer, target.server, target.pane));
     },

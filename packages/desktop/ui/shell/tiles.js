@@ -6,6 +6,7 @@
 // The API mirrors shell/tabs.js (open, activate, close, step, setTitle, has,
 // active, activeHandle, list), so a section can switch from tabs to tiles.
 import { createTabs } from "./tabs.js";
+import { placeChildren } from "../dom.js";
 import { closeTargets, keptNotice, planClose, tabMenuItems } from "./tab-close.js";
 import { openTabMenu } from "./tab-menu.js";
 
@@ -106,7 +107,7 @@ export function createTiles(rootEl, { onActivate, onBlank, onEmpty, onClose, req
   function render() {
     const place = (node) => {
       if (node.kind === "leaf") return node.el;
-      node.el.replaceChildren(place(node.a), node.gutter, place(node.b));
+      placeChildren(node.el, [place(node.a), node.gutter, place(node.b)]);
       node.a.el.style.flex = `${node.ratio} 1 0`;
       node.b.el.style.flex = `${1 - node.ratio} 1 0`;
       return node.el;
@@ -114,7 +115,8 @@ export function createTiles(rootEl, { onActivate, onBlank, onEmpty, onClose, req
     if (!root) { root = makeLeaf(); focused = root; }
     // A node's el may move; keep inline flex only where a parent split sets it.
     for (const l of leaves()) if (l === root) l.el.style.flex = "";
-    rootEl.replaceChildren(place(root));
+    // Zoom and resize leave the tree as it is: a tile taken out and put back would lose its focus and scroll.
+    placeChildren(rootEl, [place(root)]);
     if (root.kind === "split") root.el.style.flex = "";
     for (const l of leaves()) l.el.classList.toggle("tile-focused", l === focused && leaves().length > 1);
     rootEl.classList.toggle("tiles-zoomed", zoomed);

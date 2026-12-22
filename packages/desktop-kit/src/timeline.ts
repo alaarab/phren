@@ -19,14 +19,18 @@ type GraphemeSegmenter = { segment(input: string): Iterable<{ segment: string }>
 type SegmenterConstructor = new (locale?: string, options?: { granularity: "grapheme" }) => GraphemeSegmenter;
 const SegmenterClass = (Intl as unknown as { Segmenter?: SegmenterConstructor }).Segmenter;
 
-/** Extended grapheme clusters (Swift Characters); code points where Intl is absent. */
-function graphemeClusters(text: string): string[] {
+let segmenter: GraphemeSegmenter | undefined;
+
+/** Extended grapheme clusters (Swift Characters), at most `limit` of them; code points where Intl is absent. */
+function graphemeClusters(text: string, limit = Number.POSITIVE_INFINITY): string[] {
+  const out: string[] = [];
   if (SegmenterClass !== undefined) {
-    const out: string[] = [];
-    for (const part of new SegmenterClass(undefined, { granularity: "grapheme" }).segment(text)) out.push(part.segment);
-    return out;
+    segmenter ??= new SegmenterClass(undefined, { granularity: "grapheme" });
+    for (const part of segmenter.segment(text)) { out.push(part.segment); if (out.length >= limit) break; }
+  } else {
+    for (const point of text) { out.push(point); if (out.length >= limit) break; }
   }
-  return Array.from(text);
+  return out;
 }
 
 /** The owner's own words without talk mode's marker. */
@@ -51,15 +55,22 @@ export const ElapsedTime = {
 // --- Presentation caches ----------------------------------------------------------------------
 
 const presentations = new Map<string, ToolPresentation>();
+// First by message object: a chat with more calls than the content cache holds would
+// otherwise clear it on every pass and decode every call again.
+const messagePresentations = new WeakMap<TranscriptMessage, ToolPresentation>();
 /** Decoded presentations per message content, shared by every row. */
 export const ToolPresentationCache = {
   value(message: TranscriptMessage): ToolPresentation {
+    const known = messagePresentations.get(message);
+    if (known !== undefined) return known;
     const key = renderKey(message);
-    const cached = presentations.get(key);
-    if (cached !== undefined) return cached;
-    const value = ToolPresentation.of(message.title ?? "Tool", message.text);
-    if (presentations.size >= 500) presentations.clear();
-    presentations.set(key, value);
+    let value = presentations.get(key);
+    if (value === undefined) {
+      value = ToolPresentation.of(message.title ?? "Tool", message.text);
+      if (presentations.size >= 500) presentations.clear();
+      presentations.set(key, value);
+    }
+    messagePresentations.set(message, value);
     return value;
   },
 };
@@ -374,8 +385,8 @@ export class ToolOutputPreview {
   readonly truncated: boolean;
 
   constructor(output: string, lines = 6, characters = 640) {
-    const graphemes = graphemeClusters(output);
-    const bounded = graphemes.slice(0, characters + 1);
+    // Only as much as the preview needs: a long output is previewed on every transcript change.
+    const bounded = graphemeClusters(output, characters + 1);
     const prefix = bounded.slice(0, characters).join("");
     const split = prefix.split(/\r\n|[\n\r\u000B\u000C\u0085\u2028\u2029]/);
     this.truncated = bounded.length > characters || split.length > lines;
@@ -910,6 +921,9 @@ interface ChatMessageKey {
   call: string | null;
 }
 
+// A message's own label, so a new row does not re-read every reply above it.
+const messageLabels = new WeakMap<TranscriptMessage, string>();
+
 /**
  * Work tied to transcript changes, never to scrolling or connection ticks. The
  * model runs this off the main thread; `update` returns early when nothing that
@@ -1036,19 +1050,23 @@ export class ChatTranscriptPreparation {
       const summary = new ChatToolSummary(entry.messages);
       return `${summary.title}, ${summary.count} ${summary.count === 1 ? "operation" : "operations"}`;
     }
-    if (first !== undefined) {
-      if (first.localCommand !== null) {
-        return first.localCommand.kind === "output" ? `Command output: ${first.localCommand.text}` : `Command: ${first.localCommand.text}`;
-      }
-      if (first.isNarration) return `Thinking: ${new ToolOutputPreview(first.text, 4, 400).text}`;
-      if (first.isHookContext) return `phren context: ${new ToolOutputPreview(first.text, 2, 200).text}`;
-      if (first.isScheduled) return "Scheduled check";
-      const role = first.role === "user" ? "Your message" : "Agent reply";
-      const text = first.role === "user" ? VoiceMarker.hidden(first.text) : first.text;
-      const body = new ToolOutputPreview(text, 40, 6_000).text;
-      return body.length === 0 ? role : `${role}: ${body}`;
+    if (first === undefined) return "";
+    let label = messageLabels.get(first);
+    if (label === undefined) { label = ChatTranscriptPreparation.messageLabel(first); messageLabels.set(first, label); }
+    return label;
+  }
+
+  private static messageLabel(first: TranscriptMessage): string {
+    if (first.localCommand !== null) {
+      return first.localCommand.kind === "output" ? `Command output: ${first.localCommand.text}` : `Command: ${first.localCommand.text}`;
     }
-    return "";
+    if (first.isNarration) return `Thinking: ${new ToolOutputPreview(first.text, 4, 400).text}`;
+    if (first.isHookContext) return `phren context: ${new ToolOutputPreview(first.text, 2, 200).text}`;
+    if (first.isScheduled) return "Scheduled check";
+    const role = first.role === "user" ? "Your message" : "Agent reply";
+    const text = first.role === "user" ? VoiceMarker.hidden(first.text) : first.text;
+    const body = new ToolOutputPreview(text, 40, 6_000).text;
+    return body.length === 0 ? role : `${role}: ${body}`;
   }
 
   /** Places each turn's activity line and changes row, then the pending echoes and the live line. */

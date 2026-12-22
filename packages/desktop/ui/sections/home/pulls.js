@@ -1,5 +1,5 @@
 import { el } from "../../dom.js";
-import { rowShell, age } from "./rows.js";
+import { rowShell, age, rowCache, setText } from "./rows.js";
 import { checksWord, hostTerms, pullStanding } from "../../git-review.js";
 import { createPullsFeed } from "../../shell/project-pulls.js";
 import { countOf } from "../../text.js";
@@ -100,9 +100,10 @@ export function createPulls({ block, computers, openProject, isVisible, active, 
   }
   function paintFoot(text) {
     const { node, note, refresh } = foot();
-    note.textContent = text;
-    refresh.disabled = feed.busy();
-    refresh.textContent = feed.busy() ? "Refreshing\u2026" : "Refresh";
+    setText(note, text);
+    const busy = feed.busy();
+    if (refresh.disabled !== busy) refresh.disabled = busy;
+    setText(refresh, busy ? "Refreshing\u2026" : "Refresh");
     return node;
   }
 
@@ -131,31 +132,37 @@ export function createPulls({ block, computers, openProject, isVisible, active, 
     return shell.button;
   }
 
+  const cache = rowCache();
   function render() {
     const scope = block("pulls");
     if (!scope) return;
     const rows = inboxRows(result.pulls);
     const words = inboxWords(rows.length ? rows : [{ terms: hostTerms(null) }]);
     const loadingOnly = result.loading && !rows.length;
-    scope.hidden = !(rows.length || loadingOnly || result.failed);
-    scope.querySelector(".pulls-title").textContent = capital(rows.length ? words.plural : "pull requests");
-    scope.querySelector(".count").textContent = rows.length ? String(rows.length) : "";
+    const hidden = !(rows.length || loadingOnly || result.failed);
+    if (scope.hidden !== hidden) scope.hidden = hidden;
+    setText(scope.querySelector(".pulls-title"), capital(rows.length ? words.plural : "pull requests"));
+    setText(scope.querySelector(".count"), rows.length ? String(rows.length) : "");
     const list = scope.querySelector(".home-list");
     if (!rows.length) {
-      list.replaceChildren(...(result.failed ? [el("div", "home-empty danger", "Could not read pull requests from your computers."), paintFoot("")] : [el("div", "home-empty", "Reading pull requests\u2026")]));
+      const note = (text, tone = "") => cache.get("note", text, () => el("div", `home-empty${tone}`, text));
+      cache.place(list, result.failed ? [note("Could not read pull requests from your computers.", " danger"), paintFoot("")] : [note("Reading pull requests\u2026")]);
       return;
     }
     const shown = expanded ? rows : rows.slice(0, PULLS_SHOWN);
-    const nodes = shown.map(row);
+    const nodes = shown.map((item) => cache.get(item.key, JSON.stringify([{ ...item, at: 0 }, age(item.updated)]), () => row(item)));
     if (rows.length > PULLS_SHOWN) {
-      const more = el("button", "home-more", expanded ? "Show fewer" : `Show all ${rows.length} ${words.short}`);
-      more.type = "button";
-      more.addEventListener("click", () => { expanded = !expanded; render(); });
-      nodes.push(more);
+      const text = expanded ? "Show fewer" : `Show all ${rows.length} ${words.short}`;
+      nodes.push(cache.get("more", text, () => {
+        const more = el("button", "home-more", text);
+        more.type = "button";
+        more.addEventListener("click", () => { expanded = !expanded; render(); });
+        return more;
+      }));
     }
     const lost = [result.unread ? countOf(result.unread, "project") : "", result.unreadComputers ? countOf(result.unreadComputers, "computer") : ""].filter(Boolean).join(" and ");
     nodes.push(paintFoot(lost ? `Couldn\u2019t read ${lost}` : ""));
-    list.replaceChildren(...nodes);
+    cache.place(list, nodes);
   }
 
   function schedule() {

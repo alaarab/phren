@@ -24,29 +24,34 @@ function watchApproval(row) {
     let frame;
     try { frame = JSON.parse(event.data); } catch { return; }
     const approval = frame?.agentStatus?.pendingApproval;
-    if (approval?.actionId) pending.set(row.key, { actionId: String(approval.actionId), summary: summaryOf(approval) });
-    else pending.delete(row.key);
+    const known = pending.get(row.key);
+    if (approval?.actionId) {
+      const next = { actionId: String(approval.actionId), summary: summaryOf(approval) };
+      if (known?.actionId === next.actionId && known.summary === next.summary) return; // the status stream repeats itself
+      pending.set(row.key, next);
+    } else if (!pending.delete(row.key)) return;
     emit();
   });
   ws.addEventListener("close", () => {
     if (watchers.get(row.key) !== ws) return;
     watchers.delete(row.key);
-    pending.delete(row.key);
-    emit();
+    if (pending.delete(row.key)) emit();
   });
   return ws;
 }
 
 function syncWatchers(value) {
   const wanted = new Map(needsYou(value).filter((row) => row.child.approvalPending && row.child.target).map((row) => [row.key, row]));
+  let changed = false;
   for (const [key, ws] of watchers) {
     if (wanted.has(key)) continue;
     watchers.delete(key);
-    pending.delete(key);
+    if (pending.delete(key)) changed = true;
     try { ws.close(); } catch { /* already closing */ }
   }
   for (const [key, row] of wanted) if (!watchers.has(key)) watchers.set(key, watchApproval(row));
-  emit();
+  // Listeners follow the overview themselves: tell them only when an approval went away.
+  if (changed) emit();
 }
 
 export const approvals = {

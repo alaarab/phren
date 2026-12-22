@@ -1,5 +1,7 @@
 // Settings › Computers: each linked computer's health, resources, peers, activity and files, and linking.
+import { placeChildren } from "../../dom.js";
 import { store } from "../../shell/store.js";
+import { patchChildren, setText } from "../refresh.js";
 import { hookGet, hookPost } from "../../api.js";
 import { hookDrift, updateCommand } from "../../shell/hook-drift.js";
 import { formatGitWrites } from "./git-writes.js";
@@ -32,9 +34,10 @@ export function buildComputers(page) {
 
   const cards = new Map();
   function render() {
-    if (closed) return;
+    // Hidden, nothing is drawn; showing the page draws and reads again.
+    if (closed || page.closest("[hidden]")) return;
     const computers = store.merged?.computers ?? [];
-    count.textContent = computers.length ? String(computers.length) : "";
+    setText(count, computers.length ? String(computers.length) : "");
     if (!computers.length) {
       list.replaceChildren(el("div", "settings-empty", "No computers linked."));
       for (const card of cards.values()) card.cancelHealth();
@@ -49,13 +52,14 @@ export function buildComputers(page) {
       if (!card) {
         card = computerCard(c, meta, render);
         cards.set(c.computer, card);
-        if (!page.closest("[hidden]")) card.loadHealth(false);
+        card.loadHealth(false);
       }
       card.update(c);
       ordered.push(card.el);
     }
     for (const [name, card] of cards) if (!seen.has(name)) { card.cancelHealth(); card.el.remove(); cards.delete(name); }
-    list.replaceChildren(...ordered);
+    // Overview frames arrive on every agent change: a card that stays where it is keeps its focus and scroll.
+    placeChildren(list, ordered);
   }
 
   linkBtn.addEventListener("click", async () => {
@@ -83,8 +87,9 @@ export function buildComputers(page) {
 
   const unsubscribe = store.subscribe(render);
   const refresh = () => {
+    const known = [...cards.values()]; // a card drawn now starts its own read
     render();
-    for (const card of cards.values()) card.loadHealth(true);
+    for (const card of known) card.loadHealth(true);
   };
   refresh.hide = () => { for (const card of cards.values()) card.cancelHealth(); };
   refresh.close = () => { closed = true; refresh.hide(); unsubscribe(); };
@@ -165,7 +170,8 @@ function mountSharedFiles(root, computer) {
   root.append(head, list);
 
   async function load() {
-    list.replaceChildren(el("div", "settings-inline-note", "Loading\u2026"));
+    // Read again, the files on screen stay until the new list is here.
+    if (!list.childElementCount) list.append(el("div", "settings-inline-note", "Loading\u2026"));
     try {
       const body = await hookGet(computer, "/v1/files");
       render(Array.isArray(body.files) ? body.files : []);
@@ -296,16 +302,16 @@ function computerCard(initial, meta, rerender) {
   function update(c) {
     const info = meta.get(c.computer) ?? {};
     dot.className = `settings-dot state-${c.state}`;
-    stateText.textContent = c.error && c.state !== "online" ? `${c.state}: ${c.error}` : c.state;
+    setText(stateText, c.error && c.state !== "online" ? `${c.state}: ${c.error}` : c.state);
     const v = store.version(c.computer);
     // Older than the newest Hook this desktop sees: say so, with the command in the tooltip.
     const drift = hookDrift(store.merged?.computers ?? []);
     const behind = drift.behind.has(c.computer);
-    version.textContent = v ? `v${v}${behind ? ` · update to ${drift.newest}` : ""}` : "";
+    setText(version, v ? `v${v}${behind ? ` · update to ${drift.newest}` : ""}` : "");
     version.classList.toggle("behind", behind);
     version.title = behind ? updateCommand(drift.newest) : "";
     version.hidden = !v;
-    addrText.textContent = info.wsl ? `wsl.exe -d ${info.wsl}` : info.address ? `${info.username ? info.username + "@" : ""}${info.address}${info.port && Number(info.port) !== 22 ? ":" + info.port : ""}` : (info.local ? "local socket" : "");
+    setText(addrText, info.wsl ? `wsl.exe -d ${info.wsl}` : info.address ? `${info.username ? info.username + "@" : ""}${info.address}${info.port && Number(info.port) !== 22 ? ":" + info.port : ""}` : (info.local ? "local socket" : ""));
     store.capabilities(c.computer).then((caps) => {
       const n = Object.values(caps ?? {}).filter(Boolean).length;
       toggle.title = n ? `${n} Hook capabilities` : "";
@@ -455,10 +461,14 @@ function computerCard(initial, meta, rerender) {
   }
 
   function renderResources() {
-    resources.replaceChildren(el("div", "comp-section-label", "Resources"));
-    if (state.resourcesError && !state.resources) { resources.append(el("div", "settings-error", state.resourcesError)); return; }
-    if (!state.resources) { resources.append(el("div", "settings-note", "Waiting for this computer's first reading…")); return; }
-    resources.append(resourceCard(state.resources));
+    const body = state.resources ? resourceCard(state.resources)
+      : state.resourcesError ? el("div", "settings-error", state.resourcesError)
+        : el("div", "settings-note", "Waiting for this computer's first reading…");
+    // Part by part: "updated 3s ago" moves on every frame, the meters and jobs under it mostly do not.
+    const parts = [...body.children];
+    for (const part of parts) part.remove();
+    const live = patchChildren(resources, [{ key: "label", node: el("div", "comp-section-label", "Resources") }, { key: "body", node: body }]).get("body");
+    if (parts.length) patchChildren(live, parts.map((node, index) => ({ key: index, node })));
   }
 
   return { el: card, loadHealth, cancelHealth: healthRead.cancel, update: (c) => { state.lastComputer = c; update(c); } };

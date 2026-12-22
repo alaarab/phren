@@ -9,6 +9,7 @@ import { stateChip } from "../shell/returns.js";
 import { sessions, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { readAhead } from "../shell/read-ahead.js";
+import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "conductor-css";
 const POLL_MS = 15_000;
@@ -85,6 +86,7 @@ export function mountConductor(root) {
   const errorEl = root.querySelector("[data-error]");
   const panels = new Map(TABS.map(([id]) => [id, root.querySelector(`[data-panel="${id}"]`)]));
 
+  let grantFormOpen = false;
   const state = {
     tab: "dispatches",
     pick: null,             // the computer the non-dispatch tabs read, when no conductor runs
@@ -98,10 +100,11 @@ export function mountConductor(root) {
     linking: null,          // the member being linked
     linkNotes: new Map(),   // member -> what the last link left undone
     authority: null,        // { source, projects, confirmations }
-    error: "",
-    loading: false,
-    pending: false,
-    cardSig: "",
+    error: "",              // what the last action said; the next poll clears it
+    loadErrors: new Map(),  // tab id -> why its last read failed, until one succeeds
+    visible: false,
+    harness: "",            // the harness picked for Start
+    loadedFor: null,        // the computer the non-dispatch tabs were read from
     loaded: {}, // tab id -> true once its data has arrived
   };
 
@@ -118,47 +121,55 @@ export function mountConductor(root) {
 
   function setError(text) {
     state.error = text ?? "";
-    errorEl.hidden = !state.error;
-    errorEl.textContent = state.error;
+    renderError();
+  }
+
+  function renderError() {
+    const text = state.error || state.loadErrors.get(state.tab) || "";
+    errorEl.hidden = !text;
+    setText(errorEl, text);
   }
 
   // ---- header card ----------------------------------------------------
 
-  function conductorCard() {
-    const found = sessions().find((row) => row.child.role === "conductor") ?? null;
-    state.conductor = found;
-    const online = onlineComputers().map((c) => `${c.computer}:${c.state}`).join(",");
-    const sig = found
-      ? `run:${found.computer}:${found.child.id}:${found.child.agentStatus}:${found.child.approvalPending}`
-      : `none:${online}:${state.pick ?? ""}:${sessions().length}`;
-    if (sig === state.cardSig) return;
-    state.cardSig = sig;
-    cardEl.replaceChildren();
-    if (found) renderRunning();
+  function conductorCard({ load = true } = {}) {
+    state.conductor = sessions().find((row) => row.child.role === "conductor") ?? null;
+    // The other tabs belong to one computer: what they hold is no answer for another.
+    const active = activeComputer();
+    if (active !== state.loadedFor) {
+      state.loadedFor = active;
+      for (const tab of ["inbox", "grants", "sets", "authority"]) { state.loaded[tab] = false; state.loadErrors.delete(tab); state[tab] = null; }
+      grantFormOpen = false;
+      state.linkNotes.clear();
+      renderActiveTab();
+      renderTabs();
+      if (load && state.visible && state.tab !== "dispatches") void loadActiveTab();
+    }
+    if (state.conductor) renderRunning();
     else renderNone();
-    renderTabs();
+    updateSub();
   }
 
   function renderRunning() {
     const { computer, child } = state.conductor;
     const card = el("div", "conductor-run");
-    card.append(el("span", "conductor-dot working"));
+    const actions = el("div", "conductor-run-actions");
+    actions.append(button("Open", "conductor-btn", () => openConductor(state.conductor?.computer ?? computer, state.conductor?.child ?? child)), stopButton(computer));
+    // The meta line follows the agent; the buttons (and an open Stop confirm) stay.
+    const live = patchChildren(cardEl, [{ key: `run:${computer}:${child.id}`, node: card }]).values().next().value;
     const main = el("div", "conductor-run-main");
     main.append(el("div", "conductor-run-title", "Conductor"));
     const meta = el("div", "conductor-run-meta");
     const named = child.title || child.label;
     if (named && named !== "Conductor") meta.append(el("span", "conductor-session", named));
     meta.append(el("span", "conductor-host", computer));
-    const live = child.agentStatus === "working" ? "working"
+    const word = child.agentStatus === "working" ? "working"
       : child.agentStatus === "blocked" || child.approvalPending ? "waiting" : child.agentStatus || "idle";
-    meta.append(el("span", `conductor-state ${live}`, live));
+    meta.append(el("span", `conductor-state ${word}`, word));
     main.append(meta);
-    card.append(main);
-    const actions = el("div", "conductor-run-actions");
-    actions.append(button("Open", "conductor-btn", () => openConductor(computer, child)));
-    actions.append(stopButton(computer));
-    card.append(actions);
-    cardEl.append(card);
+    patchChildren(live, [
+      { key: "dot", node: el("span", "conductor-dot working") }, { key: "main", node: main }, { key: "actions", node: actions },
+    ]);
   }
 
   /** A Stop button that asks inline before stopping the conductor. */
@@ -173,50 +184,54 @@ export function mountConductor(root) {
   }
 
   function renderNone() {
-    const card = el("div", "conductor-none");
-    card.append(el("div", "conductor-none-title", "No conductor is running"));
+    const card = patchChildren(cardEl, [{ key: "none", node: el("div", "conductor-none") }]).get("none");
+    const parts = [{ key: "title", node: el("div", "conductor-none-title", "No conductor is running") }];
     const online = onlineComputers();
     if (!online.length) {
-      card.append(el("div", "conductor-none-note", "No computer is online."));
-      cardEl.append(card);
+      patchChildren(card, [...parts, { key: "note", node: el("div", "conductor-none-note", "No computer is online.") }]);
       return;
     }
+    parts.push({ key: "field", node: startField(online.map((c) => c.computer)) });
+    // Promoting an agent already running in a pane needs no launch.
+    const agents = sessions().filter((row) => !row.child.role && row.child.target);
+    if (agents.length) {
+      parts.push({ key: "label", node: el("div", "conductor-none-label", "Or give the role to a running agent") },
+        { key: "list", node: el("div", "conductor-promote") });
+    }
+    const list = patchChildren(card, parts).get("list");
+    if (list) patchChildren(list, agents.slice(0, 24).map((row) => {
+      const item = el("button", "conductor-promote-row");
+      item.append(el("span", "conductor-promote-title", row.child.title || row.child.label || row.child.id));
+      item.append(el("span", "conductor-promote-host", row.computer));
+      item.addEventListener("click", () => { void makeConductor(row.computer, row.child, item); });
+      return { key: row.key, node: item, data: row.child.target };
+    }));
+  }
+
+  /** Where and with what to start a conductor; it stays as picked until the online computers change. */
+  function startField(names) {
     const field = el("div", "conductor-field");
     field.append(el("span", "conductor-field-label", "On"));
     const select = el("select", "conductor-select");
-    for (const c of online) {
-      const option = el("option", null, c.computer);
-      option.value = c.computer;
+    for (const name of names) {
+      const option = el("option", null, name);
+      option.value = name;
       select.append(option);
     }
-    const known = state.pick && online.some((c) => c.computer === state.pick);
-    select.value = known ? state.pick : online[0].computer;
-    select.addEventListener("change", () => { state.pick = select.value; renderTabs(); void loadActiveTab(); });
+    select.value = names.includes(state.pick) ? state.pick : names[0];
+    select.addEventListener("change", () => { state.pick = select.value; conductorCard(); });
     const harness = el("select", "conductor-select");
     for (const [id, label] of HARNESSES) {
       const option = el("option", null, label);
       option.value = id;
       harness.append(option);
     }
+    if (state.harness) harness.value = state.harness;
+    harness.addEventListener("change", () => { state.harness = harness.value; });
     const start = button("Start", "conductor-btn accent", () => { void startConductor(select.value, harness.value, start, note); });
     const note = el("span", "conductor-field-note");
     field.append(select, harness, start, note);
-    card.append(field);
-    // Promoting an agent already running in a pane needs no launch.
-    const agents = sessions().filter((row) => !row.child.role && row.child.target);
-    if (agents.length) {
-      card.append(el("div", "conductor-none-label", "Or give the role to a running agent"));
-      const list = el("div", "conductor-promote");
-      for (const row of agents.slice(0, 24)) {
-        const item = el("button", "conductor-promote-row");
-        item.append(el("span", "conductor-promote-title", row.child.title || row.child.label || row.child.id));
-        item.append(el("span", "conductor-promote-host", row.computer));
-        item.addEventListener("click", () => { void makeConductor(row.computer, row.child, item); });
-        list.append(item);
-      }
-      card.append(list);
-    }
-    cardEl.append(card);
+    return field;
   }
 
   function button(label, cls, onClick) {
@@ -269,8 +284,9 @@ export function mountConductor(root) {
       });
       void poll();
     } catch (err) {
-      item.disabled = false;
       setError(`Could not make a conductor: ${err?.message || err}`);
+    } finally {
+      item.disabled = false;
     }
   }
 
@@ -286,7 +302,7 @@ export function mountConductor(root) {
   }
 
   function renderTabs() {
-    tabsEl.replaceChildren(...TABS.map(([id, label]) => {
+    patchChildren(tabsEl, TABS.map(([id, label]) => {
       const tab = el("button", `conductor-tab${state.tab === id ? " selected" : ""}`);
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", String(state.tab === id));
@@ -294,7 +310,7 @@ export function mountConductor(root) {
       const count = tabCount(id);
       if (count) tab.append(el("span", "conductor-tab-count", String(count)));
       tab.addEventListener("click", () => { selectTab(id); void loadActiveTab(); });
-      return tab;
+      return { key: id, node: tab };
     }));
   }
 
@@ -302,7 +318,12 @@ export function mountConductor(root) {
     state.tab = id;
     for (const [panelId, panel] of panels) panel.hidden = panelId !== id;
     renderTabs();
+    renderActiveTab();
+    renderError();
   }
+
+  const renderActiveTab = () => ({ dispatches: renderDispatches, inbox: renderInbox, grants: renderGrants, sets: renderSets, authority: renderAuthority })[state.tab]();
+  const oneNote = (panel, text) => { patchChildren(panel, [{ key: "note", node: el("div", "conductor-empty", text) }]); };
 
   // ---- dispatch rows --------------------------------------------------
 
@@ -372,17 +393,24 @@ export function mountConductor(root) {
     const match = overviewChild(r.target);
     if (match) {
       row.classList.add("clickable");
-      row.addEventListener("click", () => openConductor(match.computer, match.child));
+      row.addEventListener("click", () => openLive(match));
     }
     return row;
+  }
+
+  /** Open a row's session as it is now: the row may have been drawn some polls ago. */
+  function openLive(match) {
+    const now = store.find(match.computer, match.child.id) ?? match;
+    openConductor(now.computer, now.child);
   }
 
   function renderDispatches() {
     const panel = panels.get("dispatches");
     const rows = dispatchRows().slice(0, MAX_DISPATCHES);
-    if (!state.loaded.dispatches) { panel.replaceChildren(el("div", "conductor-empty", "Loading dispatches\u2026")); return; }
-    if (!rows.length) { panel.replaceChildren(el("div", "conductor-empty", "No dispatches yet.")); return; }
-    panel.replaceChildren(...rows.map(dispatchRow));
+    // Empty is only an answer once every online computer has given one.
+    const waiting = !store.merged || onlineComputers().some((c) => !state.receipts.has(c.computer));
+    if (!rows.length) { oneNote(panel, waiting ? "Loading dispatches\u2026" : "No dispatches yet."); return; }
+    patchChildren(panel, rows.map((entry) => ({ key: entry.receipt.id, node: dispatchRow(entry), data: entry.receipt.target })));
   }
 
   // ---- inbox ----------------------------------------------------------
@@ -404,7 +432,7 @@ export function mountConductor(root) {
     row.append(main);
     const actions = el("div", "conductor-row-actions");
     const match = overviewChild(item.target);
-    if (match) actions.append(button("Open", "conductor-btn ghost", () => openConductor(match.computer, match.child)));
+    if (match) actions.append(button("Open", "conductor-btn ghost", () => openLive(match)));
     if (item.actionId && item.source?.startsWith("schedule-approval:")) {
       actions.append(button("Approve", "conductor-btn accent", () => { void approveSchedule(item); }));
     } else if (item.actionId && item.dispatch) {
@@ -418,20 +446,19 @@ export function mountConductor(root) {
 
   function renderInbox() {
     const panel = panels.get("inbox");
-    if (!state.loaded.inbox) { panel.replaceChildren(el("div", "conductor-empty", "Loading inbox\u2026")); return; }
+    if (!state.loaded.inbox) { oneNote(panel, "Loading inbox\u2026"); return; }
     const items = state.inbox?.items ?? [];
     const nodes = [];
-    if (!items.length) nodes.push(el("div", "conductor-empty", "The owner inbox is empty."));
-    else nodes.push(...items.map(inboxRow));
+    if (!items.length) nodes.push({ key: "empty", node: el("div", "conductor-empty", "The owner inbox is empty.") });
+    // The buttons post the item's own ids, so any change in it redraws the row.
+    else nodes.push(...items.map((item) => ({ key: `item:${item.inboxComputer ?? ""}:${item.id}`, node: inboxRow(item), data: item })));
     for (const bad of state.inbox?.unreachable ?? []) {
-      nodes.push(el("div", "conductor-note", `${bad.computer}: ${bad.error ?? "unreachable"}`));
+      nodes.push({ key: `bad:${bad.computer}`, node: el("div", "conductor-note", `${bad.computer}: ${bad.error ?? "unreachable"}`) });
     }
-    panel.replaceChildren(...nodes);
+    patchChildren(panel, nodes);
   }
 
   // ---- grants ---------------------------------------------------------
-
-  let grantFormOpen = false;
 
   function grantRow(grant, index, computer) {
     const row = el("div", "conductor-card-row");
@@ -507,19 +534,21 @@ export function mountConductor(root) {
 
   function renderGrants() {
     const panel = panels.get("grants");
-    if (!state.loaded.grants) { panel.replaceChildren(el("div", "conductor-empty", "Loading grants\u2026")); return; }
+    if (!state.loaded.grants) { oneNote(panel, "Loading grants\u2026"); return; }
     const computer = activeComputer();
     const nodes = [];
     const head = el("div", "conductor-panel-head");
     head.append(el("span", "conductor-panel-on", computer ? `On ${computer}` : "No computer online"));
     head.append(el("span", "conductor-spacer"));
     if (!grantFormOpen) head.append(button("Add grant", "conductor-btn", () => { grantFormOpen = true; renderGrants(); }));
-    nodes.push(head);
+    nodes.push({ key: "head", node: head });
     const grants = state.grants ?? [];
-    if (!grants.length) nodes.push(el("div", "conductor-empty", "No standing grants. A conductor in auto mode does not need one."));
-    else nodes.push(...grants.map((grant, index) => grantRow(grant, index, computer)));
-    if (grantFormOpen) nodes.push(grantForm(computer));
-    panel.replaceChildren(...nodes);
+    if (!grants.length) nodes.push({ key: "empty", node: el("div", "conductor-empty", "No standing grants. A conductor in auto mode does not need one.") });
+    // Revoke names a grant by its place and content: keep a row (and its open confirm) only while both hold.
+    else nodes.push(...grants.map((grant, index) => ({ key: `grant:${index}`, node: grantRow(grant, index, computer), data: [computer, grant] })));
+    // The form keeps what is typed in it until it is saved, cancelled or its computer changes.
+    if (grantFormOpen) nodes.push({ key: "form", node: grantForm(computer), data: computer });
+    patchChildren(panel, nodes);
   }
 
   // ---- sets -----------------------------------------------------------
@@ -583,28 +612,15 @@ export function mountConductor(root) {
 
   function renderSets() {
     const panel = panels.get("sets");
-    if (!state.loaded.sets) { panel.replaceChildren(el("div", "conductor-empty", "Loading sets\u2026")); return; }
+    if (!state.loaded.sets) { oneNote(panel, "Loading sets\u2026"); return; }
     const snapshot = state.sets ?? { sets: [], unlinked: [] };
     const nodes = [];
-    if (snapshot.peerError) nodes.push(el("div", "conductor-note", `Peer directory: ${snapshot.peerError}`));
-    for (const set of snapshot.sets ?? []) {
-      const block = el("div", "conductor-set");
-      const head = el("div", "conductor-set-head");
-      const title = el("span", "conductor-set-title", set.name?.trim() || "Linked");
-      head.append(title);
-      if (set.local) head.append(el("span", "conductor-chip local", "this computer"));
-      if ((set.conductors ?? 0) > 1) head.append(el("span", "conductor-chip failed", `${set.conductors} conductors`));
-      if (set.local) {
-        head.append(el("span", "conductor-spacer"));
-        head.append(setRename(set));
-      }
-      block.append(head);
-      block.append(...(set.computers ?? []).map(setRow));
-      nodes.push(block);
-    }
-    if (!nodes.length) nodes.push(el("div", "conductor-empty", "No linked computers."));
+    if (snapshot.peerError) nodes.push({ key: "error", node: el("div", "conductor-note", `Peer directory: ${snapshot.peerError}`) });
+    const sets = (snapshot.sets ?? []).map((set, index) => [set.local ? "set:local" : `set:${index}`, set]);
+    for (const [key] of sets) nodes.push({ key, node: el("div", "conductor-set") });
+    if (!nodes.length) nodes.push({ key: "empty", node: el("div", "conductor-empty", "No linked computers.") });
     if (snapshot.unlinked?.length) {
-      nodes.push(el("div", "conductor-panel-head", "Unlinked"));
+      nodes.push({ key: "unlinked", node: el("div", "conductor-panel-head", "Unlinked") });
       for (const row of snapshot.unlinked) {
         const item = el("div", "conductor-set-row");
         item.append(el("span", "conductor-set-name", row.name));
@@ -612,10 +628,24 @@ export function mountConductor(root) {
         meta.append(el("span", "conductor-chip", "unlinked"));
         item.append(meta);
         item.append(el("div", "conductor-row-sub", `Run phren bridge link ${row.name} on a linked computer.`));
-        nodes.push(item);
+        nodes.push({ key: `unlinked:${row.name}`, node: item });
       }
     }
-    panel.replaceChildren(...nodes);
+    const live = patchChildren(panel, nodes);
+    // The head (with a name being typed) and each member change on their own.
+    for (const [key, set] of sets) {
+      patchChildren(live.get(key), [{ key: "head", node: setHead(set), data: set.name ?? "" },
+        ...(set.computers ?? []).map((computer) => ({ key: computer.name, node: setRow(computer), data: activeComputer() }))]);
+    }
+  }
+
+  function setHead(set) {
+    const head = el("div", "conductor-set-head");
+    head.append(el("span", "conductor-set-title", set.name?.trim() || "Linked"));
+    if (set.local) head.append(el("span", "conductor-chip local", "this computer"));
+    if ((set.conductors ?? 0) > 1) head.append(el("span", "conductor-chip failed", `${set.conductors} conductors`));
+    if (set.local) head.append(el("span", "conductor-spacer"), setRename(set));
+    return head;
   }
 
   function setRename(set) {
@@ -634,11 +664,12 @@ export function mountConductor(root) {
 
   function renderAuthority() {
     const panel = panels.get("authority");
-    if (!state.loaded.authority) { panel.replaceChildren(el("div", "conductor-empty", "Loading release authority\u2026")); return; }
+    if (!state.loaded.authority) { oneNote(panel, "Loading release authority\u2026"); return; }
     const policy = state.authority ?? { projects: [], confirmations: [] };
     const nodes = [];
-    nodes.push(el("div", "conductor-note", "Choose which release actions the conductor may carry out and which need your word. These rules do not lift an agent's own permission checks."));
-    if (!(policy.projects ?? []).length) nodes.push(el("div", "conductor-empty", "No project has release restrictions. Everything is go."));
+    const push = (key, node, data) => nodes.push({ key, node, data });
+    push("note", el("div", "conductor-note", "Choose which release actions the conductor may carry out and which need your word. These rules do not lift an agent's own permission checks."));
+    if (!(policy.projects ?? []).length) push("empty", el("div", "conductor-empty", "No project has release restrictions. Everything is go."));
     for (const project of policy.projects ?? []) {
       const row = el("div", "conductor-card-row");
       const main = el("div", "conductor-row-main");
@@ -654,11 +685,11 @@ export function mountConductor(root) {
         actions.append(button("Confirm", "conductor-btn", () => { void confirmAuthority(project.project, project.ask); }));
         row.append(actions);
       }
-      nodes.push(row);
+      push(`project:${project.project}`, row, project.ask ?? []);
     }
     const pending = policy.confirmations ?? [];
     if (pending.length) {
-      nodes.push(el("div", "conductor-panel-head", "Confirmations waiting"));
+      push("waiting", el("div", "conductor-panel-head", "Confirmations waiting"));
       for (const confirmation of pending) {
         const row = el("div", "conductor-set-row");
         row.append(el("span", "conductor-set-name", confirmation.project));
@@ -666,10 +697,10 @@ export function mountConductor(root) {
         meta.append(el("span", "conductor-chip needs", (confirmation.actions ?? []).join(", ")));
         row.append(meta);
         row.append(el("div", "conductor-row-sub", `Expires ${new Date(confirmation.expiresAt).toLocaleString()}`));
-        nodes.push(row);
+        push(`confirmation:${confirmation.project}`, row);
       }
     }
-    panel.replaceChildren(...nodes);
+    patchChildren(panel, nodes);
   }
 
   // ---- data loaders ---------------------------------------------------
@@ -692,125 +723,122 @@ export function mountConductor(root) {
     return parsed;
   }
 
-  async function loadDispatches() {
-    const online = onlineComputers().map((c) => c.computer);
-    const results = await Promise.all(online.map(async (computer) => {
-      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST).catch(() => null);
-      return { computer, dispatches: Array.isArray(body?.dispatches) ? body.dispatches : [] };
-    }));
-    state.receipts.clear();
-    for (const result of results) {
-      state.receipts.set(result.computer, result.dispatches.map((receipt) => ({ receipt, computer: receipt.computer || result.computer })));
+  const isOnline = (computer) => onlineComputers().some((c) => c.computer === computer);
+  const names = () => onlineComputers().map((c) => c.computer);
+
+  // Each computer's receipts land as it answers; a failed read keeps the last ones.
+  const readDispatches = createReads(async (computer) => {
+    try {
+      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST);
+      const list = Array.isArray(body?.dispatches) ? body.dispatches : [];
+      state.receipts.set(computer, list.map((receipt) => ({ receipt, computer: receipt.computer || computer })));
+    } catch (err) {
+      if (err?.status === 404 || !state.receipts.has(computer)) state.receipts.set(computer, []);
     }
-    state.loaded.dispatches = true;
-    renderDispatches();
+    if (!isOnline(computer)) state.receipts.delete(computer);
+    if (state.tab === "dispatches") renderDispatches();
     renderTabs();
+  });
+
+  async function loadDispatches() {
+    const online = names();
+    for (const computer of [...state.receipts.keys()]) if (!online.includes(computer)) state.receipts.delete(computer);
+    if (state.tab === "dispatches") renderDispatches();
+    renderTabs();
+    await readDispatches(online);
   }
+
+  const readConductor = createReads(async (computer) => {
+    let found = null;
+    try { found = (await hookGet(computer, "/v1/conductor"))?.conductor ?? null; } catch { /* no conductor module, or no answer */ }
+    state.hookConductors.set(computer, found);
+    updateSub();
+  });
 
   async function loadConductorStatus() {
-    const results = await Promise.all(onlineComputers().map(async (c) => {
-      try { return [c.computer, (await hookGet(c.computer, "/v1/conductor"))?.conductor ?? null]; }
-      catch { return [c.computer, null]; }
-    }));
-    state.hookConductors = new Map(results);
+    const online = names();
+    for (const computer of [...state.hookConductors.keys()]) if (!online.includes(computer)) state.hookConductors.delete(computer);
+    await readConductor(online);
   }
 
-  async function loadInbox() {
-    const computer = activeComputer();
-    if (!computer) { state.inbox = { items: [], unreachable: [] }; state.loaded.inbox = true; renderInbox(); renderTabs(); return; }
+  const list = (value) => (Array.isArray(value) ? value : []);
+  /** The tabs read from the active computer: route, answer and the two ways a read fails. */
+  const SINGLE = {
+    inbox: { route: "/v1/owner-inbox", empty: () => ({ items: [], unreachable: [] }), what: "the inbox",
+      old: (computer) => `The owner inbox needs a newer Phren on ${computer}.`,
+      take: (body) => ({ items: list(body.items), unreachable: list(body.unreachable) }) },
+    grants: { route: "/v1/conductor/grants", empty: () => [], what: "grants",
+      old: (computer) => `Grants need the conductor module on ${computer}.`, take: (body) => list(body.grants) },
+    sets: { route: "/v1/sets", empty: () => ({ sets: [], unlinked: [] }), what: "sets",
+      old: (computer) => `Sets need a newer Phren on ${computer}.`,
+      take: (body) => ({ sets: list(body.sets), unlinked: list(body.unlinked), peerError: body.peerError }) },
+    authority: { route: "/v1/authority", empty: () => ({ projects: [], confirmations: [] }), what: "release authority",
+      old: (computer) => `Release authority needs the conductor module on ${computer}.`,
+      take: (body) => ({ source: body.source, projects: list(body.projects), confirmations: list(body.confirmations) }) },
+  };
+
+  const readSingle = createReads(async (key) => {
+    const at = key.indexOf(":");
+    const tab = key.slice(0, at), computer = key.slice(at + 1);
+    const def = SINGLE[tab];
+    let next = null, failure = null, canLink = state.canLink;
     try {
-      const body = await hookGet(computer, "/v1/owner-inbox");
-      state.inbox = { items: Array.isArray(body.items) ? body.items : [], unreachable: Array.isArray(body.unreachable) ? body.unreachable : [] };
+      const [body, caps] = await Promise.all([hookGet(computer, def.route), tab === "sets" ? store.capabilities(computer).catch(() => ({})) : null]);
+      next = def.take(body);
+      if (caps) canLink = caps.setLink === true;
     } catch (err) {
-      state.inbox = { items: [], unreachable: [] };
-      setError(err?.status === 404 ? `The owner inbox needs a newer Phren on ${computer}.` : `Could not load the inbox: ${err?.message || err}`);
+      failure = err;
     }
-    state.loaded.inbox = true;
-    renderInbox();
+    // Another computer was picked while this one answered.
+    if (computer !== activeComputer()) return;
+    if (tab === "sets") state.canLink = canLink;
+    if (failure) {
+      if (failure.status === 404 || !state[tab]) state[tab] = def.empty();
+      state.loadErrors.set(tab, failure.status === 404 ? def.old(computer) : `Could not load ${def.what}: ${failure.message || failure}`);
+    } else {
+      state[tab] = next;
+      state.loadErrors.delete(tab);
+    }
+    showTab(tab);
+  });
+
+  function showTab(tab) {
+    state.loaded[tab] = true;
+    if (state.tab === tab) renderActiveTab();
     renderTabs();
+    renderError();
   }
 
-  async function loadGrants() {
+  async function loadTab(tab) {
+    if (tab === "dispatches") { await loadDispatches(); return; }
     const computer = activeComputer();
-    if (!computer) { state.grants = []; state.loaded.grants = true; renderGrants(); renderTabs(); return; }
-    try {
-      const body = await hookGet(computer, "/v1/conductor/grants");
-      state.grants = Array.isArray(body.grants) ? body.grants : [];
-    } catch (err) {
-      state.grants = [];
-      setError(err?.status === 404 ? `Grants need the conductor module on ${computer}.` : `Could not load grants: ${err?.message || err}`);
-    }
-    state.loaded.grants = true;
-    renderGrants();
-    renderTabs();
+    if (!computer) { state[tab] = SINGLE[tab].empty(); showTab(tab); return; }
+    await readSingle([`${tab}:${computer}`]);
   }
 
-  async function loadSets() {
-    const computer = activeComputer();
-    if (!computer) { state.sets = { sets: [], unlinked: [] }; state.loaded.sets = true; renderSets(); renderTabs(); return; }
-    try {
-      const [body, caps] = await Promise.all([hookGet(computer, "/v1/sets"), store.capabilities(computer).catch(() => ({}))]);
-      state.canLink = caps?.setLink === true;
-      state.sets = { sets: Array.isArray(body.sets) ? body.sets : [], unlinked: Array.isArray(body.unlinked) ? body.unlinked : [], peerError: body.peerError };
-    } catch (err) {
-      state.sets = { sets: [], unlinked: [] };
-      setError(err?.status === 404 ? `Sets need a newer Phren on ${computer}.` : `Could not load sets: ${err?.message || err}`);
-    }
-    state.loaded.sets = true;
-    renderSets();
-    renderTabs();
-  }
-
-  async function loadAuthority() {
-    const computer = activeComputer();
-    if (!computer) { state.authority = { projects: [], confirmations: [] }; state.loaded.authority = true; renderAuthority(); renderTabs(); return; }
-    try {
-      const body = await hookGet(computer, "/v1/authority");
-      state.authority = { source: body.source, projects: Array.isArray(body.projects) ? body.projects : [], confirmations: Array.isArray(body.confirmations) ? body.confirmations : [] };
-    } catch (err) {
-      state.authority = { projects: [], confirmations: [] };
-      setError(err?.status === 404 ? `Release authority needs the conductor module on ${computer}.` : `Could not load release authority: ${err?.message || err}`);
-    }
-    state.loaded.authority = true;
-    renderAuthority();
-    renderTabs();
-  }
-
-  function loadTab(tab) {
-    if (tab === "dispatches") return loadDispatches();
-    if (tab === "inbox") return loadInbox();
-    if (tab === "grants") return loadGrants();
-    if (tab === "sets") return loadSets();
-    if (tab === "authority") return loadAuthority();
-    return Promise.resolve();
-  }
-
+  const loadInbox = () => loadTab("inbox");
+  const loadGrants = () => loadTab("grants");
+  const loadSets = () => loadTab("sets");
+  const loadAuthority = () => loadTab("authority");
   const loadActiveTab = () => loadTab(state.tab);
 
   function updateSub() {
     const online = onlineComputers().length;
     const active = activeComputer();
     const remote = [...state.hookConductors].filter(([, value]) => value).map(([computer]) => computer);
-    if (!online) subEl.textContent = "No computer online";
-    else if (state.conductor) subEl.textContent = `${online} online \u00b7 ${active}`;
-    else if (remote.length) subEl.textContent = `A conductor reports on ${remote.join(", ")}`;
-    else subEl.textContent = `${online} online \u00b7 ${active}`;
+    if (!online) setText(subEl, "No computer online");
+    else if (state.conductor) setText(subEl, `${online} online \u00b7 ${active}`);
+    else if (remote.length) setText(subEl, `A conductor reports on ${remote.join(", ")}`);
+    else setText(subEl, `${online} online \u00b7 ${active}`);
   }
 
+  // Reads are kept to one at a time per computer, so polls need no gate of their own.
   async function poll() {
-    if (state.loading) { state.pending = true; return; }
-    state.loading = true;
     setError("");
-    try {
-      conductorCard();
-      const jobs = [loadDispatches(), loadConductorStatus()];
-      if (state.tab !== "dispatches") jobs.push(loadActiveTab());
-      await Promise.all(jobs);
-      updateSub();
-    } finally {
-      state.loading = false;
-      if (state.pending) { state.pending = false; void poll(); }
-    }
+    conductorCard({ load: false });
+    const jobs = [loadDispatches(), loadConductorStatus()];
+    if (state.tab !== "dispatches") jobs.push(loadActiveTab());
+    await Promise.all(jobs);
   }
 
   // ---- grant, set, authority, inbox actions ---------------------------
@@ -921,11 +949,16 @@ export function mountConductor(root) {
 
   root.querySelector("[data-refresh]").addEventListener("click", () => { void poll(); });
 
-  let timer = null;
-  function startPoll() { if (!timer) timer = setInterval(() => { void poll(); }, POLL_MS); }
-  function stopPoll() { if (timer) { clearInterval(timer); timer = null; } }
+  const timer = createPoll(poll, POLL_MS);
 
-  const unsubscribe = store.subscribe(() => { conductorCard(); });
+  // Hidden, the next show() reads. Shown, a computer coming or going is read at once, not at the next tick.
+  let onlineKey = "";
+  const unsubscribe = store.subscribe(() => {
+    if (!state.visible) return;
+    const key = names().sort().join("\n");
+    if (key !== onlineKey) { onlineKey = key; void poll(); }
+    else conductorCard();
+  });
 
   selectTab("dispatches");
   const ahead = readAhead(poll);
@@ -934,8 +967,8 @@ export function mountConductor(root) {
 
   return {
     prefetch: ahead.prefetch,
-    show() { startPoll(); ahead.show(); },
-    hide() { stopPoll(); },
-    destroy() { stopPoll(); unsubscribe(); },
+    show() { state.visible = true; onlineKey = names().sort().join("\n"); conductorCard({ load: false }); timer.start(); ahead.show(); },
+    hide() { state.visible = false; timer.stop(); },
+    destroy() { timer.stop(); unsubscribe(); },
   };
 }

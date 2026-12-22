@@ -110,6 +110,31 @@ function openLightbox(src, alt) {
   document.addEventListener("keydown", lightboxKey, true);
 }
 
+/** The headers inside a row that open and close something, outermost first. */
+function toggles(el) {
+  return [...el.querySelectorAll(".ct-chevron")].map((chevron) => ({ button: chevron.closest("button"), open: chevron.classList.contains("open") })).filter((t) => t.button);
+}
+
+/**
+ * A row is rebuilt when its content changes (a call's result lands, a run gains
+ * a call). What the reader had open in it, and the focus on its header, carry
+ * over, so a card they are reading does not close under them.
+ */
+function carryOpen(from, to) {
+  const before = toggles(from);
+  const focused = before.findIndex((t) => t.button === document.activeElement);
+  // One call that became a run: the call is now the run's first row.
+  const shift = to.classList.contains("ct-run") && !from.classList.contains("ct-run") ? 1 : 0;
+  if (shift && before[0]?.open) toggles(to)[0]?.button.click();
+  for (let i = 0; i < before.length; i++) {
+    const now = before[i].open ? toggles(to)[i + shift] : null; // read again: opening a header fills in the ones under it
+    if (now && !now.open) now.button.click();
+    if (i === 0 && !before[0].open) break;
+  }
+  if (from.querySelector(".ct-raw[open]")) to.querySelector(".ct-raw")?.setAttribute("open", "");
+  return focused < 0 ? null : (toggles(to)[focused + shift] ?? toggles(to)[0])?.button ?? null;
+}
+
 /** The key that decides whether a row must be rebuilt. */
 function entryKey(entry) {
   if (entry.turnActivity) {
@@ -192,6 +217,7 @@ export function createTimelineView(container, ctx = {}) {
   let reachTopFired = false;
   const onTop = [];
   let expandedAll = false;    // the fold is open, every turn drawn
+  let shownFrom = null;       // an entry of the oldest turn drawn while folded
   let foldHidden = false;     // this render hid turns behind the fold
   let lastPreparation = null; // re-render arguments for the fold's click
   let lastPreview = null;
@@ -207,7 +233,22 @@ export function createTimelineView(container, ctx = {}) {
 
   function updateJump() {
     atBottom = reader.following && !reader.touching;
-    jump.hidden = atBottom;
+    jump.hidden = atBottom || (pressTimer !== 0 && jump.hidden);
+  }
+  // The pill sits over the last rows. Shown while the pointer is still down on one, it took the release,
+  // and the click on that row was lost: it waits for the press to end.
+  let pressTimer = 0;
+  function endPress() {
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(() => { pressTimer = 0; updateJump(); }, 0);
+    window.removeEventListener("pointerup", endPress, true);
+    window.removeEventListener("pointercancel", endPress, true);
+  }
+  function beginPress() {
+    clearTimeout(pressTimer);
+    pressTimer = setTimeout(endPress, 600); // a press on the scrollbar never reports its release
+    window.addEventListener("pointerup", endPress, true);
+    window.addEventListener("pointercancel", endPress, true);
   }
 
   /** A prompt jump begins: the reader leaves the bottom and nothing may move the view until it lands. */
@@ -249,6 +290,7 @@ export function createTimelineView(container, ctx = {}) {
     updateJump();
   }, { passive: true });
   scroll.addEventListener("pointerdown", () => {
+    beginPress();
     readerIntent = true; reader = followState(reader, { type: "leave" }); updateJump();
   }, { passive: true });
   scroll.addEventListener("touchstart", () => {
@@ -336,31 +378,53 @@ export function createTimelineView(container, ctx = {}) {
     return `${hostBase(ctx.computer)}/v1/transcripts/blob?${new URLSearchParams(query)}`;
   }
 
-  function imageThumb(ref, cleanups) {
+  // While a row is rebuilt: the pictures its old element holds, by reference, so they are not fetched and laid out again.
+  let keptThumbs = new Map();
+
+  /** Put `content` in a thumbnail. One above the view changes height out of sight: what the reader sees must not move. */
+  function fillThumb(button, content, state) {
+    const strip = button.parentElement ?? button;
+    const before = strip.getBoundingClientRect().bottom;
+    const above = !atBottom && !detached && before <= scroll.getBoundingClientRect().top;
+    button.classList.add(state);
+    button.replaceChildren(content);
+    if (!above) return;
+    scroll.scrollTop += strip.getBoundingClientRect().bottom - before;
+    lastTop = scroll.scrollTop;
+  }
+
+  function imageThumb(ref, key) {
+    const kept = keptThumbs.get(key);
+    if (kept) return kept;
     const button = h("button", "ct-image");
+    let dropped = false;
+    let release = null;
+    button._key = key;
+    button._cleanup = () => { dropped = true; imageObserver.unobserve(button); release?.(); };
     button.type = "button";
     button.setAttribute("aria-label", "Image");
     button._load = async () => {
       try {
         const response = await fetch(imageUrl(ref));
         if (!response.ok) throw new Error(String(response.status));
-        const objectUrl = URL.createObjectURL(await response.blob());
-        cleanups.push(() => URL.revokeObjectURL(objectUrl));
+        const blob = await response.blob();
+        if (dropped) return;
+        const objectUrl = URL.createObjectURL(blob);
+        release = () => URL.revokeObjectURL(objectUrl);
         const img = h("img", "ct-image-img");
         img.alt = "Transcript image";
         img.src = objectUrl;
         // Bytes that are not a picture the browser can draw show as unavailable.
         await img.decode();
-        button.replaceChildren(img);
-        button.classList.add("loaded");
+        if (dropped) return;
+        fillThumb(button, img, "loaded");
         button.addEventListener("click", () => openLightbox(objectUrl, img.alt));
       } catch {
-        button.classList.add("failed");
-        button.replaceChildren(h("span", "ct-image-fail", "Image unavailable"));
+        if (dropped) return;
+        fillThumb(button, h("span", "ct-image-fail", "Image unavailable"), "failed");
       }
     };
     imageObserver.observe(button);
-    cleanups.push(() => imageObserver.unobserve(button));
     return button;
   }
 
@@ -373,18 +437,14 @@ export function createTimelineView(container, ctx = {}) {
       for (const ref of message.resultImages || []) refs.push({ kind: "block", line: message.line, block: ref.block, inner: ref.inner });
       for (const path of message.uploadImages || []) refs.push({ kind: "upload", path });
     }
-    const unique = refs.filter((ref) => {
-      const key = ref.kind === "upload" ? `u:${ref.path}` : `b:${ref.line}:${ref.block}:${ref.inner ?? ""}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-    if (unique.length === 0) return null;
     const strip = h("div", "ct-images");
-    const cleanups = [];
-    for (const ref of unique) strip.append(imageThumb(ref, cleanups));
-    strip._cleanup = () => { for (const fn of cleanups) fn(); };
-    return strip;
+    for (const ref of refs) {
+      const key = ref.kind === "upload" ? `u:${ref.path}` : `b:${ref.line}:${ref.block}:${ref.inner ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      strip.append(imageThumb(ref, key));
+    }
+    return strip.childElementCount ? strip : null;
   }
 
   /** Rendered markdown, with path-like inline code made clickable. */
@@ -453,11 +513,20 @@ export function createTimelineView(container, ctx = {}) {
 
     const ids = entries.map((entry, index) => entry.id || entry.placeholderIdentifier || `row:${index}`);
     const turns = groupTurns(entries);
-    foldHidden = turns.length > 2 && !expandedAll;
+    // The last two turns are drawn. A reader who has scrolled away keeps the ones they had: a new
+    // prompt folds the turn above it only once they are back at the bottom.
+    let firstShown = Math.max(0, turns.length - 2);
+    if (!stick && !expandedAll && shownFrom !== null) {
+      const held = turns.findIndex((turn) => turn.some((entry) => entry.id === shownFrom));
+      if (held >= 0) firstShown = Math.min(firstShown, held);
+    }
+    const oldest = turns[firstShown];
+    shownFrom = expandedAll || !oldest ? null : (oldest.find(isPrompt) ?? oldest[0]).id;
+    foldHidden = firstShown > 0 && !expandedAll;
     const hidden = new Set();
-    if (turns.length > 2) {
+    if (firstShown > 0) {
       let count = 0;
-      const hiddenTurns = expandedAll ? [] : turns.slice(0, turns.length - 2);
+      const hiddenTurns = expandedAll ? [] : turns.slice(0, firstShown);
       for (const turn of hiddenTurns) for (const entry of turn) {
         hidden.add(entry);
         if (countsAsMessage(entry)) count += 1;
@@ -478,10 +547,14 @@ export function createTimelineView(container, ctx = {}) {
       const key = entryKey(entry);
       let row = rows.get(id);
       if (!row || row.key !== key) {
+        keptThumbs = new Map(row ? [...row.el.querySelectorAll(".ct-image")].map((thumb) => [thumb._key, thumb]) : []);
         const built = buildEntry(entry);
+        keptThumbs.clear();
         if (row) {
-          row.cleanup?.();
+          const focus = carryOpen(row.el, built.el);
+          row.cleanup?.(); // pictures the new row took over are no longer in the old one
           if (row.el.parentNode) row.el.replaceWith(built.el);
+          focus?.focus({ preventScroll: true });
         }
         row = built;
         rows.set(id, row);
@@ -594,7 +667,7 @@ export function createTimelineView(container, ctx = {}) {
     else if (entry.isReadRun) el = buildReadRun(entry);
     else if (entry.isActivity) el = buildToolRow(entry.messages);
     else el = buildMessage(entry);
-    const cleanup = () => { for (const strip of el.querySelectorAll(".ct-images")) strip._cleanup?.(); };
+    const cleanup = () => { for (const thumb of el.querySelectorAll(".ct-image")) thumb._cleanup?.(); };
     return { el, key: entryKey(entry), live, cleanup };
   }
 
@@ -1380,13 +1453,18 @@ export function createTimelineView(container, ctx = {}) {
         head.querySelector(".ct-chevron").classList.toggle("open", open);
       });
     }
+    // Only the running times move between most renders; they are updated in place, so an open list keeps its rows.
+    tray._jobs = jobs;
+    const signature = JSON.stringify(jobs.map((job) => [job.id, job.title, job.command, job.state, job.output]));
+    if (signature === tray._signature) { paintJobTimes(tray); return tray; }
+    tray._signature = signature;
     const running = jobs.filter((job) => job.state.kind === "running").length;
     const head = tray._head;
     head.replaceChildren();
     head.append(h("span", "ct-note-mark", "↻"));
     head.append(h("span", "ct-jobs-title", "Background"));
     head.append(h("span", "ct-jobs-count", running > 0 ? `${running} running` : "done"));
-    head.append(h("span", "ct-chevron", tray.dataset.open === "1" ? "open" : ""));
+    head.append(h("span", `ct-chevron${tray.dataset.open === "1" ? " open" : ""}`, "⌄"));
     const list = tray._list;
     list.replaceChildren();
     for (const job of jobs) {
@@ -1404,6 +1482,14 @@ export function createTimelineView(container, ctx = {}) {
     return tray;
   }
 
+  function paintJobTimes(tray) {
+    const states = tray._list.querySelectorAll(".ct-job-status");
+    tray._jobs.forEach((job, index) => {
+      const text = jobStatus(job);
+      if (states[index] && states[index].textContent !== text) states[index].textContent = text;
+    });
+  }
+
   function jobStatus(job) {
     const end = job.finishedAt ? Date.parse(job.finishedAt) : Date.now();
     const duration = kit.ElapsedTime.text(Math.max(0, Math.trunc((end - Date.parse(job.startedAt)) / 1000)));
@@ -1413,7 +1499,10 @@ export function createTimelineView(container, ctx = {}) {
   }
 
   let liveUpdaters = [];
-  const tick = setInterval(() => { for (const fn of liveUpdaters) fn(); if (!atBottom) { /* leave position */ } }, 1000);
+  const tick = setInterval(() => {
+    for (const fn of liveUpdaters) fn();
+    if (jobsEl) paintJobTimes(jobsEl);
+  }, 1000);
 
   return {
     render,
@@ -1442,6 +1531,8 @@ export function createTimelineView(container, ctx = {}) {
       outlineObserver.disconnect();
       clearTimeout(detachTimer);
       clearTimeout(jumpCap);
+      endPress();
+      clearTimeout(pressTimer);
       outline.destroy();
       imageObserver.disconnect();
       for (const row of rows.values()) row.cleanup?.();

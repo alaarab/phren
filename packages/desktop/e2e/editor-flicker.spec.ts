@@ -1,0 +1,369 @@
+import { expect, test, type Page } from "@playwright/test";
+import { linkUi, startHarness, type Harness } from "./helpers.js";
+
+// The Changes pane, diff and file tabs, search and terminal under repeated,
+// slow and out-of-order answers. Each pane is mounted alone over the page, and
+// its Hook routes answer from `git` so a test can delay or change one read.
+
+let h: Harness;
+let unlink: () => void;
+let git: Record<string, (body: any) => unknown>;
+let asked: string[];
+
+test.beforeAll(() => { unlink = linkUi(); });
+test.afterAll(() => unlink());
+test.beforeEach(async ({ page }) => {
+  h = await startHarness("editor");
+  asked = [];
+  const files = [{ path: "src/a.ts", status: "M", staged: true, additions: 1, deletions: 1 }, { path: "src/b.ts", status: "M", staged: false, additions: 1, deletions: 1 }];
+  git = {
+    "git/status": () => ({ repository: "/repo", branch: "feature", upstream: "origin/feature", ahead: 0, behind: 0, defaultBranch: "main", files }),
+    diff: () => ({ root: "/repo", files: files.map((f) => ({ path: f.path, status: "M", sections: [{ kind: f.staged ? "staged" : "unstaged", patch: "@@ -1 +1 @@\n-old\n+new\n" }] })) }),
+    "git/pulls": () => ({ available: true, repository: "/repo", host: { kind: "github", name: "GitHub" }, pulls: [] }),
+    "git/log": () => ({ commits: [{ sha: "a".repeat(40), short: "aaaaaaa", subject: "First", author: "Ada", date: new Date().toISOString() }, { sha: "b".repeat(40), short: "bbbbbbb", subject: "Second", author: "Ada", date: new Date().toISOString() }] }),
+    "git/branches": () => ({ repository: "/repo", current: "feature", local: [{ name: "feature" }], remote: [] }),
+    "git/worktrees": () => ({ root: "/repo", worktrees: [{ id: "wt1", branch: "worker-branch", path: "/wt1" }] }),
+  };
+  await page.route(/\/hosts\/[^/]+\/v1\/(git\/|diff|files\/)/, async (route) => {
+    const url = new URL(route.request().url());
+    const name = url.pathname.replace(/^.*\/v1\//, "");
+    if (!git[name]) return route.continue();
+    asked.push(name);
+    const answer = await git[name](route.request().postDataJSON?.() ?? Object.fromEntries(url.searchParams)) as any;
+    await route.fulfill({ status: answer?.__status ?? 200, json: answer }).catch(() => {});
+  });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+});
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); await page.close(); await h?.close(); });
+
+/** Mount one pane module over the page as window.pane, in #pane. */
+async function mount(page: Page, file: string, fn: string, ctx: object = {}) {
+  await page.evaluate(async ({ file, fn, ctx }) => {
+    const el = document.createElement("div");
+    el.id = "pane";
+    el.style.cssText = "position:fixed;top:0;left:0;width:520px;height:700px;z-index:999;background:var(--bg)";
+    document.body.append(el);
+    const w = window as any;
+    w.opened = [];
+    w.pane = (await import(file))[fn](el, { computer: "This computer", child: { id: "x", target: { session: "s1", source: "claude" } }, openFile: (...a: unknown[]) => w.opened.push(a), ...ctx });
+  }, { file, fn, ctx });
+}
+const watch = (page: Page) => page.evaluate(() => {
+  const w = window as any;
+  w.mutations = 0;
+  w.observer?.disconnect();
+  w.observer = new MutationObserver((list) => { w.mutations += list.length; });
+  w.observer.observe(document.querySelector("#pane")!, { childList: true, subtree: true, attributes: true, characterData: true });
+});
+const mutations = (page: Page) => page.evaluate(() => (window as any).mutations as number);
+const gate = () => { let open!: () => void; const wait = new Promise<void>((r) => { open = r; }); return { wait, open }; };
+
+test("Changes keeps its rows when git answers the same", async ({ page }) => {
+  await mount(page, "/changes.js", "openChanges");
+  await expect(page.locator("#pane .chg-row")).toHaveCount(2);
+  await page.waitForTimeout(400);
+  await page.locator("#pane .chg-row").nth(1).hover();
+  await page.locator("#pane").getByTitle("More actions").click();
+  await expect(page.locator("#pane .chg-row-menu")).toBeVisible();
+  await watch(page);
+  for (let i = 0; i < 5; i++) await page.evaluate(() => (window as any).pane.refresh());
+  expect(await mutations(page)).toBe(0);
+  // Still current: a real change draws.
+  const before = git["git/status"]!;
+  git["git/status"] = (b) => ({ ...(before(b) as object), branch: "renamed" });
+  await page.evaluate(() => (window as any).pane.refresh());
+  await expect(page.locator("#pane .chg-branchbar")).toContainText("renamed");
+});
+
+test("Changes uses fresh data behind rows that look the same", async ({ page }) => {
+  await mount(page, "/changes.js", "openChanges");
+  await expect(page.locator("#pane .chg-row")).toHaveCount(2);
+  const before = git["git/status"]!;
+  git["git/status"] = (b) => ({ ...(before(b) as object), repository: "/moved" });
+  await page.evaluate(() => (window as any).pane.refresh());
+  let sent: any;
+  git["git/unstage"] = (b) => { sent = b; return {}; };
+  await page.locator("#pane .chg-row").first().hover();
+  await page.locator("#pane").getByTitle("Unstage").click();
+  await expect.poll(() => sent?.expectedRepository).toBe("/moved");
+});
+
+test("an open diff keeps its nodes while another file changes", async ({ page }) => {
+  const patch = "@@ -1,200 +1,200 @@\n" + Array.from({ length: 200 }, (_, i) => `-old ${i}\n+new ${i}`).join("\n") + "\n";
+  let additions = 1;
+  git["git/status"] = () => ({ repository: "/repo", branch: "feature", files: [{ path: "big.ts", status: "M", staged: false, additions: 200, deletions: 200 }, { path: "other.ts", status: "M", staged: false, additions, deletions: 0 }] });
+  git.diff = () => ({ files: [{ path: "big.ts", status: "M", sections: [{ kind: "unstaged", patch }] }, { path: "other.ts", status: "M", sections: [{ kind: "unstaged", patch: `@@ -0,0 +1 @@\n+${additions}\n` }] }] });
+  await mount(page, "/changes.js", "openChanges");
+  await page.locator("#pane .chg-row", { hasText: "big.ts" }).hover();
+  await page.locator("#pane .chg-row", { hasText: "big.ts" }).getByTitle("Preview diff and add notes").click();
+  await expect(page.locator("#pane .chg-line")).toHaveCount(400);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => { (window as any).line = document.querySelectorAll("#pane .chg-line")[150]; document.querySelector("#pane .chg-body")!.scrollTop = 1500; });
+  additions = 7;
+  await page.evaluate(() => (window as any).pane.refresh());
+  await expect(page.locator("#pane .chg-row", { hasText: "other.ts" })).toContainText("+7");
+  expect(await page.evaluate(() => (window as any).line === document.querySelectorAll("#pane .chg-line")[150])).toBe(true);
+  expect(await page.locator("#pane .chg-body").evaluate((n) => n.scrollTop)).toBe(1500);
+});
+
+test("a commit message keeps its focus and caret when a read that was already running lands", async ({ page }) => {
+  await mount(page, "/changes.js", "openChanges");
+  const box = page.locator("#pane .chg-msg");
+  await expect(box).toBeVisible();
+  await page.waitForTimeout(300);
+  const g = gate(), before = git["git/status"]!;
+  let held = false;
+  git["git/status"] = async (b) => { held = true; await g.wait; return { ...(before(b) as object), ahead: 2 }; };
+  await page.evaluate(() => { void (window as any).pane.refresh(); });
+  await expect.poll(() => held).toBe(true);
+  await box.pressSequentially("Fix login");
+  await box.press("Home");
+  g.open();
+  await expect(page.locator("#pane .chg-btn.push")).toHaveText("Push 2");
+  await expect(box).toBeFocused();
+  await box.pressSequentially("Re: ");
+  await expect(box).toHaveValue("Re: Fix login");
+});
+
+test("the pull request form keeps what was typed when a running read lands", async ({ page }) => {
+  await mount(page, "/changes.js", "openChanges");
+  await expect(page.locator("#pane .chg-row")).toHaveCount(2);
+  await page.waitForTimeout(300);
+  const g = gate(), before = git["git/status"]!;
+  git["git/status"] = async (b) => { await g.wait; return { ...(before(b) as object), behind: 3 }; };
+  await page.evaluate(() => { void (window as any).pane.refresh(); });
+  await page.getByRole("button", { name: "Create PR" }).click();
+  const title = page.locator('#pane .chg-sheet [data-key="title"]');
+  await title.pressSequentially("My request");
+  g.open();
+  await expect(page.locator("#pane .chg-bb-track")).toContainText("3");
+  await expect(title).toHaveValue("My request");
+  await expect(title).toBeFocused();
+});
+
+test("a Changes tab answers the click before a slow Hook does", async ({ page }) => {
+  await mount(page, "/changes.js", "openChanges");
+  await expect(page.locator("#pane .chg-row")).toHaveCount(2);
+  await page.waitForTimeout(300);
+  const g = gate(), before = git["git/status"]!;
+  git["git/status"] = async (b) => { await g.wait; return before(b); };
+  await page.evaluate(() => { void (window as any).pane.refresh(); });
+  await page.locator('#pane [data-view="history"]').click();
+  await expect(page.locator('#pane [data-view="history"]')).toHaveClass(/sel/, { timeout: 500 });
+  // Nor does history wait for the status read the old tab started.
+  await expect(page.locator("#pane .chg-log-row")).toHaveCount(2, { timeout: 2000 });
+  g.open();
+  await page.waitForTimeout(200);
+  await expect(page.locator("#pane .chg-log-row")).toHaveCount(2);
+});
+
+test("an answer for the main checkout never lands in a worker's worktree", async ({ page }) => {
+  const g = gate();
+  const pull = (n: number, head: string) => ({ available: true, repository: "/repo", host: { kind: "github", name: "GitHub" }, pulls: [], current: { number: n, head, state: "OPEN", title: "x" } });
+  let main = 0;
+  git["git/pulls"] = async (b) => { if (b.worktree) return pull(22, "same"); if (b.target?.session === "s1") main++; await g.wait; return pull(11, "same"); };
+  git["git/status"] = () => ({ repository: "/repo", branch: "same", files: [] });
+  await mount(page, "/changes.js", "openChanges");
+  await expect.poll(() => main).toBe(1);
+  await page.locator('#pane [data-view="worktrees"]').click();
+  await page.locator("#pane .chg-wt-row").click();
+  await expect(page.locator("#pane .chg-bb-pr")).toHaveText("#22");
+  g.open();
+  await page.waitForTimeout(300);
+  await expect(page.locator("#pane .chg-bb-pr")).toHaveText("#22");
+});
+
+test("the commit opened last is the one shown", async ({ page }) => {
+  const g = gate();
+  git["git/show"] = async (b) => { const first = b.sha.startsWith("a"); if (first) await g.wait; return { sha: b.sha, short: b.sha.slice(0, 7), subject: first ? "First" : "Second", files: [], totalFiles: 0, parents: [] }; };
+  await mount(page, "/changes.js", "openChanges");
+  await page.locator('#pane [data-view="history"]').click();
+  await page.locator("#pane .chg-log-row").first().click();
+  await expect(page.locator("#pane .chg-back")).toBeVisible({ timeout: 1000 });
+  await page.locator("#pane .chg-back").click();
+  await page.locator("#pane .chg-log-row").nth(1).click();
+  await expect(page.locator("#pane .chg-commit-subject")).toHaveText("Second");
+  g.open();
+  await page.waitForTimeout(300);
+  await expect(page.locator("#pane .chg-commit-subject")).toHaveText("Second");
+});
+
+/** Stand-in for the /pty socket: records frames, opens when told to. */
+const fakePty = (page: Page) => page.evaluate(() => {
+  const w = window as any;
+  w.sent = [];
+  class Socket extends EventTarget {
+    static OPEN = 1; static CONNECTING = 0;
+    readyState = 0;
+    constructor(public url: string) { super(); w.pty = this; }
+    send(data: unknown) { if (typeof data === "string") w.sent.push(JSON.parse(data)); }
+    close() { this.readyState = 3; }
+    accept() { this.readyState = 1; this.dispatchEvent(new Event("open")); }
+  }
+  w.WebSocket = Socket;
+});
+async function mountTerminal(page: Page) {
+  await fakePty(page);
+  await page.evaluate(async () => {
+    const el = document.createElement("div");
+    el.id = "pane";
+    el.style.cssText = "position:fixed;top:0;left:0;width:800px;height:500px;z-index:999;display:flex;flex-direction:column";
+    document.body.append(el);
+    (window as any).pane = (await import("/terminal.js" as string)).openTerminal(el, "This computer", "default");
+  });
+}
+
+test("dragging a split sends the terminal's new size a few times, not once a frame", async ({ page }) => {
+  await mountTerminal(page);
+  await page.evaluate(() => (window as any).pty.accept());
+  await page.waitForTimeout(300);
+  await page.evaluate(async () => {
+    (window as any).sent = [];
+    const el = document.querySelector<HTMLElement>("#pane")!;
+    for (let i = 1; i <= 60; i++) { el.style.width = `${800 - i * 5}px`; await new Promise(requestAnimationFrame); }
+  });
+  await page.waitForTimeout(400);
+  const sent = await page.evaluate(() => (window as any).sent as Array<{ cols: number; rows: number }>);
+  expect(sent.length).toBeGreaterThan(0);
+  expect(sent.length).toBeLessThanOrEqual(15);
+  // The last one is the size it settled at, and none repeats the one before.
+  for (let i = 1; i < sent.length; i++) expect(sent[i]).not.toEqual(sent[i - 1]);
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => (window as any).sent.length)).toBe(sent.length);
+});
+
+test("a terminal resized while it connects reports its size once open", async ({ page }) => {
+  await mountTerminal(page);
+  const asked = await page.evaluate(() => Number(new URL((window as any).pty.url).searchParams.get("cols")));
+  await page.evaluate(() => { document.querySelector<HTMLElement>("#pane")!.style.width = "400px"; });
+  await page.waitForTimeout(300);
+  await page.evaluate(() => (window as any).pty.accept());
+  await page.waitForTimeout(100);
+  const sent = await page.evaluate(() => (window as any).sent as Array<{ cols: number }>);
+  expect(sent.length).toBe(1);
+  expect(sent[0]!.cols).toBeLessThan(asked);
+});
+
+test("a terminal that loses its WebGL context draws again without it", async ({ page }) => {
+  await mountTerminal(page);
+  const lost = await page.evaluate(() => {
+    for (const c of document.querySelectorAll<HTMLCanvasElement>("#pane canvas")) {
+      const gl = c.getContext("webgl2");
+      if (gl) { gl.getExtension("WEBGL_lose_context")!.loseContext(); return true; }
+    }
+    return false;
+  });
+  test.skip(!lost, "no WebGL here");
+  await page.evaluate(() => (window as any).pty.dispatchEvent(new MessageEvent("message", { data: "still here" })));
+  await expect(page.locator("#pane .xterm-rows")).toContainText("still here", { timeout: 6000 });
+});
+
+const hits = (file: string, text: string) => ({ total: 1, files: 1, matches: [{ file, lines: [{ line: 1, column: 1, text }] }] });
+
+test("clearing the search drops the answer still on its way", async ({ page }) => {
+  const g = gate();
+  let started = false;
+  git["files/search"] = async () => { started = true; await g.wait; return hits("a.ts", "foo bar"); };
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .search-query-input").fill("foo");
+  await expect.poll(() => started).toBe(true);
+  await page.locator("#pane .search-query-input").press("Escape");
+  g.open();
+  await page.waitForTimeout(300);
+  await expect(page.locator("#pane .search-row")).toHaveCount(0);
+});
+
+test("replace uses the search its results came from, not what is typed since", async ({ page }) => {
+  git["files/search"] = () => hits("a.ts", "foo bar");
+  const text = Buffer.from("foo bar\n");
+  git["files/range"] = () => ({ data: text.toString("base64"), length: text.length, total: text.length, eof: true, version: "v1" });
+  const reads = gate();
+  let written: any;
+  git["files/range"] = async () => { await reads.wait; return { data: text.toString("base64"), length: text.length, total: text.length, eof: true, version: "v1" }; };
+  git["files/write"] = (b) => { written = b; return { version: "v2" }; };
+  await mount(page, "/search.js", "openSearch");
+  const query = page.locator("#pane .search-query-input");
+  await query.fill("foo");
+  await expect(page.locator("#pane .search-row")).toHaveCount(1);
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("baz");
+  await page.locator("#pane .search-replace-file").click();
+  await query.fill("bar");
+  reads.open();
+  await expect.poll(() => written?.content).toBe("baz bar\n");
+});
+
+test("quick open shows the search opened last and keeps the chosen row in view", async ({ page }) => {
+  let n = 0;
+  const g = gate();
+  git["git/tree"] = () => ({ entries: [] });
+  git["files/list"] = async () => { if (!n++) { await g.wait; return { files: ["stale.ts"] }; } return { files: Array.from({ length: 60 }, (_, i) => `f${String(i).padStart(2, "0")}.ts`) }; };
+  await mount(page, "/editor.js", "openFileTree");
+  await page.waitForTimeout(200);
+  await page.locator("#pane .ed-qp").click();
+  await expect.poll(() => n).toBe(1);
+  await page.locator("#pane .ed-quick-input").press("Escape");
+  await page.locator("#pane .ed-qp").click();
+  await expect(page.locator("#pane .ed-quick-item")).toHaveCount(62);
+  g.open();
+  await page.waitForTimeout(300);
+  await expect(page.locator("#pane .ed-quick-item")).toHaveCount(62);
+  const input = page.locator("#pane .ed-quick-input");
+  for (let i = 0; i < 40; i++) await input.press("ArrowDown");
+  await expect(page.locator("#pane .ed-quick-item.sel")).toBeInViewport({ ratio: 1 });
+});
+
+test("a folder that could not be read is read again when it is reopened", async ({ page }) => {
+  let fail = true;
+  git["git/tree"] = (b) => b.path ? (fail ? { __status: 503, error: "offline" } : { entries: [{ name: "a.ts", path: "src/a.ts", kind: "file" }] }) : { entries: [{ name: "src", path: "src", kind: "dir" }] };
+  await mount(page, "/editor.js", "openFileTree");
+  const folder = page.locator("#pane .ed-node", { hasText: "src" });
+  await folder.click();
+  await page.waitForTimeout(200);
+  fail = false;
+  await folder.click();
+  await folder.click();
+  await expect(page.locator('#pane [data-path="src/a.ts"]')).toBeVisible();
+});
+
+const fileText = (text: string) => { const b = Buffer.from(text); return { data: b.toString("base64"), length: b.length, total: b.length, eof: true, version: "v1" }; };
+
+test("a file tab closed while its file loads leaves no editor behind", async ({ page }) => {
+  const g = gate();
+  let reading = false;
+  git["files/range"] = async () => { reading = true; await g.wait; return fileText("const a = 1;\n"); };
+  await mount(page, "/editor.js", "openEditorDoc", { path: "a.ts" });
+  await expect.poll(() => reading, { timeout: 20_000 }).toBe(true);
+  await page.evaluate(() => (window as any).pane.close());
+  g.open();
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => ({ editors: (window as any).monaco.editor.getEditors().length, models: (window as any).monaco.editor.getModels().length }))).toEqual({ editors: 0, models: 0 });
+});
+
+test("a diff tab leaves its toolbar alone when nothing changed, and clears a read error once it reads again", async ({ page }) => {
+  await page.evaluate(async () => { const { store } = await import("/shell/store.js" as string); store.can = (_: string, c: string) => c === "gitReview"; store.capabilities = async () => ({ gitReview: true }); });
+  let text = "new\n";
+  git.diff = () => ({ repository: "/repo", files: [{ path: "src/a.ts", status: "M", sections: [{ kind: "unstaged", patch: "@@ -1 +1 @@\n-old\n+new\n" }] }] });
+  git["git/file"] = () => ({ text: "old\n" });
+  git["files/range"] = () => fileText(text);
+  await mount(page, "/editor.js", "openEditorDoc", { path: "src/a.ts", diff: true });
+  await expect(page.locator("#pane .dd-pos")).toHaveText("1/1", { timeout: 20_000 });
+  await page.waitForTimeout(500);
+  await page.locator('#pane [data-act="next"]').focus();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.mutations = 0;
+    new MutationObserver((l) => { w.mutations += l.length; }).observe(document.querySelector("#pane .dd-bar")!, { childList: true, subtree: true });
+  });
+  for (let i = 0; i < 3; i++) await page.evaluate(() => (window as any).pane.refresh());
+  expect(await mutations(page)).toBe(0);
+  await expect(page.locator('#pane [data-act="next"]')).toBeFocused();
+  const ok = git.diff;
+  git.diff = () => ({ __status: 503, error: "The computer is offline." });
+  await page.evaluate(() => (window as any).pane.refresh());
+  await expect(page.locator("#pane .ed-banner")).toContainText("offline");
+  git.diff = ok;
+  await page.evaluate(() => (window as any).pane.refresh());
+  await expect(page.locator("#pane .ed-banner")).toBeHidden();
+});

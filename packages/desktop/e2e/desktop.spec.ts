@@ -914,6 +914,8 @@ test("an available update shows in the titlebar with What's new", async ({ page 
   });
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.evaluate(() => localStorage.removeItem("phren.desktop.update-skipped"));
+  // app.js waits on a top-level import, so it can still be loading at domcontentloaded.
+  await page.waitForFunction(() => "__offer" in window);
   await page.evaluate(() => (window as unknown as { __offer: (s: unknown) => void }).__offer({
     version: "0.1.7", current: "0.1.6", action: "download",
     notes: ["- Summon Phren with ⌘K open from any app.", "- A menu bar icon shows who needs you.", "- Since you left on Home."],

@@ -5,8 +5,10 @@ let WebglAddon = null;
 try {
   ({ WebglAddon } = await import("/vendor/addon-webgl/addon-webgl.mjs"));
 } catch {
-  // webgl unavailable; the terminal falls back to its canvas renderer
+  // webgl unavailable; the terminal falls back to its DOM renderer
 }
+
+const RESIZE_MS = 100;
 
 // Renders the xterm host inside `el` (the caller owns the header and the
 // bottom panel chrome) and streams it to the session's server over /pty.
@@ -34,9 +36,13 @@ export function openTerminal(el, computerName, server, options = {}) {
   term.open(host);
   if (WebglAddon) {
     try {
-      term.loadAddon(new WebglAddon());
+      const webgl = new WebglAddon();
+      // The browser drops the oldest context past its limit of about sixteen, which
+      // left a blank terminal; without the addon xterm draws with the DOM.
+      webgl.onContextLoss(() => webgl.dispose());
+      term.loadAddon(webgl);
     } catch {
-      // keep the canvas renderer
+      // keep the DOM renderer
     }
   }
   fit.fit();
@@ -50,6 +56,8 @@ export function openTerminal(el, computerName, server, options = {}) {
     (options.folder ? `&folder=${encodeURIComponent(options.folder)}` : "") +
     `&cols=${term.cols}&rows=${term.rows}`;
   const ws = new WebSocket(url);
+  // The size the server has.
+  let sentCols = term.cols, sentRows = term.rows;
 
   // Set before the socket is closed so close() below can dispose the terminal
   // without a late message or close event writing to it.
@@ -62,13 +70,28 @@ export function openTerminal(el, computerName, server, options = {}) {
   ws.addEventListener("close", () => { if (!closed) term.write("\r\n[disconnected]\r\n"); });
 
   // Refit and tell the server the new size whenever the container resizes.
+  // A drag resizes every frame, and each new size makes the program redraw its
+  // whole screen: fit at once, then at most every RESIZE_MS until it settles.
+  let resizeTimer = 0, resizeAgain = false;
   function resize() {
+    if (resizeTimer) { resizeAgain = true; return; }
+    fitNow();
+    resizeTimer = setTimeout(() => {
+      resizeTimer = 0;
+      if (resizeAgain) { resizeAgain = false; resize(); }
+    }, RESIZE_MS);
+  }
+  function fitNow() {
     if (!el.clientWidth || !el.clientHeight) return; // hidden: fit would be wrong
     fit.fit();
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
-    }
+    sendSize();
   }
+  function sendSize() {
+    if (ws.readyState !== WebSocket.OPEN || (term.cols === sentCols && term.rows === sentRows)) return;
+    sentCols = term.cols; sentRows = term.rows;
+    ws.send(JSON.stringify({ type: "resize", cols: sentCols, rows: sentRows }));
+  }
+  ws.addEventListener("open", sendSize); // resized while connecting
 
   const observer = new ResizeObserver(resize);
   observer.observe(el);
@@ -76,6 +99,7 @@ export function openTerminal(el, computerName, server, options = {}) {
 
   function close() {
     closed = true;
+    clearTimeout(resizeTimer);
     observer.disconnect();
     window.removeEventListener("resize", resize);
     ws.close();

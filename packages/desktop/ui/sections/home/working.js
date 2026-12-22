@@ -1,18 +1,19 @@
-import { el } from "../../dom.js";
+import { el, placeChildren } from "../../dom.js";
 import { needsYou, projectOf, sessions } from "../../shell/store.js";
 import { backgroundLabel, stalledMinutes } from "../../shell/stalls.js";
 import { liveStop } from "../../shell/pause-all.js";
+import { READING, setText } from "./rows.js";
 
-export function createWorking({ state, block, sessionRow }) {
+export function createWorking({ state, block, sessionRow, rowSig }) {
   let keyed = new Map();
+  let empty = null;
 
   function render() {
     const scope = block("working");
     const list = scope.querySelector(".home-list");
     const needKeys = new Set(needsYou(state.merged).map((r) => r.key));
-    const live = sessions(state.merged);
-    const rows = live.filter((r) => r.child.agentStatus === "working" && !needKeys.has(r.key));
-    scope.querySelector(".count").textContent = rows.length ? String(rows.length) : "";
+    const rows = sessions(state.merged).filter((r) => r.child.agentStatus === "working" && !needKeys.has(r.key));
+    setText(scope.querySelector(".count"), rows.length ? String(rows.length) : "");
     const next = new Map();
     const nodes = rows.map((row) => {
       let entry = keyed.get(row.key);
@@ -59,10 +60,13 @@ export function createWorking({ state, block, sessionRow }) {
       }
       entry.row = row;
       const title = row.child.title || row.child.label || projectOf(row.child) || "session";
-      entry.stop.title = `Stop ${title}`;
-      entry.stop.setAttribute("aria-label", `Stop ${title}`);
+      if (entry.title !== title) {
+        entry.title = title;
+        entry.stop.title = `Stop ${title}`;
+        entry.stop.setAttribute("aria-label", `Stop ${title}`);
+      }
       // Stop stays mounted when activity or hand-off metadata changes.
-      const sig = JSON.stringify([row.child, row.computer, live]);
+      const sig = rowSig(row);
       if (entry.sig !== sig) {
         const active = document.activeElement;
         const controls = [...entry.content.querySelectorAll("button")];
@@ -78,14 +82,11 @@ export function createWorking({ state, block, sessionRow }) {
     });
     for (const [key, entry] of keyed) if (!next.has(key)) { entry.disposed = true; entry.releaseStop(); clearTimeout(entry.timer); }
     keyed = next;
-    const active = document.activeElement;
-    const keepFocus = nodes.some((node) => node.contains(active));
-    const children = [...list.children];
-    if (children.length !== nodes.length || nodes.some((node, i) => node !== children[i])) {
-      list.replaceChildren(...nodes);
-      if (keepFocus) active.focus();
+    if (!rows.length) {
+      empty ??= el("div", "home-empty");
+      setText(empty, state.reading ? READING : "No agent is working.");
     }
-    if (!rows.length) list.replaceChildren(el("div", "home-empty", "No agent is working."));
+    placeChildren(list, rows.length ? nodes : [empty]);
   }
 
   return { render, destroy() { for (const entry of keyed.values()) { entry.disposed = true; entry.releaseStop(); clearTimeout(entry.timer); } keyed.clear(); } };

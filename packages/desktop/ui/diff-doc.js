@@ -1,7 +1,7 @@
 import { createLedger, reviewItem } from './changes/review.js';
 import { noteDraft, notesTray } from './changes/notes.js';
 import { watchChanges } from './changes/live.js';
-import { isShown } from './shown.js';
+import { isShown, watchShown } from './shown.js';
 import { el as node } from "./dom.js";
 // One diff as a centre-tab document: Monaco's diff editor over two whole
 // versions of a file (HEAD, the index, the working file, or a commit and its
@@ -110,7 +110,7 @@ export function openDiffDoc(el, opts, env) {
   const subs = [];
   const ledger = createLedger();
   const notes = noteDraft(computer,target);
-  let item = null, diffTruncated = false, loading = false, reload = false;
+  let item = null, diffTruncated = false, loading = false, reload = false, readFailed = false, stale = false;
   const checkout = () => (store.merged?.computers?.find(c => c.computer === computer)?.overview?.phren?.computer?.id || computer) + '\x01' + (repository || opts.worktree || JSON.stringify(target));
 
   const root = node("div", "ed-doc dd-doc");
@@ -137,7 +137,20 @@ export function openDiffDoc(el, opts, env) {
   const patchFor = (kind) => (sections.find((s) => s.kind === kind) || {}).patch || "";
 
   // ---------------------------------------------------------------- toolbar
+  // Everything the toolbar shows or its buttons use. A re-read that changed none
+  // of it leaves the bar alone, with the focus and hover on it.
+  let barDrawn = "";
   function renderBar() {
+    const now = JSON.stringify([mode, modes, item, ledger.reviewed(item), lineChangeTotals(changes), changes.length, current, canStage(), busy,
+      canStage() && splitHunks(patchFor(mode)).hunks.length > 0, sideBySide, fold, ignoreWhitespace]);
+    if (now === barDrawn) return;
+    barDrawn = now;
+    const held = bar.contains(document.activeElement) ? document.activeElement : null;
+    const heldName = held && (held.dataset.act || held.getAttribute("aria-label"));
+    drawBar();
+    if (held) [...bar.querySelectorAll("button,input")].find((n) => (n.dataset.act || n.getAttribute("aria-label")) === heldName)?.focus({ preventScroll: true });
+  }
+  function drawBar() {
     bar.replaceChildren();
     const pathEl = node("span", "dd-path");
     if (commit && commit.oldPath && commit.oldPath !== opts.path) {
@@ -337,7 +350,9 @@ export function openDiffDoc(el, opts, env) {
       if (disposed) return;
       const unreadable = [pair.original, pair.modified].find((v) => v.binary || v.tooLarge);
       if (unreadable) showBanner("muted", unreadable.binary ? "Binary file: there is no text to compare." : "This file is over 2 MB, too large to compare here.");
-      else if (!keepPosition) clearBanner();
+      // An error from a poll goes once a read works again; a refused write's stays.
+      else if (!keepPosition || readFailed) clearBanner();
+      readFailed = false;
       const viewState = keepPosition ? diffEditor?.saveViewState() : null;
       const position = keepPosition ? modifiedEditor()?.getPosition() : null;
       const language = env.languageFor(monaco, opts.path);
@@ -399,6 +414,7 @@ export function openDiffDoc(el, opts, env) {
       renderBar();
       if (!changes.length && !commit && !sections.length && fileStatus !== "?") host.dataset.empty = "1";
     } catch (err) {
+      readFailed = true;
       showBanner("danger", err.message || "Could not read this diff.");
       renderBar();
     }
@@ -407,8 +423,10 @@ export function openDiffDoc(el, opts, env) {
   // Another surface staged or committed: re-read this diff when it is the same session.
   function onGitChanged(e) {
     if (disposed || commit || busy) return;
-    if (e.detail?.computer === computer && e.detail?.session === target?.session) load(true);
+    if (e.detail?.computer === computer && e.detail?.session === target?.session) { if (isShown(el)) load(true); else stale = true; }
   }
+  // A tab in the background re-reads when it comes back, not on every change.
+  const stopShown = watchShown(el, () => { if (stale) { stale = false; load(true); } });
   window.addEventListener("phren:git-changed", onGitChanged);
 
   const stopLive = commit ? () => {} : watchChanges(computer,target,el,() => opts.worktree,() => load(true));
@@ -433,7 +451,7 @@ export function openDiffDoc(el, opts, env) {
     hide() {},
     refresh: () => load(true),
     close() {
-      disposed = true; stopNotes(); stopLive(); clearInterval(poll);
+      disposed = true; stopNotes(); stopLive(); stopShown(); clearInterval(poll);
       window.removeEventListener("phren:git-changed", onGitChanged);
       for (const s of subs) s.dispose?.();
       diffEditor?.dispose(); diffEditor = null;

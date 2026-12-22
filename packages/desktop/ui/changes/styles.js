@@ -47,6 +47,8 @@ export const CHANGES_CSS = `
 .chg-icon{width:26px;height:26px;border:none;border-radius:7px;background:var(--raised);color:var(--muted);font-size:12px;cursor:pointer}
 .chg-icon:hover{background:var(--card);color:var(--text)}
 .chg-empty{display:flex;flex-direction:column;align-items:center;gap:6px;padding:40px 0;color:var(--muted);text-align:center}
+.chg-wait{animation:chg-wait .3s step-end}
+@keyframes chg-wait{from{opacity:0}}
 .chg-empty-check{font-size:22px;color:var(--done)}
 .chg-empty-icon{font-size:22px;color:var(--muted)}
 .chg-diff{margin:2px 0 8px;border:1px solid var(--border);border-radius:10px;overflow:hidden}

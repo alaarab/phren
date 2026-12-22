@@ -6,7 +6,7 @@ import { quotaSettings } from "../../shell/quota-warn-prefs.js";
 import { openQuotaSwitch } from "../../shell/quota-warn-sheet.js";
 import { quotaSessionKey } from "../../shell/quota-warn.js";
 
-export function createRunningLow({ root, state, open, block, fill }) {
+export function createRunningLow({ root, state, open, block, cacheOf, fill }) {
   let usage = null;
   let quotaReady = false;
   function renderLow() {
@@ -15,8 +15,8 @@ export function createRunningLow({ root, state, open, block, fill }) {
     const focused = scope.contains(document.activeElement) ? document.activeElement : null;
     const focusKey = focused?.dataset.key;
     const focusAction = focused?.dataset.action;
-    scope.hidden = !rows.length;
-    fill("low", rows.map((row) => {
+    if (scope.hidden !== !rows.length) scope.hidden = !rows.length;
+    fill("low", rows.map((row) => cacheOf("low").get(row.key, JSON.stringify([row.computer, row.child, row.account, row.window, row.text]), () => {
       const wrap = el("div", "home-row home-low");
       const chat = el("button", "home-low-chat home-row-main");
       chat.type = "button";
@@ -49,7 +49,7 @@ export function createRunningLow({ root, state, open, block, fill }) {
       });
       wrap.append(chat, change);
       return wrap;
-    }), "");
+    })), "");
     if (focusKey) {
       const next = [...scope.querySelectorAll("button")].find((button) => button.dataset.key === focusKey && button.dataset.action === focusAction);
       (next ?? root.querySelector("button"))?.focus();

@@ -4,9 +4,10 @@
 // phone's own appearance raw values, so a saved choice reads the same on both.
 //
 // tokens.json is the source of colour values; theme.css keeps Charcoal in
-// `:root` so the first paint is right before this module's fetch resolves.
+// `:root` for the first paint, and theme-boot.js puts a saved theme back before it.
 
 const STORAGE_KEY = "phren.desktop.theme";
+const BOOT_KEY = "phren.desktop.theme.boot"; // the applied colours, for theme-boot.js
 const DEFAULT_THEME = "midnight"; // Charcoal
 
 // Order and display names, stable before tokens.json has loaded (the picker and
@@ -67,8 +68,11 @@ function readSaved() {
   try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
 }
 
-function save(id) {
-  try { localStorage.setItem(STORAGE_KEY, id); } catch { /* storage unavailable */ }
+function save(id, vars, scheme) {
+  try {
+    localStorage.setItem(STORAGE_KEY, id);
+    localStorage.setItem(BOOT_KEY, JSON.stringify({ id, vars, scheme }));
+  } catch { /* storage unavailable */ }
 }
 
 /** The built-in themes in display order: `{ id, name }`. */
@@ -83,20 +87,23 @@ export async function applyTheme(id) {
   const theme = data.themes?.[id];
   if (!theme) return current;
   const root = document.documentElement;
+  const vars = {};
+  const set = (name, value) => { vars[name] = value; root.style.setProperty(name, value); };
   for (const [field, cssVar] of Object.entries(VARS)) {
-    if (theme[field]) root.style.setProperty(cssVar, theme[field]);
+    if (theme[field]) set(cssVar, theme[field]);
   }
   const light = isLight(theme.chatCanvas);
-  root.style.setProperty("--path", light ? PATH_LIGHT : theme.path ?? PATH_DARK);
-  root.style.setProperty("--branch", light ? BRANCH_LIGHT : theme.branch ?? BRANCH_DARK);
-  root.style.setProperty("--border", light ? "rgba(0, 0, 0, 0.08)" : "rgba(255, 255, 255, 0.07)");
-  root.style.setProperty("--border-strong", light ? "rgba(0, 0, 0, 0.16)" : "rgba(255, 255, 255, 0.14)");
+  set("--path", light ? PATH_LIGHT : theme.path ?? PATH_DARK);
+  set("--branch", light ? BRANCH_LIGHT : theme.branch ?? BRANCH_DARK);
+  set("--border", light ? "rgba(0, 0, 0, 0.08)" : "rgba(255, 255, 255, 0.07)");
+  set("--border-strong", light ? "rgba(0, 0, 0, 0.16)" : "rgba(255, 255, 255, 0.14)");
   if (data.density) {
-    for (const [name, value] of Object.entries(data.density)) root.style.setProperty(`--${name}`, value);
+    for (const [name, value] of Object.entries(data.density)) set(`--${name}`, value);
   }
-  root.style.colorScheme = light ? "light" : "dark";
+  const scheme = light ? "light" : "dark";
+  root.style.colorScheme = scheme;
   current = id;
-  save(id);
+  save(id, vars, scheme);
   return current;
 }
 

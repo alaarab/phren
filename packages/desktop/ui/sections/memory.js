@@ -10,6 +10,7 @@ import { store } from "../shell/store.js";
 import { skeleton } from "../shell/skeleton.js";
 import { createSyncControl } from "../store-sync.js";
 import { countOf } from "../text.js";
+import { patchChildren } from "./refresh.js";
 
 const CSS_ID = "memory-css";
 const SEGMENTS = [
@@ -177,13 +178,15 @@ export function mountMemory(root) {
     editingLine: null,
     generation: 0,
     graph: { mounted: false },
+    loadedFor: null,   // the computer whose projects were read last without failing
+    shown: null,       // what the pane holds: { key, signature }
   };
 
   // Pull the computer's store on demand, then read the Memory view again.
   const sync = createSyncControl({
     el,
     getComputer: () => state.computer,
-    onSynced: (computer) => { if (computer === state.computer) return loadProjects(); },
+    onSynced: (computer) => { if (computer === state.computer) return loadProjects({ soft: true }); },
   });
   syncHost.append(sync.el);
 
@@ -195,6 +198,8 @@ export function mountMemory(root) {
     if (sig === lastComputerSig) return;
     lastComputerSig = sig;
     state.computers = names;
+    // Another computer coming or going changes only the picker: the page being read stays as it is.
+    if (state.computer && state.computer === state.loadedFor && names.includes(state.computer)) { renderComputer(); return; }
     if (!names.includes(state.computer)) {
       state.computer = names[0] ?? null;
       state.project = null;
@@ -205,14 +210,13 @@ export function mountMemory(root) {
   }
 
   function renderComputer() {
-    computerEl.replaceChildren();
     sync.reset(state.computer);
     if (!state.computers.length) {
-      computerEl.append(el("div", "mem-rail-note", "No computer is online."));
+      patchChildren(computerEl, [{ key: "none", node: el("div", "mem-rail-note", "No computer is online.") }]);
       return;
     }
     if (state.computers.length === 1) {
-      computerEl.append(el("div", "mem-computer-name", state.computers[0]), el("div", "mem-computer-host", "online"));
+      patchChildren(computerEl, [{ key: "name", node: el("div", "mem-computer-name", state.computers[0]) }, { key: "host", node: el("div", "mem-computer-host", "online") }]);
       return;
     }
     const select = el("select", "mem-computer-select");
@@ -230,14 +234,17 @@ export function mountMemory(root) {
       state.review = [];
       void loadProjects();
     });
-    computerEl.append(select);
+    patchChildren(computerEl, [{ key: "select", node: select }]).get("select").value = state.computer;
   }
 
-  async function loadProjects() {
+  /** `soft` reads again what is already shown (after a sync): it stays up until the answer is here. */
+  async function loadProjects({ soft = false } = {}) {
     const generation = ++state.generation;
+    const computer = state.computer;
     noteEl.hidden = true;
+    state.loadedFor = computer;
     try {
-      const body = await apiGet(state.computer, "/projects");
+      const body = await apiGet(computer, "/projects");
       if (generation !== state.generation) return;
       state.projects = Array.isArray(body.projects) ? body.projects : [];
       noteEl.textContent = "";
@@ -245,24 +252,24 @@ export function mountMemory(root) {
     } catch (error) {
       if (generation !== state.generation) return;
       state.projects = [];
+      state.loadedFor = null;
       noteEl.textContent = error.message || "The projects could not be loaded.";
       noteEl.hidden = false;
     }
     renderRail();
-    if (state.project) void loadSegment();
+    if (state.project) void loadSegment({ soft });
     else renderBody();
   }
 
   function renderRail() {
     renderComputer();
     pcountEl.textContent = state.projects.length ? String(state.projects.length) : "";
-    projectsEl.replaceChildren();
-    if (!state.computer) return;
+    if (!state.computer) { patchChildren(projectsEl, []); return; }
     if (!state.projects.length) {
       noteEl.textContent = "No projects in this store.";
       noteEl.hidden = false;
     }
-    for (const project of state.projects) {
+    patchChildren(projectsEl, state.projects.map((project) => {
       const row = el("button", `mem-project${project.name === state.project ? " selected" : ""}`);
       row.type = "button";
       row.append(el("span", "mem-project-name", project.name));
@@ -281,22 +288,21 @@ export function mountMemory(root) {
         renderRail();
         void loadSegment();
       });
-      projectsEl.append(row);
-    }
+      return { key: project.name, node: row };
+    }));
   }
 
   // ── Segment control ────────────────────────────────────────────────────
   function renderSegments() {
-    segmentsEl.replaceChildren();
-    for (const segment of SEGMENTS) {
+    patchChildren(segmentsEl, SEGMENTS.map((segment) => {
       const button = el("button", `segment${segment.id === state.segment ? " selected" : ""}`, segment.label);
       button.type = "button";
       button.dataset.segment = segment.id;
       button.setAttribute("role", "tab");
       button.setAttribute("aria-selected", String(segment.id === state.segment));
       button.addEventListener("click", () => selectSegment(segment.id));
-      segmentsEl.append(button);
-    }
+      return { key: segment.id, node: button };
+    }));
   }
 
   function selectSegment(id) {
@@ -338,6 +344,7 @@ export function mountMemory(root) {
   }
 
   function renderBody() {
+    state.shown = null;
     if (!state.computer || !state.project) {
       const inner = pane();
       inner.append(el("div", "mem-empty", state.computer ? "Pick a project to see its memory." : "No computer is online."));
@@ -347,41 +354,49 @@ export function mountMemory(root) {
   }
 
   function renderError(error) {
+    state.shown = null;
     const inner = pane();
     inner.append(el("div", "mem-error", error?.message || "The request failed."));
   }
 
-  async function loadSegment() {
+  const ITEMS = {
+    findings: (items) => { state.findings = items; renderFindings(); },
+    review: (items) => { state.review = items; renderReview(); },
+    notes: renderNotes,
+    truths: renderTruths,
+    topics: renderTopics,
+  };
+
+  async function loadSegment({ soft = false } = {}) {
     const token = ++segToken;
+    const { computer, project, segment } = state;
     renderTitle();
     renderSegments();
-    if (!state.project || !state.computer) { renderBody(); return; }
-    if (state.segment === "graph") { void renderGraph(); return; }
-    const inner = pane();
-    inner.append(skeleton({ count: 5, itemClass: "mem-row", widths: [["92%", "30%"], ["76%", "38%"], ["86%", "26%"]], label: "Loading…" }));
+    if (!project || !computer) { renderBody(); return; }
+    if (segment === "graph") { void renderGraph(); return; }
+    const key = [computer, project, segment].join("\n");
+    const shown = soft && state.shown?.key === key ? state.shown : null;
+    if (!shown) {
+      state.shown = null;
+      state.editingLine = null; // the row being edited goes with its pane
+      pane().append(skeleton({ count: 5, itemClass: "mem-row", widths: [["92%", "30%"], ["76%", "38%"], ["86%", "26%"]], label: "Loading…" }));
+    }
     try {
-      if (state.segment === "findings") {
-        const body = await apiGet(state.computer, "/findings", { project: state.project });
-        if (token !== segToken) return;
-        state.findings = Array.isArray(body.items) ? body.items : [];
-        renderFindings();
-      } else if (state.segment === "review") {
-        const body = await apiGet(state.computer, "/review", { project: state.project });
-        if (token !== segToken) return;
-        state.review = Array.isArray(body.items) ? body.items : [];
-        renderReview();
-      } else if (state.segment === "notes") {
-        const body = await apiGet(state.computer, "/notes", { project: state.project });
-        if (token !== segToken) return;
-        renderNotes(Array.isArray(body.items) ? body.items : []);
-      } else if (state.segment === "truths") {
-        const body = await apiGet(state.computer, "/truths", { project: state.project });
-        if (token !== segToken) return;
-        renderTruths(Array.isArray(body.items) ? body.items : []);
-      } else if (state.segment === "topics") {
-        const body = await apiGet(state.computer, "/topics", { project: state.project });
-        if (token !== segToken) return;
-        renderTopics(Array.isArray(body.items) ? body.items : []);
+      const body = await apiGet(computer, `/${segment}`, { project });
+      if (token !== segToken) return;
+      const items = Array.isArray(body.items) ? body.items : [];
+      const signature = JSON.stringify(items);
+      // An answer that changes nothing leaves the pane alone, and one never takes away an entry being edited.
+      if (shown && (shown.signature === signature || state.editingLine)) return;
+      const top = shown ? bodyEl.firstChild?.scrollTop : 0;
+      const typing = shown && document.activeElement?.classList.contains("mem-search") ? document.activeElement : null;
+      ITEMS[segment](items);
+      state.shown = { key, signature };
+      if (top) bodyEl.firstChild.scrollTop = top;
+      if (typing) {
+        const search = bodyEl.querySelector(".mem-search");
+        search?.focus({ preventScroll: true });
+        search?.setSelectionRange(typing.selectionStart, typing.selectionEnd);
       }
     } catch (error) {
       if (token !== segToken) return;
@@ -559,14 +574,16 @@ export function mountMemory(root) {
     if (entry) { entry.row.remove(); state.reviewRows.splice(index, 1); }
     const at = state.review.indexOf(item);
     if (at !== -1) state.review.splice(at, 1);
+    if (state.shown) state.shown.signature = ""; // the pane no longer shows what was read
     updateReviewFocus();
+    const token = segToken; // the page may have moved to another project or segment by the time this answers
     try {
       await apiPost(state.computer, "/review", { project: state.project, action, line: item.line });
       toast(action === "approve" ? "Approved" : "Rejected");
-      if (!state.review.length) renderReview();
+      if (token === segToken && !state.review.length) renderReview();
     } catch (error) {
       if (error.status !== 409) toast(error.message || "The change failed.");
-      void loadSegment();
+      if (token === segToken) void loadSegment();
     }
   }
 
@@ -733,10 +750,13 @@ export function mountMemory(root) {
   // ── Graph ──────────────────────────────────────────────────────────────
   async function renderGraph() {
     const token = ++segToken;
+    // A hidden section never starts the renderer; show() does when it opens.
+    if (root.hidden) return;
     if (state.graph.mounted) {
       state.graph.mounted = false;
       try { window.phrenGraph?.destroy?.(); } catch { /* older bundle */ }
     }
+    state.shown = null;
     bodyEl.replaceChildren();
     const wrap = el("div", "mem-graph");
     const container = el("div", "graph-container");
@@ -869,7 +889,8 @@ export function mountMemory(root) {
       if (!state.computer) { refreshComputers(); return; }
       if (state.segment === "graph" && !state.graph.mounted) void loadSegment();
     },
-    hide() { if (state.segment === "graph") destroyGraph(); },
+    // Bumping the token also drops a graph still loading, which would otherwise start its renderer behind another section.
+    hide() { if (state.segment === "graph") { segToken++; destroyGraph(); } },
     focus() { /* the rail owns first focus */ },
     reload() { void loadProjects(); },
     /** Show one project's findings (or another segment) filtered to `search`. */
