@@ -24,7 +24,7 @@ export interface WorkerTag {
   provider?: "codex" | "opencode" | "claude";
   model?: string;
 }
-export interface Ticket { idle?: boolean; id: string; pid: number; priority: number; createdAt: number; label: string; state: "waiting" | "running"; startedAt?: number; worker?: WorkerTag }
+export interface Ticket { idle?: boolean; id: string; pid: number; priority: number; createdAt: number; label: string; state: "waiting" | "running"; startedAt?: number; worker?: WorkerTag; slots?: number }
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROVIDERS = new Set(["codex", "opencode", "claude"]);
@@ -92,17 +92,22 @@ export function queueOrder(tickets: readonly Ticket[]): Ticket[] {
   return tickets.filter(t => t.state === "waiting").sort(compareTickets);
 }
 
+/** How long a job that asked for fewer slots than others lets them pass. After that it keeps its place, so it does get its turn. */
+const PASS_MS = 30 * 60_000;
+
 type Decision = { start: true; warning?: string } | { start: false; reason: string };
 
 /**
  * Whether ticket `id` may start now. The pressure gate holds only while
  * another job in the pool runs: with the pool empty the first job always
  * starts (with a warning), so pressure from outside the pool can slow work
- * but never stop it for good.
+ * but never stop it for good. A waiter held back only by its own smaller
+ * `--slots` does not hold back those behind it, for the first half hour.
  */
 function decide(tickets: readonly Ticket[], id: string, slots: number, pressure: Pressure | undefined, budget: Budget, now = Date.now()): Decision {
   const running = tickets.filter(t => t.state === "running");
-  const order = queueOrder(tickets), position = order.findIndex(t => t.id === id);
+  const passable = (t: Ticket) => t.id !== id && t.slots !== undefined && t.slots < slots && running.length >= t.slots && now - t.createdAt < PASS_MS;
+  const order = queueOrder(tickets).filter(t => !passable(t)), position = order.findIndex(t => t.id === id);
   const busy = running.map(t => `${t.label} (pid ${t.pid}, ${minutes(now - (t.startedAt ?? t.createdAt))})`).join(", ");
   if (running.length >= slots) return { start: false, reason: `all ${slots} slot${slots === 1 ? "" : "s"} busy: ${busy}` };
   if (position > 0) return { start: false, reason: `${position} job${position === 1 ? "" : "s"} ahead (${order.slice(0, position).map(t => `${t.label}, ${priorityName(t.priority)}`).join("; ")})` };
@@ -137,7 +142,7 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
   const dir = path.join(options.root ?? slotsRoot(), options.pool), now = options.now ?? Date.now;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = `${now()}-${randomBytes(6).toString("hex")}`, file = path.join(dir, `${id}.json`), began = now();
-  const ticket: QueueTicket = { id, pid: options.pid ?? process.pid, priority: options.priority, createdAt: began, label: options.label.slice(0, 120), state: "waiting",
+  const ticket: QueueTicket = { id, pid: options.pid ?? process.pid, priority: options.priority, createdAt: began, label: options.label.slice(0, 120), state: "waiting", slots: options.slots,
     ...(options.worker ? { worker: options.worker } : {}) };
   const workers = path.join(options.root ?? slotsRoot(), "workers");
   const paired = (options.fleet || options.redeem) && options.pool === "heavy";

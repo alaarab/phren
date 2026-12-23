@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `phren heavy --slots N` with fewer slots than the computer's budget no longer holds up the whole queue: while such a job waits for others to end, the jobs behind it may start, for up to 30 minutes.
+
 ## [0.4.7] - 2026-12-20
 
 ### Added
