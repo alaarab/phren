@@ -49,6 +49,18 @@ describe("heavy-job slots", () => {
     expect(order).toEqual(["release", "normal"]);
   });
 
+  it("lets others pass a job held back only by its own smaller slot limit, for half an hour", async () => {
+    const { take } = pool({ slots: 3 });
+    const running = await take("running");
+    const alone = take("alone", { slots: 1 });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const passing = await take("passing");
+    await expect(take("late", { timeoutMs: 0, now: () => Date.now() + 31 * 60_000 })).rejects.toThrow("1 job ahead (alone, normal)");
+    running.release();
+    passing.release();
+    (await alone).release();
+  });
+
   it("frees the slot of a job whose process is gone", async () => {
     const { take } = pool();
     await take("killed", { pid: 999_999 });
