@@ -617,8 +617,8 @@ export function openChat(el, computerName, child, opts = {}) {
   function isFinishedWorker(agent) {
     return isWorker(agent) && !agent.computer && !agent.failed && String(agent.state || "").toLowerCase() === "completed";
   }
-  function finishedWorkerCount() {
-    return flattenWork(agentsTree).filter(({ agent }) => isFinishedWorker(agent)).length;
+  function finishedWorkerIds() {
+    return flattenWork(agentsTree).filter(({ agent }) => isFinishedWorker(agent)).map(({ agent }) => agent.id).sort();
   }
   function workAgent(id) {
     const member = flattenWork(agentsTree).find(({ agent }) => agent.id === id);
@@ -748,6 +748,15 @@ export function openChat(el, computerName, child, opts = {}) {
         // The same tree only moves the running times.
         if (workPopover.drawn === json) paintWorkTimes();
         else if (!typing) drawWork(workPopover.kind, workPopover.el);
+        else {
+          // A draft can keep the list mounted. Refresh just the destructive action.
+          const head = workPopover.el.querySelector(".chat-pop-head");
+          const finished = finishedWorkerIds();
+          if (head && head.dataset.finished !== JSON.stringify(finished)) {
+            syncClear(head, finished);
+            workPopover.drawn = null;
+          }
+        }
       }
     }).catch(() => {});
   }
@@ -802,8 +811,7 @@ export function openChat(el, computerName, child, opts = {}) {
     const title = node("div", "chat-pop-title");
     title.append(node("span", null, kind === "workers" ? "Workers" : "Subagents"), node("span", "chat-pop-count", String(members.length)));
     head.append(title);
-    const finished = finishedWorkerCount();
-    if (finished > 0) head.append(clearControl(finished));
+    syncClear(head, finishedWorkerIds());
     pop.append(head);
     const list = node("div", "chat-pop-list");
     if (members.length === 0) {
@@ -815,6 +823,12 @@ export function openChat(el, computerName, child, opts = {}) {
   }
 
   function paintWorkTimes() { for (const paint of workPopover?.times ?? []) paint(); }
+
+  function syncClear(head, finished) {
+    head.dataset.finished = JSON.stringify(finished);
+    head.querySelector(".chat-pop-clear")?.remove();
+    if (finished.length) head.append(clearControl(finished.length));
+  }
 
   // "Clear finished" behind an inline confirm; archive-finished then re-reads
   // the tree, which drops the archived rows.
@@ -837,6 +851,7 @@ export function openChat(el, computerName, child, opts = {}) {
       slot.replaceChildren(idle);
     };
     const run = () => {
+      if (!slot.isConnected) return;
       slot.replaceChildren(node("span", "chat-work-note", "Clearing\u2026"));
       hookPost(computerName, "/v1/subagents/archive-finished", { target }).then(() => {
         if (workPopover) workPopover.drawn = null; // redraw even when nothing was left to archive

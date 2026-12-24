@@ -209,3 +209,22 @@ test("leaving a chat scrolled up and coming back keeps the reader's place", asyn
   await expect(page.locator(".ct-column")).toContainText("Written meanwhile.");
   await expect.poll(async () => (await place(page, "Reply 5.")).top).toBe(before.top);
 });
+
+test("Clear finished resets even when a different worker replaces the finished one", async ({ page }) => {
+  let status: WebSocketRoute | undefined;
+  const frame = JSON.stringify({ type: "agentStatus", status: "working" });
+  await page.routeWebSocket("**/v1/status?**", (ws) => { status = ws; ws.send(frame); });
+  const agent = { id: "first", provider: "claude", path: "/w/first", state: "completed", fanout: { resumable: true }, children: [] };
+  await start(page, [user(1, "Go"), reply(2, "Working.")], "Working.", {
+    routes: { "GET /v1/subagents": () => ({ json: { agents: [agent] } }) },
+  });
+  await page.locator('.pc-icon[title="Workers"]').click();
+  await page.getByRole("button", { name: "Clear finished" }).click();
+  await expect(page.locator(".chat-work-confirm")).toBeVisible();
+  agent.id = "second";
+  await expect.poll(async () => {
+    status!.send(frame);
+    return page.locator(".chat-work-confirm").count();
+  }, { timeout: 15_000, intervals: [1000] }).toBe(0);
+  await expect(page.getByRole("button", { name: "Clear finished" })).toBeVisible();
+});
