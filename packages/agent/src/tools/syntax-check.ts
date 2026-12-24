@@ -43,7 +43,10 @@ function scriptErrors(content: string): SyntaxError[] | null {
   } catch (err) {
     const code = (err as { code?: unknown }).code;
     if (code !== "ERR_INVALID_TYPESCRIPT_SYNTAX") return null;
-    return [{ message: err instanceof Error ? err.message.split("\n")[0] : String(err) }];
+    const message = err instanceof Error ? err.message : String(err);
+    // Older Node (23.5, for one) has no separate code for syntax it parses but won't strip.
+    if (message.includes("not supported in strip-only mode")) return null;
+    return [{ message: message.split("\n")[0] }];
   } finally {
     process.emitWarning = emitWarning;
   }
