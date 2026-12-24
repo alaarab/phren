@@ -355,6 +355,17 @@ describe("recording transitions", () => {
     expect(value.returned!.waitingFor).toBeUndefined();
   });
 
+  it("returns an owner question though a background task still runs, and no other reason", () => {
+    const value = receipt();
+    observe(value, { state: "working" }, 1000);
+    observe(value, { state: "done", completed: true, background: 1, reply: "The branch is ready.\n\nShould I merge it now?" }, 2000);
+    expect(value.returned).toMatchObject({ state: "needs-you", question: "Should I merge it now?", background: 1 });
+    expect(noticeLine([value])).toContain("needs you (1 background task still running), Should I merge it now?");
+    const busy = receipt();
+    observe(busy, { state: "done", completed: true, background: 1, reply: "Checks started.", unfinished: "Stopped with 1 uncommitted file and no PR." }, 1000);
+    expect(busy.returned).toMatchObject({ state: "done" });
+  });
+
   it("reads an older peer's folded wait as waiting, never as an unfinished reason", () => {
     const value = receipt();
     observe(value, { state: "working" }, 1000);

@@ -22,7 +22,7 @@ import { countGit } from "./metrics.js";
 const NEXT_STEP = /^(?:(?:ok(?:ay)?|alright|now|next|then|first|great|good)\b[,.!:]?\s+)*(?:let me(?! know)|let's|let us|i'll|i will|i'm going to|i am going to|i need to|i'm now|i am now|now i)\s+(.*)$/i;
 const NOW_DOING = /^now,?\s+(?:adding|applying|building|checking|cleaning|committing|compiling|creating|debugging|editing|fixing|generating|implementing|installing|investigating|launching|looking|moving|opening|patching|pushing|reading|rebuilding|refactoring|removing|rerunning|re-running|running|searching|setting|starting|testing|trying|updating|verifying|wiring|working|writing)\b/i;
 /** What a finished worker says it does next: wait, leave it to the owner, stop, be around. */
-const HANDOVER = /^(?:just\s+)?(?:wait|await|leave|stop|hold|pause|be|hand|defer|stand|end|wrap|let you|keep an eye|check back|merge|ship|land|release|discuss|review|done|finished|ready)\b/i;
+const HANDOVER = /^(?:just\s+)?(?:wait(?:ing)?|await(?:ing)?|leave|stop|hold|pause|be|hand|defer|stand|end|wrap|let you|keep an eye|check back|merge|ship|land|release|discuss|review|done|finished|ready)\b/i;
 const CONDITIONAL = /\b(?:once|when|whenever|after|as soon as|if|until|unless)\b/i;
 
 /** A sentence that waits on something other than the owner: "Now waiting on
@@ -62,13 +62,20 @@ function nextStep(sentence: string): boolean {
   return step ? !HANDOVER.test(step[1]) : NOW_DOING.test(sentence);
 }
 
+/** A sentence that waits on work still to finish, not on the owner. */
+const waits = (sentence: string) => !OWNER.test(sentence) && !NEGATED.test(sentence)
+  && !/^(?:the |this )?pane will close (?:when|after|once) (?:this|the) turn ends[.!]?$/i.test(sentence)
+  && (WAITS.test(sentence) || (ONCE_DONE.test(sentence) && FUTURE.test(sentence)));
+
 /** The first sentence of the reply's closing paragraph that announces a next
- * step ("Let me…", "I'll…", "Now running…"), else undefined. The closing line
+ * step ("Let me…", "I'll…", "Now running…"), else undefined. "Then I'll test."
+ * right after a wait is what follows that wait, not a step left undone. The closing line
  * counts even as a list item; earlier lines only as prose, so a summary list
  * that quotes an old step is not one. */
 export function announcedNextStep(reply: string | undefined): string | undefined {
   const lines = reply ? closingLines(reply) : [];
-  const found = lines.flatMap((line, index) => index === lines.length - 1 || !LIST_ITEM.test(line) ? sentences(line) : []).find(nextStep);
+  const found = lines.flatMap((line, index) => index === lines.length - 1 || !LIST_ITEM.test(line) ? sentences(line) : [])
+    .find((sentence, index, all) => nextStep(sentence) && !(index && /^then\b/i.test(sentence) && waits(all[index - 1])));
   return found?.slice(0, 160);
 }
 
@@ -76,9 +83,7 @@ export function announcedNextStep(reply: string | undefined): string | undefined
  * still to finish ("Now waiting on the rerun.", "I'll push once it passes."),
  * else undefined. */
 export function awaitedInReply(reply: string | undefined): string | undefined {
-  const found = (reply ? closingLines(reply) : []).flatMap(sentences).find(sentence => !OWNER.test(sentence) && !NEGATED.test(sentence)
-    && !/^(?:the |this )?pane will close (?:when|after|once) (?:this|the) turn ends[.!]?$/i.test(sentence)
-    && (WAITS.test(sentence) || (ONCE_DONE.test(sentence) && FUTURE.test(sentence))));
+  const found = (reply ? closingLines(reply) : []).flatMap(sentences).find(waits);
   return found?.slice(0, 160);
 }
 

@@ -795,7 +795,9 @@ code 130). A return is one of:
   you") is done. Uncommitted files are counted only in a checkout no other
   pane works in. A turn whose checkout git could not read in time is returned
   `done` but its pane is not closed, and one turn is returned once even when a
-  later poll reads it differently. A reply longer than the 4000-byte cap is
+  later poll reads it differently or saw the worker working in between. A
+  question is returned `needs-you` with `background` set when a task it does
+  not wait on still runs. A reply longer than the 4000-byte cap is
   read by its whole text, or by the last 1000 bytes the turn record keeps of
   it (`stop.closing`), so its closing line still counts.
 - `waiting`: the worker's turn ended waiting on something with nothing left
@@ -861,8 +863,9 @@ into its per-process status file. From that record:
   running) counts as `done`, with `background` set. The tasks waited on are
   shells and monitors the turn started, and any started earlier that the
   agent looked at again since the last prompt (read its output, named its
-  id): a dispatcher's message arriving mid-run does not turn the run into a
-  leftover. A worker whose reply says it waits on a task ("Now waiting on the
+  id): a dispatcher's message arriving mid-run does not turn a run the agent
+  looks at again into a leftover, and a return or hand-off notice the Hook
+  types never does. A worker whose reply says it waits on a task ("Now waiting on the
   MacBook rerun.") stays `working` while any non-stream task still runs. The wait is measured from
   the latest Stop and every task that finishes wakes the worker with a new
   Stop, so it only runs out when no task has finished for two hours. The
@@ -871,6 +874,11 @@ into its per-process status file. From that record:
   `waited` and the notice reads "done (after 7 background tasks finished)". Older Claude Code builds
   leave the count out of Stop; the Hook then counts background tasks the
   transcript started and did not end.
+- automatic input after the Stop, such as a finished task's notification,
+  starts a turn of its own: the worker is `working` until that turn's Stop, and
+  its reply is the one returned. If that Stop never comes, an idle pane's
+  transcript decides 30 seconds after it shows the turn finished; an idle pane
+  that shows none for two hours returns its earlier reply.
 - a conversation with no prompt yet has not taken its brief and stays
   `working`.
 
