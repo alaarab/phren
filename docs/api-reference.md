@@ -2649,6 +2649,8 @@ with `afterLine`, a live `append`, an `older` page on the socket and
 `GET /v1/transcripts/history` (200 entries at most). Larger frames knocked a
 phone's Tailscale tunnel out.
 
+- `transcriptBytes` is the whole transcript's size on the computer, on the
+  same frames as `totalLines`. Phones use it to point out a very large chat.
 - A reconnect or live delta of up to four pages is sent whole and in order,
   one page per 500 ms poll. Each page's `totalLines` is the line after its
   last row, not the file's length, so a phone that reconnects after

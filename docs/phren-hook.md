@@ -1786,7 +1786,7 @@ Without `moveToComputer`, existing clients and local moves are unchanged.
 ### Session moves
 
 With capability `sessionMove`, `POST /v1/sessions/move` takes
-`{target, to: {harness, account?, model?, effort?}, mode?: "replace" | "new-chat", continuation?, id?, handoffTimeoutMs?}`
+`{target, to: {harness, account?, model?, effort?}, mode?: "replace" | "new-chat", continuation?, fresh?, id?, handoffTimeoutMs?}`
 and answers once the move is checked and recorded, with `{ok, move}`. The
 hand-off, exit and relaunch continue after the answer. `GET
 /v1/sessions/move?id=<uuid>` returns `{move}`, and `GET /v1/sessions/moves`
@@ -1813,6 +1813,12 @@ as needed and inspect its checkout before continuing. The conversation copy
 keeps at most 2,000,000 characters, with omitted messages marked. A healthy
 source's summary supplements this history. Failure to save context prevents
 the source from being exited. Phones that omit `continuation` need no changes.
+
+With `capabilities.moveFresh: true`, `fresh: true` lets a move keep the same
+harness and account: the agent writes its hand-off, exits, and starts a new
+conversation from it. Phones offer this for a chat that has become very large.
+Without `fresh`, a move that changes nothing is refused with 400, and so is
+`fresh` together with `continuation: "resume"`.
 
 While a move is `handing-off`, its hand-off request waits for the agent's step
 to end. The phone's "Stop <agent> and hand off now" sends the owner-only

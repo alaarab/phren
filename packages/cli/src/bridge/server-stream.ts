@@ -79,7 +79,7 @@ export function transcriptStreams(ctx: StreamContext) {
       throw error;
     }
   }
-  const emptyPage = { entries: [], totalLines: 0, startLine: 0, hasMore: false, reset: true };
+  const emptyPage = { entries: [], totalLines: 0, transcriptBytes: 0, startLine: 0, hasMore: false, reset: true };
   /** The transcript of an agent the conversation spawned. The child is a
    * parent-scoped id from `/v1/subagents`; the file is only ever reached
    * through the relation, never by a path or session the phone names. */

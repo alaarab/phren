@@ -5,8 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- Start a very large chat over with the same agent and account: `fresh: true` on `POST /v1/sessions/move` (capability `moveFresh`) has the agent write a hand-off and continue from it in a new conversation. Transcript frames carry the chat's size as `transcriptBytes`.
+
 ### Fixed
 
+- Listing sub-agents and matching prompts in a very long chat no longer parses every row of it: rows that cannot matter, such as tool output and pictures, are skipped by their bytes.
 - `phren heavy --slots N` with fewer slots than the computer's budget no longer holds up the whole queue: while such a job waits for others to end, the jobs behind it may start, for up to 30 minutes.
 
 ## [0.4.7] - 2026-12-20
