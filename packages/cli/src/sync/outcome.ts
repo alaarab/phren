@@ -4,6 +4,7 @@ import * as path from "path";
 import { runtimeFile } from "../phren-paths.js";
 import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
+import { scrubGitAuthText } from "./auth-diagnostics.js";
 
 type RunGit = (cwd: string, args: string[]) => Promise<{ ok: boolean; output?: string; error?: string }>;
 
@@ -25,9 +26,24 @@ export async function aheadBehind(cwd: string, git: RunGit): Promise<AheadBehind
   }
 }
 
-/** The first non-empty line of an error, bounded, for logs and one-line status text. */
+/**
+ * The line of an error that says what went wrong, bounded and without URL
+ * credentials, for logs and one-line status text. Usually the first one; but
+ * Node starts a failed command's message with "Command failed: <command>" and
+ * puts Git's own words after it.
+ */
 export function firstLine(text: string | undefined, max = 200): string {
-  return (text ?? "").split(/\r?\n/).map((line) => line.trim()).find(Boolean)?.slice(0, max) ?? "";
+  const lines = scrubGitAuthText(text ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const command = lines[0]?.indexOf("Command failed: ") ?? -1;
+  const reason = command < 0 ? undefined : gitReason(lines.slice(1));
+  return (reason ? lines[0].slice(0, command) + reason : lines[0] ?? "").slice(0, max);
+}
+
+function gitReason(lines: string[]): string | undefined {
+  const at = lines.findIndex((line) => /^(?:fatal|error):/i.test(line));
+  // Over SSH this closes every failure; the line before it has the cause.
+  if (at > 0 && /^fatal: Could not read from remote repository/i.test(lines[at])) return lines[at - 1];
+  return lines[at] ?? lines[0];
 }
 
 export function formatCounts(counts: Partial<AheadBehind> | undefined): string {

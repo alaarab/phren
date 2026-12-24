@@ -296,7 +296,8 @@ export function transcriptStreams(ctx: StreamContext) {
         if (!reader) pending.length = 0;
       } catch (error) {
         const reason = streamCloseReason(error);
-        if (!(error instanceof BridgeError && error.status === 409)) logger.warn("stream", `${url.pathname} closed: ${reason}`);
+        // A client that left mid-read aborts it: no fault of the stream.
+        if (!abort.signal.aborted && !(error instanceof BridgeError && error.status === 409)) logger.warn("stream", `${url.pathname} closed: ${reason}`);
         stop(); client.close(1011, reason);
       }
       finally { busy = false; if (pending.length) void tick(); }

@@ -96,3 +96,34 @@ it("keeps a shared repository lookup alive while another caller still waits for 
     await expect(b).resolves.toMatchObject({ root: home });
   } finally { await changes.close(); await rm(home, { recursive: true, force: true }); }
 });
+
+it.each([true, false])("a queued read whose caller is gone never becomes an unhandled rejection (gone before asking: %s)", async already => {
+  const home = await realpath(await mkdtemp(path.join(scratchRoot, "phren-queued-"))); vi.stubEnv("HOME", home); vi.stubEnv("PHREN_BRIDGE_HOME", home + "/bridge"); vi.stubEnv("PHREN_PATH", home + "/store");
+  await mkdir(path.join(home, ".git/objects"), { recursive: true });
+  let finishAdd: (() => void) | undefined;
+  state.exec.mockReset();
+  state.exec.mockImplementation((_file, args: string[]) => {
+    if (args.includes("rev-parse")) return Promise.resolve({ stdout: `${home}\n.git/objects\n.git/index\n`, stderr: "" });
+    if (args.includes("add")) return new Promise(resolve => { finishAdd = () => resolve({ stdout: "", stderr: "" }); });
+    return Promise.resolve({ stdout: "tree\n", stderr: "" });
+  });
+  const unhandled = vi.fn();
+  process.on("unhandledRejection", unhandled);
+  const changes = new ToolChanges({ budgetMs: 60_000 });
+  try {
+    const running = changes.before("c", "t", home, "ls");
+    await vi.waitFor(() => expect(finishAdd).toBeDefined());
+    const scratch = [...(changes as any).scratches.values()][0] as { busy: boolean; tree(signal: AbortSignal): Promise<string> };
+    const caller = new AbortController();
+    if (already) caller.abort();
+    const queued = scratch.tree(caller.signal);
+    caller.abort();
+    await expect(queued).rejects.toMatchObject({ name: "AbortError" });
+    // The running read ends, and the queued one starts with nobody waiting for it.
+    finishAdd!();
+    await running;
+    await vi.waitFor(() => expect(scratch.busy).toBe(false), { interval: 1 });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally { process.off("unhandledRejection", unhandled); await changes.close(); await rm(home, { recursive: true, force: true }); }
+});

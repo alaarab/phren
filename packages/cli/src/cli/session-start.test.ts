@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { initTestPhrenRoot, makeTempDir } from "../test-helpers.js";
@@ -139,6 +140,28 @@ describe("handleHookSessionStart", () => {
       path.join(phrenDir, ".runtime", "sessions", `session-${readActiveSessionId()}.json`),
     );
     expect(current.project).toBeUndefined();
+  });
+
+  it("leaves the last sync result alone and prints no sync notice while another Git operation holds the store", async () => {
+    const outside = path.join(tmp.path, "outside");
+    fs.mkdirSync(outside);
+    process.chdir(outside);
+    execFileSync("git", ["init", "-q"], { cwd: phrenDir, stdio: "pipe" });
+    execFileSync("git", ["remote", "add", "origin", path.join(tmp.path, "remote.git")], { cwd: phrenDir, stdio: "pipe" });
+    const lastSync = { lastPullAt: "2026-01-01T00:00:00.000Z", lastPullStatus: "ok", lastPullDetail: "earlier pull", lastSuccessfulPullAt: "2026-01-01T00:00:00.000Z" };
+    fs.writeFileSync(path.join(phrenDir, ".runtime", "runtime-health.json"), JSON.stringify({ schemaVersion: 1, lastSync }));
+    fs.writeFileSync(path.join(phrenDir, ".runtime", "git-op.lock"), `${process.pid}\n${Date.now()}`);
+    vi.stubEnv("PHREN_FILE_LOCK_MAX_WAIT_MS", "100");
+    const written: string[] = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => { written.push(String(chunk)); return true; });
+    try {
+      const { handleHookSessionStart } = await importSessionStart();
+      await handleHookSessionStart();
+    } finally { vi.unstubAllEnvs(); }
+
+    expect(written.join("")).not.toContain("did not sync");
+    expect(readJSON(path.join(phrenDir, ".runtime", "runtime-health.json")).lastSync).toMatchObject(lastSync);
+    expect(fs.readFileSync(path.join(phrenDir, ".runtime", "audit.log"), "utf8")).toContain("pull=skipped-busy");
   });
 
   it("skips a project-local install without creating a hook session", async () => {
