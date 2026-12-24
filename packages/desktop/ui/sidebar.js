@@ -1,6 +1,7 @@
 import { toast } from "./chat/talk.js";
 import { waitBadge } from "./chat/wait-clock.js";
 import { el, placeChildren } from "./dom.js";
+import { sessionBinding, sameBinding } from "./shell/session-binding.js";
 import { approvals } from "./shell/approvals.js";
 import { handoffRow } from "./shell/handoff.js";
 import { renderHandoffRow } from "./shell/handoff-view.js";
@@ -702,6 +703,7 @@ function rowMenu(sb, node) {
   };
   const openTerminal = item((row) => { hideMenus(); sb.handlers.onOpenTerminal?.(row.computer, row.child.target.server); });
   openTerminal.textContent = "Open terminal";
+  let expected;
   const input = el("input", "sb-rename");
   input.type = "text";
   input.placeholder = "Session name";
@@ -710,10 +712,18 @@ function rowMenu(sb, node) {
   input.addEventListener("click", (event) => event.stopPropagation());
   input.addEventListener("keydown", (event) => {
     event.stopPropagation();
-    if (event.key === "Enter") { input.hidden = true; submitRename(node.__row, input.value); }
-    else if (event.key === "Escape") { input.hidden = true; input.blur(); }
+    if (event.key === "Enter") {
+      input.hidden = true;
+      if (!sameBinding(expected, sessionBinding(node.__row.child))) {
+        hideMenus();
+        toast("That session has changed. Rename cancelled.", { tone: "danger" });
+        return;
+      }
+      submitRename(node.__row, input.value);
+    } else if (event.key === "Escape") { input.hidden = true; input.blur(); }
   });
   const rename = item((row) => {
+    expected = sessionBinding(row.child);
     input.hidden = false;
     input.value = row.child.title || "";
     input.focus();

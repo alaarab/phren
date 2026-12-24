@@ -1,3 +1,4 @@
+import { sessionBinding, sameBinding } from "./session-binding.js";
 // Native notifications for sessions that start needing you. Clicking one opens
 // that session; on a Mac, one for an agent that finished its turn and waits on
 // you takes a typed reply, sent to its pane as the next prompt.
@@ -30,23 +31,13 @@ export function stalledNotice({ key, computer, child }) {
 export async function sendReply(key, text, { find = (k) => store.sessions({ includeOffline: true }).find((s) => s.key === k), post = hookPost, expected } = {}) {
   const row = find(key);
   if (!row?.child.target) return "That session is gone.";
-  if (expected && !sameBinding(expected, replyBinding(row.child))) return "That session has changed. Open it to reply.";
+  if (expected && !sameBinding(expected, sessionBinding(row.child))) return "That session has changed. Open it to reply.";
   try {
     await post(row.computer, "/v1/prompt", { target: expected?.target ?? row.child.target, text, deliveryId: crypto.randomUUID() });
     return "";
   } catch (err) {
     return err?.message || "The Hook did not take it.";
   }
-}
-
-// Capture a copy: later overview frames can reuse the tab with a new agent.
-function replyBinding(child) {
-  return { target: { ...child.target }, id: child.id, sessionId: child.sessionId, conversationId: child.conversationId };
-}
-
-function sameBinding(a, b) {
-  const sameTarget = a.target && Object.keys({ ...a.target, ...b.target }).every((key) => a.target[key] === b.target[key]);
-  return sameTarget && a.id === b.id && a.sessionId === b.sessionId && a.conversationId === b.conversationId;
 }
 
 export function startNeedsNotify(shell, { enabled, stallsEnabled = enabled, openSession, openPulls = openSession, openProject = () => {} }) {
@@ -101,7 +92,7 @@ export function startNeedsNotify(shell, { enabled, stallsEnabled = enabled, open
         // A muted chat is still remembered as announced, so unmuting it does not replay the old notice.
         if (enabled() && notifiable(row, muted.keys())) {
           const { title, body, key, reply } = needsNotice(row, { stillWaiting: woken.has(row.key) });
-          shell.notify(title, body, { key, reply, ...(reply ? { binding: replyBinding(row.child) } : {}) });
+          shell.notify(title, body, { key, reply, ...(reply ? { binding: sessionBinding(row.child) } : {}) });
         }
       }
     }

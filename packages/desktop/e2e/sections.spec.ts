@@ -425,3 +425,19 @@ test("polls rest while the window is hidden and catch up when it returns", async
   await setHidden(false);
   await expect.poll(reads).toBeGreaterThan(before);
 });
+
+test("Schedules flags cached rows until a failed refresh recovers", async ({ page }) => {
+  h = await startHarness("sec-schedules");
+  await open(page, "schedules");
+  const row = page.locator(".sch-row").first();
+  await expect(row).toBeVisible();
+  await page.route("**/v1/schedules", (route) => route.fulfill({ status: 503, json: { error: "Refresh unavailable" } }));
+  await page.locator(".sch [data-refresh]").click();
+  const warning = page.locator(".sch [data-error]");
+  await expect(warning).toContainText("Refresh unavailable");
+  await expect(row).toContainText("stale");
+  await page.unroute("**/v1/schedules");
+  await page.locator(".sch [data-refresh]").click();
+  await expect(warning).toBeHidden();
+  await expect(row).not.toContainText("stale");
+});

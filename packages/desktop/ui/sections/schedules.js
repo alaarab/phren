@@ -335,7 +335,7 @@ export function mountSchedules(root) {
   }
 
   function renderError() {
-    const text = state.error || state.loadError;
+    const text = [state.error, state.loadError].filter(Boolean).join(" ");
     errorEl.hidden = !text;
     setText(errorEl, text);
   }
@@ -392,6 +392,7 @@ export function mountSchedules(root) {
     const owners = new Set(results.flatMap((r) => r.schedules.filter((sch) => sch.owned).map((sch) => `${sch.project}\u001f${sch.id}`)));
     for (const entry of entries.values()) {
       const owner = canonical(ownerName(entry.schedule));
+      entry.stale = !!state.answers.get(entry.storeComputer)?.error;
       entry.ownerOnline = owners.has(entry.key) || onlineNames.has(owner);
       entry.known = entry.ownerOnline || knownNames.has(owner);
     }
@@ -400,13 +401,10 @@ export function mountSchedules(root) {
     // An empty list is only an answer once every online computer has given one.
     if (entries.size || (all && store.merged)) state.loadedOnce = true;
     const failures = results.filter((result) => result.error);
-    state.loadError = "";
-    if (!entries.size && online.length && failures.length === online.length) {
-      const first = failures[0].error;
-      state.loadError = (first?.status === 404
-        ? `Schedules need the schedules module on ${failures[0].computer}.`
-        : `Could not load schedules: ${first?.message ?? first}`);
-    }
+    state.loadError = failures.map(({ computer, error }) => error.status === 404
+      ? `Schedules need the schedules module on ${computer}.`
+      : `Could not refresh schedules on ${computer}: ${error.message ?? error}`
+    ).join(" ");
     renderError();
     if (state.loadedOnce) setStatus(online.length ? `${countOf(online.length, "computer")} online` : "No computers online");
     render();
@@ -572,6 +570,7 @@ export function mountSchedules(root) {
     const next = nextText(entry);
     const labels = { next: el("span", `sch-next${next.offline ? " offline" : ""}`, next.text) };
     timeLabels.set(entry.key, labels);
+    if (entry.stale) meta.append(el("span", "sch-chip needs", "stale"));
     meta.append(labels.next);
     const chip = chipFor(entry);
     if (chip) {
