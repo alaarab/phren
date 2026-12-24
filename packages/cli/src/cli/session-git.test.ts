@@ -1,9 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir } from "../test-helpers.js";
-import { getGitContext, getGitContextAsync, parseGitStatus, TEAM_STORE_PATHSPECS } from "./session-git.js";
+import { getGitContext, getGitContextAsync, parseGitStatus, pullAtSessionStart, TEAM_STORE_PATHSPECS } from "./session-git.js";
 
 // Folded in from the deleted cli-hooks-git.ts / cli-hooks-git.test.ts, which
 // carried a byte-identical duplicate of this module plus a now-dead
@@ -63,6 +63,27 @@ describe("getGitContext", () => {
       expect(await getGitContextAsync(path.dirname(repo) + path.sep + "no-such-repo")).toBeNull();
       expect(await getGitContextAsync(undefined)).toBeNull();
     } finally {
+      cleanup();
+    }
+  });
+});
+
+describe("pullAtSessionStart", () => {
+  it("skips, rather than fails, while another Phren Git operation holds the store", async () => {
+    const { path: store, cleanup } = makeTempDir("phren-session-pull-");
+    vi.stubEnv("PHREN_FILE_LOCK_MAX_WAIT_MS", "100");
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: store, stdio: "pipe" });
+      fs.mkdirSync(path.join(store, ".runtime"));
+      fs.writeFileSync(path.join(store, ".runtime", "git-op.lock"), `${process.pid}\n${Date.now()}`);
+      const result = await pullAtSessionStart(store);
+      expect(result).toMatchObject({ ok: true, skipped: true });
+      expect(result.error).toBeUndefined();
+      const log = fs.readFileSync(path.join(store, ".runtime", "background-sync.log"), "utf8");
+      expect(log).toContain("session-start-pull: skipped");
+      expect(log).not.toContain("failed");
+    } finally {
+      vi.unstubAllEnvs();
       cleanup();
     }
   });

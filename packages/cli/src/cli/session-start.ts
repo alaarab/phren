@@ -41,6 +41,7 @@ import {
   readSessionStateFile,
   writeSessionStateFile,
 } from "../session/utils.js";
+import { firstLine } from "../sync/outcome.js";
 import { runBestEffortGit, countUnsyncedCommits, pullAtSessionStart } from "./session-git.js";
 import { scheduleBackgroundMaintenance, scheduleBackgroundSync } from "./session-background.js";
 import { readClaudeHookPayload, registerUnmanagedClaude } from "./claude-unmanaged.js";
@@ -195,6 +196,7 @@ export async function handleHookSessionStart() {
             ? "initialized local git repo; no remote configured"
             : "local-only repo; no remote configured",
         };
+  const skipped = "skipped" in pull && pull.skipped === true;
   // Loaded here, not at the top: link.js pulls in the Hook installer (~200 modules, ~120 ms) and this module is
   // also loaded by every prompt hook, which never runs doctor.
   const { runDoctor, repairMissingRepoLinks } = await import("../link/link.js");
@@ -213,11 +215,14 @@ export async function handleHookSessionStart() {
   updateRuntimeHealth(phrenPath, {
     lastSessionStartAt: startedAt,
     lastSync: {
-      lastPullAt: startedAt,
-      lastPullStatus: pull.ok ? "ok" : "error",
-      lastPullDetail: pull.ok ? (pull.output || "pull ok") : (pull.error || "pull failed"),
-      // A failed pull keeps the last success: it is how long the store has been stuck.
-      ...(pull.ok && hasRemote ? { lastSuccessfulPullAt: startedAt } : {}),
+      // A skipped pull tried nothing, so the last result stands.
+      ...(skipped ? {} : {
+        lastPullAt: startedAt,
+        lastPullStatus: pull.ok ? "ok" as const : "error" as const,
+        lastPullDetail: pull.ok ? (pull.output || "pull ok") : (pull.error || "pull failed"),
+        // A failed pull keeps the last success: it is how long the store has been stuck.
+        ...(pull.ok && hasRemote ? { lastSuccessfulPullAt: startedAt } : {}),
+      }),
       unsyncedCommits,
       ...("counts" in pull && pull.counts ? pull.counts : {}),
     },
@@ -225,7 +230,7 @@ export async function handleHookSessionStart() {
   appendAuditLog(
     phrenPath,
     "hook_session_start",
-    `pull=${hasRemote ? (pull.ok ? "ok" : "fail") : "skipped-local"} doctor=${doctor.ok ? "ok" : "issues"} maintenance=${maintenanceScheduled ? "scheduled" : "skipped"}`
+    `pull=${hasRemote ? (skipped ? "skipped-busy" : pull.ok ? "ok" : "fail") : "skipped-local"} doctor=${doctor.ok ? "ok" : "issues"} maintenance=${maintenanceScheduled ? "scheduled" : "skipped"}`
   );
 
   // Pull non-primary stores from store registry (best-effort, non-blocking)
@@ -262,7 +267,7 @@ export async function handleHookSessionStart() {
           "<phren-notice>",
           noRemote
             ? "Sync is configured but no git remote is connected. Your phren data is local-only."
-            : `The phren store did not sync with its remote: ${(pull.error || "unknown error").split("\n")[0]}`,
+            : `The phren store did not sync with its remote: ${firstLine(pull.error) || "unknown error"}`,
           noRemote
             ? `To fix: cd ${phrenPath} && git remote add origin <YOUR_REPO_URL> && git push -u origin main`
             : "Tell the user. `phren doctor --fix` reconciles the store and says what it could not resolve.",

@@ -4,6 +4,9 @@ import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
 import { logger } from "../logger.js";
 
+/** Another process kept the lock for the whole wait. */
+export class FileLockBusyError extends Error {}
+
 // Acquire the file lock, returning true on success or throwing on timeout.
 function acquireFileLock(lockPath: string): void {
   const maxWait = Number.parseInt(process.env.PHREN_FILE_LOCK_MAX_WAIT_MS || "5000", 10) || 5000;
@@ -15,12 +18,14 @@ function acquireFileLock(lockPath: string): void {
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   let waited = 0;
   let hasLock = false;
+  let held = false;
   while (waited < maxWait) {
     try {
       fs.writeFileSync(lockPath, `${process.pid}\n${Date.now()}`, { flag: "wx" });
       hasLock = true;
       break;
     } catch (err: unknown) {
+      held = (err as NodeJS.ErrnoException).code === "EEXIST";
       logger.debug("acquireFileLock", `lockWrite: ${errorMessage(err)}`);
       try {
         const stat = fs.statSync(lockPath);
@@ -69,7 +74,7 @@ function acquireFileLock(lockPath: string): void {
   if (!hasLock) {
     const msg = `withFileLock: could not acquire lock for "${path.basename(lockPath)}" within ${maxWait}ms`;
     debugLog(msg);
-    throw new Error(msg);
+    throw held ? new FileLockBusyError(msg) : new Error(msg);
   }
 }
 
