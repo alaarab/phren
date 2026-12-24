@@ -485,7 +485,7 @@ export class AgentHooks {
       && question.options.length === questions[index].options.length
       && question.options.every((option, position) => option.label === questions[index].options[position].label.trim()));
     if (!same) throw new BridgeError(409, "That question has changed. Open phren to answer it.");
-    await validateTarget(target);
+    await validateTarget(target, false, true);
     const labels = answers.map((answer, index) => [...answer.options.map(option => held.questions[index].options[option].label), ...(answer.text ? [answer.text] : [])]);
     try { await this.servedClient(held.server, held.pane).replyQuestion(id, labels); }
     catch { throw new BridgeError(409, "This question is no longer pending."); }
@@ -1058,7 +1058,7 @@ export class AgentHooks {
     const worker = [...this.opencode.entries()].find(([, held]) => held.fanout?.actionId === id && targetKey(held.target) === targetKey(target));
     if (worker) {
       if (updatedInput !== undefined) throw new BridgeError(400, "Answers go with an approval.");
-      await validateTarget(target);
+      await validateTarget(target, false, true);
       await this.answerFanout(worker[0], worker[1], decision);
       return;
     }
@@ -1066,7 +1066,7 @@ export class AgentHooks {
     if (served?.served) {
       if (updatedInput !== undefined) throw new BridgeError(400, "Answers go with an approval.");
       if (!served.target || targetKey(served.target) !== targetKey(target)) throw new BridgeError(409, "This approval is no longer pending.");
-      await validateTarget(target);
+      await validateTarget(target, false, true);
       await this.answerServed(id, served, decision);
       return;
     }
@@ -1075,7 +1075,7 @@ export class AgentHooks {
       if (!reply) throw new BridgeError(400, "The approval answer is not valid.");
       const file = opencodeApprovalFile(target.session, "answer");
       if (!file) throw new BridgeError(400, "Invalid conversation identity.");
-      await validateTarget(target);
+      await validateTarget(target, false, true);
       const request = opencodeRequest(target.session);
       if (request?.id !== id) throw new BridgeError(409, "This approval is no longer pending.");
       // Everywhere also writes the user's OpenCode config, before the plugin
@@ -1094,7 +1094,7 @@ export class AgentHooks {
     if (updatedInput !== undefined && effective !== "approve") throw new BridgeError(400, "Answers go with an approval.");
     const answered = updatedInput === undefined ? undefined : answeredQuestionInput(entry.tool, entry.input, updatedInput);
     // The parked RPC is bound to the full target above and resolves without a terminal.
-    if (!entry.appServer) await validateTarget(target);
+    if (!entry.appServer) await validateTarget(target, false, true);
     if (this.pending.get(id) !== entry || entry.response.destroyed) throw new BridgeError(409, "This approval is no longer pending.");
     if (grantAnswer) {
       const conductor = entry.conductor!;

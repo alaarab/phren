@@ -78,7 +78,7 @@ describe("opencode file approvals", () => {
       title: "Allow bash?", message: "bash: rm -rf /tmp/x", expiresAt: new Date(Date.now() + 30_000).toISOString() }));
     const hooks = new AgentHooks();
     await hooks.answer(target, "per_abc123", "approve");
-    expect(validateTarget).toHaveBeenCalledWith(target);
+    expect(validateTarget).toHaveBeenCalledWith(target, false, true);
     expect(JSON.parse(await readFile(answerFile(store), "utf8"))).toEqual({ id: "per_abc123", decision: "approve" });
     await expect(hooks.answer(target, "per_abc123", "maybe")).rejects.toThrow("not valid");
   });

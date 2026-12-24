@@ -219,7 +219,7 @@ describe("asks", () => {
     await hooks.sweepOpencodeApprovals();
     expect(hooks.approval(target)).toMatchObject({ actionId: "per_1" });
     await hooks.answer(target, "per_1", "approve");
-    expect(validateTarget).toHaveBeenCalledWith(target);
+    expect(validateTarget).toHaveBeenCalledWith(target, false, true);
     expect(server.state.replies).toEqual([["per_1", "once"]]);
     expect(hooks.approval(target)).toBeUndefined();
     await expect(hooks.answer(target, "per_1", "approve")).rejects.toThrow("no longer pending");
@@ -297,6 +297,7 @@ describe("asks", () => {
     const shown = [{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Green" }] }];
     await expect(hooks.answerServedQuestion(target, shown, [{ options: [1] }])).rejects.toThrow("changed");
     await hooks.answerServedQuestion(target, [{ question: "Red or blue?", options: [{ label: "Red" }, { label: "Blue" }] }], [{ options: [1], text: "navy" }]);
+    expect(validateTarget).toHaveBeenLastCalledWith(target, false, true);
     expect(server.state.answers).toEqual([["que_1", [["Blue", "navy"]]]]);
     expect(hooks.servedQuestion(target)).toBeUndefined();
   });
