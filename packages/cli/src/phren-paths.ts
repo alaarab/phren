@@ -745,9 +745,9 @@ function pushDirTokens(parts: string[], dirPath: string): void {
   }
 }
 
-export function computePhrenLiveStateToken(phrenPath: string): string {
+export function computePhrenLiveStateToken(phrenPath: string, options: { projectDirs?: string[]; includeJournals?: boolean } = {}): string {
   const parts: string[] = [];
-  const projectDirs = getProjectDirs(phrenPath).sort();
+  const projectDirs = options.projectDirs ?? getProjectDirs(phrenPath);
   const manifest = readRootManifest(phrenPath);
 
   for (const projectDir of projectDirs) {
@@ -756,6 +756,7 @@ export function computePhrenLiveStateToken(phrenPath: string): string {
     for (const file of ["AGENTS.md", "summary.md", FINDINGS_FILENAME, "review.md", "truths.md", "topic-config.json", "phren.project.yaml"]) {
       pushFileToken(parts, path.join(projectDir, file));
     }
+    if (options.includeJournals) pushDirTokens(parts, path.join(projectDir, "journal"));
     pushDirTokens(parts, path.join(projectDir, "reference"));
     pushDirTokens(parts, path.join(projectDir, "skills"));
     pushDirTokens(parts, path.join(projectDir, ".claude", "skills"));

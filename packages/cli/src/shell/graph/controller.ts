@@ -10,6 +10,7 @@
 
 import * as fs from "fs";
 import { computePhrenLiveStateToken, memoryScoresFile, memoryUsageLogFile, runtimeFile, runtimeHealthFile } from "../../shared.js";
+import { getNonPrimaryStores, getStoreProjectDirs } from "../../store-registry.js";
 import { buildGraph } from "../../ui/data.js";
 import {
   StoreColorAssigner,
@@ -139,9 +140,20 @@ const PAN_LETTER_DIRECTION: Record<string, keyof typeof DIRECTIONS> = { K: "up",
  * keep a busy machine re-reading the whole store. The scores file, which the
  * graph does draw, is not in the live token, so it is added here.
  */
-export function graphDataToken(phrenPath: string): string {
+function storeToken(phrenPath: string, projectDirs?: string[]): string {
   const logs = [memoryUsageLogFile(phrenPath), runtimeFile(phrenPath, "audit.log"), runtimeHealthFile(phrenPath)].map((file) => `${file}:`);
-  const parts = computePhrenLiveStateToken(phrenPath).split("|").filter((part) => !logs.some((log) => part.startsWith(log)));
+  const parts = computePhrenLiveStateToken(phrenPath, { projectDirs, includeJournals: true }).split("|").filter((part) => !logs.some((log) => part.startsWith(log)));
+  return parts.join("|");
+}
+
+export function graphDataToken(phrenPath: string): string {
+  const parts = [storeToken(phrenPath)];
+  for (const store of getNonPrimaryStores(phrenPath)) {
+    if (!fs.existsSync(store.path)) continue;
+    try {
+      parts.push(store.name, store.path, storeToken(store.path, getStoreProjectDirs(store)));
+    } catch { /* Skip inaccessible stores just as buildGraph does. */ }
+  }
   const scores = fs.statSync(memoryScoresFile(phrenPath), { throwIfNoEntry: false });
   parts.push(scores ? `scores:${scores.mtimeMs}:${scores.size}` : "scores:missing");
   return parts.join("|");
