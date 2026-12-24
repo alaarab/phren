@@ -357,7 +357,8 @@ export class PromptDeliveries {
   /** `fail`, unless the transcript shows the agent took the message after all. True when it did. */
   async failUnlessTaken(id: string | undefined, target: Target, reason: string): Promise<boolean> {
     const record = id ? this.find(id, target) : undefined;
-    if (record && PromptDeliveries.open(record) && await this.taken(record, new Map())) { this.settle(record); this.save(); }
+    // A transcript that cannot be read shows nothing: the message still fails with its reason.
+    if (record && PromptDeliveries.open(record) && await this.taken(record, new Map()).catch(() => false)) { this.settle(record); this.save(); }
     this.fail(id, target, reason);
     return record?.state === "delivered";
   }
