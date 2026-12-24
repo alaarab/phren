@@ -21,7 +21,7 @@ class TranscriptIndex {
   private scanned = 0;
   private complete = 0;
   private checkpoints: Position[] = [{ line: 0, offset: 0 }];
-  private tail: Promise<unknown> = Promise.resolve();
+  private tail: Promise<void> = Promise.resolve();
 
   constructor(readonly file: string) {}
   /** Bytes up to the end of the last complete line. */
@@ -34,7 +34,7 @@ class TranscriptIndex {
       try { await this.refresh(handle, signal); return await read(handle, this); }
       finally { await handle.close(); }
     });
-    this.tail = task.catch(() => {});
+    this.tail = task.then(() => {}, () => {});
     return task;
   }
 
