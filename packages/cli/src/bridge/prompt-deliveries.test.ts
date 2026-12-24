@@ -1151,6 +1151,90 @@ describe("a Claude queue occurrence bound to a phone send", () => {
     return { store: make(), make, append, reader, log };
   }
 
+  const turnRow = (content: string, promptId: string): Json => ({ type: "user", promptId, timestamp: "2026-11-01T15:16:57.000Z",
+    sessionId: claudeTarget.session, message: { role: "user", content } });
+  const dequeue = (): Json => ({ type: "queue-operation", operation: "dequeue", timestamp: "2026-11-01T15:16:57.000Z", sessionId: claudeTarget.session });
+  /** A tool result holding a picture: one row of this many bytes. */
+  const picture = (bytes: number): Json => ({ type: "user", timestamp: "2026-11-01T15:16:57.000Z", sessionId: claudeTarget.session,
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tool-1", content: [{ type: "image", source: { type: "base64", data: "A".repeat(bytes) } }] }] } });
+
+  /** Delivered, and its row counted: nothing is written after the test. */
+  const landedAs = (store: PromptDeliveries, id: string) => vi.waitFor(() => expect(store.status(id, claudeTarget)).toMatchObject({ state: "delivered", landed: { line: expect.any(Number) } }), 5_000);
+
+  it("settles a queued message whose hook named the turn still running", async () => {
+    const { store, append } = await liveQueue(true);
+    await send(store, "running-turn", "Start the build", claudeTarget);
+    await append(turnRow("Start the build", "turn-one"));
+    await store.submitted(claudeTarget, "Start the build", "claude:prompt:turn-one");
+    // Claude runs the hook as the message is queued, with the prompt id of the turn it waits behind.
+    await send(store, "queued-behind", "Then run the tests", claudeTarget);
+    await append(enqueue("Then run the tests", "2026-11-01T15:16:56.000Z"));
+    await store.submitted(claudeTarget, "Then run the tests", "claude:prompt:turn-one");
+    expect(store.status("queued-behind", claudeTarget).state).toBe("queued");
+    await append(dequeue(), turnRow("Then run the tests", "turn-two"));
+    clock += 3_000; await store.observe("default", [claudePane("working")]);
+    await landedAs(store, "queued-behind");
+    expect(store.holding(claudeTarget)).toBe(false);
+  });
+
+  it("turns such a message delivered when it lands after it was called failed", async () => {
+    const { store, append } = await liveQueue(true);
+    await send(store, "running-turn", "Start the build", claudeTarget);
+    await append(turnRow("Start the build", "turn-one"));
+    await store.submitted(claudeTarget, "Start the build", "claude:prompt:turn-one");
+    await send(store, "queued-behind", "Then run the tests", claudeTarget);
+    await append(enqueue("Then run the tests", "2026-11-01T15:16:56.000Z"));
+    await store.submitted(claudeTarget, "Then run the tests", "claude:prompt:turn-one");
+    expect(await store.failUnlessTaken("queued-behind", claudeTarget, "The terminal could not be verified.")).toBe(false);
+    expect(store.status("queued-behind", claudeTarget)).toMatchObject({ state: "failed", reason: "The terminal could not be verified." });
+    await append(dequeue(), turnRow("Then run the tests", "turn-two"));
+    clock += 3_000; await store.observe("default", [claudePane("working")]);
+    await landedAs(store, "queued-behind");
+  });
+
+  it("settles two identical queued messages on a row each, and fails the one that has none", async () => {
+    const { store, append } = await liveQueue(true);
+    await send(store, "twin-first", "continue", claudeTarget);
+    clock += 10; await send(store, "twin-second", "continue", claudeTarget);
+    await store.bindClaudeQueueRows(claudeTarget, []);
+    await append(enqueue("continue", "2026-11-01T15:16:55.500Z"), enqueue("continue", "2026-11-01T15:16:55.600Z"), dequeue(), turnRow("continue", "turn-one"));
+    expect(await store.failUnlessTaken("twin-second", claudeTarget, "Not taken.")).toBe(false);
+    expect(await store.failUnlessTaken("twin-first", claudeTarget, "Not taken.")).toBe(true);
+    await landedAs(store, "twin-first");
+    expect(store.status("twin-second", claudeTarget)).toMatchObject({ state: "failed", reason: "Not taken." });
+  });
+
+  it.each([
+    ["taken into the running turn", (text: string) => [remove("absorbed_mid_turn", text)]],
+    ["that started a turn of its own", (text: string) => [dequeue(), turnRow(text, "turn-two")]],
+  ])("finds a message %s ahead of large pictures, and holds the pane no longer", async (_name, landed) => {
+    const { store, append } = await liveQueue(true);
+    await append(picture(700_000));
+    store.stopped(claudeTarget); // a pane whose hooks work holds until its messages settle
+    await send(store, "behind-picture", "Check the colours", claudeTarget);
+    await store.bindClaudeQueueRows(claudeTarget, []);
+    await append(enqueue("Check the colours", "2026-11-01T15:16:56.000Z"), ...landed("Check the colours"), picture(900_000), picture(1_400_000));
+    clock += IN_FLIGHT_MS;
+    expect(store.holding(claudeTarget)).toBe(true);
+    await store.observe("default", [claudePane("working")]);
+    await landedAs(store, "behind-picture");
+    expect(store.holding(claudeTarget)).toBe(false);
+  });
+
+  it("finds an unqueued message behind a long turn's output, and still fails one that never landed", async () => {
+    const { store, append } = await liveQueue(true);
+    await send(store, "long-turn", "Review it all", claudeTarget);
+    await store.bindClaudeQueueRows(claudeTarget, []);
+    await append(turnRow("Review it all", "turn-one"), ...Array.from({ length: 40 }, () => picture(100_000)));
+    expect(await store.failUnlessTaken("long-turn", claudeTarget, "Not taken.")).toBe(true);
+    await landedAs(store, "long-turn");
+    await send(store, "never-taken", "And the docs", claudeTarget);
+    await store.bindClaudeQueueRows(claudeTarget, []);
+    await append(enqueue("And the docs", "2026-11-01T15:16:56.000Z"), remove("cleared_on_cancel", "And the docs"), picture(900_000));
+    expect(await store.failUnlessTaken("never-taken", claudeTarget, "Not taken.")).toBe(false);
+    expect(store.status("never-taken", claudeTarget)).toMatchObject({ state: "failed", reason: "Not taken." });
+  });
+
   it("settles a newer identical send when its row is bound to an expired failed send", async () => {
     const { store, append } = await liveQueue(true);
     const text = "Check the build";

@@ -21,6 +21,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - A hand-off to a busy session no longer fails after 15 minutes. It waits as long as the session lives, up to 12 hours, and a working Claude session gets it in its own message queue at once.
 - The notice of a failed hand-off names the session and the message's first line. A delivered hand-off no longer starts a turn in the sender's chat; `hand_off` with `status: true` still answers it.
 - Listing sub-agents and matching prompts in a very long chat no longer parses every row of it: rows that cannot matter, such as tool output and pictures, are skipped by their bytes.
+- A message a Claude session took as its turn ended, or just before a large picture or a lot of output, is no longer reported as failed or left waiting: the Hook reads the transcript from where the message was typed before it says so.
 - `phren heavy --slots N` with fewer slots than the computer's budget no longer holds up the whole queue: while such a job waits for others to end, the jobs behind it may start, for up to 30 minutes.
 - When a store cannot sync, the log, `phren status` and the session notice give Git's own reason, such as "Could not resolve host", instead of only the command that failed. Credentials in URLs are left out.
 - The Hook no longer risks stopping when a file-change capture is given up while it still waits in line.

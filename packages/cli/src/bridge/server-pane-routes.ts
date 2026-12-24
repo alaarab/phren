@@ -277,22 +277,23 @@ async function deliveryPane(target: Target, terminal: unknown): Promise<Json> {
  * In particular, expanding a collapsed paste with keys would have the same
  * race and still would not expose authoritative full composer text. */
 async function observeIdleDelivery(agentHooks: AgentHooks, target: Target, terminal: unknown, text: string, id?: string): Promise<DeliveryOutcome | "unsubmitted"> {
-  const fail = (reason: string) => { agentHooks.deliveries.fail(id, target, reason); return "unsubmitted" as const; };
+  // The input box is empty once a message was taken: only the transcript tells that from one that was lost.
+  const fail = async (reason: string) => await agentHooks.deliveries.failUnlessTaken(id, target, reason) ? "delivered" as const : "unsubmitted" as const;
   const guards = promptGuards(agentHooks, target);
   try {
-    if (!id) return fail("No delivery identity is available; check the terminal.");
+    if (!id) return await fail("No delivery identity is available; check the terminal.");
     const pane = await deliveryPane(target, terminal);
     if (pane.agent_status === "working" && !guards.held()) return await agentHooks.deliveries.awaitLate(target, text);
-    if (!["idle", "done"].includes(String(pane.agent_status))) return fail("The agent is not idle or done; observation stopped.");
-    if (guards.held()) return fail("The agent has a held approval, question or terminal prompt; observation stopped.");
+    if (!["idle", "done"].includes(String(pane.agent_status))) return await fail("The agent is not idle or done; observation stopped.");
+    if (guards.held()) return await fail("The agent has a held approval, question or terminal prompt; observation stopped.");
     const screen = await guards.screen();
     // These are observations only. The owner or harness may change the input
     // even before readScreen resolves; no screen result permits an Enter.
     if (!agentHooks.deliveries.pending(target, text, id)) return agentHooks.deliveries.status(id, target).state === "delivered" ? "delivered" : "unsubmitted";
-    if (screenDialog(target.source, screen) || !claudeInputMatches(screen, text)) return fail("The full message cannot be verified in the input box; check the terminal.");
-    return fail("The message is visible but cannot be safely resubmitted; check and submit it in the terminal.");
+    if (screenDialog(target.source, screen) || !claudeInputMatches(screen, text)) return await fail("The full message cannot be verified in the input box; check the terminal.");
+    return await fail("The message is visible but cannot be safely resubmitted; check and submit it in the terminal.");
   } catch (error) {
-    return fail(error instanceof Error ? error.message : "The delivery checks failed; check the terminal.");
+    return await fail(error instanceof Error ? error.message : "The delivery checks failed; check the terminal.");
   }
 }
 
@@ -360,14 +361,14 @@ export function retryAfterSubagentView(agentHooks: AgentHooks, target: Target, t
  * resets that window. No observation sends input to the terminal. */
 export function followQueuedDelivery(agentHooks: AgentHooks, target: Target, terminal: unknown, text: string, id?: string, intervalMs = 2_000): void {
   let finishedAt: number | undefined;
-  const fail = (reason: string) => agentHooks.deliveries.fail(id, target, reason);
+  const fail = (reason: string) => agentHooks.deliveries.failUnlessTaken(id, target, reason);
   const look = async () => {
     if (!id || !agentHooks.deliveries.pending(target, text, id)) return;
     try {
       const pane = await deliveryPane(target, terminal);
       const status = String(pane.agent_status);
       if (promptGuards(agentHooks, target).held() || !["working", "idle", "done"].includes(status)) {
-        fail("The agent needs input or its status is unknown; observation stopped."); return;
+        await fail("The agent needs input or its status is unknown; observation stopped."); return;
       }
       if (status === "working") finishedAt = undefined;
       else {
@@ -375,7 +376,7 @@ export function followQueuedDelivery(agentHooks: AgentHooks, target: Target, ter
         if (Date.now() - finishedAt >= 30_000) { await observeIdleDelivery(agentHooks, target, terminal, text, id); return; }
       }
       schedule();
-    } catch { fail("The terminal or conversation could not be verified; observation stopped."); }
+    } catch { await fail("The terminal or conversation could not be verified; observation stopped.").catch(() => undefined); }
   };
   const schedule = () => { const timer = setTimeout(() => void look(), intervalMs); timer.unref?.(); };
   schedule();
