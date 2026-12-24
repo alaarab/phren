@@ -14,7 +14,7 @@ import { errorMessage } from "../utils.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { activeStoreAuthFailure, authBackoffActive, storeAuthDetail, withStoreAuthBackoff } from "./auth.js";
 import { inProgressGitOperation } from "./git-state.js";
-import { aheadBehind, appendSyncLog, logSyncOutcome } from "./outcome.js";
+import { aheadBehind, appendSyncLog, firstLine, logSyncOutcome } from "./outcome.js";
 import { mergeStoreUpstream, type GitResult, type RunStoreGit } from "./store-merge.js";
 
 export const DEFAULT_PULL_INTERVAL_SECONDS = 0;
@@ -150,7 +150,7 @@ export async function pollStore(phrenPath: string, seconds: number, git: RunGit 
     if (!refs.ok || !remote || !remoteRef || !trackingRef) return finish({ status: "unchanged", detail: "No tracking remote configured." });
 
     const advertised = await git(phrenPath, ["ls-remote", "--quiet", "--exit-code", "--", remote, remoteRef]);
-    if (!advertised.ok) return failed(`Periodic remote check failed: ${advertised.error}`);
+    if (!advertised.ok) return failed(`Periodic remote check failed: ${firstLine(advertised.error, 400) || "unknown Git error"}`);
     const remoteHead = advertised.output.split("\n").map((line) => line.split(/\s+/))
       .find(([, ref]) => ref === remoteRef)?.[0];
     if (!remoteHead || !/^[0-9a-f]{40,64}$/.test(remoteHead)) return failed("Tracking branch was not advertised by the remote.");
