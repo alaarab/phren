@@ -403,3 +403,28 @@ test("a diff tab leaves its toolbar alone when nothing changed, and clears a rea
   await page.evaluate(() => (window as any).pane.refresh());
   await expect(page.locator("#pane .ed-banner")).toBeHidden();
 });
+
+test("replacement skips binary and missing matches and keeps the BOM on both paths", async ({ page }) => {
+  let bytes = Buffer.from([255]);
+  const writes: string[] = [];
+  git["files/search"] = () => hits("a.ts", "foo");
+  git["files/range"] = () => ({ data: bytes.toString("base64"), length: bytes.length, total: bytes.length, eof: true, version: "v1" });
+  git["files/write"] = (body) => { writes.push(body.content); return { version: "v2" }; };
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .search-query-input").fill("foo");
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("bar");
+  const file = page.locator("#pane .search-replace-file");
+  await file.click();
+  await expect(page.locator("#pane .search-summary")).toContainText("binary");
+  bytes = Buffer.from("gone");
+  await file.click();
+  await expect(page.locator("#pane .search-summary")).toContainText("1 results");
+  expect(writes).toEqual([]);
+  bytes = Buffer.from("\uFEFFfoo");
+  await file.click();
+  await expect(page.locator("#pane .search-summary")).toContainText("Replaced");
+  await page.locator("#pane .search-replace-all").click();
+  await page.locator("#pane .search-confirm button").first().click();
+  await expect.poll(() => writes).toEqual(["\uFEFFbar", "\uFEFFbar"]);
+});
