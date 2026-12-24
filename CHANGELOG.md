@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - A worker's question for you comes back as "needs you" even while background work it started still runs, instead of as done.
 - A worker that a finished background task has set to work again is no longer reported done with its previous reply. Its return waits for the new one.
 - One finished turn is returned once, also when the worker was seen working in between.
+- A worker that returned done and whose pane ends later is closed quietly instead of being reported gone.
 - A lead that got a return or hand-off notice while its build runs is no longer reported done before the build ends.
 - A worker that ends with "I'm now waiting for…", or says what it does after such a wait, is shown waiting instead of needing you.
 - Without the optional code package, the Hook no longer searches for it, npm included, after every file change. That search could hold up everything else it does.

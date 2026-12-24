@@ -566,6 +566,12 @@ export function observe(receipt: Receipt, value: unknown, now: number, peers: re
   if (parsed.data.state === "closed") { receipt.closedAt = new Date(now).toISOString(); return true; }
   if (parsed.data.state === "gone" && receipt.brief === "launch" && !receipt.worker?.sawWorking && !receipt.returned
     && now - Date.parse(receipt.createdAt) < LAUNCH_GRACE_MS) return moved;
+  // Its finished turn was already returned: a pane that ends after that is a close, not news.
+  // Not with a private clone: a close deletes it at once, a gone worker's is kept for seven days.
+  const ownsClone = !!(receipt.idempotencyKey || receipt.cloneDir || receipt.agentTokenFile);
+  if (parsed.data.state === "gone" && !ownsClone && receipt.worker?.state === "done" && receipt.returned?.state === "done" && !receipt.returned.background) {
+    receipt.closedAt = new Date(now).toISOString(); return true;
+  }
   const asking = approvalObservation.safeParse(parsed.data.approval).success;
   const state = observeState(receipt, asking ? { ...parsed.data, state: "blocked" } : parsed.data, now, lastDraftTurn);
   return observeApproval(receipt, parsed.data.approval, now) || state || moved;
