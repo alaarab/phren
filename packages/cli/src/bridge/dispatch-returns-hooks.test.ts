@@ -361,12 +361,43 @@ describe("the worker's Hook answering from turn events", () => {
       expect(await ask()).toMatchObject({ state: "done", completed: true, reply: "Suite started." });
     });
 
+    it("keeps the reply of a woken turn whose Stop never came after two hours too", async () => {
+      wake();
+      const ended = now + 20_000;
+      final = { completed: true, completedAt: ended, lastAssistant: "Suite passed." };
+      now = ended + 30_000;
+      const value = receipt();
+      observe(value, await ask(), now);
+      expect(value.returned).toMatchObject({ state: "done", reply: "Suite passed." });
+      const first = structuredClone(value.returned);
+      now += BACKGROUND_WAIT_MS;
+      observe(value, await ask(), now);
+      expect(value.returned).toEqual(first);
+    });
+
     it("does not count a notification taken before the Stop, or a background Stop, as a new turn", async () => {
       record = turn(["UserPromptSubmit"], ["UserPromptSubmit", { input: "notification" }], ["Stop", { reply: "Suite passed." }]);
       expect(await ask()).toMatchObject({ state: "done", reply: "Suite passed." });
       record = nextTurn(record, event("Stop", { at: now, notificationStop: true }));
       expect(await ask()).toMatchObject({ state: "done", reply: "Suite passed." });
     });
+  });
+
+  it("returns a question for the owner at once, though the turn's own build still runs", async () => {
+    const reply = "The build runs in the background.\n\nShould I merge it when it passes?";
+    record = turn(["UserPromptSubmit"], ["Stop", { background: 1, reply }]);
+    final = { completed: true, background: 1, awaited: 1, lastAssistant: reply };
+    const value = receipt();
+    observe(value, await ask(), now);
+    expect(value.returned).toMatchObject({ state: "needs-you", question: "Should I merge it when it passes?", background: 1 });
+    // The build ending wakes the worker: its next Stop is a return of its own.
+    now += 60_000;
+    record = nextTurn(record, event("UserPromptSubmit", { at: now, input: "notification" }));
+    record = nextTurn(record, event("Stop", { at: now + 1_000, background: 0, reply: "The build passed." }));
+    final = { completed: true, lastAssistant: "The build passed." };
+    now += 2_000;
+    observe(value, await ask(), now);
+    expect(value.returned).toMatchObject({ state: "done", reply: "The build passed." });
   });
 
   it("reads awaited background work from the transcript when the Stop said nothing about it", async () => {

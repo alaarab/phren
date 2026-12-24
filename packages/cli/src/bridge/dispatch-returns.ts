@@ -259,17 +259,19 @@ async function fromTurn(record: TurnRecord, session: string, status: string, sou
   const idle = status === "idle" || status === "done";
   const now = (readers.now ?? Date.now)();
   const wake = phase.phase === "ended" ? wokenAt(record) : undefined;
-  const woken = wake !== undefined && !(idle && now - wake >= BACKGROUND_WAIT_MS);
-  if ((phase.phase === "working" || woken) && !idle) return { state: "working", ...base };
+  if ((phase.phase === "working" || wake !== undefined) && !idle) return { state: "working", ...base };
   const [final, children] = await Promise.all([
     recovered ?? readers.finalTurn(source, session).catch(() => undefined),
     readers.children ? readers.children(source, session).catch(() => 0) : Promise.resolve(0),
   ]);
+  // A woken turn the transcript shows finished stays the last one, however long ago that was.
+  const wokenEnd = wake !== undefined && !!final?.completedAt && final.completedAt > wake;
+  const woken = wake !== undefined && (wokenEnd || final?.interrupted === true || now - wake < BACKGROUND_WAIT_MS);
   if (phase.phase === "working" || woken) {
     if (final?.interrupted) return { state: "done", ...base, completed: true, interrupted: true };
     if (!final?.completed) return { state: "working", ...base };
     // Until the woken turn ends, the transcript's last end is the old turn's.
-    if (woken && !(final.completedAt && final.completedAt > wake && now - final.completedAt >= WOKEN_STOP_GRACE_MS)) return { state: "working", ...base };
+    if (woken && !(wokenEnd && now - final.completedAt! >= WOKEN_STOP_GRACE_MS)) return { state: "working", ...base };
     // The old Stop says nothing about what the woken turn left running.
     const stopped = woken ? undefined : record;
     const live = liveWork(stopped, final, children, now);
@@ -282,11 +284,12 @@ async function fromTurn(record: TurnRecord, session: string, status: string, sou
       ? { endedAt: new Date(final.completedAt).toISOString() } : {};
     return withClosing({ ...end, ...base, ...completion, completed: true, ...(final.error ? { error: final.error } : {}), ...replyFields(final.lastAssistant) }, final.lastAssistant);
   }
-  const live = liveWork(record, final, children, now);
-  if (live) return { state: "working", ...base, background: live, ended: true };
   // A cut Stop reply is read by the closing part the record kept of it.
   const text = phase.reply ? phase.truncated ? phase.closing : phase.reply : final?.lastAssistant;
-  const end = settled(text, runningTasks(record, final, now));
+  const live = liveWork(record, final, children, now);
+  let end: ReturnType<typeof settled> = live ? { state: "working", background: live } : settled(text, runningTasks(record, final, now));
+  // A question for the owner does not wait for the build that runs meanwhile.
+  if (end.state === "working" && !phase.truncated && text && ownerQuestion(text)) end = { ...end, state: "done" };
   if (end.state === "working") return { ...end, ...base, ended: true };
   return withClosing({ ...end, ...base, completed: true, endedAt: phase.at, stopSeq: record.stop?.seq,
     ...(final?.completed && final.error ? { error: final.error } : {}),
