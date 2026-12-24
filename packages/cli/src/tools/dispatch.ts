@@ -181,12 +181,12 @@ export function register(server: McpServer, ctx?: McpContext): void {
   const senderId = ctx?.senderId ?? randomBytes(32).toString("hex");
   server.registerTool("hand_off", {
     title: "◆ phren · hand off",
-    description: "Deliver a prompt to an existing local or enrolled-computer agent session through Phren Hook. Busy workers queue by default. Set mode to now to interrupt and deliver at idle. replaceQueued withdraws your older queued messages to this session. Keep deliveryId on retries. Use status:true with deliveryId and target or session to read queued, interrupted, typed (awaiting submission), delivered, uncertain or failed without sending. Uncertain delivery is never retried automatically.",
+    description: "Deliver a prompt to an existing local or enrolled-computer agent session through Phren Hook. A message for a busy worker queues by default: a working Claude takes it at its next step, others at their turn's end, within 12 hours. Set mode to now to interrupt and deliver at idle. replaceQueued withdraws your older queued messages to this session. Keep deliveryId on retries. Use status:true with deliveryId and target or session to read queued, interrupted, typed (awaiting submission), delivered, uncertain or failed without sending. Uncertain delivery is never retried automatically.",
     inputSchema: handOffSchema,
   }, async input => {
     try {
       const result = await handOff(input, { senderId });
-      return mcpResponse({ ok: result.ok, data: result, message: result.interrupted && result.queued ? "Turn interrupted. Waiting for the idle prompt." : result.state === "typed" ? "Prompt typed. Check status with the same deliveryId until submitted." : result.delivered ? "Prompt delivered to the existing session." : result.queued ? `Prompt queued as ${result.deliveryId}. The Hook will deliver it at idle and notify the sender.` : "Prompt delivery was not confirmed; do not resend with a new id." });
+      return mcpResponse({ ok: result.ok, data: result, message: result.interrupted && result.queued ? "Turn interrupted. Waiting for the idle prompt." : result.state === "typed" ? "Prompt typed. Check status with the same deliveryId until submitted." : result.delivered ? "Prompt delivered to the existing session." : result.queued ? `Prompt queued as ${result.deliveryId}. The Hook delivers it as soon as the session can take it and writes to you only if that fails; check with status:true.` : "Prompt delivery was not confirmed; do not resend with a new id." });
     } catch (error) {
       return mcpResponse({ ok: false, error: error instanceof Error ? error.message : "Hand-off failed." });
     }

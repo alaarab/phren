@@ -8,7 +8,7 @@ import { CodexServerUnavailable, codexServers } from "./codex-servers.js";
 import { handOff } from "./hand-off.js";
 import { paneIdentity, snapshot, validateStartingTarget, validateTarget } from "./herdr.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
-import { paneRoute, type PaneRouteContext } from "./server-pane-routes.js";
+import { paneRoute, paneRouteOnce, type PaneRouteContext } from "./server-pane-routes.js";
 import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
 import { noteTurn } from "./turn-records.js";
 
@@ -180,6 +180,17 @@ describe("a hand-off to a Claude lead waiting on its background agents", () => {
     readScreen.mockResolvedValue(" Ready to code?\n ❯ 1. Yes, proceed\n   2. No, keep planning\n\n Esc to cancel");
     await expect(send()).rejects.toMatchObject({ details: { code: "hand-off-busy" } });
     expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it("is typed into a working Claude's own queue as a hand-off, but not over a dialog", async () => {
+    await noteTurn("default", target.pane, { event: "UserPromptSubmit", ...turn });
+    const handOff = () => paneRouteOnce(context, new URL("http://phren.local/v1/prompt"), { target: claude, text, deliveryId, hookQueued: true }, {} as never, () => {}, {}, undefined, true);
+    readScreen.mockResolvedValue(" Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend");
+    await expect(handOff()).rejects.toMatchObject({ details: { code: "hand-off-busy" } });
+    expect(prompt).not.toHaveBeenCalled();
+    readScreen.mockResolvedValue("✻ Working…\n────\n❯ \n────");
+    await handOff();
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text, undefined, "Enter");
   });
 
   it("stays busy for a working lead whose last Stop left nothing running", async () => {

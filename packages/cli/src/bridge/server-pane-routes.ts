@@ -26,7 +26,7 @@ import { PERMISSION_MODE_VALUES, refuseAgentOrigin, type PermissionModeSwitcher 
 import { ownerRequest } from "./request-origin.js";
 import type { SettingsSwitcher } from "./settings-switch.js";
 import { sessionWebServers } from "./session-servers.js";
-import { codexQueueReady, codexScreen, type PromptGuards, takesPrompt } from "./session-activity.js";
+import { codexQueueReady, codexScreen, type PromptGuards, takesHandOff, takesPrompt } from "./session-activity.js";
 import { gitRoot, repositoryDiff, withGitReadDeadline } from "./projects.js";
 import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, startingTargetSchema, type Target, targetSchema } from "./protocol.js";
 import type { CodexQuestions } from "./questions.js";
@@ -593,8 +593,10 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // is pending there: an approval the Hook holds or saw, or a
     // status Herdr cannot read. Otherwise the answer keys are the way.
     const status = String(pane.agent_status);
-    // A Claude lead waiting on its background agents takes a prompt though Herdr reads it working (`takesPrompt`).
-    if (data.hookQueued === true && !queueWithTab && !await takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target))) throw new BridgeError(409, "The worker is busy; the hand-off remains queued.", { code: "hand-off-busy" });
+    // A Claude lead waiting on its background agents takes a prompt though Herdr reads it working (`takesPrompt`);
+    // a hand-off may also go into Claude's own queue mid-turn (`takesHandOff`).
+    const takes = handOff && !String(data.text).trimStart().startsWith("/") ? takesHandOff : takesPrompt;
+    if (data.hookQueued === true && !queueWithTab && !await takes(target.server, pane, target.session, promptGuards(agentHooks, target))) throw new BridgeError(409, "The worker is busy; the hand-off remains queued.", { code: "hand-off-busy" });
     if (data.hookQueued === true && target.source === "claude" && typeof data.text === "string" && await relaysSuggestion(target, data.text)) {
       throw new BridgeError(409, "That text is Claude's own suggested next prompt, drawn dim in the agent's empty input box. The owner did not send it, so it was not typed.", { code: "prompt-suggestion" });
     }

@@ -45,8 +45,11 @@ export interface QueueOptions {
   held?: (target: Target, deliveryId: string) => boolean;
   /** Whether the target's agent takes a typed prompt now (session-activity.ts `takesPrompt`): idle or
    * done, or a Claude turn that ended while its background agents run on, which Herdr reads working.
-   * Without it, only an idle or done pane is typed into. */
-  ready?: (target: Target, pane: Json, immediate: boolean) => Promise<boolean>;
+   * With `midTurn` a working Claude counts too: it holds typed text in its own queue
+   * (`takesHandOff`). Without this option, only an idle or done pane is typed into. */
+  ready?: (target: Target, pane: Json, immediate: boolean, midTurn: boolean) => Promise<boolean>;
+  /** The target's name as its owner knows it, for the notice of a hand-off that failed. */
+  label?: (target: Target, pane: Json) => Promise<string | undefined>;
   now?: () => number;
   root?: string;
 }
@@ -55,10 +58,11 @@ const MAX_QUEUED_CI_FAILURES = 32;
 /** Settled rows (and notice tombstones) are kept this long, so a late retry of
  * an old delivery id still replays instead of typing again. */
 export const HAND_OFF_RETENTION_MS = 7 * DAY;
-/** A hand-off queued longer than this fails back to its sender rather than
- * waiting silently: the worker never became ready to take it. Failing it also
+/** A hand-off waits as long as its session lives: a gone session fails it at the
+ * next look. This bound is for a session that stays open and never takes it; a
+ * lead's turn, or its background work, can run for hours. Failing a row also
  * frees the pane's one delivery slot, so a stuck row cannot block later ones. */
-export const HAND_OFF_QUEUE_TIMEOUT_MS = 15 * 60 * 1000;
+export const HAND_OFF_QUEUE_TIMEOUT_MS = 12 * 60 * 60 * 1000;
 /** At most this many rows stay on disk; the oldest settled rows go first. */
 export const HAND_OFF_MAX_ROWS = 512;
 const settled = (row: Row) => row.state !== "queued" && row.state !== "attempting";
@@ -73,9 +77,25 @@ function replaces(row: Row, older: Row): boolean {
   return !older.origin && !!row.senderId && row.senderId === older.senderId;
 }
 
-function notice(row: Row): string {
-  return `Hand-off ${row.deliveryId}: ${row.interruptedAt ? "interrupted, then " : ""}${row.state}.`;
+/** Whether the row may be typed while the agent works. Not a slash command (it opens a menu there), a
+ * move's request (its reply is read from the turn it starts), a CI failure (its transport is
+ * session-addressed) or a "now" message (which stops the turn instead). */
+const midTurn = (row: Row) => row.mode !== "now" && !row.ciFailure && !row.text.trimStart().startsWith("/") && !row.deliveryId.startsWith("move-");
+
+const oneLine = (text: string, max: number) => {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+};
+
+/** What the sender reads about a hand-off that did not (or may not) have arrived: which session, which
+ * message and why, since an id alone says nothing to whoever sent a dozen. One line. */
+function notice(row: Row, label?: string): string {
+  const first = oneLine(row.text.trimStart().split("\n", 1)[0], 120);
+  return `Hand-off ${row.deliveryId}: ${row.interruptedAt ? "interrupted, then " : ""}${row.state}. ${label ? `To ${label}` : "Message"}: "${first}"${row.error ? ` (${oneLine(row.error, 300)})` : ""}`;
 }
+const NOTICE_ID = /^handoff-notice-[a-f0-9]{40}$/;
+/** An older Hook still announces deliveries. The word starts a turn in the sender's chat, so it is taken and dropped. */
+const deliveredNotice = (id: string, text: string) => NOTICE_ID.test(id) && /^Hand-off [A-Za-z0-9_-]{8,64}: (?:interrupted, then )?delivered\.$/.test(text);
 
 /** A durable outbox on the receiving Hook. Persist 'attempting' before input,
  * so a crash in the input/ack gap recovers as uncertain, never as a retry.
@@ -102,6 +122,11 @@ export class HandOffQueue {
     if (process.platform !== "win32") for (const target of [file, this.root]) {
       const handle = await open(target, "r"); try { await handle.sync(); } finally { await handle.close(); }
     }
+  }
+  /** Beside the record, never in it: an older Hook refuses a record with a field it does not know. */
+  private labelFile(id: string) { return this.file(id).replace(/\.json$/, ".label"); }
+  private async noticeOf(row: Row): Promise<string> {
+    return notice(row, oneLine(await readFile(this.labelFile(row.deliveryId), "utf8").catch(() => ""), 80) || undefined);
   }
   private async read(id: string): Promise<Row | undefined> {
     const file = this.file(id), info = await lstat(file).catch(error => {
@@ -151,7 +176,7 @@ export class HandOffQueue {
         .sort((a, b) => owesNotice(a) - owesNotice(b) || a.updatedAt.localeCompare(b.updatedAt) || a.deliveryId.localeCompare(b.deliveryId));
       for (const row of candidates) { if (excess-- <= 0) break; drop.add(row.deliveryId); }
     }
-    for (const id of drop) await unlink(this.file(id)).catch(error => { if (error.code !== "ENOENT") throw error; });
+    for (const id of drop) for (const file of [this.labelFile(id), this.file(id)]) await unlink(file).catch(error => { if (error.code !== "ENOENT") throw error; });
     return drop.size ? rows.filter(row => !drop.has(row.deliveryId)) : rows;
   }
   private reply(row: Row): Json {
@@ -169,6 +194,7 @@ export class HandOffQueue {
         if (prior.ciFailure || !samePane(prior.target, data.target) || prior.text !== data.text) throw new BridgeError(409, "This message id was already used for a different message.");
         return { ...this.reply(prior), replayed: true };
       }
+      if (deliveredNotice(id, data.text)) return { submitted: true, ok: true, delivered: true, queued: false, deliveryId: id, state: "delivered", target: data.target };
       return this.enqueueNew({ ...data, deliveryId: id });
     });
   }
@@ -209,6 +235,10 @@ export class HandOffQueue {
     Object.assign(row, { terminal: pane.terminal_id, state: "queued", createdAt: at, updatedAt: at });
     if (row.replaceQueued && !row.origin && !row.senderId) throw new BridgeError(409, "Cannot replace another sender's messages.");
     await this.save(row);
+    if (row.origin) {
+      const label = await this.options.label?.(row.target, pane).catch(() => undefined);
+      if (label) await atomicInPrivateDir(this.labelFile(row.deliveryId), label).catch(() => undefined);
+    }
     const older = (await this.prune(await this.rows())).filter(other => other.deliveryId !== row.deliveryId);
     if (row.replaceQueued) for (const other of older) {
       if (!replaces(row, other)) continue;
@@ -279,7 +309,7 @@ export class HandOffQueue {
       return; // Offline is not gone and does not discard a queued message.
     }
     if (pane.terminal_id !== row.terminal) { row.state = "failed"; row.error = "The worker's terminal changed before delivery."; await this.save(row); return; }
-    const ready = this.options.ready ? await this.options.ready(row.target, pane, row.mode === "now").catch(() => undefined)
+    const ready = this.options.ready ? await this.options.ready(row.target, pane, row.mode === "now", midTurn(row)).catch(() => undefined)
       : ["idle", "done"].includes(String(pane.agent_status));
     if (!ready) {
       // Only the original request can stop a turn. A sweep or replay might see a different turn.
@@ -339,7 +369,7 @@ export class HandOffQueue {
         // attempt, so a stuck head row no longer blocks newer hand-offs to it.
         if (this.now() - Date.parse(row.createdAt) > HAND_OFF_QUEUE_TIMEOUT_MS) {
           row.state = "failed";
-          row.error = `Not delivered: the worker did not take the hand-off within ${Math.round(HAND_OFF_QUEUE_TIMEOUT_MS / 60_000)} minutes.`;
+          row.error = `Not delivered: the worker did not take the hand-off within ${Math.round(HAND_OFF_QUEUE_TIMEOUT_MS / 3_600_000)} hours.`;
           await this.save(row);
           continue;
         }
@@ -347,10 +377,13 @@ export class HandOffQueue {
         if (attempted.has(key)) continue;
         attempted.add(key); await this.attempt(row);
       }
-      // A sender hears the outcome once there is one: not "uncertain" for a message the agent still holds.
+      // A sender hears when a hand-off went wrong: not "uncertain" for a message the agent still holds, and not
+      // "delivered", which would start a turn in its chat to say all is well (the status query answers that).
       for (const row of rows) if (row.origin && !row.notified && ["delivered", "failed", "uncertain"].includes(row.state) && !this.stillHeld(row)) {
+        if (row.state === "delivered") { row.notified = true; await this.save(row); continue; }
+        const text = await this.noticeOf(row);
         if (row.originComputer) { remote.push(row); continue; }
-        const forwarded = await this.options.forward?.(row.origin, notice(row), this.noticeId(row)).catch(() => ({ delivered: false }));
+        const forwarded = await this.options.forward?.(row.origin, text, this.noticeId(row)).catch(() => ({ delivered: false }));
         if (forwarded) {
           if (forwarded.delivered) { row.notified = true; await this.save(row); }
           continue;
@@ -361,7 +394,7 @@ export class HandOffQueue {
           const pane = await this.options.validate(row.origin).catch(() => undefined);
           if (!pane || typeof pane.terminal_id !== "string") continue;
           const at = new Date(this.now()).toISOString();
-          await this.save({ deliveryId: id, target: row.origin, text: notice(row), terminal: pane.terminal_id,
+          await this.save({ deliveryId: id, target: row.origin, text, terminal: pane.terminal_id,
             state: "queued", createdAt: at, updatedAt: at });
         }
         row.notified = true; await this.save(row);
@@ -372,7 +405,7 @@ export class HandOffQueue {
     // while it waits on this one, and two Hooks each waiting on the other
     // left both refusing every hand-off until a peer request timed out.
     await Promise.all(remote.map(async row => {
-      const result = await this.options.notify?.(row.origin!, notice(row), this.noticeId(row), row.originComputer!).catch(() => undefined);
+      const result = await this.options.notify?.(row.origin!, await this.noticeOf(row), this.noticeId(row), row.originComputer!).catch(() => undefined);
       if (!result || (!result.queued && !result.delivered && !result.deliveryUncertain)) return;
       await this.serial(async () => {
         const current = await this.read(row.deliveryId);

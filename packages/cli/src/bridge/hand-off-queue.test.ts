@@ -186,10 +186,48 @@ describe("durable Hook hand-off queue", () => {
     expect(await q.status("handoff-0001", target)).toMatchObject({ state: "failed" });
     expect(send.mock.calls.map(call => call[1])).toEqual(["Second"]); // the newer row got its turn
   });
-  it("notifies the sender through another durable queued message without recursion", async () => {
+  it("waits hours for a long turn and delivers at its end", async () => {
+    let clock = Date.parse("2026-12-22T00:00:00.000Z");
+    const q = new HandOffQueue({ root, validate, send, now: () => clock });
+    await q.enqueue(message());
+    for (let hour = 0; hour < 11; hour++) { clock += 3_600_000; await q.tick(); }
+    expect(await q.status("handoff-0001", target)).toMatchObject({ queued: true });
+    pane.agent_status = "idle"; await q.tick();
+    expect(await q.status("handoff-0001", target)).toMatchObject({ delivered: true });
+  });
+  it("types into a working Claude only what its own message queue can hold", async () => {
+    const asked: Record<string, boolean> = {};
+    let id = "";
+    const q = new HandOffQueue({ root, validate, send, interrupt: async () => true, ready: async (_target, _pane, _now, midTurn) => { asked[id] = midTurn; return midTurn; } });
+    const each = { "handoff-text": {}, "handoff-now1": { mode: "now" }, "handoff-slash": { text: "/compact" }, "move-1234567": {} };
+    for (const [deliveryId, more] of Object.entries(each)) {
+      id = deliveryId;
+      await q.enqueue({ ...message(deliveryId), target: { ...target, pane: deliveryId }, ...more });
+    }
+    expect(asked).toEqual({ "handoff-text": true, "handoff-now1": false, "handoff-slash": false, "move-1234567": false });
+    expect(send.mock.calls.map(call => call[2])).toEqual(["handoff-text"]);
+  });
+  it("tells the sender which session and message failed, once, through a durable message without recursion", async () => {
+    const origin = { ...target, pane: "sender" };
+    const q = new HandOffQueue({ root, validate, send, label: async () => "Parser checks" });
+    await q.enqueue({ ...message("handoff-0001", "Review parser\nand its tests"), origin });
+    // A Hook without this change must still read the record: the label is not in it.
+    expect(Object.keys(JSON.parse(await readFile(path.join(root, "handoff-0001.json"), "utf8"))).sort())
+      .toEqual(["createdAt", "deliveryId", "origin", "state", "target", "terminal", "text", "updatedAt"]);
+    validate.mockImplementation(async (where: Target) => { if (where.pane === target.pane) throw new BridgeError(404, "The pane closed."); return pane; });
+    pane.agent_status = "idle"; for (let i = 0; i < 3; i++) await q.tick();
+    expect(send.mock.calls.map(call => call[1])).toEqual(['Hand-off handoff-0001: failed. To Parser checks: "Review parser" (The pane closed.)']);
+  });
+  it("starts no turn in the sender's chat for a delivery, its own or an older Hook's", async () => {
     const origin = { ...target, pane: "sender" }, q = queue();
-    await q.enqueue({ ...message(), origin }); pane.agent_status = "idle"; await q.tick(); await q.tick(); await q.tick();
-    expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser", "Hand-off handoff-0001: delivered."]);
+    pane.agent_status = "idle";
+    await q.enqueue({ ...message(), origin }); await q.tick(); await q.tick();
+    const id = `handoff-notice-${"a".repeat(40)}`;
+    // The older Hook marks its sender told only once the notice counts as delivered.
+    expect(await q.enqueue({ deliveryId: id, target: origin, text: "Hand-off handoff-0009: delivered." })).toMatchObject({ ok: true, delivered: true });
+    expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser"]);
+    await q.enqueue({ deliveryId: id, target: origin, text: "Hand-off handoff-0009: failed." });
+    expect(send).toHaveBeenLastCalledWith(origin, "Hand-off handoff-0009: failed.", id, expect.any(Function));
   });
   it("keeps accepting hand-offs while a notice waits on the sender's Hook, and coalesces ticks", async () => {
     // Two Hooks each notifying the other while holding their own queue lock refused every hand-off on both.
@@ -197,11 +235,12 @@ describe("durable Hook hand-off queue", () => {
     const notify = vi.fn(() => new Promise<Json>(resolve => { answer = resolve; }));
     const q = new HandOffQueue({ root, validate, send, notify }), origin = { ...target, pane: "sender" };
     pane.agent_status = "idle";
+    send.mockImplementationOnce(async () => { throw new BridgeError(409, "The pane changed."); });
     await q.enqueue({ ...message(), origin, originComputer: "Mac" });
     const ticks = [q.tick(), q.tick(), q.tick()];
     await vi.waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
     expect(await q.enqueue(message("handoff-0002", "Next change"))).toMatchObject({ delivered: true });
-    expect(await q.status("handoff-0001", target)).toMatchObject({ delivered: true });
+    expect(await q.status("handoff-0001", target)).toMatchObject({ state: "failed" });
     answer({ queued: true }); await Promise.all(ticks);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(JSON.parse(await readFile(path.join(root, "handoff-0001.json"), "utf8"))).toMatchObject({ notified: true });
@@ -223,11 +262,14 @@ describe("durable Hook hand-off queue", () => {
     states.set("handoff-0001", "delivered");
     expect(await q.status("handoff-0001", target)).toMatchObject({ ok: true, delivered: true, state: "delivered" });
     await q.tick(); await q.tick();
-    expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser", "Hand-off handoff-0001: delivered."]);
-    send.mockImplementation(async (_t, _s, id, typing) => { await typing(); states.set(id, "queued"); return { ok: true, queued: true }; });
-    await q.enqueue(message("handoff-0002", "Next change"));
+    expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser"]);
+    await q.enqueue({ ...message("handoff-0002", "Next change"), origin });
+    await q.tick();
+    expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser", "Next change"]);
     states.set("handoff-0002", "failed");
     expect(await q.status("handoff-0002", target)).toMatchObject({ state: "failed", error: "The agent finished its turn without taking the message." });
+    await q.tick(); await q.tick();
+    expect(send.mock.calls.map(call => call[1]).slice(2)).toEqual(['Hand-off handoff-0002: failed. Message: "Next change" (The agent finished its turn without taking the message.)']);
   });
   it("types nothing more into a pane while its last message waits to be taken", async () => {
     // Herdr read the pane idle while the agent ran its hooks; four hand-offs 5 s apart piled into one input line.
@@ -289,7 +331,7 @@ describe("durable Hook hand-off queue", () => {
     expect(forward).not.toHaveBeenCalled();
     clock += IN_FLIGHT_MS; await q.tick();
     expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser", "Next change"]);
-    expect(forward).toHaveBeenCalledExactlyOnceWith(origin, "Hand-off handoff-0001: uncertain.", expect.any(String));
+    expect(forward).toHaveBeenCalledExactlyOnceWith(origin, 'Hand-off handoff-0001: uncertain. Message: "Review parser"', expect.any(String));
   });
   it("follows its pane to the conversation that replaced the one it was queued for", async () => {
     // A Codex pane went through four threads in six hours (w6D, 2026-10-04);
