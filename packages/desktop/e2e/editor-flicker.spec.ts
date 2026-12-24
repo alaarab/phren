@@ -428,3 +428,21 @@ test("replacement skips binary and missing matches and keeps the BOM on both pat
   await page.locator("#pane .search-confirm button").first().click();
   await expect.poll(() => writes).toEqual(["\uFEFFbar", "\uFEFFbar"]);
 });
+
+test("Replace all drops confirmation on replacement and search edits", async ({ page }) => {
+  git["files/search"] = () => hits("a.ts", "foo");
+  await mount(page, "/search.js", "openSearch");
+  const query = page.locator("#pane .search-query-input");
+  await query.fill("foo");
+  await expect(page.locator("#pane .search-row")).toBeVisible();
+  await page.locator("#pane .search-disc").click();
+  const replacement = page.locator("#pane .search-replace-input");
+  await replacement.fill("bar");
+  for (const input of [replacement, query]) {
+    await page.locator("#pane .search-replace-all").click();
+    const confirm = page.locator("#pane .search-confirm");
+    await expect(confirm).toContainText("Replace 1");
+    await input.fill("baz");
+    await expect(confirm).toBeEmpty();
+  }
+});

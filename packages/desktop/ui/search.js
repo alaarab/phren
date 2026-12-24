@@ -128,12 +128,20 @@ export function openSearch(el, ctx) {
   const parseInclude = () =>
     includeInput.value.split(",").map((s) => s.trim()).filter(Boolean);
 
+  function closeConfirmation() {
+    confirmHost.replaceChildren();
+    replaceAllBtn.hidden = false;
+  }
+
   function canReplace() {
+    closeConfirmation();
     root.classList.toggle("can-replace", replaceOpen && replaceInput.value.trim() !== "");
   }
 
   /** Give up the search on its way; its answer, if one still comes, is ignored. */
   function supersede() {
+    closeConfirmation();
+    lastResults = null;
     running?.abort();
     running = null;
     return ++seq;
@@ -285,6 +293,7 @@ export function openSearch(el, ctx) {
   }
 
   function schedule() {
+    supersede();
     clearTimeout(timer);
     timer = setTimeout(runSearch, 250);
   }
@@ -358,7 +367,8 @@ export function openSearch(el, ctx) {
 
   function askReplaceAll() {
     if (!lastResults || !lastResults.total) return;
-    const files = lastResults.files ?? (lastResults.matches || []).length;
+    const snapshot = lastResults, search = searched, replacement = replaceInput.value;
+    const files = snapshot.files ?? (snapshot.matches || []).length;
     replaceAllBtn.hidden = true;
     const yes = document.createElement("button");
     yes.type = "button";
@@ -366,25 +376,20 @@ export function openSearch(el, ctx) {
     const no = document.createElement("button");
     no.type = "button";
     no.textContent = "Cancel";
-    const close = () => {
-      confirmHost.replaceChildren();
-      replaceAllBtn.hidden = false;
-    };
     yes.addEventListener("click", () => {
-      close();
-      doReplaceAll();
+      if (!confirmHost.contains(yes) || lastResults !== snapshot) return;
+      closeConfirmation();
+      doReplaceAll(snapshot.matches || [], search, replacement);
     });
-    no.addEventListener("click", close);
+    no.addEventListener("click", closeConfirmation);
     confirmHost.append(
-      span("", `Replace ${lastResults.total} matches in ${files} files?`),
+      span("", `Replace ${snapshot.total} matches in ${files} files?`),
       yes,
       no,
     );
   }
 
-  async function doReplaceAll() {
-    const search = searched, replacement = replaceInput.value;
-    const groups = lastResults ? lastResults.matches || [] : [];
+  async function doReplaceAll(groups, search, replacement) {
     let replaced = 0;
     let files = 0;
     const skipped = [];
