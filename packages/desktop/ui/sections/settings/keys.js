@@ -74,7 +74,7 @@ export function buildKeys(page) {
   }
 
   async function load() {
-    content.replaceChildren(el("div", "settings-note", "Loading…"));
+    if (!content.childElementCount) content.append(el("div", "settings-note", "Loading…"));
     try {
       render(await api("/api/keys"));
     } catch (err) {

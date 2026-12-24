@@ -52,14 +52,35 @@ console, agents and workers shortcuts (`.pc-low`) fold away so send never clips.
 
 - **Typeface.** `--ui` is the interface's face (the system's) and `--prose` is the same; `--mono` is for code, paths and commands. `button, input, select, textarea` inherit the family, so a new control never falls back to the browser's. Set a size or weight, not a family.
 - **Focus.** Buttons, links, tabs, menu items, options, switches and anything with a `tabindex` get `outline: var(--focus-ring)` at `outline-offset: -2px` on `:focus-visible`, from one `:where()` rule with no specificity. Do not add a ring to a new control; override it only where the control draws focus another way (a text field's border, a row's bar).
-- **Motion.** The palette and the New agent sheet rise in over a fading backdrop (`surface-in` 160 ms, `overlay-in` 120 ms) and the chat, tab and sidebar row menus drop in (`menu-in`, 100 ms), by the class lists in `theme.css`. Add an overlay's class there only after checking it is made once per opening: one rebuilt while open (the Changes row menu, on every refresh) replays its entrance and blinks. Everything stops under `prefers-reduced-motion`.
+- **Motion.** The palette and the New agent sheet rise in over a fading backdrop (`surface-in` 160 ms, `overlay-in` 120 ms) and the chat, tab and sidebar row menus drop in (`menu-in`, 100 ms), by the class lists in `theme.css`. Add an overlay's class there only after checking it is made once per opening: one rebuilt while open (the Changes row menu, whenever the pane's data changes) replays its entrance and blinks. Everything stops under `prefers-reduced-motion`.
 - **Rows with hover actions** stay one line: the actions are `display: none` until the row is hovered or holds focus, then take the place of secondary text (Changes: the +/- counts) while the name shrinks. Never lay actions over a row's name or badges.
+
+## Redrawing without flicker
+
+Overview frames and polls mostly repeat themselves, so a render must leave unchanged DOM alone: focus, hover, open menus, typed text, scroll and running animations belong to the reader.
+
+- `dom.js` `placeChildren(parent, nodes)` makes `nodes` the children and moves only what changed place. Use it instead of `replaceChildren` for a list redrawn by frames.
+- `sections/refresh.js`, for sections that poll: `createPoll` (rests while the window is hidden, runs once on return), `createReads` (one read at a time per computer, each drawn as it answers; a failed read keeps the last answer) and `patchChildren` (a row is replaced only when its markup or `data` changed, so pass as `data` anything a handler uses that the markup does not show).
+- `sections/home/rows.js` `rowCache()` keeps Home's row nodes by key. The signature covers everything the row draws, ages included. Home does not draw while another section is shown, nor poll while the window is hidden.
+- The sidebar's Approve and Deny come from `shell/approvals.js` and answer only the action they were drawn for, named in their tooltip; the sidebar opens no status sockets.
+
+`shell/theme-boot.js` is a blocking script in `index.html` that puts back the colours `theme.js` saved under `phren.desktop.theme.boot` before the first paint.
+
+Heartbeats that repeat the last block send no overview frame. Store listeners
+also run about once a minute while the window shows, so ages keep moving.
+A read whose answer is no longer wanted is aborted with `hookPost(..., { signal })`;
+never abort a write. Monaco registers actions page-wide: dispose what `addAction`
+returns, and call `setModel(null)` on a diff editor before disposing it.
 
 ## Window (`electron/window-state.js`)
 
 `createWindow` opens the window with `restoredBounds(readWindowState(file), workAreas, defaults)` and `trackWindowState(win, file)` saves `{ x, y, width, height, maximized }` to `window-state.json` in Electron's user data folder 400 ms after a move or resize and on close (`getNormalBounds`, so the size to return to survives being maximized). A saved position is used only while at least 120 px of the window lands on a connected display with its title bar in reach; otherwise the size is kept, fitted to the display, and the window is centred. Outside macOS the window has `autoHideMenuBar`.
 
+The shell keeps the daemon's port and the theme's background in `shell-state.json` (`electron/shell-state.js`) and asks for the same port at the next launch (`PHREN_DESKTOP_PREFER_PORT`; any free port when it is taken), because localStorage belongs to the origin, port included. The window is shown once the page has painted and its theme is applied, at most 1.5 s after the first paint. The preload reports the background whenever the theme's style changes, and once at load when `theme-boot.js` has already set it.
+
 ## Daemon connections
+
+A computer already offline stays `offline` through its retries; `connecting` is the first attempt or a relink. A client slow to read the overview gets the newest one, not every one it missed.
 
 The overview uses each computer's configured `server` and reconnects when its
 SSH username, server or private key contents change. Pending handshakes and frames from a
@@ -270,7 +291,9 @@ export function openTerminal(el, computerName, server) // returns { close() }
 - `POST /hosts/<computer>/v1/prompt` body `{target, text, deliveryId}` (deliveryId: crypto.randomUUID()).
 - `POST /hosts/<computer>/v1/keys` body `{target, keys:["Escape"]}` to stop.
 - `POST /hosts/<computer>/v1/approvals/answer` body `{target, actionId, decision:"approve"|"deny"}`.
-- `WS /pty?computer=&server=&cols=&rows=` → terminal output as text frames;
+- `WS /pty?computer=&server=&cols=&rows=` (with `&ack=1` the page sends
+  `{"type":"ack","chars":n}` after drawing, and the program pauses while more
+  than 512K characters are undrawn) → terminal output as text frames;
   send input as BINARY frames (UTF-8 bytes) and `{"type":"resize","cols","rows"}`
   as a text frame. Text frames are never written to the terminal.
 
@@ -967,6 +990,9 @@ The timeline's follow state changes only on reader actions: streaming, resize an
 backlog replacement cannot resume following. Touch holds the viewport; following
 resumes via **Latest messages**, a send, or a reader scroll to the final pixel.
 Rows anchor the scrolled-up reader, with native overflow anchoring disabled.
+A reader away from the bottom also keeps the turns already drawn: a new prompt
+folds older turns only once they return. A rebuilt row keeps what was open in it.
+A reconnect sends `afterLine` (the last held line), so older pages stay.
 A successful paired `gh pr create` / `glab mr create` tool result ending in a
 request URL produces the quiet `PR #42 opened · View` (or MR) after a completed
 turn. Assistant prose and PR reads do not count. `pullRequestLanded` shares the
@@ -1004,6 +1030,9 @@ ignore heartbeat/unknown frames, stop on an error frame, reconnect after
 1/2/4/8/16/30 seconds. Hidden/background documents disconnect. The Hook supplies
 the phone's 1-second debounce (and 3-second polling on platforms without native
 watching). The existing 10-second refresh remains the fallback for old Hooks.
+Changes swaps its DOM only when the drawn tree or the data behind it differs; an
+open diff keeps its nodes until its patch changes. Changing tab or checkout draws
+at once and drops answers for the previous one.
 Changes coalesces reads, retains its expanded file, scroll and text selection;
 Monaco retains diff view state and avoids resetting unchanged models. Watch
 frames deferred during an input or confirmation are retried when it closes.

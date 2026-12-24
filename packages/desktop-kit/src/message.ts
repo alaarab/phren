@@ -51,9 +51,19 @@ export function chatMessage(fields: Pick<ChatMessage, "id" | "line" | "role" | "
   };
 }
 
-/** Includes content, so an edited row of the same length invalidates caches. */
+const renderKeys = new WeakMap<ChatMessage, string>();
+/**
+ * Includes content, so an edited row of the same length invalidates caches.
+ * Remembered per message object, since every transcript or status frame asks for
+ * every row's: a message is replaced when it changes, never mutated in place.
+ */
 export function renderKey(m: ChatMessage): string {
-  return `${m.id}|${m.role}|${m.title ?? ""}|${m.text.length}|${hash(m.text)}${m.uploadImages.length ? `|u${m.uploadImages.length}` : ""}`;
+  let key = renderKeys.get(m);
+  if (key === undefined) {
+    key = `${m.id}|${m.role}|${m.title ?? ""}|${m.text.length}|${hash(m.text)}${m.uploadImages.length ? `|u${m.uploadImages.length}` : ""}`;
+    renderKeys.set(m, key);
+  }
+  return key;
 }
 
 export const isToolResult = (m: ChatMessage): boolean => m.role === "tool" && m.title === "Tool result";

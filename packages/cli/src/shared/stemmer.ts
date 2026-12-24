@@ -1,9 +1,23 @@
+// Prose repeats its words: scoring 500 documents stems about 100,000 tokens drawn from a few thousand words.
+// The stem depends on the word alone, so nothing invalidates an entry; the map is dropped when full.
+const MAX_STEMS = 20_000;
+const stems = new Map<string, string>();
+
 /**
  * Porter stemmer implementation for English words.
  * Based on the Porter (1980) algorithm.
  */
 export function porterStem(word: string): string {
   if (word.length <= 2) return word;
+  const known = stems.get(word);
+  if (known !== undefined) return known;
+  const stem = computeStem(word);
+  if (stems.size >= MAX_STEMS) stems.clear();
+  stems.set(word, stem);
+  return stem;
+}
+
+function computeStem(word: string): string {
 
   function isConsonant(w: string, i: number): boolean {
     const c = w[i];

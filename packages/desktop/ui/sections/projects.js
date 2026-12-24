@@ -10,13 +10,14 @@ import { openLaunchSheet } from "../shell/launch.js";
 import { sessions as allSessions, projectOf, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { storeBlobText, storeTree } from "../store-cache.js";
-import { clear, countActiveFindings, firstLine, parseKnows, projectFiles } from "./projects/data.js";
+import { countActiveFindings, firstLine, parseKnows, projectFiles } from "./projects/data.js";
 import { createSheets } from "./projects/sheets.js";
 import { createDialogs } from "./projects/dialogs.js";
 import { createForge } from "./projects/forge.js";
 import { createToday } from "./projects/today.js";
 import { createDetail } from "./projects/detail.js";
 import { createGrid } from "./projects/grid.js";
+import { patchChildren } from "./refresh.js";
 
 const STYLE_ID = "projects-styles";
 
@@ -35,6 +36,7 @@ export function mountProjects(root) {
 
   const state = {
     merged: null,
+    visible: false, // hidden, nothing is drawn: show() draws what came in meanwhile
     query: "",
     computer: "all",
     view: "grid",
@@ -160,13 +162,16 @@ export function mountProjects(root) {
   // ------------------------------------------------------------- rendering
 
   function render() {
+    if (!state.visible) return;
     renderHeader();
     if (state.view === "detail" && state.detail) renderDetail();
     else renderGrid();
   }
 
+  // The header keeps its nodes while what they show is the same: a read finishing must not take the filter being typed.
+  const drawHeader = (nodes) => patchChildren(header, nodes.map((node, index) => ({ key: `${state.view}:${index}`, node })));
+
   function renderHeader() {
-    clear(header);
     if (state.view === "detail" && state.detail) {
       const back = el("button", "pj-back", "\u2039 Projects");
       back.addEventListener("click", () => { state.view = "grid"; state.detail = null; render(); });
@@ -175,7 +180,7 @@ export function mountProjects(root) {
       const spacer = el("span", "pj-spacer");
       const launch = el("button", "pj-btn accent", "New agent");
       launch.addEventListener("click", () => openLaunchSheet({ project: state.detail.name, computer: state.detail.computer, title: `New agent in ${state.detail.name}` }));
-      header.append(back, title, host, spacer);
+      const start = [back, title, host, spacer];
       const knobsBtn = el("button", "pj-btn", "Knobs");
       knobsBtn.addEventListener("click", () => openKnobs(state.detail));
       // Ask phren about this project from its memory, without tools.
@@ -187,7 +192,7 @@ export function mountProjects(root) {
         const data = state.data.get(detail.computer)?.projects.get(detail.name)?.forge?.data;
         openForge({ computer: detail.computer, project: detail.name, host: data?.host, webUrl: data?.host?.webUrl });
       });
-      header.append(ci, knobsBtn, chat, launch);
+      drawHeader([...start, ci, knobsBtn, chat, launch]);
       return;
     }
     const title = el("h1", "pj-title", "Projects");
@@ -219,7 +224,7 @@ export function mountProjects(root) {
     refresh.title = "Refresh";
     refresh.setAttribute("aria-label", "Refresh projects");
     refresh.addEventListener("click", () => ensureLoaded({ force: true }));
-    header.append(title, spacer, search, filter, add, refresh);
+    drawHeader([title, spacer, search, filter, add, refresh]);
   }
 
   // Each feature is a factory over this context; every one adds what the next needs.
@@ -238,8 +243,7 @@ export function mountProjects(root) {
 
   const unsubscribe = store.subscribe((merged) => {
     state.merged = merged;
-    if (state.view === "detail" && state.detail) renderDetail();
-    else renderGrid();
+    render();
     ensureLoaded();
   });
   ensureLoaded();
@@ -247,12 +251,13 @@ export function mountProjects(root) {
 
   return {
     show() {
+      state.visible = true;
       ensureLoaded();
       render();
       if (state.view === "detail" && state.detail) void loadToday(); // cache-respecting: a read only when stale or failed
       scheduleMidnight();
     },
-    hide() { stopMidnight(); },
+    hide() { state.visible = false; stopMidnight(); },
     /** Every project loaded so far, across computers (⌘K lists them). */
     projects() {
       return [...state.data.values()].flatMap((entry) => [...entry.projects.values()].map((p) => ({ computer: p.computer, name: p.name, lastSeen: p.lastSeen })));

@@ -45,7 +45,8 @@ export function createForge(ctx) {
     const detail = state.detail;
     const project = detail && state.data.get(detail.computer)?.projects.get(detail.name);
     if (!project || project.forge?.loading) return;
-    project.forge = { loading: true };
+    // What is already on screen stays there while it is read again.
+    project.forge = { ...project.forge, loading: true };
     renderDetail();
     try {
       // Home's Pull requests card reads the same route: an answer under two minutes old is shared, Refresh asks again.
@@ -89,7 +90,7 @@ export function createForge(ctx) {
     block.append(head);
     const list = el("div", "pj-list");
     block.append(list);
-    if (forge.loading) { list.append(el("div", "pj-empty slim", "Reading the checkout\u2026")); return block; }
+    if (forge.loading && !res && !forge.missing && !forge.error) { list.append(el("div", "pj-empty slim", "Reading the checkout\u2026")); return block; }
     if (forge.missing) { list.append(el("div", "pj-empty slim", "No checkout of this project on this computer.")); return block; }
     if (forge.error) { list.append(el("div", "pj-empty slim danger", forge.error)); return block; }
     const terms = hostTerms(host);

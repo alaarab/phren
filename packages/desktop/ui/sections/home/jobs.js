@@ -1,6 +1,8 @@
 import { el } from "../../dom.js";
 import { sessions } from "../../shell/store.js";
-import { age } from "./rows.js";
+import { age, setText } from "./rows.js";
+
+const setTitle = (node, title) => { if (node.title !== title) node.title = title; };
 
 export function renderJobs(record, c, { merged, open }) {
   const heavy = c.state === "online" && Array.isArray(c.resources?.heavy) ? [...c.resources.heavy] : [];
@@ -34,18 +36,18 @@ export function renderJobs(record, c, { merged, open }) {
       item = { node, name, cpu, duration, clickable };
     }
     item.session = match;
-    item.name.textContent = job.name;
-    item.name.title = job.name;
-    item.cpu.textContent = `${(job.cpuPercent ?? 0).toFixed(1)}% CPU`;
-    item.duration.textContent = `seen ${age(new Date(observed.get(job.pid)).toISOString())}`;
-    item.duration.title = "Time observed by Home; process start time is unavailable";
-    item.node.title = match ? `Open ${match.child.title || match.child.label || "session"}`
-      : pane ? "The starting pane has no known session" : "No starting pane is known for this job";
+    setText(item.name, job.name);
+    setTitle(item.name, job.name);
+    setText(item.cpu, `${(job.cpuPercent ?? 0).toFixed(1)}% CPU`);
+    setText(item.duration, `seen ${age(new Date(observed.get(job.pid)).toISOString())}`);
+    setTitle(item.duration, "Time observed by Home; process start time is unavailable");
+    setTitle(item.node, match ? `Open ${match.child.title || match.child.label || "session"}`
+      : pane ? "The starting pane has no known session" : "No starting pane is known for this job");
     next.set(job.pid, item);
     return item.node;
   });
   if (heavy.length > 3) {
-    record.more.textContent = `+${heavy.length - 3} more`;
+    setText(record.more, `+${heavy.length - 3} more`);
     nodes.push(record.more);
   }
   const active = document.activeElement;
@@ -55,7 +57,7 @@ export function renderJobs(record, c, { merged, open }) {
     record.list.replaceChildren(...nodes);
     if (focusPid !== undefined) next.get(focusPid)?.node.focus();
   }
-  record.list.hidden = !heavy.length;
+  if (record.list.hidden !== !heavy.length) record.list.hidden = !heavy.length;
   record.jobs = next;
   record.observed = observed;
 }

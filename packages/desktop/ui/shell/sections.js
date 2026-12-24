@@ -248,6 +248,8 @@ function markSelected() {
 export function setSectionBadge(id, count) {
   const badge = document.querySelector(`.section-pill[data-group="${groupOf(id)}"] .section-badge`);
   if (!badge) return;
+  const text = count ? String(count) : "";
+  if (badge.textContent === text && badge.hidden === !count) return;
   badge.hidden = !count;
-  badge.textContent = count ? String(count) : "";
+  badge.textContent = text;
 }

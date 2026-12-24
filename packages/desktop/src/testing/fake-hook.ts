@@ -615,7 +615,7 @@ export async function startFakeHook(options: FakeHookOptions): Promise<FakeHook>
       } else if (url.pathname === "/v1/status") {
         statusSockets.add(ws);
         ws.on("close", () => statusSockets.delete(ws));
-        send(ws, { type: "agentStatus", status: "working", pendingApproval: null });
+        send(ws, { agentStatus: { source: url.searchParams.get("source"), session: url.searchParams.get("session"), status: "working", pendingApproval: null } });
       } else {
         ws.close(1008, "unknown route");
       }

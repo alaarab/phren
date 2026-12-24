@@ -1,6 +1,6 @@
 import { el } from "../../dom.js";
 import { projectOf, sessions, store } from "../../shell/store.js";
-import { age, rowShell, replySub } from "./rows.js";
+import { age, rowShell, replySub, setText } from "./rows.js";
 import { decorateHomeHandoff } from "../../shell/handoff-view.js";
 import { showSection } from "../../shell/sections.js";
 import { away } from "../../shell/away.js";
@@ -18,34 +18,39 @@ function saveSeen(seen) {
 }
 export const RETURN_STATE = { "done": "done", "needs-you": "needs you", "failed": "failed", "blocked": "blocked", "gone": "gone", "stalled": "stalled" };
 
-export function createFinished({ state, open, openPrs, block, fill, receipts, runs }) {
+export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, fill, receipts, runs }) {
   const seen = loadSeen();
   // On the first launch everything already there counts as read.
   let seedSeen = (() => { try { return localStorage.getItem(SEEN_KEY) === null; } catch { return false; } })();
   const NOW_WORD = { working: "working again", waiting: "waiting", blocked: "blocked" };
   // One "Finished" block (pitch): what ended while you were away first (turns
   // and checks, until dismissed), then worker returns and scheduled runs.
+  // Rows are [key, sig, build] until drawn, so an unchanged one keeps its node.
   let awayRows = [];
   let returnRows = [];
   let returnTotal = 0;
   function renderFinished() {
     const scope = block("finished");
     const summary = away.current();
-    scope.querySelector(".home-away-for").textContent = summary ? ` · away ${age(new Date(summary.since).toISOString())}` : "";
-    scope.querySelector(".home-away-dismiss").hidden = !summary;
-    fill("finished", [...awayRows, ...returnRows], "Nothing finished yet.");
-    scope.querySelector(".count").textContent = awayRows.length + returnTotal ? String(awayRows.length + returnTotal) : "";
+    setText(scope.querySelector(".home-away-for"), summary ? ` · away ${age(new Date(summary.since).toISOString())}` : "");
+    const dismiss = scope.querySelector(".home-away-dismiss");
+    if (dismiss.hidden !== !summary) dismiss.hidden = !summary;
+    const rows = [...awayRows, ...returnRows];
     if (returnTotal > MAX_RETURNS) {
-      const more = el("button", "home-more", `All ${returnTotal} returns in Review`);
-      more.addEventListener("click", () => showSection("review"));
-      scope.querySelector(".home-list").append(more);
+      rows.push(["more", String(returnTotal), () => {
+        const more = el("button", "home-more", `All ${returnTotal} returns in Review`);
+        more.addEventListener("click", () => showSection("review"));
+        return more;
+      }]);
     }
+    fill("finished", rows.map((row) => cacheOf("finished").get(...row)), "Nothing finished yet.", awayRows.length + returnTotal);
   }
 
   function renderAway() {
     const summary = away.current();
     if (!summary) { awayRows = []; renderFinished(); return; }
-    const checkRows = (summary.checks ?? []).map((pull) => {
+    const since = (at) => age(new Date(at).toISOString());
+    const checkRows = (summary.checks ?? []).map((pull) => [`check:${pull.computer}/${pull.project}/${pull.number}`, JSON.stringify([pull, since(pull.at)]), () => {
       const failed = pull.checks === "failing";
       const shell = rowShell({ tone: failed ? "failed" : "done" });
       shell.title.textContent = `${pull.ref}${pull.number} ${pull.title}`;
@@ -56,9 +61,13 @@ export function createFinished({ state, open, openPrs, block, fill, receipts, ru
       shell.button.append(meta);
       shell.button.addEventListener("click", () => openPrs(pull.computer, store.find(pull.computer, pull.child.id)?.child ?? pull.child));
       return shell.button;
-    });
+    }]);
     const activity = [...summary.rows, ...(summary.events ?? [])].sort((a, b) => b.at - a.at).slice(0, 20);
     awayRows = [...checkRows, ...activity.map((entry) => {
+      // The row as it is now, when the session is still there.
+      const live = entry.kind === "quota" ? null : store.find(entry.computer, entry.child.id);
+      const sig = JSON.stringify([entry, since(entry.at), Boolean(live)]) + (entry.kind === "quota" ? "" : rowSig({ computer: entry.computer, child: live?.child ?? entry.child }));
+      return [`away:${entry.kind ?? "turn"}:${entry.key}`, sig, () => {
       if (entry.kind === "quota") {
         const shell = rowShell({ tone: "done" });
         shell.button.classList.add("home-quota-row");
@@ -71,8 +80,6 @@ export function createFinished({ state, open, openPrs, block, fill, receipts, ru
         shell.button.addEventListener("click", () => openUsage());
         return shell.button;
       }
-      // The row as it is now, when the session is still there.
-      const live = store.find(entry.computer, entry.child.id);
       const child = live?.child ?? entry.child;
       const shell = rowShell({ tone: "done", sub: replySub(child) });
       shell.title.textContent = child.title || child.label || projectOf(child);
@@ -85,6 +92,7 @@ export function createFinished({ state, open, openPrs, block, fill, receipts, ru
       shell.button.disabled = !live;
       shell.button.addEventListener("click", () => { if (live) open(entry.computer, live.child); });
       return decorateHomeHandoff(shell.button, entry.computer, child, sessions(state.merged, { includeOffline: true }));
+      }];
     })];
     renderFinished();
   }
@@ -100,8 +108,15 @@ export function createFinished({ state, open, openPrs, block, fill, receipts, ru
     return null;
   }
 
+  /** The session a scheduled run was launched into, while the overview still lists it. */
+  function launched({ run, computer }) {
+    const launch = run.launch ?? {};
+    return sessions(state.merged, { includeOffline: true }).find((row) => row.computer === computer && launch.paneId
+      && row.child.target?.pane === launch.paneId && (!launch.server || row.child.target?.server === launch.server));
+  }
+
   /** A finished scheduled run: an inbox line like a worker's return. */
-  function runRow(entry) {
+  function runRow(entry, match) {
     const { run, schedule } = entry;
     const status = String(run.status);
     const chip = status === "failed" ? "failed" : status === "finished" ? "done" : status === "skipped" ? "gone" : "needs";
@@ -115,9 +130,6 @@ export function createFinished({ state, open, openPrs, block, fill, receipts, ru
     meta.append(el("span", "home-host", entry.computer));
     meta.append(el("span", "home-age", age(entry.at)));
     shell.button.append(meta);
-    const launch = run.launch ?? {};
-    const match = sessions(state.merged, { includeOffline: true }).find((row) => row.computer === entry.computer && launch.paneId
-      && row.child.target?.pane === launch.paneId && (!launch.server || row.child.target?.server === launch.server));
     shell.button.addEventListener("click", () => {
       markSeen(entry.id);
       if (match) open(match.computer, match.child); else showSection("schedules");
@@ -132,7 +144,9 @@ export function createFinished({ state, open, openPrs, block, fill, receipts, ru
     renderReturns();
   }
 
-  function returnRow(entry) {
+  const returnId = (r) => `return:${r.id}:${r.returned.at}`;
+
+  function returnRow(entry, match) {
     const r = entry.receipt;
     const status = String(r.returned.state);
     const chip = status === "failed" ? "failed" : status === "done" ? "done" : status === "gone" ? "gone" : "needs";
@@ -142,14 +156,13 @@ export function createFinished({ state, open, openPrs, block, fill, receipts, ru
     const shell = rowShell({ tone, sub });
     shell.title.textContent = r.label || r.project || "Worker";
     const meta = el("span", "home-row-meta");
-    const id = `return:${r.id}:${r.returned.at}`;
+    const id = returnId(r);
     if (!seen.has(id)) meta.append(el("span", "home-unread"));
     meta.append(el("span", `home-chip ${chip}`, RETURN_STATE[status] ?? status));
     if (r.project) meta.append(el("span", "home-project", r.project));
     meta.append(el("span", "home-host", entry.computer));
     meta.append(el("span", "home-age", age(r.returned.at)));
     shell.button.append(meta);
-    const match = overviewChild(r.target);
     // A return whose session has closed opens in Review, which keeps its report.
     shell.button.addEventListener("click", () => {
       markSeen(id);
@@ -163,14 +176,19 @@ export function createFinished({ state, open, openPrs, block, fill, receipts, ru
     for (const list of receipts.values()) for (const entry of list) if (entry.receipt?.returned) rows.push({ kind: "return", at: String(entry.receipt.returned.at), entry });
     for (const list of runs.values()) for (const entry of list) rows.push({ kind: "run", at: entry.at, entry });
     rows.sort((a, b) => b.at.localeCompare(a.at));
-    returnRows = rows.slice(0, MAX_RETURNS).map((row) => row.kind === "run" ? runRow(row.entry) : returnRow(row.entry));
+    returnRows = rows.slice(0, MAX_RETURNS).map(({ kind, entry }) => {
+      const id = kind === "run" ? entry.id : returnId(entry.receipt);
+      const match = kind === "run" ? launched(entry) : overviewChild(entry.receipt.target);
+      const sig = JSON.stringify([entry, seen.has(id), age(kind === "run" ? entry.at : entry.receipt.returned.at), match ? rowSig(match) : null]);
+      return [`${entry.computer}:${id}`, sig, () => (kind === "run" ? runRow(entry, match) : returnRow(entry, match))];
+    });
     returnTotal = rows.length;
     renderFinished();
   }
   return { renderAway, renderReturns, subscribe: () => away.subscribe(renderAway), seed(online) {
     if (seedSeen && online.length) {
       seedSeen = false;
-      for (const list of receipts.values()) for (const e of list) if (e.receipt?.returned) seen.add(`return:${e.receipt.id}:${e.receipt.returned.at}`);
+      for (const list of receipts.values()) for (const e of list) if (e.receipt?.returned) seen.add(returnId(e.receipt));
       for (const list of runs.values()) for (const e of list) seen.add(e.id);
       saveSeen(seen);
     }

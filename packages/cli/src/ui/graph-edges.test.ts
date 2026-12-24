@@ -6,8 +6,9 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { grantAdmin, makeTempDir, writeFile } from "../test-helpers.js";
+import { buildIndex } from "../shared/index.js";
 import { buildGraph } from "./data.js";
 
 describe("buildGraph enrichment edges", () => {
@@ -76,5 +77,22 @@ describe("buildGraph enrichment edges", () => {
     expect(fragmentEdges.every((link) => link.source !== link.target)).toBe(true);
     // Entity→project spokes are untouched.
     expect(graph.links).toContainEqual({ source: entity("RetryPolicy"), target: "harbor" });
+  });
+
+  it("looks up a document once however many fragments link to it", async () => {
+    const db = await buildIndex(tmp.path);
+    try {
+      const exec = vi.spyOn(db, "exec");
+      const graph = await buildGraph(tmp.path, undefined, undefined, db);
+      const lookups = exec.mock.calls.filter(([sql]) => /FROM docs WHERE project = \? AND filename = \?/.test(sql)).map(([, params]) => JSON.stringify(params));
+      exec.mockRestore();
+      expect(lookups.length).toBeGreaterThan(0);
+      expect(new Set(lookups).size).toBe(lookups.length);
+      const webhook = graph.nodes.find((node) => node.fullLabel === "WebhookClient");
+      expect(webhook?.refDocs?.map((ref) => ref.doc)).toEqual(["billing/FINDINGS.md", "harbor/FINDINGS.md"]);
+      expect(webhook?.refDocs?.every((ref) => ref.scoreKey)).toBe(true);
+    } finally {
+      db.close();
+    }
   });
 });

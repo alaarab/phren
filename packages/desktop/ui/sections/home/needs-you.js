@@ -4,7 +4,7 @@ import { needsYou, sessions, projectOf } from "../../shell/store.js";
 import { snoozes, snoozable, snoozeChoices } from "../../shell/snooze.js";
 import { approvals } from "../../shell/approvals.js";
 import { sendReply } from "../../shell/needs-notify.js";
-import { replySub } from "./rows.js";
+import { READING, replySub, rowCache, setText } from "./rows.js";
 
 /** "3:15 PM" today, "Fri 9:00 AM" later. */
 export function wakeLabel(until, now = Date.now()) {
@@ -13,7 +13,7 @@ export function wakeLabel(until, now = Date.now()) {
   return at.toDateString() === new Date(now).toDateString() ? time : `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
-export function createNeeds({ root, state, open, block, sessionRow, fill, isVisible }) {
+export function createNeeds({ root, state, open, block, sessionRow, rowSig, cacheOf, fill, isVisible }) {
   let selected = 0;
   function needsSub(row) {
     const info = approvals.approval(row.key);
@@ -140,14 +140,15 @@ export function createNeeds({ root, state, open, block, sessionRow, fill, isVisi
     return wrap;
   }
 
+  const snoozedRows = rowCache();
   /** "Snoozed (N)": collapsed under the list, each with when it wakes and Wake now. */
   function renderSnoozed() {
     const footer = block("needs").querySelector(".home-snoozed");
     if (!footer) return;
     const rows = snoozes.snoozed(sessions(state.merged).filter(({ child }) => snoozable(child)));
-    footer.hidden = !rows.length;
-    footer.querySelector(".home-snoozed-label").textContent = `Snoozed (${rows.length})`;
-    footer.querySelector(".home-snoozed-list").replaceChildren(...rows.map((row) => {
+    if (footer.hidden !== !rows.length) footer.hidden = !rows.length;
+    setText(footer.querySelector(".home-snoozed-label"), `Snoozed (${rows.length})`);
+    snoozedRows.place(footer.querySelector(".home-snoozed-list"), rows.map((row) => snoozedRows.get(row.key, JSON.stringify([row.child.title, row.child.label, projectOf(row.child), wakeLabel(row.until)]), () => {
       const line = el("div", "home-snoozed-row");
       const name = row.child.title || row.child.label || projectOf(row.child);
       const text = el("span", "home-snoozed-text");
@@ -158,7 +159,7 @@ export function createNeeds({ root, state, open, block, sessionRow, fill, isVisi
       wake.addEventListener("click", () => snoozes.wake(row.key));
       line.append(text, wake);
       return line;
-    }));
+    })));
   }
 
   function renderNeeds() {
@@ -166,9 +167,12 @@ export function createNeeds({ root, state, open, block, sessionRow, fill, isVisi
     if (typingReply()) { needsDirty = true; return; }
     needsDirty = false;
     if (selected >= rows.length) selected = Math.max(0, rows.length - 1);
-    fill("needs", rows.map(needsRow), "Nothing needs you.");
+    const choices = snoozeChoices().map((choice) => choice.label); // "Until 9:00" turns into "tomorrow" during the day
+    fill("needs", rows.map((row, index) => cacheOf("needs").get(row.key, JSON.stringify([rowSig(row), index === selected,
+      approvals.approval(row.key)?.summary, replyNotes.get(row.key), choices]), () => needsRow(row, index))), state.reading ? READING : "Nothing needs you.");
     renderSnoozed();
-    block("needs").querySelector(".home-keys").hidden = !rows.length;
+    const keys = block("needs").querySelector(".home-keys");
+    if (keys.hidden !== !rows.length) keys.hidden = !rows.length;
   }
 
   function onKeydown(event) {

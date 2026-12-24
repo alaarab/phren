@@ -270,6 +270,36 @@ export function getActiveProfileDefaults(phrenPath: string, profile?: string): P
   return profiles.data.find((p) => p.name === activeName)?.defaults;
 }
 
+/**
+ * The last text of each profile file and what it parsed to. One prompt hook asks for the profiles about a dozen
+ * times, and each answer parsed every file again. The files are still read each time, so an edit by another
+ * process is always seen; only the parse is reused, and only for the very same text.
+ */
+const parsedProfiles = new Map<string, { raw: string; profile: ProfileInfo }>();
+const MAX_PARSED_PROFILES = 256;
+
+function parseProfile(full: string, raw: string): ProfileInfo {
+  const known = parsedProfiles.get(full);
+  if (known?.raw === raw) return known.profile;
+  const file = path.basename(full);
+  const parsed = loadYamlDocument(raw, (text) => yaml.load(text, { schema: yaml.CORE_SCHEMA }));
+  const data = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>)
+    : null;
+  const name = (typeof data?.name === "string" && data.name.trim())
+    ? data.name
+    : file.replace(/\.yaml$/, "");
+  const projects = Array.isArray(data?.projects)
+    ? (data.projects as unknown[]).map((project) => String(project)).filter(Boolean)
+    : [];
+  const description = typeof data?.description === "string" ? data.description : undefined;
+  const defaults = parseProfilePolicyDefaults(data?.defaults);
+  const profile: ProfileInfo = { name, ...(description ? { description } : {}), file: full, projects, ...(defaults ? { defaults } : {}) };
+  if (parsedProfiles.size >= MAX_PARSED_PROFILES) parsedProfiles.clear();
+  parsedProfiles.set(full, { raw, profile });
+  return profile;
+}
+
 export function listProfiles(phrenPath: string): PhrenResult<ProfileInfo[]> {
   const profilesDir = path.join(phrenPath, "profiles");
   if (!fs.existsSync(profilesDir)) return phrenErr(`No profiles/ directory found. Run 'phren init' to set up your phren.`, PhrenError.FILE_NOT_FOUND);
@@ -279,20 +309,8 @@ export function listProfiles(phrenPath: string): PhrenResult<ProfileInfo[]> {
   for (const file of files) {
     const full = path.join(profilesDir, file);
     try {
-      const raw = fs.readFileSync(full, "utf8");
-      const parsed = loadYamlDocument(raw, (text) => yaml.load(text, { schema: yaml.CORE_SCHEMA }));
-      const data = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : null;
-      const name = (typeof data?.name === "string" && data.name.trim())
-        ? data.name
-        : file.replace(/\.yaml$/, "");
-      const projects = Array.isArray(data?.projects)
-        ? (data.projects as unknown[]).map((project) => String(project)).filter(Boolean)
-        : [];
-      const description = typeof data?.description === "string" ? data.description : undefined;
-      const defaults = parseProfilePolicyDefaults(data?.defaults);
-      profiles.push({ name, ...(description ? { description } : {}), file: full, projects, ...(defaults ? { defaults } : {}) });
+      // A copy: callers own what they get, and the parsed profile answers the next call.
+      profiles.push(structuredClone(parseProfile(full, fs.readFileSync(full, "utf8"))));
     } catch (err: unknown) {
       logger.debug("profile-store", `listProfiles yamlParse: ${errorMessage(err)}`);
       return phrenErr(`profiles/${file}`, PhrenError.MALFORMED_YAML);

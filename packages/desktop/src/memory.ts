@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { parseSchedule, readScheduleDocument, withScheduleLock, writeScheduleDocument, type Schedule } from "@phren/cli/client/schedule-format";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import { chmod, copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import {
@@ -29,6 +29,8 @@ import { withFileLock } from "@phren/cli/shared/governance";
 import type { Computer, HookRequest } from "./contract.js";
 
 const DEFAULT_SYNC_MS = 10_000;
+/** How often unreferenced cached blobs are looked for, and how old one must be to go. */
+const SWEEP_MS = 24 * 60 * 60_000;
 const STORE_FILE_ROUTE = "/v1/store/file";
 const STORE_DELETE_ROUTE = "/v1/store/delete";
 
@@ -205,6 +207,33 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
     return path.join(cacheDir, safeFolderName(name));
   }
 
+  let sweptAt = -Infinity;
+  /** Delete cached blobs no mirror holds any more: each change to a store file
+   * leaves its old version behind. What is in use is read from the mirrors on
+   * disk, so a computer that is off keeps its blobs, and a recent blob stays for
+   * a sync still laying it out. One deleted too soon is only fetched again. */
+  async function sweepBlobs(): Promise<void> {
+    if (now() - sweptAt < SWEEP_MS) return;
+    sweptAt = now();
+    const old: string[] = [];
+    for (const id of await readdir(blobsDir)) {
+      if (!BLOB_SHA.test(id)) continue;
+      const info = await stat(path.join(blobsDir, id)).catch(() => null);
+      if (info && Date.now() - info.mtimeMs > SWEEP_MS) old.push(id);
+    }
+    if (!old.length) return;
+    const algorithms = [...new Set(old.map((id) => id.length === 64 ? "sha256" as const : "sha1" as const))];
+    const used = new Set<string>([...states.values()].flatMap((state) => [...state.blobShas.values()]));
+    for (const entry of await readdir(cacheDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === "blobs") continue;
+      for (const file of await walkFiles(path.join(cacheDir, entry.name))) {
+        const content = await readFile(file).catch(() => null);
+        if (content) for (const algorithm of algorithms) used.add(blobSha(content, algorithm));
+      }
+    }
+    for (const id of old) if (!used.has(id)) await rm(path.join(blobsDir, id), { force: true });
+  }
+
   function localStore(): string | null {
     const env = process.env.PHREN_PATH?.trim();
     if (env) {
@@ -255,6 +284,8 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
     await chmod(cacheDir, 0o700).catch(() => {});
     await chmod(blobsDir, 0o700).catch(() => {});
     const missing = [...new Set(next.values())].filter((blobSha) => !existsSync(path.join(blobsDir, blobSha)));
+    const asked = new Set(missing);
+    let complete = true;
     /** Keep a downloaded blob only when its content hashes to the id asked for. */
     const storeBlobFile = async (id: string, content: Buffer) => {
       // Shared by every computer's mirror: a blob is kept only when its bytes hash to its id.
@@ -299,7 +330,12 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
     await Promise.all(Array.from({ length: Math.min(8, single.length) }, worker));
     for (const [rel, blobSha] of next) {
       // Unknown or oversized blobs stay out of the mirror.
-      if (!existsSync(path.join(blobsDir, blobSha))) { next.delete(rel); continue; }
+      if (!existsSync(path.join(blobsDir, blobSha))) {
+        // Cached when this pass began and swept since: the next pass fetches it.
+        if (!asked.has(blobSha)) complete = false;
+        next.delete(rel);
+        continue;
+      }
       const dest = mirrorFile(dir, rel);
       if (!dest) { next.delete(rel); continue; }
       if (state.blobShas.get(rel) !== blobSha || !existsSync(dest)) {
@@ -309,9 +345,10 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
       }
     }
     await removeMissing(dir, next);
-    state.sha = sha;
+    state.sha = complete ? sha : null;
     state.blobShas = next;
     state.syncedAt = now();
+    void sweepBlobs().catch(() => { /* tried again tomorrow */ });
   }
 
   /** Sync a remote computer's mirror, throttled to one pass per `syncMs`. */

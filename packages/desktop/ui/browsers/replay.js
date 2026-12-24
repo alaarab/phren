@@ -15,8 +15,8 @@ export function mountReplay(root, computer, recording) {
   const markers = el("ol", "br-navigation"); markers.setAttribute("aria-label", "Recording timeline");
   root.append(heading, url, screen, controls, markers);
   const abort = new AbortController();
-  let frames = [], meta = recording, current = -1, timer = null, active = false, closed = false;
-  function pause() { clearTimeout(timer); timer = null; play.textContent = "Play"; }
+  let frames = [], meta = recording, current = -1, timer = null, slow = null, shownAt = 0, playing = false, active = false, closed = false;
+  function pause() { playing = false; clearTimeout(timer); timer = null; play.textContent = "Play"; }
   function show(index) {
     if (!frames.length || closed) return;
     current = Math.max(0, Math.min(frames.length - 1, index));
@@ -25,19 +25,26 @@ export function mountReplay(root, computer, recording) {
     scrub.setAttribute("aria-valuetext", time.textContent);
     const nav = (meta.navigations ?? meta.pages ?? []).filter(n => n.pageId === frame.pageId && n.t <= frame.t).at(-1);
     url.textContent = nav ? `${nav.title || "Browser"} · ${nav.url}` : "Browser recording";
-    status.textContent = "Loading frame…"; status.hidden = false;
+    // The frame before stays up while this one loads; say so only when there is none, or the wait is long enough to notice.
+    clearTimeout(slow);
+    const loading = () => { status.textContent = "Loading frame…"; status.hidden = false; };
+    if (image.naturalWidth) slow = setTimeout(loading, 400); else loading();
+    shownAt = performance.now();
     image.src = `/hosts/${encodeURIComponent(computer)}/v1/browsers/recordings/frame?${new URLSearchParams({ id: recording.id, n: String(frame.n) })}`;
   }
-  image.onload = () => { status.hidden = true; };
-  image.onerror = () => { status.hidden = false; status.textContent = "Frame unavailable. The recording may have expired."; pause(); };
+  image.onload = () => { clearTimeout(slow); status.hidden = true; if (playing) step(); };
+  image.onerror = () => { clearTimeout(slow); status.hidden = false; status.textContent = "Frame unavailable. The recording may have expired."; pause(); };
   function step() {
     if (!active || current >= frames.length - 1) { pause(); return; }
-    timer = setTimeout(() => { show(current + 1); step(); }, Math.max(34, frames[current + 1].t - frames[current].t));
+    // Called once a frame has arrived: a slow connection plays slowly instead of dropping every frame.
+    clearTimeout(timer);
+    const gap = Math.max(34, frames[current + 1].t - frames[current].t);
+    timer = setTimeout(() => show(current + 1), Math.max(0, gap - (performance.now() - shownAt)));
   }
   play.onclick = () => {
-    if (timer !== null) { pause(); return; }
-    if (current >= frames.length - 1) show(0);
-    play.textContent = "Pause"; step();
+    if (playing) { pause(); return; }
+    playing = true; play.textContent = "Pause";
+    if (current >= frames.length - 1) show(0); else { shownAt = performance.now(); step(); }
   };
   scrub.oninput = () => { pause(); show(Number(scrub.value)); };
   void hookGet(computer, "/v1/browsers/recordings/index", { id: recording.id }, { signal: abort.signal }).then(data => {
@@ -55,5 +62,5 @@ export function mountReplay(root, computer, recording) {
     }
     show(0);
   }).catch(error => { if (!closed) status.textContent = error.message; });
-  return { show() { active = true; }, hide() { active = false; pause(); }, close() { closed = true; active = false; pause(); abort.abort(); image.removeAttribute("src"); } };
+  return { show() { active = true; }, hide() { active = false; pause(); }, close() { closed = true; active = false; pause(); clearTimeout(slow); abort.abort(); image.removeAttribute("src"); } };
 }

@@ -5,6 +5,14 @@
 import type { QueueConsumption, TranscriptFrame, TranscriptMessage } from "./transcript.js";
 import { copyMessage, utf8Length } from "./transcript.js";
 
+// A message's text never changes, and every frame asks for the size of all of them.
+const textSizes = new WeakMap<TranscriptMessage, number>();
+function textSize(message: TranscriptMessage): number {
+  let size = textSizes.get(message);
+  if (size === undefined) textSizes.set(message, size = utf8Length(message.text));
+  return size;
+}
+
 interface RetiredQueue { id: string; line: number; key: string }
 interface ProgressMark { line: number; finished: boolean }
 
@@ -283,7 +291,7 @@ export class AgentChatHistory {
     let bytes = 0, keep = 0;
     const retainOlder = frame.kind === "older" || this.hasNewer;
     for (const m of (retainOlder ? list : [...list].reverse())) {
-      bytes += utf8Length(m.text);
+      bytes += textSize(m);
       if (bytes > 12 * 1_024 * 1_024 || keep >= 4_000) break;
       keep++;
     }

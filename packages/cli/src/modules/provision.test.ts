@@ -47,3 +47,25 @@ it("preserves edited starter files while suppressing their disabled owner's mirr
   expect(fs.readFileSync(skill, "utf8")).toContain("My own workflow.");
   expect(fs.readFileSync(path.join(tmp.path, "global", "AGENTS.md"), "utf8")).not.toContain("get_tasks");
 });
+
+it("leaves an unchanged store alone, so a session start does not invalidate the index", () => {
+  initializeModules(tmp.path);
+  reconcileStarterSkills(tmp.path, starter);
+  const files = ["global/AGENTS.md", ".runtime/module-starters.json"].map(file => path.join(tmp.path, file));
+  for (const file of files) fs.utimesSync(file, 1_000, 1_000);
+  const directory = path.join(tmp.path, "global");
+  fs.utimesSync(directory, 1_000, 1_000);
+  reconcileStarterSkills(tmp.path, starter);
+  for (const file of [...files, directory]) expect(fs.statSync(file).mtimeMs, file).toBe(1_000_000);
+});
+
+it("still updates the starter instructions it wrote when a new version ships", () => {
+  const next = path.join(tmp.path, "starter"), store = path.join(tmp.path, "store"), dest = path.join(store, "global", "AGENTS.md");
+  fs.mkdirSync(path.join(next, "global"), { recursive: true });
+  initializeModules(store);
+  for (const text of ["one\n", "two\n"]) {
+    fs.writeFileSync(path.join(next, "global", "AGENTS.md"), text);
+    reconcileStarterSkills(store, next);
+    expect(fs.readFileSync(dest, "utf8")).toBe(text);
+  }
+});

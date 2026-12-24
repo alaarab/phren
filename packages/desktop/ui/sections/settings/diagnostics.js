@@ -38,6 +38,7 @@ export function buildDiagnostics(page) {
   const deselected = new Set();
   let recording = false;
   let ticker = null;
+  let visible = true;
 
   const names = () => (store.merged?.computers ?? []).map((c) => c.computer);
   const selected = () => names().filter((name) => !deselected.has(name));
@@ -100,6 +101,8 @@ export function buildDiagnostics(page) {
     }));
   }
 
+  function stopTicker() { clearInterval(ticker); ticker = null; }
+
   function startTicker() {
     ticker = setInterval(async () => {
       try { setState((await api("/api/trace")).status); }
@@ -108,14 +111,15 @@ export function buildDiagnostics(page) {
   }
 
   async function refresh() {
+    visible = true;
     renderComputers();
     try {
       const data = await api("/api/trace");
       recording = !!data.status?.recording;
       setState(data.status);
       renderTraces(data.traces ?? []);
-      if (recording && !ticker) startTicker();
-      if (!recording && ticker) { clearInterval(ticker); ticker = null; }
+      if (!recording) stopTicker();
+      else if (visible && !ticker) startTicker();
       updateRecordButton();
     } catch (err) {
       list.replaceChildren(el("div", "settings-error", err.message));
@@ -138,6 +142,8 @@ export function buildDiagnostics(page) {
     await refresh();
   });
 
+  // The elapsed time is read every second only while someone can see it.
+  refresh.hide = () => { visible = false; stopTicker(); };
   refresh();
   return refresh;
 }

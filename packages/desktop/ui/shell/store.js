@@ -96,11 +96,23 @@ const refresh = () => {
 snoozes.subscribe(refresh);
 muted.subscribe(refresh);
 
+// Ages and "since" labels move without news. With every computer quiet no frame
+// may come for a long time, so listeners then run every minute or so while the window shows.
+const TICK_MS = 60_000;
+let toldAt = 0;
+let ticking = false;
+function startTicking() {
+  if (ticking) return;
+  ticking = true;
+  setInterval(() => { if (!globalThis.document?.hidden && Date.now() - toldAt >= TICK_MS - 1000) { toldAt = Date.now(); refresh(); } }, TICK_MS / 2);
+}
+
 let retry = 1000;
 const states = new Map(); // computer -> state, to refresh capabilities on reconnect
 
 /** Open the overview socket; reconnects with backoff. Call once. */
 export function connectStore() {
+  startTicking();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(`${proto}://${location.host}/api/overview`);
   ws.addEventListener("open", () => { retry = 1000; });
@@ -108,6 +120,7 @@ export function connectStore() {
     const msg = JSON.parse(ev.data);
     if (msg.type !== "overview") return;
     merged = msg.merged;
+    toldAt = Date.now();
     snoozes.reconcile(sessions(merged, { includeOffline: true }));
     muted.prune(new Set(sessions(merged, { includeOffline: true }).map((row) => row.key)));
     for (const c of merged?.computers ?? []) {

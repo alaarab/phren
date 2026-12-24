@@ -6,14 +6,25 @@ import { BUILTIN_MODULES } from "./registry.js";
 import { moduleSnapshot } from "./runtime.js";
 
 export function skillEnabled(store: string, name: string, profile?: string): boolean {
-  const owner = BUILTIN_MODULES.find(module => module.skills.includes(name.replace(/\.md$/, "")));
-  return !owner || moduleSnapshot(store, profile).has(owner.name);
+  return skillEnabledResolver(store, profile)(name);
+}
+
+/** The same answer for a whole pass over the skills: the modules are resolved once, when a skill first needs them. */
+export function skillEnabledResolver(store: string, profile?: string): (name: string) => boolean {
+  let snapshot: ReturnType<typeof moduleSnapshot> | undefined;
+  return (name) => {
+    const owner = BUILTIN_MODULES.find(module => module.skills.includes(name.replace(/\.md$/, "")));
+    if (!owner) return true;
+    snapshot ??= moduleSnapshot(store, profile);
+    return snapshot.has(owner.name);
+  };
 }
 
 export function reconcileStarterSkills(store: string, starter: string): void {
   const ledgerFile = path.join(store, ".runtime", "module-starters.json");
   let ledger: Record<string, string> = {};
-  try { ledger = JSON.parse(fs.readFileSync(ledgerFile, "utf8")); }
+  let ledgerText = "";
+  try { ledgerText = fs.readFileSync(ledgerFile, "utf8"); ledger = JSON.parse(ledgerText); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const digest = (file: string) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
   const snapshot = moduleSnapshot(store);
@@ -49,11 +60,17 @@ export function reconcileStarterSkills(store: string, starter: string): void {
     const source = fs.readFileSync(instructions, "utf8"), desired = source;
     const stat = fs.lstatSync(dest, { throwIfNoEntry: false });
     if (!stat || (stat.isFile() && !stat.isSymbolicLink() && [digest(instructions), ledger[relative]].includes(digest(dest)))) {
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      atomicWriteText(dest, desired);
+      // This runs at every session start. Rewriting the same text would still give the file a new mtime, which is
+      // part of the index hash: every session then built and saved another copy of the whole index.
+      if (!stat || digest(dest) !== digest(instructions)) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        atomicWriteText(dest, desired);
+      }
       ledger[relative] = digest(dest);
     }
   }
+  const next = JSON.stringify(ledger, null, 2) + "\n";
+  if (next === ledgerText) return;
   fs.mkdirSync(path.dirname(ledgerFile), { recursive: true });
-  atomicWriteText(ledgerFile, JSON.stringify(ledger, null, 2) + "\n");
+  atomicWriteText(ledgerFile, next);
 }

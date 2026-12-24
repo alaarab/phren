@@ -9,6 +9,7 @@ import { reverseApply } from "./patch.js";
 import { resolveProject, makeIndex } from "./codeindex.js";
 import { store } from "./shell/store.js";
 import { openDiffDoc } from "./diff-doc.js";
+import { createPathMatcher } from "./quick-paths.js";
 
 const MONO = '"JetBrains Mono", ui-monospace, Menlo, monospace';
 const THEME = "phren";
@@ -87,6 +88,7 @@ function loadMonaco() {
       console.warn("VS Code editor host unavailable; using standalone Monaco.", error);
       return loadStandaloneMonaco();
     });
+  monacoPromise.catch(() => { monacoPromise = null; }); // the next tab tries again
   return monacoPromise;
 }
 
@@ -145,34 +147,6 @@ function loadStandaloneMonaco() {
 }
 
 const baseName = (path) => path.slice(path.lastIndexOf("/") + 1);
-
-/** True when every character of query appears in text in order. */
-function fuzzy(query, text) {
-  if (!query) return true;
-  const q = query.toLowerCase();
-  const t = text.toLowerCase();
-  let i = 0;
-  for (let c = 0; c < t.length && i < q.length; c++) if (t[c] === q[i]) i++;
-  return i === q.length;
-}
-
-/** Rank quick-open matches: exact file name, then name prefix, then name
- * contains, then a match only in the folder; shorter paths first within each. */
-function rankPaths(query, paths) {
-  const q = query.toLowerCase();
-  const tier = (p) => {
-    const name = baseName(p).toLowerCase();
-    if (!q) return 3;
-    if (name === q) return 0;
-    if (name.startsWith(q)) return 1;
-    if (name.includes(q)) return 2;
-    return fuzzy(q, name) ? 3 : 4;
-  };
-  return paths.filter((p) => fuzzy(q, p))
-    .map((p) => [tier(p), p])
-    .sort((a, b) => a[0] - b[0] || a[1].length - b[1].length || a[1].localeCompare(b[1]))
-    .map(([, p]) => p);
-}
 
 function mkButton(label, onClick) {
   const b = document.createElement("button");
@@ -341,7 +315,14 @@ function workspaceFor(computer, child) {
   let ws = workspaces.get(key);
   // Each session gets its own phren: root token, so two sessions' files at the
   // same relative path stay distinct models.
-  if (!ws) { ws = createWorkspace(computer, child, `w${++wsSeq}`); workspaces.set(key, ws); }
+  if (!ws) {
+    ws = createWorkspace(computer, child, `w${++wsSeq}`);
+    workspaces.set(key, ws);
+    ws.catch(() => { if (workspaces.get(key) === ws) workspaces.delete(key); }); // retried by the next tab
+  } else {
+    // The project may have been registered or indexed since the last tab.
+    ws.then((w) => { if (!w.index) w.findIndex(); }, () => {});
+  }
   return ws;
 }
 
@@ -369,9 +350,9 @@ async function createWorkspace(computer, child, root) {
   phrenRoots.set(root, { computer, target });
 
   // The Hook's own flags decide save and quick-open, not a 404.
-  const caps = await store.capabilities(computer);
-  const canWrite = caps.fileWrite === true;
-  const canList = caps.fileSearch === true;
+  // Asked again until it says yes: a workspace opened while the computer was unreachable had none.
+  let writable = false;
+  await store.capabilities(computer);
 
   // One save path: with the VS Code host up, its own save command would write
   // vscode-remote files through the REH filesystem, bypassing the Hook's
@@ -411,17 +392,21 @@ async function createWorkspace(computer, child, root) {
   }
 
   const ws = {
-    computer, child, target, monaco, canWrite, canList, repoRoot, useRemote,
+    computer, child, target, monaco, repoRoot, useRemote,
+    get canWrite() { return writable ||= store.can(computer, "fileWrite") === true; },
     uriFor, pathFromUri, index: null, project: null, indexAvailable: false,
   };
   // Files open without waiting for the project lookup (a slow Hook can take a
   // minute); go-to-definition and references join once it answers.
-  ws.indexReady = resolveProject(computer, target).then((resolved) => {
-    ws.project = resolved.project;
-    ws.indexAvailable = resolved.available;
-    ws.index = resolved.available && resolved.project ? makeIndex(computer, resolved.project) : null;
-    if (ws.index) ensureProviders(monaco);
-  });
+  ws.findIndex = () => {
+    ws.indexReady = resolveProject(computer, target, repoRoot).then((resolved) => {
+      ws.project = resolved.project;
+      ws.indexAvailable = resolved.available;
+      ws.index = resolved.available && resolved.project ? makeIndex(computer, resolved.project) : null;
+      if (ws.index) ensureProviders(monaco);
+    });
+  };
+  ws.findIndex();
   return ws;
 }
 
@@ -510,12 +495,13 @@ export function openFileTree(el, ctx) {
   async function loadDir(dirPath, container) {
     let entries;
     try { ({ entries } = await hookPost(computer, "/v1/git/tree", { target, path: dirPath })); }
-    catch { return; }
+    catch { return false; }
     entries.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : (a.kind === "dir" ? -1 : 1));
     for (const entry of entries) {
       if (entry.kind === "dir") addDir(container, entry);
       else { knownPaths.add(entry.path); addFile(container, entry); }
     }
+    return true;
   }
 
   function addDir(container, entry) {
@@ -542,7 +528,7 @@ export function openFileTree(el, ctx) {
       const open = children.style.display === "none";
       disc.textContent = open ? "▾" : "▸";
       children.style.display = open ? "block" : "none";
-      if (open && !loaded) { loaded = true; await loadDir(entry.path, children); }
+      if (open && !loaded) { loaded = true; loaded = await loadDir(entry.path, children); }
     });
   }
 
@@ -562,6 +548,7 @@ export function openFileTree(el, ctx) {
 
   // ------------------------------------------------------------- quick open
   let listed = null; // { at, files } from /v1/files/list, reused for 30 s
+  let quickRun = 0; // an answer for an earlier opening is dropped
   async function quickPaths() {
     const paths = new Set(knownPaths);
     // /v1/files/list needs fileSearch like any search; without it the tree and
@@ -585,24 +572,31 @@ export function openFileTree(el, ctx) {
     quickInput.value = "";
     quickList.innerHTML = "";
     let items = [];
-    let pool = [];
+    let match = createPathMatcher([]);
     let sel = 0;
 
     const activate = (path) => { closeQuick(); openFile(path); };
 
     const render = () => {
-      quickList.innerHTML = "";
-      items.forEach((path, i) => {
+      quickList.replaceChildren(...items.map((path) => {
         const row = document.createElement("div");
-        row.className = "ed-quick-item" + (i === sel ? " sel" : "");
+        row.className = "ed-quick-item";
         row.textContent = path;
         row.addEventListener("mousedown", (e) => { e.preventDefault(); activate(path); });
-        quickList.appendChild(row);
-      });
+        return row;
+      }));
+      select(sel);
+    };
+    const select = (next) => {
+      quickList.children[sel]?.classList.remove("sel");
+      sel = next;
+      const row = quickList.children[sel];
+      row?.classList.add("sel");
+      row?.scrollIntoView({ block: "nearest" });
     };
 
     const filterFiles = () => {
-      items = rankPaths(quickInput.value.trim(), pool).slice(0, 200);
+      items = match(quickInput.value.trim(), 200);
       if (sel >= items.length) sel = 0;
       render();
     };
@@ -611,11 +605,12 @@ export function openFileTree(el, ctx) {
     quickInput.onkeydown = (e) => {
       if (e.key === "Escape") closeQuick();
       else if (e.key === "Enter") { if (items[sel]) activate(items[sel]); }
-      else if (e.key === "ArrowDown") { e.preventDefault(); sel = Math.min(sel + 1, items.length - 1); render(); }
-      else if (e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(sel - 1, 0); render(); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); if (items.length) select(Math.min(sel + 1, items.length - 1)); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); select(Math.max(sel - 1, 0)); }
     };
     quickInput.focus();
-    quickPaths().then((paths) => { pool = paths; filterFiles(); });
+    const mine = ++quickRun;
+    quickPaths().then((paths) => { if (mine === quickRun) { match = createPathMatcher(paths); filterFiles(); } });
   }
 
   function closeQuick() {
@@ -675,6 +670,7 @@ export function openEditorDoc(el, opts) {
   let originalModel = null;
   let model = null;
   let changeSub = null;
+  const actions = []; // registered page-wide by Monaco, so released with the tab
   let version = null;
   let savedText = "";
   let dirty = false;
@@ -682,6 +678,7 @@ export function openEditorDoc(el, opts) {
   let bom = false;
   let saving = false;
   let ready = false;
+  let closed = false;
   let sideBySide = true;
   let pendingLine = opts.line != null ? opts.line : null;
 
@@ -821,6 +818,7 @@ export function openEditorDoc(el, opts) {
     let file;
     try { file = await readRepoFile(computer, target, opts.path); }
     catch (err) { ready = true; showBanner("danger", err.message || "Could not open the file."); return; }
+    if (closed) return; // nothing would ever dispose the model and editor made below
     binary = file.binary;
     bom = file.bom;
     version = file.version;
@@ -840,7 +838,7 @@ export function openEditorDoc(el, opts) {
     editorHost.style.display = "block";
     diffHost.style.display = "none";
     editor = monaco.editor.create(editorHost, options());
-    editor.addAction(askAction(editor));
+    actions.push(editor.addAction(askAction(editor)));
     editor.updateOptions({ readOnly: binary || !ws.canWrite });
     editor.setModel(model);
     changeSub = model.onDidChangeContent(onModelChange);
@@ -871,11 +869,11 @@ export function openEditorDoc(el, opts) {
     // Review only: the modified side stays read-only so a diff never owns edits.
     const modified = diffEditor.getModifiedEditor();
     modified.updateOptions({ readOnly: true });
-    modified.addAction(askAction(modified));
+    actions.push(modified.addAction(askAction(modified)));
   }
 
   workspaceFor(computer, child)
-    .then((w) => { ws = w; monaco = w.monaco; return load(); })
+    .then((w) => { if (closed) return; ws = w; monaco = w.monaco; return load(); })
     .catch(() => { ready = true; showBanner("danger", "Could not open the editor."); });
 
   // ------------------------------------------------------------- save
@@ -976,10 +974,12 @@ export function openEditorDoc(el, opts) {
     },
     hide() { hideCloseAsk(); },
     close() {
+      closed = true;
       el.removeEventListener("keydown", onKey, true);
       if (changeSub) { changeSub.dispose(); changeSub = null; }
+      for (const action of actions.splice(0)) action?.dispose?.();
       if (editor) { editor.dispose(); editor = null; }
-      if (diffEditor) { diffEditor.dispose(); diffEditor = null; }
+      if (diffEditor) { diffEditor.setModel(null); diffEditor.dispose(); diffEditor = null; }
       if (originalModel) { originalModel.dispose(); originalModel = null; }
       if (model) { releaseModel(model); model = null; }
       if (activeDoc === handle) activeDoc = null;

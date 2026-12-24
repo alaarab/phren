@@ -8,7 +8,8 @@
  * `graph-view.ts`; this module never writes to the terminal.
  */
 
-import { computePhrenLiveStateToken } from "../../phren-paths.js";
+import * as fs from "fs";
+import { computePhrenLiveStateToken, memoryScoresFile, memoryUsageLogFile, runtimeFile, runtimeHealthFile } from "../../shared.js";
 import { buildGraph } from "../../ui/data.js";
 import {
   StoreColorAssigner,
@@ -132,6 +133,20 @@ const SHIFT_ARROW_DIRECTION: Record<string, keyof typeof DIRECTIONS> = {
 
 const PAN_LETTER_DIRECTION: Record<string, keyof typeof DIRECTIONS> = { K: "up", J: "down", H: "left", L: "right" };
 
+/**
+ * The store's live token without the logs every prompt on this machine appends
+ * to. Nothing in the graph is drawn from them, and rebuilding it for each would
+ * keep a busy machine re-reading the whole store. The scores file, which the
+ * graph does draw, is not in the live token, so it is added here.
+ */
+export function graphDataToken(phrenPath: string): string {
+  const logs = [memoryUsageLogFile(phrenPath), runtimeFile(phrenPath, "audit.log"), runtimeHealthFile(phrenPath)].map((file) => `${file}:`);
+  const parts = computePhrenLiveStateToken(phrenPath).split("|").filter((part) => !logs.some((log) => part.startsWith(log)));
+  const scores = fs.statSync(memoryScoresFile(phrenPath), { throwIfNoEntry: false });
+  parts.push(scores ? `scores:${scores.mtimeMs}:${scores.size}` : "scores:missing");
+  return parts.join("|");
+}
+
 export class GraphController {
   status: GraphStatus = "idle";
   errorText = "";
@@ -217,7 +232,7 @@ export class GraphController {
 
   constructor(readonly phrenPath: string, readonly profile: string, opts: GraphControllerOptions = {}) {
     this.builder = opts.builder ?? ((p, prof) => buildGraph(p, prof, undefined, null, { includeFragmentEdges: true, includeLifecycleEdges: true }));
-    this.tokenOf = opts.tokenOf ?? computePhrenLiveStateToken;
+    this.tokenOf = opts.tokenOf ?? graphDataToken;
     this.frameMs = opts.frameMs ?? 50;
     this.watch = opts.watch ?? new GraphWatch(phrenPath);
     this.watchEnabled = opts.watchEnabled !== false;

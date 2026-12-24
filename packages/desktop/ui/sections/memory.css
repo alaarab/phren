@@ -111,6 +111,8 @@
   min-height: 44px; box-sizing: border-box; padding: 9px 12px;
   background: var(--surface); border-radius: var(--radius);
 }
+/* A project can hold thousands of findings: only the rows near the screen are laid out. */
+.mem-list > .mem-row { content-visibility: auto; contain-intrinsic-size: auto 66px; }
 .mem-row.dim { opacity: .52; }
 .mem-row-text {
   min-width: 0; color: var(--text); font-size: 13px; line-height: 1.45;

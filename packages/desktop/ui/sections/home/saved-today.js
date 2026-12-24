@@ -1,5 +1,6 @@
 import { showSection } from "../../shell/sections.js";
 import { el } from "../../dom.js";
+import { setText } from "./rows.js";
 import { hookGet } from "../../api.js";
 import { savedToday, dayBounds, SAVED_TODAY_ROWS } from "../../shell/saved-today.js";
 import { savedAgo } from "../../time.js";
@@ -101,11 +102,12 @@ export function createSavedToday({ block, state }) {
       list.replaceChildren(el("div", "home-empty", "Couldn't read what was saved today."));
       return;
     }
-    scope.hidden = !sorted.length;
-    scope.querySelector(".count").textContent = String(sorted.length);
+    if (scope.hidden !== !sorted.length) scope.hidden = !sorted.length;
+    setText(scope.querySelector(".count"), String(sorted.length));
     const shown = expanded ? sorted : sorted.slice(0, SAVED_TODAY_ROWS);
-    more.hidden = sorted.length <= SAVED_TODAY_ROWS;
-    more.textContent = expanded ? "Show fewer" : `Show all ${sorted.length}`;
+    const fits = sorted.length <= SAVED_TODAY_ROWS;
+    if (more.hidden !== fits) more.hidden = fits;
+    setText(more, expanded ? "Show fewer" : `Show all ${sorted.length}`);
     const next = new Map();
     const active = document.activeElement;
     let focused;
@@ -128,11 +130,12 @@ export function createSavedToday({ block, state }) {
         node.addEventListener("click", () => openSaved(row.entry));
       }
       row.entry = entry;
-      row.title.textContent = row.title.title = entry.text;
-      row.kind.textContent = entry.kind;
-      row.project.textContent = row.project.title = entry.project;
-      row.computer.textContent = row.computer.title = entry.computer;
-      row.when.textContent = savedAgo(entry.at, now);
+      for (const [node, text] of [[row.title, entry.text], [row.project, entry.project], [row.computer, entry.computer]]) {
+        if (node.title === text) continue;
+        node.textContent = node.title = text;
+      }
+      setText(row.kind, entry.kind);
+      setText(row.when, savedAgo(entry.at, now));
       if (row.node === active) focused = row.node;
       next.set(entry.key, row);
       return row.node;
@@ -216,7 +219,7 @@ export function createSavedToday({ block, state }) {
       visible = true;
       onlineKey = onlineKeyNow();
       void refresh("show");
-      tick = setInterval(() => { void refresh("tick"); }, REFRESH_MS);
+      tick = setInterval(() => { if (document.visibilityState !== "hidden") void refresh("tick"); }, REFRESH_MS);
       scheduleMidnight();
     },
     hide() {

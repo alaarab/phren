@@ -3,7 +3,7 @@ import { chmodSync, existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import os from "node:os";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import * as pty from "node-pty";
 import { sideChannelPool, type AcquiredChannel } from "./channel-pool.js";
 import { gatewayCommand, masterKey } from "./hosts.js";
@@ -83,27 +83,32 @@ function wrap(p: pty.IPty): TerminalSession {
         // Already exited.
       }
     },
+    pause: () => p.pause(),
+    resume: () => p.resume(),
   };
 }
 
-/** A remote ssh terminal that holds one pooled channel for its life, like a
- * chat pipe, so terminals share the computer's master slots. The session is
- * returned at once; the pty starts when the pool grants a channel, with input,
- * resizes and listeners held until then. The channel is released exactly once:
- * on exit, on kill (including before the pty started), or on a spawn failure. */
-function pooledSession(c: Computer, command: string, cols: number, rows: number): TerminalSession {
+/** A terminal whose pty starts later: `open` resolves to what starts it. The
+ * session is returned at once, with input, resizes, pauses and listeners held
+ * until then. `release` runs exactly once after `open` answered: on exit, on
+ * kill (including before the pty started), or on a spawn failure. */
+function lateSession(
+  cols: number, rows: number,
+  open: (signal: AbortSignal, say: (text: string) => void) => Promise<{ start: (cols: number, rows: number) => pty.IPty; release?: () => void }>,
+): TerminalSession {
   const controller = new AbortController();
   const dataListeners: Array<(data: string) => void> = [];
   const exitListeners: Array<(code: number) => void> = [];
   const pending: Array<(p: pty.IPty) => void> = [];
-  let channel: AcquiredChannel | undefined;
+  let releaseOpened: (() => void) | undefined;
   let released = false;
   let ended = false;
+  let paused = false;
   let p: pty.IPty | undefined;
   const release = (): void => {
     if (released) return;
     released = true;
-    channel?.release();
+    releaseOpened?.();
   };
   const end = (code: number): void => {
     if (ended) return;
@@ -111,30 +116,26 @@ function pooledSession(c: Computer, command: string, cols: number, rows: number)
     release();
     for (const listener of exitListeners) listener(code);
   };
-  const say = (text: string): void => { for (const listener of dataListeners) listener(`\r\n${text}\r\n`); };
+  const say = (text: string): void => { if (!ended) for (const listener of dataListeners) listener(`\r\n${text}\r\n`); };
   let pendingBytes = 0;
   let dropped = false;
   let size = { cols, rows };
-  // Tell the user while queued: a terminal that shows nothing looks hung.
-  const waitingNotice = setTimeout(() => say(`Waiting for a free SSH channel to ${c.name}…`), WAIT_NOTICE_MS);
-  sideChannelPool.acquire(masterKey(c), { signal: controller.signal }).then((acquired) => {
-    clearTimeout(waitingNotice);
-    channel = acquired;
-    if (ended) { release(); return; }
+  open(controller.signal, say).then((opened) => {
+    if (ended) { opened.release?.(); return; }
+    releaseOpened = opened.release;
     try {
-      const { file, args } = gatewayCommand(c, command, { tty: true, slot: acquired.slot });
-      p = spawnPty(file, args, size.cols, size.rows, false);
+      p = opened.start(size.cols, size.rows);
     } catch {
       end(1);
       return;
     }
     p.onData((data) => { for (const listener of dataListeners) listener(data); });
     p.onExit(({ exitCode }) => end(exitCode));
-    if (dropped) say("Input typed while waiting for an SSH channel was too large and was dropped.");
+    if (paused) p.pause();
+    if (dropped) say("Input typed before the terminal was ready was too large and was dropped.");
     for (const action of pending.splice(0)) action(p);
-  }, () => {
-    clearTimeout(waitingNotice);
-    if (!ended) say(`No free SSH channel to ${c.name}; close a terminal or preview.`);
+  }, (error: unknown) => {
+    say(error instanceof Error ? error.message : String(error));
     end(1);
   });
   return {
@@ -154,7 +155,6 @@ function pooledSession(c: Computer, command: string, cols: number, rows: number)
     onData: (listener) => { dataListeners.push(listener); },
     onExit: (listener) => { exitListeners.push(listener); },
     kill: () => {
-      clearTimeout(waitingNotice);
       controller.abort();
       try {
         p?.kill();
@@ -164,15 +164,53 @@ function pooledSession(c: Computer, command: string, cols: number, rows: number)
       if (!p) end(0);
       else release();
     },
+    pause: () => { paused = true; p?.pause(); },
+    resume: () => { paused = false; p?.resume(); },
   };
+}
+
+/** A remote ssh terminal that holds one pooled channel for its life, like a
+ * chat pipe, so terminals share the computer's master slots. */
+function pooledSession(c: Computer, command: string, cols: number, rows: number): TerminalSession {
+  return lateSession(cols, rows, async (signal, say) => {
+    // Tell the user while queued: a terminal that shows nothing looks hung.
+    const waitingNotice = setTimeout(() => say(`Waiting for a free SSH channel to ${c.name}…`), WAIT_NOTICE_MS);
+    let channel: AcquiredChannel;
+    try {
+      channel = await sideChannelPool.acquire(masterKey(c), { signal });
+    } catch {
+      throw new Error(`No free SSH channel to ${c.name}; close a terminal or preview.`);
+    } finally {
+      clearTimeout(waitingNotice);
+    }
+    return {
+      start: (w, h) => {
+        const { file, args } = gatewayCommand(c, command, { tty: true, slot: channel.slot });
+        return spawnPty(file, args, w, h, false);
+      },
+      release: () => channel.release(),
+    };
+  });
 }
 
 /** Herdr pane ids ("w5Y:p1") and tmux pane ids ("%12"). */
 const PANE_RE = /^[A-Za-z0-9_][A-Za-z0-9_:%.-]{0,99}$/;
 
+/** Ask the local multiplexer about a pane, off the daemon's event loop: a busy
+ * one can take seconds, and every other connection is served meanwhile. */
+function askLocal(file: string, args: string[], signal: AbortSignal): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, { encoding: "utf8", timeout: 5_000, env: childEnv(true), signal }, (error, stdout) => {
+      if (!error) { resolve(stdout); return; }
+      if (error.killed) reject(new Error(`${file} did not answer in 5 s.`));
+      else reject((error as { code?: unknown }).code === "ENOENT" ? new Error(`${file} is not installed.`) : new Error("That pane is not open anymore."));
+    });
+  });
+}
+
 /** The terminal a local Herdr pane runs, from `herdr pane get`. */
-function localPaneTerminal(server: string, pane: string): string {
-  const out = execFileSync("herdr", ["--session", server, "pane", "get", pane], { encoding: "utf8", timeout: 5_000, env: childEnv(true) });
+async function localPaneTerminal(server: string, pane: string, signal: AbortSignal): Promise<string> {
+  const out = await askLocal("herdr", ["--session", server, "pane", "get", pane], signal);
   const id = (JSON.parse(out) as { result?: { pane?: { terminal_id?: unknown } } }).result?.pane?.terminal_id;
   if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw new Error("That pane is not open anymore.");
   return id;
@@ -202,16 +240,21 @@ export const attachTerminal: AttachTerminal = (c: Computer, server: string, cols
     if (server === "tmux" || server.startsWith("tmux-")) {
       if (!/^p\d{1,9}$/.test(pane)) throw new Error("Invalid tmux pane.");
       const socket = server === "tmux" ? [] : ["-L", server.slice("tmux-".length)];
-      // Resolve the pane's session and window too, so attach never chooses the
-      // default session or a similarly named target. Hook ids p42 mean %42.
-      const target = execFileSync("tmux", [...socket, "display-message", "-p", "-t", `%${pane.slice(1)}`, "#{session_id}:#{window_id}.#{pane_id}"], { encoding: "utf8", timeout: 5_000, env: childEnv(true) }).trim();
-      const resolved = /^(\$\d+):(@\d+)\.(%\d+)$/.exec(target);
-      if (!resolved || resolved[3] !== `%${pane.slice(1)}`) throw new Error("That pane is not open anymore.");
-      // attach-session takes a session. Select its window and pane explicitly
-      // in the same tmux command queue rather than passing a pane as a session.
-      return wrap(spawnPty("tmux", [...socket, "attach-session", "-t", resolved[1], ";", "select-window", "-t", `${resolved[1]}:${resolved[2]}`, ";", "select-pane", "-t", target], cols, rows, true));
+      return lateSession(cols, rows, async (signal) => {
+        // Resolve the pane's session and window too, so attach never chooses the
+        // default session or a similarly named target. Hook ids p42 mean %42.
+        const target = (await askLocal("tmux", [...socket, "display-message", "-p", "-t", `%${pane.slice(1)}`, "#{session_id}:#{window_id}.#{pane_id}"], signal)).trim();
+        const resolved = /^(\$\d+):(@\d+)\.(%\d+)$/.exec(target);
+        if (!resolved || resolved[3] !== `%${pane.slice(1)}`) throw new Error("That pane is not open anymore.");
+        // attach-session takes a session. Select its window and pane explicitly
+        // in the same tmux command queue rather than passing a pane as a session.
+        return { start: (w, h) => spawnPty("tmux", [...socket, "attach-session", "-t", resolved[1], ";", "select-window", "-t", `${resolved[1]}:${resolved[2]}`, ";", "select-pane", "-t", target], w, h, true) };
+      });
     }
-    return wrap(spawnPty("herdr", ["--session", server, "terminal", "attach", localPaneTerminal(server, pane)], cols, rows, true));
+    return lateSession(cols, rows, async (signal) => {
+      const terminal = await localPaneTerminal(server, pane, signal);
+      return { start: (w, h) => spawnPty("herdr", ["--session", server, "terminal", "attach", terminal], w, h, true) };
+    });
   }
   const { file, args } = localCommand(server);
   return wrap(spawnPty(file, args, cols, rows, true));

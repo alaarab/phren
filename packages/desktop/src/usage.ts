@@ -20,10 +20,16 @@ export interface UsageSnapshot {
   at: string;
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+/** Give up after `ms` and abort the request, so it does not hold its SSH channel for the full Hook timeout. */
+function withTimeout<T>(run: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`Usage request timed out after ${ms / 1000} s.`)), ms);
-    promise.then(
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const error = new Error(`Usage request timed out after ${ms / 1000} s.`);
+      reject(error);
+      controller.abort(error);
+    }, ms);
+    run(controller.signal).then(
       value => { clearTimeout(timer); resolve(value); },
       error => { clearTimeout(timer); reject(error); },
     );
@@ -48,7 +54,7 @@ export async function fetchUsage(computers: readonly Computer[], hookRequest: Ho
   const unreachable: UsageSnapshot["unreachable"] = [];
   const reports = await Promise.all(computers.map(async (computer): Promise<ComputerUsage | null> => {
     try {
-      const res = await withTimeout(hookRequest(computer, "GET", USAGE_ROUTE), REQUEST_TIMEOUT_MS);
+      const res = await withTimeout(signal => hookRequest(computer, "GET", USAGE_ROUTE, undefined, signal), REQUEST_TIMEOUT_MS);
       if (res.status !== 200) throw new Error(`Usage returned ${res.status}.`);
       return { computer: computer.name, accounts: accountsOf(JSON.parse(res.body.toString("utf8"))) };
     } catch (error) {
@@ -66,11 +72,14 @@ export async function fetchUsage(computers: readonly Computer[], hookRequest: Ho
 }
 
 let cached: { at: number; value: UsageSnapshot } | undefined;
+let reading: Promise<UsageSnapshot> | undefined;
 
-/** `fetchUsage` behind a 60 s cache, so a polling titlebar never storms the Hooks. */
+/** `fetchUsage` behind a 60 s cache, so a polling titlebar never storms the Hooks.
+ * Callers that arrive while a read is in flight share it. */
 export async function collectUsage(computers: readonly Computer[], hookRequest: HookRequest, now = Date.now()): Promise<UsageSnapshot> {
   if (cached && now - cached.at < CACHE_MS) return cached.value;
-  const value = await fetchUsage(computers, hookRequest, now);
-  cached = { at: now, value };
-  return value;
+  reading ??= fetchUsage(computers, hookRequest, now)
+    .then(value => { cached = { at: now, value }; return value; })
+    .finally(() => { reading = undefined; });
+  return reading;
 }

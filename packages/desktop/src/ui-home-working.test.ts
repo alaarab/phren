@@ -26,6 +26,18 @@ class FakeNode {
   replaceChildren(...nodes: FakeNode[]) {
     if (this.children.some((child) => child.contains(doc.activeElement))) doc.activeElement = null;
     this.children = nodes;
+    for (const node of nodes) node.parent = this;
+  }
+  parent: FakeNode | null = null;
+  remove() {
+    if (this.contains(doc.activeElement)) doc.activeElement = null;
+    const parent = this.parent!;
+    parent.children = parent.children.filter((child) => child !== this);
+  }
+  insertBefore(node: FakeNode, next: FakeNode | null) {
+    if (this.children.includes(node)) { node.parent = this; node.remove(); }
+    this.children = next ? this.children.toSpliced(this.children.indexOf(next), 0, node) : [...this.children, node];
+    node.parent = this;
   }
   focus() { doc.activeElement = this; }
   closest() { return null; }

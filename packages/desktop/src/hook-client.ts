@@ -154,8 +154,9 @@ function lowerHeaders(headers: IncomingHttpHeaders): Record<string, string> {
   return out;
 }
 
-export const hookWebSocket: HookWebSocket = async (c, requestPath) => {
-  const pipe = await openHookPipe(c);
+export const hookWebSocket: HookWebSocket = async (c, requestPath, signal) => {
+  const pipe = await openPipe(c, signal);
+  if (signal?.aborted) { pipe.destroy(); throw signal.reason; }
   const socket = new WebSocket(`ws://phren.local${requestPath}`, {
     createConnection: () => pipe,
     perMessageDeflate: false,
@@ -170,9 +171,16 @@ export const hookWebSocket: HookWebSocket = async (c, requestPath) => {
       pipe.destroy();
       reject(new Error("The Hook did not answer the WebSocket handshake in 20 s."));
     }, HANDSHAKE_TIMEOUT);
-    socket.once("open", () => clearTimeout(deadline));
-    socket.once("error", () => clearTimeout(deadline));
-    socket.once("close", () => clearTimeout(deadline));
+    const abandon = (): void => {
+      socket.terminate();
+      pipe.destroy();
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", abandon, { once: true });
+    const settled = (): void => { clearTimeout(deadline); signal?.removeEventListener("abort", abandon); };
+    socket.once("open", settled);
+    socket.once("error", settled);
+    socket.once("close", settled);
     // The Hook can send its first frame in the same chunk as the handshake, before
     // the caller attaches a listener; hold frames until the caller's .then has run.
     socket.once("open", () => { socket.pause(); resolve(socket); setImmediate(() => socket.resume()); });

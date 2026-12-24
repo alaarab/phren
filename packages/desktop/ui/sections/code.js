@@ -230,8 +230,10 @@ export function mountCode(root) {
     notes: [],
     reindexing: false,
     disabling: false,
+    loadToken: 0, // guards every read of the open project's index and segments
     files: freshFiles(),
     generation: 0,
+    loadedFor: null, // the computer whose projects were read last without failing
   };
 
   // ── Rail ───────────────────────────────────────────────────────────────
@@ -242,6 +244,8 @@ export function mountCode(root) {
     if (sig === lastSig) return;
     lastSig = sig;
     state.computers = names;
+    // Another computer coming or going changes only the picker: the page being read stays as it is.
+    if (state.computer && state.computer === state.loadedFor && names.includes(state.computer)) { renderComputer(); return; }
     if (!names.includes(state.computer)) { state.computer = names[0] ?? null; state.project = null; }
     renderComputer();
     if (state.computer) void loadProjects();
@@ -276,6 +280,7 @@ export function mountCode(root) {
 
   function resetForProject(project) {
     state.project = project;
+    state.loadToken++; // an answer still on its way belongs to the project just left
     state.status = null;
     state.statusError = null;
     state.indexOff = false;
@@ -290,6 +295,7 @@ export function mountCode(root) {
 
   async function loadProjects() {
     const generation = ++state.generation;
+    state.loadedFor = state.computer;
     railNoteEl.hidden = true;
     try {
       const body = await apiGet(state.computer, "/projects");
@@ -299,13 +305,14 @@ export function mountCode(root) {
     } catch (error) {
       if (generation !== state.generation) return;
       state.projects = [];
+      state.loadedFor = null;
       railNoteEl.textContent = error.message || "The projects could not be loaded.";
       railNoteEl.hidden = false;
     }
     renderComputer();
     renderProjects();
     renderHead();
-    if (state.project) void loadStatus().then(() => loadSegment());
+    if (state.project) void openProject();
     else renderBody();
   }
 
@@ -328,7 +335,7 @@ export function mountCode(root) {
         resetForProject(project.name);
         renderProjects();
         renderHead();
-        void loadStatus().then(() => loadSegment());
+        void openProject();
       });
       projectsEl.append(row);
     }
@@ -369,11 +376,20 @@ export function mountCode(root) {
   refreshComputers();
 
   // ── Index status ───────────────────────────────────────────────────────
+  async function openProject() {
+    const token = ++state.loadToken;
+    await loadStatus();
+    if (token === state.loadToken) await loadSegment();
+  }
+
   async function loadStatus() {
     if (!state.project) { renderStatus(); return; }
+    const { computer, project, loadToken } = state;
+    const left = () => loadToken !== state.loadToken;
     state.statusError = null;
     let canCode = false;
-    try { canCode = (await store.capabilities(state.computer)).code === true; } catch { canCode = false; }
+    try { canCode = (await store.capabilities(computer)).code === true; } catch { canCode = false; }
+    if (left()) return;
     if (!canCode) {
       state.status = null;
       state.indexOff = true;
@@ -384,11 +400,13 @@ export function mountCode(root) {
     }
     state.gate = false;
     try {
-      const body = await hookGet(state.computer, "/v1/code/status", { project: state.project });
+      const body = await hookGet(computer, "/v1/code/status", { project });
+      if (left()) return;
       state.status = body;
       state.indexOff = body.available !== true;
       state.statusError = null;
     } catch (error) {
+      if (left()) return;
       if (error.status === 404 || /No code index/i.test(error.message)) { state.indexOff = true; state.status = null; state.statusError = null; }
       else { state.status = null; state.statusError = error.message; }
     }
@@ -398,16 +416,19 @@ export function mountCode(root) {
 
   async function reindex() {
     if (!state.project || state.reindexing) return;
+    const { computer, project } = state;
+    const here = () => state.project === project && state.computer === computer;
     state.reindexing = true;
     renderStatus();
     try {
-      const body = await hookPost(state.computer, "/v1/code/reindex", { project: state.project });
+      const body = await hookPost(computer, "/v1/code/reindex", { project });
+      if (!here()) return; // the index was rebuilt; another project is open now
       if (body && typeof body === "object" && "available" in body) state.status = body;
       state.indexOff = false;
       state.statusError = null;
       await loadSegment();
     } catch (error) {
-      state.statusError = error.message || "The index could not be rebuilt.";
+      if (here()) state.statusError = error.message || "The index could not be rebuilt.";
     } finally {
       state.reindexing = false;
       renderFilters();
@@ -521,8 +542,6 @@ export function mountCode(root) {
   }
 
   // ── Loads ──────────────────────────────────────────────────────────────
-  let loadToken = 0;
-
   async function loadSegment() {
     if (!state.project) { renderBody(); return; }
     if (!hasIndex()) { renderBody(); return; }
@@ -538,38 +557,38 @@ export function mountCode(root) {
   }
 
   async function loadChanged() {
-    const token = ++loadToken;
+    const token = ++state.loadToken;
     try {
       const body = await hookGet(state.computer, "/v1/code/changed", { project: state.project });
-      if (token !== loadToken) return;
+      if (token !== state.loadToken) return;
       state.changed = Array.isArray(body.files) ? body.files : [];
-    } catch (error) { if (token === loadToken) showError(error); return; }
+    } catch (error) { if (token === state.loadToken) showError(error); return; }
     renderBody();
   }
 
   async function loadUsage(offset = 0, end = false) {
-    const token = ++loadToken;
+    const token = ++state.loadToken;
     const query = { project: state.project, offset: String(offset), limit: String(USAGE_LIMIT) };
     if (state.usageKind) query.kind = state.usageKind;
     if (state.usageFile) query.file = state.usageFile;
     if (end) query.end = "1";
     try {
       const body = await hookGet(state.computer, "/v1/code/usage-page", query);
-      if (token !== loadToken) return;
+      if (token !== state.loadToken) return;
       state.usage = body;
-    } catch (error) { if (token === loadToken) showError(error); return; }
+    } catch (error) { if (token === state.loadToken) showError(error); return; }
     renderBody();
   }
 
   async function loadNotes() {
-    const token = ++loadToken;
+    const token = ++state.loadToken;
     try {
       const body = await apiGet(state.computer, "/findings", { project: state.project });
-      if (token !== loadToken) return;
+      if (token !== state.loadToken) return;
       state.notes = (Array.isArray(body.items) ? body.items : [])
         .map((item) => ({ item, cite: citation(item) }))
         .filter((note) => note.cite && note.cite.file);
-    } catch (error) { if (token === loadToken) showError(error); return; }
+    } catch (error) { if (token === state.loadToken) showError(error); return; }
     renderBody();
   }
 
@@ -819,7 +838,10 @@ export function mountCode(root) {
     navNodes = [];
     countEls = new Map();
     dotEls = new Map();
-    const keepFocus = splitEl.contains(document.activeElement);
+    // The tree is drawn again on every folder opened and file picked: keep its place, and the keyboard's.
+    const active = document.activeElement;
+    const focused = splitEl.contains(active) ? active.dataset.path ?? "" : null;
+    const treeTop = splitEl.querySelector(".cd-tree")?.scrollTop ?? 0;
     splitEl.replaceChildren();
     const tree = el("div", "cd-tree");
     tree.tabIndex = 0;
@@ -830,7 +852,12 @@ export function mountCode(root) {
     const outline = el("div", "cd-outline");
     renderOutline(outline);
     splitEl.append(tree, outline);
-    if (!keepFocus) queueMicrotask(() => { if (!splitEl.hidden) tree.focus({ preventScroll: true }); });
+    tree.scrollTop = treeTop;
+    // Focus follows the row it was on; a tree drawn while focus is elsewhere (a note being typed) leaves it there.
+    if (focused !== null || !active || active === document.body) {
+      const row = focused ? navNodes.find((node) => node.path === focused)?.row : null;
+      queueMicrotask(() => { if (!splitEl.hidden) (row ?? tree).focus({ preventScroll: true }); });
+    }
     void loadChangeCounts();
   }
 
@@ -1221,5 +1248,6 @@ export function mountCode(root) {
 
   window.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && dossier.open) closeDossier(); });
 
-  return { show: renderAll, hide() {}, focus() {} };
+  // Everything is drawn as it arrives, shown or not; only the index's age moves on by itself.
+  return { show: renderStatus, hide() {}, focus() {} };
 }

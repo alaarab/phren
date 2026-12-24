@@ -33,4 +33,31 @@ describe("store capabilities", () => {
     expect(b).toEqual({ code: true });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it("tells its listeners the time moved when no frame has come for a while", async () => {
+    vi.useFakeTimers();
+    let onMessage: ((ev: { data: string }) => void) | undefined;
+    vi.stubGlobal("WebSocket", class { addEventListener(type: string, fn: (ev: { data: string }) => void) { if (type === "message") onMessage = fn; } });
+    vi.stubGlobal("location", { protocol: "http:", host: "localhost" });
+    const page = { hidden: false };
+    vi.stubGlobal("document", page);
+    // @ts-expect-error store.js is plain JavaScript without type declarations
+    const { connectStore, store } = await import("../ui/shell/store.js");
+    connectStore();
+    const frame = () => onMessage!({ data: JSON.stringify({ type: "overview", merged: { computers: [] } }) });
+    const heard = vi.fn();
+    store.subscribe(heard);
+    frame();
+    // Frames keep the ages moving by themselves.
+    for (let i = 0; i < 10; i++) { vi.advanceTimersByTime(12_000); frame(); }
+    expect(heard).toHaveBeenCalledTimes(11);
+    vi.advanceTimersByTime(180_000);
+    expect(heard.mock.calls.length - 11).toBeGreaterThanOrEqual(2);
+    expect(heard.mock.calls.length - 11).toBeLessThanOrEqual(3);
+    const quiet = heard.mock.calls.length;
+    page.hidden = true;
+    vi.advanceTimersByTime(600_000);
+    expect(heard).toHaveBeenCalledTimes(quiet);
+    vi.useRealTimers();
+  });
 });
