@@ -254,3 +254,17 @@ test("Home refuses a focused reply after the conversation changes", async ({ pag
   await input.blur();
   await expect(input).toHaveValue("");
 });
+
+test("a sidebar rename cannot follow a replacement conversation", async ({ page }) => {
+  await openAt(page, "agents");
+  const row = sidebarRow(page, "Build the app");
+  await row.hover();
+  await row.locator(".sb-more").click();
+  await row.locator(".sb-menu button", { hasText: "Rename" }).click();
+  const input = row.locator(".sb-rename");
+  await input.fill("Release build");
+  await push(page, frame({ build: { conversationId: "replacement", branch: "feat/new" } }));
+  await expect(row.locator(".sb-branch")).toHaveText("feat/new");
+  await input.press("Enter");
+  await expect(page.getByText("That session has changed. Rename cancelled.")).toBeVisible();
+});

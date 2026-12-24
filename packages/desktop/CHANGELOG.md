@@ -8,6 +8,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- **Sidebar rename** stops if another session takes over the tab while you type.
 - **Whole word** also limits regular expression replacements, so matching part of a longer word leaves it alone.
 - **Replace all** asks again if you change the search, filters or replacement text.
 - **Home replies** stay with the conversation you started typing in when a terminal tab gets a new agent.

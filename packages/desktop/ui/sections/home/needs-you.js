@@ -3,7 +3,8 @@ import { el } from "../../dom.js";
 import { needsYou, sessions, projectOf } from "../../shell/store.js";
 import { snoozes, snoozable, snoozeChoices } from "../../shell/snooze.js";
 import { approvals } from "../../shell/approvals.js";
-import { replyBinding, sendReply } from "../../shell/needs-notify.js";
+import { sessionBinding } from "../../shell/session-binding.js";
+import { sendReply } from "../../shell/needs-notify.js";
 import { READING, replySub, rowCache, setText } from "./rows.js";
 
 /** "3:15 PM" today, "Fri 9:00 AM" later. */
@@ -93,11 +94,11 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
   }
 
   function replyKey(row) {
-    return row.child.target ? JSON.stringify([row.key, replyBinding(row.child)]) : row.key;
+    return row.child.target ? JSON.stringify([row.key, sessionBinding(row.child)]) : row.key;
   }
 
   function replyBox(row) {
-    const expected = replyBinding(row.child);
+    const expected = sessionBinding(row.child);
     const key = replyKey(row);
     const form = el("form", "home-reply");
     const input = el("input", "home-reply-input");
