@@ -40,7 +40,7 @@ export async function sendReply(key, text, { find = (k) => store.sessions({ incl
 }
 
 // Capture a copy: later overview frames can reuse the tab with a new agent.
-function replyBinding(child) {
+export function replyBinding(child) {
   return { target: { ...child.target }, id: child.id, sessionId: child.sessionId, conversationId: child.conversationId };
 }
 

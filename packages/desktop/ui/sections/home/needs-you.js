@@ -3,7 +3,7 @@ import { el } from "../../dom.js";
 import { needsYou, sessions, projectOf } from "../../shell/store.js";
 import { snoozes, snoozable, snoozeChoices } from "../../shell/snooze.js";
 import { approvals } from "../../shell/approvals.js";
-import { sendReply } from "../../shell/needs-notify.js";
+import { replyBinding, sendReply } from "../../shell/needs-notify.js";
 import { READING, replySub, rowCache, setText } from "./rows.js";
 
 /** "3:15 PM" today, "Fri 9:00 AM" later. */
@@ -23,8 +23,8 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
 
   // Reply boxes under rows that simply wait: drafts survive re-renders, and the
   // block does not redraw while one is focused (it redraws on blur).
-  const drafts = new Map(); // row key -> text
-  const replyNotes = new Map(); // row key -> { text, error } after a send
+  const drafts = new Map(); // conversation -> text
+  const replyNotes = new Map(); // conversation -> { text, error } after a send
   let needsDirty = false;
   function typingReply() {
     return document.activeElement instanceof HTMLElement && !!document.activeElement.closest('[data-block="needs"] .home-reply');
@@ -92,21 +92,27 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
     return wrap;
   }
 
+  function replyKey(row) {
+    return row.child.target ? JSON.stringify([row.key, replyBinding(row.child)]) : row.key;
+  }
+
   function replyBox(row) {
+    const expected = replyBinding(row.child);
+    const key = replyKey(row);
     const form = el("form", "home-reply");
     const input = el("input", "home-reply-input");
     input.type = "text";
     input.placeholder = `Reply to ${row.child.title || row.child.label || "the agent"}…`;
     input.setAttribute("aria-label", `Reply to ${row.child.title || row.child.label || "the agent"}`);
-    input.value = drafts.get(row.key) ?? "";
-    input.addEventListener("input", () => { drafts.set(row.key, input.value); replyNotes.delete(row.key); });
+    input.value = drafts.get(key) ?? "";
+    input.addEventListener("input", () => { drafts.set(key, input.value); replyNotes.delete(key); });
     input.addEventListener("blur", () => { if (needsDirty) setTimeout(() => { if (!typingReply()) renderNeeds(); }, 0); });
-    const shown = replyNotes.get(row.key);
+    const shown = replyNotes.get(key);
     const note = el("span", `home-reply-note${shown?.error ? " error" : ""}`, shown?.text ?? "");
     form.append(input, note);
     if (snoozable(row.child)) form.append(snoozeMenu(row));
     const say = (text, error = false) => {
-      replyNotes.set(row.key, { text, error });
+      replyNotes.set(key, { text, error });
       note.textContent = text;
       note.classList.toggle("error", error);
     };
@@ -116,10 +122,10 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
       if (!text) return;
       input.readOnly = true;
       say("Sending…");
-      const error = await sendReply(row.key, text);
+      const error = await sendReply(row.key, text, { expected });
       input.readOnly = false;
       if (error) { say(error, true); return; }
-      drafts.delete(row.key);
+      drafts.delete(key);
       input.value = "";
       say("Sent");
     });
@@ -169,7 +175,7 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
     if (selected >= rows.length) selected = Math.max(0, rows.length - 1);
     const choices = snoozeChoices().map((choice) => choice.label); // "Until 9:00" turns into "tomorrow" during the day
     fill("needs", rows.map((row, index) => cacheOf("needs").get(row.key, JSON.stringify([rowSig(row), index === selected,
-      approvals.approval(row.key)?.summary, replyNotes.get(row.key), choices]), () => needsRow(row, index))), state.reading ? READING : "Nothing needs you.");
+      approvals.approval(row.key)?.summary, replyKey(row), replyNotes.get(replyKey(row)), choices]), () => needsRow(row, index))), state.reading ? READING : "Nothing needs you.");
     renderSnoozed();
     const keys = block("needs").querySelector(".home-keys");
     if (keys.hidden !== !rows.length) keys.hidden = !rows.length;

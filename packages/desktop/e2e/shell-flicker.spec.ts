@@ -243,3 +243,14 @@ test("zooming a tile keeps the caret in its composer", async ({ page }) => {
   });
   expect(kept).toEqual([true, true, true]);
 });
+
+test("Home refuses a focused reply after the conversation changes", async ({ page }) => {
+  await openAt(page, "home");
+  const input = page.locator(".home-reply-input");
+  await input.fill("Blue");
+  await push(page, frame({ wait: { conversationId: "replacement" } }));
+  await input.press("Enter");
+  await expect(page.locator(".home-reply-note")).toContainText("session has changed");
+  await input.blur();
+  await expect(input).toHaveValue("");
+});

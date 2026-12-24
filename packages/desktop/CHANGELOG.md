@@ -8,6 +8,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- **Home replies** stay with the conversation you started typing in when a terminal tab gets a new agent.
 - **Replace in files** skips binary files and files with no matches, and keeps the UTF-8 byte order mark.
 - **Your settings survive a restart.** The theme, drafts, open tabs, mutes, snoozes and other choices were lost each time the app started, because it opened on a new local port every time. It now keeps its port.
 - **Replace in files** uses the search the results came from. Editing the query while a replace ran could write the wrong text.
