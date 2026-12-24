@@ -153,7 +153,7 @@ Note: `reference/topics/` is a *runtime* location inside a user's `.phren/<proje
 
 ## Owner development and release workflow
 
-Pull requests and branch pushes run Linux builds, lint and typechecking. Consolidate the requested features, then dispatch CI on the exact release commit with release_candidate=true once per batch. Manual RC dispatches run on main and release/**. The RC runs the full suites, including the CLI and desktop Playwright suites. The browser job builds desktop-kit, desktop and the Monaco editor host before the desktop suite and retains desktop failure reports and traces for one day. Publication requires successful manual RC validation of the same commit and reuses its evidence. Preserve running workers and source pins. The nightly on main runs the full suite and reports failures separately.
+Pull requests and branch pushes run Linux builds, lint and typechecking. Consolidate the requested features, then dispatch CI on the exact release commit with release_candidate=true once per batch. Manual RC dispatches run on main and release/**. The RC runs the full suites, including the CLI and desktop Playwright suites. The browser job builds desktop-kit, desktop and the Monaco editor host before the desktop suite and retains desktop failure reports and traces for one day. Publication requires successful manual RC validation of the same commit and reuses its evidence. Preserve running workers and source pins. The nightly on main runs the full suite and reports failures separately. When GitHub gives a job no hosted runner and nothing else failed, `ci-retry-no-runner.yml` reruns the missing jobs up to three times; any real failure is left red.
 
 <!-- BEGIN:turborepo-agent-rules -->
 
