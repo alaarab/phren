@@ -583,6 +583,33 @@ describe("the worker's Hook answering from turn events", () => {
     expect((await askFor(other)).hook).toBeUndefined();
   });
 
+  it("returns a finished turn once though a poll read the worker working in between", () => {
+    const value = receipt();
+    const ended = { state: "done", hook: true, completed: true, endedAt: "2026-09-27T12:00:00.000Z", stopSeq: 2, reply: "Done." } as const;
+    observe(value, ended, now);
+    const first = value.returned!;
+    first.read = true;
+    expect(observe(value, { state: "working", hook: true }, now + 15_000)).toBe(true);
+    expect(value.worker!.state).toBe("working");
+    // The row follows the worker; the return is the one already read.
+    expect(observe(value, ended, now + 30_000)).toBe(true);
+    expect(value.worker!.state).toBe("done");
+    expect(value.returned).toBe(first);
+    expect(first).toMatchObject({ read: true, at: new Date(now).toISOString() });
+    // The same words from a later turn are a new return.
+    observe(value, { state: "working", hook: true }, now + 45_000);
+    observe(value, { ...ended, endedAt: "2026-09-27T12:01:00.000Z", stopSeq: 4 }, now + 60_000);
+    expect(value.returned).toMatchObject({ state: "done", reply: "Done.", read: false });
+    expect(value.returned!.turn).not.toBe(first.turn);
+    // Without a Stop only the reply names a turn, so work in between makes it a new one.
+    const plain = receipt();
+    observe(plain, { state: "done", completed: true, reply: "Done." }, now);
+    plain.returned!.read = true;
+    observe(plain, { state: "working" }, now + 15_000);
+    observe(plain, { state: "done", completed: true, reply: "Done." }, now + 30_000);
+    expect(plain.returned!.read).toBe(false);
+  });
+
   it("names each finished turn by its Stop, so the same reply twice is two returns", () => {
     const value = receipt();
     observe(value, { state: "done", hook: true, completed: true, endedAt: "2026-09-27T12:00:00.000Z", reply: "Done." }, now);

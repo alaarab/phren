@@ -667,6 +667,10 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   const repeatedDraft = !!draftSince && (sameTurn || turn === lastDraftTurn);
   // Keep a done return's PR evidence available to the conductor and integrator.
   const keepPrReturn = draftSince && returned?.state === "done" && returned.prs;
+  // Nor when a poll in between read the worker working: only its row follows.
+  // Without a Stop the reply alone names the turn, and the same words after
+  // more work are a new one.
+  const returnedTurn = sameTurn && !!seen.endedAt;
   const reread = finished(previous) && finished(next) && sameTurn;
   // Correct legacy waits in place so the same turn keeps its read and notice history.
   const legacyWait = next === "waiting" && sameTurn && returned?.state === "needs-you"
@@ -713,7 +717,7 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
     legacyWait.waitingOn = waitingOn(waitingFor!);
     legacyWait.waitingFor = waitingFor!.slice(0, 200);
     delete legacyWait.question;
-  } else if (next !== "working" && !sameWait && !repeatedDraft && !keepPrReturn) {
+  } else if (next !== "working" && !sameWait && !returnedTurn && !repeatedDraft && !keepPrReturn) {
     receipt.returned = { state: next, at, read: false,
       ...(next === "done" && seen.closeSelf ? { closeSelf: true } : {}),
       // A worker stopped by its usage limit keeps its last reply: the dispatch that continues it hands it over.
