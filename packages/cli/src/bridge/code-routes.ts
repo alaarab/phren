@@ -6,7 +6,7 @@ import { git } from "./projects.js";
 import { z } from "zod";
 import { getProjectDirs } from "../shared.js";
 import type { IndexResult, CodeStatus, OutlineEntry, ReferenceResult, SymbolDefinition, SymbolHit, UsageEntry } from "@phren/code";
-import { codePackageHint, loadCodePackage } from "../modules/code-package.js";
+import { CODE_PACKAGE_HINT, codePackageHint, loadCodePackage } from "../modules/code-package.js";
 const indexProject: typeof import("@phren/code").indexProject = async (store, ...args) => (await requireCodePackage(store)).indexProject(store, ...args);
 import { isValidProjectName } from "../utils-paths.js";
 import { errorMessage } from "../utils.js";
@@ -336,6 +336,7 @@ export class CodeReindexer {
   private readonly rerun = new Set<string>();
   private readonly heads = new Map<string, string>();
   private closed = false;
+  private missingPackageLogged = false;
 
   constructor(options: CodeReindexOptions) {
     this.store = options.store;
@@ -347,7 +348,15 @@ export class CodeReindexer {
   /** One recorded change event; schedules an incremental re-index of the project it belongs to. */
   record(files: ChangedFile[]): void {
     if (this.closed || files.length === 0) return;
-    void this.recordAsync(files).catch(error => this.log(errorMessage(error)));
+    void this.recordAsync(files).catch(error => {
+      const message = errorMessage(error);
+      // The optional package stays missing: one line per Hook start, not one per change.
+      if (message.startsWith(CODE_PACKAGE_HINT)) {
+        if (this.missingPackageLogged) return;
+        this.missingPackageLogged = true;
+      }
+      this.log(message);
+    });
   }
 
   private async recordAsync(files: ChangedFile[]): Promise<void> {
