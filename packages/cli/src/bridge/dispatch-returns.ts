@@ -602,9 +602,10 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   const compat = seen.unfinished?.startsWith(WAIT_UNFINISHED_PREFIX) ? seen.unfinished.slice(WAIT_UNFINISHED_PREFIX.length) : undefined;
   const unfinishedReason = compat !== undefined ? undefined : seen.unfinished;
   // A turn that stopped mid-task needs a nudge, not a close: it returns as
-  // needs-you with the reason, never as done.
+  // needs-you with the reason, never as done. Background work still running
+  // explains an unfinished turn, but never answers a question for the owner.
   const question = seen.stalled && seen.questions ? seen.questions[0].title.slice(0, 200)
-    : failed || !seen.completed || seen.background ? undefined : (seen.reply ? ownerQuestion(seen.reply) : undefined) ?? unfinishedReason;
+    : failed || !seen.completed ? undefined : (seen.reply ? ownerQuestion(seen.reply) : undefined) ?? (seen.background ? undefined : unfinishedReason);
   // What the reply says the turn waits on: CI, background work or a queue —
   // not the owner, so it returns as waiting. An owner question beats it.
   const waitingFor = !failed && seen.completed && !question ? seen.waiting ?? compat : undefined;
