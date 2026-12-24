@@ -218,6 +218,14 @@ function backgroundTasks(raw: Json, running: Set<string>, finished: Map<string, 
   }
 }
 
+/** A whole prompt the Hook itself typed: the return notice (dispatch-returns.ts
+ * `noticeLine`) or a hand-off's outcome (hand-off-queue.ts `notice`). */
+const HOOK_NOTICE = new RegExp("^(?:"
+  + String.raw`Return: .+ \(dispatch [0-9a-f-]{36}(?:; answer with dispatch_approve)?\)\. Call dispatch_returns\.`
+  + String.raw`|Returns: \d+ dispatches \(.+\)\. Call dispatch_returns\.`
+  + String.raw`|Hand-off [\w-]{8,64}: (?:interrupted, then )?(?:delivered|uncertain|failed)\.(?: (?:To .+|Message): ".*"(?: \(.+\))?)?`
+  + ")$");
+
 /** The last assistant reply in a transcript and whether its turn finished.
  * A person's message after the reply opens a new turn, so it clears both. */
 export function finalTurnFromLines(lines: readonly string[], source: ScheduleHarness): FinalTurn {
@@ -233,8 +241,9 @@ export function finalTurnFromLines(lines: readonly string[], source: ScheduleHar
       backgroundTasks(raw, running, finished, tail);
       // The owner moving on leaves what earlier turns started behind: a
       // shell still running from then is a leftover, not work in flight,
-      // unless the agent looks at it again.
-      if (ownerPrompt(raw)) { for (const id of tail.awaited) tail.earlier.add(id); tail.awaited.clear(); }
+      // unless the agent looks at it again. A notice the Hook typed is not the
+      // owner moving on, though it opens a turn like any prompt.
+      if (ownerPrompt(raw) && !HOOK_NOTICE.test((claudeUserText(raw) ?? "").trim())) { for (const id of tail.awaited) tail.earlier.add(id); tail.awaited.clear(); }
     }
     if (source === "claude" && (raw.type === "assistant" || (raw.type === "system" && raw.subtype === "turn_duration"))
       && classifyClaudeInput({ text: "execution", origin: raw.origin, isSidechain: raw.isSidechain }).category !== "owner") continue;

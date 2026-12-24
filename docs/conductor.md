@@ -863,8 +863,9 @@ into its per-process status file. From that record:
   running) counts as `done`, with `background` set. The tasks waited on are
   shells and monitors the turn started, and any started earlier that the
   agent looked at again since the last prompt (read its output, named its
-  id): a dispatcher's message arriving mid-run does not turn the run into a
-  leftover. A worker whose reply says it waits on a task ("Now waiting on the
+  id): a dispatcher's message arriving mid-run does not turn a run the agent
+  looks at again into a leftover, and a return or hand-off notice the Hook
+  types never does. A worker whose reply says it waits on a task ("Now waiting on the
   MacBook rerun.") stays `working` while any non-stream task still runs. The wait is measured from
   the latest Stop and every task that finishes wakes the worker with a new
   Stop, so it only runs out when no task has finished for two hours. The

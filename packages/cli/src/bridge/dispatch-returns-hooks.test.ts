@@ -176,6 +176,34 @@ describe("the transcript's own record of a turn", () => {
     expect(finalTurnFromLines([...read, user(notice("boj3ma6t7", "completed")), assistant("Pushed.")], "claude")).toEqual({ completed: true, lastAssistant: "Pushed." });
   });
 
+  // Conductors returned done with the build they had started still running,
+  // because the Hook itself had typed a notice in the meantime.
+  it("keeps awaiting a shell across a notice the Hook typed, and no other message", () => {
+    const owner = (content: string) => line({ type: "user", message: { role: "user", content } });
+    const started = [owner("Build the release"),
+      line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_build", name: "Bash", input: { command: "pnpm build", run_in_background: true } }] } }),
+      line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_build", content: "ok" }] }, toolUseResult: { backgroundTaskId: "bbuild0" } }),
+      assistant("Building.")];
+    const after = (prompt: string) => finalTurnFromLines([...started, owner(prompt), assistant("Noted.")], "claude");
+    const done = receipt(), other = receipt({ id: "40000000-0000-4000-8000-000000000002" }), asking = receipt();
+    for (const value of [done, other]) observe(value, { state: "done", completed: true, reply: "Checks (all) passed." }, 1000);
+    observe(asking, { state: "blocked", approval: { actionId: "act-1", tool: "Bash", request: "Run: make" } }, 1000);
+    for (const notice of [noticeLine([done]), noticeLine([asking]), noticeLine([done, other]), `${noticeLine([done])}\n`,
+      "Hand-off handoff-0009: delivered.", "Hand-off handoff-0009: interrupted, then failed.",
+      'Hand-off handoff-0001: failed. To Parser checks: "Review parser" (The pane closed.)', 'Hand-off handoff-0001: uncertain. Message: "Review parser"']) {
+      // The notice still opens a turn, which this reply ended.
+      expect(after(notice), notice).toEqual({ completed: true, lastAssistant: "Noted.", background: 1, awaited: 1 });
+    }
+    // A person or another agent moving on leaves the build behind, however the message starts.
+    for (const message of ["Thanks, what next?", "Return: to the parser work, please.", "Returns: 2 dispatches are back, read them.", "Hand-off notes: the build is yours now.",
+      "Hand-off handoff-0009: delivered. Now fix the parser.", `${noticeLine([done])}\nThen stop.`, `Conductor: ${noticeLine([done])}`]) {
+      expect(after(message), message).toEqual({ completed: true, lastAssistant: "Noted.", background: 1 });
+    }
+    // Once the build ends nothing is awaited.
+    expect(finalTurnFromLines([...started, owner(noticeLine([done])), assistant("Noted."), user(notice("bbuild0", "completed")), assistant("Built.")], "claude"))
+      .toEqual({ completed: true, lastAssistant: "Built." });
+  });
+
   it("counts the endless streams among the running shells", () => {
     const launch = (id: string, command: string) => [
       line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: `toolu_${id}`, name: "Bash", input: { command, run_in_background: true } }] } }),
@@ -387,6 +415,18 @@ describe("the worker's Hook answering from turn events", () => {
     observe(parked, await ask(), now);
     expect(parked.returned).toMatchObject({ state: "waiting", waitingOn: "ci", waitingFor: "Now waiting on CI." });
     expect(parked.worker).toMatchObject({ state: "waiting", waitingOn: "ci" });
+  });
+
+  it("stops awaiting a build a Hook notice left awaited two hours after the Stop", async () => {
+    const row = (value: Json) => JSON.stringify(value);
+    final = finalTurnFromLines([row({ type: "user", message: { role: "user", content: "Build" } }),
+      row({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] }, toolUseResult: { backgroundTaskId: "bbuild0" } }),
+      row({ type: "user", message: { role: "user", content: "Hand-off handoff-0009: failed." } }),
+      row({ type: "assistant", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "Noted." }] } })], "claude");
+    record = turn(["UserPromptSubmit"], ["Stop", { background: 1, reply: "Noted." }]);
+    expect(await ask()).toEqual({ state: "working", session, hook: true, background: 1, ended: true });
+    now += BACKGROUND_WAIT_MS;
+    expect(await ask()).toMatchObject({ state: "done", reply: "Noted." });
   });
 
   it("never reports a worker stalled while its finished turn still awaits a background shell", async () => {
