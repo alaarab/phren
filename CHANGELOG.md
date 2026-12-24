@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-24
+
 ### Changed
 
 - Hooks answer sooner: on large stores the tool-call and end-of-turn hooks take about half as long, and prompts, `phren status`, `phren search` and `phren add-finding` are faster too. These commands now load from bundled files under `dist/short-lived/`.
