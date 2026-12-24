@@ -446,3 +446,19 @@ test("Replace all drops confirmation on replacement and search edits", async ({ 
     await expect(confirm).toBeEmpty();
   }
 });
+
+test("whole-word regex replacement leaves embedded matches alone", async ({ page }) => {
+  const text = "cat concatenate écat";
+  git["files/search"] = () => hits("a.ts", text);
+  git["files/range"] = () => ({ data: Buffer.from(text).toString("base64"), length: Buffer.byteLength(text), total: Buffer.byteLength(text), eof: true, version: "v1" });
+  let written: string | undefined;
+  git["files/write"] = (body) => { written = body.content; return { version: "v2" }; };
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .regex").click();
+  await page.locator("#pane .word").click();
+  await page.locator("#pane .search-query-input").fill("cat");
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("dog");
+  await page.locator("#pane .search-replace-file").click();
+  await expect.poll(() => written).toBe("dog concatenate écat");
+});

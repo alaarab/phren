@@ -8,6 +8,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- **Whole word** also limits regular expression replacements, so matching part of a longer word leaves it alone.
 - **Replace all** asks again if you change the search, filters or replacement text.
 - **Home replies** stay with the conversation you started typing in when a terminal tab gets a new agent.
 - **Replace in files** skips binary files and files with no matches, and keeps the UTF-8 byte order mark.

@@ -305,7 +305,11 @@ export function openSearch(el, ctx) {
     if (search.regex) {
       let re;
       try {
-        re = new RegExp(query, search.caseSensitive ? "g" : "gi");
+        // Match the Hook's Unicode word boundaries without adding a capture.
+        const word = String.raw`[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]`;
+        const pattern = search.wholeWord ? `(?<!${word})(?:${query})(?!${word})` : query;
+        const flags = search.caseSensitive ? "g" : "gi";
+        re = new RegExp(pattern, search.wholeWord ? flags + "u" : flags);
       } catch {
         return { line, count: 0 };
       }
