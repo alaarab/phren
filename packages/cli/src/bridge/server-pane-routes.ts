@@ -276,14 +276,19 @@ async function deliveryPane(target: Target, terminal: unknown): Promise<Json> {
  * Observe the receipt and report what can be verified, without writing keys.
  * In particular, expanding a collapsed paste with keys would have the same
  * race and still would not expose authoritative full composer text. */
-async function observeIdleDelivery(agentHooks: AgentHooks, target: Target, terminal: unknown, text: string, id?: string): Promise<DeliveryOutcome | "unsubmitted"> {
+async function observeIdleDelivery(agentHooks: AgentHooks, target: Target, terminal: unknown, text: string, id?: string, intervalMs?: number): Promise<DeliveryOutcome | "unsubmitted"> {
   // The input box is empty once a message was taken: only the transcript tells that from one that was lost.
   const fail = async (reason: string) => await agentHooks.deliveries.failUnlessTaken(id, target, reason) ? "delivered" as const : "unsubmitted" as const;
   const guards = promptGuards(agentHooks, target);
   try {
     if (!id) return await fail("No delivery identity is available; check the terminal.");
     const pane = await deliveryPane(target, terminal);
-    if (pane.agent_status === "working" && !guards.held()) return await agentHooks.deliveries.awaitLate(target, text);
+    if (pane.agent_status === "working" && !guards.held()) {
+      const outcome = await agentHooks.deliveries.awaitLate(target, text);
+      // Work resumed between snapshots. Give the next idle spell its own acknowledgement window.
+      if (outcome === "pending") followQueuedDelivery(agentHooks, target, terminal, text, id, intervalMs);
+      return outcome;
+    }
     if (!["idle", "done"].includes(String(pane.agent_status))) return await fail("The agent is not idle or done; observation stopped.");
     if (guards.held()) return await fail("The agent has a held approval, question or terminal prompt; observation stopped.");
     const screen = await guards.screen();
@@ -373,7 +378,7 @@ export function followQueuedDelivery(agentHooks: AgentHooks, target: Target, ter
       if (status === "working") finishedAt = undefined;
       else {
         finishedAt ??= Date.now();
-        if (Date.now() - finishedAt >= 30_000) { await observeIdleDelivery(agentHooks, target, terminal, text, id); return; }
+        if (Date.now() - finishedAt >= 30_000) { await observeIdleDelivery(agentHooks, target, terminal, text, id, intervalMs); return; }
       }
       schedule();
     } catch { await fail("The terminal or conversation could not be verified; observation stopped.").catch(() => undefined); }

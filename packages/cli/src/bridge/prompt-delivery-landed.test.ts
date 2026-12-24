@@ -61,3 +61,65 @@ it("still fails a followed message the transcript does not show, with its reason
   await followIdle();
   expect(deliveries.status("queued-0001", target)).toMatchObject({ state: "failed", reason: "The full message cannot be verified in the input box; check the terminal." });
 });
+
+const working = [{ pane_id: target.pane, terminal_id: "terminal-1", agent: "claude", agent_status: "working" }];
+const turn = (promptId: string) => ({ type: "user", promptId, message: { role: "user", content: text } });
+
+it("waits for a row when a queued callback names a locally started turn", async () => {
+  await deliveries.submitted(target, "Start the build", "claude:prompt:running");
+  await deliveries.submitted(target, text, "claude:prompt:running");
+  await deliveries.submitted(target, text, "claude:prompt:running");
+  expect(deliveries.status("queued-0001", target).state).toBe("queued");
+  await append(turn("next"));
+  await deliveries.observe(target.server, working);
+  await vi.waitFor(() => expect(deliveries.status("queued-0001", target)).toMatchObject({ state: "delivered", landed: { line: 0 } }), 5_000);
+});
+
+it("checks each identical message's cursor even when they share a transcript scan", async () => {
+  await append(turn("first"), turn("local"));
+  clock += 1_000;
+  await deliveries.expect(target, text, 1, undefined, "queued-0002", "terminal-1");
+  await deliveries.bindClaudeQueueRows(target, []);
+  await deliveries.observe(target.server, []); // pane closed, check both messages in one pass
+  expect(deliveries.status("queued-0002", target).state).toBe("failed");
+  await vi.waitFor(() => expect(deliveries.status("queued-0001", target)).toMatchObject({ state: "delivered", landed: { line: 0 } }), 5_000);
+});
+
+it("expires a failed message's hook claim at the next Stop", async () => {
+  await deliveries.expect(target, "Start the build", 1, undefined, "running-0001", "terminal-1");
+  await deliveries.submitted(target, "Start the build", "claude:prompt:running");
+  await deliveries.submitted(target, text, "claude:prompt:running");
+  deliveries.fail("queued-0001", target, "Pane unavailable");
+  clock += 1_000;
+  deliveries.stopped(target);
+  await append(turn("later"));
+  await deliveries.observe(target.server, working);
+  expect(deliveries.status("queued-0001", target).state).toBe("failed");
+});
+
+it("follows through another idle window if work resumes at the final check without a Stop", async () => {
+  await deliveries.submitted(target, "Start the build", "claude:prompt:running");
+  const late = vi.spyOn(deliveries, "awaitLate").mockResolvedValue("pending");
+  let reads = 0;
+  vi.mocked(snapshot).mockImplementation(async () => {
+    reads++;
+    if (reads === 2 || reads === 5) clock += 31_000;
+    return { panes: [{ ...working[0], workspace_id: target.workspace, tab_id: target.tab, agent_status: reads === 3 ? "working" : "idle" }] };
+  });
+  followQueuedDelivery(hooks, target, "terminal-1", text, "queued-0001", 1);
+  await vi.waitFor(() => expect(deliveries.status("queued-0001", target).state).toBe("failed"), 5_000);
+  expect(late).toHaveBeenCalledOnce();
+  expect(reads).toBe(6);
+  expect(deliveries.holding(target)).toBe(false);
+});
+
+it("does not read from a returned message's cursor once its queue rows leave the tail", async () => {
+  await append({ type: "queue-operation", operation: "enqueue", content: text },
+    { type: "queue-operation", operation: "remove", reason: "cleared_on_cancel", content: text });
+  expect((await deliveries.claudeQueueBindings(target, log))?.get(0)).toBe("queued-0001");
+  await append({ type: "assistant", content: "x".repeat(600_000) }, turn("later"));
+  const bind = vi.spyOn(deliveries, "bindClaudeQueueRows");
+  await deliveries.claudeQueueBindings(target, log);
+  expect(bind.mock.calls.flatMap(([, rows]) => rows.map(row => row.raw.promptId))).toEqual(["later"]);
+  expect(await deliveries.failUnlessTaken("queued-0001", target, "Returned")).toBe(false);
+});
