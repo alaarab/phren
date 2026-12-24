@@ -196,7 +196,7 @@ async function readParentRows(file: string, parse: ClaudeParentParse, size: numb
     let data = carry.length ? Buffer.concat([carry, chunk]) : chunk, from = 0;
     for (let at = data.indexOf(10); at !== -1; at = data.indexOf(10, from)) {
       const end = at > from && data[at - 1] === 13 ? at - 1 : at;
-      applyParentRow(parse, data.toString("utf8", from, end));
+      if (concernsChildAgents(parse, data, from, end)) applyParentRow(parse, data.toString("utf8", from, end));
       parse.offset += at + 1 - from; from = at + 1;
     }
     carry = data.subarray(from);
@@ -206,6 +206,20 @@ async function readParentRows(file: string, parse: ClaudeParentParse, size: numb
   try { JSON.parse(line); } catch { return; }
   applyParentRow(parse, line);
   parse.offset += carry.length;
+}
+
+/** What a row that starts, ends, resumes or wakes a child agent carries: these keys, tool names and tags stand
+ * unescaped in its JSON. */
+const CHILD_AGENT_ROW = /"(?:Agent|Task|TaskStop|agentId|agent_id|taskId|task_id|resumedAgentId)"|<(?:task-notification|teammate-message|forked-skill-launch)/;
+
+/** Whether applyParentRow could learn anything from this row, told from its bytes. Nearly every row of a long
+ * conversation is ordinary tool output and pictures, and parsing hundreds of megabytes of it took seconds. */
+function concernsChildAgents({ stops, background, rows }: ClaudeParentParse, data: Buffer, from: number, end: number): boolean {
+  const line = data.toString("latin1", from, end);
+  if (CHILD_AGENT_ROW.test(line)) return true;
+  // The plain result of a call being waited on names only that call.
+  for (const waiting of [rows.foreground, background, stops]) for (const id of waiting.keys()) if (line.includes(id)) return true;
+  return false;
 }
 
 function applyParentRow(parse: ClaudeParentParse, line: string): void {
