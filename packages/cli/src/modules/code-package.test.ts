@@ -170,6 +170,24 @@ it("finds a global npm install through the mise shims PATH", () => {
   expect(JSON.parse(output)).toEqual({ marker: "global", from: path.join(globalRoot, "@phren", "code") });
 });
 
+it("asks npm for its global folder once, and still finds a copy installed there later", () => {
+  const root = tempDir("code-once-");
+  const home = path.join(root, "home");
+  const globalRoot = path.join(root, "global"), calls = path.join(root, "calls");
+  writeNpm(path.join(home, ".local", "share", "mise", "shims"),
+    `import * as fs from "node:fs";\nfs.appendFileSync(${JSON.stringify(calls)}, "x");\nconsole.log(${JSON.stringify(globalRoot)});\n`);
+  const later = path.join(root, "later");
+  writePackage(later, "later");
+  const module = copyModule(path.join(root, "modules"));
+  const output = run(module, `import * as fs from "node:fs";
+const code = await import(${JSON.stringify(pathToFileURL(module).href)});
+const missing = [await code.loadCodePackage(), await code.loadCodePackage()].map(value => value === undefined);
+fs.cpSync(${JSON.stringify(later)}, ${JSON.stringify(path.join(globalRoot, "@phren", "code"))}, { recursive: true });
+console.log(JSON.stringify({ missing, marker: (await code.loadCodePackage())?.marker }));`, baseEnv(home, { PATH: NO_NPM_PATH }));
+  expect(JSON.parse(output)).toEqual({ missing: [true, true], marker: "later" });
+  expect(fs.readFileSync(calls, "utf8")).toBe("x");
+});
+
 const INSTALL_NPM = `import * as fs from "node:fs";
 import * as path from "node:path";
 const args = process.argv.slice(2);

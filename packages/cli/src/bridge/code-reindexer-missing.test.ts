@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { CODE_PACKAGE_HINT } from "../modules/code-package.js";
 import { CodeReindexer } from "./code-routes.js";
 
@@ -9,11 +9,29 @@ vi.mock("../modules/code-package.js", async importOriginal => ({
 
 const change = { root: "/repo", path: "a.ts", status: "M", patch: "", added: 1, removed: 0 };
 
+afterEach(() => { vi.restoreAllMocks(); load.mockClear(); });
+
+it("does not look for the missing package again on every change, only after ten minutes", async () => {
+  const lines: string[] = [];
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+  const reindexer = new CodeReindexer({ store: "/store", log: line => { lines.push(line); } });
+  reindexer.record([change]);
+  await vi.waitFor(() => expect(lines).toHaveLength(1));
+  for (let i = 0; i < 5; i++) reindexer.record([change]);
+  expect(load).toHaveBeenCalledTimes(1);
+  clock.mockReturnValue(1_000_000 + 10 * 60_000);
+  reindexer.record([change]);
+  await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+  reindexer.close();
+});
+
 it("says once per Hook start that the optional code package is missing, and still logs other failures", async () => {
   const lines: string[] = [];
   const reindexer = new CodeReindexer({ store: "/store", log: line => { lines.push(line); } });
   for (let i = 0; i < 3; i++) reindexer.record([change]);
   await vi.waitFor(() => expect(lines).toHaveLength(1));
+  const later = Date.now() + 10 * 60_000;
+  vi.spyOn(Date, "now").mockReturnValue(later);
   load.mockRejectedValueOnce(new Error("disk failure"));
   reindexer.record([change]);
   reindexer.record([change]);
