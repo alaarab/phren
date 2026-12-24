@@ -33,7 +33,8 @@ afterEach(async () => {
 function makeVsix(files: Record<string, string>): { bytes: Uint8Array; sha256: string } {
   const zippable: Record<string, Uint8Array> = {};
   for (const [path, text] of Object.entries(files)) zippable[path] = new TextEncoder().encode(text);
-  const bytes = zipSync(zippable);
+  // A zip stores its time; a fixed one keeps two builds of the same files identical.
+  const bytes = zipSync(zippable, { mtime: new Date(2026, 0, 1) });
   const sha256 = createHash("sha256").update(Buffer.from(bytes)).digest("hex");
   return { bytes, sha256 };
 }
