@@ -384,6 +384,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
     // inside the budget, so a stuck disk cannot hold the overview either.
     const recordEnrichment: Array<() => Promise<void>> = [];
     const turnPhases = new Map<Json, TurnPhase>();
+    const pendingChildren = new Map<Json, Awaited<ReturnType<typeof effectivePaneEvidence>>>();
     const turnReads = new Map<Json, Promise<TurnRecord | undefined>>();
     const records = Promise.all(tabs.map(async ({ group, tab }) => {
       const agents = agentsByTab.get(JSON.stringify([group.id, tab.id])) ?? [];
@@ -446,6 +447,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
         const background = evidence ? liveWork(record, evidence.final, evidence.runningChildren) ?? provisionalWork(evidence) : undefined;
         if (expired) return;
         if (evidence) {
+          if (phase?.phase === "ended" && evidence.childrenPending) pendingChildren.set(tab, evidence);
           Object.assign(tab, evidence.children);
           const resolved = resolveEffectiveStatus(evidence);
           if (background && resolved === "working" && (phase?.phase === "ended" || ["idle", "done"].includes(String(tab.agentStatus)))) tab.backgroundTasks = background;
@@ -532,6 +534,16 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       const phase = turnPhases.get(tab);
       if (phase?.phase !== "ended" && activeCodex.has(tab) && (!tab.agentStatus || tab.agentStatus === "unknown")) tab.agentStatus = "working";
       if (phase?.phase !== "ended") continue;
+      // The independent child read can outlast the short status lookup.
+      // Replace the Stop estimate even when the tree has zero running rows.
+      const pending = pendingChildren.get(tab);
+      if (pending && typeof tab.runningChildren === "number") {
+        const resolved = resolveEffectiveStatus({ ...pending, childrenPending: false, runningChildren: tab.runningChildren });
+        const background = liveWork(pending.record, pending.final, tab.runningChildren);
+        if (resolved) tab.agentStatus = resolved;
+        if (resolved === "working" && background) tab.backgroundTasks = background;
+        else delete tab.backgroundTasks;
+      }
       const reply = tab.agentStatus !== "working" || tab.backgroundTasks ? replyExcerpt(phase.reply) : undefined;
       if (reply) tab.lastReply = reply;
       const waiting = tabWaiting(phase, tab);

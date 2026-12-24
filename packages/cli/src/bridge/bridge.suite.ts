@@ -3501,7 +3501,9 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
           cwd: root, worktree: root, eventLog: "events.jsonl", createdAt: "2026-09-20T12:00:00.000Z",
           startedAt: "2026-09-20T12:00:00.000Z", updatedAt: "2026-09-20T12:00:00.000Z", status: worker.status }));
       }
-      const tab = (await api("/v1/workspaces")).data.groups[0].children[0];
+      const overview = (await api("/v1/workspaces")).data;
+      const tab = overview.groups[0].children[0];
+      expect(overview.working).toBe(2); // The lead and its one running worker.
       expect(tab).toMatchObject({ runningChildren: 1, childProviders: ["opencode"], workers: [
         { label: "completed-worker", state: "done", provider: "codex", computer: expect.any(String) },
         { label: "running-worker", state: "running", provider: "opencode", computer: expect.any(String) },
