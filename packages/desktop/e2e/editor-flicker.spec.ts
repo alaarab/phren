@@ -352,10 +352,13 @@ test("a file tab closed while its file loads leaves no editor behind", async ({ 
   await expect.poll(() => reading, { timeout: 20_000 }).toBe(true);
   await page.evaluate(() => (window as any).pane.close());
   g.open();
-  // The editor itself may still be loading on a slow computer; only then could it leave one behind.
-  await page.waitForFunction(() => !!(window as any).monaco?.editor, undefined, { timeout: 20_000 });
+  // The built VS Code editor, or the standalone one when that bundle is absent.
+  await page.waitForFunction(() => !!((window as any).PhrenEditorHost?.monaco ?? (window as any).monaco)?.editor, undefined, { timeout: 20_000 });
   await page.waitForTimeout(500);
-  expect(await page.evaluate(() => ({ editors: (window as any).monaco.editor.getEditors().length, models: (window as any).monaco.editor.getModels().length }))).toEqual({ editors: 0, models: 0 });
+  expect(await page.evaluate(() => {
+    const { editor } = (window as any).PhrenEditorHost?.monaco ?? (window as any).monaco;
+    return { editors: editor.getEditors().length, models: editor.getModels().length };
+  })).toEqual({ editors: 0, models: 0 });
 });
 
 test("diff tabs opened and closed leave nothing of their editors in the page", async ({ page }) => {
