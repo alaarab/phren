@@ -15,6 +15,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - An answer sent from the phone to a question Claude has already left is refused, also when Claude asks the same words again. Nothing is typed. The phone names the question by its `toolUseId` on `POST /v1/questions/answer`.
+- An approval, an answer or a first message is refused when another agent has taken over the pane at that moment, instead of reaching it.
+- The shell's Graph view shows new findings in team stores without being reopened.
 - Starting a session no longer rewrites the global instructions file and rebuilds the search index when nothing changed.
 
 ## [0.4.8] - 2026-12-24
