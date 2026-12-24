@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-24
+
 ### Added
 
 - Start a very large chat over with the same agent and account: `fresh: true` on `POST /v1/sessions/move` (capability `moveFresh`) has the agent write a hand-off and continue from it in a new conversation. Transcript frames carry the chat's size as `transcriptBytes`.
