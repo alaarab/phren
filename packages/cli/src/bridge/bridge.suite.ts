@@ -2901,6 +2901,20 @@ schedules:
     beforeEach(startFixture, HOOK_START_MS + 8_000);
     afterEach(stopFixture);
 
+    it("holds a hand-off at a permission dialog and types it when only Claude helpers remain", async () => {
+      paneAgent = "claude";
+      agentStatus = "working";
+      const message = { target: { ...target, source: "claude" }, deliveryId: "route-helpers-001", text: "Review the parser next" };
+      const helpers = "\n  ⏺ main\n❯ ◯ general-purpose  Reading fixtures";
+      paneLines = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel" + helpers;
+      expect((await api("/v1/hand-off", message)).data).toMatchObject({ queued: true });
+      const typed = () => commands.filter(c => c.method === "agent.prompt" && c.params.text === message.text);
+      expect(typed()).toHaveLength(0);
+      paneLines = "──────\n❯ \n──────\n  ⏵⏵ auto mode on · 3 background tasks · esc to interrupt · ↓ to manage" + helpers;
+      await waitFor(() => typed().length, 8_000);
+      expect(typed()).toHaveLength(1);
+    }, 12_000);
+
     it.each(["queue", "now"])("delivers a busy hand-off through a real Hook once at idle (%s)", async mode => {
       const message = { target, deliveryId: "route-handoff-001", text: "Review the parser next", mode };
       const queued = await api("/v1/hand-off", message);
