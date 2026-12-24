@@ -11,6 +11,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A hand-off to a busy session no longer fails after 15 minutes. It waits as long as the session lives, up to 12 hours, and a working Claude session gets it in its own message queue at once.
+- The notice of a failed hand-off names the session and the message's first line. A delivered hand-off no longer starts a turn in the sender's chat; `hand_off` with `status: true` still answers it.
 - Listing sub-agents and matching prompts in a very long chat no longer parses every row of it: rows that cannot matter, such as tool output and pictures, are skipped by their bytes.
 - `phren heavy --slots N` with fewer slots than the computer's budget no longer holds up the whole queue: while such a job waits for others to end, the jobs behind it may start, for up to 30 minutes.
 

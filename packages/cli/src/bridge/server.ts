@@ -54,6 +54,7 @@ import { DispatchReturns, hookWorkers } from "./dispatch-returns.js";
 import { findPane, paneChatState, paneIdentity, recentServers, sharedSnapshot, snapshot, validateTarget } from "./herdr.js";
 import { LaunchLimiter } from "./limits.js";
 import { locateProject } from "./locate.js";
+import { paneProject } from "./approval-summary.js";
 import { BridgeError, bridgeRoot, objects, PROTOCOL, provider, socketPath, targetSchema, type Target } from "./protocol.js";
 import { CodexQuestions } from "./questions.js";
 import { TabActivityStore } from "./tab-activity.js";
@@ -81,7 +82,7 @@ import { copyClaudeConversation, SessionMover, transcriptTail } from "./session-
 import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import { paneAccount, paneAccountKey } from "./pane-accounts.js";
 import { readTurn } from "./turn-records.js";
-import { codexPromptReady, codexQueueReady, codexScreen, takesPrompt } from "./session-activity.js";
+import { codexPromptReady, codexQueueReady, codexScreen, paneRecord, recordTitle, takesHandOff, takesPrompt } from "./session-activity.js";
 import { readLaunchBrief } from "./launch-brief.js";
 import { conductorPane, readRoleState } from "./conductor-role.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
@@ -205,11 +206,18 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     confirmCodex: (target, id, terminal) => agentHooks.deliveries.confirmCodexHandOff(target, id, terminal),
     inFlight: target => agentHooks.deliveries.holding(target),
     held: (target, deliveryId) => agentHooks.deliveries.held(deliveryId, target),
-    ready: async (target, pane, immediate) => {
+    label: async (target, pane) => {
+      const view = await snapshot(target.server);
+      const named = (rows: unknown, key: string, id: string) => objects(rows).find(row => row[key] === id)?.label;
+      return await recordTitle(await paneRecord(target.server, pane, target.session), { paneLabel: pane.label, harnessTitle: pane.title || pane.terminal_title_stripped,
+        tabLabel: named(view.tabs, "tab_id", target.tab), workspaceLabel: named(view.workspaces, "workspace_id", target.workspace) })
+        ?? paneProject(typeof pane.cwd === "string" ? pane.cwd : undefined);
+    },
+    ready: async (target, pane, immediate, midTurn) => {
       if (!immediate && target.source === "codex" && pane.agent_status === "working" && !codexServers.forTarget(target)) {
         return !promptGuards(agentHooks, target).held() && codexQueueReady(await codexScreen(target.server, pane));
       }
-      if (!await takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target))) return false;
+      if (!await (midTurn ? takesHandOff : takesPrompt)(target.server, pane, target.session, promptGuards(agentHooks, target))) return false;
       if (!immediate || target.source !== "codex" || codexServers.forTarget(target)) return true;
       // A stale idle snapshot may precede Codex dropping the mid-turn Tab hint.
       const screen = await codexScreen(target.server, pane);
