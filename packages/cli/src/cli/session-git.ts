@@ -7,10 +7,10 @@ import * as path from "path";
 import { EXEC_TIMEOUT_MS, debugLog } from "../shared.js";
 import { errorMessage, runGit } from "../utils.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
-import { withFileLock } from "../governance/locks.js";
+import { FileLockBusyError, withFileLock } from "../governance/locks.js";
 import { runtimeFile } from "../phren-paths.js";
 import { mergeStoreUpstream, type GitResult, type RunStoreGit } from "../sync/store-merge.js";
-import { aheadBehind, logSyncOutcome, type AheadBehind } from "../sync/outcome.js";
+import { aheadBehind, appendSyncLog, logSyncOutcome, type AheadBehind } from "../sync/outcome.js";
 import { activeStoreAuthFailure, authBackoffActive, isGitAuthFailure, storeAuthDetail, withStoreAuthBackoff } from "../sync/auth.js";
 
 // ── Git context ─────────────────────────────────────────────────────────────
@@ -196,17 +196,29 @@ export async function countUnsyncedCommits(cwd: string): Promise<number> {
 
 const runSessionStoreGit: RunStoreGit = (cwd, args) => runBestEffortGitCommand(args, cwd);
 
+interface SessionPull {
+  ok: boolean;
+  /** Another Phren Git operation held the store, so nothing was tried. */
+  skipped?: boolean;
+  output?: string;
+  error?: string;
+  counts?: AheadBehind;
+}
+
 /** Startup pulls share the store's Git lock and never rewrite local commits. */
-export async function pullAtSessionStart(cwd: string, git: RunStoreGit = runSessionStoreGit, now = Date.now()): Promise<{ ok: boolean; output?: string; error?: string; counts?: AheadBehind }> {
+export async function pullAtSessionStart(cwd: string, git: RunStoreGit = runSessionStoreGit, now = Date.now()): Promise<SessionPull> {
   const result = await pullAtSessionStartUnlogged(cwd, git, now);
   const counts = await aheadBehind(cwd, git);
-  logSyncOutcome(cwd, "session-start-pull", { ok: result.ok, detail: result.ok ? result.output : result.error, counts });
+  if (result.skipped) appendSyncLog(cwd, "session-start-pull", `skipped ${result.output}`);
+  else logSyncOutcome(cwd, "session-start-pull", { ok: result.ok, detail: result.ok ? result.output : result.error, counts });
   return counts ? { ...result, counts } : result;
 }
 
-async function pullAtSessionStartUnlogged(cwd: string, git: RunStoreGit, now: number): Promise<{ ok: boolean; output?: string; error?: string }> {
+async function pullAtSessionStartUnlogged(cwd: string, git: RunStoreGit, now: number): Promise<SessionPull> {
+  let locked = false;
   try {
     return await withFileLock(runtimeFile(cwd, "git-op"), async () => {
+      locked = true;
       const auth = activeStoreAuthFailure(cwd);
       if (authBackoffActive(auth, now)) return { ok: false, error: storeAuthDetail(auth!) };
       const result = await mergeStoreUpstream(cwd, {
@@ -217,7 +229,10 @@ async function pullAtSessionStartUnlogged(cwd: string, git: RunStoreGit, now: nu
         ? { ok: true, output: result.detail }
         : { ok: false, error: result.detail };
     });
-  } catch (err: unknown) { return { ok: false, error: errorMessage(err) }; }
+  } catch (err: unknown) {
+    if (!locked && err instanceof FileLockBusyError) return { ok: true, skipped: true, output: "another Phren Git operation is running" };
+    return { ok: false, error: errorMessage(err) };
+  }
 }
 
 export async function recoverPushConflict(cwd: string): Promise<{ ok: boolean; detail: string; pullStatus: "ok" | "error"; pullDetail: string }> {

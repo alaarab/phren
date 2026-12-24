@@ -63,7 +63,8 @@ export interface StartupWatchEnv {
   finalTurn?: (source: ScheduleHarness, sessionId: string | undefined) => Promise<FinalTurn | undefined>;
 }
 
-/** `error`: the harness ended the turn on an error (Codex's usage limit) instead of a reply.
+/** `completedAt`: when the turn ended (Claude and Codex), by the transcript.
+ * `error`: the harness ended the turn on an error (Codex's usage limit) instead of a reply.
  * `interrupted`: the owner stopped the last turn (Claude's "[Request interrupted by user]",
  * Codex's turn_aborted); the harness sends no Stop for it.
  * `background`: Claude Code background tasks (shells, subagents, monitors) started in
@@ -217,6 +218,14 @@ function backgroundTasks(raw: Json, running: Set<string>, finished: Map<string, 
   }
 }
 
+/** A whole prompt the Hook itself typed: the return notice (dispatch-returns.ts
+ * `noticeLine`) or a hand-off's outcome (hand-off-queue.ts `notice`). */
+const HOOK_NOTICE = new RegExp("^(?:"
+  + String.raw`Return: .+ \(dispatch [0-9a-f-]{36}(?:; answer with dispatch_approve)?\)\. Call dispatch_returns\.`
+  + String.raw`|Returns: \d+ dispatches \(.+\)\. Call dispatch_returns\.`
+  + String.raw`|Hand-off [\w-]{8,64}: (?:interrupted, then )?(?:delivered|uncertain|failed)\.(?: (?:To .+|Message): ".*"(?: \(.+\))?)?`
+  + ")$");
+
 /** The last assistant reply in a transcript and whether its turn finished.
  * A person's message after the reply opens a new turn, so it clears both. */
 export function finalTurnFromLines(lines: readonly string[], source: ScheduleHarness): FinalTurn {
@@ -232,8 +241,9 @@ export function finalTurnFromLines(lines: readonly string[], source: ScheduleHar
       backgroundTasks(raw, running, finished, tail);
       // The owner moving on leaves what earlier turns started behind: a
       // shell still running from then is a leftover, not work in flight,
-      // unless the agent looks at it again.
-      if (ownerPrompt(raw)) { for (const id of tail.awaited) tail.earlier.add(id); tail.awaited.clear(); }
+      // unless the agent looks at it again. A notice the Hook typed is not the
+      // owner moving on, though it opens a turn like any prompt.
+      if (ownerPrompt(raw) && !HOOK_NOTICE.test((claudeUserText(raw) ?? "").trim())) { for (const id of tail.awaited) tail.earlier.add(id); tail.awaited.clear(); }
     }
     if (source === "claude" && (raw.type === "assistant" || (raw.type === "system" && raw.subtype === "turn_duration"))
       && classifyClaudeInput({ text: "execution", origin: raw.origin, isSidechain: raw.isSidechain }).category !== "owner") continue;
@@ -248,14 +258,14 @@ export function finalTurnFromLines(lines: readonly string[], source: ScheduleHar
     if (userTurn) { completed = false; lastAssistant = undefined; error = undefined; interrupted = false; copilotFinal = false; continue; }
     // The limit ends the turn; its own text is the error, not the worker's last reply.
     const limit = source === "claude" ? claudeUsageLimit(raw) : undefined;
-    if (limit) { completed = true; interrupted = false; error = limit; continue; }
+    if (limit) { completed = true; completedAt = Date.parse(String(raw.timestamp)); interrupted = false; error = limit; continue; }
     const text = publicAssistant(raw, source);
     if (text) { lastAssistant = text; completed = false; interrupted = false; error = undefined; }
     if (source === "copilot" && raw.type === "assistant.message" && !raw.agentId) copilotFinal = object(raw.data).phase === "final_answer";
     // Claude's turn_duration after its limit row keeps that error.
     if (turnEnded(raw, source, copilotFinal)) {
+      if (source === "codex" || source === "claude") completedAt = Date.parse(String(raw.timestamp));
       if (source === "codex") {
-        completedAt = Date.parse(String(raw.timestamp));
         if (typeof payload.last_agent_message === "string" && payload.last_agent_message.trim()) lastAssistant = payload.last_agent_message.trim();
       }
       completed = true; interrupted = false; error = turnError(raw, source) ?? (source === "claude" ? error : undefined); copilotFinal = false; }

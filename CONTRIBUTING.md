@@ -17,7 +17,7 @@ This is a pnpm monorepo managed by [Turborepo](https://turbo.build/). `pnpm buil
 ### Prerequisites
 
 - Node.js 22.19+
-- pnpm 12.9.1 (pinned in `package.json`)
+- pnpm 12.30.1 (pinned in `package.json`). An installed pnpm switches to it by itself; one older than 10.34 may fail with "Failed to switch pnpm", so update it first.
 
 ## Project Structure
 

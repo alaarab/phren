@@ -1,11 +1,11 @@
 /**
  * Measure prompt-time recall against invented findings or a private snapshot.
  *
- *   mise x pnpm@12.9.1 -- pnpm exec tsx scripts/recall-eval.ts
- *   mise x pnpm@12.9.1 -- pnpm exec tsx scripts/recall-eval.ts --write-baseline
- *   mise x pnpm@12.9.1 -- pnpm exec tsx scripts/recall-eval.ts --check
- *   mise x pnpm@12.9.1 -- pnpm exec tsx scripts/recall-eval.ts --store <snapshot> --cases <jsonl> [--profile <name>] [--embeddings] [--judgments <jsonl>]
- *   mise x pnpm@12.9.1 -- pnpm exec tsx scripts/recall-eval.ts [...] --list-unjudged <jsonl>
+ *   mise x pnpm@12.30.1 -- pnpm exec tsx scripts/recall-eval.ts
+ *   mise x pnpm@12.30.1 -- pnpm exec tsx scripts/recall-eval.ts --write-baseline
+ *   mise x pnpm@12.30.1 -- pnpm exec tsx scripts/recall-eval.ts --check
+ *   mise x pnpm@12.30.1 -- pnpm exec tsx scripts/recall-eval.ts --store <snapshot> --cases <jsonl> [--profile <name>] [--embeddings] [--judgments <jsonl>]
+ *   mise x pnpm@12.30.1 -- pnpm exec tsx scripts/recall-eval.ts [...] --list-unjudged <jsonl>
  *
  * Private runs print aggregates only. --out and --list-unjudged write outside the repo.
  * The public run reads the committed judgments; --judgments names another cache.

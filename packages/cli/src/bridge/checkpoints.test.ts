@@ -192,6 +192,7 @@ it("records a failed capture in list and continues capturing the conversation", 
       { turn: 1, boundary: "prompt", promptEntryId: "claude:prompt:failed", reason: "checkpoint-failed" },
     ] });
     expect(warning).toHaveBeenCalledWith(expect.stringContaining("checkpoint-failed"));
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining(`skipped in ${path.basename(worker)} `));
     vi.mocked(lstat).mockImplementation(actual.lstat);
     checkpointBoundary(worker, target, "UserPromptSubmit", 2, "second", "claude:prompt:after-failure");
     expect((await list()).checkpoints).toMatchObject([{ turn: 2, promptEntryId: "claude:prompt:after-failure" }]);

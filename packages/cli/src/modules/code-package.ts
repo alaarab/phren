@@ -56,11 +56,21 @@ async function importDirectory(directory: string): Promise<CodePackage> {
   return await import(pathToFileURL(packageEntry(directory)).href) as CodePackage;
 }
 
+let globalRoot: { at: number; directory?: string } | undefined;
+/** How long a failed `npm root -g` is not asked again. */
+const GLOBAL_ROOT_RETRY_MS = 10 * 60_000;
+
+/** npm's global copy. Asking npm holds up the whole process, and the folder
+ * does not move while it runs, so one answer is kept. */
 function globalPackageDirectory(): string | undefined {
+  if (globalRoot && (globalRoot.directory || Date.now() - globalRoot.at < GLOBAL_ROOT_RETRY_MS)) return globalRoot.directory;
+  let directory: string | undefined;
   try {
     const root = npm(["root", "-g"], { encoding: "utf8", timeout: 10_000 }).trim();
-    return root ? path.join(root, "@phren", "code") : undefined;
-  } catch { return undefined; }
+    directory = root ? path.join(root, "@phren", "code") : undefined;
+  } catch { /* npm is missing or slow */ }
+  globalRoot = { at: Date.now(), ...(directory ? { directory } : {}) };
+  return directory;
 }
 
 /** Resolution order for the optional package. First success wins and is remembered. */

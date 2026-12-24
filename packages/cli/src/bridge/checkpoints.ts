@@ -226,7 +226,7 @@ export function checkpointBoundary(cwd: string, target: Target, event: string, t
       skipped.delete(key);
       skipped.set(key, failures.slice(-LIMIT));
       if (skipped.size > 256) skipped.delete(skipped.keys().next().value!);
-      console.warn(`[phren-hook] Checkpoint capture skipped (${reason}); boundary recorded in skippedCaptures.`);
+      console.warn(`[phren-hook] Checkpoint capture skipped in ${path.basename(root)} (${reason}); boundary recorded in skippedCaptures.`);
     }
   });
 }

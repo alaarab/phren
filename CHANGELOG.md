@@ -5,17 +5,31 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-24
+
 ### Added
 
 - Start a very large chat over with the same agent and account: `fresh: true` on `POST /v1/sessions/move` (capability `moveFresh`) has the agent write a hand-off and continue from it in a new conversation. Transcript frames carry the chat's size as `transcriptBytes`.
 
 ### Fixed
 
+- A dispatched lead that ended its turn waiting for background work, such as a build in a queue, is no longer reported as stalled every few minutes.
+- A worker's question for you comes back as "needs you" even while background work it started still runs, instead of as done.
+- A worker that a finished background task has set to work again is no longer reported done with its previous reply. Its return waits for the new one.
+- One finished turn is returned once, also when the worker was seen working in between.
+- A worker that returned done and whose pane ends later is closed quietly instead of being reported gone.
+- A lead that got a return or hand-off notice while its build runs is no longer reported done before the build ends.
+- A worker that ends with "I'm now waiting for…", or says what it does after such a wait, is shown waiting instead of needing you.
+- Without the optional code package, the Hook no longer searches for it, npm included, after every file change. That search could hold up everything else it does.
 - The coding agent no longer reports a syntax error in a valid TypeScript file with an `enum` or namespace on older Node versions such as 23.5.
 - A hand-off to a busy session no longer fails after 15 minutes. It waits as long as the session lives, up to 12 hours, and a working Claude session gets it in its own message queue at once.
 - The notice of a failed hand-off names the session and the message's first line. A delivered hand-off no longer starts a turn in the sender's chat; `hand_off` with `status: true` still answers it.
 - Listing sub-agents and matching prompts in a very long chat no longer parses every row of it: rows that cannot matter, such as tool output and pictures, are skipped by their bytes.
+- A message a Claude session took as its turn ended, or just before a large picture or a lot of output, is no longer reported as failed or left waiting: the Hook reads the transcript from where the message was typed before it says so.
 - `phren heavy --slots N` with fewer slots than the computer's budget no longer holds up the whole queue: while such a job waits for others to end, the jobs behind it may start, for up to 30 minutes.
+- When a store cannot sync, the log, `phren status` and the session notice give Git's own reason, such as "Could not resolve host", instead of only the command that failed. Credentials in URLs are left out.
+- The Hook no longer risks stopping when a file-change capture is given up while it still waits in line.
+- A session that starts while another Phren sync is running skips its own pull instead of reporting that the store did not sync.
 
 ## [0.4.7] - 2026-12-20
 

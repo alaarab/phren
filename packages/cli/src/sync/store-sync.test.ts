@@ -127,6 +127,19 @@ describe("syncStore with real Git clones", () => {
     expect(git(root, "--git-dir", remote, "log", "-1", "--format=%s")).toContain("auto-save phren");
   });
 
+  it("records why a fetch failed, without the remote's credentials", async () => {
+    const { macbook } = stores();
+    // Nothing listens on port 1.
+    git(macbook, "remote", "set-url", "origin", "http://user:hunter2@127.0.0.1:1/store.git");
+    const outcome = await syncStore(macbook, { source: "test" });
+    expect(outcome.status).toBe("error");
+    const { lastError, lastPullDetail } = getRuntimeHealth(macbook).lastSync!;
+    expect(lastError).toMatch(/^Fetch failed: fatal: unable to access /);
+    const log = fs.readFileSync(path.join(macbook, ".runtime", "background-sync.log"), "utf8");
+    expect(log).toContain("test: failed error: Fetch failed: fatal: unable to access ");
+    expect(`${lastError}${lastPullDetail}${log}`).not.toContain("hunter2");
+  });
+
   it("clears abandoned merge state and old backups before syncing", async () => {
     const { macbook, mini } = stores();
     writeFile(path.join(mini, "demo", "settings.yaml"), "mini\n");

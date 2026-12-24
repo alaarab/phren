@@ -176,6 +176,34 @@ describe("the transcript's own record of a turn", () => {
     expect(finalTurnFromLines([...read, user(notice("boj3ma6t7", "completed")), assistant("Pushed.")], "claude")).toEqual({ completed: true, lastAssistant: "Pushed." });
   });
 
+  // Conductors returned done with the build they had started still running,
+  // because the Hook itself had typed a notice in the meantime.
+  it("keeps awaiting a shell across a notice the Hook typed, and no other message", () => {
+    const owner = (content: string) => line({ type: "user", message: { role: "user", content } });
+    const started = [owner("Build the release"),
+      line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_build", name: "Bash", input: { command: "pnpm build", run_in_background: true } }] } }),
+      line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_build", content: "ok" }] }, toolUseResult: { backgroundTaskId: "bbuild0" } }),
+      assistant("Building.")];
+    const after = (prompt: string) => finalTurnFromLines([...started, owner(prompt), assistant("Noted.")], "claude");
+    const done = receipt(), other = receipt({ id: "40000000-0000-4000-8000-000000000002" }), asking = receipt();
+    for (const value of [done, other]) observe(value, { state: "done", completed: true, reply: "Checks (all) passed." }, 1000);
+    observe(asking, { state: "blocked", approval: { actionId: "act-1", tool: "Bash", request: "Run: make" } }, 1000);
+    for (const notice of [noticeLine([done]), noticeLine([asking]), noticeLine([done, other]), `${noticeLine([done])}\n`,
+      "Hand-off handoff-0009: delivered.", "Hand-off handoff-0009: interrupted, then failed.",
+      'Hand-off handoff-0001: failed. To Parser checks: "Review parser" (The pane closed.)', 'Hand-off handoff-0001: uncertain. Message: "Review parser"']) {
+      // The notice still opens a turn, which this reply ended.
+      expect(after(notice), notice).toEqual({ completed: true, lastAssistant: "Noted.", background: 1, awaited: 1 });
+    }
+    // A person or another agent moving on leaves the build behind, however the message starts.
+    for (const message of ["Thanks, what next?", "Return: to the parser work, please.", "Returns: 2 dispatches are back, read them.", "Hand-off notes: the build is yours now.",
+      "Hand-off handoff-0009: delivered. Now fix the parser.", `${noticeLine([done])}\nThen stop.`, `Conductor: ${noticeLine([done])}`]) {
+      expect(after(message), message).toEqual({ completed: true, lastAssistant: "Noted.", background: 1 });
+    }
+    // Once the build ends nothing is awaited.
+    expect(finalTurnFromLines([...started, owner(noticeLine([done])), assistant("Noted."), user(notice("bbuild0", "completed")), assistant("Built.")], "claude"))
+      .toEqual({ completed: true, lastAssistant: "Built." });
+  });
+
   it("counts the endless streams among the running shells", () => {
     const launch = (id: string, command: string) => [
       line({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: `toolu_${id}`, name: "Bash", input: { command, run_in_background: true } }] } }),
@@ -193,6 +221,17 @@ describe("the transcript's own record of a turn", () => {
       "grep watch file", "rg -n 'watch ' src"]) {
       expect(ENDLESS_COMMAND.test(command), command).toBe(false);
     }
+  });
+
+  it("says when a Claude turn ended", () => {
+    const ended = (timestamp: string) => line({ type: "assistant", timestamp, message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] } });
+    const lines = [line({ type: "user", message: { role: "user", content: "Go" } }), ended("2026-09-29T09:01:00.000Z")];
+    expect(finalTurnFromLines(lines, "claude").completedAt).toBe(Date.parse("2026-09-29T09:01:00.000Z"));
+    expect(finalTurnFromLines([...lines, ended("2026-09-29T09:05:00.000Z")], "claude").completedAt).toBe(Date.parse("2026-09-29T09:05:00.000Z"));
+    // A usage limit ends it too, so a woken worker it stops still returns failed.
+    const limit = line({ type: "assistant", timestamp: "2026-09-29T09:06:00.000Z", isApiErrorMessage: true, error: "rate_limit",
+      message: { role: "assistant", content: [{ type: "text", text: "You've hit your session limit · resets 3pm" }] } });
+    expect(finalTurnFromLines([...lines, limit], "claude")).toMatchObject({ completed: true, completedAt: Date.parse("2026-09-29T09:06:00.000Z"), error: expect.stringContaining("session limit") });
   });
 
   it("marks a turn the owner interrupted, in Claude and in Codex", () => {
@@ -271,6 +310,96 @@ describe("the worker's Hook answering from turn events", () => {
     expect(noticeLine([value])).toContain("parser checks done (after 2 background tasks finished), Suite started.");
   });
 
+  // The most common wrong return: a finished task woke the worker, and its old
+  // reply went back while it was already working on the result.
+  describe("woken by a finished background task", () => {
+    const wake = (input: "notification" | "internal" = "notification") => { record = nextTurn(record, event("UserPromptSubmit", { at: now, input })); };
+    beforeEach(() => {
+      record = turn(["UserPromptSubmit"], ["Stop", { background: 1, reply: "Suite started." }]);
+      now += 60_000;
+      final = { completed: true, completedAt: now - 60_000, lastAssistant: "Suite started.", finishedTasks: [new Date(now).toISOString()] };
+    });
+
+    it("is working until that turn's own Stop, then returns its reply", async () => {
+      wake();
+      now += 45_000;
+      const value = receipt();
+      expect(await ask()).toEqual({ state: "working", session, hook: true });
+      observe(value, await ask(), now);
+      expect(value.returned).toBeUndefined();
+      status = "working";
+      expect(await ask()).toEqual({ state: "working", session, hook: true });
+      record = nextTurn(record, event("Stop", { at: now, background: 0, reply: "Suite passed." }));
+      status = "idle"; final = { completed: true, lastAssistant: "Suite passed." };
+      observe(value, await ask(), now);
+      expect(value.returned).toMatchObject({ state: "done", reply: "Suite passed." });
+    });
+
+    it("returns the turn the transcript shows finished when its Stop never came", async () => {
+      wake("internal");
+      const ended = now + 20_000;
+      final = { completed: true, completedAt: ended, lastAssistant: "Suite passed.", finishedTasks: final!.finishedTasks };
+      // Its Stop may still be on the way.
+      now = ended + 29_999;
+      expect(await ask()).toEqual({ state: "working", session, hook: true });
+      now += 1;
+      const seen = await ask();
+      expect(seen).toEqual({ state: "done", session, hook: true, completed: true, endedAt: new Date(ended).toISOString(), reply: "Suite passed." });
+      // A shell that turn started is waited on.
+      final = { ...final, background: 1, awaited: 1 };
+      expect(await ask()).toEqual({ state: "working", session, hook: true, background: 1, ended: true });
+      // The owner stopping it sends no Stop either.
+      final = { completed: false, interrupted: true };
+      expect(await ask()).toMatchObject({ state: "done", interrupted: true });
+    });
+
+    it("stops waiting on an idle pane whose wake never became a turn", async () => {
+      wake();
+      now += BACKGROUND_WAIT_MS - 1;
+      expect(await ask()).toEqual({ state: "working", session, hook: true });
+      now += 1;
+      expect(await ask()).toMatchObject({ state: "done", completed: true, reply: "Suite started." });
+    });
+
+    it("keeps the reply of a woken turn whose Stop never came after two hours too", async () => {
+      wake();
+      const ended = now + 20_000;
+      final = { completed: true, completedAt: ended, lastAssistant: "Suite passed." };
+      now = ended + 30_000;
+      const value = receipt();
+      observe(value, await ask(), now);
+      expect(value.returned).toMatchObject({ state: "done", reply: "Suite passed." });
+      const first = structuredClone(value.returned);
+      now += BACKGROUND_WAIT_MS;
+      observe(value, await ask(), now);
+      expect(value.returned).toEqual(first);
+    });
+
+    it("does not count a notification taken before the Stop, or a background Stop, as a new turn", async () => {
+      record = turn(["UserPromptSubmit"], ["UserPromptSubmit", { input: "notification" }], ["Stop", { reply: "Suite passed." }]);
+      expect(await ask()).toMatchObject({ state: "done", reply: "Suite passed." });
+      record = nextTurn(record, event("Stop", { at: now, notificationStop: true }));
+      expect(await ask()).toMatchObject({ state: "done", reply: "Suite passed." });
+    });
+  });
+
+  it("returns a question for the owner at once, though the turn's own build still runs", async () => {
+    const reply = "The build runs in the background.\n\nShould I merge it when it passes?";
+    record = turn(["UserPromptSubmit"], ["Stop", { background: 1, reply }]);
+    final = { completed: true, background: 1, awaited: 1, lastAssistant: reply };
+    const value = receipt();
+    observe(value, await ask(), now);
+    expect(value.returned).toMatchObject({ state: "needs-you", question: "Should I merge it when it passes?", background: 1 });
+    // The build ending wakes the worker: its next Stop is a return of its own.
+    now += 60_000;
+    record = nextTurn(record, event("UserPromptSubmit", { at: now, input: "notification" }));
+    record = nextTurn(record, event("Stop", { at: now + 1_000, background: 0, reply: "The build passed." }));
+    final = { completed: true, lastAssistant: "The build passed." };
+    now += 2_000;
+    observe(value, await ask(), now);
+    expect(value.returned).toMatchObject({ state: "done", reply: "The build passed." });
+  });
+
   it("reads awaited background work from the transcript when the Stop said nothing about it", async () => {
     record = turn(["UserPromptSubmit"], ["Stop"]);
     final = { completed: true, lastAssistant: "Started the gate.", awaited: 1 };
@@ -319,6 +448,18 @@ describe("the worker's Hook answering from turn events", () => {
     expect(parked.worker).toMatchObject({ state: "waiting", waitingOn: "ci" });
   });
 
+  it("stops awaiting a build a Hook notice left awaited two hours after the Stop", async () => {
+    const row = (value: Json) => JSON.stringify(value);
+    final = finalTurnFromLines([row({ type: "user", message: { role: "user", content: "Build" } }),
+      row({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }] }, toolUseResult: { backgroundTaskId: "bbuild0" } }),
+      row({ type: "user", message: { role: "user", content: "Hand-off handoff-0009: failed." } }),
+      row({ type: "assistant", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "Noted." }] } })], "claude");
+    record = turn(["UserPromptSubmit"], ["Stop", { background: 1, reply: "Noted." }]);
+    expect(await ask()).toEqual({ state: "working", session, hook: true, background: 1, ended: true });
+    now += BACKGROUND_WAIT_MS;
+    expect(await ask()).toMatchObject({ state: "done", reply: "Noted." });
+  });
+
   it("never reports a worker stalled while its finished turn still awaits a background shell", async () => {
     // ios-chat-code-links (Mini, 2026-10-01): the turn ended while an awaited
     // xcodebuild queued on a lock; screen and transcript sat still for minutes.
@@ -337,6 +478,36 @@ describe("the worker's Hook answering from turn events", () => {
     now += 600_000; expect(await poll()).not.toHaveProperty("stalled");
     // With nothing awaited, the same stillness is a stall.
     final = { completed: false };
+    now += 300_000; expect(await poll()).toMatchObject({ state: "working", stalled: true });
+  });
+
+  it("never reports a lead stalled while the build its reply waits for sits in a queue", async () => {
+    // Two leads, 2026-12-23 and 12-24: the turn ended with a queued build in the
+    // background. The transcript does not list it as awaited, the reply does.
+    const detector = new StallDetector({ now: () => now, threshold: () => 300_000, screen: async () => "1 shell still running", transcript: async () => "same" });
+    const watched = (): WorkerReaders => ({ ...readers(), stall: (seen, pane, live) => detector.observe(seen, pane, live) });
+    const poll = async () => (await workerStates({ targets: [target] }, watched())).workers[0];
+    const reply = "Merged and pushed.\n\nI'll review the branch once the build is done.";
+    status = "working";
+    record = turn(["UserPromptSubmit"], ["Stop", { background: 1, reply }]);
+    final = { completed: true, background: 1, lastAssistant: reply };
+    const value = receipt();
+    for (let minute = 0; minute <= 60; minute += 1) {
+      const seen = await poll();
+      expect(seen).toEqual({ state: "working", session, hook: true, background: 1, ended: true });
+      observe(value, seen, now);
+      now += 60_000;
+    }
+    expect(value.returned).toBeUndefined();
+    expect(value.worker).toMatchObject({ state: "working", waitingOn: "background" });
+    // The same wait without a Stop record.
+    record = undefined;
+    for (let minute = 0; minute <= 15; minute += 1) {
+      expect(await poll()).not.toHaveProperty("stalled");
+      now += 60_000;
+    }
+    // A turn still under way that stands still is a stall as before.
+    record = turn(["UserPromptSubmit"]); final = { completed: false };
     now += 300_000; expect(await poll()).toMatchObject({ state: "working", stalled: true });
   });
 
@@ -481,6 +652,33 @@ describe("the worker's Hook answering from turn events", () => {
     expect(await askFor(mine)).toMatchObject({ state: "done", hook: true, reply: "Mine." });
     // Another dispatch's worker in this pane is not this receipt's return.
     expect((await askFor(other)).hook).toBeUndefined();
+  });
+
+  it("returns a finished turn once though a poll read the worker working in between", () => {
+    const value = receipt();
+    const ended = { state: "done", hook: true, completed: true, endedAt: "2026-09-27T12:00:00.000Z", stopSeq: 2, reply: "Done." } as const;
+    observe(value, ended, now);
+    const first = value.returned!;
+    first.read = true;
+    expect(observe(value, { state: "working", hook: true }, now + 15_000)).toBe(true);
+    expect(value.worker!.state).toBe("working");
+    // The row follows the worker; the return is the one already read.
+    expect(observe(value, ended, now + 30_000)).toBe(true);
+    expect(value.worker!.state).toBe("done");
+    expect(value.returned).toBe(first);
+    expect(first).toMatchObject({ read: true, at: new Date(now).toISOString() });
+    // The same words from a later turn are a new return.
+    observe(value, { state: "working", hook: true }, now + 45_000);
+    observe(value, { ...ended, endedAt: "2026-09-27T12:01:00.000Z", stopSeq: 4 }, now + 60_000);
+    expect(value.returned).toMatchObject({ state: "done", reply: "Done.", read: false });
+    expect(value.returned!.turn).not.toBe(first.turn);
+    // Without a Stop only the reply names a turn, so work in between makes it a new one.
+    const plain = receipt();
+    observe(plain, { state: "done", completed: true, reply: "Done." }, now);
+    plain.returned!.read = true;
+    observe(plain, { state: "working" }, now + 15_000);
+    observe(plain, { state: "done", completed: true, reply: "Done." }, now + 30_000);
+    expect(plain.returned!.read).toBe(false);
   });
 
   it("names each finished turn by its Stop, so the same reply twice is two returns", () => {

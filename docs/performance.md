@@ -67,7 +67,7 @@ Topic archives stay indexed. Before injecting a topic bullet, the prompt hook re
 
 ### Recall eval
 
-Run `mise x pnpm@12.9.1 -- pnpm exec tsx scripts/recall-eval.ts` to measure
+Run `mise x pnpm@12.30.1 -- pnpm exec tsx scripts/recall-eval.ts` to measure
 false injections by negative class, hit@3 across active and archived findings,
 abstentions, retired-memory leaks, injected tokens and stage latency. The public
 synthetic fixture guards known failure classes; tune retrieval thresholds only

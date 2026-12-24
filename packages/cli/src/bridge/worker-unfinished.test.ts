@@ -42,6 +42,7 @@ describe("a turn that ended mid-task", () => {
     ["Pushed the branch. I will check back once the build finishes.", "I will check back once the build finishes."],
     ["Tests pass. Let's merge once CI is green.", "Let's merge once CI is green."],
     ["- Waiting for the simulator run", "Waiting for the simulator run"],
+    ["The branch is pushed. I'm now awaiting the build slot.", "I'm now awaiting the build slot."],
     // phren-perf-loop-2 (2026-12-10): returned done with a CI watch running.
     ["The brief says to stop on this, so I'll merge #1048 and #1050 once their CI is green, reinstall the Mini, and write the round 3 note. Then I'll stop the loop.",
       "The brief says to stop on this, so I'll merge #1048 and #1050 once their CI is green, reinstall the Mini, and write the round 3 note."],
@@ -56,6 +57,8 @@ describe("a turn that ended mid-task", () => {
     "Nothing left to wait for.",
     "While waiting for the build I fixed the lint errors.",
     "After the rebase, all tests pass.",
+    "PR #4 is open, now awaiting review.",
+    "The handler awaits the flush before it answers.",
     "Let me know once you've tried it.",
     "Waiting on CI earlier.\n\nAll green now. PR #4 is open.",
   ])("reads a finished reply as no wait: %s", reply => {
@@ -86,6 +89,24 @@ describe("a turn that ended mid-task", () => {
     // A turn that stopped mid-task is still unfinished, wait or no wait.
     expect(await unfinishedTurn({ reply: "The worktree lacks node_modules. Let me install dependencies." })).toEqual({ unfinished: "Stopped mid-task: Let me install dependencies." });
     expect(await unfinishedTurn({ reply: "Done.", directory: "/w" }, async () => 4)).toEqual({ unfinished: "Stopped with 4 uncommitted files and no PR." });
+  });
+
+  it.each([
+    ["The build is queued. I'm now waiting for the build slot.", "I'm now waiting for the build slot."],
+    ["Pushed. I am now awaiting for the second run.", "I am now awaiting for the second run."],
+    ["The second agent will message me when it is done. Then I'll test.", "The second agent will message me when it is done."],
+    ["R2 will message me when it is done. Then I'll test.", "R2 will message me when it is done."],
+  ])("reads a wait, not a step it stopped before: %s", async (reply, waiting) => {
+    expect(await unfinishedTurn({ reply })).toEqual({ waiting });
+  });
+
+  it.each([
+    ["The build is done. Then I'll test.", "Then I'll test."],
+    ["R2 will message me when it is done. I'll test the parser.", "I'll test the parser."],
+    ["R2 will message me when it is done. Then I'll test. Let me install dependencies.", "Let me install dependencies."],
+    ["I'm now rebuilding the index.", "I'm now rebuilding the index."],
+  ])("still reads a worker that stopped mid-task: %s", async (reply, step) => {
+    expect(await unfinishedTurn({ reply })).toEqual({ unfinished: `Stopped mid-task: ${step}` });
   });
 
   it.each([

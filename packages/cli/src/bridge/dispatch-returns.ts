@@ -66,6 +66,9 @@ export const DRAFT_REASON = "stopped with unsent text in its input box";
  * server the worker left running. It is then reported done with the count
  * still running. */
 export const BACKGROUND_WAIT_MS = 2 * 60 * 60 * 1000;
+/** How long a turn the transcript shows finished waits for its Stop, when a
+ * background task's notification started it, before the transcript decides. */
+export const WOKEN_STOP_GRACE_MS = 30_000;
 /** How long a worker may sit waiting on a command it is running (a build, a
  * render, a timer) before that wait earns a return and a notice. Under it the
  * worker is shown waiting on its row, with no return, so the owner is not
@@ -232,58 +235,89 @@ function settled(reply: string | undefined, running: number): Pick<WorkerObserva
   return { state: "done", ...(running ? { background: running } : {}) };
 }
 
+/** When automatic input (a finished background task, a teammate's message)
+ * reached the agent after its last Stop: Claude starts a turn on it, which is
+ * no new prompt (`turnPhase` still says ended) but whose Stop is the one that
+ * counts. Undefined when that turn has stopped, or for a background Stop. */
+function wokenAt({ stop, notification }: TurnRecord): number | undefined {
+  return stop && notification && notification.seq > stop.seq && notification.reason?.startsWith("input:") ? Date.parse(notification.at) : undefined;
+}
+
 /** A worker's state from its own turn events. Done means a Stop arrived after
  * the last submitted prompt with no live work left (see `liveWork`: awaited
  * shells plus running children, never a leftover idle shell, and `settled`); a
  * prompt with no Stop is still working, unless the pane is idle and the
  * transcript shows the owner interrupted it (no Stop comes then) or a
- * finished turn whose Stop the Hook never received. */
+ * finished turn whose Stop the Hook never received. A turn that a finished
+ * background task started (`wokenAt`) is read the same way, except that an
+ * idle pane showing no such turn for BACKGROUND_WAIT_MS never started one. */
 async function fromTurn(record: TurnRecord, session: string, status: string, source: Provider, readers: WorkerReaders, recovered?: FinalTurn): Promise<WorkerObservation> {
   const base = { session, hook: true as const };
   if (status === "blocked") return { state: "blocked", ...base };
   const phase = turnPhase(record);
   if (phase.phase === "unprompted") return { state: "idle", ...base, completed: false };
   const idle = status === "idle" || status === "done";
-  if (phase.phase === "working" && !idle) return { state: "working", ...base };
   const now = (readers.now ?? Date.now)();
+  const wake = phase.phase === "ended" ? wokenAt(record) : undefined;
+  if ((phase.phase === "working" || wake !== undefined) && !idle) return { state: "working", ...base };
   const [final, children] = await Promise.all([
     recovered ?? readers.finalTurn(source, session).catch(() => undefined),
     readers.children ? readers.children(source, session).catch(() => 0) : Promise.resolve(0),
   ]);
-  if (phase.phase === "working") {
+  // A woken turn the transcript shows finished stays the last one, however long ago that was.
+  const wokenEnd = wake !== undefined && !!final?.completedAt && final.completedAt > wake;
+  const woken = wake !== undefined && (wokenEnd || final?.interrupted === true || now - wake < BACKGROUND_WAIT_MS);
+  if (phase.phase === "working" || woken) {
     if (final?.interrupted) return { state: "done", ...base, completed: true, interrupted: true };
     if (!final?.completed) return { state: "working", ...base };
-    const live = liveWork(record, final, children, now);
+    // Until the woken turn ends, the transcript's last end is the old turn's.
+    if (woken && !(wokenEnd && now - final.completedAt! >= WOKEN_STOP_GRACE_MS)) return { state: "working", ...base };
+    // The old Stop says nothing about what the woken turn left running.
+    const stopped = woken ? undefined : record;
+    const live = liveWork(stopped, final, children, now);
     if (live) return { state: "working", ...base, background: live, ended: true };
-    const end = settled(final.lastAssistant, runningTasks(record, final, now));
+    const end = settled(final.lastAssistant, runningTasks(stopped, final, now));
     if (end.state === "working") return { ...end, ...base, ended: true };
-    // A recovered Codex task_complete has no Stop. Bind it to the prompt
-    // and transcript timestamp so identical replies on later turns cannot match.
-    const completion = source === "codex" && final.completedAt && !final.screenOnly
+    // A recovered Codex task_complete or woken turn has no Stop. Bind it to the
+    // transcript timestamp so identical replies on later turns cannot match.
+    const completion = (source === "codex" || woken) && final.completedAt && !final.screenOnly
       ? { endedAt: new Date(final.completedAt).toISOString() } : {};
     return withClosing({ ...end, ...base, ...completion, completed: true, ...(final.error ? { error: final.error } : {}), ...replyFields(final.lastAssistant) }, final.lastAssistant);
   }
-  const live = liveWork(record, final, children, now);
-  if (live) return { state: "working", ...base, background: live, ended: true };
   // A cut Stop reply is read by the closing part the record kept of it.
   const text = phase.reply ? phase.truncated ? phase.closing : phase.reply : final?.lastAssistant;
-  const end = settled(text, runningTasks(record, final, now));
+  const live = liveWork(record, final, children, now);
+  let end: ReturnType<typeof settled> = live ? { state: "working", background: live } : settled(text, runningTasks(record, final, now));
+  // A question for the owner does not wait for the build that runs meanwhile.
+  if (end.state === "working" && !phase.truncated && text && ownerQuestion(text)) end = { ...end, state: "done" };
   if (end.state === "working") return { ...end, ...base, ended: true };
   return withClosing({ ...end, ...base, completed: true, endedAt: phase.at, stopSeq: record.stop?.seq,
     ...(final?.completed && final.error ? { error: final.error } : {}),
     ...(phase.reply ? replyFields(phase.reply, phase.truncated) : replyFields(final?.lastAssistant)) }, text);
 }
 
+/** What a finished turn with no Stop record still waits on: its live work, else
+ * the running tasks its reply says it waits for (`settled`). */
+function unrecordedWait(final: FinalTurn | undefined, children: number, now: number): number | undefined {
+  if (!final?.completed) return undefined;
+  const live = liveWork(undefined, final, children, now);
+  if (live) return live;
+  const end = settled(final.lastAssistant, runningTasks(undefined, final, now));
+  return end.state === "working" ? end.background : undefined;
+}
+
 /** The live work a working pane's turn still waits on (`liveWork`), for the
  * stall clock, which reads it only once it runs out: a worker whose only
- * activity is an awaited background shell is waiting, not stalled. */
+ * activity is an awaited background shell is waiting, not stalled. Only for a
+ * turn not known to have ended: an ended one already carries its own count. */
 function liveReader(record: TurnRecord | undefined, source: Provider, session: string, readers: WorkerReaders): () => Promise<number | undefined> {
   return async () => {
     const [final, children] = await Promise.all([
       readers.finalTurn(source, session).catch(() => undefined),
       readers.children ? readers.children(source, session).catch(() => 0) : Promise.resolve(0),
     ]);
-    return liveWork(record, final, children, (readers.now ?? Date.now)());
+    const now = (readers.now ?? Date.now)();
+    return liveWork(record, final, children, now) ?? (record ? undefined : unrecordedWait(final, children, now));
   };
 }
 
@@ -390,9 +424,13 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       const seen = await fromTurn(own, own.session, status, target.source, readers, recovered);
       const full = targetSchema.safeParse({ ...target, session: seen.session });
       const prs = full.success && seen.state === "done" ? await workerPrs(full.data, own) : undefined;
+      // A turn that ended waiting on background work (a build in a queue) sits
+      // still for as long as that takes. The count that made it "working"
+      // answers the stall clock too, so the two cannot disagree.
+      const waits = seen.ended ? async () => seen.background : liveReader(own, target.source, own.session, readers);
       return { ...seen, ...(target.dispatch && requestedClose(target.dispatch, own) ? { closeSelf: true as const } : {}), ...(prs ? { prs } : {}), ...await unfinished(seen, own.stop?.cwd ?? paneDirectory(pane), readers, s, pane, prs, own.startedAt),
         ...await limitCheckout(seen, own.stop?.cwd ?? paneDirectory(pane), readers), ...(full.success && seen.state === "working"
-          ? await stallFields(full.data, { ...pane, agent_status: "working" }, liveReader(own, target.source, own.session, readers), readers) : {}) };
+          ? await stallFields(full.data, { ...pane, agent_status: "working" }, waits, readers) : {}) };
     }
     const state = (["working", "idle", "done", "blocked"] as const).find(value => value === status) ?? "unknown";
     if ((state !== "idle" && state !== "done") || !session) {
@@ -407,7 +445,7 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
     // all there is: a leftover shell alone does not hold it.
     const now = (readers.now ?? Date.now)();
     const end = turn?.completed ? settled(turn.lastAssistant, runningTasks(undefined, turn, now)) : undefined;
-    const live = turn?.completed ? liveWork(undefined, turn, children, now) ?? (end?.state === "working" ? end.background : undefined) : undefined;
+    const live = unrecordedWait(turn, children, now);
     if (live) {
       return { state: "working", session, completed: true, background: live, ended: true, ...(turn?.error ? { error: turn.error } : {}), ...replyFields(turn?.lastAssistant) };
     }
@@ -528,6 +566,12 @@ export function observe(receipt: Receipt, value: unknown, now: number, peers: re
   if (parsed.data.state === "closed") { receipt.closedAt = new Date(now).toISOString(); return true; }
   if (parsed.data.state === "gone" && receipt.brief === "launch" && !receipt.worker?.sawWorking && !receipt.returned
     && now - Date.parse(receipt.createdAt) < LAUNCH_GRACE_MS) return moved;
+  // Its finished turn was already returned: a pane that ends after that is a close, not news.
+  // Not with a private clone: a close deletes it at once, a gone worker's is kept for seven days.
+  const ownsClone = !!(receipt.idempotencyKey || receipt.cloneDir || receipt.agentTokenFile);
+  if (parsed.data.state === "gone" && !ownsClone && receipt.worker?.state === "done" && receipt.returned?.state === "done" && !receipt.returned.background) {
+    receipt.closedAt = new Date(now).toISOString(); return true;
+  }
   const asking = approvalObservation.safeParse(parsed.data.approval).success;
   const state = observeState(receipt, asking ? { ...parsed.data, state: "blocked" } : parsed.data, now, lastDraftTurn);
   return observeApproval(receipt, parsed.data.approval, now) || state || moved;
@@ -586,9 +630,10 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   const compat = seen.unfinished?.startsWith(WAIT_UNFINISHED_PREFIX) ? seen.unfinished.slice(WAIT_UNFINISHED_PREFIX.length) : undefined;
   const unfinishedReason = compat !== undefined ? undefined : seen.unfinished;
   // A turn that stopped mid-task needs a nudge, not a close: it returns as
-  // needs-you with the reason, never as done.
+  // needs-you with the reason, never as done. Background work still running
+  // explains an unfinished turn, but never answers a question for the owner.
   const question = seen.stalled && seen.questions ? seen.questions[0].title.slice(0, 200)
-    : failed || !seen.completed || seen.background ? undefined : (seen.reply ? ownerQuestion(seen.reply) : undefined) ?? unfinishedReason;
+    : failed || !seen.completed ? undefined : (seen.reply ? ownerQuestion(seen.reply) : undefined) ?? (seen.background ? undefined : unfinishedReason);
   // What the reply says the turn waits on: CI, background work or a queue —
   // not the owner, so it returns as waiting. An owner question beats it.
   const waitingFor = !failed && seen.completed && !question ? seen.waiting ?? compat : undefined;
@@ -631,6 +676,10 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   const repeatedDraft = !!draftSince && (sameTurn || turn === lastDraftTurn);
   // Keep a done return's PR evidence available to the conductor and integrator.
   const keepPrReturn = draftSince && returned?.state === "done" && returned.prs;
+  // Nor when a poll in between read the worker working: only its row follows.
+  // Without a Stop the reply alone names the turn, and the same words after
+  // more work are a new one.
+  const returnedTurn = sameTurn && !!seen.endedAt;
   const reread = finished(previous) && finished(next) && sameTurn;
   // Correct legacy waits in place so the same turn keeps its read and notice history.
   const legacyWait = next === "waiting" && sameTurn && returned?.state === "needs-you"
@@ -677,7 +726,7 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
     legacyWait.waitingOn = waitingOn(waitingFor!);
     legacyWait.waitingFor = waitingFor!.slice(0, 200);
     delete legacyWait.question;
-  } else if (next !== "working" && !sameWait && !repeatedDraft && !keepPrReturn) {
+  } else if (next !== "working" && !sameWait && !returnedTurn && !repeatedDraft && !keepPrReturn) {
     receipt.returned = { state: next, at, read: false,
       ...(next === "done" && seen.closeSelf ? { closeSelf: true } : {}),
       // A worker stopped by its usage limit keeps its last reply: the dispatch that continues it hands it over.

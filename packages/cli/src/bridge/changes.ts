@@ -87,7 +87,8 @@ function failureRoot(error: unknown): string | undefined {
 }
 /** `work`, but given up on (not stopped) when `signal` fires. */
 function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
+  // Nobody else may be listening when the abandoned work fails later.
+  if (signal.aborted) { work.catch(() => {}); return Promise.reject(signal.reason); }
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener("abort", abort, { once: true });

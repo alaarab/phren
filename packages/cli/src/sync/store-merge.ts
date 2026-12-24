@@ -4,7 +4,7 @@ import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
 import { conflictStrategy, resolveStoreConflicts } from "./conflict-resolve.js";
 import { gitOperationRecovery, inProgressGitOperation, storeAutoCommitBlocker } from "./git-state.js";
-import { appendSyncLog } from "./outcome.js";
+import { appendSyncLog, firstLine } from "./outcome.js";
 
 export interface GitResult { ok: boolean; output: string; error?: string; stderr?: string }
 export type RunStoreGit = (cwd: string, args: string[]) => Promise<GitResult>;
@@ -116,7 +116,7 @@ export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions
   const tracked = await git(cwd, ["rev-parse", "--verify", trackingRef]);
   if (!options.advertisedHead || !tracked.ok || tracked.output !== options.advertisedHead) {
     const fetched = await git(cwd, ["fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "--", remote, `${remoteRef}:${trackingRef}`]);
-    if (!fetched.ok) return { status: "error", detail: `Fetch failed: ${fetched.error || "unknown Git error"}`, committedLocalWrites };
+    if (!fetched.ok) return { status: "error", detail: `Fetch failed: ${firstLine(fetched.error, 400) || "unknown Git error"}`, committedLocalWrites };
   }
 
   const target = await git(cwd, ["rev-parse", "--verify", trackingRef]);

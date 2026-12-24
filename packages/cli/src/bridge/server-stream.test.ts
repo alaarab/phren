@@ -209,6 +209,22 @@ describe("status stream", () => {
 });
 
 describe("transcript stream requests", () => {
+  it.each([true, false])("logs a failed read as a fault only while the client is connected (disconnected: %s)", async disconnected => {
+    const h = harness(), client = new FakeClient();
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    try {
+      await open(h.streams, client, target, "/v1/transcripts");
+      let fail!: (error: Error) => void;
+      vi.mocked(validateTarget).mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }) as never);
+      await tickBy(500);
+      if (disconnected) client.close(1000);
+      fail(new DOMException("This operation was aborted", "AbortError"));
+      await tickBy(0);
+      if (disconnected) expect(warn).not.toHaveBeenCalled();
+      else expect(warn).toHaveBeenCalledWith("stream", "/v1/transcripts closed: Stream failed: This operation was aborted");
+    } finally { client.close(1000); warn.mockRestore(); }
+  });
+
   it("refuses a malformed history request with 1008 and stops the stream", async () => {
     const h = harness(), client = new FakeClient();
     await open(h.streams, client, target, "/v1/transcripts");
