@@ -205,8 +205,8 @@ export async function handleHookSessionStart() {
   // Loaded here, not at the top: link.js pulls in the Hook installer (~200 modules, ~120 ms) and this module is
   // also loaded by every prompt hook, which never runs doctor.
   const { runDoctor, repairMissingRepoLinks } = await import("../link/link.js");
-  // Ahead/behind counts mean the pull above had an upstream and fetched from it: doctor need not dial it again.
-  const remoteReachable = hasRemote && pull.ok && "counts" in pull && !!pull.counts;
+  // A skipped pull can still count local tracking refs without contacting the remote.
+  const remoteReachable = hasRemote && !skipped && pull.ok && "counts" in pull && !!pull.counts;
   const doctor = await runDoctor(phrenPath, false, false, undefined, { remoteReachable });
   if (doctor.checks.some(check => !check.ok && !check.name.includes(":global") && /^(symlink|skills-(manifest|commands|mirror)):/.test(check.name))) {
     try { repairMissingRepoLinks(phrenPath); }

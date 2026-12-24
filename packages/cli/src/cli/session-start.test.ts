@@ -156,7 +156,10 @@ describe("handleHookSessionStart", () => {
     vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown) => { written.push(String(chunk)); return true; });
     try {
       const { handleHookSessionStart } = await importSessionStart();
+      vi.spyOn(await import("../sync/outcome.js"), "aheadBehind").mockResolvedValue({ ahead: 0, behind: 0 });
+      const doctor = vi.spyOn(await import("../link/doctor.js"), "runDoctor");
       await handleHookSessionStart();
+      expect(doctor).toHaveBeenCalledWith(phrenDir, false, false, undefined, { remoteReachable: false });
     } finally { vi.unstubAllEnvs(); }
 
     expect(written.join("")).not.toContain("did not sync");
