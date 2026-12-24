@@ -89,6 +89,24 @@ describe("a turn that ended mid-task", () => {
   });
 
   it.each([
+    ["The build is queued. I'm now waiting for the build slot.", "I'm now waiting for the build slot."],
+    ["Pushed. I am now awaiting for the second run.", "I am now awaiting for the second run."],
+    ["The second agent will message me when it is done. Then I'll test.", "The second agent will message me when it is done."],
+    ["R2 will message me when it is done. Then I'll test.", "R2 will message me when it is done."],
+  ])("reads a wait, not a step it stopped before: %s", async (reply, waiting) => {
+    expect(await unfinishedTurn({ reply })).toEqual({ waiting });
+  });
+
+  it.each([
+    ["The build is done. Then I'll test.", "Then I'll test."],
+    ["R2 will message me when it is done. I'll test the parser.", "I'll test the parser."],
+    ["R2 will message me when it is done. Then I'll test. Let me install dependencies.", "Let me install dependencies."],
+    ["I'm now rebuilding the index.", "I'm now rebuilding the index."],
+  ])("still reads a worker that stopped mid-task: %s", async (reply, step) => {
+    expect(await unfinishedTurn({ reply })).toEqual({ unfinished: `Stopped mid-task: ${step}` });
+  });
+
+  it.each([
     ["Now waiting on CI.", "ci"],
     ["Waiting on CI for #940.", "ci"],
     ["Let's merge once CI is green.", "ci"],
