@@ -340,6 +340,36 @@ describe("the worker's Hook answering from turn events", () => {
     now += 300_000; expect(await poll()).toMatchObject({ state: "working", stalled: true });
   });
 
+  it("never reports a lead stalled while the build its reply waits for sits in a queue", async () => {
+    // Two leads, 2026-12-23 and 12-24: the turn ended with a queued build in the
+    // background. The transcript does not list it as awaited, the reply does.
+    const detector = new StallDetector({ now: () => now, threshold: () => 300_000, screen: async () => "1 shell still running", transcript: async () => "same" });
+    const watched = (): WorkerReaders => ({ ...readers(), stall: (seen, pane, live) => detector.observe(seen, pane, live) });
+    const poll = async () => (await workerStates({ targets: [target] }, watched())).workers[0];
+    const reply = "Merged and pushed.\n\nI'll review the branch once the build is done.";
+    status = "working";
+    record = turn(["UserPromptSubmit"], ["Stop", { background: 1, reply }]);
+    final = { completed: true, background: 1, lastAssistant: reply };
+    const value = receipt();
+    for (let minute = 0; minute <= 60; minute += 1) {
+      const seen = await poll();
+      expect(seen).toEqual({ state: "working", session, hook: true, background: 1, ended: true });
+      observe(value, seen, now);
+      now += 60_000;
+    }
+    expect(value.returned).toBeUndefined();
+    expect(value.worker).toMatchObject({ state: "working", waitingOn: "background" });
+    // The same wait without a Stop record.
+    record = undefined;
+    for (let minute = 0; minute <= 15; minute += 1) {
+      expect(await poll()).not.toHaveProperty("stalled");
+      now += 60_000;
+    }
+    // A turn still under way that stands still is a stall as before.
+    record = turn(["UserPromptSubmit"]); final = { completed: false };
+    now += 300_000; expect(await poll()).toMatchObject({ state: "working", stalled: true });
+  });
+
   // A long worker summary is cut to 4000 bytes from its start, which dropped
   // the closing "Let me…" / "waiting on CI" line the check reads, so the
   // turn returned done.

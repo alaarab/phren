@@ -274,16 +274,28 @@ async function fromTurn(record: TurnRecord, session: string, status: string, sou
     ...(phase.reply ? replyFields(phase.reply, phase.truncated) : replyFields(final?.lastAssistant)) }, text);
 }
 
+/** What a finished turn with no Stop record still waits on: its live work, else
+ * the running tasks its reply says it waits for (`settled`). */
+function unrecordedWait(final: FinalTurn | undefined, children: number, now: number): number | undefined {
+  if (!final?.completed) return undefined;
+  const live = liveWork(undefined, final, children, now);
+  if (live) return live;
+  const end = settled(final.lastAssistant, runningTasks(undefined, final, now));
+  return end.state === "working" ? end.background : undefined;
+}
+
 /** The live work a working pane's turn still waits on (`liveWork`), for the
  * stall clock, which reads it only once it runs out: a worker whose only
- * activity is an awaited background shell is waiting, not stalled. */
+ * activity is an awaited background shell is waiting, not stalled. Only for a
+ * turn not known to have ended: an ended one already carries its own count. */
 function liveReader(record: TurnRecord | undefined, source: Provider, session: string, readers: WorkerReaders): () => Promise<number | undefined> {
   return async () => {
     const [final, children] = await Promise.all([
       readers.finalTurn(source, session).catch(() => undefined),
       readers.children ? readers.children(source, session).catch(() => 0) : Promise.resolve(0),
     ]);
-    return liveWork(record, final, children, (readers.now ?? Date.now)());
+    const now = (readers.now ?? Date.now)();
+    return liveWork(record, final, children, now) ?? (record ? undefined : unrecordedWait(final, children, now));
   };
 }
 
@@ -390,9 +402,13 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       const seen = await fromTurn(own, own.session, status, target.source, readers, recovered);
       const full = targetSchema.safeParse({ ...target, session: seen.session });
       const prs = full.success && seen.state === "done" ? await workerPrs(full.data, own) : undefined;
+      // A turn that ended waiting on background work (a build in a queue) sits
+      // still for as long as that takes. The count that made it "working"
+      // answers the stall clock too, so the two cannot disagree.
+      const waits = seen.ended ? async () => seen.background : liveReader(own, target.source, own.session, readers);
       return { ...seen, ...(target.dispatch && requestedClose(target.dispatch, own) ? { closeSelf: true as const } : {}), ...(prs ? { prs } : {}), ...await unfinished(seen, own.stop?.cwd ?? paneDirectory(pane), readers, s, pane, prs, own.startedAt),
         ...await limitCheckout(seen, own.stop?.cwd ?? paneDirectory(pane), readers), ...(full.success && seen.state === "working"
-          ? await stallFields(full.data, { ...pane, agent_status: "working" }, liveReader(own, target.source, own.session, readers), readers) : {}) };
+          ? await stallFields(full.data, { ...pane, agent_status: "working" }, waits, readers) : {}) };
     }
     const state = (["working", "idle", "done", "blocked"] as const).find(value => value === status) ?? "unknown";
     if ((state !== "idle" && state !== "done") || !session) {
@@ -407,7 +423,7 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
     // all there is: a leftover shell alone does not hold it.
     const now = (readers.now ?? Date.now)();
     const end = turn?.completed ? settled(turn.lastAssistant, runningTasks(undefined, turn, now)) : undefined;
-    const live = turn?.completed ? liveWork(undefined, turn, children, now) ?? (end?.state === "working" ? end.background : undefined) : undefined;
+    const live = unrecordedWait(turn, children, now);
     if (live) {
       return { state: "working", session, completed: true, background: live, ended: true, ...(turn?.error ? { error: turn.error } : {}), ...replyFields(turn?.lastAssistant) };
     }

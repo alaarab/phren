@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A dispatched lead that ended its turn waiting for background work, such as a build in a queue, is no longer reported as stalled every few minutes.
 - The coding agent no longer reports a syntax error in a valid TypeScript file with an `enum` or namespace on older Node versions such as 23.5.
 - A hand-off to a busy session no longer fails after 15 minutes. It waits as long as the session lives, up to 12 hours, and a working Claude session gets it in its own message queue at once.
 - The notice of a failed hand-off names the session and the message's first line. A delivered hand-off no longer starts a turn in the sender's chat; `hand_off` with `status: true` still answers it.
