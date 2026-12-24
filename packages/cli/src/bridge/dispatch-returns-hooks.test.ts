@@ -195,6 +195,17 @@ describe("the transcript's own record of a turn", () => {
     }
   });
 
+  it("says when a Claude turn ended", () => {
+    const ended = (timestamp: string) => line({ type: "assistant", timestamp, message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "Done." }] } });
+    const lines = [line({ type: "user", message: { role: "user", content: "Go" } }), ended("2026-09-29T09:01:00.000Z")];
+    expect(finalTurnFromLines(lines, "claude").completedAt).toBe(Date.parse("2026-09-29T09:01:00.000Z"));
+    expect(finalTurnFromLines([...lines, ended("2026-09-29T09:05:00.000Z")], "claude").completedAt).toBe(Date.parse("2026-09-29T09:05:00.000Z"));
+    // A usage limit ends it too, so a woken worker it stops still returns failed.
+    const limit = line({ type: "assistant", timestamp: "2026-09-29T09:06:00.000Z", isApiErrorMessage: true, error: "rate_limit",
+      message: { role: "assistant", content: [{ type: "text", text: "You've hit your session limit · resets 3pm" }] } });
+    expect(finalTurnFromLines([...lines, limit], "claude")).toMatchObject({ completed: true, completedAt: Date.parse("2026-09-29T09:06:00.000Z"), error: expect.stringContaining("session limit") });
+  });
+
   it("marks a turn the owner interrupted, in Claude and in Codex", () => {
     const claude = [line({ type: "user", message: { role: "user", content: "Go" } }),
       line({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } })];
@@ -269,6 +280,65 @@ describe("the worker's Hook answering from turn events", () => {
     expect(done).toEqual({ state: "done", session, hook: true, completed: true, endedAt: expect.any(String), stopSeq: record!.stop!.seq, reply: "Suite started." });
     observe(value, done, now);
     expect(noticeLine([value])).toContain("parser checks done (after 2 background tasks finished), Suite started.");
+  });
+
+  // The most common wrong return: a finished task woke the worker, and its old
+  // reply went back while it was already working on the result.
+  describe("woken by a finished background task", () => {
+    const wake = (input: "notification" | "internal" = "notification") => { record = nextTurn(record, event("UserPromptSubmit", { at: now, input })); };
+    beforeEach(() => {
+      record = turn(["UserPromptSubmit"], ["Stop", { background: 1, reply: "Suite started." }]);
+      now += 60_000;
+      final = { completed: true, completedAt: now - 60_000, lastAssistant: "Suite started.", finishedTasks: [new Date(now).toISOString()] };
+    });
+
+    it("is working until that turn's own Stop, then returns its reply", async () => {
+      wake();
+      now += 45_000;
+      const value = receipt();
+      expect(await ask()).toEqual({ state: "working", session, hook: true });
+      observe(value, await ask(), now);
+      expect(value.returned).toBeUndefined();
+      status = "working";
+      expect(await ask()).toEqual({ state: "working", session, hook: true });
+      record = nextTurn(record, event("Stop", { at: now, background: 0, reply: "Suite passed." }));
+      status = "idle"; final = { completed: true, lastAssistant: "Suite passed." };
+      observe(value, await ask(), now);
+      expect(value.returned).toMatchObject({ state: "done", reply: "Suite passed." });
+    });
+
+    it("returns the turn the transcript shows finished when its Stop never came", async () => {
+      wake("internal");
+      const ended = now + 20_000;
+      final = { completed: true, completedAt: ended, lastAssistant: "Suite passed.", finishedTasks: final!.finishedTasks };
+      // Its Stop may still be on the way.
+      now = ended + 29_999;
+      expect(await ask()).toEqual({ state: "working", session, hook: true });
+      now += 1;
+      const seen = await ask();
+      expect(seen).toEqual({ state: "done", session, hook: true, completed: true, endedAt: new Date(ended).toISOString(), reply: "Suite passed." });
+      // A shell that turn started is waited on.
+      final = { ...final, background: 1, awaited: 1 };
+      expect(await ask()).toEqual({ state: "working", session, hook: true, background: 1, ended: true });
+      // The owner stopping it sends no Stop either.
+      final = { completed: false, interrupted: true };
+      expect(await ask()).toMatchObject({ state: "done", interrupted: true });
+    });
+
+    it("stops waiting on an idle pane whose wake never became a turn", async () => {
+      wake();
+      now += BACKGROUND_WAIT_MS - 1;
+      expect(await ask()).toEqual({ state: "working", session, hook: true });
+      now += 1;
+      expect(await ask()).toMatchObject({ state: "done", completed: true, reply: "Suite started." });
+    });
+
+    it("does not count a notification taken before the Stop, or a background Stop, as a new turn", async () => {
+      record = turn(["UserPromptSubmit"], ["UserPromptSubmit", { input: "notification" }], ["Stop", { reply: "Suite passed." }]);
+      expect(await ask()).toMatchObject({ state: "done", reply: "Suite passed." });
+      record = nextTurn(record, event("Stop", { at: now, notificationStop: true }));
+      expect(await ask()).toMatchObject({ state: "done", reply: "Suite passed." });
+    });
   });
 
   it("reads awaited background work from the transcript when the Stop said nothing about it", async () => {

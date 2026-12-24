@@ -871,6 +871,11 @@ into its per-process status file. From that record:
   `waited` and the notice reads "done (after 7 background tasks finished)". Older Claude Code builds
   leave the count out of Stop; the Hook then counts background tasks the
   transcript started and did not end.
+- automatic input after the Stop, such as a finished task's notification,
+  starts a turn of its own: the worker is `working` until that turn's Stop, and
+  its reply is the one returned. If that Stop never comes, an idle pane's
+  transcript decides 30 seconds after it shows the turn finished; an idle pane
+  that shows none for two hours returns its earlier reply.
 - a conversation with no prompt yet has not taken its brief and stays
   `working`.
 

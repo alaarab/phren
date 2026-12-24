@@ -66,6 +66,9 @@ export const DRAFT_REASON = "stopped with unsent text in its input box";
  * server the worker left running. It is then reported done with the count
  * still running. */
 export const BACKGROUND_WAIT_MS = 2 * 60 * 60 * 1000;
+/** How long a turn the transcript shows finished waits for its Stop, when a
+ * background task's notification started it, before the transcript decides. */
+export const WOKEN_STOP_GRACE_MS = 30_000;
 /** How long a worker may sit waiting on a command it is running (a build, a
  * render, a timer) before that wait earns a return and a notice. Under it the
  * worker is shown waiting on its row, with no return, so the owner is not
@@ -232,34 +235,50 @@ function settled(reply: string | undefined, running: number): Pick<WorkerObserva
   return { state: "done", ...(running ? { background: running } : {}) };
 }
 
+/** When automatic input (a finished background task, a teammate's message)
+ * reached the agent after its last Stop: Claude starts a turn on it, which is
+ * no new prompt (`turnPhase` still says ended) but whose Stop is the one that
+ * counts. Undefined when that turn has stopped, or for a background Stop. */
+function wokenAt({ stop, notification }: TurnRecord): number | undefined {
+  return stop && notification && notification.seq > stop.seq && notification.reason?.startsWith("input:") ? Date.parse(notification.at) : undefined;
+}
+
 /** A worker's state from its own turn events. Done means a Stop arrived after
  * the last submitted prompt with no live work left (see `liveWork`: awaited
  * shells plus running children, never a leftover idle shell, and `settled`); a
  * prompt with no Stop is still working, unless the pane is idle and the
  * transcript shows the owner interrupted it (no Stop comes then) or a
- * finished turn whose Stop the Hook never received. */
+ * finished turn whose Stop the Hook never received. A turn that a finished
+ * background task started (`wokenAt`) is read the same way, except that an
+ * idle pane showing no such turn for BACKGROUND_WAIT_MS never started one. */
 async function fromTurn(record: TurnRecord, session: string, status: string, source: Provider, readers: WorkerReaders, recovered?: FinalTurn): Promise<WorkerObservation> {
   const base = { session, hook: true as const };
   if (status === "blocked") return { state: "blocked", ...base };
   const phase = turnPhase(record);
   if (phase.phase === "unprompted") return { state: "idle", ...base, completed: false };
   const idle = status === "idle" || status === "done";
-  if (phase.phase === "working" && !idle) return { state: "working", ...base };
   const now = (readers.now ?? Date.now)();
+  const wake = phase.phase === "ended" ? wokenAt(record) : undefined;
+  const woken = wake !== undefined && !(idle && now - wake >= BACKGROUND_WAIT_MS);
+  if ((phase.phase === "working" || woken) && !idle) return { state: "working", ...base };
   const [final, children] = await Promise.all([
     recovered ?? readers.finalTurn(source, session).catch(() => undefined),
     readers.children ? readers.children(source, session).catch(() => 0) : Promise.resolve(0),
   ]);
-  if (phase.phase === "working") {
+  if (phase.phase === "working" || woken) {
     if (final?.interrupted) return { state: "done", ...base, completed: true, interrupted: true };
     if (!final?.completed) return { state: "working", ...base };
-    const live = liveWork(record, final, children, now);
+    // Until the woken turn ends, the transcript's last end is the old turn's.
+    if (woken && !(final.completedAt && final.completedAt > wake && now - final.completedAt >= WOKEN_STOP_GRACE_MS)) return { state: "working", ...base };
+    // The old Stop says nothing about what the woken turn left running.
+    const stopped = woken ? undefined : record;
+    const live = liveWork(stopped, final, children, now);
     if (live) return { state: "working", ...base, background: live, ended: true };
-    const end = settled(final.lastAssistant, runningTasks(record, final, now));
+    const end = settled(final.lastAssistant, runningTasks(stopped, final, now));
     if (end.state === "working") return { ...end, ...base, ended: true };
-    // A recovered Codex task_complete has no Stop. Bind it to the prompt
-    // and transcript timestamp so identical replies on later turns cannot match.
-    const completion = source === "codex" && final.completedAt && !final.screenOnly
+    // A recovered Codex task_complete or woken turn has no Stop. Bind it to the
+    // transcript timestamp so identical replies on later turns cannot match.
+    const completion = (source === "codex" || woken) && final.completedAt && !final.screenOnly
       ? { endedAt: new Date(final.completedAt).toISOString() } : {};
     return withClosing({ ...end, ...base, ...completion, completed: true, ...(final.error ? { error: final.error } : {}), ...replyFields(final.lastAssistant) }, final.lastAssistant);
   }

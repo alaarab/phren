@@ -63,7 +63,8 @@ export interface StartupWatchEnv {
   finalTurn?: (source: ScheduleHarness, sessionId: string | undefined) => Promise<FinalTurn | undefined>;
 }
 
-/** `error`: the harness ended the turn on an error (Codex's usage limit) instead of a reply.
+/** `completedAt`: when the turn ended (Claude and Codex), by the transcript.
+ * `error`: the harness ended the turn on an error (Codex's usage limit) instead of a reply.
  * `interrupted`: the owner stopped the last turn (Claude's "[Request interrupted by user]",
  * Codex's turn_aborted); the harness sends no Stop for it.
  * `background`: Claude Code background tasks (shells, subagents, monitors) started in
@@ -248,14 +249,14 @@ export function finalTurnFromLines(lines: readonly string[], source: ScheduleHar
     if (userTurn) { completed = false; lastAssistant = undefined; error = undefined; interrupted = false; copilotFinal = false; continue; }
     // The limit ends the turn; its own text is the error, not the worker's last reply.
     const limit = source === "claude" ? claudeUsageLimit(raw) : undefined;
-    if (limit) { completed = true; interrupted = false; error = limit; continue; }
+    if (limit) { completed = true; completedAt = Date.parse(String(raw.timestamp)); interrupted = false; error = limit; continue; }
     const text = publicAssistant(raw, source);
     if (text) { lastAssistant = text; completed = false; interrupted = false; error = undefined; }
     if (source === "copilot" && raw.type === "assistant.message" && !raw.agentId) copilotFinal = object(raw.data).phase === "final_answer";
     // Claude's turn_duration after its limit row keeps that error.
     if (turnEnded(raw, source, copilotFinal)) {
+      if (source === "codex" || source === "claude") completedAt = Date.parse(String(raw.timestamp));
       if (source === "codex") {
-        completedAt = Date.parse(String(raw.timestamp));
         if (typeof payload.last_agent_message === "string" && payload.last_agent_message.trim()) lastAssistant = payload.last_agent_message.trim();
       }
       completed = true; interrupted = false; error = turnError(raw, source) ?? (source === "claude" ? error : undefined); copilotFinal = false; }
