@@ -12,7 +12,7 @@ const states = new Map<string, State>();
 
 /** Reconcile synchronous Claude questions from the conversation's own records.
  * Async Codex questions have a different lifetime and never enter this path. */
-export async function claudeQuestionResolutions(file: string, boundary?: number, signal?: AbortSignal): Promise<QuestionResolutions> {
+export async function claudeQuestionResolutions(file: string, boundary?: number, signal?: AbortSignal): Promise<QuestionResolutions & Pick<State, "pending">> {
   return withTranscriptIndex(file, async (handle, index) => {
     const cached = states.get(file);
     const current = cached?.revision === index.revision && cached.lines <= index.lines ? cached : undefined;
@@ -65,6 +65,13 @@ export async function claudeQuestionResolutions(file: string, boundary?: number,
     while (states.size > 32) states.delete(states.keys().next().value!);
     return state;
   }, signal);
+}
+
+/** Whether the conversation has left question `id`: it was resolved, or another one waits now.
+ * The same words asked again draw the same dialog, so only the id tells the two apart. */
+export async function claudeQuestionLeft(file: string, id: string): Promise<boolean> {
+  const { resolved, pending } = await claudeQuestionResolutions(file);
+  return resolved.has(id) || (pending.size > 0 && !pending.has(id));
 }
 
 /** An explicit resolution, never an invented answer. Keep it with the original

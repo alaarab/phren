@@ -10,6 +10,7 @@ import { TURN_ENDED_WITHOUT_IT, type DeliveryOutcome } from "./prompt-deliveries
 import { screenDialog } from "./pane-status.js";
 import { claudeInputMatches, claudeSubagentView } from "./claude-suggestion.js";
 import type { DialogAnswer, DialogQuestion } from "./claude-question-dialog.js";
+import { claudeQuestionLeft } from "./claude-question-lifecycle.js";
 import { gitBranches, gitDiscard, gitLog, gitPulls, gitShow, gitStage, gitStatus, gitTree, gitUnstage } from "./git.js";
 import { fanoutWorktrees } from "./fanouts.js";
 import { gitWorktrees, resolveWorktree, type WorktreeWorker } from "./git-worktrees.js";
@@ -934,6 +935,11 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       // phone names the questions it shows, and the Hook answers only a
       // pane that is drawing exactly those.
       const { questions, answers } = claudeQuestionAnswer(data);
+      // A phone that does not know the call's id sends a fixed name, which says nothing.
+      if (typeof data.toolUseId === "string" && data.toolUseId.startsWith("toolu_")) {
+        const left = await targetTranscriptPath(target).then(file => claudeQuestionLeft(file, data.toolUseId as string)).catch(() => false);
+        if (left) throw new BridgeError(409, "Claude has moved on from this question. Nothing was sent; check what it asks now.", { code: "question-not-shown" });
+      }
       await agentHooks.answerClaudeQuestions(target, questions, answers);
     } else if (target.source === "opencode") {
       // A served OpenCode pane's question, answered over its own API.

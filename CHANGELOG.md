@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- An answer sent from the phone to a question Claude has already left is refused, also when Claude asks the same words again. Nothing is typed. The phone names the question by its `toolUseId` on `POST /v1/questions/answer`.
+
 ## [0.4.8] - 2026-12-24
 
 ### Added
