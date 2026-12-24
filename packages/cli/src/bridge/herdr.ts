@@ -614,9 +614,9 @@ function identifyStartingBinding(key: string, session: string): void {
 }
 /** Bind first-send permission to the actual terminal/process, never a cwd or
  * a guessed conversation. Tokens expire naturally when the Hook/process restarts. */
-export async function paneChatState(server: string, pane: Json, options: { tokenWhenIdentified?: boolean } = {}): Promise<Json> {
+export async function paneChatState(server: string, pane: Json, options: { tokenWhenIdentified?: boolean; fresh?: boolean } = {}): Promise<Json> {
   if (!provider.safeParse(pane.agent).success) return {};
-  const identity = await resolveIdentity(server, pane, false);
+  const identity = await resolveIdentity(server, pane, options.fresh ?? false);
   const sessionId = identity.sessionId;
   const watch = paneBrowserWatch(server, pane, sessionId, identity.pids?.[0] ?? (typeof pane.agent_pid === "number" ? pane.agent_pid : undefined));
   const key = startingPaneKey(server, pane);
@@ -697,8 +697,7 @@ export async function validateStartingTarget(target: StartingTarget): Promise<Js
   const pane = findPane(s, target);
   if (!pane) throw new BridgeError(409, "This agent pane changed. Reopen the chat.");
   // Force fresh process/log evidence before a mutation.
-  await paneIdentity(target.server, pane, true);
-  const state = await paneChatState(target.server, pane);
+  const state = await paneChatState(target.server, pane, { fresh: true });
   const binding = startingBindings.get(startingPaneKey(target.server, pane));
   // Only a token issued while proven new may follow its first identified
   // conversation, for one minute. Tokens read from mature/ambiguous panes
