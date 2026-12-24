@@ -237,6 +237,31 @@ describe("recording transitions", () => {
     expect(value.worker!.state).toBe("gone");
   });
 
+  it("closes a finished worker whose pane ended later, and still reports one that had work left", () => {
+    const value = receipt();
+    observe(value, { state: "working" }, 1000);
+    observe(value, { state: "done", completed: true, reply: "Merged." }, 2000);
+    value.returned!.read = true;
+    expect(observe(value, { state: "gone" }, 3000)).toBe(true);
+    expect(value).toMatchObject({ closedAt: new Date(3000).toISOString(), returned: { state: "done", read: true, reply: "Merged." } });
+    const busy = receipt();
+    observe(busy, { state: "done", completed: true, reply: "Merged.", background: 1 }, 2000);
+    observe(busy, { state: "gone" }, 3000);
+    expect(busy.returned).toMatchObject({ state: "gone", read: false });
+    // Closing would delete its clone, unpushed commits included.
+    const cloned = receipt({ cloneDir: "/tmp/clone" });
+    observe(cloned, { state: "done", completed: true, reply: "Merged." }, 2000);
+    observe(cloned, { state: "gone" }, 3000);
+    expect(cloned.closedAt).toBeUndefined();
+    expect(cloned.returned).toMatchObject({ state: "gone" });
+    // It had taken more work.
+    const again = receipt();
+    observe(again, { state: "done", completed: true, reply: "Merged." }, 2000);
+    observe(again, { state: "working" }, 2500);
+    observe(again, { state: "gone" }, 3000);
+    expect(again.returned).toMatchObject({ state: "gone", read: false });
+  });
+
   it("waits for an idle worker that never started, however long, and upgrades a starting target", () => {
     const starting = { server: "default", workspace: "w1P", tab: "w1P:t2", pane: "w1P:p2", source: "claude" as const, starting: true as const, startingToken: "a".repeat(64) };
     const value = receipt({ target: starting, createdAt: new Date(0).toISOString() });

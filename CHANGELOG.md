@@ -15,6 +15,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - A worker's question for you comes back as "needs you" even while background work it started still runs, instead of as done.
 - A worker that a finished background task has set to work again is no longer reported done with its previous reply. Its return waits for the new one.
 - One finished turn is returned once, also when the worker was seen working in between.
+- A worker that returned done and whose pane ends later is closed quietly instead of being reported gone.
 - A lead that got a return or hand-off notice while its build runs is no longer reported done before the build ends.
 - A worker that ends with "I'm now waiting for…", or says what it does after such a wait, is shown waiting instead of needing you.
 - The coding agent no longer reports a syntax error in a valid TypeScript file with an `enum` or namespace on older Node versions such as 23.5.
