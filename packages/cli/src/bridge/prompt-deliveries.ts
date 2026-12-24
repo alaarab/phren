@@ -132,10 +132,17 @@ export class PromptDeliveries {
   private hookPanes = new Set<string>();
   /** When each pane (server, pane, agent) last sent a Stop since the Hook started. */
   private lastStop = new Map<string, number>();
+  // A locally started Claude turn has no delivery record to claim its prompt id.
+  private claudeTurns = new Map<string, { id: string; hash: string }>();
   private paneKey(target: Pick<Target, "server" | "pane" | "source">) { return [target.server, target.pane, target.source].join("|"); }
   private static open(record: Record) { return record.state === "typed" || record.state === "queued"; }
   /** Open, or failed with its own hook's claim still waiting for its row (a late delivery). */
-  private static claimable(record: Record) { return PromptDeliveries.open(record) || (record.state === "failed" && !!record.hookClaim); }
+  private claimable(record: Record) {
+    return record.queueEnd !== "returned" && (PromptDeliveries.open(record) || (record.state === "failed" && !!record.hookClaim && !this.expiredFailure(record)));
+  }
+  private expiredFailure(record: Record) {
+    return record.state === "failed" && (record.settledAt ?? record.at) < (this.lastStop.get(this.paneKey(record)) ?? -Infinity);
+  }
 
   /** The queue bindings last read from each Claude conversation, and the transcript revision they describe. */
   private queueCache = new Map<string, { signature: string; size: number; mtimeMs: number; bindings: Map<number, string> }>();
@@ -153,8 +160,8 @@ export class PromptDeliveries {
     private landed: (record: { source: Provider; session: string; hash: string; at: number }) => Promise<TranscriptEntry[]> = transcriptEntries,
     size?: (record: { source: Provider; session: string }) => Promise<number | undefined>,
     lineOf?: (record: { source: Provider; session: string }, offset: number, uuid?: string) => Promise<number | undefined>) {
-    // A store reading other transcripts than the agents' own has no sizes or lines for them.
-    this.size = size ?? (landed === transcriptEntries ? transcriptSize : async () => undefined);
+    // Custom Claude readers without a size report offsets relative to the start of their supplied rows.
+    this.size = size ?? (landed === transcriptEntries ? transcriptSize : async record => record.source === "claude" ? 0 : undefined);
     this.lineOf = lineOf ?? (landed === transcriptEntries ? transcriptLine : async () => undefined);
     if (!file) return;
     try {
@@ -269,7 +276,7 @@ export class PromptDeliveries {
     this.records.push(record);
     this.save();
     // Started before the caller types the message (a stat, against typing, then the agent's own write), so
-    // the row it makes lands past the cursor; a row stamped after registration counts too (`codexRowIsOwn`).
+    // the row it makes lands past the cursor; a row stamped after registration counts too (`rowIsOwn`).
     if (record.source === "codex" || record.source === "claude") {
       // The cursor is this conversation's size before anything is typed. A queued row (an
       // enqueue, or a removal whose enqueue scrolled out of the tail) must start at or past
@@ -409,7 +416,7 @@ export class PromptDeliveries {
     const key = `${this.paneKey(target)}\0${target.session}\0${file}`, before = signature();
     const cached = this.queueCache.get(key);
     if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs && cached.signature === before) return cached.bindings;
-    const open = this.records.filter(record => this.samePane(record, target) && record.session === target.session && PromptDeliveries.claimable(record));
+    const open = this.records.filter(record => this.samePane(record, target) && record.session === target.session && this.claimable(record));
     const bindings = new Map<number, string>();
     // Each stretch is replayed alone: across a gap, the head of Claude's queue is not known.
     for (const rows of await claudeQueueRows(file, open.map(record => record.cursor))) {
@@ -517,7 +524,7 @@ export class PromptDeliveries {
         if (raw.operation === "enqueue") {
           if (bindings.has(offset)) continue;
           const at = Date.parse(String(raw.timestamp ?? "")), rowAt = Number.isFinite(at) ? at : undefined;
-          const record = relevant.filter(candidate => candidate.id && candidate.hash === hash && candidate.queueOffset === undefined
+          const record = relevant.filter(candidate => candidate.id && !this.expiredFailure(candidate) && candidate.hash === hash && candidate.queueOffset === undefined
             && candidate.cursor !== undefined && offset >= candidate.cursor
             && (!candidate.entryHook || candidate.entry === undefined || candidate.entry > offset)
             && (rowAt === undefined || candidate.at <= rowAt + ENTRY_SLACK_MS)
@@ -553,7 +560,7 @@ export class PromptDeliveries {
       const at = Date.parse(String(raw.timestamp ?? "")), rowAt = Number.isFinite(at) ? at : undefined;
       // A submitted turn replaces the enqueue only when it follows it, and never when another
       // message already landed as that row. The delivery's own landed reference wins.
-      const record = relevant.filter(candidate => candidate.id && candidate.hash === hash && candidate.queueOffset !== undefined
+      const record = relevant.filter(candidate => candidate.id && !this.expiredFailure(candidate) && candidate.hash === hash && candidate.queueOffset !== undefined
         && canReplace(candidate, offset) && candidate.queueUserOffset === undefined && (candidate.cursor === undefined || offset >= candidate.cursor)
         && offset > candidate.queueOffset
         && (!candidate.entryHook || candidate.entry === undefined || candidate.entry === offset)
@@ -573,21 +580,32 @@ export class PromptDeliveries {
    * conversation change, and the conversation now in the pane is where it
    * went. A Claude callback shares the claim with the transcript read. */
   async submitted(target: Target, prompt: string, promptEntryId?: string): Promise<void> {
-    await this.refreshClaudeQueue(target);
     const hash = promptHash(prompt);
+    let queued = false;
+    if (target.source === "claude" && promptEntryId) {
+      const key = `${this.paneKey(target)}\0${target.session}`;
+      const turn = this.claudeTurns.get(key);
+      // Keep the running turn's words even across repeated callbacks for the queued input.
+      if (turn?.id === promptEntryId) queued = turn.hash !== hash;
+      else {
+        this.claudeTurns.delete(key);
+        this.claudeTurns.set(key, { id: promptEntryId, hash });
+        if (this.claudeTurns.size > MAX_RECORDS) this.claudeTurns.delete(this.claudeTurns.keys().next().value!);
+      }
+    }
+    await this.refreshClaudeQueue(target);
     const scope = { ...target, hash };
     this.hookPanes.add(this.paneKey(target));
     // A failed message stays matchable for a late take only until the pane's next Stop: a turn that ended
     // without it means a later identical prompt is a new one.
-    const stop = this.lastStop.get(this.paneKey(target)) ?? -Infinity;
     // Identical callbacks arriving in reverse order can name each other's rows.
     const pick = () => {
       const open = this.records.filter(record => record.hash === hash && this.sameDestination(record, target) && record.state !== "delivered" && record.entry === undefined && record.queueEnd !== "returned"
-        && (record.state !== "failed" || (record.settledAt ?? record.at) >= stop));
+        && !this.expiredFailure(record));
       return open.find(entry => entry.session === target.session) ?? open[0];
     };
     let record = pick();
-    if (promptEntryId && this.claudeClaimed(scope, { promptEntryId })) {
+    if (promptEntryId && (queued || this.claudeClaimed(scope, { promptEntryId }))) {
       // Claude runs the hook of a message typed mid-turn as it queues it, naming the turn still running: an id other
       // words claimed is that turn's, not a replay. The message is not taken yet; its row settles it.
       if (record?.session === target.session && !this.claudeClaimed(scope, { promptEntryId }, undefined, true)) record.hookClaim = true;
@@ -723,12 +741,14 @@ export class PromptDeliveries {
    * messages the oldest take the entries. `pass` carries the entries still unclaimed within one observe. */
   private async taken(record: Record, pass: Map<string, TranscriptEntry[]>, working = false): Promise<boolean> {
     if (record.source !== "claude") return this.takenCodex(record);
+    if (!this.claimable(record)) return false;
+    await this.cursors.get(record);
     await this.refreshClaudeQueue(record);
     if (record.queueEnd === "returned") return false;
     // Still in Claude's queue: only the rows that take it out can settle it.
     if (record.queueOffset !== undefined && record.queueRemoveOffset === undefined && record.queueUserOffset === undefined) return false;
     const same = (other: Record) => other.hash === record.hash && this.samePane(other, record) && other.session === record.session;
-    const open = this.records.filter(other => same(other) && other.queueEnd !== "returned" && PromptDeliveries.claimable(other)).sort((a, b) => a.at - b.at);
+    const open = this.records.filter(other => same(other) && this.claimable(other)).sort((a, b) => a.at - b.at);
     if (open[0] !== record && record.queueOffset === undefined && record.queueRemoveOffset === undefined) return false;
     const key = [record.hash, record.server, record.pane, record.session, working].join("|");
     let free = pass.get(key);
@@ -749,27 +769,28 @@ export class PromptDeliveries {
         this.claim(other, row, true); claimedRows = true;
       }
       if (claimedRows) this.save();
-      const unclaimed = found.filter(entry => !this.claudeClaimed(record, entry) && (entry.at === undefined || entry.at >= record.at - ENTRY_SLACK_MS));
-      if (working) {
-        // A user row is its hook's to settle, unless that hook already came (before the row could be read), or
-        // the pane sends no callbacks at all: then a row two checks in a row saw unclaimed settles it.
-        const row = unclaimed.find(entry => entry.hook);
-        const hookless = !this.hookPanes.has(this.paneKey(record));
-        const own = row && (record.hookClaim || (hookless && record.seenRow === row.offset));
-        if (row && hookless && !own) record.seenRow = row.offset;
-        free = unclaimed.filter(entry => !entry.hook || (own && entry === row)
-          || this.records.some(other => same(other) && other.queueUserOffset === entry.offset));
-      } else free = unclaimed;
+      free = found;
     }
     // The record may have settled (its hook claimed a row) while the transcript was read.
-    if (!PromptDeliveries.claimable(record)) return false;
+    if (!this.claimable(record)) return false;
+    // The pass shares rows, never the cursor or hook evidence of the first identical message.
+    let sawUser = false;
     const index = free.findIndex(row => {
-      if (this.claudeClaimed(record, row)) return false;
+      if (this.claudeClaimed(record, row) || (row.at !== undefined && row.at < record.at - ENTRY_SLACK_MS)) return false;
       const owner = this.records.find(other => same(other)
         && (row.hook ? other.queueUserOffset === row.offset : other.queueRemoveOffset === row.offset));
       if (owner && owner !== record) return false;
-      if (record.queueOffset === undefined && record.queueRemoveOffset === undefined) return true;
-      return row.hook ? record.queueUserOffset === row.offset : record.queueRemoveOffset === row.offset;
+      if (record.queueOffset !== undefined || record.queueRemoveOffset !== undefined) {
+        return row.hook ? record.queueUserOffset === row.offset : record.queueRemoveOffset === row.offset;
+      }
+      if (!PromptDeliveries.rowIsOwn(record, row)) return false;
+      if (!working || !row.hook || record.hookClaim) return true;
+      // Without callbacks, only the first eligible user row seen on two checks settles it.
+      if (sawUser || this.hookPanes.has(this.paneKey(record))) return false;
+      sawUser = true;
+      if (record.seenRow === row.offset) return true;
+      record.seenRow = row.offset;
+      return false;
     });
     const entry = index < 0 ? undefined : free.splice(index, 1)[0];
     pass.set(key, free);
@@ -777,14 +798,14 @@ export class PromptDeliveries {
     this.claim(record, entry);
     return true;
   }
-  /** Whether a Codex transcript row can be `record`'s own: written after it was registered. A row at or past
+  /** Whether a transcript row can be `record`'s own: written after it was registered. A row at or past
    * its cursor was; one before it only if stamped after registration (written while the cursor was read),
    * which a row without a timestamp never is. A materialized Codex 0.155 thread's copy is append-only, so a row
    * past the cursor was copied after registration, but not necessarily created after it: an older item the copy
    * had not reached yet lands there too. Its rows are stamped with when the item was created (codex-threads.ts),
    * and the scan drops any row stamped more than `ENTRY_SLACK_MS` before registration, which is what keeps an
    * earlier identical message from being taken for this one. */
-  private static codexRowIsOwn(record: Record, row: TranscriptEntry): boolean {
+  private static rowIsOwn(record: Record, row: TranscriptEntry): boolean {
     return (record.cursor !== undefined && row.offset >= record.cursor) || (row.at !== undefined && row.at >= record.at);
   }
   /** Rows of `record`'s words in its conversation, oldest first, and where the scan of them began: rows
@@ -822,12 +843,12 @@ export class PromptDeliveries {
     // Rows written after it have left the scanned tail: its own may be one of them, so it takes none of those left.
     if (record.cursor !== undefined && start !== undefined && record.cursor < start) { delete record.awaitingRow; return; }
     const used = this.codexClaimed(record);
-    const row = rows.find(row => !used.has(row.offset) && PromptDeliveries.codexRowIsOwn(record, row));
+    const row = rows.find(row => !used.has(row.offset) && PromptDeliveries.rowIsOwn(record, row));
     if (!row) return;
     this.claim(record, row); delete record.awaitingRow;
     this.save();
   }
-  /** Whether Codex took `record`'s message: a row written after it was registered (`codexRowIsOwn`) that no
+  /** Whether Codex took `record`'s message: a row written after it was registered (`rowIsOwn`) that no
    * other message with these words claimed. An earlier message its hook settled whose row was not yet
    * claimed holds the first such row of its own first, but only when everything written after it is still
    * in the scanned tail: otherwise its row may be gone, and the row that is left is this message's. */
@@ -838,14 +859,14 @@ export class PromptDeliveries {
     for (const other of this.records.filter(other => other !== record && other.hash === record.hash && this.samePane(other, record) && other.session === record.session
       && other.awaitingRow && other.entry === undefined && other.at < record.at).sort((a, b) => a.at - b.at)) {
       if (other.cursor === undefined || start === undefined || other.cursor < start) continue;
-      const row = rows.find(row => !used.has(row.offset) && PromptDeliveries.codexRowIsOwn(other, row));
+      const row = rows.find(row => !used.has(row.offset) && PromptDeliveries.rowIsOwn(other, row));
       if (!row) continue;
       this.claim(other, row); delete other.awaitingRow; used.add(row.offset); claimed = true;
     }
     if (claimed) this.save();
-    const entry = rows.find(row => !used.has(row.offset) && PromptDeliveries.codexRowIsOwn(record, row));
+    const entry = rows.find(row => !used.has(row.offset) && PromptDeliveries.rowIsOwn(record, row));
     // The record may have settled (its hook came) while the transcript was read.
-    if (!entry || !PromptDeliveries.claimable(record)) return false;
+    if (!entry || !this.claimable(record)) return false;
     this.claim(record, entry);
     return true;
   }
@@ -862,7 +883,7 @@ export class PromptDeliveries {
     if (!PromptDeliveries.open(record) || record.session !== target.session) return;
     // An earlier identical message may own the match. Never borrow its row.
     if (this.records.some(other => other !== record && other.session === record.session && other.hash === record.hash
-      && this.samePane(other, record) && other.at <= record.at && (other.awaitingRow || PromptDeliveries.claimable(other)))) return;
+      && this.samePane(other, record) && other.at <= record.at && (other.awaitingRow || this.claimable(other)))) return;
     const used = this.codexClaimed(record);
     const match = rows.reverse().find(row => row.at !== undefined && row.at >= record.at && !used.has(row.offset));
     if (!match) return;
@@ -907,7 +928,7 @@ export class PromptDeliveries {
         continue;
       }
       // A failed message whose own hook came late, before its row: settled when the row appears.
-      if (record.state === "failed" && record.hookClaim) {
+      if (record.state === "failed" && this.claimable(record)) {
         if (record.source === "claude" && (record.checkedAt === undefined || now - record.checkedAt >= LANDED_CHECK_MS)) {
           record.checkedAt = now;
           if (await this.taken(record, pass, true)) { this.settle(record); changed = true; }
