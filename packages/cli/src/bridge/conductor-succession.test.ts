@@ -318,15 +318,14 @@ describe("reviewed conductor recovery and identity contracts", () => {
     await expect(f.b.call("dispatch", { computer: "unknown-alias" }, target, async () => ({}))).rejects.toMatchObject({ status: 409 });
   });
 
-  it.each(["delivered", "failed"])("forwards %s hand-off notices to the successor and deduplicates them across restart", async outcome => {
+  it.each(["delivered", "failed"])("forwards a hand-off notice to the successor once across restart, only when it failed (%s)", async outcome => {
     const f = await fixture(); await f.begin(); await f.commit();
     if (outcome === "failed") f.failHandOff();
     await f.queue().enqueue({ target: { ...from, pane: "w3:p1" }, origin: from, text: "Do the work", deliveryId: "work-message-12345" });
     await f.queue().tick();
     f.boot(); await f.queue().tick();
     const notices = f.typed.filter(row => row.id.startsWith("handoff-notice-"));
-    expect(notices).toHaveLength(1);
-    expect(notices[0]).toMatchObject({ target, text: `Hand-off work-message-12345: ${outcome}.` });
+    expect(notices).toMatchObject(outcome === "delivered" ? [] : [{ target, text: 'Hand-off work-message-12345: failed. Message: "Do the work" (Worker pane disappeared)' }]);
   });
 
   it("fences automatic account-failover dispatch during preparation and validates the delegated generation after commit", async () => {

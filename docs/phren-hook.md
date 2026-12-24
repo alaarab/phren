@@ -1583,7 +1583,8 @@ them and answers `speech-unconfigured` or `transcribe-unconfigured`.
 
 `POST /v1/hand-off` takes `{target, text, deliveryId?, origin?}` and returns
 `{ok, target, deliveryId, state, queued, delivered, deliveryUncertain?, error?}`.
-`origin` is the sending session's full target, for a delivery notice.
+`origin` is the sending session's full target, for a notice when the hand-off
+fails or stays uncertain. A delivery sends no notice.
 `POST /v1/hand-off/status` takes `{target, deliveryId}` and returns the same
 record without sending input, even after the worker's pane closes. States are
 `queued`, `delivered`, `uncertain`, and `failed`. A reused id with different

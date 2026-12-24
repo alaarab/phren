@@ -621,8 +621,9 @@ the ordinary `/v1/prompt` path and returns `ok`, `delivered`, `target` and an
 optional matching grant label. It does not launch a new agent. The MCP input
 also accepts `project` for project-scoped grant matching.
 
-The default `mode: "queue"` waits for idle unless a busy Codex terminal
-shows it can queue a message. The Hook then submits the paste with Tab.
+The default `mode: "queue"` waits for idle unless the harness can queue the
+message itself. A working Claude session takes it with Enter. A busy Codex
+terminal that shows it can queue a message takes it with Tab.
 For Claude the Hook waits for the paste to register before pressing Enter. With `mode: "now"`, the receiving
 Hook interrupts a working turn once, using Escape in Claude and Codex panes.
 The receipt shows `state: "interrupted"` while the Hook waits for the idle
@@ -1348,7 +1349,14 @@ path. `dispatch_returns` rows carry `moves`.
 `hand_off` uses the receiving Hook's durable queue. A busy worker returns
 `{ok:true, queued:true, delivered:false, deliveryId, state:"queued", target}`.
 The Hook waits for idle or done in the same conversation and terminal, then
-attempts the message once. A Claude session whose turn ended while its
+attempts the message once. It does not wait for a working Claude session: Claude
+Code keeps text typed during a turn in its own message queue and takes it at its
+next step, so the Hook types it there unless it holds an approval or question
+for the session or the screen shows a dialog or cannot be read. A slash command,
+a `mode: "now"` message and a session move's request still wait for the turn to
+end. A queued message waits as long as the session lives, at most 12 hours.
+
+For those that wait, a Claude session whose turn ended while its
 background agents still run ("Waiting for N background agents to finish")
 counts as done though Herdr reads it working, unless the Hook holds an
 approval or question for it or its screen shows a dialog. Two hours after that
@@ -1356,7 +1364,9 @@ turn's Stop, a lead still waiting on background work is held until idle again.
 Return notices to a dispatching agent follow the same rule. Keep `deliveryId` on any retry. Query it with
 `hand_off(target|session, computer?, deliveryId, status:true)` and no text,
 or `phren hand-off local --session <id> --status --delivery-id <id>`.
-A local sender receives a queued delivery notice when the outcome changes.
+The sender's chat hears only when a hand-off failed or stayed uncertain, in one
+line with the session's name, the message's first line and the reason. A
+delivery sends nothing, since a notice starts a turn there.
 
 The queue is private to the receiving computer under `<bridge>/hand-offs/`.
 It survives service restarts and retains delivery tombstones for 7 days, so a

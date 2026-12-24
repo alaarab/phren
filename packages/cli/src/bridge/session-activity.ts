@@ -102,6 +102,21 @@ export async function takesPrompt(server: string, pane: Json, session: string | 
   return screen !== undefined && screenDialogState("claude", screen) === "gone";
 }
 
+/**
+ * Whether a hand-off can be typed into the pane now: `takesPrompt`, or a Claude
+ * session in the middle of a turn. Claude Code keeps text typed there in its own
+ * message queue and takes it at its next step, so an order does not wait for a
+ * lead whose turn, helpers or background work run for hours. Never into a pane
+ * with something to answer: a held ask, a dialog or a screen that cannot be read
+ * refuses, as does any status but `working`.
+ */
+export async function takesHandOff(server: string, pane: Json, session: string | undefined, guards: Required<PromptGuards>, now = Date.now()): Promise<boolean> {
+  if (pane.agent !== "claude" || pane.agent_status !== "working") return takesPrompt(server, pane, session, guards, now);
+  if (guards.held()) return false;
+  const screen = await guards.screen().catch(() => undefined);
+  return screen !== undefined && screenDialogState("claude", screen) === "gone" && !guards.held();
+}
+
 /** The background shells and monitors a turn still awaits, from its transcript
  * final turn. A recorded ended turn bounds `FinalTurn.awaited` by the Stop's
  * count less the tasks that finished since, and by the 2-hour cap; a Stop that
