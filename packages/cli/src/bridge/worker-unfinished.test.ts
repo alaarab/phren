@@ -42,6 +42,7 @@ describe("a turn that ended mid-task", () => {
     ["Pushed the branch. I will check back once the build finishes.", "I will check back once the build finishes."],
     ["Tests pass. Let's merge once CI is green.", "Let's merge once CI is green."],
     ["- Waiting for the simulator run", "Waiting for the simulator run"],
+    ["The branch is pushed. I'm now awaiting the build slot.", "I'm now awaiting the build slot."],
     // phren-perf-loop-2 (2026-12-10): returned done with a CI watch running.
     ["The brief says to stop on this, so I'll merge #1048 and #1050 once their CI is green, reinstall the Mini, and write the round 3 note. Then I'll stop the loop.",
       "The brief says to stop on this, so I'll merge #1048 and #1050 once their CI is green, reinstall the Mini, and write the round 3 note."],
@@ -56,6 +57,8 @@ describe("a turn that ended mid-task", () => {
     "Nothing left to wait for.",
     "While waiting for the build I fixed the lint errors.",
     "After the rebase, all tests pass.",
+    "PR #4 is open, now awaiting review.",
+    "The handler awaits the flush before it answers.",
     "Let me know once you've tried it.",
     "Waiting on CI earlier.\n\nAll green now. PR #4 is open.",
   ])("reads a finished reply as no wait: %s", reply => {

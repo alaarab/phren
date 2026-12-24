@@ -29,7 +29,7 @@ const CONDITIONAL = /\b(?:once|when|whenever|after|as soon as|if|until|unless)\b
  * the MacBook rerun.", "I'll push once it passes.", "Let's merge once CI is
  * green." (ios-fast-voice2, 2026-10-01: returned done and closed with its test
  * run going). Waiting for the owner's review or answer is a handover. */
-const WAITS = /(?<!\bwhile\s)\b(?:wait(?:ing|s)?|await(?:ing|s)?)\s+(?:on|for|until)\b/i;
+const WAITS = /(?<!\bwhile\s)\b(?:wait(?:ing|s)?|await(?:ing|s)?)\s+(?:on|for|until)\b|(?:^|\b(?:now|still|i'm|i am)\s+)awaiting(?!\s+(?:\w+\s+)?(?:review|merge)\b)\b/i;
 /** "Once it passes", "when the build finishes": waiting on a job, not an "if". */
 const ONCE_DONE = /\b(?:once|when|after|as soon as|until)\s+(?:it|its|the|that|this|they|their|these|those|both|all|my|our|ci)\b/i;
 const FUTURE = /\b(?:i'll|i will|we'll|we will|let's|let us|then i|will)\b/i;
