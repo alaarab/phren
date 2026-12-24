@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- The coding agent no longer reports a syntax error in a valid TypeScript file with an `enum` or namespace on older Node versions such as 23.5.
 - Listing sub-agents and matching prompts in a very long chat no longer parses every row of it: rows that cannot matter, such as tool output and pictures, are skipped by their bytes.
 - `phren heavy --slots N` with fewer slots than the computer's budget no longer holds up the whole queue: while such a job waits for others to end, the jobs behind it may start, for up to 30 minutes.
 
