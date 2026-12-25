@@ -93,7 +93,7 @@ fi
 
 # Verify with public reads, without the publishing credential. Revalidate npm's
 # cached metadata on every attempt so it can see a version that just went live.
-wait_seconds=${NPM_VERIFY_TIMEOUT_SECONDS:-600}
+wait_seconds=${NPM_VERIFY_TIMEOUT_SECONDS:-1800}
 interval_seconds=${NPM_VERIFY_INTERVAL_SECONDS:-15}
 deadline=$((SECONDS + wait_seconds))
 remaining=$wait_seconds
