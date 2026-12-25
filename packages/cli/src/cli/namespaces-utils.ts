@@ -3,6 +3,11 @@ import * as path from "path";
 import { logger } from "../logger.js";
 import { openInEditor as launchEditor } from "../editor/launch.js";
 import { getNonPrimaryStores } from "../store-registry.js";
+import { resolveProjectForWrite } from "../store-routing.js";
+import { permissionDeniedError } from "../governance/rbac.js";
+import { getPhrenPath } from "../shared.js";
+import { withoutPhrenErrorCode } from "../phren-core.js";
+import { errorMessage } from "../utils.js";
 
 export function resolveProjectStorePath(phrenPath: string, project: string): string {
   try {
@@ -12,6 +17,22 @@ export function resolveProjectStorePath(phrenPath: string, project: string): str
     }
   } catch { /* fall through */ }
   return phrenPath;
+}
+
+/** The store and project a finding command changes, or one line on stderr and exit code 1 when it may not. */
+export function writeTargetOrExit(
+  projectInput: string,
+  action: "add_finding" | "remove_finding" | "edit_finding",
+): { phrenPath: string; project: string } {
+  try {
+    const { store, projectName } = resolveProjectForWrite(getPhrenPath(), projectInput);
+    const denied = permissionDeniedError(store.path, action, projectName);
+    if (denied) throw new Error(denied);
+    return { phrenPath: store.path, project: projectName };
+  } catch (err: unknown) {
+    console.error(withoutPhrenErrorCode(errorMessage(err)));
+    return process.exit(1);
+  }
 }
 
 export function parseMcpToggle(raw: string | undefined): boolean | undefined {

@@ -158,3 +158,46 @@ describe("resolveStoreForProject — missing team store", () => {
     expect(() => resolveStoreForProject(ctx, "nope/forge")).toThrow(/not found/);
   });
 });
+
+describe("resolveStoreForProject: which store a write may reach", () => {
+  let tmp: { path: string; cleanup: () => void };
+  let phrenDir: string;
+  let otherDir: string;
+
+  beforeEach(() => {
+    tmp = makeTempDir("store-write-target-");
+    phrenDir = path.join(tmp.path, ".phren");
+    otherDir = path.join(tmp.path, "other");
+    fs.mkdirSync(phrenDir, { recursive: true });
+    fs.mkdirSync(path.join(otherDir, "app"), { recursive: true });
+    fs.writeFileSync(path.join(otherDir, "app", "FINDINGS.md"), "# app Findings\n\n## 2026-01-01\n\n- Theirs\n");
+  });
+  afterEach(() => tmp.cleanup());
+
+  const attach = (entry: Partial<StoreRegistry["stores"][number]>) => writeStoreRegistry(phrenDir, { version: 1, stores: [
+    { id: "aaa11111", name: "personal", path: phrenDir, role: "primary", sync: "managed-git" },
+    { id: "bbb22222", name: "other", path: otherDir, role: "team", sync: "managed-git", ...entry },
+  ] });
+
+  it.each([
+    ["a readonly store", { role: "readonly" as const }],
+    ["a pull-only team store", { sync: "pull-only" as const }],
+  ])("refuses a bare project name that only %s has, and still reads it", (_label, entry) => {
+    attach(entry);
+    expect(() => resolveStoreForProject(makeCtx(phrenDir), "app")).toThrow(/read-only/);
+    expect(() => resolveStoreForProject(makeCtx(phrenDir), "app", "read")).not.toThrow();
+  });
+
+  it("uses the team store that has an unclaimed project", () => {
+    attach({});
+    expect(resolveStoreForProject(makeCtx(phrenDir), "app")).toEqual({ phrenPath: otherDir, project: "app", storeRole: "team" });
+  });
+
+  it("stops a write while the list of attached stores cannot be read", () => {
+    attach({ projects: ["app"] });
+    fs.mkdirSync(path.join(phrenDir, "app"));
+    fs.writeFileSync(path.join(phrenDir, ".runtime", "attached-stores.yaml"), "stores: [broken");
+    expect(() => resolveStoreForProject(makeCtx(phrenDir), "app")).toThrow(/registry could not be fully read/);
+    expect(resolveStoreForProject(makeCtx(phrenDir), "app", "read").phrenPath).toBe(phrenDir);
+  });
+});
