@@ -1068,6 +1068,13 @@ describe("CLI integration: verify", () => {
 
   afterEach(() => cleanup());
 
+  it("shows the combined review queue when the optional project is omitted", () => {
+    grantAdmin(cliEnv.phrenDir);
+    const result = runCli(["review"], cliEnv.env());
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("No items in review queue.");
+  });
+
   it("verify shows fix suggestions for failures", () => {
     fs.mkdirSync(cliEnv.phrenDir, { recursive: true });
     const { stdout, stderr } = runCli(
