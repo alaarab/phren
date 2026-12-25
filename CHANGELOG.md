@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `phren bridge update` also updates the `phren` command, which used to stay on its old version without a word. `phren status` and `phren doctor` say so when the command and the Hook differ. `--hook-only` leaves the command alone.
+
 ## [0.4.11] - 2026-12-25
 
 ### Added

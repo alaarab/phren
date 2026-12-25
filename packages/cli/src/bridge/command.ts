@@ -245,7 +245,9 @@ export async function runBridge(args: string[], version: string): Promise<number
       process.stdin.destroy();
       break;
     }
-    case "install": case "update": await install(version, args.includes("--no-service"), args.includes("--force")); break;
+    case "install": case "update": await install(version, args.includes("--no-service"), args.includes("--force"));
+      if (args[0] === "update" && !args.includes("--hook-only")) for (const line of await (await import("./command-version.js")).updateCommands(version)) console.log(line);
+      break;
     case "uninstall": await uninstall(); break;
     case "rollback": await rollback(); break;
     case "status": console.log(JSON.stringify(await health(), null, 2)); break;

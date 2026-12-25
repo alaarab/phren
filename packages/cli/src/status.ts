@@ -30,6 +30,7 @@ import { activeStoreAuthFailure, storeAuthDetail } from "./sync/auth.js";
 import { describeAutoSave } from "./sync/outcome.js";
 import { budgetComponentName, readLatestStoreHealth, type RuntimeClass, type StoreHealth } from "./governance/store-health.js";
 import type { HealthDetails, HealthOptions } from "./bridge/health.js";
+import { versionDrift } from "./bridge/command-version.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -144,6 +145,8 @@ export async function runStatus() {
   console.log("");
   console.log(renderPhrenArt("  "));
   console.log(`\n${BOLD}phren${RESET} ${DIM}v${version}${RESET}\n`);
+  const drift = versionDrift(version);
+  if (drift) console.log(`  ${YELLOW}${drift}${RESET}\n`);
 
   // Active project
   if (activeProject) {
