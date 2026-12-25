@@ -8,6 +8,8 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- **Memory** no longer sends a change that failed to reach a computer along with your next, unrelated one. A note whose removal failed comes back in the list.
+- **Two computers with similar names**, such as "WSL: Ubuntu" and "WSL_Ubuntu", no longer share one copy of the store. The copy is downloaded once more after this update.
 - **Schedules** marks cached rows as stale and shows which computers failed to refresh and why.
 - **Clear finished** asks again if the set of finished workers changes while you decide.
 - **Sidebar rename** stops if another session takes over the tab while you type.
