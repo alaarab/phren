@@ -228,6 +228,11 @@ export function stripAllMetadata(line: string): string {
 }
 
 /** Strip all HTML comments from text. */
+/** A finding is one bullet line: its ID and metadata follow on that same line. */
+export function singleLineFinding(text: string): string {
+  return text.replace(/\s*[\r\n]+\s*/g, " ").trim();
+}
+
 export function stripComments(text: string): string {
   return text.replace(METADATA_REGEX.anyComment, "").trim();
 }

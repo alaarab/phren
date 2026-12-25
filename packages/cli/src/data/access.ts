@@ -45,6 +45,7 @@ import {
   parseAllContradictions,
   stripComments,
   normalizeFindingText,
+  singleLineFinding,
   withoutTypeTag,
 } from "../content/metadata.js";
 import { withSafeLock, ensureProject, walkDirectory } from "../shared/data-utils.js";
@@ -575,7 +576,7 @@ export function editFinding(phrenPath: string, project: string, oldText: string,
   const ensured = ensureProject(phrenPath, project);
   if (!ensured.ok) return forwardErr(ensured);
 
-  const newTextTrimmed = newText.trim();
+  const newTextTrimmed = singleLineFinding(newText);
   if (!newTextTrimmed) return phrenErr("New finding text cannot be empty.", PhrenError.EMPTY_INPUT);
 
   const findingsPath = path.resolve(path.join(ensured.data, FINDINGS_FILENAME));

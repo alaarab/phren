@@ -22,6 +22,7 @@ import {
 } from "../shared.js";
 import { getCurrentActor, getMachineName, storeCommitMessage } from "../machine-identity.js";
 import { type FindingProvenance } from "../content/citation.js";
+import { singleLineFinding } from "../content/metadata.js";
 import { loadCodePackage } from "../modules/code-package.js";
 import { moduleEnabled } from "../modules/runtime.js";
 import {
@@ -166,7 +167,9 @@ export async function handleAddFinding(
     scope?: string;
   },
 ) {
-  const { finding, sessionId, findingType, scope } = params;
+  const { sessionId, findingType, scope } = params;
+  // The registered schema turns one text into a list of one; it is still one finding, with its type and citation.
+  const findingList = [params.finding].flat().map(singleLineFinding);
   // `name` is the citation's code link (a function, type or variable);
   // `symbol` is its deprecated spelling, accepted until 0.3.1. The stored
   // citation keeps its existing key.
@@ -202,12 +205,11 @@ export async function handleAddFinding(
   if (!normalizedScope) return mcpResponse({ ok: false, error: `Invalid scope: "${scope}". Use lowercase letters/numbers with '-' or '_' (max 64 chars), e.g. "researcher".` });
 
   // Size caps apply to every store; they used to sit after the team branch.
-  const findingList = Array.isArray(finding) ? finding : [finding];
   if (findingList.length > 100) return mcpResponse({ ok: false, error: "Bulk add limited to 100 findings per call." });
   if (findingList.some((f) => f.length > 5000)) {
     return mcpResponse({
       ok: false,
-      error: Array.isArray(finding) ? "One or more findings exceed 5000 character limit." : "Finding text exceeds 5000 character limit.",
+      error: findingList.length > 1 ? "One or more findings exceed 5000 character limit." : "Finding text exceeds 5000 character limit.",
     });
   }
 
@@ -254,8 +256,8 @@ export async function handleAddFinding(
     }
   }
 
-  if (Array.isArray(finding)) {
-    const findings = finding;
+  if (findingList.length !== 1) {
+    const findings = findingList.map((f) => applyFindingTypePrefix(f, findingType));
     return withWriteQueue(async () => {
       runCustomHooks(phrenPath, "pre-finding", { PHREN_PROJECT: project });
 
@@ -309,7 +311,7 @@ export async function handleAddFinding(
 
   return withWriteQueue(async () => {
     try {
-      const taggedFinding = applyFindingTypePrefix(finding, findingType);
+      const taggedFinding = applyFindingTypePrefix(findingList[0], findingType);
       // Memory link: link the finding to the one function, type or variable it
       // names, or validate an explicit citation `name`. Never rewrites the
       // finding text; only the citation comment gains the link.
