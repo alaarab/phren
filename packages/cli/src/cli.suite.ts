@@ -1003,10 +1003,14 @@ describe("CLI integration: init", () => {
   afterEach(() => cleanup());
 
   it("init with --machine persists the local machine alias across a second init", () => {
-    const { exitCode } = runCli(
+    const { exitCode, stdout, stderr } = runCli(
       ["init", "-y", "--machine", "test-box", "--mcp", "off"],
       cliEnv.env({ PHREN_ACTOR: "cli-test" })
     );
+    expect(stderr).not.toContain("is not mapped in machines.yaml");
+    if (process.platform !== "win32") {
+      expect(stdout).toContain('export PATH="$HOME/.local/bin:$PATH"');
+    }
     expect(exitCode).toBe(0);
     expect(runCli(["init", "-y", "--mcp", "off"], cliEnv.env({ PHREN_ACTOR: "cli-test" })).exitCode).toBe(0);
     const machineFile = path.join(cliEnv.homeDir, ".phren", ".machine-id");
