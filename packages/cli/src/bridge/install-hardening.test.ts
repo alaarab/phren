@@ -517,6 +517,20 @@ it.skipIf(process.platform === "win32")("matches complete version path segments 
   expect(await versionNames()).toEqual(["0.2.12-dev.1", "0.2.13-dev.9", "0.2.14"]);
 });
 
+it.skipIf(process.platform === "win32")("keeps the version a rollback goes back to, and leaves the running Hook alone when it is gone", async () => {
+  await oldVersions();
+  const root = process.env.PHREN_BRIDGE_HOME!;
+  await mkdir(path.join(root, "versions/0.2.14"));
+  await symlink("versions/0.2.14", path.join(root, "current"));
+  await writeFile(path.join(root, "installed.json"), JSON.stringify({ version: "0.2.14", previous: "9.9.9" }));
+  await pruneHookVersions();
+  expect(await versionNames()).toEqual(["0.2.12-dev.1", "0.2.13-dev.9", "0.2.14", "9.9.9"]);
+  await fsPromises.rm(path.join(root, "versions/9.9.9"), { recursive: true });
+  const { rollback } = await import("./install.js");
+  await expect(rollback()).rejects.toThrow("no longer on this computer");
+  expect(await readlink(path.join(root, "current"))).toBe("versions/0.2.14");
+});
+
 it.skipIf(process.platform === "win32")("plans keep reasons, deletions and bytes without changing the layout or recursively listing payloads", async () => {
   await oldVersions();
   const root = process.env.PHREN_BRIDGE_HOME!;

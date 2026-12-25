@@ -413,12 +413,13 @@ export class Scheduler {
   async recoverOpenRuns(): Promise<void> {
     const resume = this.launch.resume;
     if (this.recovered || !resume) return;
-    this.recovered = true;
     const open = await this.exclusive(async () => {
       const pending = (await readScheduleRuns(this.runsFile)).filter(run => runningStatuses.has(run.status) && !this.own.has(run.id));
       for (const run of pending) this.own.add(run.id);
       return pending;
     });
+    // Only once the runs were read: a failed read is tried again at the next tick.
+    this.recovered = true;
     for (const run of open) {
       let schedule: Schedule | undefined;
       try { schedule = (await readScheduleDocument(this.projectDirectory(run.scheduleProject ?? run.project))).schedules.find(item => item.id === run.scheduleId); }

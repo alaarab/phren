@@ -5,7 +5,7 @@ import { defaultPhrenPath } from "../shared.js";
 import { disabledHint } from "../modules/registry.js";
 import { execFile } from "node:child_process";
 import { usageStatusLine } from "./usage.js";
-import { access, chmod, copyFile, mkdir, open, readFile, rename, symlink, unlink, lstat, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, open, readFile, rename, symlink, unlink, lstat, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { codexHome, claudeConfigDir } from "../home-paths.js";
 import { claudeHomes } from "./claude-accounts.js";
@@ -558,6 +558,9 @@ export async function rollback() {
   if (installed === undefined) throw new Error("No Phren Hook installation to roll back. Run phren bridge install first.");
   const config = JSON.parse(installed) as { version: string; previous?: string; store?: string };
   if (!config.previous || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(config.previous)) throw new Error("No previous helper version is available.");
+  // Looked for while the running Hook still serves: a rollback to a version that is gone would leave none.
+  const bundle = path.join(bridgeRoot(), "versions", config.previous, "bridge-hook.mjs");
+  if (!await stat(bundle).then(info => info.isFile() && info.size > 0, () => false)) throw new Error(`Phren Hook ${config.previous} is no longer on this computer; the running version was left as it is.`);
   await stopService(); await activate(config.previous); await startService();
   // The version now in `current/` decides whether Claude's callbacks run its
   // forwarder or, from before the forwarder, its bundle.

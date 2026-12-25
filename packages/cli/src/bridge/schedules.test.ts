@@ -753,6 +753,22 @@ describe("runs an earlier Hook process left open", () => {
     expect(resumed).toHaveLength(1);
   });
 
+  it("tries again at the next tick when the run history could not be read at the first", async () => {
+    const fixture = await storeFixture(schedule());
+    await mkdir(fixture.runs);
+    const resumed: string[] = [];
+    const launch = Object.assign(async () => ({ launch: { mode: "headless" as const } }), {
+      resume: async (run: ScheduleRun): Promise<ScheduleRunOutcome> => { resumed.push(run.id); return { status: "finished" }; } });
+    const scheduler = new Scheduler({ now: () => new Date("2026-09-20T10:00:00.000Z"), store: fixture.store, runsFile: fixture.runs,
+      computer: "Desk", push: fakePush([]), launch, log: () => {} });
+    await scheduler.tick().catch(() => {});
+    await rm(fixture.runs, { recursive: true });
+    await writeScheduleRuns(fixture.runs, [herdrRun()]);
+    await scheduler.tick();
+    expect(resumed).toEqual(["run-before-restart"]);
+    await waitForStatus(scheduler, "finished");
+  });
+
   it("fails an open run whose schedule was removed, with the reason", async () => {
     const fixture = await storeFixture(schedule());
     await writeScheduleRuns(fixture.runs, [herdrRun({ scheduleId: "0badc0de" })]);
