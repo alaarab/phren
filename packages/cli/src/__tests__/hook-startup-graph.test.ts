@@ -32,6 +32,10 @@ describe("lifecycle hooks load only what they run", () => {
     expect([...graph].filter(file => file.startsWith("fanout/") || file.startsWith("bridge/transcript"))).toEqual([]);
   });
 
+  it("bridge status and account commands do not load the Hook server", () => {
+    expect(staticGraph("bridge/command.ts").has("bridge/server.ts")).toBe(false);
+  });
+
   it("the registry loads each hook's own handler file", () => {
     expect(fs.readFileSync(path.join(src, "cli-registry.ts"), "utf8")).not.toContain('import("./cli/hooks-session.js")');
   });
