@@ -9,7 +9,7 @@ import {
   normalizeProjectNameForCreate,
   readRootManifest,
 } from "../shared.js";
-import { isValidProjectName, errorMessage } from "../utils.js";
+import { getOptionValue, isValidProjectName, errorMessage } from "../utils.js";
 import { logger } from "../logger.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
 import {
@@ -73,19 +73,19 @@ export async function handleProjectsNamespace(args: string[], profile: string) {
       console.error(`Project "${name}" not found.`);
       process.exit(1);
     }
-    const ownershipArg = args.find((arg) => arg.startsWith("--ownership="))?.slice("--ownership=".length);
-    const hooksArg = args.find((arg) => arg.startsWith("--hooks="))?.slice("--hooks=".length);
+    const ownershipArg = getOptionValue(args, "--ownership");
+    const hooksArg = getOptionValue(args, "--hooks");
     const ownership = ownershipArg ? parseProjectOwnershipMode(ownershipArg) : undefined;
     const hooksEnabled = parseMcpToggle(hooksArg);
     if (!ownershipArg && hooksArg === undefined) {
       console.error(`Usage: phren projects configure <name> [--ownership=${PROJECT_OWNERSHIP_MODES.join("|")}] [--hooks=on|off]`);
       process.exit(1);
     }
-    if (ownershipArg && !ownership) {
+    if ((ownershipArg !== undefined || args.includes("--ownership")) && !ownership) {
       console.error(`Usage: phren projects configure <name> [--ownership=${PROJECT_OWNERSHIP_MODES.join("|")}] [--hooks=on|off]`);
       process.exit(1);
     }
-    if (hooksArg !== undefined && hooksEnabled === undefined) {
+    if ((hooksArg !== undefined || args.includes("--hooks")) && hooksEnabled === undefined) {
       console.error(`Invalid --hooks value "${hooksArg}". Use on or off.`);
       process.exit(1);
     }
@@ -359,9 +359,10 @@ async function handleProjectsRemove(name: string, profile: string) {
   const readline = await import("readline");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const answer = await new Promise<string>((resolve) => {
+    rl.once("close", () => resolve(""));
     rl.question(
       `Remove project "${name}" (${fileCount} file${fileCount === 1 ? "" : "s"})? This cannot be undone. Type the project name to confirm: `,
-      (input) => { rl.close(); resolve(input.trim()); }
+      (input) => { resolve(input.trim()); rl.close(); }
     );
   });
 
