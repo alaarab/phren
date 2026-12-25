@@ -11,6 +11,7 @@ import { appendArchivedEntriesToTopicDoc, classifyTopicForText, readProjectTopic
 import { isCitationLine, isArchiveStart, isArchiveEnd, stripComments } from "./metadata.js";
 import { logger } from "../logger.js";
 import { FINDINGS_FILENAME } from "../filenames.js";
+import { isInactiveFindingLine } from "../finding/lifecycle.js";
 
 /**
  * Count active (non-archived) finding entries in FINDINGS.md content.
@@ -78,7 +79,13 @@ function parseActiveEntries(content: string): ParsedEntry[] {
 /**
  * Check whether a bullet already exists in a reference file (already archived).
  */
-/** Build a Set of normalized bullet strings from all .md files in referenceDir. */
+/** An archived copy stands in for a finding only while both are live, or both retired: a retracted copy is not recalled. */
+function archiveKey(bullet: string): string {
+  const text = stripComments(bullet).replace(/^-\s+/, "").trim().toLowerCase();
+  return text && `${isInactiveFindingLine(bullet) ? "retired" : "active"} ${text}`;
+}
+
+/** Build a Set of archive keys from all .md files in referenceDir. */
 function buildArchivedBulletSet(referenceDir: string): Set<string> {
   const bulletSet = new Set<string>();
   try {
@@ -86,8 +93,8 @@ function buildArchivedBulletSet(referenceDir: string): Set<string> {
       const content = fs.readFileSync(filePath, "utf8");
       for (const line of content.split("\n")) {
         if (!line.startsWith("- ")) continue;
-        const normalizedLine = stripComments(line).replace(/^-\s+/, "").trim().toLowerCase();
-        if (normalizedLine) bulletSet.add(normalizedLine);
+        const key = archiveKey(line);
+        if (key) bulletSet.add(key);
       }
     }
   } catch (err: unknown) {
@@ -97,9 +104,8 @@ function buildArchivedBulletSet(referenceDir: string): Set<string> {
 }
 
 function isAlreadyArchived(archivedSet: Set<string>, bullet: string): boolean {
-  const normalizedBullet = stripComments(bullet).replace(/^-\s+/, "").trim().toLowerCase();
-  if (!normalizedBullet) return false;
-  return archivedSet.has(normalizedBullet);
+  const key = archiveKey(bullet);
+  return key !== "" && archivedSet.has(key);
 }
 
 /**

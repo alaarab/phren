@@ -35,6 +35,7 @@ import {
 import {
   METADATA_REGEX,
   normalizeFindingText,
+  singleLineFinding,
   withoutTypeTag,
 } from "./metadata.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
@@ -253,7 +254,8 @@ interface PrepareFindingOpts {
 function prepareFinding(
   opts: PrepareFindingOpts,
 ): { status: "added"; finding: PreparedFinding } | { status: "duplicate"; duplicate?: ArchivedDuplicate } | { status: "rejected"; reason: string } {
-  const { finding: learning, project, fullHistory, extraAnnotations, citationInput, scope, provenance, nowIso, citationRepo, idSource } = opts;
+  const { project, fullHistory, extraAnnotations, citationInput, scope, provenance, nowIso, citationRepo, idSource } = opts;
+  const learning = singleLineFinding(opts.finding);
   const secretType = scanForSecrets(learning);
   if (secretType) {
     return { status: "rejected", reason: `Contains ${secretType}` };
@@ -639,7 +641,7 @@ export function addFindingsToFile(
       }
       const prepared = prepareFinding({
         finding: learning, project, fullHistory: content, extraAnnotations,
-        scope, nowIso, citationRepo, phrenPath,
+        scope, provenance: opts?.provenance, nowIso, citationRepo, phrenPath,
       });
       if (prepared.status === "rejected") {
         rejected.push({ text: learning, reason: prepared.reason });

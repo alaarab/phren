@@ -100,6 +100,18 @@ describe("index invalidation: file changes trigger rebuild", () => {
     expect(results.length).toBeGreaterThan(0);
   });
 
+  it("changing an @imported file in a nested shared folder causes content change on rebuild", async () => {
+    const nested = path.join(tmp.path, "global", "shared", "rules", "build.md");
+    writeFile(nested, "# Build\n\n- Quixotic rule: build twice\n");
+    writeFile(path.join(tmp.path, "myapp", "reference.md"), "# myapp reference\n\n@import shared/rules/build.md\n");
+    db = await buildIndex(tmp.path);
+    db.close();
+    writeFile(nested, "# Build\n\n- Jejune rule: build once and only once\n");
+    db = await buildIndex(tmp.path);
+    expect(db.exec("SELECT content FROM docs WHERE project = 'myapp' AND content LIKE '%Quixotic%'")).toEqual([]);
+    expect(db.exec("SELECT content FROM docs WHERE project = 'myapp' AND content LIKE '%Jejune%'")).toHaveLength(1);
+  });
+
   it("changing global file that is @imported causes content change on rebuild", async () => {
     writeFile(
       path.join(tmp.path, "myapp", "reference.md"),

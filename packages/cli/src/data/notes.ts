@@ -124,8 +124,9 @@ function renderDailyFile(project: string, date: string, notes: NoteItem[]): stri
 function selectorMatches(note: NoteItem, selector: string): boolean {
   const query = selector.trim().toLowerCase();
   if (!query) return false;
-  const stable = query.startsWith("nid:") ? query.slice(4) : query;
-  return note.stableId === stable || note.id === query || note.text.toLowerCase() === query || note.text.toLowerCase().includes(query);
+  // An explicit id names that note or none, never one that mentions it.
+  if (query.startsWith("nid:")) return note.stableId === query.slice(4).trim();
+  return note.stableId === query || note.id === query || note.text.toLowerCase() === query || note.text.toLowerCase().includes(query);
 }
 
 function resolveNote(notes: NoteItem[], selector: string): PhrenResult<NoteItem> {

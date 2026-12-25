@@ -283,3 +283,14 @@ describe("validateFinding", () => {
     expect(validateFinding("b".repeat(length))).toBeNull();
   });
 });
+
+describe("mergeFindings: a finding both sides rewrote", () => {
+  it("gives the two versions different ids", () => {
+    const file = (text: string) => `# proj Findings\n\n## 2026-08-16\n\n- ${text} <!-- fid:aaaabbbb -->\n`;
+    const merged = mergeFindings(file("Cache for five minutes"), file("Cache for ten minutes"), file("Cache for a while"));
+    const ids = [...merged.matchAll(/^- Cache for (\w+) minutes <!-- fid:([a-z0-9]{8}) -->$/gm)];
+    expect(ids.map((match) => match[1])).toEqual(["five", "ten"]);
+    expect(ids[0][2]).toBe("aaaabbbb");
+    expect(ids[1][2]).not.toBe("aaaabbbb");
+  });
+});

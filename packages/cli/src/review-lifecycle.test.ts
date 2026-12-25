@@ -18,7 +18,7 @@ import {
   readFindings,
   FINDINGS_FILENAME,
 } from "./data/access.js";
-import { appendReviewQueue } from "./shared/governance.js";
+import { appendReviewQueue, pruneDeadMemories } from "./shared/governance.js";
 import { buildQueueProvenanceMeta } from "./cli/extract.js";
 import { applyTrustFilter, isInjectableDocType, selectSnippets } from "./shared/retrieval.js";
 import { classifyFile } from "./shared/index.js";
@@ -617,5 +617,30 @@ describe("review-queue content is never injected", () => {
     expect(filtered.rows).toHaveLength(1);
     const { selected } = selectSnippets(filtered.rows, "authentication tokens", 2000, 10, 2000);
     expect(selected).toHaveLength(1);
+  });
+});
+
+describe("review of a finding past its time to live", () => {
+  it.each([
+    ["short", "Deploys need the VPN"],
+    ["longer than a queue line", `Deploys need the VPN ${"and the staging gateway ".repeat(30)}first`],
+  ])("reject removes the finding itself (%s)", (_label, text) => {
+    writeFindings([`- ${text} <!-- fid:aaaa1111 --> <!-- created: 2020-01-01 -->`]);
+    expect(pruneDeadMemories(tmpDir, PROJECT).ok).toBe(true);
+    const queue = readReviewQueue(tmpDir, PROJECT);
+    if (!queue.ok) throw new Error(queue.error);
+    expect(queue.data).toHaveLength(1);
+
+    const result = rejectQueueItemDetailed(tmpDir, PROJECT, queue.data[0].line);
+    expect(result.ok && result.data.outcome).toBe("removed");
+    expect(findingsContent()).not.toContain("Deploys need the VPN");
+  });
+
+  it("reject understands a queue line an older version wrote", () => {
+    writeFindings(["- Deploys need the VPN <!-- created: 2020-01-01 -->"]);
+    const line = "- [2026-01-01] [ttl-expired: 2020-01-01] Deploys need the VPN";
+    writeQueue([line]);
+    const result = rejectQueueItemDetailed(tmpDir, PROJECT, line);
+    expect(result.ok && result.data.outcome).toBe("removed");
   });
 });

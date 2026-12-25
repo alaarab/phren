@@ -41,8 +41,9 @@ function acquireFileLock(lockPath: string): void {
               try {
                 process.kill(pid, 0); // signal 0: liveness check, no actual signal sent
                 ownerAlive = true;
-              } catch {
-                // process.kill throws if PID doesn't exist → owner is dead
+              } catch (killErr: unknown) {
+                // ESRCH: no such process → owner is dead. EPERM: another user's live process.
+                ownerAlive = (killErr as NodeJS.ErrnoException).code !== "ESRCH";
               }
             }
             // pid <= 0 or NaN → treat as stale (unparseable / corrupt lock)
@@ -50,12 +51,13 @@ function acquireFileLock(lockPath: string): void {
             // Can't read lock file (deleted between stat and read) → retry
           }
           if (!ownerAlive) {
-            try { fs.unlinkSync(lockPath); } catch { /* already gone */ }
-            continue;
+            try { fs.unlinkSync(lockPath); continue; } catch (unlinkErr: unknown) {
+              if ((unlinkErr as NodeJS.ErrnoException).code === "ENOENT") continue;
+            }
           }
-          // Owner is alive and legitimately holding a long lock: back off
-          // like every other retry path, or this loop spins at 100% CPU
-          // and `maxWait` never fires.
+          // Owner is alive and legitimately holding a long lock, or the stale
+          // file cannot be deleted: back off like every other retry path, or
+          // this loop spins at 100% CPU and `maxWait` never fires.
           sleep(pollInterval);
           waited += pollInterval;
           continue;

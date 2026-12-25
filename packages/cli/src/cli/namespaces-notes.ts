@@ -1,5 +1,6 @@
 import { getPhrenPath, FINDING_TYPES, type FindingType } from "../shared.js";
 import { resolveProject } from "../store-routing.js";
+import { canPushStore } from "../store-registry.js";
 import { addNote, editNote, listNotes, removeNote } from "../data/notes.js";
 import { promoteNote } from "../core/note.js";
 import { withoutPhrenErrorCode } from "../phren-core.js";
@@ -33,9 +34,9 @@ function positionalAfter(args: string[], start: number): string[] {
   return values;
 }
 
-function target(projectInput: string, profile: string): { phrenPath: string; project: string } {
+function target(projectInput: string, profile: string, subcommand: string): { phrenPath: string; project: string } {
   const resolved = resolveProject(getPhrenPath(), projectInput, profile);
-  if (resolved.store.role === "readonly") throw new Error(`Store "${resolved.store.name}" is read-only.`);
+  if (subcommand !== "list" && !canPushStore(resolved.store)) throw new Error(`Store "${resolved.store.name}" is read-only.`);
   return { phrenPath: resolved.store.path, project: resolved.projectName };
 }
 
@@ -54,7 +55,7 @@ export async function handleNoteNamespace(args: string[], profile: string): Prom
 
   let resolved: { phrenPath: string; project: string };
   try {
-    resolved = target(projectInput, profile);
+    resolved = target(projectInput, profile, subcommand);
   } catch (err: unknown) {
     console.error(withoutPhrenErrorCode(err instanceof Error ? err.message : String(err)));
     process.exitCode = 1;

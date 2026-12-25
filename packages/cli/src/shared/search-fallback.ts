@@ -314,13 +314,15 @@ export function cosineFallback(
  * Vector-based semantic search fallback using pre-computed Ollama embeddings.
  * Only runs when Ollama is configured (PHREN_OLLAMA_URL is set or defaults).
  * Returns DocRow[] sorted by cosine similarity, above 0.5 threshold.
+ * `indexed` lists what the active index holds: embeddings outlive a profile change or a removed document.
  */
 export async function vectorFallback(
   phrenPath: string,
   query: string,
   excludePaths: Set<string>,
   limit: number,
-  project?: string | null
+  project?: string | null,
+  indexed?: () => Map<string, Pick<DocRow, "project" | "filename" | "type">>,
 ): Promise<DocRow[]> {
   // Run when either Ollama or a cloud embedding endpoint is available
   if (!getOllamaUrl() && !getCloudEmbeddingUrl()) return [];
@@ -352,12 +354,14 @@ export async function vectorFallback(
   const model = getEmbeddingModel();
   // Apply project scoping: when a project is detected, restrict vector results to that
   // project and the global project to prevent cross-project memory injection.
+  const documents = indexed?.();
   const entries = cache.getAllEntries().filter(e => {
     if (e.model !== model) return false;
+    if (documents && !documents.has(e.path)) return false;
     if (excludePaths.has(e.path)) return false;
     if (project) {
       // Allow global docs and docs from the active project
-      const entryProject = deriveVectorDocIdentity(phrenPath, e.path).project;
+      const entryProject = (documents?.get(e.path) ?? deriveVectorDocIdentity(phrenPath, e.path)).project;
       if (entryProject !== project && entryProject !== "global") return false;
     }
     return true;
@@ -380,10 +384,11 @@ export async function vectorFallback(
     .slice(0, limit);
 
   return scored.map(e => {
-    const { project: entryProject, filename, relFile } = deriveVectorDocIdentity(phrenPath, e.path);
+    const derived = deriveVectorDocIdentity(phrenPath, e.path);
     // Use the same path-aware classifyFile logic as the indexer so reference/skills/etc.
     // get their correct type instead of always falling back to "other".
-    const type = classifyFile(filename, relFile);
+    const { project: entryProject, filename, type } = documents?.get(e.path)
+      ?? { ...derived, type: classifyFile(derived.filename, derived.relFile) };
 
     // Hydrate and normalize content from disk with the same pipeline as the indexer.
     let content = "";

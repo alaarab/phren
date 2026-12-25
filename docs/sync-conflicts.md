@@ -18,7 +18,7 @@ Changes to different files or different parts of a file usually combine without 
 
 | What changed | What phren does |
 | --- | --- |
-| Findings in `FINDINGS.md` | Keeps additions from both computers. A finding removed or archived on one stays removed if the other left it unchanged. An edit replaces an unchanged copy. If both computers change a finding's text differently, both versions remain. If one removes it and the other edits it, the edited version remains. |
+| Findings in `FINDINGS.md` | Keeps additions from both computers. A finding removed or archived on one stays removed if the other left it unchanged. An edit replaces an unchanged copy. If both computers change a finding's text differently, both versions remain, the second under a new ID. If one removes it and the other edits it, the edited version remains. |
 | Daily notes in `notes/` | Combines changes per note. Keeps new notes from both computers. An edit replaces an unchanged note. A removal stays removed if the other left the note unchanged. If one removes it and the other edits it, the edit stays. If both edit it differently, phren combines both sets of lines, so review the result. Removing a day's file still allows new or edited notes from the other computer to survive. |
 | `summary.md` | The generated “What phren knows” block takes the incoming block when present. Otherwise it keeps the local block. Handwritten text combines when the changes fit together. **If handwritten text conflicts, phren takes the whole incoming file, including its handwritten paragraph.** Later summary generation refreshes the generated block; it does not recover the overwritten paragraph. |
 | Topic archives in `reference/topics/` | Keeps both sets of conflicting lines outside the generated “Now” block. The incoming “Now” block wins when present; otherwise the local block stays. |
@@ -40,7 +40,7 @@ Run `phren doctor` first to see the reason. `phren doctor --fix` can retry sync,
 
 For a file conflict, work in the affected store, not your project's source folder. Replace `~/.phren` below if the error names another store. Avoid editing the same store from agents while fixing it.
 
-1. Run `cd ~/.phren`, then `git status`. If phren reports an unfinished Git operation, finish or cancel it using the command in the error. A failed cleanup may require `git merge --abort`.
+1. Run `cd ~/.phren`, then `git status`. If phren reports an unfinished Git operation, finish or cancel it using the command in the error. Sync never cancels a merge you are resolving by hand, and `push_changes` saves nothing until it is finished. A failed cleanup may require `git merge --abort`.
 2. Run `git pull --no-rebase` to bring the conflict back for you to resolve.
 3. Open each file named by Git. Choose the text or settings you want to keep. Remove the lines starting with `<<<<<<<`, `=======`, and `>>>>>>>`. Check the other combined memory files too.
 4. Run `git add <file>` for each resolved file. Run `git status` to check that none remain unresolved. Then run `git commit` and `git push`.

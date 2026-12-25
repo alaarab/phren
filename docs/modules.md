@@ -415,7 +415,9 @@ simulator tests from an environment that supports them.
 Fresh stores enable memory only. Enable what you need with `phren modules enable <name>`.
 On upgrade, activation writes the previous effective configuration into
 `.config/modules.yaml` before applying new defaults. Existing profile overrides
-are preserved, .
+are preserved. The file is shared by every computer on the store, so a computer
+without the Hook leaves `hook`, `schedules` and `conductor` unset, and one that
+has it turns on what is still unset.
 
 The code engine, grammars and skill ship as `@phren/code`, outside the CLI tarball.
 `phren modules enable code` makes it loadable by this store, then copies its skill

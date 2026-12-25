@@ -45,10 +45,11 @@ import {
   parseAllContradictions,
   stripComments,
   normalizeFindingText,
+  singleLineFinding,
   withoutTypeTag,
 } from "../content/metadata.js";
 import { withSafeLock, ensureProject, walkDirectory } from "../shared/data-utils.js";
-import { iterateProjectFindings, rewriteFindingLine } from "../finding/locate.js";
+import { iterateProjectFindings, locateFinding, rewriteFindingLine } from "../finding/locate.js";
 import { storeAwareProjectPath } from "../store-routing.js";
 import { getNonPrimaryStores, getStoreProjectDirs } from "../store-registry.js";
 export {
@@ -147,7 +148,7 @@ function extractDateHeading(line: string): string | null {
   const heading = line.match(/^##\s+(.+)$/);
   if (!heading) return null;
   const raw = heading[1].trim();
-  const direct = raw.match(/^(\d{4}-\d{2}-\d{2})$/);
+  const direct = raw.match(/^(\d{4}-\d{2}-\d{2})(?: \([^)]*\))?$/); // a team journal names its author
   if (direct) return direct[1];
   const archived = raw.match(/^Archived\s+(\d{4}-\d{2}-\d{2})$/i);
   if (archived) return archived[1];
@@ -204,7 +205,10 @@ function findMatchingFindingBullet(
   match: string,
   exactOnly = false,
 ): FindingBulletMatchResult {
-  const fidNeedle = needle.replace(/^fid:/, "");
+  // Every finding contains an empty needle, and a fid names one finding or none.
+  if (!needle) return { kind: "not_found" };
+  const byFid = /^fid:/.test(needle);
+  const fidNeedle = needle.replace(/^fid:/, "").trim();
   const fidMatch = /^[a-z0-9]{8}$/.test(fidNeedle)
     ? bulletLines.filter(({ line }) => new RegExp(`<!--\\s*fid:${fidNeedle}\\s*-->`).test(line))
     : [];
@@ -215,6 +219,13 @@ function findMatchingFindingBullet(
   const partialMatches = bulletLines.filter(({ line }) => normalizeFindingText(line).includes(needle));
 
   if (fidMatch.length === 1) return { kind: "found", idx: fidMatch[0].i };
+  if (byFid) {
+    const dup = fidMatch.length > 1 ? resolveDuplicateMatches(fidMatch) : null;
+    if (dup) return { kind: "found", idx: dup.i };
+    return fidMatch.length > 1
+      ? { kind: "ambiguous", error: `"${match}" is ambiguous (${fidMatch.length} findings carry it). Use the finding's text.` }
+      : { kind: "not_found" };
+  }
   if (exactMatches.length === 1) return { kind: "found", idx: exactMatches[0].i };
   if (exactMatches.length > 1) {
     const dup = resolveDuplicateMatches(exactMatches);
@@ -565,7 +576,7 @@ export function editFinding(phrenPath: string, project: string, oldText: string,
   const ensured = ensureProject(phrenPath, project);
   if (!ensured.ok) return forwardErr(ensured);
 
-  const newTextTrimmed = newText.trim();
+  const newTextTrimmed = singleLineFinding(newText);
   if (!newTextTrimmed) return phrenErr("New finding text cannot be empty.", PhrenError.EMPTY_INPUT);
 
   const findingsPath = path.resolve(path.join(ensured.data, FINDINGS_FILENAME));
@@ -632,9 +643,9 @@ function parseQueueLine(line: string): ParsedQueueLine {
   const confidence = rawText.match(/\[confidence\s+([01](?:\.\d+)?)\]/i);
   const source = parseSourceComment(line);
   const citation = parseCitationComment(line);
-  // Strip the confidence marker from the canonical text so it doesn't pollute FINDINGS.md
+  // Strip the expiry and confidence markers from the canonical text: they are not part of the finding
   const sanitized = normalizeQueueEntryText(
-    rawText.replace(/\s*\[confidence\s+[01](?:\.\d+)?\]/gi, "").trim(),
+    rawText.replace(/^\[ttl-expired:[^\]]*\]\s*/i, "").replace(/\s*\[confidence\s+[01](?:\.\d+)?\]/gi, "").trim(),
     { truncate: true },
   );
   const text = sanitized.ok ? sanitized.data.text : "";
@@ -736,6 +747,16 @@ function locateQueueLine(phrenPath: string, project: string, lineText: string): 
   const idx = lines.findIndex((l) => l.trim() === lineText.trim());
   if (idx === -1) return phrenErr(`Queue item not found in "${project}".`, PhrenError.NOT_FOUND);
   return phrenOk(lines[idx]);
+}
+
+/** The finding a queue line is about: its text, or the whole stored text when the queue holds a cut copy with an id. */
+function queuedFindingText(phrenPath: string, project: string, line: string): string {
+  const { text } = parseQueueLine(line);
+  const fid = parseFindingId(line);
+  if (!fid || !text.endsWith("…")) return text;
+  const located = locateFinding(phrenPath, project, { fid });
+  const start = normalizeFindingText(text.slice(0, -1));
+  return located.kind === "found" && normalizeFindingText(located.finding.line).startsWith(start) ? located.finding.text : text;
 }
 
 /** Drop a queue line from review.md. */
@@ -864,7 +885,7 @@ export function approveQueueItemDetailed(
   if (!located.ok) return forwardErr(located);
 
   const parsed = parseQueueLine(located.data);
-  const text = parsed.text;
+  const text = queuedFindingText(phrenPath, project, located.data);
   if (!text) {
     // Nothing usable to promote — dequeue so the malformed line stops blocking the queue.
     const dequeued = dequeueLine(phrenPath, project, lineText);
@@ -957,8 +978,7 @@ export function rejectQueueItemDetailed(
   const located = locateQueueLine(phrenPath, project, lineText);
   if (!located.ok) return forwardErr(located);
 
-  const parsed = parseQueueLine(located.data);
-  const text = parsed.text;
+  const text = queuedFindingText(phrenPath, project, located.data);
 
   const finish = (outcome: QueueRejectOutcome, message: string): PhrenResult<QueueRejectResult> => {
     const dequeued = dequeueLine(phrenPath, project, lineText);

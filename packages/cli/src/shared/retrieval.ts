@@ -22,7 +22,7 @@ import {
   filterTrustedFindingsDetailed,
 } from "./content.js";
 import { cachedCitationFreshness, citationFreshnessAnnotation, type CitationFreshnessOptions } from "../content/citation-freshness.js";
-import { parseCitationComment, type CitationState, type FindingCitation } from "../content/citation.js";
+import { parseCitationComment, parseScopeComment, parseSourceComment, type CitationState, type FindingCitation } from "../content/citation.js";
 import { bulletKeyText, citationStateKey, readCitationStates, type CitationStates } from "../content/citation-states.js";
 import { parseCreatedDate } from "../content/metadata.js";
 import { getHighImpactFindings } from "../finding/impact.js";
@@ -37,7 +37,7 @@ export type { GitContext } from "../cli/hooks-session.js";
 import { vectorFallback, deterministicSeed } from "./search-fallback.js";
 import { getOllamaUrl, getCloudEmbeddingUrl } from "./ollama.js";
 import { keywordFallbackSearch } from "../core/search.js";
-import { debugLog } from "../shared.js";
+import { debugLog, isMemoryScopeVisible, normalizeMemoryScope } from "../shared.js";
 import type { RecallDocRef, RecallFloorDecision } from "../recall/types.js";
 import { bulletHash } from "../recall/repeat.js";
 
@@ -607,7 +607,7 @@ export async function searchDocumentsAsync(
     const existingPaths = new Set<string>(
       (syncResult ?? []).map((d) => d.path || `${d.project}/${d.filename}`)
     );
-    const vectorDocs = await vectorFallback(phrenPath, `${prompt}\n${keywords}`, existingPaths, 8, detectedProject);
+    const vectorDocs = await vectorFallback(phrenPath, `${prompt}\n${keywords}`, existingPaths, 8, detectedProject, () => indexedDocuments(db));
     if (vectorDocs.length === 0) return syncResult;
 
     // RRF-merge all three tiers
@@ -620,6 +620,10 @@ export async function searchDocumentsAsync(
     logger.debug("hybridSearch vectorFallback", errorMessage(err));
     return syncResult;
   }
+}
+
+function indexedDocuments(db: SqlJsDatabase): Map<string, Pick<DocRow, "project" | "filename" | "type">> {
+  return new Map((queryDocRows(db, "SELECT project, filename, type, '' AS content, path FROM docs", []) ?? []).map((row) => [row.path, row]));
 }
 
 export interface SearchKnowledgeRowsOptions {
@@ -746,6 +750,7 @@ export async function searchKnowledgeRows(
         alreadyFoundPaths,
         Math.max(0, maxResults - existingRows.length),
         filterProject ?? undefined,
+        () => indexedDocuments(db),
       );
       const filteredVecRows = filterType ? vecRows.filter((row) => row.type === filterType) : vecRows;
       if (filteredVecRows.length > 0) {
@@ -833,12 +838,20 @@ const TRUST_FILTERED_TYPES = new Set(["findings", "reference"]);
  * drops them only from FINDINGS.md; topic archives keep them for the record. */
 const RETIRED_STATUSES = new Set(["superseded", "retracted"]);
 
+const isRetired = (line: string) => RETIRED_STATUSES.has(parseFindingLifecycle(line).status);
+
 function dropRetiredBullets(content: string): string {
   if (!content.includes("phren:status") && !content.includes("superseded_by")) return content;
   return content
     .split("\n")
-    .filter((line) => !(line.trimStart().startsWith("- ") && RETIRED_STATUSES.has(parseFindingLifecycle(line).status)))
+    .filter((line) => !(line.trimStart().startsWith("- ") && isRetired(line)))
     .join("\n");
+}
+
+/** Whether the file still says what the index says: a finding removed, reworded or retired since is not injected from an old index. */
+function stillInSource(line: string, bullets: Map<string, SourceBullet>, keepRetired: boolean): boolean {
+  const source = bullets.get(bulletKey(line));
+  return Boolean(source) && bulletKeyText(source!.line) === bulletKeyText(line) && (keepRetired || !isRetired(source!.line));
 }
 
 /**
@@ -870,32 +883,73 @@ export type TrustFilterResult = { rows: DocRow[]; queueItems: TrustFilterQueueIt
 // A bullet's key in its source file and in the index alike: its fid, else the citation-state key text.
 const bulletKey = (line: string) => /<!--\s*fid:([a-z0-9]{8})/i.exec(line)?.[1] ?? bulletKeyText(line);
 
-type SourceBulletMetadata = { citationLine?: string; date?: string };
+/** A finding as its file has it now: the index strips dates, sources and citations, and can be older than the file. */
+export type SourceBullet = { line: string; date?: string; citationLine?: string };
 
-// Read dates and citations together because the index strips their comments.
-function readSourceBulletMetadata(sourceFile: string | undefined, archived: boolean): Map<string, SourceBulletMetadata> {
-  const metadata = new Map<string, SourceBulletMetadata>();
-  if (!sourceFile) return metadata;
-  try {
-    const source = fs.readFileSync(sourceFile, "utf8").split("\n");
-    let archivedDate: string | undefined;
-    for (let i = 0; i < source.length; i++) {
-      const line = source[i];
-      if (archived && line.startsWith("## Archived ")) archivedDate = /^## Archived (\d{4}-\d{2}-\d{2})\s*$/.exec(line)?.[1] ?? archivedDate;
-      if (!line.startsWith("- ")) continue;
-      const date = archived ? parseCreatedDate(line) ?? archivedDate : undefined;
-      const next = source[i + 1];
-      const citationLine = next && parseCitationComment(next) ? next : undefined;
-      if (date || citationLine) metadata.set(bulletKey(line), { citationLine, date });
-    }
-  } catch { /* unreadable source: nothing to restore or check */ }
-  return metadata;
+const isTopicArchive = (file: string) => /(?:^|[\\/])reference[\\/]topics[\\/][^\\/]+\.md$/.test(file);
+const DATED_HEADING = /^## (?:Archived )?(\d{4}-\d{2}-\d{2})(?:\s|$)/;
+
+/** The bullets of a row's source file by key, or undefined when they cannot be checked: no readable file, or one that imports others. */
+export function readSourceBullets(sourceFile: string | undefined): Map<string, SourceBullet> | undefined {
+  if (!sourceFile) return undefined;
+  let content: string;
+  try { content = fs.readFileSync(sourceFile, "utf8"); } catch { return undefined; }
+  if (/^@import\s/m.test(content)) return undefined;
+  const bullets = new Map<string, SourceBullet>();
+  const source = content.split(/\r?\n/);
+  let headingDate: string | undefined;
+  for (let i = 0; i < source.length; i++) {
+    const line = source[i];
+    headingDate = DATED_HEADING.exec(line)?.[1] ?? headingDate;
+    if (!line.startsWith("- ")) continue;
+    const key = bulletKey(line);
+    // Text without an id can appear twice; the copy in force speaks for it.
+    if (bullets.has(key) && isRetired(line)) continue;
+    const next = source[i + 1];
+    bullets.set(key, { line, date: parseCreatedDate(line) ?? headingDate, citationLine: next && parseCitationComment(next) ? next : undefined });
+  }
+  return bullets;
+}
+
+/** Drop bullets `keep` refuses, each with the lines that belong to it. */
+function filterBullets(content: string, keep: (line: string) => boolean): string {
+  let dropping = false;
+  return content.split("\n").filter((line) => {
+    if (line.startsWith("- ")) dropping = !keep(line);
+    else if (!/^\s/.test(line)) dropping = false;
+    return !dropping;
+  }).join("\n");
+}
+
+/** Whether a row holds findings: FINDINGS.md, a team journal or a topic archive. */
+export function holdsFindings(row: Pick<DocRow, "type" | "path">): boolean {
+  return row.type === "findings" || (row.type === "reference" && isTopicArchive(row.path));
+}
+
+/**
+ * Rows with only the findings `keep` accepts, each judged by its line in the source file. A row left without
+ * any of its findings goes; rows that hold no findings pass unchanged.
+ */
+export function filterFindings<T extends DocRow>(rows: T[], keep: (bullet: SourceBullet) => boolean): T[] {
+  return rows.flatMap((row) => {
+    if (!holdsFindings(row)) return [row];
+    const source = readSourceBullets(row.path);
+    const content = filterBullets(row.content, (line) => keep(source?.get(bulletKey(line)) ?? { line }));
+    if (content === row.content) return [row];
+    return /^- /m.test(content) ? [{ ...row, content }] : [];
+  });
+}
+
+/** Whether an agent working in `activeScope` may see this finding. */
+export function findingVisibleInScope(line: string, activeScope: string | undefined): boolean {
+  return isMemoryScopeVisible(normalizeMemoryScope(parseScopeComment(line) ?? parseSourceComment(line)?.scope), activeScope);
 }
 
 /** Restore only citation metadata for retained bullets. */
-function restoreCitationComments(content: string, metadata: Map<string, SourceBulletMetadata>): string {
+function restoreCitationComments(content: string, bullets: Map<string, SourceBullet> | undefined): string {
+  if (!bullets) return content;
   return content.split("\n").map((line, index, lines) => {
-    const citation = line.startsWith("- ") ? metadata.get(bulletKey(line))?.citationLine : undefined;
+    const citation = line.startsWith("- ") ? bullets.get(bulletKey(line))?.citationLine : undefined;
     return citation && !parseCitationComment(lines[index + 1] ?? "") ? `${line}\n${citation}` : line;
   }).join("\n");
 }
@@ -903,14 +957,15 @@ function restoreCitationComments(content: string, metadata: Map<string, SourceBu
 /** Apply trust filter to rows. Returns filtered rows plus any queue/audit items to be written
  * by the caller — retrieval itself should remain side-effect-free.
  *
- * This runs only on the automatic injection path, so it is also where non-injectable
- * doc types (notes, review-queue) are dropped. */
+ * On the automatic injection path it also drops the non-injectable doc types (notes, review-queue).
+ * An explicit search keeps them, and with `keepRetired` superseded and retracted findings too. */
 export function applyTrustFilter(
   rows: DocRow[],
   ttlDays: number,
   minConfidence: number,
   decay: Partial<RetentionPolicy["decay"]>,
-  phrenPath?: string
+  phrenPath?: string,
+  search: { explicit?: boolean; keepRetired?: boolean } = {},
 ): TrustFilterResult {
   const queueItems: TrustFilterQueueItem[] = [];
   const auditEntries: string[] = [];
@@ -925,20 +980,21 @@ export function applyTrustFilter(
   };
 
   const filtered = rows
-    .filter((doc) => isInjectableDocType(doc.type))
+    .filter((doc) => search.explicit || isInjectableDocType(doc.type))
     .map((doc) => {
       if (!TRUST_FILTERED_TYPES.has(doc.type)) return doc;
-      const archived = doc.type === "reference" && /(?:^|[\\/])reference[\\/]topics[\\/][^\\/]+\.md$/.test(doc.path);
-      const metadata = readSourceBulletMetadata(doc.path, archived);
-      const trust = filterTrustedFindingsDetailed(dropRetiredBullets(doc.content), {
+      const archived = doc.type === "reference" && isTopicArchive(doc.path);
+      const bullets = readSourceBullets(doc.path);
+      const current = bullets ? filterBullets(doc.content, (line) => stillInSource(line, bullets, Boolean(search.keepRetired))) : doc.content;
+      const trust = filterTrustedFindingsDetailed(search.keepRetired ? current : dropRetiredBullets(current), {
         ttlDays,
         minConfidence,
         decay,
         project: doc.project,
         highImpactFindingIds,
         citationState: citationState(doc.path),
-        sourceCitation: (bullet) => parseCitationComment(metadata.get(bulletKey(bullet))?.citationLine ?? "") ?? undefined,
-        sourceArchiveDate: archived ? (bullet) => metadata.get(bulletKey(bullet))?.date : undefined,
+        sourceCitation: (bullet) => parseCitationComment(bullets?.get(bulletKey(bullet))?.citationLine ?? "") ?? undefined,
+        sourceArchiveDate: archived ? (bullet) => bullets?.get(bulletKey(bullet))?.date : undefined,
       });
       if (trust.issues.length > 0) {
         const stale = trust.issues.filter((i) => i.reason === "stale").map((i) => i.bullet);
@@ -947,7 +1003,7 @@ export function applyTrustFilter(
         if (conflicts.length) queueItems.push({ project: doc.project, section: "Conflicts", items: conflicts });
         auditEntries.push(`project=${doc.project} type=${doc.type} stale=${stale.length} invalid_citation=${conflicts.length}`);
       }
-      return { ...doc, content: restoreCitationComments(trust.content, metadata) };
+      return { ...doc, content: restoreCitationComments(trust.content, bullets) };
     })
     .filter((doc) => {
       return !TRUST_FILTERED_TYPES.has(doc.type) || Boolean(doc.content.trim());

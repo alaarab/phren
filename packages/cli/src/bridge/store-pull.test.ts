@@ -38,7 +38,7 @@ it.each(["peer", "owner"])("admits %s pulls and coalesces repeated route request
   for (let i = 0; i < 5; i++) await route(headers, { storeId: id, repository: "alice/memory", branch: "main" });
   await vi.advanceTimersByTimeAsync(9999); expect(pull).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1); expect(pull).toHaveBeenCalledTimes(2);
-  expect(pull).toHaveBeenCalledWith(root);
+  expect(pull).toHaveBeenCalledWith(root, false);
 });
 it("refuses workers before store lookup and hides unknown store details", async () => {
   expect(await route({}, { storeId: id, origin: "agent" })).toMatchObject({ status: 403 });

@@ -24,23 +24,36 @@ export function setModuleEnabled(store: string, name: string, value: boolean, pr
   });
 }
 
-/** Freeze legacy surfaces before runtime defaults can change an existing install. */
+/** On for a computer with the Hook installed. */
+const HOOK_MODULES = ["hook", "schedules", "conductor"];
+
+/**
+ * Freeze legacy surfaces before runtime defaults can change an existing install. The file is shared by every
+ * computer on the store, so one without the Hook leaves the Hook's modules unset instead of turning them off,
+ * and a computer that has it turns on what is still unset. A value someone chose stays.
+ */
 export function migrateModules(store: string, hookInstalled = false): void {
   if (inProgressGitOperation(store)) return;
   const file = path.join(store, ".config", "modules.yaml");
   const existing = readConfig(store);
-  if (existing) return;
+  if (existing) {
+    const unset = HOOK_MODULES.filter(name => existing.enabled?.[name] === undefined);
+    if (!hookInstalled || !unset.includes("hook")) return;
+    for (const name of unset) setModuleEnabled(store, name, true);
+    return;
+  }
   const legacy = fs.existsSync(path.join(store, "phren.root.yaml")) || fs.existsSync(installPreferencesFile(store));
-  if (!existing && !legacy && !hookInstalled) return;
+  if (!legacy && !hookInstalled) return;
   withFileLock(file, () => {
     if (readConfig(store)) return;
     const conductor = fs.existsSync(path.join(store, "global", "skills", "conductor"));
     const schedules = fs.existsSync(store) && fs.readdirSync(store, { withFileTypes: true })
       .some(entry => entry.isDirectory() && fs.existsSync(path.join(store, entry.name, "schedules.yaml")));
-    const config: ModulesConfig = { version: 1, enabled: Object.fromEntries(BUILTIN_MODULES.map(module => [module.name,
-      ["memory", "git"].includes(module.name) || (hookInstalled && ["hook", "schedules", "conductor"].includes(module.name))
-      || (conductor && ["hook", "conductor"].includes(module.name)) || (schedules && module.name === "schedules"),
-    ])) };
+    const on = (name: string) => ["memory", "git"].includes(name) || (hookInstalled && HOOK_MODULES.includes(name))
+      || (conductor && ["hook", "conductor"].includes(name)) || (schedules && name === "schedules");
+    const config: ModulesConfig = { version: 1, enabled: Object.fromEntries(BUILTIN_MODULES
+      .filter(module => on(module.name) || !HOOK_MODULES.includes(module.name))
+      .map(module => [module.name, on(module.name)])) };
     const text = yaml.dump(config, { noRefs: true });
     atomicWriteText(runtimeFile(store, "modules.yaml.migration-backup"), text);
     atomicWriteText(file, text);

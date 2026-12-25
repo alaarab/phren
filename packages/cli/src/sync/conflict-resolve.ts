@@ -17,7 +17,7 @@ import * as path from "path";
 import { debugLog, EXEC_TIMEOUT_MS } from "../shared.js";
 import { errorMessage } from "../utils.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
-import { mergeFindings } from "../content/validate.js";
+import { mergeFindings, separateDivergedFindings } from "../content/validate.js";
 import { parseTruthEntries, withoutTruthEntries, type Truth } from "../content/truths.js";
 import { cleanBlock, KNOWS_END, KNOWS_START, NOW_END, NOW_START, upsertBlock } from "../content/summarize.js";
 import { NOTE_HEADING_RE } from "../data/notes.js";
@@ -243,8 +243,11 @@ function resolveContent(strategy: Exclude<Strategy, "retired-tasks" | "truths" |
   switch (strategy) {
     // When a smarter merge refuses, a line union still keeps every record of
     // both sides.
-    case "findings": return orUnion(() => mergeFindings(ours, theirs, base), base, ours, theirs);
-    case "topic": return mergeWithGeneratedBlock(base, ours, theirs, NOW_START, NOW_END, "top");
+    case "findings": return orUnion(() => mergeFindings(ours, theirs, base), base, ours, theirs, (union) => union === null ? null : separateDivergedFindings(union));
+    case "topic": {
+      const merged = mergeWithGeneratedBlock(base, ours, theirs, NOW_START, NOW_END, "top");
+      return merged === null ? null : separateDivergedFindings(merged);
+    }
     // Summaries are regenerated from the store: when the hand-written part
     // doesn't merge cleanly, take the incoming file whole and let the next
     // summarize pass fold in anything only this machine had.

@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { grantAdmin, makeTempDir } from "./test-helpers.js";
 import { addNote, editNote, getNote, listNotes, removeNote } from "./data/notes.js";
+import { editFinding, readFindings } from "./data/access.js";
 import { promoteNote } from "./core/note.js";
 import { buildIndex, queryRows } from "./shared/index.js";
 import { buildGraph } from "./ui/data.js";
@@ -88,5 +89,24 @@ describe("daily notes", () => {
     }
     const graph = await buildGraph(phrenPath);
     expect(graph.nodes.some((node) => node.fullLabel.includes(phrase))).toBe(false);
+  });
+
+  it("promotes a note of several lines as one finding with its ID", () => {
+    const added = addNote(phrenPath, "sample", "Retry policy\nUse exponential backoff");
+    if (!added.ok) throw new Error(added.error);
+    expect(promoteNote(phrenPath, "sample", added.data.id).ok).toBe(true);
+    const findings = readFindings(phrenPath, "sample");
+    expect(findings.ok && findings.data.map((item) => [item.text, typeof item.stableId])).toEqual([["Retry policy Use exponential backoff", "string"]]);
+
+    expect(editFinding(phrenPath, "sample", "Retry policy", "Retry policy\r\n- three times").ok).toBe(true);
+    const edited = readFindings(phrenPath, "sample");
+    expect(edited.ok && edited.data.map((item) => item.text)).toEqual(["Retry policy - three times"]);
+  });
+
+  it("never takes a note that mentions an id for the note with that id", () => {
+    const added = addNote(phrenPath, "sample", "Replaces nid:deadbeef from yesterday");
+    expect(added.ok).toBe(true);
+    expect(removeNote(phrenPath, "sample", "nid:deadbeef").ok).toBe(false);
+    expect(getNote(phrenPath, "sample", "Replaces nid").ok).toBe(true);
   });
 });

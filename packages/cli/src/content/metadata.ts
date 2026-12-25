@@ -227,6 +227,11 @@ export function stripAllMetadata(line: string): string {
   return stripRelationMetadata(stripLifecycleMetadata(line));
 }
 
+/** A finding is one bullet line: its ID and metadata follow on that same line. */
+export function singleLineFinding(text: string): string {
+  return text.replace(/\s*[\r\n]+\s*/g, " ").trim();
+}
+
 /** Strip all HTML comments from text. */
 export function stripComments(text: string): string {
   return text.replace(METADATA_REGEX.anyComment, "").trim();

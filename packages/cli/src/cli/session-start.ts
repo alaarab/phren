@@ -244,14 +244,14 @@ export async function handleHookSessionStart() {
 
   // Pull non-primary stores from store registry (best-effort, non-blocking)
   try {
-    const { getNonPrimaryStores } = await import("../store-registry.js");
+    const { canPushStore, getNonPrimaryStores } = await import("../store-registry.js");
     const otherStores = getNonPrimaryStores(phrenPath);
     let teamStoreAhead = false;
     for (const store of otherStores) {
       if (!fs.existsSync(store.path) || !fs.existsSync(path.join(store.path, ".git"))) continue;
       try {
-        const storePull = await pullAtSessionStart(store.path);
-        if (store.role === "team" && (storePull.counts?.ahead ?? 0) > 0) teamStoreAhead = true;
+        const storePull = await pullAtSessionStart(store.path, undefined, undefined, store.role === "team");
+        if (store.role === "team" && canPushStore(store) && (storePull.counts?.ahead ?? 0) > 0) teamStoreAhead = true;
       } catch (err: unknown) {
         debugLog(`session-start store-pull ${store.name}: ${errorMessage(err)}`);
       }

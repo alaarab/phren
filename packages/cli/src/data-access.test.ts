@@ -291,6 +291,14 @@ describe("removeFinding", () => {
     expect(result.data.every((l) => !l.text.includes("WAL mode"))).toBe(true);
   });
 
+  it.each(["", "  ", "<!-- fid:aaaa1111 -->", "fid:deadbeef"])("treats the selector %j as no finding, even beside a single one", (selector) => {
+    const content = "# Findings\n\n## 2026-01-01\n\n- Replaces fid:deadbeef in the cache rules\n";
+    fs.writeFileSync(path.join(projectDir, "FINDINGS.md"), content);
+    expect(removeFinding(tmpDir, PROJECT, selector).ok).toBe(false);
+    expect(editFinding(tmpDir, PROJECT, selector, "Something else").ok).toBe(false);
+    expect(fs.readFileSync(path.join(projectDir, "FINDINGS.md"), "utf8")).toBe(content);
+  });
+
   it("removes a finding along with its citation comment", () => {
     fs.writeFileSync(path.join(projectDir, "FINDINGS.md"), SAMPLE_FINDINGS);
     const msg = removeFinding(tmpDir, PROJECT, "auth middleware");

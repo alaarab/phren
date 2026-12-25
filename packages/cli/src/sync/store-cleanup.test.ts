@@ -144,6 +144,47 @@ describe("cleanupStore", () => {
     expect(done.some((line) => line.includes("aborted"))).toBe(false);
   });
 
+  it.each([
+    ["edited but not staged", false],
+    ["staged", true],
+  ])("keeps an old merge whose conflict a person resolved by hand (%s)", async (_label, staged) => {
+    const now = Date.now();
+    const root = conflicted();
+    fs.writeFileSync(path.join(root, "file.txt"), "resolved by hand\n");
+    if (staged) git(root, "add", "file.txt");
+    age(path.join(root, ".git", "MERGE_HEAD"), now, STALE_GIT_STATE_MS + 60_000);
+    age(path.join(root, ".git", "index"), now, STALE_GIT_STATE_MS + 60_000);
+    const done = await cleanupStore(root, run, { now });
+    expect(fs.readFileSync(path.join(root, "file.txt"), "utf8")).toBe("resolved by hand\n");
+    expect(fs.existsSync(path.join(root, ".git", "MERGE_HEAD"))).toBe(true);
+    expect(done.some((line) => line.includes("being resolved by hand"))).toBe(true);
+  });
+
+  it("keeps a hand-resolved conflict beside an edit that blocks the abort", async () => {
+    const now = Date.now();
+    const root = abortBlocked();
+    fs.writeFileSync(path.join(root, "conflict.md"), "resolved by hand\n");
+    age(path.join(root, ".git", "MERGE_HEAD"), now, STALE_GIT_STATE_MS + 60_000);
+    age(path.join(root, ".git", "index"), now, STALE_GIT_STATE_MS + 60_000);
+    await cleanupStore(root, run, { now });
+    expect(fs.readFileSync(path.join(root, "conflict.md"), "utf8")).toBe("resolved by hand\n");
+    expect(fs.readFileSync(path.join(root, "clean.md"), "utf8")).toBe("session edit\n");
+  });
+
+  it("leaves an old rebase to the person who started it", async () => {
+    const now = Date.now();
+    const root = conflicted();
+    git(root, "merge", "--abort");
+    try { git(root, "rebase", "feature"); } catch { /* expected conflict */ }
+    fs.writeFileSync(path.join(root, "file.txt"), "resolved by hand\n");
+    git(root, "add", "file.txt");
+    age(path.join(root, ".git", "rebase-merge"), now, STALE_GIT_STATE_MS + 60_000);
+    age(path.join(root, ".git", "index"), now, STALE_GIT_STATE_MS + 60_000);
+    await cleanupStore(root, run, { now });
+    expect(fs.existsSync(path.join(root, ".git", "rebase-merge"))).toBe(true);
+    expect(fs.readFileSync(path.join(root, "file.txt"), "utf8")).toBe("resolved by hand\n");
+  });
+
   it("finishes an abandoned merge it cannot abort, keeping local edits, and says so", async () => {
     const now = Date.now();
     const root = abortBlocked();

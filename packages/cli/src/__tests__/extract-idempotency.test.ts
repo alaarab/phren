@@ -190,4 +190,20 @@ describe("extract idempotency", () => {
     await handleExtractMemories(PROJECT, "/repo", true);
     expect(reviewQueueEntries()).toEqual([]);
   });
+
+  it("extracts an accepted candidate again when it could not be saved", async () => {
+    process.env.PHREN_MEMORY_AUTO_ACCEPT = "0.1";
+    const { handleExtractMemories } = await loadExtract([RECONNECT]);
+    const journal = path.join(tmp.path, ".runtime", "finding-journal", PROJECT);
+    writeFile(journal, "a file where the journal folder should be");
+    await expect(handleExtractMemories(PROJECT, "/repo", true)).rejects.toThrow();
+    fs.rmSync(journal);
+    fs.mkdirSync(path.join(journal, "session.jsonl.lock"), { recursive: true });
+    process.env.PHREN_FILE_LOCK_MAX_WAIT_MS = "20";
+    try { await handleExtractMemories(PROJECT, "/repo", true, "session"); } finally { delete process.env.PHREN_FILE_LOCK_MAX_WAIT_MS; }
+    fs.rmSync(journal, { recursive: true });
+
+    await handleExtractMemories(PROJECT, "/repo", true, "session");
+    expect(fs.readFileSync(path.join(journal, "session.jsonl"), "utf8")).toContain("Socket reconnect");
+  });
 });

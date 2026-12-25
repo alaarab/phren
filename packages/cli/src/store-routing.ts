@@ -3,7 +3,7 @@ import * as path from "path";
 import { getProjectDirs } from "./phren-paths.js";
 import { PhrenError } from "./phren-core.js";
 import { isValidProjectName, safeProjectPath } from "./utils.js";
-import { getStoreProjectDirs, resolveAllStores, type StoreEntry } from "./store-registry.js";
+import { canPushStore, getStoreProjectDirs, resolveAllStores, type StoreEntry } from "./store-registry.js";
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -117,6 +117,23 @@ export function resolveProject(
     `${PhrenError.VALIDATION_ERROR}: Project "${projectName}" exists in multiple stores. ` +
     `Use store-qualified name to disambiguate: ${storeNames}`,
   );
+}
+
+/**
+ * Where a change to a project goes: the primary store's copy of a bare name, as reads prefer, else the one
+ * store that has the project. Throws when that store only receives changes, and when the list of stores
+ * cannot be fully read, so a change never lands in the wrong store.
+ */
+export function resolveProjectForWrite(phrenPath: string, input: string): ResolvedProject {
+  const stores = resolveAllStores(phrenPath, { requireComplete: true });
+  const { storeName, projectName } = parseStoreQualified(input);
+  const primary = storeName ? undefined : stores.find((s) => s.role === "primary");
+  const primaryDir = primary && safeProjectPath(primary.path, projectName);
+  const resolved = primaryDir && isValidProjectName(projectName) && fs.existsSync(primaryDir)
+    ? { store: primary, projectName, projectDir: primaryDir }
+    : resolveProject(phrenPath, input);
+  if (!canPushStore(resolved.store)) throw new Error(`${PhrenError.PERMISSION_DENIED}: Store "${resolved.store.name}" is read-only.`);
+  return resolved;
 }
 
 /**

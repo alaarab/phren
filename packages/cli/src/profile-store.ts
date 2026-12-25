@@ -349,8 +349,7 @@ function writeProfile(file: string, name: string, projects: string[], descriptio
   fs.renameSync(tmpPath, file);
 }
 
-export function addProjectToProfile(phrenPath: string, profile: string, project: string): PhrenResult<string> {
-  if (!isValidProjectName(project)) return phrenErr(`Project name "${project}" is not valid. Use lowercase letters, numbers, and hyphens (e.g. "my-project").`, PhrenError.INVALID_PROJECT_NAME);
+function updateProfileProjects(phrenPath: string, profile: string, change: (projects: string[]) => string[], done: string): PhrenResult<string> {
   const profiles = listProfiles(phrenPath);
   if (!profiles.ok) return forwardErr(profiles);
   const current = profiles.data.find((entry) => entry.name === profile);
@@ -362,28 +361,23 @@ export function addProjectToProfile(phrenPath: string, profile: string, project:
     const latest = refreshed.data.find((entry) => entry.name === profile);
     if (!latest) return phrenErr(`Profile "${profile}" not found.`, PhrenError.NOT_FOUND);
 
-    const projects = latest.projects.includes(project) ? latest.projects : [...latest.projects, project];
-    writeProfile(latest.file, latest.name, projects, latest.description);
-    return phrenOk(`Added ${project} to profile ${profile}.`);
+    writeProfile(latest.file, latest.name, change(latest.projects), latest.description);
+    return phrenOk(done);
   });
 }
 
+export function addProjectToProfile(phrenPath: string, profile: string, project: string): PhrenResult<string> {
+  if (!isValidProjectName(project)) return phrenErr(`Project name "${project}" is not valid. Use lowercase letters, numbers, and hyphens (e.g. "my-project").`, PhrenError.INVALID_PROJECT_NAME);
+  return updateProfileProjects(phrenPath, profile, (projects) => [...projects, project], `Added ${project} to profile ${profile}.`);
+}
+
 export function removeProjectFromProfile(phrenPath: string, profile: string, project: string): PhrenResult<string> {
-  const profiles = listProfiles(phrenPath);
-  if (!profiles.ok) return forwardErr(profiles);
-  const current = profiles.data.find((entry) => entry.name === profile);
-  if (!current) return phrenErr(`Profile "${profile}" not found.`, PhrenError.NOT_FOUND);
+  return updateProfileProjects(phrenPath, profile, (projects) => projects.filter((entry) => entry !== project), `Removed ${project} from profile ${profile}.`);
+}
 
-  return withSafeLock(current.file, () => {
-    const refreshed = listProfiles(phrenPath);
-    if (!refreshed.ok) return forwardErr(refreshed);
-    const latest = refreshed.data.find((entry) => entry.name === profile);
-    if (!latest) return phrenErr(`Profile "${profile}" not found.`, PhrenError.NOT_FOUND);
-
-    const projects = latest.projects.filter((entry) => entry !== project);
-    writeProfile(latest.file, latest.name, projects, latest.description);
-    return phrenOk(`Removed ${project} from profile ${profile}.`);
-  });
+/** One write, so the profile never lists neither name. */
+export function renameProjectInProfile(phrenPath: string, profile: string, from: string, to: string): PhrenResult<string> {
+  return updateProfileProjects(phrenPath, profile, (projects) => projects.map((entry) => entry === from ? to : entry), `Renamed ${from} to ${to} in profile ${profile}.`);
 }
 
 function buildProjectCard(dir: string): ProjectCard {

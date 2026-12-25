@@ -247,6 +247,14 @@ describe("applyChangeset (apply mode)", () => {
     expect(activeTexts()).toContain("Always use UTC");
   });
 
+  it("demote_truth keeps the truth when only an opposite finding resembles it", async () => {
+    fs.appendFileSync(truthsFile(), "- Do not enable Redis caching _(added 2026-01-01)_\n");
+    fs.appendFileSync(findingsFile(), "\n- Enable Redis caching <!-- fid:eeee5555 -->\n");
+    const [outcome] = await apply([{ op: "demote_truth", truth: "Do not enable Redis caching", reason: "rarely relevant" }]);
+    expect(outcome.status).toBe("failed");
+    expect(fs.readFileSync(truthsFile(), "utf8")).toContain("Do not enable Redis caching");
+  });
+
   it("write_page writes the page", async () => {
     const [outcome] = await apply([{ op: "write_page", page: "reference/pages/retries.md", markdown: "---\ntitle: Retries\n---\nSee fid:bbbb2222", links: [] }]);
     expect(outcome.status).toBe("applied");

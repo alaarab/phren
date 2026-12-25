@@ -7,7 +7,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { assertFindingVersions, readFindingVersions } from "../finding/versions.js";
 import { sanitizeDream } from "./privacy.js";
-import { isCitationLine, stripComments } from "../content/metadata.js";
+import { isCitationLine, normalizeFindingText, stripComments, withoutTypeTag } from "../content/metadata.js";
 import { addFindingToFile, upsertCanonical } from "../content/learning.js";
 import type { FindingProvenance } from "../content/citation.js";
 import { applyFindingTypePrefix } from "../core/finding.js";
@@ -254,6 +254,11 @@ async function applyOne(phrenPath: string, project: string, change: DreamChange,
       if (index < 0) return fail("no such truth");
       const added = addText(phrenPath, project, change.truth, options.model);
       if (!added.ok) return fail(`truth kept: ${added.detail}`);
+      // Near-duplicate matching ignores words like "not": only the truth's own words may take its place.
+      const own = withoutTypeTag(normalizeFindingText(change.truth));
+      if (added.skipped && ![...iterateProjectFindings(phrenPath, project)].some(f => f.status === "active" && !f.archived && withoutTypeTag(normalizeFindingText(f.line)) === own)) {
+        return fail(`truth kept: ${added.detail}`);
+      }
       return withFileLock(file, () => {
         if (fs.readFileSync(file, "utf8") !== before) return fail("truth changed while saving finding; kept truth");
         lines.splice(index, 1);
