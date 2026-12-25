@@ -30,6 +30,8 @@ import { bodyDigest, OWNER_PROOF_HEADER, OwnerProof } from "./owner-proof.js";
 import { listMoves, moveSessionFields, readMove, type MoveRecord, type SessionMover } from "./session-move.js";
 import { ownerInboxView } from "./owner-inbox-view.js";
 import { inboxWire, type OwnerInbox } from "./owner-inbox.js";
+import { inboxActSchema, type InboxActions } from "./owner-inbox-actions.js";
+import { isLocalComputer } from "./dispatch-hosts.js";
 import { issueItemRoute, issueListRoute, issueWriteRoute } from "./issue-routes.js";
 import { stopLocal, cancelDispatch, closeFinishedWorker, closeRemoteDispatch, closeOwnPane } from "./worker-close.js";
 import { reportWorker, readIntegrator, setIntegrator } from "./worker-reports.js";
@@ -161,6 +163,8 @@ export interface RouteContext {
   returns?: DispatchReturns;
   handOffs?: HandOffQueue;
   inbox?: OwnerInbox;
+  /** One-tap actions on its rows (owner-inbox-actions.ts). */
+  inboxActions?: InboxActions;
   mover?: SessionMover;
   succession?: ConductorSuccessionService;
   agentHooks: AgentHooks;
@@ -262,6 +266,7 @@ export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string,
     result.ownerInboxPush = true;
     result.ownerInboxIssues = true;
     result.ownerInboxRules = true;
+    result.inboxActions = 1;
   }
   for (const name of ["memory", "hook", "git", "schedules"]) if (snapshot.has(name)) result[name] = true;
   if (snapshot.has("hook")) result.approvalRules = { version: 2, effects: ["always-ask", "deny"], harnesses: ["claude"], events: ["PermissionRequest"], tools: ["Bash"], inputField: "command", conductorTools: false, mcpTools: false, preExecution: false };
@@ -270,7 +275,7 @@ export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string,
 }
 
 export function requireRoute(snapshot: ModuleSnapshot, method: string, route: string): void {
-  if (snapshot.has("schedules") && (route === "/v1/owner-inbox" || route === "/v1/owner-inbox/close")) return;
+  if (snapshot.has("schedules") && (route === "/v1/owner-inbox" || route.startsWith("/v1/owner-inbox/"))) return;
   const owner = BUILTIN_MODULES.find(module => module.hookRoutes.some(entry => entry.method === method && entry.path === route));
   if (owner && !snapshot.has(owner.name)) throw new BridgeError(404, disabledHint(owner.name));
 }
@@ -732,7 +737,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             // asks for the structured issue link; without it the link is only
             // in the title, which older strict readers still accept.
             result = await ownerInboxView(ctx.inbox!, { action: "list", includeResolved: url.searchParams.get("includeResolved") === "true",
-              issues: url.searchParams.get("issues") === "1", ...(url.searchParams.get("rules") === "1" ? { rules: true } : {}) },
+              issues: url.searchParams.get("issues") === "1", ...(url.searchParams.get("rules") === "1" ? { rules: true } : {}),
+              ...(url.searchParams.get("actions") === "1" ? { actions: true } : {}) },
               local, url.searchParams.get("compact") === "1", local && url.searchParams.get("reconcile") === "1"); break;
           }
           // A terminal reference from chat text (alaarab/phren-apps#676): this computer's pane or tab, or a linked peer's.
@@ -1366,7 +1372,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         } else if (url.pathname === "/v1/owner-inbox") {
           // `issues=1` is a query flag so a peer can ask for the structured
           // issue link without a body key an older strict schema rejects.
-          result = await ownerInboxView(ctx.inbox!, { ...data, ...(url.searchParams.get("issues") === "1" ? { issues: true } : {}), ...(url.searchParams.get("rules") === "1" ? { rules: true } : {}) },
+          result = await ownerInboxView(ctx.inbox!, { ...data, ...(url.searchParams.get("issues") === "1" ? { issues: true } : {}), ...(url.searchParams.get("rules") === "1" ? { rules: true } : {}),
+            ...(url.searchParams.get("actions") === "1" ? { actions: true } : {}) },
             false, url.searchParams.get("compact") === "1");
         } else if (url.pathname === "/v1/owner-inbox/close") {
           // A signed decision from the paired phone, sent straight to the Hook
@@ -1378,6 +1385,18 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           const item = await ctx.inbox.close(input.id, input.ifUpdatedAt, input.decision);
           // A phone that did not ask for the issue field gets the link in the title.
           result = { ok: true, item: { ...inboxWire(item, url.searchParams.get("issues") === "1"), inboxComputer: "local" } };
+        } else if (url.pathname === "/v1/owner-inbox/act") {
+          // One tap on a row's suggested action, with the same signature a close needs.
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner's phone acts on inbox items.");
+          const { computer, ...tap } = data;
+          if (typeof computer === "string" && computer !== "local" && !isLocalComputer(computer)) throw new BridgeError(400, "Send this to the computer that owns the item.");
+          if (!ctx.inboxActions) throw new BridgeError(503, "The owner inbox is unavailable on this Hook.");
+          result = await ctx.inboxActions.act(inboxActSchema.parse(tap));
+        } else if (url.pathname === "/v1/owner-inbox/reopen") {
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner's phone reopens inbox items.");
+          const input = ownerInboxCloseSchema.omit({ decision: true }).parse(data);
+          if (!ctx.inbox) throw new BridgeError(503, "The owner inbox is unavailable on this Hook.");
+          result = { ok: true, item: { ...inboxWire(await ctx.inbox.reopen(input.id, input.ifUpdatedAt), url.searchParams.get("issues") === "1"), inboxComputer: "local" } };
         } else if (url.pathname === "/v1/conductor/integrator") {
           result = await setIntegrator(data.integrator);
         } else if (url.pathname === "/v1/dispatch/report") {

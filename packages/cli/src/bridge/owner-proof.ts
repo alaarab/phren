@@ -39,19 +39,19 @@ const ROUTES = new Set([
   "POST /v1/housekeeping/approve", "POST /v1/housekeeping/dismiss", "POST /v1/housekeeping/restore", "POST /v1/housekeeping/scan",
   ...ISSUE_WRITES,
   "POST /v1/owner-confirms/answer",
-  "POST /v1/owner-inbox/close",
+  "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen",
   "GET /v1/mac/windows", "GET /v1/mac/windows/snapshot", "GET /v1/mac/windows/stream",
   "POST /v1/mac/windows/action", "POST /v1/mac/windows/permissions",
 ]);
 /** New owner routes no older phone depends on: they require proof from the first request. */
 const STRICT_ROUTES = new Set([
   ...ISSUE_WRITES,
-  "POST /v1/owner-inbox/close",
+  "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen",
   "GET /v1/mac/windows", "GET /v1/mac/windows/snapshot", "GET /v1/mac/windows/stream",
   "POST /v1/mac/windows/action", "POST /v1/mac/windows/permissions",
 ]);
 /** Phone routes that require proof on the action itself. */
-const NO_CONFIRM_ROUTES = new Set([...ISSUE_WRITES, "POST /v1/owner-inbox/close"]);
+const NO_CONFIRM_ROUTES = new Set([...ISSUE_WRITES, "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen"]);
 
 const payloadSchema = z.object({
   domain: z.literal(DOMAIN), nonce: z.string().uuid(), at: z.string().datetime({ offset: true }),

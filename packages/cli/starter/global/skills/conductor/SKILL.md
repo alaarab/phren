@@ -208,9 +208,14 @@ The owner inbox is the one place for every action only the owner can do:
 merges, releases, logins, tokens, root-only steps and decisions. Never leave
 such an ask only in a return, a report or a chat line. Post it as one line plus
 a paste-able command, linked to its issue and PR:
-`owner_inbox(operation:"add", title:"Merge phren#940: owner inbox", command:"gh pr merge 940 -R alaarab/phren --squash", issue:"github.com/alaarab/phren#940", pr:"https://github.com/alaarab/phren/pull/940", project:"phren")`
+`owner_inbox(operation:"add", title:"Merge phren#940: owner inbox", command:"gh pr merge 940 -R alaarab/phren --squash", issue:"github.com/alaarab/phren#940", pr:"https://github.com/alaarab/phren/pull/940", project:"phren", recommendation:"Merge it: every check passed.", suggest:{kind:"run",label:"Merge"})`
 in full, `phren_admin(action:"owner_inbox", operation:"add", ...)` in core, or
-`phren owner-inbox add <title> --command <cmd> --pr <url>`.
+`phren owner-inbox add <title> --command <cmd> --pr <url> --recommend "<one sentence>" --action run --label "<button>"`.
+Every add needs your recommendation and the one-tap action that carries it out:
+`reply` (your answer text, sent to the session that asked as the owner's word),
+`open` (an https address) or `run` (the command). Set `confirm` when it costs
+money, deletes something or cannot be undone. An older item without an action:
+add it again under its `id` with one, or resolve it.
 Posting the same PR, `issue` or `key` again updates the item rather than adding a
 second one, so post again when the command changes. Set `blocks: true`
 (`--blocks`) only when work is stopped until the owner acts: only those items

@@ -12,7 +12,7 @@ import { storeSyncAuthFinding } from "./machine-health.js";
 import { inboxTargetSchema, type InboxItem, type InboxSnapshot, type InboxSource } from "./owner-inbox.js";
 import { hookPeers, peerRequest, type HookPeer } from "./peers.js";
 import { ownerQuestion } from "./schedule-watch.js";
-import { objects, object, type Json } from "./protocol.js";
+import { objects, object, targetSchema, type Json, type Target } from "./protocol.js";
 
 const clean = (text: unknown) => String(text).replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 500);
 
@@ -82,6 +82,20 @@ export function storeSyncInboxSources(primary: string, now = Date.now()): InboxS
     });
   }
   return sources;
+}
+
+/** The pane a conversation on this computer runs in now. */
+export async function liveSession(session: string): Promise<Target | undefined> {
+  for (const server of await recentServers()) {
+    const name = String(server.session), state = await snapshot(name);
+    for (const pane of objects(state.panes)) {
+      const chat = await paneChatState(name, pane, { tokenWhenIdentified: false });
+      if (chat.sessionId !== session) continue;
+      const parsed = targetSchema.safeParse({ server: name, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, source: pane.agent, session });
+      if (parsed.success) return parsed.data;
+    }
+  }
+  return undefined;
 }
 
 /** Read the actual panes and pending asks, never a stored inbox's live flag.

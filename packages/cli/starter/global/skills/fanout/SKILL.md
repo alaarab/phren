@@ -12,7 +12,9 @@ Include relevant findings and exact review issues; avoid sending the whole chat.
 It also says that owner-only actions (merge, release, login, token, root step,
 decision) go to the owner inbox as one line plus a paste-able command, linked
 to the issue and PR: `phren owner-inbox add <title> --command <cmd> --pr
-<url>`. They resolve themselves when the PR merges or the owner
+<url> --recommend "<one sentence>" --action run --label "<button>"` (or
+`--action reply --reply "<answer>"`, `--action open --url <address>`; add
+`--confirm` for money, deleting or what cannot be undone). They resolve themselves when the PR merges or the owner
 runs the paste. Add `--blocks` only when work is stopped until the owner acts;
 other items close themselves after 14 days.
 

@@ -5,8 +5,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- Every "Needs you" row can carry a recommendation and one button that carries it out: send the answer to the agent, allow what it waits for, open a page, or run a command. One tap on the paired phone does it once, for exactly the row it showed, and the row is gone. Only what costs money, deletes something or cannot be undone asks once more. A row closed by mistake can be put back. (`capabilities.inboxActions`; the phone app shows the buttons in a later version.)
+
 ### Changed
 
+- `phren owner-inbox add` and the `owner_inbox` tool need a recommendation and an action (`--recommend`, `--action reply|open|run`, `--label`).
 - Notices about swap, load, memory and a filling disk stay on the computer's page and in the conductor's hourly check. Only a disk with less than 5 GB free becomes a "Needs you" row and a push, once and in plain words. Open rows of the other kinds close by themselves.
 
 ### Fixed

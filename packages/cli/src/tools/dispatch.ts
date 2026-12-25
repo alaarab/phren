@@ -2,6 +2,7 @@ import { stopSchema, stopSession } from "../bridge/session-stop.js";
 import { randomBytes } from "node:crypto";
 import { prsSchema } from "../bridge/return-contract.js";
 import { ownerInboxSchema } from "../bridge/owner-inbox.js";
+import { requireAction, withSession } from "../bridge/owner-inbox-actions.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { hookRequest } from "../bridge/client.js";
@@ -51,11 +52,12 @@ export function register(server: McpServer, ctx?: McpContext): void {
   });
   server.registerTool("owner_inbox", {
     title: "◆ phren · owner inbox",
-    description: "One owner inbox on this conductor's Hook for everything that waits on the owner. Post each owner-only action as a title and a paste-able command, with PR and issue (domain/owner/name#N) links where available. The paste resolves that revision of the item after the command succeeds. Resolve can also supply ifUpdatedAt to require the item's current updatedAt. Open actions resolve automatically when their GitHub or gitboy PR merges or closes. GitLab merge requests can be linked for reference. A PR or key matches an open item, and conflicting identifiers are rejected. Re-adding a resolved manual id with changed fields reopens it. Automatic needs-you and blocked items are deduplicated by pane, session and question, and resolve when their source stops waiting or disappears. Lists show verified live automatic items. Resolving an inbox item leaves any worker prompt awaiting its own answer. Set blocks only when work is stopped until the owner acts: those items count on the phone, alert and never expire. Everything else waits quietly and closes itself after 14 days unless the same add is repeated. An issue link identifies an open item like a PR or key does, and a list shows one item per issue with the others in also. Use operation add, list or resolve (also through phren_admin action owner_inbox). Set includeResolved to list history.",
-    inputSchema: ownerInboxSchema.omit({ action: true, issues: true, rules: true }).extend({ operation: ownerInboxSchema.shape.action }),
+    description: "One owner inbox on this conductor's Hook for everything that waits on the owner. Post each owner-only action as a title and a paste-able command, with PR and issue (domain/owner/name#N) links where available. The paste resolves that revision of the item after the command succeeds. Resolve can also supply ifUpdatedAt to require the item's current updatedAt. Open actions resolve automatically when their GitHub or gitboy PR merges or closes. GitLab merge requests can be linked for reference. A PR or key matches an open item, and conflicting identifiers are rejected. Re-adding a resolved manual id with changed fields reopens it. Automatic needs-you and blocked items are deduplicated by pane, session and question, and resolve when their source stops waiting or disappears. Lists show verified live automatic items. Resolving an inbox item leaves any worker prompt awaiting its own answer. Set blocks only when work is stopped until the owner acts: those items count on the phone, alert and never expire. Everything else waits quietly and closes itself after 14 days unless the same add is repeated. An issue link identifies an open item like a PR or key does, and a list shows one item per issue with the others in also. Every add needs recommendation (one sentence of advice) and suggest, the one-tap action that carries it out: reply (text goes to session, your own unless you name another, as the owner's answer), open (an https url) or run (runs command on this computer, in folder). label is the button, at most 24 characters. Set confirm when it costs money, deletes something or cannot be undone. Use operation add, list or resolve (also through phren_admin action owner_inbox). Set includeResolved to list history.",
+    inputSchema: ownerInboxSchema.omit({ action: true, issues: true, rules: true, actions: true }).extend({ operation: ownerInboxSchema.shape.action }),
   }, async input => {
     try {
-      const { operation, ...rest } = input;
+      const { operation, ...rest } = withSession(input);
+      if (operation === "add") requireAction(rest);
       // This build reads and writes the structured `issue` link. The flag is a
       // query parameter, never a body key: a Hook from before the field existed
       // parses the body with a strict schema.

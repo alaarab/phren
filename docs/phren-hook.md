@@ -2085,6 +2085,38 @@ a peer origin; a linked-only computer is listed through the aggregate but needs
 phone pairing for actions and pushes. It is gated by the conductor module like
 the rest of this contract.
 
+### One-tap actions
+
+With `capabilities.inboxActions: 1`, `actions=1` on a read (it includes
+`issues=1` and `rules=1`) adds to each row:
+
+- `recommendation`: one sentence, at most 200 characters.
+- `action`: `{kind,label,confirm?}` plus `text` and `session` for `reply`, `url`
+  for `open`, `command`, `folder` and `computer:{id,name}` for `run`, and
+  `decision:"approve"` for `approve`. `label` has at most 24 characters.
+- `category`: `owner`. Rows about the machine itself are left out.
+- `blocking`: how many of the row's items have work stopped on them.
+- `issue`: `{repo,number}` in place of the link.
+- `actionState` (`running`, `done` or `failed`), `actionStartedAt` and
+  `actionResult` (at most 2,000 characters) after a tap.
+
+`approve` appears only while the approval is still open on the Hook that answers.
+An add takes `recommendation` and `suggest`, the same action without the fields
+the Hook fills in.
+
+`POST /v1/owner-inbox/act` takes `{id,ifUpdatedAt,tap,confirmed?}`, where `tap`
+is a new UUID for each tap, and answers `{ok:true,state,result?}`. It needs the
+phone's signature like a close, and goes to the Hook that owns the row. The same
+`tap` again gets the first answer, also after a Hook restart. These answer 409 and
+do nothing: a changed or handled row, `confirm-required` (send `confirmed:true`
+after asking), `already-running`, `no-action`, and `no-longer-waiting`, which
+also takes the row off the list. A command still running after two seconds
+answers `running`; `WS /v1/overview?inboxActions=1` then sends
+`{type:"inboxActions",rows:[{id,actionState,actionStartedAt,actionResult?}]}`.
+
+`POST /v1/owner-inbox/reopen` takes `{id,ifUpdatedAt}`, signed the same way, and
+puts a closed row back with its action.
+
 Each Hook sends Inbox alerts for rows it owns: manual adds accepted by that
 Hook, prompts from its panes and sessions, dispatch returns for workers running
 on that Hook, and its housekeeping and machine-health warnings. The Hook where

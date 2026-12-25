@@ -4,9 +4,10 @@ import path from "node:path";
 import { z } from "zod";
 import { parseForgeUrl } from "../forge/links.js";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, targetSchema, startingTargetSchema, computerName } from "./protocol.js";
+import { actedSchema, actionWire, approveAction, inboxActionSchema, recommendationSchema, type InboxActed, type RowAction } from "./owner-inbox-actions.js";
 import { tryFileLock } from "../governance/locks.js";
 const title = z.string().trim().min(1).max(500).refine(s => !/[\x00-\x1f\x7f]/.test(s));
-/** A paste-able shell command for the owner; phren never runs it. \n and \t
+/** A paste-able shell command for the owner; phren runs it only on their signed tap (owner-inbox-actions.ts). \n and \t
  * survive a terminal paste, other control characters do not, and twenty
  * lines is the most one paste should carry. */
 const command = z.string().min(1).max(4000).refine(s => !/[\x00-\x08\x0b-\x1f\x7f]/.test(s)).refine(s => s.split("\n").length <= 20);
@@ -56,7 +57,9 @@ const MAX_ITEMS = 10_000;
 /** What the Hook knows about a manual row beyond the row itself: whether work
  * is stopped on it, and when an add last repeated it unchanged. Kept beside the
  * rows, never in them, so a Hook from before the rules still reads every row. */
-const metaSchema = z.record(z.string().uuid(), z.object({ blocks: z.literal(true).optional(), seenAt: z.string().datetime().optional() }));
+const metaSchema = z.record(z.string().uuid(), z.object({ blocks: z.literal(true).optional(), seenAt: z.string().datetime().optional(),
+  // The suggested action and what the last tap on it did (owner-inbox-actions.ts).
+  recommendation: recommendationSchema.optional(), action: inboxActionSchema.optional(), acted: actedSchema.optional() }));
 type InboxMeta = z.infer<typeof metaSchema>;
 /** An open manual row nothing is stopped on closes itself after this long with
  * no change and no repeated add. A row that blocks work never expires. */
@@ -78,6 +81,10 @@ export const ownerInboxSchema = z.object({
   /** Work is stopped until the owner acts: the row counts on the phone's badge,
    * alerts and never expires. Omitted on a repeated add, it keeps what is stored. */
   blocks: z.boolean().optional(),
+  /** One sentence of advice and the button that carries it out. Omitted on a repeated add, they keep what is stored. */
+  recommendation: recommendationSchema.optional(), suggest: inboxActionSchema.optional(),
+  /** The reader asks for the action on each row. Set from the route's `actions=1`. */
+  actions: z.boolean().optional(),
   /** The reader asks for `blocks` on each row. Set from the route's `rules=1`,
    * never by a client body in this build. */
   rules: z.boolean().optional(),
@@ -87,6 +94,8 @@ export const ownerInboxSchema = z.object({
    * client body in this build. */
   issues: z.boolean().optional(),
 }).strict();
+/** How long the store remembers what a tap did, so the same tap never acts twice. */
+const TAP_HISTORY_MS = 24 * 60 * 60 * 1000;
 export interface InboxSource { source: string; kind: "needs-you" | "blocked"; title: string; project?: string; computer?: string; target?: z.infer<typeof inboxTargetSchema>; dispatch?: string; actionId?: string }
 export interface InboxSnapshot { sources: InboxSource[]; unavailableDispatches?: string[] }
 
@@ -183,6 +192,9 @@ export class OwnerInbox {
   constructor(private readonly sources: () => Promise<InboxSource[] | InboxSnapshot> = async () => [],
     private readonly file = path.join(bridgeRoot(), "owner-inbox.json"),
     private readonly done?: (items: InboxItem[]) => Promise<Map<string, string>>) {}
+  /** Set by the Hook: the computer a `run` action names, and whether an automatic row's approval still waits. */
+  computer?: Json;
+  approvable?: (row: InboxItem) => boolean;
   private get reopenedFile(): string { return `${this.file}.reopened`; }
   private get metaFile(): string { return `${this.file}.meta`; }
 
@@ -194,10 +206,31 @@ export class OwnerInbox {
     try { return metaSchema.parse(JSON.parse(await readFile(this.metaFile, "utf8"))); } catch { return {}; }
   }
 
-  /** Bounded by the open manual rows: a closed row keeps nothing. */
+  /** A tap a stopped Hook left running was cut off with it. */
+  private settledTap(acted: InboxActed | undefined): InboxActed | undefined {
+    return acted?.state === "running" && acted.pid !== process.pid
+      ? { ...acted, state: "failed", result: "Phren restarted while this ran. Check what it did before trying again." } : acted;
+  }
+  private actionOf(row: InboxItem, meta: InboxMeta): RowAction | undefined {
+    if (row.kind === "manual") return meta[row.id]?.action;
+    if (!row.actionId || !this.approvable?.(row)) return undefined;
+    return approveAction(row.source?.startsWith("schedule-approval:") ? "Approve" : "Allow", row.title);
+  }
+  /** What a reader that asked for actions gets beside the row. */
+  private actionFields(row: InboxItem, meta: InboxMeta): Json {
+    const action = this.actionOf(row, meta), acted = this.settledTap(meta[row.id]?.acted);
+    const recommendation = meta[row.id]?.recommendation ?? (action?.kind === "approve" ? "The agent waits for this permission. Allow it to go on." : undefined);
+    return { ...(recommendation ? { recommendation } : {}), ...(action ? { action: actionWire(row, action, this.computer) } : {}),
+      category: /^(housekeeping|store-sync|store-sync-auth):/.test(row.source ?? "") ? "machine" : "owner",
+      blocking: row.kind !== "manual" || meta[row.id]?.blocks ? 1 : 0,
+      ...(acted ? { actionState: acted.state, actionStartedAt: acted.startedAt, ...(acted.result ? { actionResult: acted.result } : {}) } : {}) };
+  }
+
+  /** Bounded by the open rows and those closed within the day, which a tap may repeat or the owner reopen. */
   private async writeMeta(meta: InboxMeta, rows: InboxItem[]): Promise<void> {
-    const open = new Set(rows.filter(row => row.kind === "manual" && row.state === "open").map(row => row.id));
-    const kept = Object.fromEntries(Object.entries(meta).filter(([id, entry]) => open.has(id) && (entry.blocks || entry.seenAt)));
+    const since = Date.now() - TAP_HISTORY_MS;
+    const wanted = new Set(rows.filter(row => row.state === "open" || Date.parse(row.resolvedAt ?? row.updatedAt) > since).map(row => row.id));
+    const kept = Object.fromEntries(Object.entries(meta).filter(([id, entry]) => wanted.has(id) && Object.keys(entry).length > 0));
     await atomicInPrivateDir(this.metaFile, kept);
   }
 
@@ -269,7 +302,8 @@ export class OwnerInbox {
       let metaChanged = false;
       // The rules ride beside the row on the way out, only for a reader that asked.
       const wire = (row: InboxItem): Json => inboxWire(
-        { ...(row.kind === "manual" ? withPaste(row) : row), ...(data.rules && row.kind === "manual" && meta[row.id]?.blocks ? { blocks: true } : {}) }, data.issues);
+        { ...(row.kind === "manual" ? withPaste(row) : row), ...(data.rules && row.kind === "manual" && meta[row.id]?.blocks ? { blocks: true } : {}),
+          ...(data.actions ? this.actionFields(row, meta) : {}) }, data.issues);
       // Manual adds/resolves must work even when source discovery is offline.
       if (data.action === "list") {
         const observed = await this.sources();
@@ -353,7 +387,9 @@ export class OwnerInbox {
         const fields = { project: data.project, command: data.command, pr: pr?.url, key: data.key };
         const next = { title: nextTitle, ...Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) } as Pick<InboxItem, "title" | "project" | "command" | "pr" | "key">;
         const differs = (row: InboxItem) => row.title !== next.title || row.project !== next.project || row.command !== next.command
-          || row.pr !== next.pr || row.key !== next.key || (data.blocks !== undefined && data.blocks !== (meta[row.id]?.blocks === true));
+          || row.pr !== next.pr || row.key !== next.key || (data.blocks !== undefined && data.blocks !== (meta[row.id]?.blocks === true))
+          || (data.recommendation !== undefined && data.recommendation !== meta[row.id]?.recommendation)
+          || (data.suggest !== undefined && JSON.stringify(data.suggest) !== JSON.stringify(meta[row.id]?.action));
         const apply = (row: InboxItem): void => {
           row.title = next.title; row.updatedAt = nextUpdate(row);
           for (const name of ["project", "command", "pr", "key"] as const) {
@@ -365,6 +401,10 @@ export class OwnerInbox {
         const mark = (row: InboxItem): void => {
           const entry = { ...meta[row.id] };
           if (data.blocks === true) entry.blocks = true; else if (data.blocks === false) delete entry.blocks;
+          if (data.recommendation !== undefined) entry.recommendation = data.recommendation;
+          if (data.suggest !== undefined) entry.action = data.suggest;
+          // A changed row is a new question: what a tap did to the old one says nothing here.
+          if (entry.acted?.state !== "running") delete entry.acted;
           delete entry.seenAt;
           meta[row.id] = entry; metaChanged = true;
         };
@@ -408,7 +448,10 @@ export class OwnerInbox {
         if (rows.length >= MAX_ITEMS) throw new BridgeError(409, "The owner inbox is full.");
         const item = itemSchema.parse({ id: data.id ?? randomUUID(), kind: "manual", ...next, state: "open", createdAt: at, updatedAt: at });
         rows.push(item);
-        if (data.blocks === true) { meta[item.id] = { blocks: true }; metaChanged = true; }
+        if (data.blocks === true || data.recommendation || data.suggest) {
+          meta[item.id] = { ...(data.blocks === true ? { blocks: true as const } : {}), ...(data.recommendation ? { recommendation: data.recommendation } : {}), ...(data.suggest ? { action: data.suggest } : {}) };
+          metaChanged = true;
+        }
         await atomicInPrivateDir(this.file, rows);
         if (metaChanged) await this.writeMeta(meta, rows);
         return { ok: true, item: wire(item) };
@@ -452,6 +495,60 @@ export class OwnerInbox {
       if (item.kind !== "manual") item.live = true;
       await atomicInPrivateDir(this.file, rows);
       return item;
+    });
+  }
+
+  private find(rows: InboxItem[], id: string): InboxItem {
+    const matches = rows.filter(row => row.id.toLowerCase() === id.toLowerCase());
+    if (!matches.length) throw new BridgeError(404, "No owner inbox item with that id.");
+    if (matches.length > 1) throw new BridgeError(409, "More than one owner inbox item has that id. Fix the stored rows before retrying.");
+    return matches[0];
+  }
+  private settle(row: InboxItem, resolution: string): void {
+    const at = new Date(Math.max(Date.now(), Date.parse(row.updatedAt) + 1)).toISOString();
+    row.state = "resolved"; row.updatedAt = at; row.resolvedAt = at; row.resolution = resolution;
+    if (row.kind !== "manual") row.live = true;
+  }
+
+  /** The row a tap is about, exactly as the phone showed it, and what an earlier tap did to it. */
+  async claim(id: string, ifUpdatedAt: string, tap: string): Promise<{ row: InboxItem; action?: RowAction; acted?: InboxActed }> {
+    return this.withStoreLock(async () => {
+      const row = this.find(await this.read(), id), meta = await this.readMeta(), acted = this.settledTap(meta[row.id]?.acted);
+      if (acted?.tap !== tap) {
+        if (row.state !== "open") throw new BridgeError(409, "This inbox item was already handled.");
+        if (row.updatedAt !== ifUpdatedAt) throw new BridgeError(409, "This inbox item changed. Refresh it and try again.");
+      }
+      return { row, action: this.actionOf(row, meta), acted };
+    });
+  }
+  /** Records what a tap did; one that is done takes its row off the list. */
+  async acted(id: string, acted: InboxActed): Promise<void> {
+    return this.withStoreLock(async () => {
+      const rows = await this.read(), meta = await this.readMeta(), row = this.find(rows, id);
+      meta[row.id] = { ...meta[row.id], acted };
+      if (acted.state === "done" && row.state === "open") { this.settle(row, "done from the phone"); await atomicInPrivateDir(this.file, rows); }
+      await this.writeMeta(meta, rows);
+    });
+  }
+  /** Takes a row off the list that nothing waits for any more. */
+  async withdraw(id: string, resolution: string): Promise<void> {
+    return this.withStoreLock(async () => {
+      const rows = await this.read(), row = this.find(rows, id);
+      if (row.state === "open") { this.settle(row, resolution); await atomicInPrivateDir(this.file, rows); }
+    });
+  }
+  /** Puts back a row the owner closed by mistake, as it was. */
+  async reopen(id: string, ifUpdatedAt: string): Promise<InboxItem> {
+    return this.withStoreLock(async () => {
+      const rows = await this.read(), row = this.find(rows, id);
+      if (row.state === "open") throw new BridgeError(409, "This inbox item is already open.");
+      if (row.updatedAt !== ifUpdatedAt) throw new BridgeError(409, "This inbox item changed. Refresh it and try again.");
+      if (row.kind !== "manual" && !row.live) throw new BridgeError(409, "Nothing waits for this any more.");
+      await this.recordReopens([row.id], rows);
+      row.state = "open"; row.updatedAt = new Date(Math.max(Date.now(), Date.parse(row.updatedAt) + 1)).toISOString();
+      delete row.resolvedAt; delete row.resolution;
+      await atomicInPrivateDir(this.file, rows);
+      return row;
     });
   }
 

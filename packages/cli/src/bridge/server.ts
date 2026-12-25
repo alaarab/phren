@@ -7,8 +7,9 @@ import { StorePulls } from "./store-pull.js";
 import { GitboyWebhooks } from "./gitboy-webhooks.js";
 import { setChoiceReaders } from "./account-choice.js";
 import { AccountFailover } from "./account-failover.js";
-import { ownerInboxSources, storeSyncInboxSources } from "./owner-inbox-sources.js";
+import { liveSession, ownerInboxSources, storeSyncInboxSources } from "./owner-inbox-sources.js";
 import { OwnerInbox } from "./owner-inbox.js";
+import { InboxActions } from "./owner-inbox-actions.js";
 import { OwnerInboxPushSweep } from "./owner-inbox-push.js";
 import { ownerInboxDone } from "./owner-inbox-done.js";
 import { boundedBadge, Housekeeper, SCAN_MS as HOUSEKEEPING_SCAN_MS, TICK_MS as HOUSEKEEPING_TICK_MS } from "./housekeeping/housekeeper.js";
@@ -179,6 +180,26 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const sideQuestions = new SideQuestions();
   const sendPrompt = async (target: Target, text: string, deliveryId: string, typing: () => Promise<void>, sessionTerminal?: string, handOff = false) => await paneRouteOnce({ agentHooks, modelSwitcher, settingsSwitcher, permissionModeSwitcher, codexQuestions, sideQuestions },
     new URL("http://phren.local/v1/prompt"), { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, sessionTerminal, handOff) as Record<string, unknown>;
+  // A tap on a row's action (owner-inbox-actions.ts): an answer goes in as the owner's own message from the phone would.
+  const inboxActions = inbox ? new InboxActions(inbox, {
+    reply: async (session, text, deliveryId) => {
+      const target = await liveSession(session);
+      if (!target) return false;
+      const sent = await sendPrompt(target, text, deliveryId, async () => {});
+      if ((sent as { state?: string } | undefined)?.state === "failed") throw new BridgeError(502, "The answer did not reach the agent. Try again.");
+      return true;
+    },
+    approve: async row => {
+      const schedule = /^schedule-approval:(.+):([a-f0-9]{8})$/.exec(row.source ?? "");
+      if (schedule) { await scheduler!.approveSchedule(schedule[1], schedule[2], row.actionId!); return; }
+      await agentHooks.answer(row.target as Target, row.actionId!, "approve");
+    },
+  }) : undefined;
+  if (inbox) {
+    inbox.approvable = row => row.source?.startsWith("schedule-approval:") ? !!scheduler
+      : !!row.target && "session" in row.target && (row.computer === undefined || isLocalComputer(row.computer))
+        && agentHooks.workerApproval(row.target)?.actionId === row.actionId;
+  }
   const turnQueue = new TurnQueue(path.join(root, "turn-queue.json"), {
     current: turnQueuePaneReader(agentHooks),
     holding: (target, exceptId) => agentHooks.deliveries.holding(target, exceptId),
@@ -317,6 +338,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     } catch { /* the node gateway has not answered yet */ }
     return undefined;
   }
+  if (inbox) inbox.computer = { id: computerID, name: hostname() };
   const info: HookInfo = { product: "phren-hook", protocol: PROTOCOL, version, computer: { id: computerID, name: hostname(), aliases: localNames() }, capabilities: activeCapabilities,
     modules: Object.fromEntries(modules.modules.map(module => [module.name, module.version])),
     store: modules.store, profile: modules.profile, generation: modules.generation,
@@ -365,12 +387,13 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     sudo: agentHooks.sudo,
     secrets: agentHooks.secrets,
     ownerConfirms: agentHooks.ownerConfirms,
+    ...(inboxActions ? { inboxActions } : {}),
   });
   const gitWatch = new GitWatch();
   // 256 KiB: gitboy's /memory/files asks about up to 500 paths in one query string.
   const http = createServer({ maxHeaderSize: 256 * 1024 }, createRouteHandler({ version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks,
     journal, tabActivity, contextUsage, modelCatalog, modelSwitcher, settingsSwitcher, permissionModeSwitcher, sideQuestions, accountUsage, overviewMemory, resources, housekeeper, codexQuestions, launches, locatedDirectories,
-    fanoutMessages, canary, streams, returns, handOffs, inbox, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost }));
+    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost }));
   http.requestTimeout = 20_000; http.headersTimeout = 10_000; http.maxHeadersCount = 32;
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65_536, perMessageDeflate: false });
   const socketPools = new SocketBudget<WebSocket>();
@@ -413,7 +436,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
           // The close frame goes first so the phone learns it was evicted, not that SSH died.
           closeGracefully(oldest, 1008, "Too many connections; reconnect"); ws.clients.delete(oldest);
         }
-        if (overviewServer !== undefined) { overview(client, overviewServer, url.searchParams.get("watchApprovals") === "1", url.searchParams.get("resources") === "1", typedMuxRequest(url), url.searchParams.get("sudo") === "1", url.searchParams.get("secrets") === "1", url.searchParams.get("confirms") === "1"); return; }
+        if (overviewServer !== undefined) { overview(client, overviewServer, url.searchParams.get("watchApprovals") === "1", url.searchParams.get("resources") === "1", typedMuxRequest(url), url.searchParams.get("sudo") === "1", url.searchParams.get("secrets") === "1", url.searchParams.get("confirms") === "1", url.searchParams.get("inboxActions") === "1"); return; }
         if (url.pathname === "/v1/git/watch") { void gitWatch.stream(client, url); return; }
         if (url.pathname === "/v1/speech/transcribe") { void relayTranscription(client, url.searchParams).catch(() => failRelay(client)); return; }
         if (url.pathname === "/v1/browsers/stream") { streamBrowser(client, url.searchParams, browsers); return; }

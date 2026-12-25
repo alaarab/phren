@@ -64,10 +64,14 @@ describe("dispatch entry points", () => {
     register({ registerTool: gate.registerTool } as unknown as McpServer); gate.finish();
     vi.mocked(hookRequest).mockResolvedValue({ ok: true });
     const call = (operation: string, rest: object) => exposed.get(profile === "full" ? "owner_inbox" : "phren_admin")!({ operation, ...rest, ...(profile === "core" ? { action: "owner_inbox" } : {}) });
-    await call("add", { title: "Restart the router" });
-    expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "add", title: "Restart the router" });
-    await call("add", { title: "Rotate the deploy key", issue: "github.com/alaarab/phren#42" });
-    expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "add", title: "Rotate the deploy key", issue: "github.com/alaarab/phren#42" });
+    const refused = await call("add", { title: "Restart the router" });
+    expect(JSON.parse((refused as { content: { text: string }[] }).content[0].text)).toMatchObject({ ok: false, error: expect.stringContaining("one-tap action") });
+    expect(hookRequest).not.toHaveBeenCalled();
+    const advice = { recommendation: "Restart it: nothing uses it now.", suggest: { kind: "reply", label: "Restart", text: "Yes, restart it.", session } };
+    await call("add", { title: "Restart the router", ...advice });
+    expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "add", title: "Restart the router", ...advice });
+    await call("add", { title: "Rotate the deploy key", issue: "github.com/alaarab/phren#42", ...advice });
+    expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "add", title: "Rotate the deploy key", issue: "github.com/alaarab/phren#42", ...advice });
     await call("resolve", { id: session });
     expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "resolve", id: session });
     // The reader flag is a query parameter: a Hook from before the field
@@ -81,8 +85,10 @@ describe("dispatch entry points", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.mocked(hookRequest).mockResolvedValue({ ok: true });
     const context = { phrenPath: () => "unused", profile: () => "unused" };
-    await lookupCommand("owner-inbox")!.run(["add", "Rotate the deploy key", "--issue", "github.com/alaarab/phren#42"], context);
-    expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "add", title: "Rotate the deploy key", issue: "github.com/alaarab/phren#42" });
+    await expect(lookupCommand("owner-inbox")!.run(["add", "Rotate the deploy key"], context)).rejects.toThrow(/one-tap action/);
+    await lookupCommand("owner-inbox")!.run(["add", "Rotate the deploy key", "--issue", "github.com/alaarab/phren#42", "--recommend", "Rotate it now.", "--action", "open", "--label", "Open keys", "--url", "https://example.com/keys", "--confirm"], context);
+    expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "add", title: "Rotate the deploy key", issue: "github.com/alaarab/phren#42",
+      recommendation: "Rotate it now.", suggest: { kind: "open", label: "Open keys", url: "https://example.com/keys", confirm: true } });
     await lookupCommand("owner-inbox")!.run(["resolve", session, "--computer", "Desk", "--resolution", "Approved"], context);
     expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "resolve", id: session, computer: "Desk", resolution: "Approved" });
     const updatedAt = "2026-11-26T10:00:00.000Z";
