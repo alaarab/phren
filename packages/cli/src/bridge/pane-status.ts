@@ -22,9 +22,11 @@
 import { readFile } from "node:fs/promises";
 import { stripTerminal } from "../terminal-text.js";
 import { bindingPath } from "./agent-hook-stores.js";
+import { claudeHoldsText } from "./claude-composer.js";
+import { withoutClaudeHelpers } from "./claude-footer-mode.js";
 import { claudeQuestionDialog } from "./claude-question-dialog.js";
 import { confirmDialogRead, dialogHasClosed, DIALOG_READ_MS } from "./dialog-observation.js";
-import { object } from "./protocol.js";
+import { type Json, object } from "./protocol.js";
 import { claudePermissionDialog, opencodePermissionDialog, visibleTerminalChoice } from "./terminal-choice.js";
 
 const EVENT_STATUS: Record<string, string> = {
@@ -50,7 +52,8 @@ const key = (server: string, pane: string) => `${server}\0${pane}`;
  * `terminal`, and answers it with its sequence number. */
 export function notePaneStatus(server: string, pane: string, terminal: string, status: string, at = Date.now()): { status: string; seq: number } {
   const id = key(server, pane), current = entries.get(id);
-  if (status === "idle" || status === "done") dialogs.delete(id);
+  const dialog = dialogs.get(id);
+  if (dialog && (dialog.terminal !== terminal || dialog.idle !== (status === "idle" || status === "done"))) dialogs.delete(id);
   if (current && current.terminal === terminal && current.status === status) { current.at = at; return { status, seq: current.seq }; }
   entries.delete(id);
   while (entries.size >= 512) entries.delete(entries.keys().next().value!);
@@ -95,6 +98,23 @@ export function claudeTeachAutoModeDialog(screen: string): boolean {
   return /^Teach auto mode about your environment\?$/i.test(claudePermissionDialog(screen)?.title ?? "");
 }
 
+/** Claude replaces the composer with a setup or navigation panel. Require a
+ * complete row of key hints and visible content above it, never a fragment
+ * of a reply, an open code fence or the tail of a redraw. */
+function claudePanel(text: string): boolean {
+  const lines = withoutClaudeHelpers(text).map(line => line.trim()).filter(Boolean);
+  const hints = lines.pop()?.split(/\s*·\s*/);
+  if (!hints?.some(hint => /^(?:Enter to (?:confirm|continue)|Esc to (?:cancel|close|exit))$/i.test(hint))) return false;
+  if (!hints.every(hint => /^(?:Enter|Esc|Tab|Space|Shift\+Tab|Ctrl\+[a-z]|[↑↓←→/]+) to [a-z]+(?: [a-z]+){0,4}$/i.test(hint))) return false;
+  if (!lines.some(line => /[\p{L}\p{N}]/u.test(line)) || claudeHoldsText(text, "") !== undefined) return false;
+  if (lines.filter(line => /^(?:⏺\s*)?(?:```|~~~)/.test(line)).length % 2) return false;
+  if (/^(?:⏺\s|❯$)/.test(lines.at(-1)!)) return false;
+  // A numbered list with only the permission footer belongs to the stricter
+  // permission reader, which also checks the question and selection.
+  if (hints.length === 1 && /^Esc to cancel$/i.test(hints[0]) && lines.some(line => /^❯?\s*\d+[.)]/.test(line))) return false;
+  return !lines.some(line => /esc to interrupt|^[✻✽✶✳✢·]\s+.*…|^❯\s*Message @/i.test(line));
+}
+
 /** Whether `screen` (a pane's visible lines, with or without colors) shows a
  * dialog waiting for `agent`'s owner. Stricter than the readers that answer
  * a dialog, because it runs while the agent is still writing: Claude's and
@@ -104,7 +124,7 @@ export function screenDialog(agent: string, screen: string): boolean {
   const text = stripTerminal(screen);
   if (agent === "opencode") return !!opencodePermissionDialog(screen);
   if (agent === "codex" || agent === "copilot") return !!visibleTerminalChoice(text);
-  if (agent === "claude" && claudeQuestionDialog(text)) return true;
+  if (agent === "claude" && (claudeQuestionDialog(text) || claudePanel(text))) return true;
   return !!claudePermissionDialog(text);
 }
 
@@ -115,8 +135,59 @@ export function screenDialogState(agent: string, screen: string): "shown" | "gon
   return dialogHasClosed(screen) ? "gone" : "unknown";
 }
 
-interface Dialog { terminal: string; generation?: object; readAt: number; reading?: Promise<void>; shown?: { at: number; seq: number }; cleared?: number }
+interface Dialog { terminal: string; idle: boolean; generation?: object; readAt: number; reading?: Promise<void>; shown?: { at: number; seq: number }; cleared?: number }
 const dialogs = new Map<string, Dialog>();
+
+function dialogEntry(id: string, terminal: string, idle: boolean): Dialog {
+  let entry = dialogs.get(id);
+  if (!entry || entry.terminal !== terminal || entry.idle !== idle) {
+    entry = { terminal, idle, readAt: -Infinity };
+    dialogs.delete(id);
+    while (dialogs.size >= 512) dialogs.delete(dialogs.keys().next().value!);
+    dialogs.set(id, entry);
+  }
+  return entry;
+}
+
+export function idleClaude(pane: Json): boolean {
+  return pane.agent === "claude" && (pane.agent_status === "idle" || pane.agent_status === "done");
+}
+
+/** Only the overview supplies a background reader. Other status readers use
+ * the latest observation, including a newer one made just before typing. */
+export function idleDialog(server: string, pane: Json, read?: () => Promise<string | undefined>): boolean {
+  if (!idleClaude(pane)) return false;
+  const id = key(server, String(pane.pane_id));
+  const terminal = String(pane.terminal_id);
+  if (!read) {
+    const cached = dialogs.get(id);
+    return !!cached?.idle && cached.terminal === terminal && !!cached.shown;
+  }
+  const entry = dialogEntry(id, terminal, true);
+  if (Date.now() - entry.readAt >= 30_000) {
+    entry.readAt = Date.now();
+    const generation = {};
+    entry.generation = generation;
+    void read().then(screen => {
+      if (screen !== undefined && dialogs.get(id) === entry && generation === entry.generation)
+        observeIdleDialog(server, pane, screen);
+    }).catch(() => {});
+  }
+  return !!entry.shown;
+}
+
+/** A delivery check always reads afresh and supersedes an older overview read. */
+export function observeIdleDialog(server: string, pane: Json, screen: string): boolean {
+  const entry = dialogEntry(key(server, String(pane.pane_id)), String(pane.terminal_id), true);
+  const state = screenDialogState("claude", screen);
+  if (state !== "unknown") {
+    entry.generation = {};
+    entry.readAt = Date.now();
+    if (state === "shown") entry.shown ??= { at: entry.readAt, seq: ++sequence };
+    else entry.shown = undefined;
+  }
+  return state === "shown";
+}
 
 /** The status of a pane after a look at its screen: blocked while its agent
  * shows a dialog there (`screenDialog`), working after a confirmed dialog disappears.
@@ -125,14 +196,11 @@ const dialogs = new Map<string, Dialog>();
 export async function dialogStatus(server: string, pane: string, terminal: string, agent: string,
   base: { status: string; seq: number } | undefined, read: () => Promise<string>): Promise<{ status: string; seq: number } | undefined> {
   const id = key(server, pane);
-  if (base?.status !== "working" && base?.status !== "blocked") { dialogs.delete(id); return base; }
-  let entry = dialogs.get(id);
-  if (!entry || entry.terminal !== terminal) {
-    entry = { terminal, readAt: 0 };
-    dialogs.delete(id);
-    while (dialogs.size >= 512) dialogs.delete(dialogs.keys().next().value!);
-    dialogs.set(id, entry);
+  if (base?.status !== "working" && base?.status !== "blocked") {
+    if (!dialogs.get(id)?.idle) dialogs.delete(id);
+    return base;
   }
+  const entry = dialogEntry(id, terminal, false);
   const now = Date.now();
   if (!entry.reading && now - entry.readAt >= DIALOG_READ_MS) {
     entry.readAt = now;

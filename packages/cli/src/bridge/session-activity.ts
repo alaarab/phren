@@ -1,6 +1,6 @@
 import { snapshotForeground } from "./pane-foreground.js";
 import { briefLabel } from "./launch-brief.js";
-import { codexStartupStatus, screenDialogState } from "./pane-status.js";
+import { codexStartupStatus, idleClaude, observeIdleDialog, screenDialogState } from "./pane-status.js";
 import { type Json, provider } from "./protocol.js";
 import type { FinalTurn } from "./schedule-watch.js";
 import { backgroundLeft, opencodeTurn, readTurn, turnPhase, type TurnRecord } from "./turn-records.js";
@@ -73,8 +73,16 @@ export function recordedBackground(record: TurnRecord | undefined, finishedTasks
 export interface PromptGuards {
   /** An approval the Hook holds, a terminal prompt or a question it serves for this pane. */
   held?: () => boolean;
-  /** The pane's visible screen; a dialog, uncertain screen or failed read refuses. */
+  /** The visible screen. Working panes require positive evidence of closure. */
   screen?: () => Promise<string>;
+}
+
+/** Check the actual screen before input, independent of overview sampling.
+ * Unreadable idle panes retain the terminal's own readiness. */
+export async function idleClaudeDialog(server: string, pane: Json, read: () => Promise<string>): Promise<boolean> {
+  if (!idleClaude(pane)) return false;
+  const screen = await read().catch(() => undefined);
+  return screen !== undefined && observeIdleDialog(server, pane, screen);
 }
 
 /**
@@ -95,7 +103,11 @@ export interface PromptGuards {
  */
 export async function takesPrompt(server: string, pane: Json, session: string | undefined, guards: PromptGuards = {}, now = Date.now()): Promise<boolean> {
   const status = String(pane.agent_status);
-  if (status === "idle" || status === "done") return true;
+  if (status === "idle" || status === "done") {
+    // Only a full set of delivery guards is bound to the target pane.
+    if (pane.agent !== "claude" || !guards.held || !guards.screen) return true;
+    return !await idleClaudeDialog(server, pane, guards.screen) && !guards.held();
+  }
   if (status !== "working" || pane.agent !== "claude") return false;
   if (!recordedBackground(await paneRecord(server, pane, session), [], now) || guards.held?.()) return false;
   if (!guards.screen) return true;

@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { claudeFooterMode } from "./claude-footer-mode.js";
 import { claudeComposerState, claudeInputMatches, claudeSuggestion } from "./claude-suggestion.js";
 import { dialogHasClosed } from "./dialog-observation.js";
-import { screenDialogState } from "./pane-status.js";
+import { idleDialog, observeIdleDialog, screenDialog, screenDialogState } from "./pane-status.js";
 
 const box = "──────\n❯ \n──────\n";
 const footer = "  ⏵⏵ auto mode on · 3 background tasks";
@@ -28,4 +28,29 @@ it("does not accept unanchored bullets, an interrupted list or a permission dial
     box + footer + permission + list, permission + footer + list]) {
     expect(screenDialogState("claude", screen)).not.toBe("gone");
   }
+});
+
+it.each(["Enter to confirm · Esc to cancel", "Esc to close", "Esc to exit", "Enter to continue",
+  "↑/↓ to navigate · Enter to confirm · Esc to cancel · Tab to amend"])("recognizes a Claude panel ending in %s", hint => {
+  const screen = "  Setup\n  Select a theme\n\n  \x1b[2m" + hint + "\x1b[0m\n  \n";
+  expect(screenDialog("claude", screen)).toBe(true);
+  expect(screenDialog("phren", screen)).toBe(false);
+});
+
+it("rejects quoted instructions, code, incomplete panels, work and subagent views", () => {
+  for (const screen of ["", "Esc to close", "Setup\nEnter to conf", "Setup\nEnter to confirm ·",
+    "Reply\nPress Esc to close", "Reply\n> Enter to continue", "Reply\n```text\nEsc to exit",
+    "Setup\nEsc to close\nMore output", "✻ Working…\nEsc to close", "Working (esc to interrupt)\nEnter to continue",
+    box + "Esc to close", box + footer + list + "\nEsc to exit", box.replace("❯ ", "❯ Message @helper…") + "Esc to exit"]) {
+    expect(screenDialog("claude", screen), screen).toBe(false);
+  }
+});
+
+it("keeps a fresh delivery observation when an older overview read finishes late", async () => {
+  const pane = { agent: "claude", agent_status: "idle", pane_id: "p9", terminal_id: "t9" };
+  expect(idleDialog("default", pane, async () => box)).toBe(false);
+  expect(observeIdleDialog("default", pane, "Setup\nEsc to close")).toBe(true);
+  await Promise.resolve();
+  expect(idleDialog("default", pane)).toBe(true);
+  expect(idleDialog("default", { ...pane, terminal_id: "t10" })).toBe(false);
 });

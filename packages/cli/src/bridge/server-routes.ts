@@ -73,7 +73,7 @@ import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
-import { availablePaneEvidence, childActivity, effectivePaneEvidence } from "./session-evidence.js";
+import { availablePaneEvidence, childActivity, effectivePaneEvidence, overviewDialog } from "./session-evidence.js";
 import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
 import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
 import { readTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
@@ -318,11 +318,11 @@ export function selectedServer(url: URL): string {
  * `session.snapshot`. `GET /v1/workspaces` passes a fresh snapshot; the
  * `/v1/overview` stream passes the shared one it already holds.
  */
-export type WorkspacesReader = (server: string, s: Json, watchApprovals: boolean, live?: () => boolean) => Promise<Json>;
+export type WorkspacesReader = (server: string, s: Json, watchApprovals: boolean, live?: () => boolean, dialogs?: "refresh" | "cached") => Promise<Json>;
 
 export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "agentHooks" | "journal" | "tabActivity" | "contextUsage" | "turnQueue">): WorkspacesReader {
   const { modules, info, agentHooks, journal, tabActivity, contextUsage } = ctx;
-  return async (server, s, watchApprovals, live) => {
+  return async (server, s, watchApprovals, live, dialogs = "refresh") => {
     const { generation, stamps: lastChanged } = await tabActivity.observe(server, s);
     if (watchApprovals && (live?.() ?? true)) agentHooks.overview.renew(server);
     const context = await contextUsage.read(server, s);
@@ -362,6 +362,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       const agents = agentsByTab.get(JSON.stringify([group.id, tab.id])) ?? [];
       tab.queuedPrompts = agents.reduce((count, pane) => count + (ctx.turnQueue?.count(server, String(pane.pane_id)) ?? 0), 0);
       if (agents.length !== 1) continue;
+      if (dialogs === "refresh" && (live?.() ?? true) && overviewDialog(server, agents[0])) tab.agentStatus = "blocked";
       const chat = chatStates.get(agents[0]);
       tab.browserWatch = chat?.browserWatch ?? "unknown";
       if (chat?.starting === true) tab.starting = true;
@@ -398,7 +399,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       if (phase) turnPhases.set(tab, phase);
       if (pane && typeof session === "string") {
         const available = availablePaneEvidence(server, pane, session, record, agentHooks);
-        if (available.held || ["blocked", "waiting"].includes(String(available.paneStatus)) || phase?.phase === "working") {
+        if (available.held || available.dialog || ["blocked", "waiting"].includes(String(available.paneStatus)) || phase?.phase === "working") {
           const status = resolveEffectiveStatus(available);
           if (status) tab.agentStatus = status;
         }
@@ -794,7 +795,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             let currentAccount: string | undefined;
             if (session) {
               const server = selectedServer(url);
-              const rows = objects((await readWorkspaces(server, await snapshot(server), false)).groups).flatMap(group => objects(group.children));
+              const rows = objects((await readWorkspaces(server, await snapshot(server), false, undefined, "cached")).groups).flatMap(group => objects(group.children));
               const current = rows.find(row => object(row.target).session === session && row.agent === "claude");
               if (current) currentAccount = String(object(current.account).id ?? "default");
             }

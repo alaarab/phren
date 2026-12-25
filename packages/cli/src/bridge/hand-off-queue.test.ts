@@ -18,6 +18,21 @@ beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "phren-outbox-
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
 describe("durable Hook hand-off queue", () => {
+  it("holds a hand-off behind an idle Claude dialog and delivers once after dismissal", async () => {
+    pane = { ...pane, pane_id: target.pane, agent: "claude", agent_status: "idle" };
+    let screen = "Setup\nEnter to confirm · Esc to cancel";
+    const q = new HandOffQueue({ root, validate, send, ready: (where, current) =>
+      takesPrompt(where.server, current, where.session, { held: () => false, screen: async () => screen }) });
+    expect(await q.enqueue(message())).toMatchObject({ queued: true, delivered: false });
+    await q.tick();
+    expect(send).not.toHaveBeenCalled();
+    screen = "────\n❯ \n────";
+    await q.tick();
+    await q.tick();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await q.status(message().deliveryId, target)).toMatchObject({ delivered: true, queued: false });
+  });
+
   it("queues busy workers, survives restart, and delivers once at idle even with concurrent retries", async () => {
     expect(await queue().enqueue(message())).toMatchObject({ ok: true, queued: true, delivered: false });
     expect(send).not.toHaveBeenCalled();

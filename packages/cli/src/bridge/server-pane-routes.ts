@@ -28,7 +28,7 @@ import { PERMISSION_MODE_VALUES, refuseAgentOrigin, type PermissionModeSwitcher 
 import { ownerRequest } from "./request-origin.js";
 import type { SettingsSwitcher } from "./settings-switch.js";
 import { sessionWebServers } from "./session-servers.js";
-import { codexQueueReady, codexScreen, type PromptGuards, takesHandOff, takesPrompt } from "./session-activity.js";
+import { codexQueueReady, codexScreen, idleClaudeDialog, type PromptGuards, takesHandOff, takesPrompt } from "./session-activity.js";
 import { gitRoot, repositoryDiff, withGitReadDeadline } from "./projects.js";
 import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, startingTargetSchema, type Target, targetSchema } from "./protocol.js";
 import type { CodexQuestions } from "./questions.js";
@@ -245,20 +245,28 @@ async function sameTerminalPrompt(agentHooks: AgentHooks, target: Target, prompt
 /** A secret typed into a terminal prompt: printable, bounded, never logged. */
 const secretText = z.string().min(1).max(256).refine(t => !/[\x00-\x1f\x7f]/.test(t));
 
-/** What `takesPrompt` checks before typing into a Claude pane Herdr reads working: nothing structured
+async function promptScreen(target: Pick<Target, "server" | "pane">): Promise<string> {
+  return terminalProvider().readScreen(target.server, target.pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 2_000 });
+}
+
+async function checkPromptDialog(target: Pick<Target, "server" | "pane">, pane: Json, queued = false): Promise<void> {
+  if (!await idleClaudeDialog(target.server, pane, () => promptScreen(target))) return;
+  if (queued) throw new BridgeError(409, "The worker is busy; the hand-off remains queued.", { code: "hand-off-busy" });
+  throw new BridgeError(409, "Claude is showing a dialog. Dismiss it in the terminal before sending a message.");
+}
+
+/** What `takesPrompt` checks before typing into a Claude pane: nothing structured
  * pending there and no dialog on its screen. */
 export function promptGuards(agentHooks: Pick<AgentHooks, "approval" | "terminalPrompt" | "servedQuestion">, target: Target): Required<PromptGuards> {
   return { held: () => !!(agentHooks.approval(target) || agentHooks.terminalPrompt(target) || agentHooks.servedQuestion(target)),
-    screen: () => terminalProvider().readScreen(target.server, target.pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 2_000 }) };
+    screen: () => promptScreen(target) };
 }
 
 /** Whether a hand-off would relay the Claude pane's own prompt suggestion: the dim guess at the owner's next message
  * that Claude draws in its empty input box. Read as plain text it looks like an owner message left unsent, Enter does
  * not submit it, and a conductor watching panes relayed three of them as the owner's words, one a merge instruction
  * the owner never gave (2026-10-18). An unreadable screen does not refuse. */
-async function relaysSuggestion(target: Target, text: string): Promise<boolean> {
-  let screen = "";
-  try { screen = await terminalProvider().readScreen(target.server, target.pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 2_000 }); } catch { return false; }
+function relaysSuggestion(screen: string, text: string): boolean {
   const shown = claudeSuggestionShown(screen);
   // Case is kept (file and branch names differ by it); a leading voice marker says nothing about who wrote the words.
   const plain = (value: string) => value.replace(/\s+/g, " ").trim().replace(/^\[voice\]\s*/i, "");
@@ -357,6 +365,7 @@ export function retryAfterSubagentView(agentHooks: AgentHooks, target: Target, t
     if (!pane || pane.terminal_id !== terminal) return;
     if (!["idle", "done"].includes(String(pane.agent_status))) { schedule(); return; }
     if (!await leaveClaudeSubagentView(agentHooks, target, escapeWaitMs)) return;
+    await checkPromptDialog(target, pane);
     // Checked again with nothing awaited before the record is replaced: a retry
     // from the phone may have delivered it meanwhile.
     const now = agentHooks.deliveries.status(id, target);
@@ -528,7 +537,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     const target = startingTargetSchema.parse(data.target);
     const pane = await startingPane(target);
     const keys = z.array(z.enum(ANSWER_KEYS)).min(1).max(4).parse(data.keys);
-    if (!["blocked", "waiting", "unknown"].includes(String(pane.agent_status))) throw new BridgeError(409, "This agent is not waiting for an answer.");
+    if (!["blocked", "waiting", "unknown"].includes(String(pane.agent_status)) && !await idleClaudeDialog(target.server, pane, () => promptScreen(target))) throw new BridgeError(409, "This agent is not waiting for an answer.");
     await terminalProvider().sendKeys(target.server, target.pane, keys.map(key => HERDR_KEYS[key] ?? key));
     result = { ok: true };
   } else if (url.pathname === "/v1/secret" && object(data.target).starting === true) {
@@ -549,6 +558,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     }
     const text = z.string().min(1).max(32768).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t)).parse(data.text);
     refuseWorkingSlash(pane, text);
+    await checkPromptDialog(target, pane);
     const served = await servedPrompt(target, undefined, text, typing);
     if (served) return served;
     await typing();
@@ -560,6 +570,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         modelSwitcher.assertAvailable(resolved); settingsSwitcher.assertAvailable(resolved); sideQuestions.assertAvailable(resolved);
       }
       refuseWorkingSlash(current, text);
+      await checkPromptDialog(target, current);
     });
     // Observe a fresh Claude pane without adding keys to its initial send;
     // a slash command opens a menu and needs no submission observation.
@@ -625,10 +636,18 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // A Claude lead waiting on its background agents takes a prompt though Herdr reads it working (`takesPrompt`);
     // a hand-off may also go into Claude's own queue mid-turn (`takesHandOff`).
     const takes = handOff && !String(data.text).trimStart().startsWith("/") ? takesHandOff : takesPrompt;
-    if (data.hookQueued === true && !queueWithTab && !await takes(target.server, pane, target.session, promptGuards(agentHooks, target))) throw new BridgeError(409, "The worker is busy; the hand-off remains queued.", { code: "hand-off-busy" });
-    if (data.hookQueued === true && target.source === "claude" && typeof data.text === "string" && await relaysSuggestion(target, data.text)) {
-      throw new BridgeError(409, "That text is Claude's own suggested next prompt, drawn dim in the agent's empty input box. The owner did not send it, so it was not typed.", { code: "prompt-suggestion" });
-    }
+    if (data.hookQueued === true) {
+      const guards = promptGuards(agentHooks, target);
+      // Check the suggestion and dialog against the same pre-paste screen.
+      let visible: Promise<string> | undefined;
+      const screen = () => visible ??= guards.screen();
+      if (!queueWithTab && !await takes(target.server, pane, target.session, { ...guards, screen })) {
+        throw new BridgeError(409, "The worker is busy; the hand-off remains queued.", { code: "hand-off-busy" });
+      }
+      if (target.source === "claude" && typeof data.text === "string" && relaysSuggestion(await screen().catch(() => ""), data.text)) {
+        throw new BridgeError(409, "That text is Claude's own suggested next prompt, drawn dim in the agent's empty input box. The owner did not send it, so it was not typed.", { code: "prompt-suggestion" });
+      }
+    } else await checkPromptDialog(target, pane);
     if (status === "unknown" || (["blocked", "waiting"].includes(status) && (agentHooks.approval(target) || agentHooks.terminalPrompt(target) || agentHooks.servedQuestion(target)))) {
       throw new BridgeError(409, "This agent needs input in the terminal first.");
     }
@@ -699,8 +718,9 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         typeof pane.terminal_id === "string" ? pane.terminal_id : undefined);
       let typed = false;
       try {
-        await typing(); typed = true;
-        await leaveClaudeSubagentView(agentHooks, target);
+        await typing();
+        if (await leaveClaudeSubagentView(agentHooks, target)) await checkPromptDialog(target, pane, data.hookQueued === true);
+        typed = true;
         const submit = queueWithTab ? "Tab" : handOff && target.source === "claude" && !text.trim().startsWith("/") ? "Enter" : undefined;
         if (submit) await terminalProvider().prompt(target.server, target.pane, text, undefined, submit);
         else await terminalProvider().prompt(target.server, target.pane, text);
@@ -722,6 +742,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       if (current.terminal_id !== pane.terminal_id) throw new BridgeError(409, "This agent pane changed. Reopen the chat.");
       modelSwitcher.assertAvailable(target); settingsSwitcher.assertAvailable(target); sideQuestions.assertAvailable(target);
       refuseWorkingSlash(current, text, target.source);
+      await checkPromptDialog(target, current);
       busy = String(current.agent_status) === "working";
     }, data.hookQueued === true ? 0 : 20_000);
     // Only Claude confirms plain prompts through its hook, and a slash
@@ -806,7 +827,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // A prompt the Hook itself saw go by (a permission request it could
     // not hold) is being answered even when Herdr reads the pane as
     // working or idle; Herdr's status lags the agent's own dialog.
-    const holding = menu || !!agentHooks.terminalPrompt(target);
+    const holding = menu || !!agentHooks.terminalPrompt(target) || await idleClaudeDialog(target.server, pane, () => promptScreen(target));
     // Esc on a question the Hook still holds declines it at once, whatever
     // Herdr reads the pane as: an esc typed into the held pane does nothing.
     const cancelled = keys.every(key => key === "Escape") && agentHooks.cancelHeldQuestion(target);
