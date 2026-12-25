@@ -30,6 +30,7 @@ import { directoryNames, opencodeApprovalFile, opencodeRequest, readOpencodeRequ
 import { allowOpencodeToolEverywhere } from "./opencode-permissions.js";
 import { ApprovalWatchLeases, bindingPath, localSocket, PushBindingStore } from "./agent-hook-stores.js";
 import { notePaneTranscript, paneAccountKey } from "./pane-accounts.js";
+import { callIdentity, dialogIdentity, passwordIdentity, type PromptIdentity, PromptIds } from "./prompt-ids.js";
 import { eventStatus, notePaneStatus, screenDialogState, settleBlockedPane } from "./pane-status.js";
 import { checkpointBoundary, checkpointActivityArrived } from "./checkpoints.js";
 import { normalizedPromptEntryId } from "./prompt-identity.js";
@@ -229,7 +230,8 @@ export class AgentHooks {
   private dialogReads = new Map<string, number>();
   /** Panes whose last read terminal line is a password prompt, so the status
    * frame can offer the phone's secret sheet only when one is really asking. */
-  private passwords = new Map<string, boolean>();
+  private passwords = new Map<string, PromptIdentity | undefined>();
+  private promptIds = new PromptIds();
   /** Conversations Claude Code is compacting, by target, until the new context
    * starts. The phone shows the state instead of the summary row's text. */
   private compactingSince = new Map<string, number>();
@@ -659,7 +661,46 @@ export class AgentHooks {
     this.dialogEpochs.delete(key);
   }
   /** True while the pane's own terminal is reading a password. */
-  passwordPrompt(target: Target): boolean { return this.passwords.get(targetKey(target)) === true; }
+  passwordPrompt(target: Target): boolean { return !!this.passwords.get(targetKey(target)); }
+  /** The id of the one prompt `target` shows, for its status frame. `shown` is what that frame publishes. */
+  promptId(target: Target, shown: { approval?: Json; questions?: unknown; prompt?: Json; password?: boolean }): string | undefined {
+    if (typeof shown.approval?.actionId === "string") return shown.approval.actionId;
+    const key = targetKey(target), entry = this.terminalPrompts.get(key);
+    const asked = Array.isArray(shown.questions) && shown.questions.length ? shown.questions : undefined;
+    const password = shown.password && !shown.prompt ? this.passwords.get(key) : undefined;
+    return this.promptIds.note(key, password
+      ?? (typeof shown.prompt?.actionId === "string" ? callIdentity(shown.prompt.actionId)
+        : shown.prompt && entry?.toolUseId ? callIdentity(entry.toolUseId)
+        : shown.prompt && entry?.questions?.length ? callIdentity(JSON.stringify([entry.at, entry.questions]))
+        // A queued Codex question is a thread item, not a dialog the screen can confirm.
+        : shown.prompt?.queued ? callIdentity(JSON.stringify(shown.prompt.choice ?? shown.prompt.message))
+        : shown.prompt ? dialogIdentity(object(shown.prompt).choice as TerminalChoice | undefined, String(shown.prompt.message ?? ""))
+        : asked ? callIdentity(JSON.stringify(asked)) : undefined));
+  }
+  /** Refuses an answer meant for another prompt than the one on screen now.
+   * Called right before input is sent: a dialog or password is read again from
+   * the terminal, since the last frame can be older than the prompt. */
+  async requirePrompt(target: Target, promptId: string | undefined): Promise<void> {
+    if (promptId === undefined) return;
+    const changed = () => new BridgeError(409, "The prompt in the terminal has changed. Nothing was sent; check what it asks now.", { code: "prompt-changed" });
+    const key = targetKey(target), approval = this.approval(target);
+    if (approval) { if (approval.actionId !== promptId) throw changed(); return; }
+    if (this.promptIds.current(key)?.id !== promptId) throw changed();
+    const prompt = this.promptIds.current(key)!, entry = this.terminalPrompts.get(key);
+    // Only choices read from the screen can be compared with it. A question's own walk reads
+    // its dialog before every key, and a served or queued one is answered by its id.
+    if (prompt.kind !== "password" && !entry?.dialog && !entry?.released) return;
+    const screen = await this.paneLines(target).catch(() => { throw changed(); });
+    // An answer that got in between has taken the id with it.
+    if (this.promptIds.current(key)?.id !== promptId) throw changed();
+    if (prompt.kind === "password") {
+      if (!passwordLine(screen) || passwordIdentity(screen).signature !== prompt.signature) throw changed();
+      return;
+    }
+    const expected = prompt.kind === "dialog" ? prompt.signature : dialogIdentity(entry?.choice)?.signature;
+    if (dialogIdentity(await this.screenDialog(target, screen))?.signature !== expected) throw changed();
+  }
+  promptAnswered(target: Target): void { this.promptIds.answered(targetKey(target)); }
   /** Claude Code's auto-mode fallback, opencode and Codex draw a numbered
    * dialog in the pane with no PermissionRequest hook behind it. While the pane
    * waits with nothing else to ask, read its last lines (at most once per
@@ -731,7 +772,7 @@ export class AgentHooks {
       ? await this.paneLines(target, true, QUESTION_READ_LINES).catch(() => "") : "";
     if (this.dialogEpochs.get(key) !== epoch) return;
     const asking = target.source === "claude" && !!(claudeQuestionDialog(text) || (tall && claudeQuestionDialog(tall)));
-    this.passwords.set(key, passwordLine(text));
+    this.passwords.set(key, passwordLine(text) ? passwordIdentity(text) : undefined);
     while (this.passwords.size > 128) this.passwords.delete(this.passwords.keys().next().value!);
     // Claude's AskUserQuestion dialog is answered from the question itself
     // (the held request, the remembered one, or the transcript's), never as

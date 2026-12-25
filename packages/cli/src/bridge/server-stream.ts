@@ -238,9 +238,12 @@ export function transcriptStreams(ctx: StreamContext) {
             if (!between) busyAt = Date.now();
             const nextPrompt = between && suggestion && suggestion.readAt > busyAt ? suggestion.text : undefined;
             const historyHealth = target.source === "codex" ? await threadHealth(target.session, pane.agent_status) : { stalled: false };
+            const promptId = agentHooks.promptId(target, { approval: pendingApproval, questions: pendingQuestions, prompt: terminalPrompt,
+              password: waiting && agentHooks.passwordPrompt(target) });
             const frame = { agentStatus: { source: target.source, session: target.session,
               status: pendingApproval || servedQuestion ? "waiting" : resolvedStatus, pendingApproval, pendingQuestions, terminalPrompt,
               ...(waiting && agentHooks.passwordPrompt(target) ? { passwordPrompt: true } : {}),
+              ...(promptId ? { promptId } : {}),
               compacting: agentHooks.compacting(target),
               ...(nextPrompt ? { suggestion: nextPrompt } : {}),
               // The mode Claude's footer shows and the cycle its picker offers,

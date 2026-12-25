@@ -235,6 +235,13 @@ function claudeQuestionAnswer(data: unknown): { questions: DialogQuestion[]; ans
   return { questions: body.questions.map(q => ({ question: q.question, multiSelect: q.multiSelect, options: q.options.map(label => ({ label })) })), answers };
 }
 
+/** The `agentStatus.promptId` an answer is for. Older phones send none. */
+const promptIdSchema = z.string().min(1).max(200).optional();
+async function sameTerminalPrompt(agentHooks: AgentHooks, target: Target, promptId: unknown): Promise<void> {
+  const id = promptIdSchema.parse(promptId);
+  if (id !== undefined) await agentHooks.requirePrompt(target, id);
+}
+
 /** A secret typed into a terminal prompt: printable, bounded, never logged. */
 const secretText = z.string().min(1).max(256).refine(t => !/[\x00-\x1f\x7f]/.test(t));
 
@@ -425,8 +432,9 @@ function secretKeys(text: string): string[] {
 
 /** Type a secret, then submit it. A chunk that may already have reached the
  * terminal is never resent; the phone is told to check it by hand. */
-async function typeSecret(server: string, pane: string, text: string): Promise<void> {
+async function typeSecret(server: string, pane: string, text: string, stillAsked?: () => Promise<void>): Promise<void> {
   const keys = secretKeys(text);
+  await stillAsked?.();
   let sent = false;
   for (let index = 0; index < keys.length; index += 32) {
     try {
@@ -788,7 +796,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // raise a pane's mode past its ceiling.
     refuseAgentOrigin(ownerRequest({ headers }, data) ? undefined : data.origin ?? "peer");
     result = await permissionModeSwitcher.set(target, z.enum(PERMISSION_MODE_VALUES).parse(data.mode));
-  } else if (url.pathname === "/v1/keys" && await agentHooks.servedKeys(target, z.array(z.enum(ANSWER_KEYS)).min(1).max(4).parse(data.keys), String(pane.agent_status))) {
+  } else if (url.pathname === "/v1/keys" && (await sameTerminalPrompt(agentHooks, target, data.promptId), await agentHooks.servedKeys(target, z.array(z.enum(ANSWER_KEYS)).min(1).max(4).parse(data.keys), String(pane.agent_status)))) {
     // A served OpenCode pane: Esc aborts its turn or declines its question,
     // a digit answers its question, over its own API.
     result = { ok: true };
@@ -823,11 +831,13 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       // Keyless choices move and verify the highlight before Enter;
       // the phone sends the option identifier through the same route.
       const answerKeys = await agentHooks.dialogAnswerKeys(target, keys);
+      // Reaching a keyless row takes a moment: look once more right before the key that answers.
+      await sameTerminalPrompt(agentHooks, target, data.promptId);
       await terminalProvider().sendKeys(target.server, target.pane, answerKeys.map(key => HERDR_KEYS[key] ?? key));
       // A remembered prompt is answered by any key but a cursor move; the
       // menu window stays open through Enter because some choices (Codex
       // full access) open a second confirmation the Hook now walks itself.
-      if (keys.some(key => key !== "Up" && key !== "Down" && key !== "Tab")) { agentHooks.clearTerminalPrompt(target); agentHooks.releaseChoice(target); }
+      if (keys.some(key => key !== "Up" && key !== "Down" && key !== "Tab")) { agentHooks.promptAnswered(target); agentHooks.clearTerminalPrompt(target); agentHooks.releaseChoice(target); }
       if (keys.includes("Escape")) agentHooks.menuClosed(target);
       // Enter on Codex's /permissions menu may open "Enable full access?".
       // Watch the pane's lines for it, answer its visible option, and only
@@ -846,7 +856,9 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // character at a time. The Hook never logs, echoes or stores it.
     const text = secretText.parse(data.text);
     if (!["blocked", "waiting", "unknown"].includes(String(pane.agent_status))) throw new BridgeError(409, "This agent is not waiting for an answer.");
-    await typeSecret(target.server, target.pane, text);
+    const promptId = promptIdSchema.parse(data.promptId);
+    await typeSecret(target.server, target.pane, text, () => sameTerminalPrompt(agentHooks, target, promptId));
+    agentHooks.promptAnswered(target);
     agentHooks.clearTerminalPrompt(target);
     result = { ok: true };
   } else if (url.pathname === "/v1/upload") {
@@ -946,6 +958,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     await agentHooks.answer(target, actionId, data.decision, data.updatedInput); result = { ok: true };
   } else if (url.pathname === "/v1/questions/answer") {
     // Only a Codex answer can carry the phone's uploads (codex-questions).
+    await sameTerminalPrompt(agentHooks, target, data.promptId);
     if (target.source !== "codex" && Array.isArray(data.attachments) && data.attachments.length) throw new BridgeError(400, "This question takes no attachments.");
     if (target.source === "claude") {
       // Claude's AskUserQuestion, answered in its terminal dialog: the
