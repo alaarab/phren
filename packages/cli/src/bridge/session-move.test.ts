@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as protocol from "./protocol.js";
 import { clearConductor, conductorPane, noteConductorSession, recordConductor, recordedConductor, resetRoleState } from "./conductor-role.js";
 import { BUILTIN_MODULES } from "../modules/registry.js";
-import { recordBriefArrival } from "./launch-brief.js";
+import { recordBriefArrival, writeLaunchBrief } from "./launch-brief.js";
 import { capabilitiesForModules, createRouteHandler, type RouteContext } from "./server-routes.js";
 import { dispatchStatus, type Receipt } from "./dispatch.js";
 import { DispatchReturns, observe, workerStates } from "./dispatch-returns.js";
@@ -650,6 +650,71 @@ describe("moving a session to another agent", () => {
     expect(keys).toContainEqual(["ctrl+c"]);
     // The pane's shell is never signalled, only the agent.
     expect(killed).toEqual(["SIGTERM 11", "SIGKILL 11"]);
+  });
+
+  it.each(["conversation", "terminal", "process"])("stops nothing when another agent's %s is in the pane by the time the hand-off is written", async change => {
+    let pids = [10, 11], session = SESSION;
+    const { deps, pane, typed, keys, killed, launches } = world({ reply: request => {
+      if (change === "conversation") session = NEXT;
+      if (change === "terminal") pane.terminal_id = "term-9";
+      if (change === "process") pids = [10, 77];
+      return writes(request);
+    } });
+    deps.identity = async () => session;
+    deps.terminal.processes = async () => ({ shellPid: 10, foregroundPids: pids });
+    const record = await move(deps, { harness: "codex" });
+    expect(record).toMatchObject({ state: "failed", error: expect.stringContaining("runs another conversation") });
+    expect(typed).not.toContain("/exit");
+    expect([keys, killed, launches]).toEqual([[], [], []]);
+  });
+
+  it("stops before the kill when the agent it asked to exit was replaced meanwhile", async () => {
+    const { deps, keys, killed } = world({ reply: writes, exits: false });
+    let pids = [10, 11];
+    deps.terminal.processes = async () => ({ shellPid: 10, foregroundPids: pids });
+    const press = deps.terminal.sendKeys;
+    deps.terminal.sendKeys = async (...args) => { await press(...args); if (keys.length === 2) pids = [10, 77]; };
+    expect(await move(deps, { harness: "codex" })).toMatchObject({ state: "failed" });
+    expect(killed).toEqual([]);
+  });
+
+  it("waits for the hand-off of an agent that has the request but has not confirmed it yet", async () => {
+    const { deps } = world({ reply: writes });
+    const deliver = deps.deliver;
+    deps.deliver = async (...args) => { await deliver(...args); return { ok: false, delivered: false, queued: false, state: "typed", deliveryUncertain: true }; };
+    expect(await move(deps, { harness: "codex" })).toMatchObject({ state: "moved", handoff: { source: "agent" } });
+  });
+
+  describe("a move on this computer that a Hook restart cut off", () => {
+    const save = async (record: Partial<MoveRecord>) => {
+      const at = "2026-10-10T11:00:00.000Z", id = "50000000-0000-4000-8000-000000000001";
+      await mkdir(path.join(root, "moves"), { recursive: true });
+      await writeFile(path.join(root, "moves", `${id}.json`), JSON.stringify({ id, createdAt: at, updatedAt: at, from: { target: from }, to: { harness: "codex" }, cwd: "/work/repo", ...record }));
+      return id;
+    };
+    it("fails one still waiting for its hand-off and lets the session move again", async () => {
+      const { deps, typed } = world({ reply: writes });
+      const id = await save({ state: "handing-off" });
+      await new SessionMover(deps).reconcile();
+      expect(await readMove(id)).toMatchObject({ state: "failed", error: expect.stringContaining("left running") });
+      expect(typed).toEqual([]);
+      expect(await move(deps, { harness: "codex" })).toMatchObject({ state: "moved" });
+    });
+    it("settles a launch that worked, and one that did not, without starting anything", async () => {
+      const { deps, pane, launches, keys } = world();
+      const target = { ...from, source: "codex", session: NEXT } as Target;
+      const id = await save({ state: "launching", exit: "clean" });
+      pane.agent = "codex";
+      await writeLaunchBrief({ id, text: "Continue" });
+      await recordBriefArrival(id, "UserPromptSubmit", target);
+      await new SessionMover(deps).reconcile();
+      expect(await readMove(id)).toMatchObject({ state: "moved", target });
+      delete pane.agent;
+      const lost = await save({ state: "exiting", to: { harness: "copilot" }, handoff: { path: "/tmp/handoff.md", source: "agent", chars: 4 } });
+      await new SessionMover(deps).reconcile();
+      expect(await readMove(lost)).toMatchObject({ state: "failed", error: expect.stringContaining("/tmp/handoff.md") });
+      expect([launches, keys]).toEqual([[], []]);
+    });
   });
 
   it("starts a Claude account the Herdr pane's shell does not carry in a new tab beside it, and closes the old pane", async () => {
