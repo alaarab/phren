@@ -467,3 +467,23 @@ test("whole-word regex replacement leaves embedded matches alone", async ({ page
   await page.locator("#pane .search-replace-file").click();
   await expect.poll(() => written).toBe("dog concatenate écat");
 });
+
+test("replace leaves a file alone when a matched line changed after the search", async ({ page }) => {
+  let text = "foo one\n";
+  const writes: string[] = [];
+  git["files/search"] = () => hits("a.ts", "foo one");
+  git["files/range"] = () => fileText(text);
+  git["files/write"] = (body) => { writes.push(body.content); return { version: "v2" }; };
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .search-query-input").fill("foo");
+  await expect(page.locator("#pane .search-row")).toHaveCount(1);
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("bar");
+  text = "keep this foo\n";
+  await page.locator("#pane .search-replace-file").click();
+  await expect(page.locator("#pane .search-summary")).toContainText("a.ts changed");
+  await page.locator("#pane .search-replace-all").click();
+  await page.locator("#pane .search-confirm button").first().click();
+  await expect(page.locator("#pane .search-summary")).toContainText("Skipped a.ts");
+  expect(writes).toEqual([]);
+});

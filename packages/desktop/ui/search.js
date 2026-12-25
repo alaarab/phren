@@ -340,10 +340,21 @@ export function openSearch(el, ctx) {
     return { content: lines.join("\n"), count };
   }
 
+  /** Whether every matched line still reads as the results showed it (a long line shows the part from `offset`). */
+  function sameLines(text, lineMatches) {
+    const lines = text.split("\n");
+    return (lineMatches || []).every((m) => {
+      const at = m.offset || 0, line = lines[m.line - 1];
+      // The file's first line may be listed with its byte order mark.
+      return line !== undefined && [line, "\uFEFF" + line].some((l) => l.slice(at, at + m.text.length) === m.text);
+    });
+  }
+
   async function replaceMatches(group, replacement, search) {
     const { text, version, binary, bom } = await readRepoFile(ctx.computer, target, group.file);
     if (binary) throw new Error("Cannot replace in a binary file.");
     const { content, count } = applyReplacements(text, group.lines, replacement, search);
+    if (count && !sameLines(text, group.lines)) throw Object.assign(new Error(`${group.file} changed.`), { status: 409 });
     if (count) await hookPost(ctx.computer, "/v1/files/write", {
       target, path: group.file, content: (bom ? "\uFEFF" : "") + content, version,
     });
