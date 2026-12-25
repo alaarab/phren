@@ -227,7 +227,7 @@ export async function runStatusCommand(_args: string[]): Promise<number> {
 }
 
 export async function runVerifyCommand(_args: string[]): Promise<number> {
-  const { runPostInitVerify, getVerifyOutcomeNote } = await import("./init/init.js");
+  const { runPostInitVerify } = await import("./init/init.js");
   const phrenPath = findPhrenPath() || defaultPhrenPath();
   const result = runPostInitVerify(phrenPath);
   console.log(`phren verify: ${result.ok ? "ok" : "issues found"}`);
@@ -238,8 +238,6 @@ export async function runVerifyCommand(_args: string[]): Promise<number> {
     }
   }
   if (!result.ok) {
-    const note = getVerifyOutcomeNote(phrenPath, result.checks);
-    if (note) console.log(`\nNote: ${note}`);
     console.log(`\nRun \`phren init\` to fix setup issues.`);
   }
   return result.ok ? 0 : 1;

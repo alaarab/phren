@@ -63,7 +63,6 @@ export {
   ensureGovernanceFiles,
   repairPreexistingInstall,
   runPostInitVerify,
-  getVerifyOutcomeNote,
   listTemplates,
   detectProjectDir,
   isProjectTracked,
