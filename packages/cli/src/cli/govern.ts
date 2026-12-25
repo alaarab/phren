@@ -27,6 +27,8 @@ import { errorMessage } from "../utils.js";
 import { withoutPhrenErrorCode } from "../phren-core.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
 import { logger } from "../logger.js";
+import { withFileLock } from "../governance/locks.js";
+import { atomicWriteText } from "../phren-paths.js";
 import { compactFindingJournals } from "../finding/journal.js";
 import { resolveRuntimeProfile } from "../runtime-profile.js";
 import { summarizeProject } from "../content/summarize.js";
@@ -511,7 +513,8 @@ async function handleRestoreBackup(args: string[]) {
 
   for (const b of projectBackups) {
     const target = b.fullPath.replace(/\.bak$/, "");
-    fs.copyFileSync(b.fullPath, target);
+    // Under the writers' lock, and swapped in whole: no writer puts older content back over it, no reader sees half of it.
+    withFileLock(target, () => atomicWriteText(target, fs.readFileSync(b.fullPath)));
     console.log(`Restored ${b.project}/${b.file.replace(/\.bak$/, "")} from backup`);
   }
   appendAuditLog(getPhrenPath(), "restore_backup", `project=${projectArg} files=${projectBackups.length}`);
