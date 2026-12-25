@@ -4,8 +4,9 @@ import { watchChanges } from './changes/live.js';
 import { openWorktreeSessions, removalSheet } from './changes/worktrees.js';
 // Changes workbench pane: working tree, history, branches, pull requests and
 // worktrees, each scoped to the session (or a worker's worktree). Its CSS
-// (changes/styles.js) is injected once; helpers live in changes/util.js. It
-// re-renders fully from module state.
+// (changes/styles.js) is injected once; helpers live in changes/util.js. Each
+// render draws the whole pane from module state and swaps it in only when
+// something differs; an open diff keeps its nodes until its patch changes.
 import { runsButton } from "./sections/forge.js";
 import { isShown, watchShown } from "./shown.js";
 import { hookGet, hookPost, readRepoFile } from "./api.js";
@@ -53,9 +54,10 @@ export function openChanges(el, ctx) {
   const ledger = createLedger();
   let items = [];
   let diffTruncated = false;
-  let loading = false, queued = false;
+  // `run` numbers the reads: a tab or worktree change starts its own and drops the one before.
+  let loading = false, queued = false, run = 0;
   const notes = noteDraft(computer, target);
-  const reviewCheckout = () => (store.merged?.computers?.find(c => c.computer === computer)?.overview?.phren?.computer?.id || computer) + "\x01" + (state.status?.repository || state.worktree || JSON.stringify(target));
+  const reviewCheckout = (repository = state.status?.repository) => (store.merged?.computers?.find(c => c.computer === computer)?.overview?.phren?.computer?.id || computer) + "\x01" + (repository || state.worktree || JSON.stringify(target));
   const stopNotes = notes.subscribe(() => { if (visible && !typing()) render(); });
   let timer = null;
   let commitBtn = null;
@@ -85,6 +87,10 @@ export function openChanges(el, ctx) {
   // This also lets lightweight hosts render Changes without selector APIs.
   const newRenderRefs = () => ({ scroll: [], rows: [], lines: [], buttons: [], commit: null });
   let renderRefs = newRenderRefs();
+  // What is on screen: its root and the data its handlers were made from.
+  let shown = null;
+  // The open diff's nodes, reused while its patch is the same: { key, wrap, refs }.
+  let openDiff = null, diffStub = null;
   function div(cls, text) {
     const node = makeDiv(cls, text);
     const classes = (cls || '').split(' ');
@@ -101,13 +107,27 @@ export function openChanges(el, ctx) {
 
   function render() {
     if (!visible || state.removing) return;
-    const scroll = renderRefs.scroll.map(n => [n.scrollTop,n.scrollLeft]);
+    const lastRefs = renderRefs, lastCommitBtn = commitBtn;
+    renderRefs = newRenderRefs(); diffStub = null;
+    const root = draw();
+    // Handlers read the state objects they were drawn from, so a tree that only
+    // looks the same is not enough: the data behind it must be the same too.
+    const data = JSON.stringify([state, items, diffTruncated, notes.notes, notes.busy, notes.error]);
+    // The commit box on screen carries the height autosize gave it.
+    if (renderRefs.commit && lastRefs.commit) renderRefs.commit.style.height = lastRefs.commit.style.height;
+    if (shown && shown.data === data && shown.root.parentNode === el && sameTree(shown.root, root)) {
+      renderRefs = lastRefs; commitBtn = lastCommitBtn;
+      return;
+    }
+    const scroll = lastRefs.scroll.map(n => [n.scrollTop,n.scrollLeft]);
     const focused = el.contains(document.activeElement) ? document.activeElement : null;
+    const field = focused && ['INPUT','TEXTAREA','SELECT'].includes(focused.tagName)
+      ? { tag: focused.tagName, name: fieldName(focused), from: focused.selectionStart, to: focused.selectionEnd, dir: focused.selectionDirection } : null;
     const focusLabel = focused?.getAttribute?.('aria-label');
     const focusRow = focused?.closest('[data-review-row]')?.dataset.reviewRow;
     const selection = window.getSelection?.();
     let selected = null;
-    if (selection?.rangeCount && el.contains(selection.anchorNode) && el.contains(selection.focusNode)) {
+    if (!field && selection?.rangeCount && el.contains(selection.anchorNode) && el.contains(selection.focusNode)) {
       const range = selection.getRangeAt(0), before = range.cloneRange();
       before.selectNodeContents(el); before.setEnd(range.startContainer,range.startOffset);
       selected = [before.toString().length,range.toString().length];
@@ -120,22 +140,19 @@ export function openChanges(el, ctx) {
       const r = document.createRange(); r.selectNodeContents(row); r.setEnd(node,at);
       return [row.dataset.diffLine,r.toString().length];
     };
-    const endpoints = selection?.rangeCount ? [endpoint(anchorRow,selection.anchorNode,selection.anchorOffset),endpoint(focusTextRow,selection.focusNode,selection.focusOffset)] : [];
+    const endpoints = !field && selection?.rangeCount ? [endpoint(anchorRow,selection.anchorNode,selection.anchorOffset),endpoint(focusTextRow,selection.focusNode,selection.focusOffset)] : [];
     el.innerHTML = "";
-    renderRefs = newRenderRefs();
-    const root = div("chg");
-    root.appendChild(renderTop());
-    root.appendChild(renderBody());
-    if (state.view === "changes") root.appendChild(renderFooter());
-    root.appendChild(notesTray(notes));
-    if (state.notice) root.appendChild(renderNotice());
-    if (state.copyToast) root.appendChild(renderToast());
-    if (state.sheet) root.appendChild(renderSheet());
+    if (diffStub) diffStub.replaceWith(openDiff.wrap);
     el.appendChild(root);
+    shown = { root, data };
     const ta = renderRefs.commit;
     if (ta) autosize(ta);
     renderRefs.scroll.forEach((n,i) => { if (scroll[i]) { n.scrollTop=scroll[i][0]; n.scrollLeft=scroll[i][1]; } });
-    if (focusLabel) {
+    if (field) {
+      const next = [...el.querySelectorAll(field.tag)].find(n => fieldName(n) === field.name);
+      next?.focus({preventScroll:true});
+      if (next && field.from != null) { try { next.setSelectionRange(field.from,field.to,field.dir); } catch { /* a field without a caret */ } }
+    } else if (focusLabel) {
       const row = focusRow ? renderRefs.rows.find(n => n.dataset.reviewRow === focusRow) : null;
       renderRefs.buttons.find(n => n.getAttribute?.('aria-label') === focusLabel && (!focusRow || row?.contains(n)))?.focus?.({preventScroll:true});
     }
@@ -161,6 +178,31 @@ export function openChanges(el, ctx) {
     }
   }
 
+  function draw() {
+    const root = div("chg");
+    root.appendChild(renderTop());
+    root.appendChild(renderBody());
+    if (state.view === "changes") root.appendChild(renderFooter());
+    root.appendChild(notesTray(notes));
+    if (state.notice) root.appendChild(renderNotice());
+    if (state.copyToast) root.appendChild(renderToast());
+    if (state.sheet) root.appendChild(renderSheet());
+    return root;
+  }
+
+  const fieldName = (n) => `${n.className}\x01${n.dataset.key || ""}\x01${n.placeholder || ""}`;
+
+  // isEqualNode, with the stub of a reused diff standing for the diff on screen.
+  function sameTree(old, next) {
+    if (next === diffStub) return old === openDiff.wrap;
+    if (!diffStub || !next.contains(diffStub)) return !!old.isEqualNode?.(next);
+    return old.childNodes.length === next.childNodes.length && old.cloneNode(false).isEqualNode(next.cloneNode(false))
+      && [...next.childNodes].every((child, i) => sameTree(old.childNodes[i], child));
+  }
+
+  // "Loading…" fades in late (styles.js), so a quick answer never flashes it.
+  const loadingNote = () => div("chg-empty" + (state.error ? "" : " chg-wait"), state.error || "Loading…");
+
   function toast(text) {
     state.copyToast = text;
     render();
@@ -178,68 +220,98 @@ export function openChanges(el, ctx) {
     if (state.view === key) return;
     state.view = key;
     state.expanded = null; state.rowMenu = null; state.error = ""; state.confirm = null;
-    if (key !== "history") { state.logRef = null; state.commit = null; }
-    refresh();
+    if (key !== "history") { if (state.logRef) state.log = null; state.logRef = null; state.commit = null; }
+    render();
+    refresh(true);
+  }
+
+  // Everything read for one checkout; the next one starts empty.
+  function clearScope() {
+    state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {}; items = []; diffTruncated = false;
+    state.log = null; state.branches = null; state.pulls = null; state.worktrees = null;
+    state.error = ""; pullsRequested = false;
   }
 
   function openWorktree(wt) {
     state.worktree = wt.id;
     state.worktreeTitle = worktreeTitle(wt);
-    state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {};
-    state.log = null; state.branches = null; state.pulls = null; state.worktrees = null;
-    state.view = "changes"; state.error = ""; state.confirm = null;
-    pullsRequested = false;
-    refresh();
+    clearScope();
+    state.view = "changes"; state.confirm = null;
+    render();
+    refresh(true);
   }
 
   function closeWorktree() {
     state.worktree = null; state.worktreeTitle = null;
-    state.status = null; state.log = null; state.branches = null; state.pulls = null; state.worktrees = null;
-    state.view = "worktrees"; state.error = "";
-    pullsRequested = false;
-    refresh();
+    clearScope();
+    state.view = "worktrees";
+    render();
+    refresh(true);
   }
 
-  async function refresh() {
+  // `now`: the view or checkout moved, so a slow read of the old one is not waited for.
+  async function refresh(now = false) {
     if (!visible) return;
-    if (loading) { queued = true; return; }
-    loading = true;
-    try { await refreshOnce(); }
-    finally { loading = false; if (queued) { queued = false; refresh(); } }
+    if (loading && !now) { queued = true; return; }
+    const mine = ++run;
+    loading = true; queued = false;
+    try { await refreshOnce(mine); }
+    finally { if (mine === run) { loading = false; if (queued) { queued = false; refresh(); } } }
   }
-  async function refreshOnce() {
+
+  // Read a git route for the checkout (and, given one, the run) that asked. A
+  // late answer for another throws SUPERSEDED instead of being stored.
+  const SUPERSEDED = {};
+  function reader(mine = null) {
+    const scope = state.worktree;
+    return async (route, extra) => {
+      const current = () => visible && scope === state.worktree && (mine == null || mine === run);
+      try {
+        const res = await hookPost(computer, route, scopeBody(extra));
+        if (current()) return res;
+      } catch (e) { if (current()) throw e; }
+      throw SUPERSEDED;
+    };
+  }
+
+  async function refreshOnce(mine) {
     if (!target) { state.error = "This session has no target."; render(); return; }
+    const read = reader(mine);
     try {
-      if (state.view === "changes") await loadChanges();
-      else if (state.view === "history") { await loadHistory(); if (state.commit && !state.commit.data) await loadCommit(state.commit.sha); }
-      else if (state.view === "session") { state.session = await hookPost(computer, "/v1/git/session-changes", scopeBody()); if (!state.status) await loadStatusQuiet(); }
-      else if (state.view === "branches") { state.branches = await hookPost(computer, "/v1/git/branches", scopeBody()); await loadStatusQuiet(); }
-      else if (state.view === "pulls") { state.pulls = await hookPost(computer, "/v1/git/pulls", scopeBody()); await loadStatusQuiet(); }
-      else if (state.view === "worktrees") state.worktrees = await hookPost(computer, "/v1/git/worktrees", scopeBody());
+      if (state.view === "changes") await loadChanges(read, () => mine === run && visible);
+      else if (state.view === "history") {
+        state.log = await read("/v1/git/log", { limit: 60, ...(state.logRef ? { ref: state.logRef } : {}) });
+        if (state.commit && !state.commit.data) await loadCommit(state.commit.sha);
+      }
+      else if (state.view === "session") { state.session = await read("/v1/git/session-changes"); if (!state.status) await loadStatusQuiet(); }
+      else if (state.view === "branches") { state.branches = await read("/v1/git/branches"); await loadStatusQuiet(); }
+      else if (state.view === "pulls") { state.pulls = await read("/v1/git/pulls"); await loadStatusQuiet(); }
+      else if (state.view === "worktrees") state.worktrees = await read("/v1/git/worktrees");
+      if (mine !== run) return;
       state.error = "";
       loadPullsQuiet();
     } catch (e) {
+      if (e === SUPERSEDED || mine !== run) return;
       state.error = e.message || String(e);
     }
     render();
   }
 
-  async function loadChanges() {
-    const scope = state.worktree;
-    const res = await hookPost(computer, "/v1/git/status", scopeBody());
-    if (scope !== state.worktree || !visible) return;
-    const diff = await hookPost(computer, "/v1/diff", scopeBody());
-    if (scope !== state.worktree || !visible) return;
-    state.status = res;
-    state.diffs = Object.fromEntries((diff.files || []).map(f => [f.path,f]));
-    diffTruncated = diff.truncated === true;
-    items = await Promise.all((res.files || []).map(f => reviewItem(reviewCheckout(),f,
-      state.diffs[f.path]?.sections?.find(s => s.kind === (f.staged ? 'staged' : 'unstaged')),diffTruncated)));
-    if (state.expanded) {
-      const f = (res.files || []).find((x) => x.path === state.expanded.path && !!x.staged === state.expanded.staged);
-      if (!f) state.expanded = null;
-      else if (f.status === "?" || f.status === "A") await loadDiff(f);
-    }
+  async function loadChanges(read, current) {
+    const res = await read("/v1/git/status");
+    const diff = await read("/v1/diff");
+    const diffs = Object.fromEntries((diff.files || []).map(f => [f.path,f]));
+    const truncated = diff.truncated === true;
+    const checkout = reviewCheckout(res.repository);
+    const reviewed = await Promise.all((res.files || []).map(async f => ({ path: f.path, staged: !!f.staged, ...await reviewItem(checkout,f,
+      diffs[f.path]?.sections?.find(s => s.kind === (f.staged ? 'staged' : 'unstaged')),truncated) })));
+    const open = state.expanded && (res.files || []).find((x) => x.path === state.expanded.path && !!x.staged === state.expanded.staged);
+    const text = open && isAdded(open) && !hasHunks(diffs[open.path]) ? await readAdded(open) : undefined;
+    if (!current()) throw SUPERSEDED;
+    // One step, so nothing drawn meanwhile pairs new rows with old patches.
+    state.status = res; state.diffs = diffs; diffTruncated = truncated; items = reviewed;
+    if (text !== undefined) state.addedText[open.path] = text;
+    if (state.expanded && !(res.files || []).some((x) => x.path === state.expanded.path && !!x.staged === state.expanded.staged)) state.expanded = null;
     loadPullsQuiet();
     loadKnowsQuiet();
   }
@@ -267,13 +339,14 @@ export function openChanges(el, ctx) {
 
   // The branch bar shows on every view; other views read status quietly.
   async function loadStatusQuiet() {
-    try { state.status = await hookPost(computer, "/v1/git/status", scopeBody()); } catch { /* the bar just hides */ }
+    try { state.status = await reader()("/v1/git/status"); } catch { /* the bar just hides */ }
   }
 
   async function loadCommit(sha) {
-    state.commit = { sha, data: null, error: "" };
-    try { state.commit.data = await hookPost(computer, "/v1/git/show", scopeBody({ sha })); }
-    catch (e) { state.commit.error = e.status === 404 && /Unknown Phren Hook route/.test(e.message) ? "Update Phren on this computer to open commits." : e.message || String(e); }
+    // Answers go to the commit they were asked for, which may no longer be the open one.
+    const commit = state.commit = { sha, data: null, error: "" };
+    try { commit.data = await hookPost(computer, "/v1/git/show", scopeBody({ sha })); }
+    catch (e) { commit.error = e.status === 404 && /Unknown Phren Hook route/.test(e.message) ? "Update Phren on this computer to open commits." : e.message || String(e); }
   }
 
   // The branch's pull request drives the footer's PR action; best effort.
@@ -281,27 +354,28 @@ export function openChanges(el, ctx) {
     if (pullsRequested) return;
     pullsRequested = true;
     try {
-      state.pulls = await hookPost(computer, "/v1/git/pulls", scopeBody());
+      state.pulls = await reader()("/v1/git/pulls");
       // The branch bar's pull request chip shows on every view.
       if (!typing()) render();
     } catch { /* optional: the PRs tab reports its own failure */ }
   }
 
-  async function loadHistory() {
-    state.log = await hookPost(computer, "/v1/git/log", scopeBody({ limit: 60, ...(state.logRef ? { ref: state.logRef } : {}) }));
+  const isAdded = (f) => f.status === "?" || f.status === "A";
+  const hasHunks = (data) => ((data && data.sections) || []).some((s) => !s.binary && parsePatch(s.patch || "").length > 0);
+  // A new file has no diff hunks until it is staged; its content is read instead. null: unreadable.
+  async function readAdded(f) {
+    try { return (await readRepoFile(computer, state.worktree ? {...target,worktree:state.worktree} : target, f.path)).text || ""; }
+    catch { return null; }
   }
 
   async function loadDiff(f) {
-    const res = await hookPost(computer, "/v1/diff", scopeBody(state.worktree ? {} : { paths: [f.path] }));
+    const scope = state.worktree;
+    const res = await reader()("/v1/diff", scope ? {} : { paths: [f.path] });
     const data = (res.files || []).find((x) => x.path === f.path) || (res.files || [])[0];
+    const text = isAdded(f) && !hasHunks(data) ? await readAdded(f) : undefined;
+    if (!visible || scope !== state.worktree) throw SUPERSEDED;
     state.diffs[f.path] = data;
-    // A new file has no diff hunks until it is staged; read its content instead.
-    const added = f.status === "?" || f.status === "A";
-    const hasHunks = ((data && data.sections) || []).some((s) => !s.binary && parsePatch(s.patch || "").length > 0);
-    if (added && !hasHunks) {
-      try { state.addedText[f.path] = (await readRepoFile(computer, state.worktree ? {...target,worktree:state.worktree} : target, f.path)).text || ""; }
-      catch { state.addedText[f.path] = null; }
-    }
+    if (text !== undefined) state.addedText[f.path] = text;
   }
 
   // Run a write, then refresh; a failure becomes the one error line and never refetches.
@@ -514,9 +588,12 @@ export function openChanges(el, ctx) {
     return renderChanges();
   }
 
+  // By path and side, not position: status alone is re-read on other tabs and before staging.
+  const itemFor = (f) => f && items.find(item => item.path === f.path && item.staged === !!f.staged);
+
   function renderChanges() {
     const body = div("chg-body");
-    if (!state.status) { body.appendChild(div("chg-empty", state.error ? state.error : "Loading…")); return body; }
+    if (!state.status) { body.appendChild(loadingNote()); return body; }
     const staged = (state.status.files || []).filter((f) => f.staged);
     const changed = (state.status.files || []).filter((f) => !f.staged);
     if (!staged.length && !changed.length) {
@@ -530,9 +607,11 @@ export function openChanges(el, ctx) {
     reviewBar.appendChild(span('', `${ledger.count(items)} of ${items.length} reviewed`));
     const files = state.status.files || [];
     const index = files.findIndex(f => state.expanded?.path === f.path && !!f.staged === state.expanded.staged);
-    const next = index < 0 ? items.findIndex(item => !ledger.reviewed(item)) : ledger.next(index,items);
-    const advance = button('Next unreviewed', 'chg-btn', () => { if (next != null && next >= 0) toggleDiff(files[next]); });
-    advance.disabled = next == null || next < 0; reviewBar.appendChild(advance); body.appendChild(reviewBar);
+    const at = items.indexOf(itemFor(files[index]));
+    const next = items[at < 0 ? items.findIndex(item => !ledger.reviewed(item)) : ledger.next(at,items)];
+    const nextFile = next && files.find(f => f.path === next.path && !!f.staged === next.staged);
+    const advance = button('Next unreviewed', 'chg-btn', () => { if (nextFile) toggleDiff(nextFile); });
+    advance.disabled = !nextFile; reviewBar.appendChild(advance); body.appendChild(reviewBar);
     if (state.knows.findings.length) body.appendChild(renderKnows());
     if (staged.length) body.appendChild(renderSection("STAGED", staged));
     if (changed.length) body.appendChild(renderSection("CHANGES", changed));
@@ -630,7 +709,7 @@ export function openChanges(el, ctx) {
       row.appendChild(badge);
     }
     const actions = div("chg-actions");
-    const index = (state.status.files || []).indexOf(f), item = items[index];
+    const item = itemFor(f);
     const reviewed = ledger.reviewed(item);
     const mark = button(reviewed ? '✓' : '○', 'chg-btn chg-review-mark', e => { e.stopPropagation(); ledger.toggle(item); render(); });
     mark.setAttribute('aria-label',reviewed ? 'Mark file unreviewed' : 'Mark file reviewed');
@@ -667,14 +746,29 @@ export function openChanges(el, ctx) {
 
   // ---- diff ----------------------------------------------------------------
   function renderDiff(f) {
-    const wrap = div("chg-diff");
     const data = state.diffs[f.path];
     const sections = ((data && data.sections) || []).filter(s => s.kind === (f.staged ? 'staged' : 'unstaged'));
-    const hasHunks = sections.some((s) => !s.binary && parsePatch(s.patch || "").length > 0);
+    const key = JSON.stringify([f.path, !!f.staged, f.status, !!data, sections, state.addedText[f.path], notes.busy]);
+    if (openDiff?.key === key && shown?.root.contains?.(openDiff.wrap)) {
+      for (const kind of ['scroll','lines','buttons']) renderRefs[kind].push(...openDiff.refs[kind]);
+      return diffStub = makeDiv('chg-diff');
+    }
+    const outer = renderRefs;
+    renderRefs = newRenderRefs();
+    const refs = renderRefs, wrap = drawDiff(f, data, sections);
+    renderRefs = outer;
+    for (const kind of ['scroll','lines','buttons']) renderRefs[kind].push(...refs[kind]);
+    openDiff = { key, wrap, refs };
+    return wrap;
+  }
+
+  function drawDiff(f, data, sections) {
+    const wrap = div("chg-diff");
     // Added or untracked file with no diff hunks: show its content as additions.
-    if ((f.status === "?" || f.status === "A") && !hasHunks) {
+    if (isAdded(f) && !hasHunks({ sections })) {
       const text = state.addedText[f.path];
-      if (text == null) { wrap.appendChild(div("chg-diff-label", "Loading file…")); return wrap; }
+      if (text === null) { wrap.appendChild(div("chg-diff-label", "Could not read this file.")); return wrap; }
+      if (text === undefined) { wrap.appendChild(div("chg-diff-label", "Loading file…")); return wrap; }
       const { hunks, truncated } = additionHunks(text);
       const box = div("chg-diff-sec");
       if (!hunks.length) box.appendChild(div("chg-diff-label", "Empty file."));
@@ -759,7 +853,7 @@ export function openChanges(el, ctx) {
     if (same) { state.expanded = null; render(); return; }
     state.expanded = { path: f.path, staged: !!f.staged };
     render();
-    try { await loadDiff(f); state.error = ""; } catch (e) { state.error = e.message || String(e); }
+    try { await loadDiff(f); state.error = ""; } catch (e) { if (e === SUPERSEDED) return; state.error = e.message || String(e); }
     render();
   }
 
@@ -861,7 +955,7 @@ export function openChanges(el, ctx) {
 
   function renderHistory() {
     const body = div("chg-body");
-    if (!state.log) { body.appendChild(div("chg-empty", state.error ? state.error : "Loading…")); return body; }
+    if (!state.log) { body.appendChild(loadingNote()); return body; }
     const commits = state.log.commits || [];
     const uncommitted = state.log.uncommitted;
     if (uncommitted && uncommitted.files > 0) body.appendChild(renderUncommittedRow(uncommitted));
@@ -903,7 +997,7 @@ export function openChanges(el, ctx) {
     }
     row.appendChild(mid);
     row.title = c.sha || "";
-    row.onclick = async () => { await loadCommit(c.sha); render(); };
+    row.onclick = async () => { const read = loadCommit(c.sha); render(); await read; render(); };
     row.appendChild(icon("⧉", "Copy " + (c.short || ""), () => copy(c.sha, c.short || "")));
     return row;
   }
@@ -964,7 +1058,7 @@ export function openChanges(el, ctx) {
   function renderSession() {
     const body = div("chg-body");
     const res = state.session;
-    if (!res) { body.appendChild(div("chg-empty", state.error ? newerHook({ status: /Unknown Phren Hook route/.test(state.error) ? 404 : 0, message: state.error }, "review this session's changes") : "Loading…")); return body; }
+    if (!res) { body.appendChild(div("chg-empty" + (state.error ? "" : " chg-wait"), state.error ? newerHook({ status: /Unknown Phren Hook route/.test(state.error) ? 404 : 0, message: state.error }, "review this session's changes") : "Loading…")); return body; }
     const files = res.files || [];
     if (!files.length) {
       const empty = div("chg-empty");
@@ -1023,7 +1117,7 @@ export function openChanges(el, ctx) {
   function renderBranches() {
     const body = div("chg-body");
     const res = state.branches;
-    if (!res) { body.appendChild(div("chg-empty", state.error ? state.error : "Loading…")); return body; }
+    if (!res) { body.appendChild(loadingNote()); return body; }
     const local = res.local || [], remote = res.remote || [];
     if (!local.length && !remote.length) {
       const empty = div("chg-empty");
@@ -1069,7 +1163,7 @@ export function openChanges(el, ctx) {
       render();
     };
     row.appendChild(icon("⧉", "Copy " + b.name, () => copy(b.name, b.name)));
-    row.appendChild(icon("⟲", "History of " + b.name, () => { state.logRef = b.name; state.view = "history"; state.commit = null; refresh(); }));
+    row.appendChild(icon("⟲", "History of " + b.name, () => { state.logRef = b.name; state.log = null; state.view = "history"; state.commit = null; render(); refresh(true); }));
     if (!isRemote && repository) row.appendChild(icon("+", "New branch from " + b.name, () => openBranchSheet(b.name, repository)));
     return row;
   }
@@ -1104,7 +1198,7 @@ export function openChanges(el, ctx) {
   function renderPulls() {
     const body = div("chg-body");
     const res = state.pulls;
-    if (!res) { body.appendChild(div("chg-empty", state.error ? state.error : "Loading…")); return body; }
+    if (!res) { body.appendChild(loadingNote()); return body; }
     body.appendChild(renderHostBar(res));
     if (res.available === false) {
       // GitLab and gitboy sign in with a token this computer stores; the rest
@@ -1463,7 +1557,7 @@ export function openChanges(el, ctx) {
   function renderWorktrees() {
     const body = div("chg-body");
     const res = state.worktrees;
-    if (!res) { body.appendChild(div("chg-empty", state.error ? state.error : "Loading…")); return body; }
+    if (!res) { body.appendChild(loadingNote()); return body; }
     const rows = (res.worktrees || []).filter(Boolean);
     if (!rows.length) {
       const empty = div("chg-empty");
@@ -1472,14 +1566,17 @@ export function openChanges(el, ctx) {
       body.appendChild(empty);
       return body;
     }
+    const open = openWorktrees();
     const workers = rows.filter((w) => w.worker);
     const others = rows.filter((w) => !w.worker);
-    if (workers.length) { body.appendChild(sectionHead("WORKERS", workers.length)); for (const w of workers) body.appendChild(renderWorktreeRow(w)); }
-    if (others.length) { body.appendChild(sectionHead(workers.length ? "OTHER WORKTREES" : "WORKTREES", others.length)); for (const w of others) body.appendChild(renderWorktreeRow(w)); }
+    if (workers.length) { body.appendChild(sectionHead("WORKERS", workers.length)); for (const w of workers) body.appendChild(renderWorktreeRow(w, open.get(w.id))); }
+    if (others.length) { body.appendChild(sectionHead(workers.length ? "OTHER WORKTREES" : "WORKTREES", others.length)); for (const w of others) body.appendChild(renderWorktreeRow(w, open.get(w.id))); }
     return body;
   }
 
-  function renderWorktreeRow(w) {
+  const openWorktrees = () => openWorktreeSessions(state.worktrees?.worktrees || [],store.sessions(),computer,state.status?.repository || state.worktrees?.root);
+
+  function renderWorktreeRow(w, open) {
     const row = div("chg-wt-row");
     row.appendChild(div("chg-wt-glyph", w.worker ? (w.worker.provider || "◆").slice(0, 1).toUpperCase() : "⑂"));
     const mid = div("chg-wt-mid");
@@ -1491,10 +1588,10 @@ export function openChanges(el, ctx) {
     if (w.behind > 0) track.appendChild(span("down", "↓" + w.behind));
     if (w.changed > 0) track.appendChild(span("chg-dels", w.changed + " changed"));
     row.appendChild(track);
-    const open = openWorktreeSessions(state.worktrees.worktrees || [],store.sessions(),computer,state.status?.repository || state.worktrees.root).get(w.id);
     if (open) {
       const jump = button(`Open session · ${open.child.title || open.child.id}`, 'chg-btn', e => {
-        e.stopPropagation(); import('./shell/sections.js').then(({sectionHandle}) => sectionHandle('agents').openSession(computer,open.child));
+        e.stopPropagation(); const { child } = openWorktrees().get(w.id) || open;
+        import('./shell/sections.js').then(({sectionHandle}) => sectionHandle('agents').openSession(computer,child));
       }); row.appendChild(jump);
     }
     if (!w.main) {
@@ -1590,9 +1687,12 @@ export function openChanges(el, ctx) {
     const card = div("chg-sheet-card");
     const t = terms();
     card.appendChild(div("chg-sheet-h", `Open a ${t.long}`));
-    card.appendChild(sheetField("Title", "title", s.title, false, "Derived from the commits"));
-    card.appendChild(sheetField("Body", "body", s.body, true, "Derived from the commits"));
-    card.appendChild(sheetField("Base", "base", s.base, false, "Default branch"));
+    for (const [label, key, multiline, hint] of [["Title", "title", false, "Derived from the commits"], ["Body", "body", true, "Derived from the commits"], ["Base", "base", false, "Default branch"]]) {
+      const field = sheetField(label, key, s[key], multiline, hint);
+      // Kept in state: a read that was already running redraws the open form.
+      field.children[1].addEventListener("input", (e) => { s[key] = e.target.value; });
+      card.appendChild(field);
+    }
     card.appendChild(div("chg-log-meta", `The computer opens this on ${t.name}, titled from the commits.`));
     const actions = div("chg-sheet-actions");
     actions.appendChild(button("Cancel", "chg-btn stage", () => { state.sheet = null; render(); }));
@@ -1614,7 +1714,7 @@ export function openChanges(el, ctx) {
   // A diff tab staged a hunk or a file: re-read this pane when it is the same session.
   const onGitChanged = (e) => {
     if (Date.now() - announcedAt < 1000) return;
-    if (e.detail?.computer === computer && e.detail?.session === target?.session && !state.busy) refresh();
+    if (e.detail?.computer === computer && e.detail?.session === target?.session && !state.busy) { if (canPoll()) refresh(); else livePending = true; }
   };
   window.addEventListener("phren:git-changed", onGitChanged);
   // Arming re-draws the merge bar; a merge or disarm by the watch re-reads.
@@ -1627,7 +1727,7 @@ export function openChanges(el, ctx) {
   refresh();
 
   return {
-    refresh,
+    refresh: () => refresh(),
     showView: selectView,
     close() { visible = false; stopNotes(); stopLive(); clearInterval(deferredLive); stopTimer(); stopWatchingShown(); window.removeEventListener("phren:git-changed", onGitChanged); stopArmedChange(); el.innerHTML = ""; },
   };

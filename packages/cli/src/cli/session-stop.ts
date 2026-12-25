@@ -47,12 +47,13 @@ import {
   scheduleBackgroundSync,
 } from "./session-background.js";
 import { spawnDetachedChild } from "../shared/process.js";
+import { readLastLines } from "../shared/tail-lines.js";
 import { resolveManagementCapabilities } from "../init/management-preset.js";
 import { aheadBehind, logSyncOutcome } from "../sync/outcome.js";
 import { storeAutoCommitBlocker } from "../sync/git-state.js";
 import { STAGED_DIFF } from "../sync/store-merge.js";
 import { storeCommitMessage } from "../machine-identity.js";
-import { finishUnmanagedClaude } from "./claude-unmanaged.js";
+import { hasUnmanagedJob } from "./claude-hook-payload.js";
 
 // ── Utility ─────────────────────────────────────────────────────────────────
 
@@ -235,7 +236,12 @@ function getSessionCap(): number {
 export async function handleHookStop() {
   // Stop is the terminal event for a one-shot Claude print session.
   const stdinPayload = readStdinJson<{ transcript_path?: string; session_id?: string; stop_hook_active?: boolean }>();
-  try { finishUnmanagedClaude(stdinPayload ?? undefined, getPhrenPath()); }
+  try {
+    if (hasUnmanagedJob(stdinPayload ?? undefined, getPhrenPath())) {
+      const { finishUnmanagedClaude } = await import("./claude-unmanaged.js");
+      finishUnmanagedClaude(stdinPayload ?? undefined, getPhrenPath());
+    }
+  }
   catch (err: unknown) { debugLog(`hook-stop worker finish failed: ${errorMessage(err)}`); }
   const ctx = buildHookContext();
   const { phrenPath, activeProject, manifest } = ctx;
@@ -276,9 +282,7 @@ export async function handleHookStop() {
           debugLog(`auto-capture: skipping unsafe transcript_path: ${transcriptPath}`);
         } else if (fs.existsSync(transcriptPath)) {
           // Cap at last 500 lines (~50 KB) to bound memory usage for long sessions
-          const raw = fs.readFileSync(transcriptPath, "utf-8");
-          const allLines = raw.split("\n").filter(Boolean);
-          const lines = allLines.length > 500 ? allLines.slice(-500) : allLines;
+          const lines = readLastLines(transcriptPath, 500);
           const assistantTexts: string[] = [];
           for (const line of lines) {
             try {

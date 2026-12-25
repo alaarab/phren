@@ -4,6 +4,35 @@ Phren desktop versions on its own (`packages/desktop/package.json`). The
 Release desktop app workflow publishes a version's section here as its
 GitHub release notes, and the app shows them when that version is available.
 
+## [Unreleased]
+
+### Fixed
+
+- **Schedules** marks cached rows as stale and shows which computers failed to refresh and why.
+- **Clear finished** asks again if the set of finished workers changes while you decide.
+- **Sidebar rename** stops if another session takes over the tab while you type.
+- **Whole word** also limits regular expression replacements, so matching part of a longer word leaves it alone.
+- **Replace all** asks again if you change the search, filters or replacement text.
+- **Home replies** stay with the conversation you started typing in when a terminal tab gets a new agent.
+- **Replace in files** skips binary files and files with no matches, and keeps the UTF-8 byte order mark.
+- **Your settings survive a restart.** The theme, drafts, open tabs, mutes, snoozes and other choices were lost each time the app started, because it opened on a new local port every time. It now keeps its port.
+- **Replace in files** uses the search the results came from. Editing the query while a replace ran could write the wrong text.
+- **Approve and Deny** appear on sidebar rows that wait for an approval, and their tooltip says what is asked.
+- **Chat** no longer loses the bottom while you type a long prompt, closes a tool card you opened, folds away the turn you are reading, or drops older messages after a reconnect.
+- **Changes** shows the pull request of the checkout you are in, not of the one you came from.
+- **Half-typed text** (review comments, conductor grants, pull request forms, session names) is kept when the screen refreshes.
+- **A terminal** whose graphics context is lost keeps drawing, and a resize while it connects is sent.
+
+### Improved
+
+- **Less flicker.** Home, the sidebar, Changes and the other sections redraw only what changed, so focus, hover, scroll and open menus stay. An unreachable computer no longer flips between Offline and Connecting.
+- **The window opens in your theme** instead of Charcoal.
+- **One slow computer** no longer holds up the others in Conductor, Review, Trains, Schedules and Browsers. After a failed read these keep the last answer.
+- **Long chats** take new messages several times faster, and screens rest while the window is hidden.
+- **Quick open** in large repositories and searching thousands of findings keep up with typing.
+- **Ctrl-C** works at once during heavy terminal output.
+- **Memory and disk:** closed diff tabs release their memory, and old cached memory files are cleaned up.
+
 ## [0.2.0] - 2026-11-28
 
 - Removed the Tasks screen, task counts and task actions.

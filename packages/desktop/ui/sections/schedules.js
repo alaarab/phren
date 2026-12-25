@@ -12,6 +12,7 @@ import { readAhead } from "../shell/read-ahead.js";
 import { runSchedule } from "../shell/schedule-run.js";
 import { updateSchedule } from "../schedule-update.js";
 import { countOf } from "../text.js";
+import { createPoll, createReads, setText } from "./refresh.js";
 
 const CSS_HREF = "./sections/schedules.css";
 const MAX_NAME = 80;
@@ -309,10 +310,10 @@ export function mountSchedules(root) {
   const state = {
     entries: new Map(),
     online: [],
-    error: "",
+    error: "",          // what the last action said; the next poll clears it
+    loadError: "",      // why no schedule could be read
     visible: false,
-    loading: false,
-    pending: false,
+    answers: new Map(), // computer -> { schedules, error }, its last read
     loadedOnce: false,
   };
 
@@ -326,30 +327,45 @@ export function mountSchedules(root) {
     return match ? match.computer : name;
   }
 
-  function setStatus(text) { statusEl.textContent = text; }
+  function setStatus(text) { setText(statusEl, text); }
 
   function setError(text) {
     state.error = text ?? "";
-    errorEl.hidden = !state.error;
-    errorEl.textContent = state.error;
+    renderError();
+  }
+
+  function renderError() {
+    const text = [state.error, state.loadError].filter(Boolean).join(" ");
+    errorEl.hidden = !text;
+    setText(errorEl, text);
   }
 
   // ---- data ------------------------------------------------------------
 
-  async function loadAll() {
-    if (state.loading) { state.pending = true; return; }
-    state.loading = true;
-    setStatus("Loading…");
+  // Each computer's schedules land as it answers, one read at a time; a failed read keeps its last ones.
+  const read = createReads(async (computer) => {
+    try {
+      const body = await hookPost(computer, "/v1/schedules", {});
+      state.answers.set(computer, { schedules: Array.isArray(body.schedules) ? body.schedules : [], error: null });
+    } catch (err) {
+      state.answers.set(computer, { schedules: err?.status === 404 ? [] : state.answers.get(computer)?.schedules ?? [], error: err });
+    }
+    land();
+  });
+
+  async function loadAll({ keepError = false } = {}) {
+    if (!keepError) setError("");
+    if (!state.loadedOnce) setStatus("Loading…");
+    land();
+    await read(state.online);
+  }
+
+  function land() {
     const online = computers().filter((c) => c.state === "online").map((c) => c.computer);
     state.online = online;
-    const results = await Promise.all(online.map(async (computer) => {
-      try {
-        const body = await hookPost(computer, "/v1/schedules", {});
-        return { computer, schedules: Array.isArray(body.schedules) ? body.schedules : [], error: null };
-      } catch (err) {
-        return { computer, schedules: [], error: err };
-      }
-    }));
+    for (const computer of [...state.answers.keys()]) if (!online.includes(computer)) state.answers.delete(computer);
+    const results = online.filter((computer) => state.answers.has(computer)).map((computer) => ({ computer, ...state.answers.get(computer) }));
+    const all = online.every((computer) => state.answers.has(computer));
 
     const entries = new Map();
     for (const result of results) {
@@ -376,25 +392,22 @@ export function mountSchedules(root) {
     const owners = new Set(results.flatMap((r) => r.schedules.filter((sch) => sch.owned).map((sch) => `${sch.project}\u001f${sch.id}`)));
     for (const entry of entries.values()) {
       const owner = canonical(ownerName(entry.schedule));
+      entry.stale = !!state.answers.get(entry.storeComputer)?.error;
       entry.ownerOnline = owners.has(entry.key) || onlineNames.has(owner);
       entry.known = entry.ownerOnline || knownNames.has(owner);
     }
 
     state.entries = entries;
-    state.loading = false;
-    state.loadedOnce = true;
+    // An empty list is only an answer once every online computer has given one.
+    if (entries.size || (all && store.merged)) state.loadedOnce = true;
     const failures = results.filter((result) => result.error);
-    if (!entries.size && online.length && failures.length === online.length) {
-      const first = failures[0].error;
-      setError(first?.status === 404
-        ? `Schedules need the schedules module on ${failures[0].computer}.`
-        : `Could not load schedules: ${first?.message ?? first}`);
-    } else {
-      setError("");
-    }
-    setStatus(online.length ? `${countOf(online.length, "computer")} online` : "No computers online");
+    state.loadError = failures.map(({ computer, error }) => error.status === 404
+      ? `Schedules need the schedules module on ${computer}.`
+      : `Could not refresh schedules on ${computer}: ${error.message ?? error}`
+    ).join(" ");
+    renderError();
+    if (state.loadedOnce) setStatus(online.length ? `${countOf(online.length, "computer")} online` : "No computers online");
     render();
-    if (state.pending) { state.pending = false; void loadAll(); }
   }
 
   // ---- render ----------------------------------------------------------
@@ -410,6 +423,7 @@ export function mountSchedules(root) {
     renderList();
   }
 
+  let tonightSignature = null;
   function renderTonight() {
     const now = new Date();
     const horizon = now.getTime() + TONIGHT_HOURS * 3_600_000;
@@ -419,6 +433,9 @@ export function mountSchedules(root) {
       .filter(({ at }) => at && at.getTime() > now.getTime() && at.getTime() <= horizon)
       .sort((a, b) => a.at - b.at)
       .slice(0, TONIGHT_COUNT);
+    const signature = JSON.stringify(upcoming.map(({ entry, at }) => [entry.key, entry.schedule.name, entry.project, displayName(entry.schedule.computer), at.getHours(), at.getMinutes()]));
+    if (signature === tonightSignature) return;
+    tonightSignature = signature;
     tonightEl.hidden = upcoming.length === 0;
     tonightCount.textContent = upcoming.length ? String(upcoming.length) : "";
     tonightStrip.replaceChildren(...upcoming.map(({ entry, at }) => {
@@ -553,6 +570,7 @@ export function mountSchedules(root) {
     const next = nextText(entry);
     const labels = { next: el("span", `sch-next${next.offline ? " offline" : ""}`, next.text) };
     timeLabels.set(entry.key, labels);
+    if (entry.stale) meta.append(el("span", "sch-chip needs", "stale"));
     meta.append(labels.next);
     const chip = chipFor(entry);
     if (chip) {
@@ -591,7 +609,7 @@ export function mountSchedules(root) {
     } catch (err) {
       setError(err?.status === 409 ? (err.message || "This schedule is already running.") : (err?.message ?? String(err)));
     }
-    await loadAll();
+    await loadAll({ keepError: true });
   }
 
   async function toggleEnabled(entry) {
@@ -1092,7 +1110,7 @@ export function mountSchedules(root) {
 
   // ---- wiring ----------------------------------------------------------
 
-  root.querySelector("[data-refresh]").addEventListener("click", () => { void loadAll(); });
+  root.querySelector("[data-refresh]").addEventListener("click", () => { void loadAll(); setStatus("Loading…"); });
   root.querySelector("[data-new]").addEventListener("click", () => openEditor(null));
 
   let onlineSig = "";
@@ -1104,9 +1122,7 @@ export function mountSchedules(root) {
     if (state.visible) void loadAll();
   });
 
-  let timer = null;
-  function startPoll() { if (!timer) timer = setInterval(() => { void loadAll(); }, POLL_MS); }
-  function stopPoll() { if (timer) { clearInterval(timer); timer = null; } }
+  const timer = createPoll(loadAll, POLL_MS);
 
   // The section shell calls show() right after mounting a visible section,
   // and a section mounted hidden waits for it, so the first read happens there.
@@ -1115,8 +1131,8 @@ export function mountSchedules(root) {
 
   return {
     prefetch: ahead.prefetch,
-    show() { state.visible = true; startPoll(); ahead.show(); },
-    hide() { state.visible = false; stopPoll(); },
-    destroy() { stopPoll(); unsubscribe(); },
+    show() { state.visible = true; timer.start(); ahead.show(); },
+    hide() { state.visible = false; timer.stop(); },
+    destroy() { timer.stop(); unsubscribe(); },
   };
 }

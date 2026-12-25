@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { lstatSync } from "node:fs";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { appendFile, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -56,6 +57,21 @@ export class FanoutMessages {
       } catch { /* A torn or foreign job cannot receive input. */ }
     }
     return jobs;
+  }
+
+  /** Whether any job holds a `.queued.json` message. This runs every second all
+   * day while finished jobs stay listed for a day, so it asks before reading
+   * their manifests; most jobs never get a message folder. */
+  private async anyQueued(): Promise<boolean> {
+    const root = await containedFanoutRoot(this.env);
+    if (!root) return false;
+    for (const name of (await readdir(root)).slice(0, 1024)) {
+      const messages = path.join(root, name, "messages");
+      // A throwing async stat costs an error object per job per second.
+      try { if (!lstatSync(messages, { throwIfNoEntry: false })) continue; } catch { continue; }
+      if ((await readdir(messages).catch(() => [])).some(file => file.endsWith(".queued.json"))) return true;
+    }
+    return false;
   }
 
   /** The session a resumed round continues: the manifest's, or a Codex
@@ -165,6 +181,7 @@ export class FanoutMessages {
     if (this.ticking) return;
     this.ticking = true;
     try {
+      if (!await this.anyQueued()) return;
       for (const job of await this.jobs()) {
         if (["queued", "running"].includes(job.manifest.status)) continue;
         if ((await this.records(job).catch(() => [])).some(row => row.message.status === "queued")) await this.drain(job).catch(() => {});

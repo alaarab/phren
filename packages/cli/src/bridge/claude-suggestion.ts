@@ -5,6 +5,7 @@
 // and no hook event carries it; `claude -p --prompt-suggestions` streams it as
 // a `prompt_suggestion` message, but only in print mode, never in a pane.
 import { stripTerminal } from "../terminal-text.js";
+import { withoutClaudeHelpers } from "./claude-footer-mode.js";
 import { screenDialog } from "./pane-status.js";
 import type { Target } from "./protocol.js";
 import { terminalProvider } from "./terminal.js";
@@ -132,7 +133,7 @@ function liveInputDimText(screen: string): string | undefined {
 
 /** The live input box's prompt line, as read with its styles. */
 function liveInputLine(screen: string): string | undefined {
-  const lines = screen.split("\n").map(line => line.replace(/\r$/, ""));
+  const lines = withoutClaudeHelpers(screen);
   for (let index = lines.length - 2; index > 0; index--) {
     const plain = stripTerminal(lines[index]);
     if (!/^\s*❯/.test(plain)) continue;

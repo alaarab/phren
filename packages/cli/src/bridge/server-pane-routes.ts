@@ -8,8 +8,10 @@ import { z } from "zod";
 import type { AgentHooks } from "./agent-hooks.js";
 import { TURN_ENDED_WITHOUT_IT, type DeliveryOutcome } from "./prompt-deliveries.js";
 import { screenDialog } from "./pane-status.js";
+import { claudeHoldsText } from "./claude-composer.js";
 import { claudeInputMatches, claudeSubagentView } from "./claude-suggestion.js";
 import type { DialogAnswer, DialogQuestion } from "./claude-question-dialog.js";
+import { claudeQuestionLeft } from "./claude-question-lifecycle.js";
 import { gitBranches, gitDiscard, gitLog, gitPulls, gitShow, gitStage, gitStatus, gitTree, gitUnstage } from "./git.js";
 import { fanoutWorktrees } from "./fanouts.js";
 import { gitWorktrees, resolveWorktree, type WorktreeWorker } from "./git-worktrees.js";
@@ -361,6 +363,19 @@ export function retryAfterSubagentView(agentHooks: AgentHooks, target: Target, t
   schedule();
 }
 
+const ENTER_NOT_TAKEN = "Enter did not submit the message; it is still in Claude's input box. Check the terminal.";
+
+/** Whether a message typed into a working Claude still sits in its input box, on two looks apart: the
+ * Enter was lost, and calling it typed would leave the sender waiting for hours. No key is sent. A
+ * message taken after all still turns delivered. */
+async function leftInInputBox(agentHooks: AgentHooks, target: Target, text: string, apartMs = 1_500): Promise<boolean> {
+  const { screen } = promptGuards(agentHooks, target);
+  const holds = async () => claudeHoldsText(await screen().catch(() => ""), text) === true;
+  if (!await holds()) return false;
+  await sleep(apartMs);
+  return await holds();
+}
+
 /** Observe while the original conversation works, then allow 30 seconds for
  * its submission acknowledgement after it finishes. A new legitimate turn
  * resets that window. No observation sends input to the terminal. */
@@ -705,7 +720,10 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // command opens a menu that a second Enter would answer.
     if (outcome === "pending" && target.source === "claude" && !text.trim().startsWith("/")) {
       if (!busy) outcome = await observeIdleDelivery(agentHooks, target, pane.terminal_id, text, deliveryId);
-      else followQueuedDelivery(agentHooks, target, pane.terminal_id, text, deliveryId);
+      // A working Claude moves a submitted message out of its input box at once. One still there was never sent.
+      else if (handOff && deliveryId && await leftInInputBox(agentHooks, target, text)) {
+        outcome = await agentHooks.deliveries.failUnlessTaken(deliveryId, target, ENTER_NOT_TAKEN) ? "delivered" : "unsubmitted";
+      } else followQueuedDelivery(agentHooks, target, pane.terminal_id, text, deliveryId);
     }
     if (deliveryId && target.source === "claude" && outcome !== "delivered") retryAfterSubagentView(agentHooks, target, pane.terminal_id, text, deliveryId);
     // A bare slash command opens the agent's own menu; the phone may
@@ -934,6 +952,11 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       // phone names the questions it shows, and the Hook answers only a
       // pane that is drawing exactly those.
       const { questions, answers } = claudeQuestionAnswer(data);
+      // A phone that does not know the call's id sends a fixed name, which says nothing.
+      if (typeof data.toolUseId === "string" && data.toolUseId.startsWith("toolu_")) {
+        const left = await targetTranscriptPath(target).then(file => claudeQuestionLeft(file, data.toolUseId as string)).catch(() => false);
+        if (left) throw new BridgeError(409, "Claude has moved on from this question. Nothing was sent; check what it asks now.", { code: "question-not-shown" });
+      }
       await agentHooks.answerClaudeQuestions(target, questions, answers);
     } else if (target.source === "opencode") {
       // A served OpenCode pane's question, answered over its own API.

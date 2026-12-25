@@ -40,6 +40,10 @@ const UI_DIR = existsSync(resolve(MODULE_DIR, "../ui/index.html"))
 const MAX_BODY = 12 * 1024 * 1024;
 const COOKIE = "phren_desktop";
 const HEARTBEAT_MS = 20_000;
+/** Terminal output on its way to a page that acknowledges what it has drawn: the
+ * program pauses above the first and carries on below the second (characters). */
+const TERM_HIGH_WATER = 512 * 1024;
+const TERM_LOW_WATER = 64 * 1024;
 const VENDOR_PREFIXES = ["/vendor/xterm/", "/vendor/addon-fit/", "/vendor/addon-webgl/", "/vendor/monaco/", "/vendor/kit/"];
 
 /** The app's own files: only the app may frame them. Web previews
@@ -312,6 +316,20 @@ export async function listenLoopback(v4: Server, v6: Server, port: number): Prom
   }
 }
 
+/** `listenLoopback` at `prefer` when it is free on both loopbacks, else at any
+ * free port. The app keeps its port between launches: the UI's settings, drafts
+ * and open tabs live in localStorage, which the browser keys by origin. */
+async function listenPreferred(v4: Server, v6: Server, port: number, prefer?: number): Promise<{ port: number; ipv6: boolean }> {
+  if (port === 0 && prefer) {
+    // A daemon that is just closing (the app restarting for an update) frees it within moments.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try { return await listenLoopback(v4, v6, prefer); } catch { /* taken */ }
+      await new Promise((done) => setTimeout(done, 100));
+    }
+  }
+  return listenLoopback(v4, v6, port);
+}
+
 export const startServer: StartServer = async (o) => {
   // Browser aborts settle fetch before SSH teardown finishes. Keep the shared
   // memory-search slots until hookRequest itself settles, across all queries.
@@ -341,7 +359,8 @@ export const startServer: StartServer = async (o) => {
     }
   };
 
-  const overviewSockets = new Set<WebSocket>();
+  /** Overview clients; true while a frame is still being written and a newer one waits. */
+  const overviewSockets = new Map<WebSocket, { writing: boolean; stale: boolean }>();
   const liveSockets = new Set<WebSocket>();
   const openHooks = new Set<WebSocket>();
   const terminals = new Map<WebSocket, TerminalSession>();
@@ -374,8 +393,20 @@ export const startServer: StartServer = async (o) => {
     }
   };
 
-  const sendOverview = (ws: WebSocket, merged: MergedOverview) => {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "overview", merged }));
+  const overviewFrame = (merged: MergedOverview) => JSON.stringify({ type: "overview", merged });
+
+  // Each frame replaces the last, so a client that is slow to read gets the
+  // newest one once it catches up, never a queue of outdated ones.
+  const sendOverview = (ws: WebSocket, frame: string) => {
+    const state = overviewSockets.get(ws);
+    if (!state || ws.readyState !== WebSocket.OPEN) return;
+    if (state.writing) { state.stale = true; return; }
+    state.writing = true;
+    state.stale = false;
+    ws.send(frame, () => {
+      state.writing = false;
+      if (state.stale) sendOverview(ws, overviewFrame(o.hub.current()));
+    });
   };
 
   const rejectUpgrade = (socket: Duplex, status: number, text: string) => {
@@ -395,9 +426,9 @@ export const startServer: StartServer = async (o) => {
   };
 
   const attachOverview = (ws: WebSocket) => {
-    overviewSockets.add(ws);
+    overviewSockets.set(ws, { writing: false, stale: false });
     ws.on("close", () => overviewSockets.delete(ws));
-    sendOverview(ws, o.hub.current());
+    sendOverview(ws, overviewFrame(o.hub.current()));
   };
 
   const attachHost = async (ws: WebSocket, pathname: string, search: string) => {
@@ -413,6 +444,7 @@ export const startServer: StartServer = async (o) => {
     const stopBrowserPing = startHeartbeat(ws);
     let hook: WebSocket | null = null;
     let browserClosed = false;
+    const connecting = new AbortController();
 
     ws.on("message", (data, isBinary) => {
       if (hook && hook.readyState === WebSocket.OPEN) hook.send(data, { binary: isBinary });
@@ -421,6 +453,7 @@ export const startServer: StartServer = async (o) => {
     ws.on("close", () => {
       browserClosed = true;
       stopBrowserPing();
+      connecting.abort(new Error("The app closed this connection."));
       if (hook) {
         openHooks.delete(hook);
         hook.close();
@@ -428,7 +461,7 @@ export const startServer: StartServer = async (o) => {
     });
 
     try {
-      hook = await o.hookWebSocket(computer, parsed.hookPath + search);
+      hook = await o.hookWebSocket(computer, parsed.hookPath + search, connecting.signal);
     } catch (err) {
       ws.close(1011, shortMessage(err));
       return;
@@ -480,8 +513,17 @@ export const startServer: StartServer = async (o) => {
       return;
     }
     terminals.set(ws, term);
+    // A program printing faster than the page draws would pile up in the page, and
+    // Ctrl-C would show only once all of it was drawn.
+    const acks = url.searchParams.get("ack") === "1";
+    let undrawn = 0;
+    let paused = false;
     term.onData((data) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(data);
+      if (ws.readyState !== WebSocket.OPEN) return;
+      ws.send(data);
+      if (!acks) return;
+      undrawn += data.length;
+      if (!paused && undrawn > TERM_HIGH_WATER) { paused = true; term.pause?.(); }
     });
     term.onExit(() => {
       if (ws.readyState === WebSocket.OPEN) ws.close(1000);
@@ -494,9 +536,12 @@ export const startServer: StartServer = async (o) => {
         return;
       }
       try {
-        const msg = JSON.parse(rawToBuffer(data).toString("utf8")) as { type?: string; cols?: number; rows?: number };
+        const msg = JSON.parse(rawToBuffer(data).toString("utf8")) as { type?: string; cols?: number; rows?: number; chars?: number };
         if (msg.type === "resize") {
           term.resize(intParam(String(msg.cols), cols), intParam(String(msg.rows), rows));
+        } else if (msg.type === "ack") {
+          undrawn = Math.max(0, undrawn - intParam(String(msg.chars), 0));
+          if (paused && undrawn < TERM_LOW_WATER) { paused = false; term.resume?.(); }
         }
       } catch {
         // Ignore malformed control frames.
@@ -660,7 +705,10 @@ export const startServer: StartServer = async (o) => {
       // The owner is using the desktop: tell each online Hook to hold approval
       // alerts to the phone (desk first). At most every 20 s per computer.
       const now = Date.now();
+      // One known to be unreachable is skipped: asking would only hold an SSH attempt open.
+      const down = new Set(o.hub.current().computers.filter((c) => c.state !== "online").map((c) => c.computer));
       for (const c of o.computers) {
+        if (down.has(c.name)) continue;
         const state = presence.get(c.name) ?? { sentAt: 0, unsupportedUntil: 0 };
         presence.set(c.name, state);
         if (now - state.sentAt < 20_000 || now < state.unsupportedUntil) continue;
@@ -1015,13 +1063,15 @@ export const startServer: StartServer = async (o) => {
   });
 
   o.hub.on("change", (merged) => {
-    for (const ws of overviewSockets) sendOverview(ws, merged);
+    if (overviewSockets.size === 0) return;
+    const frame = overviewFrame(merged);
+    for (const ws of overviewSockets.keys()) sendOverview(ws, frame);
   });
 
   // The same app on the IPv6 loopback, so no other process can hold that half of `localhost`.
   const server6 = createServer(server.listeners("request")[0] as Parameters<typeof createServer>[0] & object);
   for (const listener of server.listeners("upgrade")) server6.on("upgrade", listener as (...args: unknown[]) => void);
-  const bound = await listenLoopback(server, server6, o.port);
+  const bound = await listenPreferred(server, server6, o.port, o.preferPort);
   boundPort = bound.port;
   // Bound to both loopbacks only; named localhost so the editor's extension frame
   // (on {{uuid}}.localhost) may load its worker from this origin.

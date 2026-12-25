@@ -361,6 +361,7 @@ ${toolCatalog}
     const previous = fs.existsSync(ledger) ? fs.readFileSync(ledger, "utf8").trim() : "";
     const legacy = content.replace(`## MCP tools (${toolCount})\n\n${toolCatalog}`, `## MCP tools (${getToolCount()})\n\n${renderToolCatalogMarkdown()}`);
     if (existing !== content && existing !== legacy && digest(existing) !== previous) return;
+    if (existing === content && previous === digest(content)) return;
   }
   atomicWriteText(dest, content);
   fs.mkdirSync(path.dirname(ledger), { recursive: true });

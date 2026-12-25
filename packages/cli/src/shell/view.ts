@@ -6,6 +6,7 @@
 
 import { projectMemoryCounts } from "../content/summarize.js";
 import * as fs from "fs";
+import * as path from "path";
 import {
   listProjectCards,
   readFindings,
@@ -164,6 +165,57 @@ interface ProjectDashboardEntry {
   reviewCount: number;
 }
 
+type ProjectCounts = Pick<ProjectDashboardEntry, "findingCount" | "reviewCount">;
+
+const MAX_CACHED_PROJECT_COUNTS = 1000;
+const projectCountsCache = new Map<string, { stamp: string; counts: ProjectCounts }>();
+
+/** Stats of every file the dashboard counts from, or null when they cannot be read. */
+function projectCountsStamp(projectDir: string): string | null {
+  const parts: string[] = [];
+  const add = (file: string): boolean => {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    parts.push(stat ? `${file}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : `${file}:-`);
+    return Boolean(stat?.isDirectory());
+  };
+  try {
+    if (!add(projectDir)) return null;
+    add(path.join(projectDir, "FINDINGS.md"));
+    add(path.join(projectDir, "review.md"));
+    for (const dir of [path.join(projectDir, "journal"), path.join(projectDir, "reference", "topics")]) {
+      if (!add(dir)) continue;
+      for (const entry of fs.readdirSync(dir)) if (entry.endsWith(".md")) add(path.join(dir, entry));
+    }
+  } catch {
+    return null;
+  }
+  return parts.join("|");
+}
+
+/**
+ * The view repaints on every key, and counting means parsing every project's
+ * findings, queue and archive, so counts are kept until one of those files changes.
+ */
+function projectCounts(storePath: string, project: string): ProjectCounts {
+  const projectDir = path.join(storePath, project);
+  const stamp = projectCountsStamp(projectDir);
+  const cached = projectCountsCache.get(projectDir);
+  if (stamp && cached?.stamp === stamp) return cached.counts;
+
+  const findings = readFindings(storePath, project);
+  const review = readReviewQueue(storePath, project);
+  const counts = {
+    // Everything the project holds, archive included, as every graph shows it.
+    findingCount: findings.ok ? projectMemoryCounts(storePath, project).findings : 0,
+    reviewCount: review.ok ? review.data.length : 0,
+  };
+  if (stamp) {
+    if (projectCountsCache.size >= MAX_CACHED_PROJECT_COUNTS) projectCountsCache.clear();
+    projectCountsCache.set(projectDir, { stamp, counts });
+  }
+  return counts;
+}
+
 function collectProjectDashboardEntries(ctx: ViewContext): ProjectDashboardEntry[] {
   const cards = listProjectCards(ctx.phrenPath, ctx.profile);
   return cards.map((card) => {
@@ -176,15 +228,7 @@ function collectProjectDashboardEntries(ctx: ViewContext): ProjectDashboardEntry
     }
 
     const storePath = resolveProjectStorePath(ctx.phrenPath, card.name);
-    const findings = readFindings(storePath, card.name);
-    const review = readReviewQueue(storePath, card.name);
-
-    return {
-      ...card,
-      // Everything the project holds, archive included, as every graph shows it.
-      findingCount: findings.ok ? projectMemoryCounts(storePath, card.name).findings : 0,
-      reviewCount: review.ok ? review.data.length : 0,
-    };
+    return { ...card, ...projectCounts(storePath, card.name) };
   });
 }
 

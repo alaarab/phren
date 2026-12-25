@@ -282,7 +282,9 @@ describe("an agent closing its own pane", () => {
     await leadEvent("Stop"); pane.agent_status = "idle";
     await leadEvent("UserPromptSubmit"); pane.agent_status = "working";
     vi.mocked(validateTarget).mockClear();
-    await vi.advanceTimersByTimeAsync(600_000); await sleep(50);
+    await vi.advanceTimersByTimeAsync(600_000);
+    await vi.waitFor(() => expect(validateTarget).toHaveBeenCalled());
+    await sleep(50);
     expect(closePane).not.toHaveBeenCalled();
     // The close was cancelled, not kept waiting: exactly one recheck ran.
     expect(validateTarget).toHaveBeenCalledTimes(1);

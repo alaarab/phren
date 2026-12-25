@@ -91,6 +91,46 @@ async function bundleBrowserAssets(targetDir) {
   );
 }
 
+/**
+ * The compiled program as a few code-split chunks, for the commands src/launch.ts names. Each module still sees its
+ * own path in import.meta.url: assets, package.json and the wasm file are found relative to it.
+ */
+async function bundleShortLived(targetDir) {
+  // What these files import on demand is one entry per command. Only the commands src/launch.ts names run from here;
+  // the rest keep pointing at the plain modules, so the package does not carry their code twice.
+  const dispatchers = new Set(["main.js", "cli-registry.js", "cli-handlers.js"]);
+  const served = new Set([
+    "cli-registry.js", "cli-handlers.js", "status.js", "shared/index.js", "cli/search.js", "cli/actions.js", "cli/govern.js",
+    "cli/hooks.js", "cli/session-start.js", "cli/session-stop.js", "cli/session-tool-hook.js",
+  ]);
+  const inPackage = (file) => path.relative(targetDir, file).split(path.sep).join("/");
+  await esbuild({
+    entryPoints: [path.join(targetDir, "main.js")],
+    outdir: path.join(targetDir, "short-lived"), bundle: true, splitting: true, chunkNames: "[name]-[hash]",
+    platform: "node", target: "node22", format: "esm",
+    banner: { js: 'import { createRequire as __phrenCreateRequire } from "node:module"; const require = __phrenCreateRequire(import.meta.url);' },
+    external: ["bufferutil", "utf-8-validate", "@phren/*", "@modelcontextprotocol/*", "sql.js-fts5", "chalk", "inquirer",
+      "playwright-core", "playwright", "@playwright/test"],
+    plugins: [{
+      name: "module-own-url",
+      setup(build) {
+        build.onResolve({ filter: /^\.\.?\// }, (args) => {
+          if (args.kind !== "dynamic-import" || !dispatchers.has(inPackage(args.importer))) return undefined;
+          const target = inPackage(path.resolve(args.resolveDir, args.path));
+          return served.has(target) ? undefined : { path: `../${target}`, external: true };
+        });
+        build.onLoad({ filter: /\.js$/ }, (args) => {
+          const relative = inPackage(args.path);
+          if (relative.startsWith("..") || path.isAbsolute(relative)) return undefined;
+          const contents = fs.readFileSync(args.path, "utf8")
+            .replaceAll("import.meta.url", `new URL(${JSON.stringify(`../${relative}`)}, import.meta.url).href`);
+          return { contents, loader: "js", resolveDir: path.dirname(args.path) };
+        });
+      },
+    }],
+  });
+}
+
 function syncTree(sourceDir, targetDir) {
   fs.mkdirSync(targetDir, { recursive: true });
   cpAny(sourceDir, targetDir);
@@ -159,6 +199,11 @@ try {
       CONDUCTOR_SKILL_SOURCE: JSON.stringify(fs.readFileSync(path.join(cliRoot, "starter/global/skills/conductor/SKILL.md"), "utf8")),
     },
   });
+  for (const ext of [".js", ".d.ts"]) {
+    fs.renameSync(path.join(tempRoot, `index${ext}`), path.join(tempRoot, `main${ext}`));
+    fs.renameSync(path.join(tempRoot, `launch${ext}`), path.join(tempRoot, `index${ext}`));
+  }
+  await bundleShortLived(tempRoot);
   const entryPath = path.join(tempRoot, "index.js");
   if (fs.existsSync(entryPath)) {
     fs.chmodSync(entryPath, 0o755);

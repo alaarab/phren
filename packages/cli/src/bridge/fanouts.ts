@@ -1,3 +1,4 @@
+import { sharedReads } from "./shared-reads.js";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -339,28 +340,39 @@ export async function codexEventThread(manifest: FanoutManifest, eventLog: strin
   return undefined;
 }
 
+/** Every readable job under `root` with its manifest. Each conversation's child
+ * tree looks through all of them for its own, so callers that ask together
+ * (one overview, one activity tick) share the listing. */
+const listJobs = sharedReads(async (root: string): Promise<{ name: string; manifest: FanoutManifest }[]> => {
+  // Newest first, so a directory that outgrew MAX_JOBS drops old finished
+  // jobs rather than the workers running right now.
+  const entries = (await readdir(root).catch(() => [])).filter(name => jobID.safeParse(name).success);
+  const stamped = await Promise.all(entries.map(async name => ({ name, at: (await stat(path.join(root, name)).catch(() => undefined))?.mtimeMs ?? 0 })));
+  const names = stamped.sort((a, b) => b.at - a.at).slice(0, MAX_JOBS).map(entry => entry.name);
+  const jobs: { name: string; manifest: FanoutManifest }[] = [];
+  for (const name of names) {
+    const file = await containedFileStat(root, path.join(root, name, "manifest.json"), MAX_MANIFEST_BYTES);
+    if (!file) continue;
+    try { jobs.push({ name, manifest: await readManifest(file) }); } catch { /* Torn, old, or untrusted manifests do not become child agents. */ }
+  }
+  return jobs;
+});
+
 /** Read only manifests explicitly bound to the already validated parent. */
 export async function fanoutChildren(parentProvider: Provider, parentSession: string, env: NodeJS.ProcessEnv = process.env,
   parentComputer?: string): Promise<FanoutChild[]> {
   if (!sessionId.safeParse(parentSession).success) return [];
   const root = await containedFanoutRoot(env);
   if (!root) return [];
-  // Newest first, so a directory that outgrew MAX_JOBS drops old finished
-  // jobs rather than the workers running right now.
-  const entries = (await readdir(root).catch(() => [])).filter(name => jobID.safeParse(name).success);
-  const stamped = await Promise.all(entries.map(async name => ({ name, at: (await stat(path.join(root, name)).catch(() => undefined))?.mtimeMs ?? 0 })));
-  const names = stamped.sort((a, b) => b.at - a.at).slice(0, MAX_JOBS).map(entry => entry.name);
   const children: FanoutChild[] = [];
   const matchesParent = (manifest: FanoutManifest) => manifest.parent?.provider === parentProvider
     && manifest.parent.session === parentSession
     && (manifest.parent.computer === undefined || parentComputer === undefined || manifest.parent.computer === parentComputer);
-  for (const name of names) {
-    const directory = path.join(root, name);
-    const manifestFile = await containedFileStat(root, path.join(directory, "manifest.json"), MAX_MANIFEST_BYTES);
-    if (!manifestFile) continue;
+  for (const job of await listJobs(root)) {
+    const { name } = job, directory = path.join(root, name);
+    let { manifest } = job;
+    if (manifest.id !== name || !matchesParent(manifest)) continue;
     try {
-      let manifest = await readManifest(manifestFile);
-      if (manifest.id !== name || !matchesParent(manifest)) continue;
       const jobRoot = await realpath(directory);
       if (!jobRoot.startsWith(root + path.sep)) continue;
       let sidecarGone = false;
@@ -529,10 +541,10 @@ export async function blockedFanouts(env: NodeJS.ProcessEnv = process.env): Prom
   for (const name of names) {
     const jobRoot = await realpath(path.join(root, name)).catch(() => undefined);
     if (!jobRoot || !jobRoot.startsWith(root + path.sep)) continue;
-    const manifestFile = await regularContainedFile(root, path.join(jobRoot, "manifest.json"), MAX_MANIFEST_BYTES);
+    const manifestFile = await containedFileStat(root, path.join(jobRoot, "manifest.json"), MAX_MANIFEST_BYTES);
     if (!manifestFile) continue;
     try {
-      const manifest = manifestSchema.parse(JSON.parse(await readFile(manifestFile, "utf8")));
+      const manifest = await readManifest(manifestFile);
       if (manifest.id !== name) continue;
       const value = await readBlocked(jobRoot);
       if (!value) continue;

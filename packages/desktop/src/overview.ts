@@ -145,6 +145,8 @@ export const createOverviewHub: CreateOverviewHub = (computers, ws) => {
     }
     if (rec.type === "heartbeat") {
       if (sup.overview && rec.phren && typeof rec.phren === "object" && !Array.isArray(rec.phren)) {
+        // A quiet Hook repeats the same block every 20 s; only news is worth a frame to every window.
+        if (JSON.stringify(sup.overview.phren) === JSON.stringify(rec.phren)) return;
         sup.overview = { ...sup.overview, phren: rec.phren as HookOverview["phren"] };
         scheduleChange();
       }
@@ -211,13 +213,19 @@ export const createOverviewHub: CreateOverviewHub = (computers, ws) => {
 
   function connect(sup: Supervisor): void {
     if (sup.stopped || sup.state === "verify") return;
-    sup.state = "connecting";
-    scheduleChange();
+    // A retry of a computer already shown offline stays offline until it answers:
+    // each one would otherwise flip its row to "Connecting…" and back.
+    if (sup.state !== "offline") {
+      sup.state = "connecting";
+      scheduleChange();
+    }
     const attempt = ++sup.attempt;
     let settled = false;
+    const handshake = new AbortController();
     const timer = setTimeout(() => {
       if (settled || attempt !== sup.attempt) return;
       settled = true;
+      handshake.abort();
       fail(sup, new Error("Timed out connecting to the Hook."));
     }, CONNECT_TIMEOUT_MS);
     const settle = (run: () => void): void => {
@@ -228,7 +236,7 @@ export const createOverviewHub: CreateOverviewHub = (computers, ws) => {
     };
     try {
       sup.identity = masterKey(sup.computer);
-      ws(sup.computer, `${OVERVIEW_PATH}&server=${encodeURIComponent(sup.computer.server)}`).then(
+      ws(sup.computer, `${OVERVIEW_PATH}&server=${encodeURIComponent(sup.computer.server)}`, handshake.signal).then(
         (socket) => { if (settled || attempt !== sup.attempt) { clearTimeout(timer); socket.terminate(); } else settle(() => attach(sup, socket, attempt)); },
         (err: unknown) => settle(() => fail(sup, err)),
       );

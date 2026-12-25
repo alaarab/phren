@@ -5,6 +5,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-24
+
+### Changed
+
+- Hooks answer sooner: on large stores the tool-call and end-of-turn hooks take about half as long, and prompts, `phren status`, `phren search` and `phren add-finding` are faster too. These commands now load from bundled files under `dist/short-lived/`.
+- The Hook uses far less CPU on computers running many agents in tmux, and open chats no longer reload when more than 32 conversations are in use.
+- Searches with few direct matches return several times faster on large stores, with the same results.
+- The shell's Projects view responds at once on large stores, and its Graph view no longer rebuilds each time an agent's prompt is logged. The memory graph loads faster and stops drawing while its tab is hidden.
+
+### Fixed
+
+- Finished helpers no longer keep a session in the phone’s working count when the helper list arrives late.
+- A hand-off typed into Claude is submitted also on a loaded computer: Enter waits until the text shows in the input box. If it still stays there, the sender is told at once that it was not sent, instead of "typed".
+- Queued hand-offs reach Claude while its background task list is visible. Open dialogs still block delivery.
+- An answer sent from the phone to a question Claude has already left is refused, also when Claude asks the same words again. Nothing is typed. The phone names the question by its `toolUseId` on `POST /v1/questions/answer`.
+- An approval, an answer or a first message is refused when another agent has taken over the pane at that moment, instead of reaching it.
+- The shell's Graph view shows new findings in team stores without being reopened.
+- Starting a session no longer rewrites the global instructions file and rebuilds the search index when nothing changed.
+
 ## [0.4.8] - 2026-12-24
 
 ### Added

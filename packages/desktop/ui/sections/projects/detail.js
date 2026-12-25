@@ -1,9 +1,10 @@
 // The Projects page: Summary, Open work, Sessions, Skills and Knobs around the Today and Code blocks.
 import { el } from "../../dom.js";
-import { projectOf } from "../../shell/store.js";
+import { projectOf, store } from "../../shell/store.js";
 import { storeBlobText } from "../../store-cache.js";
-import { KNOBS, age, clear, parseFrontmatter, parseKnobs, skillsFromTree } from "./data.js";
+import { KNOBS, age, parseFrontmatter, parseKnobs, skillsFromTree } from "./data.js";
 import { countOf } from "../../text.js";
+import { patchChildren } from "../refresh.js";
 
 export function createDetail(ctx) {
   const { state, body, sessionsFor, openInAgents, todayBlock, forgeBlock, openKnobs } = ctx;
@@ -48,24 +49,26 @@ export function createDetail(ctx) {
   }
 
   function renderDetail() {
-    clear(body);
+    if (!state.visible) return;
     const detail = state.detail;
     const entry = state.data.get(detail.computer);
     const project = entry?.projects.get(detail.name);
-    const scope = el("div", "pj-detail");
-    body.append(scope);
+    const scope = patchChildren(body, [{ key: `detail:${detail.computer}/${detail.name}`, node: el("div", "pj-detail") }]).values().next().value;
     if (!entry || !project) {
-      scope.append(el("div", "pj-empty", "That project is not on this computer."));
+      patchChildren(scope, [{ key: "missing", node: el("div", "pj-empty", "That project is not on this computer.") }]);
       return;
     }
+    // Built afresh, but only a block that came out different replaces the one on screen.
+    const blocks = [];
+    const add = (key, node, data) => blocks.push({ key, node, data });
 
     const today = todayBlock(detail, project);
-    if (today) scope.append(today);
+    if (today) add("today", today);
 
     const summary = el("section", "pj-block");
     summary.append(el("h2", "section-label", "Summary"));
     summary.append(el("p", "pj-summary" + (project.knows || project.summaryLine ? "" : " muted"), project.knows || project.summaryLine || "No summary yet."));
-    scope.append(summary);
+    add("summary", summary);
 
     const work = el("section", "pj-block");
     work.append(el("h2", "section-label", "Open work"));
@@ -73,10 +76,10 @@ export function createDetail(ctx) {
     const findings = project.counts?.findings ?? 0;
     chips.append(el("span", "pj-chip", countOf(findings, "finding")));
     work.append(chips);
-    scope.append(work);
+    add("work", work);
 
     const forge = forgeBlock(project);
-    if (forge) scope.append(forge);
+    if (forge) add("forge", forge, project.forge?.data?.directory);
 
     const sessionRows = sessionsFor(detail.computer, detail.name);
     const sessionsBlock = el("section", "pj-block");
@@ -90,10 +93,11 @@ export function createDetail(ctx) {
       sessionList.append(el("div", "pj-empty slim", "No live sessions."));
     }
     sessionsBlock.append(sessionList);
-    scope.append(sessionsBlock);
+    add("sessions", sessionsBlock);
 
-    scope.append(skillsBlock(project));
-    scope.append(knobsBlock(project));
+    add("skills", skillsBlock(project));
+    add("knobs", knobsBlock(project));
+    patchChildren(scope, blocks);
   }
 
   function sessionRow(row) {
@@ -107,7 +111,11 @@ export function createDetail(ctx) {
     const when = age(row.child.lastChangedAt);
     if (when) meta.append(el("span", "", when));
     button.append(main, meta);
-    button.addEventListener("click", () => openInAgents(row.computer, row.child));
+    button.addEventListener("click", () => {
+      // The row may have been drawn some frames ago: open the session as it is now.
+      const now = store.find(row.computer, row.child.id) ?? row;
+      openInAgents(now.computer, now.child);
+    });
     return button;
   }
 

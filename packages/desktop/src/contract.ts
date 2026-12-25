@@ -113,8 +113,9 @@ export interface HookResponse { status: number; headers: Record<string, string>;
  * Content-Type application/json when body is set. 60 s timeout. */
 export type HookRequest = (c: Computer, method: string, path: string, body?: unknown, signal?: AbortSignal) => Promise<HookResponse>;
 /** A `ws` WebSocket client over a fresh pipe (use the `createConnection` option
- * to return the pipe; url `ws://phren.local<path>`, perMessageDeflate:false). */
-export type HookWebSocket = (c: Computer, path: string) => Promise<import("ws").WebSocket>;
+ * to return the pipe; url `ws://phren.local<path>`, perMessageDeflate:false).
+ * `signal` abandons a connection that has not opened yet, freeing its channel. */
+export type HookWebSocket = (c: Computer, path: string, signal?: AbortSignal) => Promise<import("ws").WebSocket>;
 
 // ---------------------------------------------------------------- overview.ts
 /** Holds one `WS /v1/overview` per computer, reconnecting with jittered backoff
@@ -142,6 +143,9 @@ export interface TerminalSession {
   onData(listener: (data: string) => void): void;
   onExit(listener: (code: number) => void): void;
   kill(): void;
+  /** Stop and restart reading the program's output, for a reader that cannot keep up. */
+  pause?(): void;
+  resume?(): void;
 }
 /** Attach a terminal to multiplexer `server` on computer c.
  * Remote: node-pty spawn "ssh" with sshArgs(c, `phren-hook v1 terminal ${server}`, {tty:true}).
@@ -161,10 +165,14 @@ export type AttachTerminal = (c: Computer, server: string, cols: number, rows: n
  *   ANY  /hosts/<name>/v1/...   → proxied with hookRequest (method, path+query, JSON body)
  *   WS   /hosts/<name>/v1/...   → proxied with hookWebSocket, frames passed both ways
  *   WS   /pty?computer=&server=&cols=&rows= → attachTerminal; client→server text
- *        frames are input except JSON {"type":"resize","cols","rows"}; server→client
+ *        frames are input except JSON {"type":"resize","cols","rows"} and, with
+ *        &ack=1, {"type":"ack","chars"} for output drawn; server→client
  *        frames are terminal output text. */
 export interface DesktopServerOptions {
   port: number;
+  /** With `port` 0: the port to try before any free one. The UI's localStorage
+   * belongs to the origin, port included, so the app asks for the port it had. */
+  preferPort?: number;
   token: string;
   computers: Computer[];
   hub: OverviewHub;

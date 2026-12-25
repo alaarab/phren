@@ -1,5 +1,5 @@
 import { el } from "../../dom.js";
-import { rowShell } from "./rows.js";
+import { rowShell, setText } from "./rows.js";
 import { showSection } from "../../shell/sections.js";
 import { clockLabel, promptLine, untilLabel, upNext } from "../../shell/up-next.js";
 import { runSchedule } from "../../shell/schedule-run.js";
@@ -53,11 +53,15 @@ export function createUpNext({ block, scheduleLists, state }) {
       && store.can?.(row.entry.computer, "schedules") !== false
       && (!state || state.merged?.computers?.some((c) => c.computer === row.entry.computer && c.state === "online"));
     row.update = () => {
-      run.disabled = row.busy || !row.allowed();
+      const allowed = row.allowed();
+      const sig = JSON.stringify([row.busy, allowed, row.confirming, row.entry.schedule.running]);
+      if (sig === row.shown) return;
+      row.shown = sig;
+      run.disabled = row.busy || !allowed;
       run.setAttribute("aria-busy", String(row.busy));
       run.textContent = row.busy ? "Starting…" : row.confirming ? "Run? Yes" : "Run now";
       cancel.hidden = !row.confirming;
-      run.title = row.entry.schedule.running ? "Already running" : !row.allowed() ? "Run now unavailable on this computer" : "Run this schedule now";
+      run.title = row.entry.schedule.running ? "Already running" : !allowed ? "Run now unavailable on this computer" : "Run this schedule now";
     };
     row.reset = () => {
       clearTimeout(row.timer);
@@ -101,8 +105,8 @@ export function createUpNext({ block, scheduleLists, state }) {
     const list = scope.querySelector(".home-list");
     const now = Date.now();
     const rows = upNext(scheduleLists, now);
-    scope.hidden = !rows.length;
-    scope.querySelector(".count").textContent = rows.length ? String(rows.length) : "";
+    if (scope.hidden !== !rows.length) scope.hidden = !rows.length;
+    setText(scope.querySelector(".count"), rows.length ? String(rows.length) : "");
     const active = document.activeElement;
     const keepFocus = active && scope.contains(active);
     const next = new Map();
@@ -112,7 +116,7 @@ export function createUpNext({ block, scheduleLists, state }) {
       if (!row) row = upNextRow(entry);
       row.entry = entry;
       if (row.confirming && row.confirmedVersion !== confirmationVersion(schedule)) row.reset();
-      row.title.textContent = schedule.name || "Scheduled prompt";
+      setText(row.title, schedule.name || "Scheduled prompt");
       const line = promptLine(schedule);
       const main = row.button.children[0];
       if (row.line !== line) {
@@ -137,7 +141,8 @@ export function createUpNext({ block, scheduleLists, state }) {
       const clock = clockLabel(entry.at, now);
       if (row.when.textContent !== until) row.when.textContent = until;
       if (row.when.title !== clock) row.when.title = clock;
-      row.button.setAttribute("aria-label", `${schedule.name || "Scheduled prompt"}, runs ${until} at ${clock} on ${entry.computer}`);
+      const label = `${schedule.name || "Scheduled prompt"}, runs ${until} at ${clock} on ${entry.computer}`;
+      if (row.label !== label) row.button.setAttribute("aria-label", row.label = label);
       next.set(entry.key, row);
       return row.wrap;
     });

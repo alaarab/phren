@@ -42,6 +42,13 @@ PHREN_SLOW_FS_WARN_MS=3000
 
 If any index build or filesystem operation exceeds this threshold, a warning is logged. Lower it on fast NVMe storage to catch regressions; raise it on network-mounted home directories.
 
+### Hook and shell costs
+
+- Hooks run from bundled chunks (`src/launch.ts`). Each hook command in `cli-registry.ts` imports only its own handler; `hook-startup-graph.test.ts` guards this.
+- Files that feed the index hash must not be rewritten with the same text: a new modification time rebuilds the index.
+- The Hook resolves panes from the terminal snapshot's own process list. Reads that answer for every pane go through `sharedReads` (`src/bridge/shared-reads.ts`), which never returns a result older than the request. Sends and approvals always look live. Keep `MAX_INDEXES` in `transcript-index.ts` above the number of live panes.
+- The shell graph rebuilds when store content or memory scores change, not when the usage or audit logs grow.
+
 ## 2. Finding Management at Scale
 
 ### Caps

@@ -519,6 +519,8 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
     return foregroundJob;
   }
   let paneLines = "", drawConfirmation = false;
+  // The pane's foreground command line, when a test types into the pane directly.
+  let foregroundCommand: string | undefined;
   // Outbound HTTPS from the Hook (ElevenLabs) goes to this proxy, which records
   // the CONNECT target and refuses it, so no test reaches the internet.
   let egress: HttpServer | undefined, egressTargets: string[] = [];
@@ -597,7 +599,7 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
     paneCwd = undefined; commands = []; current = session; agentStatus = "working"; reportIdentity = true; foregroundPID = process.pid; terminalID = "term-one"; log = ""; holdSnapshot = false; releaseSnapshot = undefined;
     replaceBeforeMutation = false; deliveries = [];
     extraWorkspaces = []; extraTabs = []; extraPanes = []; agentNames = new Map(); failAgentStart = false; busyAgentStarts = 0; promptNotReady = 0; helperPIDs = []; remoteHook = undefined;
-    mainClosed = false; paneLines = ""; drawConfirmation = false; paneAgent = "codex"; fakeClaude = undefined;
+    mainClosed = false; foregroundCommand = undefined; paneLines = ""; drawConfirmation = false; paneAgent = "codex"; fakeClaude = undefined;
     confirmationHasKeys = true;
     menuHighlight = undefined; confirmedMenuRow = undefined; ignoredMenuMoves = 0; menuPane = permissionsMenu;
     loseMenuHighlight = false; replaceMenuAfterMove = false;
@@ -727,7 +729,9 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
         const answer = () => socket.end(JSON.stringify({ id: req.id, result: created
           ?? (req.method === "session.snapshot" ? { type: "session_snapshot", snapshot: fakeSnapshot() }
           : req.method === "pane.process_info" ? { type: "pane_process_info", process_info: { pane_id: req.params.pane_id,
-            foreground_processes: [{ pid: foregroundPID }, ...helperPIDs.map(pid => ({ pid }))] } }
+            ...(foregroundCommand ? { shell_pid: 1, foreground_process_group_id: foregroundPID } : {}),
+            foreground_processes: [{ pid: foregroundPID, ...(foregroundCommand ? { cmdline: foregroundCommand } : {}) }, ...helperPIDs.map(pid => ({ pid }))] } }
+          : req.method === "pane.get" && foregroundCommand ? { type: "pane_info", pane: panes().find(p => p.pane_id === req.params.pane_id) }
           : req.method === "agent.read" ? readPane(req.params.target)
           : req.method === "pane.read" ? readPane(req.params.pane_id)
           : req.method === "pane.layout" ? { type: "pane_layout", layout: { tab_id: "w1:t1", workspace_id: "w1", focused_pane_id: req.params.pane_id, zoomed: false,
@@ -2901,6 +2905,22 @@ schedules:
     beforeEach(startFixture, HOOK_START_MS + 8_000);
     afterEach(stopFixture);
 
+    it("holds a hand-off at a permission dialog and types it when only Claude helpers remain", async () => {
+      paneAgent = "claude";
+      agentStatus = "working";
+      foregroundCommand = "claude";
+      const message = { target: { ...target, source: "claude" }, deliveryId: "route-helpers-001", text: "Review the parser next" };
+      const helpers = "\n  ⏺ main\n❯ ◯ general-purpose  Reading fixtures";
+      paneLines = "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel" + helpers;
+      expect((await api("/v1/hand-off", message)).data).toMatchObject({ queued: true });
+      const typed = () => commands.filter(c => c.method.startsWith("pane.send_") || c.method === "agent.prompt");
+      expect(typed()).toHaveLength(0);
+      paneLines = "──────\n❯ \n──────\n  ⏵⏵ auto mode on · 3 background tasks · esc to interrupt · ↓ to manage" + helpers;
+      await waitFor(() => typed().length > 1, 14_000);
+      expect(typed().map(c => [c.method, c.params.text ?? c.params.keys])).toEqual([
+        ["pane.send_text", `\x1b[200~${message.text}\x1b[201~`], ["pane.send_keys", ["Enter"]]]);
+    }, 20_000);
+
     it.each(["queue", "now"])("delivers a busy hand-off through a real Hook once at idle (%s)", async mode => {
       const message = { target, deliveryId: "route-handoff-001", text: "Review the parser next", mode };
       const queued = await api("/v1/hand-off", message);
@@ -3487,7 +3507,9 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
           cwd: root, worktree: root, eventLog: "events.jsonl", createdAt: "2026-09-20T12:00:00.000Z",
           startedAt: "2026-09-20T12:00:00.000Z", updatedAt: "2026-09-20T12:00:00.000Z", status: worker.status }));
       }
-      const tab = (await api("/v1/workspaces")).data.groups[0].children[0];
+      const overview = (await api("/v1/workspaces")).data;
+      const tab = overview.groups[0].children[0];
+      expect(overview.working).toBe(2); // The lead and its one running worker.
       expect(tab).toMatchObject({ runningChildren: 1, childProviders: ["opencode"], workers: [
         { label: "completed-worker", state: "done", provider: "codex", computer: expect.any(String) },
         { label: "running-worker", state: "running", provider: "opencode", computer: expect.any(String) },

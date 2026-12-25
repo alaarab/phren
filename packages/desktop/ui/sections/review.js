@@ -12,6 +12,7 @@ import { renderMarkdown } from "../chat/markdown.js";
 import { mountTrains } from "./trains.js";
 import { readAhead } from "../shell/read-ahead.js";
 import { countOf } from "../text.js";
+import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "review-css";
 const POLL_MS = 15_000;
@@ -147,7 +148,7 @@ export function mountReview(root) {
   const trayEl = root.querySelector("[data-tray]");
 
   const state = {
-    receipts: new Map(),   // computer -> [{ receipt, computer }]
+    receipts: new Map(),   // computer -> [{ receipt, computer }], once it has answered
     items: [],             // [{ receipt, computer, key, group }]
     selected: null,        // item key
     comments: new Map(),   // item key -> [{ path, line, side, text, comment }]
@@ -163,7 +164,8 @@ export function mountReview(root) {
     editor: null,
     send: null,            // { key, status, note }
     visible: false,
-    detailSig: null, // null until the first draw, so an empty queue still draws its empty state
+    detailSig: null,       // the return the detail pane was drawn for; null before the first draw
+    headSig: "",           // what the detail head was drawn from
     error: "",
     mode: "queue",         // "queue" | "trains"
     trains: null,          // the Trains view's handle once mounted
@@ -237,7 +239,7 @@ export function mountReview(root) {
   function queueRow(item) {
     const r = item.receipt;
     const chip = stateChip(r.returned?.state);
-    const row = el("button", `review-row${item.key === state.selected ? " selected" : ""}`);
+    const row = el("button", "review-row");
     row.dataset.key = item.key;
     const main = el("div", "review-row-main");
     main.append(el("div", "review-row-title", r.label || r.project || r.id || "Worker"));
@@ -257,57 +259,74 @@ export function mountReview(root) {
 
   function renderQueue() {
     const groups = [["review", "Needs review"], ["done", "Done"], ["failed", "Failed"]];
-    queueEl.replaceChildren();
+    const nodes = [];
     const shown = state.items.slice(0, MAX_ITEMS);
-    let any = false;
     for (const [id, label] of groups) {
       const rows = shown.filter((i) => i.group === id);
       if (!rows.length) continue;
-      any = true;
       const total = state.items.filter((i) => i.group === id).length;
       const head = el("div", "review-group");
       head.append(el("span", "review-group-label", label), el("span", "review-group-count", String(total)));
-      queueEl.append(head, ...rows.map(queueRow));
-      if (total > rows.length) queueEl.append(el("div", "review-more", `${total - rows.length} older not shown`));
+      nodes.push({ key: `group:${id}`, node: head }, ...rows.map((item) => ({ key: item.key, node: queueRow(item) })));
+      if (total > rows.length) nodes.push({ key: `more:${id}`, node: el("div", "review-more", `${total - rows.length} older not shown`) });
     }
-    if (!any) queueEl.append(el("div", "review-empty", state.receipts.size ? "Nothing to review." : "No computer online."));
+    if (!nodes.length) {
+      const text = waiting() ? "Loading\u2026" : onlineComputers().length ? "Nothing to review." : "No computer online.";
+      nodes.push({ key: "empty", node: el("div", "review-empty", text) });
+    }
+    patchChildren(queueEl, nodes);
+    markSelected();
+  }
+
+  function markSelected() {
+    for (const row of queueEl.querySelectorAll(".review-row")) row.classList.toggle("selected", row.dataset.key === state.selected);
   }
 
   function select(key) {
     if (state.selected === key) return;
     state.selected = key;
-    state.detailSig = "";
     state.cursor = { file: 0, line: 0 };
     state.hint = null;
     closeComment();
+    markSelected();
     const item = selectedItem();
+    // A diff that could not be read (its computer was busy, say) is asked for again when it is opened again.
+    if (item && state.diffs.get(item.key)?.error) state.diffs.delete(item.key);
     if (item) void loadDiff(item);
-    renderQueue();
     renderDetail();
   }
 
   function updateSub() {
     const online = onlineComputers().length;
     const count = state.items.filter((i) => i.group === "review").length;
-    subEl.textContent = online ? `${count} to review · ${online} online` : "No computer online";
+    setText(subEl, online ? `${count} to review · ${online} online` : "No computer online");
   }
 
   // ---- data -----------------------------------------------------------
 
-  // Polls overlap (timer, hover read-ahead, computers changing); only the latest one started may land.
-  let pollGeneration = 0;
-  async function poll() {
-    if (state.mode !== "queue") return;
-    const mine = ++pollGeneration;
-    const results = await Promise.all(onlineComputers().map(async (c) => {
-      const body = await hookGet(c.computer, "/v1/dispatch", DISPATCH_LIST).catch(() => null);
-      return [c.computer, Array.isArray(body?.dispatches) ? body.dispatches : []];
-    }));
-    if (mine !== pollGeneration) return;
-    state.receipts = new Map(results.map(([computer, list]) =>
-      [computer, list.map((receipt) => ({ receipt, computer: receipt.computer || computer }))]));
+  /** Some online computer has not answered yet, so an empty queue is not known to be empty. */
+  const waiting = () => !store.merged || onlineComputers().some((c) => !state.receipts.has(c.computer));
+
+  // Each computer's returns land as it answers; a failed read keeps the last ones, so the queue does not blink out.
+  const read = createReads(async (computer) => {
+    try {
+      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST);
+      const list = Array.isArray(body?.dispatches) ? body.dispatches : [];
+      state.receipts.set(computer, list.map((receipt) => ({ receipt, computer: receipt.computer || computer })));
+    } catch (err) {
+      if (err?.status === 404 || !state.receipts.has(computer)) state.receipts.set(computer, []);
+    }
+    if (!onlineComputers().some((c) => c.computer === computer)) state.receipts.delete(computer);
     render();
     prefetch();
+  });
+
+  async function poll() {
+    if (state.mode !== "queue") return;
+    const online = onlineComputers().map((c) => c.computer);
+    for (const computer of [...state.receipts.keys()]) if (!online.includes(computer)) state.receipts.delete(computer);
+    render();
+    await read(online);
   }
 
   async function loadDiff(item) {
@@ -334,7 +353,7 @@ export function mountReview(root) {
     regroup();
     renderQueue();
     updateSub();
-    if (state.selected === item.key) { state.detailSig = ""; renderDetail(); }
+    if (state.selected === item.key) renderDetail();
     prefetch();
     return entry;
   }
@@ -368,24 +387,33 @@ export function mountReview(root) {
   // ---- render ---------------------------------------------------------
 
   function render() {
+    const open = selectedItem();
     state.items = buildItems();
+    // A computer dropping out for a moment does not take away the return being commented on.
+    if (open && state.editor && !state.items.some((i) => i.key === open.key)) state.items.push(open);
     if (state.selected && !state.items.some((i) => i.key === state.selected)) state.selected = null;
     if (!state.selected && state.items.length) {
       const first = state.items.find((i) => i.group === "review") ?? state.items[0];
       state.selected = first.key;
-      state.detailSig = "";
       state.cursor = { file: 0, line: 0 };
       void loadDiff(first);
     }
     renderQueue();
-    const item = selectedItem();
-    const sig = item ? `${item.key}:${item.receipt.returned?.at ?? ""}` : "";
-    if (sig !== state.detailSig) { state.detailSig = sig; renderDetail(); }
     updateSub();
+    if (!state.items.length && waiting()) return;
+    const item = selectedItem();
+    // The detail is redrawn for another return only: a poll never takes an open comment or the scroll with it.
+    if (detailSigOf(item) !== state.detailSig) renderDetail();
+    else if (item && headSigOf(item) !== state.headSig) renderHead(item);
   }
+
+  const detailSigOf = (item) => (item ? item.key : `none:${state.items.length > 0}`);
+  const headSigOf = (item) => JSON.stringify([item.key, age(item.receipt.returned?.at), state.reviewed.has(item.key),
+    Boolean(overviewChild(item.receipt.target))]);
 
   function renderDetail() {
     const item = selectedItem();
+    state.detailSig = detailSigOf(item);
     closeComment();
     // With nothing selected the header and the comment tray have nothing to say, so they are not drawn as empty bars.
     headEl.hidden = !item;
@@ -402,6 +430,7 @@ export function mountReview(root) {
   }
 
   function renderHead(item) {
+    state.headSig = headSigOf(item);
     headEl.replaceChildren();
     const r = item.receipt;
     const chip = stateChip(r.returned?.state);
@@ -416,7 +445,7 @@ export function mountReview(root) {
     const match = overviewChild(r.target);
     if (match) {
       const open = el("button", "review-btn ghost", "Open session");
-      open.addEventListener("click", () => { showSection("agents"); sectionHandle("agents")?.openSession(match.computer, match.child); });
+      open.addEventListener("click", () => { const now = overviewChild(r.target) ?? match; showSection("agents"); sectionHandle("agents")?.openSession(now.computer, now.child); });
       actions.append(open);
     }
     top.append(actions);
@@ -947,9 +976,7 @@ export function mountReview(root) {
 
   // ---- wiring ---------------------------------------------------------
 
-  let timer = null;
-  function startPoll() { if (!timer) timer = setInterval(() => { void poll(); }, POLL_MS); }
-  function stopPoll() { if (timer) { clearInterval(timer); timer = null; } }
+  const timer = createPoll(poll, POLL_MS);
   const ahead = readAhead(poll);
 
   let onlineSig = "";
@@ -965,12 +992,12 @@ export function mountReview(root) {
     prefetch() { if (state.mode !== "trains") ahead.prefetch(); },
     show() {
       state.visible = true;
-      startPoll();
+      timer.start();
       if (state.mode === "trains") state.trains?.show?.();
       else ahead.show();
     },
-    hide() { state.visible = false; stopPoll(); closeComment(); state.trains?.hide?.(); },
+    hide() { state.visible = false; timer.stop(); closeComment(); state.trains?.hide?.(); },
     focus() { if (state.mode === "trains") state.trains?.focus?.(); else queueEl.querySelector(".review-row.selected")?.focus(); },
-    destroy() { stopPoll(); unsubscribe(); document.removeEventListener("keydown", onKeydown); closeComment(); clearTimeout(state.hintTimer); state.trains?.destroy?.(); },
+    destroy() { timer.stop(); unsubscribe(); document.removeEventListener("keydown", onKeydown); closeComment(); clearTimeout(state.hintTimer); state.trains?.destroy?.(); },
   };
 }

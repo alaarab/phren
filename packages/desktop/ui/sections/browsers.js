@@ -7,6 +7,7 @@ import { showSection } from "../shell/sections.js";
 import { mountLive } from "../browsers/live.js";
 import { mountReplay } from "../browsers/replay.js";
 import { duration } from "../browsers/logic.js";
+import { createPoll, createReads } from "./refresh.js";
 
 registerCommand({ id: "browsers", title: "Browsers", run: () => showSection("browsers") });
 
@@ -20,7 +21,7 @@ export function mountBrowsers(root) {
   const bar = el("div", "doc-bar"), body = el("div", "doc-body br-docs"), empty = el("div", "br-empty", "Open a live browser to watch, or a recording to replay.");
   stage.append(bar, empty, body); layout.append(rail, stage); root.append(header, layout);
   const tabs = createTabs(bar, body, { storageKey: null, onActivate() { empty.hidden = true; }, onEmpty() { empty.hidden = false; } });
-  let visible = false, timer = null, generation = 0, onlineKey = "", loading = false;
+  let visible = false, generation = 0, onlineKey = "";
   const rows = new Map();
   const computers = () => (store.merged?.computers ?? []).filter(c => c.state === "online").map(c => c.computer);
   function updateAges(group) {
@@ -70,29 +71,25 @@ export function mountBrowsers(root) {
     }
     for (const group of rail.querySelectorAll("[data-host]")) if (!liveKeys.has(group.dataset.host)) group.remove();
   }
-  async function load() {
-    if (!visible || loading) return;
-    loading = true; const round = generation;
+  // Each computer's group is drawn as it answers, so a silent one holds up only its own.
+  const read = createReads(async computer => {
+    const round = generation;
+    let entry;
     try {
-      await Promise.all(computers().map(async computer => {
-        try {
-          const caps = await store.capabilities(computer);
-          if (!caps?.browsers) {
-            if (round === generation) rows.set(computer, { error: `Needs a newer Phren on ${computer}.` });
-            return;
-          }
-          const [live, recordings] = await Promise.allSettled([hookGet(computer, "/v1/browsers"), hookGet(computer, "/v1/browsers/recordings")]);
-          if (round !== generation) return;
-          if (live.status === "rejected") throw live.reason;
-          rows.set(computer, { browsers: (live.value.browsers ?? []).filter(b => b.live), recordings: recordings.status === "fulfilled" ? recordings.value.recordings ?? [] : [], recordingsError: recordings.status === "rejected" ? recordings.reason.message : null });
-        } catch (error) { if (round === generation) rows.set(computer, { error: error.message }); }
-      }));
-      if (round === generation && visible) render();
-    } finally {
-      loading = false;
-      if (round !== generation && visible) void load();
-    }
-  }
+      const caps = await store.capabilities(computer);
+      if (!caps?.browsers) entry = { error: `Needs a newer Phren on ${computer}.` };
+      else {
+        const [live, recordings] = await Promise.allSettled([hookGet(computer, "/v1/browsers"), hookGet(computer, "/v1/browsers/recordings")]);
+        if (live.status === "rejected") throw live.reason;
+        entry = { browsers: (live.value.browsers ?? []).filter(b => b.live), recordings: recordings.status === "fulfilled" ? recordings.value.recordings ?? [] : [], recordingsError: recordings.status === "rejected" ? recordings.reason.message : null };
+      }
+    } catch (error) { entry = { error: error.message }; }
+    if (round !== generation) return;
+    rows.set(computer, entry);
+    if (visible) render();
+  });
+  async function load() { if (visible) await read(computers()); }
+  const timer = createPoll(load, 15_000);
   refresh.onclick = () => { rows.clear(); render(); void load(); };
   store.subscribe(() => {
     const key = computers().sort().join("\n");
@@ -104,8 +101,8 @@ export function mountBrowsers(root) {
     if (visible) { render(); void load(); }
   });
   return {
-    show() { visible = true; render(); void load(); clearInterval(timer); timer = setInterval(() => void load(), 15_000); tabs.activeHandle()?.show?.(); },
-    hide() { visible = false; generation++; clearInterval(timer); timer = null; tabs.activeHandle()?.hide?.(); },
+    show() { visible = true; render(); void load(); timer.start(); tabs.activeHandle()?.show?.(); },
+    hide() { visible = false; generation++; timer.stop(); tabs.activeHandle()?.hide?.(); },
     closeTab() { tabs.close(); }, nextTab() { tabs.step(1); }, previousTab() { tabs.step(-1); },
   };
 }

@@ -394,8 +394,9 @@ export function setupForceGraph(): void {
 
   // Ambient loop — every animated system hangs off this one RAF.
   let lastTime = 0;
+  let offscreen = false;
   const ambientTick = (timestamp: number) => {
-    state.ambientRafId = requestAnimationFrame(ambientTick);
+    state.ambientRafId = offscreen ? 0 : requestAnimationFrame(ambientTick);
     if (document.hidden) {
       lastTime = timestamp;
       return;
@@ -416,6 +417,25 @@ export function setupForceGraph(): void {
     mascotUpdate(dt);
   };
   state.ambientRafId = requestAnimationFrame(ambientTick);
+
+  // The browser stops both render loops for a hidden page, but not for a graph
+  // whose own tab or pane is hidden: that kept drawing a scene nobody could see.
+  if (typeof IntersectionObserver === "function") {
+    const visibility = new IntersectionObserver((entries) => {
+      const hidden = !entries[entries.length - 1].isIntersecting;
+      if (hidden === offscreen || state.fg !== fg) return;
+      offscreen = hidden;
+      if (hidden) {
+        fg.pauseAnimation();
+        return;
+      }
+      lastTime = 0;
+      fg.resumeAnimation();
+      if (!state.ambientRafId) state.ambientRafId = requestAnimationFrame(ambientTick);
+    });
+    visibility.observe(state.container);
+    state.cleanupFns.push(() => visibility.disconnect());
+  }
 }
 
 /** Dispose everything setupForceGraph created (called from destroy()). */

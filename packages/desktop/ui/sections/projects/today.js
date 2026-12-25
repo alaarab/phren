@@ -1,7 +1,7 @@
 // The Projects page's Today block: chats, pull requests and memory from the local day.
 import { el } from "../../dom.js";
 import { capitalize, hostTerms } from "../../git-review.js";
-import { projectOf, sessions as allSessions } from "../../shell/store.js";
+import { projectOf, sessions as allSessions, store } from "../../shell/store.js";
 import { todayGroups, sessionsForProject, TODAY_ROWS } from "../../shell/project-today.js";
 import { loadFindings, openSaved } from "../home/saved-today.js";
 import { savedAgo } from "../../time.js";
@@ -90,7 +90,10 @@ export function createToday(ctx) {
       if (status) meta.append(el("span", `pj-status ${status}`, status));
       meta.append(el("span", "", savedAgo(at, now)));
       button.append(main, meta);
-      button.addEventListener("click", () => openInAgents(row.computer, row.child));
+      button.addEventListener("click", () => {
+        const live = store.find(row.computer, row.child.id) ?? row;
+        openInAgents(live.computer, live.child);
+      });
       return button;
     });
     section("prs", `${capitalize(terms.long)}s updated today`, groups.prs, ({ pull, at, merged }) => {

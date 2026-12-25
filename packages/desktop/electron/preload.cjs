@@ -1,5 +1,23 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+// Tell the shell the theme's background each time the UI applies one (it sets
+// the colours on <html>): the window is first shown in it, and the next launch
+// starts with it, so a window never opens in another theme's colours.
+window.addEventListener("DOMContentLoaded", () => {
+  let sent = "";
+  const report = () => {
+    const channels = getComputedStyle(document.body).backgroundColor.match(/^rgb\((\d+), (\d+), (\d+)\)$/);
+    if (!channels) return;
+    const color = `#${channels.slice(1).map((n) => Number(n).toString(16).padStart(2, "0")).join("")}`;
+    if (color === sent) return;
+    sent = color;
+    ipcRenderer.send("phren:background", color);
+  };
+  new MutationObserver(report).observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+  // A saved theme is already on <html> by now (ui/shell/theme-boot.js), and applying the same colours again changes nothing.
+  if (document.documentElement.hasAttribute("style")) report();
+});
+
 contextBridge.exposeInMainWorld("phrenDesktop", {
   platform: process.platform,
   version: process.argv.find((arg) => arg.startsWith("--phren-desktop-version="))?.slice("--phren-desktop-version=".length),

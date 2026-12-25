@@ -3,8 +3,9 @@ import { el } from "../../dom.js";
 import { needsYou, sessions, projectOf } from "../../shell/store.js";
 import { snoozes, snoozable, snoozeChoices } from "../../shell/snooze.js";
 import { approvals } from "../../shell/approvals.js";
+import { sessionBinding } from "../../shell/session-binding.js";
 import { sendReply } from "../../shell/needs-notify.js";
-import { replySub } from "./rows.js";
+import { READING, replySub, rowCache, setText } from "./rows.js";
 
 /** "3:15 PM" today, "Fri 9:00 AM" later. */
 export function wakeLabel(until, now = Date.now()) {
@@ -13,7 +14,7 @@ export function wakeLabel(until, now = Date.now()) {
   return at.toDateString() === new Date(now).toDateString() ? time : `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
-export function createNeeds({ root, state, open, block, sessionRow, fill, isVisible }) {
+export function createNeeds({ root, state, open, block, sessionRow, rowSig, cacheOf, fill, isVisible }) {
   let selected = 0;
   function needsSub(row) {
     const info = approvals.approval(row.key);
@@ -23,8 +24,8 @@ export function createNeeds({ root, state, open, block, sessionRow, fill, isVisi
 
   // Reply boxes under rows that simply wait: drafts survive re-renders, and the
   // block does not redraw while one is focused (it redraws on blur).
-  const drafts = new Map(); // row key -> text
-  const replyNotes = new Map(); // row key -> { text, error } after a send
+  const drafts = new Map(); // conversation -> text
+  const replyNotes = new Map(); // conversation -> { text, error } after a send
   let needsDirty = false;
   function typingReply() {
     return document.activeElement instanceof HTMLElement && !!document.activeElement.closest('[data-block="needs"] .home-reply');
@@ -92,21 +93,27 @@ export function createNeeds({ root, state, open, block, sessionRow, fill, isVisi
     return wrap;
   }
 
+  function replyKey(row) {
+    return row.child.target ? JSON.stringify([row.key, sessionBinding(row.child)]) : row.key;
+  }
+
   function replyBox(row) {
+    const expected = sessionBinding(row.child);
+    const key = replyKey(row);
     const form = el("form", "home-reply");
     const input = el("input", "home-reply-input");
     input.type = "text";
     input.placeholder = `Reply to ${row.child.title || row.child.label || "the agent"}…`;
     input.setAttribute("aria-label", `Reply to ${row.child.title || row.child.label || "the agent"}`);
-    input.value = drafts.get(row.key) ?? "";
-    input.addEventListener("input", () => { drafts.set(row.key, input.value); replyNotes.delete(row.key); });
+    input.value = drafts.get(key) ?? "";
+    input.addEventListener("input", () => { drafts.set(key, input.value); replyNotes.delete(key); });
     input.addEventListener("blur", () => { if (needsDirty) setTimeout(() => { if (!typingReply()) renderNeeds(); }, 0); });
-    const shown = replyNotes.get(row.key);
+    const shown = replyNotes.get(key);
     const note = el("span", `home-reply-note${shown?.error ? " error" : ""}`, shown?.text ?? "");
     form.append(input, note);
     if (snoozable(row.child)) form.append(snoozeMenu(row));
     const say = (text, error = false) => {
-      replyNotes.set(row.key, { text, error });
+      replyNotes.set(key, { text, error });
       note.textContent = text;
       note.classList.toggle("error", error);
     };
@@ -116,10 +123,10 @@ export function createNeeds({ root, state, open, block, sessionRow, fill, isVisi
       if (!text) return;
       input.readOnly = true;
       say("Sending…");
-      const error = await sendReply(row.key, text);
+      const error = await sendReply(row.key, text, { expected });
       input.readOnly = false;
       if (error) { say(error, true); return; }
-      drafts.delete(row.key);
+      drafts.delete(key);
       input.value = "";
       say("Sent");
     });
@@ -140,14 +147,15 @@ export function createNeeds({ root, state, open, block, sessionRow, fill, isVisi
     return wrap;
   }
 
+  const snoozedRows = rowCache();
   /** "Snoozed (N)": collapsed under the list, each with when it wakes and Wake now. */
   function renderSnoozed() {
     const footer = block("needs").querySelector(".home-snoozed");
     if (!footer) return;
     const rows = snoozes.snoozed(sessions(state.merged).filter(({ child }) => snoozable(child)));
-    footer.hidden = !rows.length;
-    footer.querySelector(".home-snoozed-label").textContent = `Snoozed (${rows.length})`;
-    footer.querySelector(".home-snoozed-list").replaceChildren(...rows.map((row) => {
+    if (footer.hidden !== !rows.length) footer.hidden = !rows.length;
+    setText(footer.querySelector(".home-snoozed-label"), `Snoozed (${rows.length})`);
+    snoozedRows.place(footer.querySelector(".home-snoozed-list"), rows.map((row) => snoozedRows.get(row.key, JSON.stringify([row.child.title, row.child.label, projectOf(row.child), wakeLabel(row.until)]), () => {
       const line = el("div", "home-snoozed-row");
       const name = row.child.title || row.child.label || projectOf(row.child);
       const text = el("span", "home-snoozed-text");
@@ -158,7 +166,7 @@ export function createNeeds({ root, state, open, block, sessionRow, fill, isVisi
       wake.addEventListener("click", () => snoozes.wake(row.key));
       line.append(text, wake);
       return line;
-    }));
+    })));
   }
 
   function renderNeeds() {
@@ -166,9 +174,12 @@ export function createNeeds({ root, state, open, block, sessionRow, fill, isVisi
     if (typingReply()) { needsDirty = true; return; }
     needsDirty = false;
     if (selected >= rows.length) selected = Math.max(0, rows.length - 1);
-    fill("needs", rows.map(needsRow), "Nothing needs you.");
+    const choices = snoozeChoices().map((choice) => choice.label); // "Until 9:00" turns into "tomorrow" during the day
+    fill("needs", rows.map((row, index) => cacheOf("needs").get(row.key, JSON.stringify([rowSig(row), index === selected,
+      approvals.approval(row.key)?.summary, replyKey(row), replyNotes.get(replyKey(row)), choices]), () => needsRow(row, index))), state.reading ? READING : "Nothing needs you.");
     renderSnoozed();
-    block("needs").querySelector(".home-keys").hidden = !rows.length;
+    const keys = block("needs").querySelector(".home-keys");
+    if (keys.hidden !== !rows.length) keys.hidden = !rows.length;
   }
 
   function onKeydown(event) {

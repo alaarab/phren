@@ -44,7 +44,7 @@ import {
 import { firstLine } from "../sync/outcome.js";
 import { runBestEffortGit, countUnsyncedCommits, pullAtSessionStart } from "./session-git.js";
 import { scheduleBackgroundMaintenance, scheduleBackgroundSync } from "./session-background.js";
-import { readClaudeHookPayload, registerUnmanagedClaude } from "./claude-unmanaged.js";
+import { mayBeUnmanagedWorker, readClaudeHookPayload } from "./claude-hook-payload.js";
 import { clearRecallSeen } from "../recall/repeat.js";
 
 const SESSION_START_ONBOARDING_MARKER = "session-start-onboarding-v1";
@@ -141,7 +141,12 @@ export function getSessionStartOnboardingNotice(
 export async function handleHookSessionStart() {
   const payload = readClaudeHookPayload();
   // A hand-rolled claude -p worker registers under its launcher, then gets the usual context.
-  try { registerUnmanagedClaude(payload, getPhrenPath(), process.cwd()); }
+  try {
+    if (mayBeUnmanagedWorker(payload)) {
+      const { registerUnmanagedClaude } = await import("./claude-unmanaged.js");
+      registerUnmanagedClaude(payload, getPhrenPath(), process.cwd());
+    }
+  }
   catch (err: unknown) { debugLog(`hook-session-start worker registration failed: ${errorMessage(err)}`); }
   const startedAt = new Date().toISOString();
   const ctx = buildHookContext();
@@ -200,13 +205,17 @@ export async function handleHookSessionStart() {
   // Loaded here, not at the top: link.js pulls in the Hook installer (~200 modules, ~120 ms) and this module is
   // also loaded by every prompt hook, which never runs doctor.
   const { runDoctor, repairMissingRepoLinks } = await import("../link/link.js");
-  const doctor = await runDoctor(phrenPath, false);
+  // A skipped pull can still count local tracking refs without contacting the remote.
+  const remoteReachable = hasRemote && !skipped && pull.ok && "counts" in pull && !!pull.counts;
+  const doctor = await runDoctor(phrenPath, false, false, undefined, { remoteReachable });
   if (doctor.checks.some(check => !check.ok && !check.name.includes(":global") && /^(symlink|skills-(manifest|commands|mirror)):/.test(check.name))) {
     try { repairMissingRepoLinks(phrenPath); }
     catch (err) { debugLog(`hook-session-start repo links: ${errorMessage(err)}`); }
   }
   const maintenanceScheduled = scheduleBackgroundMaintenance(phrenPath);
-  const unsyncedCommits = hasRemote ? await countUnsyncedCommits(phrenPath) : 0;
+  // The pull has already counted what the upstream lacks.
+  const ahead = "counts" in pull ? pull.counts?.ahead : undefined;
+  const unsyncedCommits = hasRemote ? ahead ?? await countUnsyncedCommits(phrenPath) : 0;
 
   try { const { trackSession } = await import("../telemetry.js"); trackSession(phrenPath); } catch (err: unknown) {
     logger.debug("hooks-session", `hookSessionStart trackSession: ${errorMessage(err)}`);

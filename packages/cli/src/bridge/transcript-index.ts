@@ -21,7 +21,7 @@ class TranscriptIndex {
   private scanned = 0;
   private complete = 0;
   private checkpoints: Position[] = [{ line: 0, offset: 0 }];
-  private tail: Promise<unknown> = Promise.resolve();
+  private tail: Promise<void> = Promise.resolve();
 
   constructor(readonly file: string) {}
   /** Bytes up to the end of the last complete line. */
@@ -34,7 +34,7 @@ class TranscriptIndex {
       try { await this.refresh(handle, signal); return await read(handle, this); }
       finally { await handle.close(); }
     });
-    this.tail = task.catch(() => {});
+    this.tail = task.then(() => {}, () => {});
     return task;
   }
 
@@ -116,10 +116,14 @@ class TranscriptIndex {
 
 // No on-disk transcript copies. Eviction affects speed only; an evicted reader
 // receives a fresh revision/backlog if it is subsequently reopened.
+// The bound sits above the panes one overview reads in a round: a smaller one
+// evicts every index before its next use, and each round reads every
+// transcript from its start and resets every open chat.
+const MAX_INDEXES = 256;
 const indexes = new Map<string, TranscriptIndex>();
 export function withTranscriptIndex<T>(file: string, read: (handle: FileHandle, index: TranscriptIndex) => Promise<T>, signal?: AbortSignal): Promise<T> {
   const index = indexes.get(file) ?? new TranscriptIndex(file);
   indexes.delete(file); indexes.set(file, index);
-  while (indexes.size > 32) indexes.delete(indexes.keys().next().value!);
+  while (indexes.size > MAX_INDEXES) indexes.delete(indexes.keys().next().value!);
   return index.use(read, signal);
 }

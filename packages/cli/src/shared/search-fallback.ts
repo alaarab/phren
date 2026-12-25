@@ -56,24 +56,14 @@ export function deriveVectorDocIdentity(
   };
 }
 
-// Module-level cache for TF-IDF document frequencies.
-// Keyed by a fingerprint of the candidate doc IDs so that different candidate subsets and
-// incremental index mutations produce distinct cache entries rather than reusing stale counts.
-// Intentionally not locked: single-threaded JS event loop, cache is eventually consistent,
-// worst case is a redundant recompute. No data loss is possible since this is a pure computation cache.
-// Max 100 entries to bound memory (LRU-style: oldest key evicted on overflow).
-const MAX_DF_CACHE_SIZE = 100;
-const dfCache = new Map<string, Map<string, number>>();
-
-/** Invalidate the DF cache. Call after a full index rebuild. */
+/** Invalidate the tokenized-document cache. Call after a full index rebuild. */
 export function invalidateDfCache(): void {
-  dfCache.clear();
   tokenCache.clear();
 }
 
 // Module-level cache for tokenized document content.
 // Keyed by a short content hash so the same document content is only tokenized once per server lifetime.
-// Cleared on full rebuild (same lifecycle as dfCache). Max 2000 entries to bound memory.
+// Cleared on full rebuild. Max 2000 entries to bound memory.
 // Intentionally not locked: single-threaded JS event loop, cache is eventually consistent,
 // worst case is a redundant recompute. No data loss is possible since this is a pure computation cache.
 const MAX_TOKEN_CACHE = 2000;
@@ -132,61 +122,62 @@ function stemmedTerms(text: string): string[] {
  * @param corpusN - Total number of documents in the full corpus (for IDF denominator).
  *   Defaults to docs.length, which is correct when docs IS the full corpus.
  *   Pass the real total when docs is a pre-filtered subset so IDF scores are not inflated.
+ * @internal Exported for tests.
  */
-function tfidfCosine(docs: string[], query: string, corpusN?: number): number[] {
+export function tfidfCosine(docs: string[], query: string, corpusN?: number): number[] {
   const queryTokens = stemmedTerms(query);
   if (queryTokens.length === 0) return docs.map(() => 0);
 
-  // Collect all unique terms from query + all docs (use cached tokenization for repeated content)
-  const allTokens = new Set<string>(queryTokens);
-  const docTokenLists: string[][] = docs.map(d => {
-    const tokens = cachedTokenize(d);
-    for (const t of tokens) allTokens.add(t);
-    return tokens;
+  // Vectors stay sparse: a document holds a few dozen of the corpus's
+  // thousands of terms, and a zero entry adds nothing to a dot product or norm.
+  // Term order (query terms, then first appearance) is kept so every sum adds
+  // in one fixed order and scores do not depend on a document's own word order.
+  const termIndex = new Map<string, number>();
+  const idFor = (term: string): number => {
+    let id = termIndex.get(term);
+    if (id === undefined) termIndex.set(term, id = termIndex.size);
+    return id;
+  };
+  const termCounts = (tokens: string[]): Map<number, number> => {
+    const counts = new Map<number, number>();
+    for (const token of tokens) {
+      const id = idFor(token);
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const queryCounts = termCounts(queryTokens);
+  const docVectors = docs.map(doc => {
+    const tokens = cachedTokenize(doc);
+    return { length: tokens.length, counts: termCounts(tokens) };
   });
 
-  // Build a Set per document for O(1) term lookups
-  const docTokenSets: Set<string>[] = docTokenLists.map(tokens => new Set(tokens));
-
-  const terms = [...allTokens];
+  const df = new Uint32Array(termIndex.size);
+  for (const { counts } of docVectors) for (const id of counts.keys()) df[id]++;
   // Use the full corpus N for IDF so scores are comparable even when docs is a subset.
   const N = corpusN ?? docs.length;
+  const idf = Float64Array.from(df, count => Math.log((N + 1) / (count + 1)) + 1);
 
-  // Compute document frequency for each term, keyed by a fingerprint of the candidate doc set
-  // so that different subsets and incremental index mutations get distinct cache entries.
-  const corpusSize = docTokenLists.length;
-  const corpusLengthSum = docTokenLists.reduce((sum, tl) => sum + tl.length, 0);
-  const candidateFingerprint = docTokenLists.map(tl => tl.slice(0, 4).join(",")).join("|").slice(0, 128);
-  const cacheKey = `fp:${corpusSize}:${corpusLengthSum}:${candidateFingerprint}`;
-  const cachedDf = dfCache.get(cacheKey);
-  const df: Map<string, number> = cachedDf ?? new Map<string, number>();
-  // Compute DF for any terms not yet in cache
-  for (const term of terms) {
-    if (!df.has(term)) {
-      let count = 0;
-      for (const docSet of docTokenSets) {
-        if (docSet.has(term)) count++;
-      }
-      df.set(term, count);
+  // Query term ids are the lowest ones, already in ascending order.
+  const queryWeights = [...queryCounts].map(([id, count]) => [id, (count / queryTokens.length) * idf[id]] as const);
+  let queryNorm = 0;
+  for (const [, weight] of queryWeights) queryNorm += weight * weight;
+
+  return docVectors.map(({ length, counts }) => {
+    let dot = 0;
+    for (const [id, weight] of queryWeights) {
+      const count = counts.get(id);
+      if (count) dot += weight * ((count / length) * idf[id]);
     }
-  }
-  if (!cachedDf) {
-    if (dfCache.size >= MAX_DF_CACHE_SIZE) dfCache.delete(dfCache.keys().next().value ?? "");
-    dfCache.set(cacheKey, df);
-  }
-
-  function buildVector(tokens: string[]): number[] {
-    const tf = new Map<string, number>();
-    for (const t of tokens) tf.set(t, (tf.get(t) ?? 0) + 1);
-    return terms.map(term => {
-      const termTf = (tf.get(term) ?? 0) / (tokens.length || 1);
-      const idf = Math.log((N + 1) / ((df.get(term) ?? 0) + 1)) + 1;
-      return termTf * idf;
-    });
-  }
-
-  const queryVec = buildVector(queryTokens);
-  return docTokenLists.map(docTokens => cosineSimilarity(queryVec, buildVector(docTokens)));
+    if (dot === 0) return 0;
+    let norm = 0;
+    for (const id of Uint32Array.from(counts.keys()).sort()) {
+      const weight = (counts.get(id)! / length) * idf[id];
+      norm += weight * weight;
+    }
+    const denom = Math.sqrt(queryNorm) * Math.sqrt(norm);
+    return denom === 0 ? 0 : dot / denom;
+  });
 }
 
 /**

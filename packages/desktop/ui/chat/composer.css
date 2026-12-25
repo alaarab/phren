@@ -45,6 +45,8 @@
   width: 100%; min-height: 34px; max-height: 180px; resize: none; border: none; outline: none;
   background: transparent; color: var(--text); font-family: var(--mono); font-size: 13px; line-height: 1.5;
   padding: 4px 6px;
+  /* Grows with its text in the layout itself: measuring it from script means collapsing it first, which moved the transcript above. */
+  field-sizing: content;
 }
 .pc-input::placeholder { color: var(--dim); }
 .pc-recall { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 4px 6px; min-width: 0; }

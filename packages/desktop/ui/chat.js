@@ -299,6 +299,8 @@ export function openChat(el, computerName, child, opts = {}) {
   // A fetch skipped while the chat was off screen runs when it comes back.
   let subagentsSkipped = false;
   let lastSudoAt = 0;
+  let sudoRead = 0;
+  let subagentsRead = 0;
   let closed = false;
 
   composer.onDelivery(render);
@@ -414,6 +416,14 @@ export function openChat(el, computerName, child, opts = {}) {
     const next = frame && frame.agentStatus ? frame.agentStatus
       : frame && frame.type === "agentStatus" ? frame : null;
     if (!next) return;
+    // Most frames repeat the last one: only the polls they pace still run. Compared with the object
+    // the composer holds, so a mode it set ahead of the Hook is still put right by the next frame.
+    if (JSON.stringify(next) === JSON.stringify(agentStatus)) {
+      maybeFetchSudo();
+      maybeFetchSubagents();
+      checkSeen();
+      return;
+    }
     const finished = agentStatus.status === "working" && next.status !== "working";
     if (next.status !== agentStatus.status) subagentsInterval = 3000;
     agentStatus = next;
@@ -435,8 +445,11 @@ export function openChat(el, computerName, child, opts = {}) {
     dot.style.background = color;
   }
 
+  let ringPercent;
   function updateContextRing() {
     const percent = contextPercent(agentStatus);
+    if (percent === ringPercent) return;
+    ringPercent = percent;
     contextRing.replaceChildren();
     contextRing.hidden = percent === null;
     if (percent === null) return;
@@ -531,9 +544,12 @@ export function openChat(el, computerName, child, opts = {}) {
     const status = String(agentStatus.status || "").toLowerCase();
     const pending = !!agentStatus.pendingApproval || !!agentStatus.passwordPrompt
       || status === "waiting" || status === "blocked";
-    if (!force && (!pending || Date.now() - lastSudoAt < 3000)) return;
+    // A card on screen keeps being checked: a request answered elsewhere ends with the agent working again.
+    if (!force && ((!pending && !sudoArea.childElementCount) || Date.now() - lastSudoAt < 3000)) return;
     lastSudoAt = Date.now();
+    const read = ++sudoRead;
     hookGet(computerName, "/v1/sudo").then((res) => {
+      if (closed || read !== sudoRead) return; // the chat closed, or a later read is the current one
       renderSudo(Array.isArray(res && res.requests) ? res.requests : []);
     }).catch(() => {});
   }
@@ -601,8 +617,8 @@ export function openChat(el, computerName, child, opts = {}) {
   function isFinishedWorker(agent) {
     return isWorker(agent) && !agent.computer && !agent.failed && String(agent.state || "").toLowerCase() === "completed";
   }
-  function finishedWorkerCount() {
-    return flattenWork(agentsTree).filter(({ agent }) => isFinishedWorker(agent)).length;
+  function finishedWorkerIds() {
+    return flattenWork(agentsTree).filter(({ agent }) => isFinishedWorker(agent)).map(({ agent }) => agent.id).sort();
   }
   function workAgent(id) {
     const member = flattenWork(agentsTree).find(({ agent }) => agent.id === id);
@@ -690,6 +706,10 @@ export function openChat(el, computerName, child, opts = {}) {
     workMessagesLoad = null;
   }
   function renderMessages(list, messages) {
+    // Read every 5 s: an unchanged thread keeps its rows, and any text selected in them.
+    const shown = JSON.stringify(messages.map((message) => [message.text, message.status]));
+    if (list._shown === shown) return;
+    list._shown = shown;
     list.replaceChildren();
     if (messages.length === 0) { list.append(node("div", "chat-work-empty", "No messages yet.")); return; }
     for (const message of messages) {
@@ -706,15 +726,17 @@ export function openChat(el, computerName, child, opts = {}) {
     const interval = workPopover ? 3000 : subagentsInterval;
     if (!force && Date.now() - lastSubagentsAt < interval) return;
     lastSubagentsAt = Date.now();
+    const read = ++subagentsRead;
     hookGet(computerName, "/v1/subagents", target).then((res) => {
+      if (closed || read !== subagentsRead) return;
       agentsTree = Array.isArray(res && res.agents) ? res.agents : [];
       const json = JSON.stringify(agentsTree);
       if (json === lastSubagentsJson) subagentsInterval = Math.min(30000, subagentsInterval * 2);
       else { subagentsInterval = 3000; lastSubagentsJson = json; }
       composer.setCounts(countWork(agentsTree));
-      // Keep a redraw from wiping a message the reader is typing.
-      const active = document.activeElement;
-      const typing = !!(active && workPopover && workPopover.el.contains(active) && active.tagName === "INPUT");
+      // Keep a redraw from wiping a message being typed or a "Clear N finished?" waiting for its answer.
+      const typing = !!workPopover && (!!workPopover.el.querySelector(".chat-work-input:focus, .chat-work-confirm")
+        || [...workPopover.el.querySelectorAll(".chat-work-input")].some((field) => field.value));
       if (workPopover && workPopover.childId) {
         // The timeline can open a child before the tree arrives; fill the view
         // in once the child resolves.
@@ -722,8 +744,19 @@ export function openChat(el, computerName, child, opts = {}) {
           workPopover.childReady = true;
           drawWork(workPopover.kind, workPopover.el, workPopover.childId);
         }
-      } else if (workPopover && !typing) {
-        drawWork(workPopover.kind, workPopover.el);
+      } else if (workPopover) {
+        // The same tree only moves the running times.
+        if (workPopover.drawn === json) paintWorkTimes();
+        else if (!typing) drawWork(workPopover.kind, workPopover.el);
+        else {
+          // A draft can keep the list mounted. Refresh just the destructive action.
+          const head = workPopover.el.querySelector(".chat-pop-head");
+          const finished = finishedWorkerIds();
+          if (head && head.dataset.finished !== JSON.stringify(finished)) {
+            syncClear(head, finished);
+            workPopover.drawn = null;
+          }
+        }
       }
     }).catch(() => {});
   }
@@ -737,7 +770,7 @@ export function openChat(el, computerName, child, opts = {}) {
     drawWork(kind, pop);
     positionPopover(pop, composer.el);
     maybeFetchSubagents(true);
-    setTimeout(() => document.addEventListener("pointerdown", onWorkOutside, true), 0);
+    setTimeout(() => { if (workPopover?.el === pop) document.addEventListener("pointerdown", onWorkOutside, true); }, 0);
     // Leaving the section or pressing Escape closes it too: it floats on the body.
     window.addEventListener("hashchange", closeWork);
     document.addEventListener("keydown", onWorkKey, true);
@@ -766,7 +799,10 @@ export function openChat(el, computerName, child, opts = {}) {
 
   function drawWork(kind, pop, childId) {
     if (!pop) return;
-    if (workPopover && workPopover.el === pop) { workPopover.childId = childId || null; workPopover.childReady = !childId; }
+    if (workPopover && workPopover.el === pop) {
+      workPopover.childId = childId || null; workPopover.childReady = !childId;
+      workPopover.drawn = childId ? null : lastSubagentsJson; workPopover.times = [];
+    }
     stopMessagesPoll();
     pop.replaceChildren();
     if (childId) { drawChildView(kind, pop, childId); return; }
@@ -775,8 +811,7 @@ export function openChat(el, computerName, child, opts = {}) {
     const title = node("div", "chat-pop-title");
     title.append(node("span", null, kind === "workers" ? "Workers" : "Subagents"), node("span", "chat-pop-count", String(members.length)));
     head.append(title);
-    const finished = finishedWorkerCount();
-    if (finished > 0) head.append(clearControl(finished));
+    syncClear(head, finishedWorkerIds());
     pop.append(head);
     const list = node("div", "chat-pop-list");
     if (members.length === 0) {
@@ -785,6 +820,14 @@ export function openChat(el, computerName, child, opts = {}) {
       for (const member of members) list.append(workRow(member, kind, pop));
     }
     pop.append(list);
+  }
+
+  function paintWorkTimes() { for (const paint of workPopover?.times ?? []) paint(); }
+
+  function syncClear(head, finished) {
+    head.dataset.finished = JSON.stringify(finished);
+    head.querySelector(".chat-pop-clear")?.remove();
+    if (finished.length) head.append(clearControl(finished.length));
   }
 
   // "Clear finished" behind an inline confirm; archive-finished then re-reads
@@ -808,8 +851,12 @@ export function openChat(el, computerName, child, opts = {}) {
       slot.replaceChildren(idle);
     };
     const run = () => {
+      if (!slot.isConnected) return;
       slot.replaceChildren(node("span", "chat-work-note", "Clearing\u2026"));
-      hookPost(computerName, "/v1/subagents/archive-finished", { target }).then(() => maybeFetchSubagents(true)).catch((err) => {
+      hookPost(computerName, "/v1/subagents/archive-finished", { target }).then(() => {
+        if (workPopover) workPopover.drawn = null; // redraw even when nothing was left to archive
+        maybeFetchSubagents(true);
+      }).catch((err) => {
         if (err && err.status === 404) { flagNewer(); return; }
         const reason = (err && err.body && err.body.error) || (err && err.message) || "the Hook refused it.";
         slot.replaceChildren(node("span", "chat-work-note danger", `Clear failed: ${reason}`), action("Clear finished", "chat-work-clear", showConfirm));
@@ -855,7 +902,10 @@ export function openChat(el, computerName, child, opts = {}) {
     const meta = [agentLabel(agent.provider), agent.branch, agent.computer && agent.computer.name].filter(Boolean).join(" \u00b7 ");
     if (meta) main.append(node("div", "chat-work-sub", meta));
     top.append(node("div", "chat-work-glyph", providerLetter(agent.provider)), main);
-    top.append(node("div", `chat-work-state ${workStateClass(agent)}`, `${workStateText(agent)}${workElapsed(agent)}`));
+    const stateText = () => `${workStateText(agent)}${workElapsed(agent)}`;
+    const state = node("div", `chat-work-state ${workStateClass(agent)}`, stateText());
+    if (workPopover?.el === pop) workPopover.times.push(() => { const text = stateText(); if (state.textContent !== text) state.textContent = text; });
+    top.append(state);
     top.addEventListener("click", () => drawWork(kind, pop, agent.id));
     row.append(top, sendBox(agent, (text, done) => sendToChild(agent, text, done)));
     return row;
@@ -1038,7 +1088,7 @@ export function openChat(el, computerName, child, opts = {}) {
     const SETTLE_MS = 5000;
     let backoff = 500, timer = null, ws = null, stopped = false, settle = null, live = false;
     const clearSettle = () => { if (settle) { clearTimeout(settle); settle = null; } };
-    const url = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/hosts/${encodeURIComponent(computerName)}${path}`;
+    const url = () => `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/hosts/${encodeURIComponent(computerName)}${path()}`;
     // Drop a socket: its handlers go first, so a late event from it cannot touch the current one.
     const detach = (sock) => {
       if (!sock) return;
@@ -1062,7 +1112,7 @@ export function openChat(el, computerName, child, opts = {}) {
       clearSettle();
       detach(ws);
       live = false;
-      const sock = new WebSocket(url);
+      const sock = new WebSocket(url());
       ws = sock;
       sock.onopen = () => {
         if (sock !== ws) return;
@@ -1099,14 +1149,17 @@ export function openChat(el, computerName, child, opts = {}) {
     };
   }
 
+  // A reconnect asks only for what came after the last line held, as the phone does. Without the cursor the
+  // Hook starts over with its opening page, and every older page (with the reader's place in it) is gone.
+  const resumeCursor = () => backlogLoaded && history.totalLines > 0 ? `&afterLine=${history.totalLines - 1}` : "";
   const linkStrip = createLinkStrip({ computer: computerName, onRetry: () => { transcriptSocket.retry(); statusSocket.retry(); } });
   linkStripHost.append(linkStrip.el);
   const linkWatch = createLinkWatch({ onView: (view) => linkStrip.update(view) });
-  const transcriptSocket = connectSocket(`/v1/transcripts?${qs}&sideAnswers=1&deliveries=1`, onTranscript, () => {
+  const transcriptSocket = connectSocket(() => `/v1/transcripts?${qs}&sideAnswers=1&deliveries=1${resumeCursor()}`, onTranscript, () => {
     preview = null;
     maybeFetchSubagents(true);
   }, { up: () => linkWatch.up("transcript"), down: () => linkWatch.down("transcript") });
-  const statusSocket = connectSocket(`/v1/status?${qs}`, onStatus, () => {
+  const statusSocket = connectSocket(() => `/v1/status?${qs}`, onStatus, () => {
     maybeFetchSubagents(true);
     maybeFetchSudo(true);
   }, { up: () => linkWatch.up("status"), down: () => linkWatch.down("status") });

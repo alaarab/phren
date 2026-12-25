@@ -21,14 +21,18 @@ export function createConductor({ root, state, receipts, open }) {
   }
 
   let conductorSig = "";
+  let starting = false;
+  let current = null; // the conductor's row as it is now, for Open
 
   function renderConductor() {
     const found = sessions(state.merged).find((row) => row.child.role === "conductor");
-    const online = (state.merged?.computers ?? []).map((c) => c.computer).join(",");
+    if (found) current = found;
+    const computers = (state.merged?.computers ?? []).map((c) => `${c.computer} ${c.state}`).join(",");
     const sig = found
-      ? `run:${found.computer}:${found.child.id}:${found.child.agentStatus}:${latestLine(found.computer)}`
-      : `none:${online}`;
-    if (sig === conductorSig) return;
+      ? `run:${JSON.stringify([found.computer, found.child.id, found.child.title, found.child.label, found.child.agentStatus, found.child.approvalPending, latestLine(found.computer)])}`
+      : `none:${computers}`;
+    // While a start is under way the card holds its progress line.
+    if (sig === conductorSig || (starting && !found)) return;
     conductorSig = sig;
     const host = root.querySelector("[data-conductor]");
 
@@ -48,7 +52,7 @@ export function createConductor({ root, state, receipts, open }) {
       card.append(el("div", `home-conductor-line${line ? "" : " muted"}`, line || "No dispatches yet."));
       const actions = el("div", "home-conductor-actions");
       const openBtn = el("button", "home-btn ghost", "Open");
-      openBtn.addEventListener("click", () => open(found.computer, found.child));
+      openBtn.addEventListener("click", () => open(current.computer, current.child));
       actions.append(openBtn);
       card.append(actions);
       host.replaceChildren(card);
@@ -59,17 +63,18 @@ export function createConductor({ root, state, receipts, open }) {
     const head = el("div", "home-conductor-head");
     head.append(el("span", "home-conductor-title", "Start a conductor"));
     card.append(head);
-    const computers = state.merged?.computers ?? [];
+    const chosen = host.querySelector(".home-select")?.value;
     const field = el("div", "home-field");
     field.append(el("span", "home-field-label", "On"));
     const select = el("select", "home-select");
-    for (const c of computers) {
+    for (const c of state.merged?.computers ?? []) {
       const option = el("option", null, c.state === "online" ? c.computer : `${c.computer} (${c.state})`);
       option.value = c.computer;
       option.disabled = c.state !== "online";
       select.append(option);
     }
-    const onlineFirst = computers.find((c) => c.state === "online");
+    const ready = (state.merged?.computers ?? []).filter((c) => c.state === "online");
+    const onlineFirst = ready.find((c) => c.computer === chosen) ?? ready[0];
     if (onlineFirst) select.value = onlineFirst.computer;
     const start = el("button", "home-btn", "Start");
     start.disabled = !onlineFirst;
@@ -83,6 +88,7 @@ export function createConductor({ root, state, receipts, open }) {
   async function startConductor(computer, button, note) {
     if (!computer) return;
     button.disabled = true;
+    starting = true;
     note.textContent = `Starting on ${computer}\u2026`;
     try {
       await hookPost(computer, "/v1/workspaces/launch", { role: "conductor", kind: "codex", label: "Conductor" });
@@ -90,6 +96,7 @@ export function createConductor({ root, state, receipts, open }) {
     } catch (err) {
       note.textContent = err?.status === 409 ? "A conductor is already running." : `Could not start: ${err?.message || err}`;
     } finally {
+      starting = false;
       button.disabled = false;
     }
   }

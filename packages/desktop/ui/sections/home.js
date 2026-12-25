@@ -213,14 +213,23 @@ export function mountHome(root, { openSession, openPulls } = {}) {
 
   function startPolling() {
     if (pollTimer !== null) return;
+    document.addEventListener("visibilitychange", onVisibility);
     polledFor = (state.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer).sort().join("\n");
-    const poll = () => { void pollReceipts().then((ok) => { if (ok && visible) markUpdated(); }); };
     poll();
-    pollTimer = setInterval(poll, RETURN_POLL_MS);
+    pollTimer = setInterval(() => { if (document.visibilityState !== "hidden") poll(); }, RETURN_POLL_MS);
+  }
+  let polledAt = 0;
+  function poll() {
+    polledAt = Date.now();
+    void pollReceipts().then((ok) => { if (ok && visible) markUpdated(); });
+  }
+  // Nothing is read while the window is hidden; coming back reads at once when a poll was missed.
+  function onVisibility() {
+    if (document.visibilityState !== "hidden" && Date.now() - polledAt >= RETURN_POLL_MS) poll();
   }
 
   function stopPolling() {
-    if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
+    if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; document.removeEventListener("visibilitychange", onVisibility); }
   }
 
   function render() {
@@ -239,18 +248,23 @@ export function mountHome(root, { openSession, openPulls } = {}) {
 
   // Poll when online computers change while visible; show() reads on every visit.
   let polledFor = "";
+  let left = false; // Home was open and is hidden now: frames only update `state`
   const unsubscribe = store.subscribe((value) => {
     state.merged = value;
+    // Until some computer has answered, an empty list means "not read yet", not "nothing".
+    if (state.reading !== false) state.reading = Boolean(value?.computers?.length) && value.computers.every((c) => c.state === "connecting" && !c.overview);
+    if (left) return; // drawn again by show()
     render();
     const online = (value?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer).sort().join("\n");
     if (visible && online && online !== polledFor) { polledFor = online; void pollReceipts(); pulls.update(); }
   });
-  const unsubscribeApprovals = approvals.subscribe(needs.render);
+  const unsubscribeApprovals = approvals.subscribe(() => { if (!left) needs.render(); });
 
   return {
     show() {
       if (visible) return;
       visible = true;
+      if (left) { left = false; render(); }
       startUpdatedTicks();
       startPolling();
       savedToday.show();
@@ -262,6 +276,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     },
     hide() {
       visible = false;
+      left = true;
       stopUpdatedTicks();
       stopPolling();
       savedToday.hide();

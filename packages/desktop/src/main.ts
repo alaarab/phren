@@ -44,6 +44,13 @@ function tokenFromFd(): string | undefined {
   return token;
 }
 
+/** The port the Electron shell had last time (see `preferPort`); nothing when absent or not a port. */
+function preferredPort(): number | undefined {
+  const port = Number(process.env.PHREN_DESKTOP_PREFER_PORT);
+  delete process.env.PHREN_DESKTOP_PREFER_PORT;
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : undefined;
+}
+
 /** Best-effort ControlMaster teardown for every remote computer, bounded by a
  * total budget so shutdown never hangs on a dead host. */
 function closeAllMasters(computers: Computer[], budgetMs: number): Promise<void> {
@@ -107,10 +114,11 @@ async function serve(): Promise<void> {
   delete process.env.PHREN_DESKTOP_TOKEN;
   delete process.env.PHREN_DESKTOP_TOKEN_FD;
 
+  const preferPort = preferredPort();
   const computers = await loadComputers();
   const hub = createOverviewHub(computers, hookWebSocket);
   hub.start();
-  const server = await startServer({ port, token, computers, hub, hookRequest, hookWebSocket, attachTerminal, attachShell });
+  const server = await startServer({ port, preferPort, token, computers, hub, hookRequest, hookWebSocket, attachTerminal, attachShell });
   process.stdout.write(`Phren desktop: ${server.url}\n`);
 
   // One array instance is shared with the server and the hub; reloads mutate it

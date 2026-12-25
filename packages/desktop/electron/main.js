@@ -10,13 +10,18 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runUpdateAction, startUpdates } from "./updates.js";
+import { readShellState, saveShellState } from "./shell-state.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const daemonPath = path.resolve(here, "../dist/src/main.js");
 const urlPattern = /^Phren desktop: (http:\/\/(?:localhost|127\.0\.0\.1):\d+\/\?token=[0-9a-f]+)$/;
 
+// How long a painted window waits for the UI to apply its theme before it is shown anyway.
+const THEME_WAIT_MS = 1500;
+
 let mainWindow = null;
+let reveal = null;
 let daemon = null;
 let daemonExited = false;
 let daemonStderr = "";
@@ -41,13 +46,15 @@ function errorPage(reason, detail) {
   return "data:text/html;charset=utf-8," + encodeURIComponent(html);
 }
 
+const shellStateFile = () => path.join(app.getPath("userData"), "shell-state.json");
+
 function baseWindowOptions() {
   return {
     width: 1440,
     height: 900,
     minWidth: 960,
     minHeight: 600,
-    backgroundColor: "#1E1E1E",
+    backgroundColor: readShellState(shellStateFile()).background ?? "#1E1E1E",
     show: false,
     title: "Phren",
     // The app has its own title bar. On a Mac the window buttons sit inside it; elsewhere the menu
@@ -58,8 +65,29 @@ function baseWindowOptions() {
   };
 }
 
-function showOnReady(win) {
-  win.once("ready-to-show", () => win.show());
+/** Show `win` once: when it has painted and, for the app's own page, applied
+ * its theme (`phren:background`), so it never opens in the default colours and
+ * then changes. An error page has no theme to wait for. */
+function showOnReady(win, { themed = false, maximized = false } = {}) {
+  let painted = false;
+  let themeApplied = !themed;
+  let shown = false;
+  let timer = null;
+  const show = () => {
+    clearTimeout(timer);
+    if (shown || win.isDestroyed()) return;
+    shown = true;
+    // Maximized just before it is shown, so it never appears at its smaller size first.
+    if (maximized) win.maximize();
+    win.show();
+  };
+  const settle = () => { if (painted && themeApplied) show(); };
+  win.once("ready-to-show", () => {
+    painted = true;
+    if (!themeApplied) timer = setTimeout(show, THEME_WAIT_MS);
+    settle();
+  });
+  reveal = () => { themeApplied = true; settle(); };
   // With the menu bar icon on, closing the window on a Mac hides it: the UI
   // keeps watching who needs you, and the icon or the Dock brings it back.
   win.on("close", (event) => {
@@ -134,11 +162,9 @@ function createWindow(url) {
     }
     return { action: "deny" };
   });
-  // Maximized again just before it is shown, so it never appears at its smaller size first.
-  if (placed.maximized) win.once("ready-to-show", () => win.maximize());
   trackWindowState(win, stateFile);
   win.loadURL(url);
-  return showOnReady(win);
+  return showOnReady(win, { themed: true, maximized: placed.maximized });
 }
 
 function createErrorWindow(reason, detail) {
@@ -201,6 +227,9 @@ function spawnDaemon(nodePath) {
         ...process.env,
         PATH: daemonPath_(nodePath),
         PHREN_DESKTOP_PORT: "0",
+        // The same port as last time when it is free: settings, drafts and open
+        // tabs are in localStorage, and another port is another, empty origin.
+        PHREN_DESKTOP_PREFER_PORT: String(readShellState(shellStateFile()).port ?? ""),
         // The token goes over fd 3 (pipe), never the environment, so a child
         // process cannot read it by dumping env.
         PHREN_DESKTOP_TOKEN_FD: "3",
@@ -285,6 +314,12 @@ function registerIpc() {
   ipcMain.on("phren:badge", (event, n) => {
     if (!fromMainWindow(event) || !Number.isInteger(n) || n < 0 || n > 999) return;
     app.setBadgeCount(n);
+  });
+  ipcMain.on("phren:background", (event, color) => {
+    if (!fromMainWindow(event) || typeof color !== "string" || !/^#[0-9a-f]{6}$/.test(color)) return;
+    mainWindow.setBackgroundColor(color);
+    saveShellState(shellStateFile(), { background: color });
+    reveal?.();
   });
   ipcMain.on("phren:notify", (event, payload) => {
     if (!fromMainWindow(event)) return;
@@ -431,15 +466,24 @@ function registerPermissions(port) {
   });
 }
 
-async function start() {
+/** The daemon starts beside Electron, not after it: neither needs the other. */
+async function startDaemon() {
   const nodePath = await findNode();
-  if (!nodePath) {
-    createErrorWindow("Node.js was not found. Install Node or set PHREN_NODE.", "");
-    return;
-  }
+  return { nodePath, url: nodePath ? await spawnDaemon(nodePath) : null };
+}
+
+async function start(starting) {
   try {
-    const url = await spawnDaemon(nodePath);
-    registerPermissions(new URL(url).port);
+    const { nodePath, url } = await starting;
+    if (!nodePath) {
+      createErrorWindow("Node.js was not found. Install Node or set PHREN_NODE.", "");
+      return;
+    }
+    if (daemonExited) throw new Error("The daemon stopped.");
+    const { port } = new URL(url);
+    registerPermissions(port);
+    // Kept when another program had it this time: the next launch asks for it again.
+    if (readShellState(shellStateFile()).port === null) saveShellState(shellStateFile(), { port: Number(port) });
     createWindow(url);
     startUpdates({
       app, dialog, shell,
@@ -472,6 +516,8 @@ async function start() {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  const starting = startDaemon();
+  starting.catch(() => {}); // start() reports it
   app.on("second-instance", showWindow);
   app.on("window-all-closed", () => app.quit());
   app.on("will-quit", () => globalShortcut.unregisterAll());
@@ -483,6 +529,6 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     buildMenu();
     registerIpc();
-    start();
+    start(starting);
   });
 }

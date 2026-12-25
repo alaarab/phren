@@ -7,7 +7,8 @@ const probe = vi.hoisted(() => ({ logs: "" }));
 vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(),
   execFile: Object.assign(() => {}, { [Symbol.for("nodejs.util.promisify.custom")]: async (_file: string, args: string[]) => ({ stdout: args.includes("-Fn") ? probe.logs : "" }) }),
 }));
-import { paneChatState, validateStartingTarget } from "./herdr.js";
+import { noteForeground } from "./pane-foreground.js";
+import { paneChatState, paneIdentity, validateStartingTarget } from "./herdr.js";
 import { paneRoute } from "./server-pane-routes.js";
 import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
 import type { Json, StartingTarget } from "./protocol.js";
@@ -47,6 +48,20 @@ it("keeps a startup token stable when helpers join its foreground process group"
   const target = await starting(); pids.push(9999);
   expect((await paneChatState("default", pane)).startingToken).toBe(target.startingToken);
   await expect(validateStartingTarget(target)).resolves.toMatchObject({ pane_id: target.pane });
+});
+
+it("rejects a replacement foreground process even when the snapshot still identifies the first session", async () => {
+  const target = await starting();
+  probe.logs = `n/rollout-test-${session}.jsonl\n`;
+  expect(await paneIdentity("default", pane, true)).toBe(session);
+  expect((await paneChatState("default", pane)).startingToken).toBe(target.startingToken);
+  noteForeground(pane, pids);
+  probe.logs = `n/rollout-test-${other}.jsonl\n`;
+  const reset = setTerminalProvider({ snapshot: async () => ({ panes: [pane] }),
+    processes: async () => ({ foregroundPids: [9999] }) } as unknown as TerminalProvider);
+  try {
+    await expect(validateStartingTarget(target)).rejects.toMatchObject({ status: 409 });
+  } finally { reset(); }
 });
 
 it.each(["process", "terminal", "pane", "agent", "conversation", "expired"])("rejects an old token after %s changes without typing", async change => {

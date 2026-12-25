@@ -120,7 +120,7 @@ export function wrapperCheck(tool: string, state: WrapperState): { name: string;
   }
 }
 
-function gitRemoteStatus(phrenPath: string, syncIntent?: "sync" | "local"): { ok: boolean; detail: string } {
+function gitRemoteStatus(phrenPath: string, syncIntent?: "sync" | "local", reachable = false): { ok: boolean; detail: string } {
   const auth = activeStoreAuthFailure(phrenPath);
   if (auth) return { ok: false, detail: storeAuthDoctorDetail(auth) };
   try {
@@ -157,6 +157,7 @@ function gitRemoteStatus(phrenPath: string, syncIntent?: "sync" | "local"): { ok
   }
 
   // Remote exists — verify it's reachable
+  if (reachable) return { ok: true, detail: `${remoteName}=${remote}` };
   try {
     execFileSync("git", ["-C", phrenPath, "ls-remote", "--exit-code", "--", remoteName], {
       env: nonInteractiveGitEnv(),
@@ -283,7 +284,8 @@ function pushSkillMirrorChecks(
   }
 }
 
-export async function runDoctor(phrenPath: string, fix: boolean = false, checkData: boolean = false, confirmStoreRemoval?: ConfirmStoreRemoval): Promise<DoctorResult> {
+export async function runDoctor(phrenPath: string, fix: boolean = false, checkData: boolean = false, confirmStoreRemoval?: ConfirmStoreRemoval,
+  known: { /** The caller has just fetched from the store's remote. */ remoteReachable?: boolean } = {}): Promise<DoctorResult> {
   // Import runLink lazily to avoid circular dependency at module load time
   const { runLink } = await import("./link.js");
   const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
@@ -304,7 +306,7 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   const prefs = readInstallPreferences(phrenPath);
   const managementPreset = getManagementPreset(phrenPath);
   const caps = resolveManagementCapabilities(phrenPath);
-  const gitRemote = gitRemoteStatus(phrenPath, prefs.syncIntent);
+  const gitRemote = gitRemoteStatus(phrenPath, prefs.syncIntent, known.remoteReachable);
   checks.push({
     name: "git-remote",
     ok: gitRemote.ok,
@@ -375,7 +377,9 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   });
 
   // Filesystem speed check
-  const fsBenchFile = path.join(phrenPath, ".fs-bench-tmp");
+  // In .runtime/: a file created in the store's root changes its mtime, and the next prompt re-globs the store.
+  const benchDir = path.join(phrenPath, ".runtime");
+  const fsBenchFile = path.join(fs.existsSync(benchDir) ? benchDir : phrenPath, ".fs-bench-tmp");
   let fsMs = 0;
   try {
     const t0 = Date.now();

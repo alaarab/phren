@@ -1,6 +1,6 @@
 import { dump, load } from "js-yaml";
 import { existsSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -239,6 +239,24 @@ describe("remote mirror", () => {
     const mirror = path.join(cacheDir, "B");
     expect(existsSync(path.join(mirror, "proj-a/review.md"))).toBe(false);
     expect(existsSync(path.join(mirror, "proj-c/truths.md"))).toBe(true);
+  });
+
+  it("drops cached versions no mirror holds, keeping a computer that is off and anything recent", async () => {
+    const cacheDir = path.join(dir, "cache"), blobs = path.join(cacheDir, "blobs");
+    const id = (text: string) => blobSha(Buffer.from(text));
+    const age = async (text: string, days: number) => { const at = new Date(Date.now() - days * 86_400_000); await utimes(path.join(blobs, id(text)), at, at); };
+    const current = "# proj-a Findings\n\n- one\n", off = "- the laptop's\n", old = "- an old version\n", recent = "- just fetched\n";
+    await mkdir(path.join(cacheDir, "Laptop", "proj-b"), { recursive: true });
+    await writeFile(path.join(cacheDir, "Laptop", "proj-b", "truths.md"), off);
+    await mkdir(blobs, { recursive: true });
+    for (const text of [current, off, old, recent]) { await writeFile(path.join(blobs, id(text)), text); await age(text, text === recent ? 0 : 3); }
+    const store = fakeStore({ "proj-a/FINDINGS.md": current });
+    const memory = service(store);
+    await memory.projects(B);
+    await vi.waitFor(() => expect(existsSync(path.join(blobs, id(old)))).toBe(false));
+    expect((await readdir(blobs)).sort()).toEqual([id(current), id(off), id(recent)].sort());
+    expect(store.calls.blob).toBe(0);
+    expect((await memory.findings(B, "proj-a")).items).toHaveLength(1);
   });
 
   it("approves a queue item and uploads each changed file with its old sha", async () => {

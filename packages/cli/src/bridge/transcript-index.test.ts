@@ -139,6 +139,18 @@ describe("transcript index rows", () => {
   beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), "phren-index-rows-")); });
   afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
+  it("returns the page without retaining it on the cached queue", async () => {
+    const target = path.join(root, "transcript.jsonl");
+    writeFileSync(target, "first\n");
+    let tail: Promise<unknown> | undefined;
+    const page = await withTranscriptIndex(target, async (_handle, index) => {
+      tail = index["tail"];
+      return "page";
+    });
+    expect(page).toBe("page");
+    await expect(tail).resolves.toBeUndefined();
+  });
+
   it("looks up an exact newest-first line range and numbers every line from zero", async () => {
     const target = path.join(root, "transcript.jsonl");
     writeFileSync(target, "first\nsecond\nthird\nfourth\n");

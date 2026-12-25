@@ -220,6 +220,27 @@ describe("session rows on a computer with background work and dispatched workers
       agentStatus: "waiting", statusSince: "2026-09-15T10:01:00.000Z" });
   });
 
+  it("replaces the Stop count when a slow lookup finds only finished helpers", async () => {
+    const snapshot = structuredClone(recorded);
+    const pane = objects(snapshot.panes).find(p => p.pane_id === "w1P:p2")!;
+    snapshot.panes = [pane];
+    snapshot.tabs = objects(snapshot.tabs).filter(tab => tab.tab_id === pane.tab_id);
+    await turn("w1P:p2", String(pane.terminal_id), [["UserPromptSubmit"], ["Stop", { background: 2 }]]);
+    vi.spyOn(transcripts, "childAgentTree").mockImplementation(async () => {
+      // Later than effectivePaneEvidence's 100 ms, inside the overview budget.
+      await new Promise<void>(resolve => setTimeout(resolve, 300));
+      return (["completed", "failed"] as const).map((state, i) => ({
+        id: String(i).repeat(32), path: "Review", callId: String(i), provider: "claude" as const,
+        state, children: [],
+      }));
+    });
+    const answer = await read(snapshot);
+    const row = tabOf(answer, "w1P:p2", snapshot);
+    expect(row).toMatchObject({ agentStatus: "done", runningChildren: 0, childProviders: [] });
+    expect(row).not.toHaveProperty("backgroundTasks");
+    expect(answer.working).toBe(0);
+  });
+
   it("does not keep a session working for shells left over from earlier exchanges", async () => {
     // plugin-builder on the Mini, 2026-09-29: 6 shells running, the turn done, nobody waiting.
     const snapshot = structuredClone(recorded);

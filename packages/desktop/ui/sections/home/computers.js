@@ -1,4 +1,5 @@
 import { el } from "../../dom.js";
+import { setText } from "./rows.js";
 import { hookDrift, hookVersion, updateCommand } from "../../shell/hook-drift.js";
 import { renderJobs } from "./jobs.js";
 function gb(bytes) {
@@ -36,26 +37,33 @@ export function createComputers({ state, open, block }) {
     const resourceMeta = el("span", "home-computer-resources");
     meta.append(resourceMeta);
     const load = el("div", "home-load");
+    // One bar for the row's life, so a new reading slides from the last one.
+    const bar = el("div", "home-load-bar");
+    const fillEl = el("span", "home-load-fill");
+    bar.append(fillEl);
     row.append(meta, load);
+    let drawn = "";
     function updateResources(r) {
       const details = [];
       if (r && c.state === "online") {
         const jobs = Array.isArray(r.heavy) ? r.heavy.length : 0;
-        details.push(el("span", "home-age", jobs ? `${jobs} heavy` : "no heavy jobs"));
-        if (r.disk) details.push(el("span", "home-age", `${gb(r.disk.freeBytes)} free`));
-      } else if (c.state === "online") details.push(el("span", "home-age", "no resources"));
-      resourceMeta.replaceChildren(...details);
-      const bar = el("div", "home-load-bar");
-      const fillEl = el("span", "home-load-fill");
+        details.push(jobs ? `${jobs} heavy` : "no heavy jobs");
+        if (r.disk) details.push(`${gb(r.disk.freeBytes)} free`);
+      } else if (c.state === "online") details.push("no resources");
       const cores = r?.cpu?.cores ? Number(r.cpu.cores) : 0;
       const load1 = r?.cpu?.load1 !== undefined ? Number(r.cpu.load1) : 0;
       const fraction = cores > 0 ? Math.min(1, Math.max(0, load1 / cores)) : 0;
-      fillEl.style.width = `${Math.round(fraction * 100)}%`;
-      if (r?.level === "stressed") fillEl.classList.add("stressed");
-      else if (r?.level === "busy") fillEl.classList.add("busy");
-      bar.append(fillEl);
-      load.replaceChildren(bar);
-      if (r && cores > 0) load.append(el("span", "home-load-text", `load ${load1.toFixed(1)} / ${cores} cores`));
+      const width = `${Math.round(fraction * 100)}%`;
+      const level = r?.level === "stressed" || r?.level === "busy" ? ` ${r.level}` : "";
+      const text = r && cores > 0 ? `load ${load1.toFixed(1)} / ${cores} cores` : "";
+      const sig = JSON.stringify([details, width, level, text]);
+      if (sig === drawn) return;
+      drawn = sig;
+      resourceMeta.replaceChildren(...details.map((detail) => el("span", "home-age", detail)));
+      fillEl.className = `home-load-fill${level}`;
+      fillEl.style.width = width;
+      if (!load.children.length) load.append(bar, el("span", "home-load-text"));
+      setText(load.children[1], text);
     }
     return { row, updateResources };
   }
@@ -67,7 +75,7 @@ export function createComputers({ state, open, block }) {
     const drift = hookDrift(computers);
     const scope = block("computers");
     const list = scope.querySelector(".home-list");
-    scope.querySelector(".count").textContent = computers.length ? String(computers.length) : "";
+    setText(scope.querySelector(".count"), computers.length ? String(computers.length) : "");
     const rows = computers.map((c) => {
       let record = computerRows.get(c.computer);
       if (!record) {

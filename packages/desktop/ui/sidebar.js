@@ -1,6 +1,8 @@
 import { toast } from "./chat/talk.js";
 import { waitBadge } from "./chat/wait-clock.js";
-import { el as h, el } from "./dom.js";
+import { el, placeChildren } from "./dom.js";
+import { sessionBinding, sameBinding } from "./shell/session-binding.js";
+import { approvals } from "./shell/approvals.js";
 import { handoffRow } from "./shell/handoff.js";
 import { renderHandoffRow } from "./shell/handoff-view.js";
 // Sessions sidebar: the phone's Live sessions list at desktop density.
@@ -12,7 +14,7 @@ import { openSwitchAccountSheet } from "./shell/switch-account.js";
 import { showSection } from "./shell/sections.js";
 import { prefetchTranscript, cancelPrefetch } from "./shell/transcript-prefetch.js";
 import { carriesFiles, createRowDrop, leftRow } from "./shell/row-drop.js";
-import { hookPost, targetQuery } from "./api.js";
+import { hookPost } from "./api.js";
 import { age } from "./time.js";
 import { snoozes } from "./shell/snooze.js";
 import { muted } from "./shell/muted.js";
@@ -22,12 +24,7 @@ import { filterSessionRows, filterWords } from "./shell/sidebar-filter.js";
 import { filterButtonLabel } from "./keys.js";
 import { store, projectOf, sessions, sessionKind as kindOf } from "./shell/store.js";
 import { countOf } from "./text.js";
-
-// answerApproval is written in a parallel change under ui/chat/. Import it
-// lazily so a missing module never takes the whole sidebar down; the fallback
-// posts the same answer the contract documents.
-let answerApproval;
-import("./chat/answers.js").then((m) => { answerApproval = m.answerApproval; }).catch(() => {});
+import { isShown } from "./shown.js";
 
 const GROUP_KEY = "phren.desktop.sidebar.group";
 const PULL_TTL_MS = 60_000;
@@ -174,7 +171,6 @@ function stateOf(el) {
       el, mode: readMode(), rows: readRows(), pinned: [], seen: {},
       merged: null, handlers: {}, filter: "", rowsListener: null, rowDrop: createRowDrop(),
       nodes: new Map(), prCache: new Map(), prInflight: new Set(),
-      approvals: new Map(), approvalSockets: new Map(),
     };
   }
   return el.__sb;
@@ -307,22 +303,18 @@ function nodeFor(sb, desc) {
   return node;
 }
 
+/** Match the list to `desired`; returns whether any row was added, moved or removed. */
 function reconcile(sb, container, desired) {
-  for (let i = 0; i < desired.length; i++) {
-    const desc = desired[i];
+  const nodes = desired.map((desc) => {
     const node = nodeFor(sb, desc);
     updateNode(sb, node, desc);
-    const at = container.children[i];
-    if (at !== node) container.insertBefore(node, at || null);
-  }
-  while (container.children.length > desired.length) container.lastChild.remove();
+    return node;
+  });
+  const changed = placeChildren(container, nodes);
   const keep = new Set(desired.map((d) => d.id));
-  for (const [id, node] of sb.nodes) {
-    if (keep.has(id)) continue;
-    node.remove();
-    sb.nodes.delete(id);
-  }
+  for (const id of sb.nodes.keys()) if (!keep.has(id)) sb.nodes.delete(id);
   sb.rowDrop.sweep();
+  return changed;
 }
 
 function makeNode(sb, desc) {
@@ -350,6 +342,7 @@ function makeNode(sb, desc) {
     const node = el("div", "sb-computer-row sb-add");
     node.setAttribute("role", "button");
     node.tabIndex = 0;
+    node.title = "Add computer";
     node.append(el("span", "sb-dot"), el("span", "sb-cname", "Add computer"));
     const open = () => {
       showSection("settings");
@@ -368,7 +361,7 @@ function makeNode(sb, desc) {
     });
     return node;
   }
-  return makeRow(sb, desc);
+  return makeRow(sb);
 }
 
 function updateNode(sb, node, desc) {
@@ -399,8 +392,6 @@ function updateComputer(node, desc) {
   const co = desc.co;
   const mux = co.overview?.mux;
   node.__co = co;
-  node.tabIndex = mux ? 0 : -1;
-  node.setAttribute("role", mux ? "button" : "listitem");
   const count = desc.sessions.length;
   let state = count ? countOf(count, "session") : "No sessions";
   if (co.state === "connecting") state = "Connecting\u2026";
@@ -411,9 +402,12 @@ function updateComputer(node, desc) {
   // A diverged or long-unsynced store on that computer (the Hook's storeWarnings).
   const warnings = co.state === "online" && Array.isArray(co.overview?.storeWarnings) ? co.overview.storeWarnings : [];
   if (warnings.length) state = "Store out of sync";
-  const sig = [co.computer, co.state, state, warnings.join("\n")].join("|");
+  const sig = [co.computer, co.state, state, warnings.join("\n"), Boolean(mux), hostColor(co.computer)].join("|");
   if (node.__sig === sig) return;
   node.__sig = sig;
+  node.title = co.computer;
+  node.tabIndex = mux ? 0 : -1;
+  node.setAttribute("role", mux ? "button" : "listitem");
   node.children[0].className = "sb-dot " + co.state;
   const name = node.children[1];
   name.textContent = co.computer;
@@ -434,7 +428,7 @@ function openRow(sb, node) {
   requestRender(sb);
 }
 
-function makeRow(sb, desc) {
+function makeRow(sb) {
   const node = el("div", "sb-row");
   node.setAttribute("role", "button");
   node.tabIndex = 0;
@@ -473,18 +467,24 @@ function makeRow(sb, desc) {
     sb.handlers.onDropFiles?.(row.computer, row.child, files);
     requestRender(sb);
   });
+  // These stay for the row's life and read the row as it is now, so an update
+  // never closes an open menu, drops a half-typed name or swallows a click.
+  node.__term = rowTerminal(sb, node);
+  node.__actions = rowActions(node);
+  node.__menu = rowMenu(sb, node);
   return node;
 }
 
+const NO_HANDOFF = { dimmed: false, subtitle: "", tags: [] };
 function rowHandoff(sb, desc) {
+  if (!desc.child.handedOffTo && !desc.child.handedOffFrom) return NO_HANDOFF;
   return desc.handoff ??= handoffRow(desc.child, sessions(sb.merged, { includeOffline: true }).filter((row) => row.computer === desc.computer));
 }
 
 function rowSig(sb, desc) {
   const c = desc.child;
-  const approval = sb.approvals.get(keyOf(desc.computer, c));
-  return [desc.computer, c.id, kindOf(c), c.title, c.cwd, c.branch, c.lastChangedAt, c.statusSince, c.lastReply ?? "", c.stalled ? c.stalledSince : "", c.backgroundTasks ?? "",
-    JSON.stringify(rowHandoff(sb, desc)), c.approvalPending === true, desc.pr, approval?.actionId || "", sb.rows,
+  return [hostColor(desc.computer), c.label, c.target.source, desc.computer, c.id, kindOf(c), c.title, c.cwd, c.branch, c.lastChangedAt, c.statusSince, c.lastReply ?? "", c.stalled ? c.stalledSince : "", c.backgroundTasks ?? "",
+    JSON.stringify(rowHandoff(sb, desc)), c.approvalPending === true, desc.pr, sb.rows,
     isPinned(sb, desc.computer, c) ? "p" : "",
     isUnread(sb, desc.computer, c, kindOf(c)) ? "u" : "",
     snoozes.until({ key: keyOf(desc.computer, c), child: c }) ?? "",
@@ -519,13 +519,36 @@ function draftMark(sb, computer, child) {
 }
 
 function updateRow(sb, node, desc) {
-  node.dataset.session = keyOf(desc.computer, desc.child);
+  const key = keyOf(desc.computer, desc.child);
+  if (node.dataset.session !== key) node.dataset.session = key;
   node.__row = { computer: desc.computer, child: desc.child };
+  syncActions(sb, node);
+  syncMenu(sb, node);
   const sig = rowSig(sb, desc);
-  if (node.__sig === sig && node.firstChild) return;
+  if (node.__sig === sig) { tickAge(node); return; }
   node.__sig = sig;
+  node.title = desc.child.title || basename(desc.child.cwd) || desc.child.label || "";
   node.classList.toggle("handed-off", rowHandoff(sb, desc).dimmed);
-  node.replaceChildren(...rowContent(sb, node, desc));
+  placeChildren(node, [...rowContent(sb, node, desc), node.__term, node.__actions, node.__menu]);
+}
+
+/** The row's age or "stalled 7m", which move on their own: only the text changes. */
+function ageMark(node, className, text) {
+  const mark = el("span", className, text(node.__row.child));
+  node.__age = { mark, text };
+  return mark;
+}
+function tickAge(node) {
+  if (!node.__age) return;
+  const { mark, text } = node.__age;
+  const now = text(node.__row.child);
+  if (mark.textContent !== now) mark.textContent = now;
+}
+
+/** `make()`'s node, kept while `key` is unchanged so its spinner never starts over. */
+function keptMark(node, key, make) {
+  if (node.__mark?.key !== key) node.__mark = { key, mark: make() };
+  return node.__mark.mark;
 }
 
 function rowContent(sb, node, desc) {
@@ -535,11 +558,14 @@ function rowContent(sb, node, desc) {
   const kind = kindOf(child);
   const unread = isUnread(sb, computer, child, kind);
   const out = [];
+  node.__age = null;
   if (kind === "needs" || kind === "working") out.push(el("span", "sb-bar " + kind));
 
-  const ring = el("span", "sb-ring " + kind);
-  ring.append(glyph(child.target.source), el("span", "sb-badge " + kind, BADGE[kind] || ""));
-  out.push(ring);
+  out.push(keptMark(node, `ring|${kind}|${child.target.source}`, () => {
+    const ring = el("span", "sb-ring " + kind);
+    ring.append(glyph(child.target.source), el("span", "sb-badge " + kind, BADGE[kind] || ""));
+    return ring;
+  }));
 
   const main = el("span", "sb-main");
   const top = el("span", "sb-line");
@@ -548,7 +574,9 @@ function rowContent(sb, node, desc) {
   chip.style.setProperty("--host-color", hostColor(computer));
   const stalled = stalledMinutes(child);
   const waiting = kind === "needs" ? waitBadge(el("span", "sb-age"), child.statusSince) : null;
-  top.append(chip, waiting || (stalled !== null ? el("span", "sb-stalled", stallLabel(stalled)) : el("span", "sb-age", age(child.lastChangedAt))));
+  top.append(chip, waiting || (stalled !== null
+    ? ageMark(node, "sb-stalled", (c) => stallLabel(stalledMinutes(c) ?? stalled))
+    : ageMark(node, "sb-age", (c) => age(c.lastChangedAt))));
   if (unread) top.append(el("span", "sb-unread"));
   const snooze = snoozeMark(desc);
   if (snooze) top.append(snooze);
@@ -578,17 +606,6 @@ function rowContent(sb, node, desc) {
     main.append(reply);
   }
   out.push(main);
-
-  // Hidden terminal trigger: keys.js's 't' clicks `.sb-term`.
-  const term = el("span", "sb-term");
-  term.setAttribute("role", "button");
-  term.tabIndex = 0;
-  const openTerm = (event) => { event.stopPropagation(); sb.handlers.onOpenTerminal?.(computer, child.target.server); };
-  term.addEventListener("click", openTerm);
-  term.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openTerm(event); } });
-  out.push(term);
-
-  out.push(rowActions(sb, node, desc), rowMenu(sb, desc));
   return out;
 }
 
@@ -598,6 +615,7 @@ function compactRowContent(sb, node, desc) {
   const kind = kindOf(child);
   const unread = isUnread(sb, computer, child, kind);
   const out = [];
+  node.__age = null;
   // Hidden bars keep keys.js's needs/working queries working in compact mode.
   if (kind === "needs" || kind === "working") out.push(el("span", "sb-bar " + kind));
 
@@ -616,40 +634,31 @@ function compactRowContent(sb, node, desc) {
     out.push(handoffs);
   }
   if (kind === "needs") { const wait = waitBadge(el("span", "sb-cage"), child.statusSince); if (wait) out.push(wait); }
-  if (kind === "working") out.push(el("span", "sb-cspin"));
+  if (kind === "working") out.push(keptMark(node, "spin", () => el("span", "sb-cspin")));
   else if (["needs", "error", "unknown"].includes(kind)) out.push(el("span", "sb-cmark " + kind, BADGE[kind]));
-  else out.push(el("span", "sb-cage", age(child.lastChangedAt, "")));
+  else out.push(ageMark(node, "sb-cage", (c) => age(c.lastChangedAt, "")));
   if (unread) out.push(el("span", "sb-unread"));
   const snooze = snoozeMark(desc);
   if (snooze) out.push(snooze);
   if (muted.has(keyOf(computer, child))) out.push(mutedMark("sb-muted"));
   const draft = draftMark(sb, computer, child);
   if (draft) out.push(draft);
-
-  // Hidden terminal trigger: keys.js's 't' clicks `.sb-term`.
-  const term = el("span", "sb-term");
-  term.setAttribute("role", "button");
-  term.tabIndex = 0;
-  const openTerm = (event) => { event.stopPropagation(); sb.handlers.onOpenTerminal?.(computer, child.target.server); };
-  term.addEventListener("click", openTerm);
-  term.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openTerm(event); } });
-  out.push(term);
-
-  out.push(rowActions(sb, node, desc), rowMenu(sb, desc));
   return out;
 }
 
-function rowActions(sb, node, desc) {
+/** Hidden terminal trigger: keys.js's 't' clicks `.sb-term`. */
+function rowTerminal(sb, node) {
+  const term = el("span", "sb-term");
+  term.setAttribute("role", "button");
+  term.tabIndex = 0;
+  const openTerm = (event) => { event.stopPropagation(); sb.handlers.onOpenTerminal?.(node.__row.computer, node.__row.child.target.server); };
+  term.addEventListener("click", openTerm);
+  term.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openTerm(event); } });
+  return term;
+}
+
+function rowActions(node) {
   const actions = el("span", "sb-actions");
-  const key = keyOf(desc.computer, desc.child);
-  if (kindOf(desc.child) === "needs" && desc.child.approvalPending === true && sb.approvals.get(key)?.actionId) {
-    const approve = el("button", "sb-act approve", "Approve");
-    const deny = el("button", "sb-act deny", "Deny");
-    approve.type = deny.type = "button";
-    approve.addEventListener("click", (event) => { event.stopPropagation(); decide(sb, desc, "approve"); });
-    deny.addEventListener("click", (event) => { event.stopPropagation(); decide(sb, desc, "deny"); });
-    actions.append(approve, deny);
-  }
   const more = el("button", "sb-act sb-more", "\u22EF");
   more.type = "button";
   more.title = "Session actions";
@@ -659,17 +668,42 @@ function rowActions(sb, node, desc) {
   return actions;
 }
 
-function rowMenu(sb, desc) {
-  const menu = el("div", "sb-menu");
-  const openTerminal = el("button", null, "Open terminal");
-  openTerminal.type = "button";
-  openTerminal.addEventListener("click", (event) => {
-    event.stopPropagation();
-    hideMenus();
-    sb.handlers.onOpenTerminal?.(desc.computer, desc.child.target.server);
+/** Approve and Deny in front of the row's actions while its approval is pending, one pair per approval. */
+function syncActions(sb, node) {
+  const { computer, child } = node.__row;
+  const approval = kindOf(child) === "needs" && child.approvalPending === true ? approvals.approval(keyOf(computer, child)) : null;
+  const id = approval?.actionId ?? "";
+  if ((node.__actionId ?? "") === id) return;
+  node.__actionId = id;
+  for (const old of node.__actions.querySelectorAll(".approve, .deny")) old.remove();
+  if (!id) return;
+  const buttons = [["approve", "Approve"], ["deny", "Deny"]].map(([decision, text]) => {
+    const button = el("button", `sb-act ${decision}`, text);
+    button.type = "button";
+    button.title = `${text}: ${approval.summary}`; // the row itself does not say what is asked
+    button.addEventListener("click", async (event) => {
+      event.stopPropagation();
+      for (const b of buttons) b.disabled = true;
+      // Refused when another approval replaced the one these buttons were drawn for.
+      const row = node.__row;
+      if (!await approvals.answerKey(keyOf(row.computer, row.child), decision, undefined, id)) for (const b of buttons) b.disabled = false;
+    });
+    return button;
   });
-  const rename = el("button", null, "Rename");
-  rename.type = "button";
+  node.__actions.prepend(...buttons);
+}
+
+function rowMenu(sb, node) {
+  const menu = el("div", "sb-menu");
+  const item = (run) => {
+    const button = el("button");
+    button.type = "button";
+    button.addEventListener("click", (event) => { event.stopPropagation(); run(node.__row); });
+    return button;
+  };
+  const openTerminal = item((row) => { hideMenus(); sb.handlers.onOpenTerminal?.(row.computer, row.child.target.server); });
+  openTerminal.textContent = "Open terminal";
+  let expected;
   const input = el("input", "sb-rename");
   input.type = "text";
   input.placeholder = "Session name";
@@ -678,51 +712,64 @@ function rowMenu(sb, desc) {
   input.addEventListener("click", (event) => event.stopPropagation());
   input.addEventListener("keydown", (event) => {
     event.stopPropagation();
-    if (event.key === "Enter") submitRename(sb, desc, input.value);
-    else if (event.key === "Escape") { input.hidden = true; input.blur(); }
+    if (event.key === "Enter") {
+      input.hidden = true;
+      if (!sameBinding(expected, sessionBinding(node.__row.child))) {
+        hideMenus();
+        toast("That session has changed. Rename cancelled.", { tone: "danger" });
+        return;
+      }
+      submitRename(node.__row, input.value);
+    } else if (event.key === "Escape") { input.hidden = true; input.blur(); }
   });
-  rename.addEventListener("click", (event) => {
-    event.stopPropagation();
+  const rename = item((row) => {
+    expected = sessionBinding(row.child);
     input.hidden = false;
-    input.value = desc.child.title || "";
+    input.value = row.child.title || "";
     input.focus();
     input.select();
   });
-  const pinned = isPinned(sb, desc.computer, desc.child);
-  const pin = el("button", null, pinned ? "Unpin" : "Pin");
-  pin.type = "button";
-  pin.addEventListener("click", (event) => {
-    event.stopPropagation();
+  rename.textContent = "Rename";
+  const pin = item((row) => {
     hideMenus();
-    void togglePin(sb, desc).then(() => requestRender(sb), () => toast("Could not update pin", { tone: "danger" }));
+    void togglePin(sb, row).then(() => requestRender(sb), () => toast("Could not update pin", { tone: "danger" }));
   });
   // A Claude chat switches account (other agents and computers are behind it,
   // in the sheet); any other chat continues in another harness (Hook sessionMove).
-  const claude = (desc.child.target?.source ?? desc.child.agent) === "claude";
-  const move = el("button", null, claude ? "Switch account…" : "Continue in…");
-  move.type = "button";
-  move.addEventListener("click", (event) => {
-    event.stopPropagation();
+  const move = item((row) => {
     hideMenus();
-    void (claude ? openSwitchAccountSheet : openMoveSheet)({ computer: desc.computer, child: desc.child });
+    void (isClaude(row.child) ? openSwitchAccountSheet : openMoveSheet)({ computer: row.computer, child: row.child });
   });
-  menu.append(openTerminal, pin, rename, move);
-  const { completion, seenCompletion, target } = desc.child;
-  if (completion?.id && target?.server && target?.pane) {
+  const mark = item(({ computer, child: { completion, seenCompletion, target } }) => {
+    hideMenus();
     const unread = completion.id === seenCompletion;
-    const mark = el("button", null, unread ? "Mark unread" : "Mark seen");
-    mark.type = "button";
-    mark.addEventListener("click", (event) => {
-      event.stopPropagation();
-      hideMenus();
-      void hookPost(desc.computer, "/v1/sessions/seen", {
-        server: target.server, pane: target.pane, completion: completion.id, ...(unread ? { unread: true } : {}),
-      }).catch(() => toast("Could not update reply status", { tone: "danger" }));
-    });
-    menu.append(mark);
-  }
-  menu.append(input);
+    void hookPost(computer, "/v1/sessions/seen", {
+      server: target.server, pane: target.pane, completion: completion.id, ...(unread ? { unread: true } : {}),
+    }).catch(() => toast("Could not update reply status", { tone: "danger" }));
+  });
+  menu.append(openTerminal, pin, rename, move, input);
+  Object.assign(menu, { __pin: pin, __move: move, __mark: mark, __input: input });
   return menu;
+}
+
+const isClaude = (child) => (child.target?.source ?? child.agent) === "claude";
+
+/** The menu's wording for the row as it is now; the menu itself, open or not, stays. */
+function syncMenu(sb, node) {
+  const menu = node.__menu;
+  const { computer, child } = node.__row;
+  const { completion, seenCompletion, target } = child;
+  const pin = isPinned(sb, computer, child) ? "Unpin" : "Pin";
+  const move = isClaude(child) ? "Switch account…" : "Continue in…";
+  const mark = completion?.id && target?.server && target?.pane ? (completion.id === seenCompletion ? "Mark unread" : "Mark seen") : "";
+  const sig = [pin, move, mark].join("|");
+  if (menu.__sig === sig) return;
+  menu.__sig = sig;
+  menu.__pin.textContent = pin;
+  menu.__move.textContent = move;
+  menu.__mark.textContent = mark;
+  if (mark) { if (!menu.__mark.isConnected || menu.__mark.parentNode !== menu) menu.insertBefore(menu.__mark, menu.__input); }
+  else menu.__mark.remove();
 }
 
 function hideMenus() { for (const menu of document.querySelectorAll(".sb-menu.on")) menu.classList.remove("on"); }
@@ -730,23 +777,13 @@ function showMenu(node) {
   const menu = node.querySelector(".sb-menu");
   const wasOpen = Boolean(menu?.classList.contains("on"));
   hideMenus();
-  if (menu && !wasOpen) menu.classList.add("on");
+  if (!menu || wasOpen) return;
+  menu.__input.hidden = true; // a rename left open last time
+  menu.classList.add("on");
 }
 document.addEventListener("click", () => hideMenus());
 
-async function decide(sb, desc, decision) {
-  const key = keyOf(desc.computer, desc.child);
-  const info = sb.approvals.get(key);
-  if (!info?.actionId) return;
-  try {
-    if (answerApproval) await answerApproval(desc.computer, desc.child.target, { actionId: info.actionId, decision, scope: "once" });
-    else await hookPost(desc.computer, "/v1/approvals/answer", { target: desc.child.target, actionId: info.actionId, decision });
-  } catch { /* the next overview frame settles it */ }
-  sb.approvals.delete(key);
-  requestRender(sb);
-}
-
-async function submitRename(sb, desc, title) {
+async function submitRename(desc, title) {
   hideMenus();
   const value = String(title || "").trim();
   if (!value) return;
@@ -760,51 +797,21 @@ async function submitRename(sb, desc, title) {
 }
 
 // ---------------------------------------------------------------- live bits
-function statusUrl(computer, target) {
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}/hosts/${encodeURIComponent(computer)}/v1/status?${targetQuery(target)}`;
-}
-
-function syncApprovals(sb, merged) {
-  const pending = new Map();
-  for (const row of sessions(merged)) {
-    if (row.child.approvalPending === true) pending.set(keyOf(row.computer, row.child), row);
-  }
-  for (const [key, socket] of sb.approvalSockets) {
-    if (pending.has(key)) continue;
-    try { socket.close(); } catch { /* already closing */ }
-    sb.approvalSockets.delete(key);
-    sb.approvals.delete(key);
-  }
-  for (const [key, row] of pending) {
-    if (sb.approvalSockets.has(key)) continue;
-    const socket = new WebSocket(statusUrl(row.computer, row.child.target));
-    socket.addEventListener("message", (event) => {
-      let frame;
-      try { frame = JSON.parse(event.data); } catch { return; }
-      if (!frame || frame.type !== "agentStatus") return;
-      const before = sb.approvals.get(key)?.actionId || null;
-      const approval = frame.pendingApproval;
-      if (approval && approval.actionId) sb.approvals.set(key, approval);
-      else sb.approvals.delete(key);
-      if ((sb.approvals.get(key)?.actionId || null) !== before) requestRender(sb);
-    });
-    sb.approvalSockets.set(key, socket);
-  }
-}
-
 function syncPulls(sb, merged) {
-  const rows = sessions(merged, { includeOffline: true });
+  let rows, shown;
   for (const co of merged?.computers || []) {
     if (co.state !== "online" || sb.prInflight.has(co.computer)) continue;
     const cached = sb.prCache.get(co.computer);
     if (cached && Date.now() - cached.at < PULL_TTL_MS) continue;
+    // The first read runs ahead of the first visit; after that only while the rows are on screen (Agents reads again when opened).
+    if (cached && !(shown ??= document.visibilityState !== "hidden" && isShown(sb.el))) continue;
+    rows ??= sessions(merged, { includeOffline: true });
     const row = rows.find((r) => r.computer === co.computer);
     if (!row) continue;
     sb.prInflight.add(co.computer);
     hookPost(co.computer, "/v1/git/pulls", { target: row.child.target })
       .then((res) => { sb.prCache.set(co.computer, { at: Date.now(), pulls: res && Array.isArray(res.pulls) ? res.pulls : [] }); requestRender(sb); })
-      .catch(() => { sb.prCache.set(co.computer, { at: Date.now(), pulls: [] }); })
+      .catch(() => { sb.prCache.set(co.computer, { at: Date.now(), pulls: cached?.pulls ?? [] }); }) // keep the numbers it knew
       .finally(() => sb.prInflight.delete(co.computer));
   }
 }
@@ -841,6 +848,7 @@ function syncStripFilter(sb) {
   const button = sb.el.querySelector(":scope > .sb-strip-filter");
   if (!button) return;
   const active = filterWords(sb.filter).length > 0;
+  if (button.getAttribute("aria-pressed") === String(active)) return;
   button.classList.toggle("active", active);
   button.setAttribute("aria-pressed", String(active));
 }
@@ -882,13 +890,14 @@ export function renderSidebar(element, merged, handlers = {}) {
   sb.pinned = readPinned();
   sb.seen = readSeen();
   sb.drafted = draftedRows(merged);
-  element.classList.add("sb-root");
+  if (!element.classList.contains("sb-root")) element.classList.add("sb-root");
   element.classList.toggle("rows-compact", sb.rows === "compact");
   if (!sb.rowsListener) {
     sb.rowsListener = () => { sb.rows = readRows(); requestRender(sb); };
     document.addEventListener("phren:sidebar-rows", sb.rowsListener);
   }
 
+  if (!sb.approvalsListener) sb.approvalsListener = approvals.subscribe(() => requestRender(sb));
   if (!sb.draftsListener) sb.draftsListener = drafts.subscribe(() => { sb.drafted = draftedRows(sb.merged); requestRender(sb); });
 
   if (!element.querySelector(":scope > .sb-filter")) element.append(filterBox(sb));
@@ -912,11 +921,10 @@ export function renderSidebar(element, merged, handlers = {}) {
   let scroller = element.querySelector(":scope > .sb-scroll");
   if (!scroller) { scroller = el("div", "sb-scroll"); element.append(scroller); }
 
+  const model = buildModel(sb);
   const previousScroll = scroller.scrollTop;
-  reconcile(sb, scroller, buildModel(sb));
-  scroller.scrollTop = previousScroll;
+  if (reconcile(sb, scroller, model)) scroller.scrollTop = previousScroll;
 
-  syncApprovals(sb, merged);
   syncPulls(sb, merged);
 }
 

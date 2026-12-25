@@ -18,8 +18,11 @@ import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { hostname, tmpdir, userInfo } from "node:os";
 import path from "node:path";
+import { pasteShown } from "./claude-composer.js";
 import { BridgeError, objects, serverName, type Json } from "./protocol.js";
 import { harnessStatus } from "./harness-status.js";
+import { noteForeground } from "./pane-foreground.js";
+import { sharedReads } from "./shared-reads.js";
 import { dialogStatus, notePaneStatus, paneStatus, startupStatus } from "./pane-status.js";
 import { plainTitle } from "./session-activity.js";
 import type { TerminalPane, TerminalProvider } from "./terminal.js";
@@ -278,8 +281,12 @@ export function parsePanes(text: string): Row[] {
   });
 }
 
+/** Both answer for every pane, so panes asked about together share them. */
+const readPanes = sharedReads(async server => parsePanes(await tmux(server, ["list-panes", "-a", "-F", FORMAT])));
+const readProcesses = sharedReads(async () => parseProcesses(await deps.processes()));
+
 async function listRows(server: string): Promise<Row[]> {
-  try { return parsePanes(await tmux(server, ["list-panes", "-a", "-F", FORMAT])); }
+  try { return await readPanes(server); }
   catch (error) {
     // The hidden server starts with the first launch; until then it has no panes.
     if (server === TMUX_HIDDEN && error instanceof BridgeError && error.details?.code === "not_running") return [];
@@ -307,7 +314,7 @@ const STATUS_RANK = ["blocked", "waiting", "working", "done", "idle"];
  * windows, panes panes. */
 export async function tmuxSnapshot(server: string): Promise<Json> {
   const rows = await listRows(server);
-  const processes = rows.length ? parseProcesses(await deps.processes()) : [];
+  const processes = rows.length ? await readProcesses("") : [];
   const host = hostname(), short = host.split(".")[0];
   const workspaces = new Map<string, Json>(), tabs = new Map<string, Json>();
   const panes: Json[] = [], agents: Json[] = [];
@@ -328,10 +335,12 @@ export async function tmuxSnapshot(server: string): Promise<Json> {
     const name = row["@phren_agent"] || undefined;
     // A harness spins a glyph in front of its title while it works.
     const title = row.pane_title && row.pane_title !== host && row.pane_title !== short ? plainTitle(row.pane_title) : undefined;
-    panes.push({ pane_id: pane, tab_id: tab, workspace_id: workspace, terminal_id: terminal, cwd: row.pane_current_path || undefined,
+    const entry: Json = { pane_id: pane, tab_id: tab, workspace_id: workspace, terminal_id: terminal, cwd: row.pane_current_path || undefined,
       foreground_cwd: row.pane_current_path || undefined, title, ...(row["@phren_label"] ? { label: row["@phren_label"] } : {}),
       ...(agent ? { agent, agent_pid: running.find(p => agentFromCommand(p.args) === agent)?.pid, agent_status: status?.status ?? (hooked ? "unknown" : "idle"), ...(status?.seq ? { state_change_seq: status.seq } : {}) } : {}),
-      ...(agent && name ? { agent_name: name } : {}) });
+      ...(agent && name ? { agent_name: name } : {}) };
+    noteForeground(entry, running.map(p => p.pid));
+    panes.push(entry);
     if (agent && name) agents.push({ name, pane_id: pane });
     if (Number(row.session_attached) > 0 && row.window_active === "1" && row.pane_active === "1"
       && (!focused || Number(row.session_activity) > Number(focused.session_activity))) focused = row;
@@ -409,7 +418,7 @@ function sessionName(label: string | undefined, taken: Set<string>): string {
 }
 
 async function paneRow(server: string, pane: string): Promise<Row | undefined> {
-  return parsePanes(await tmux(server, ["list-panes", "-a", "-F", FORMAT])).find(row => row.pane_id === pane);
+  return (await readPanes(server)).find(row => row.pane_id === pane);
 }
 
 export const tmuxTerminal: TerminalProvider = {
@@ -424,7 +433,7 @@ export const tmuxTerminal: TerminalProvider = {
   async processes(server, pane) {
     const row = await paneRow(server, toTmuxId(pane, "p"));
     if (!row) throw new BridgeError(409, "This tmux pane changed. Refresh the computer.");
-    return { shellPid: Number(row.pane_pid), foregroundPids: foreground(parseProcesses(await deps.processes()), row.pane_tty).map(p => p.pid) };
+    return { shellPid: Number(row.pane_pid), foregroundPids: foreground(await readProcesses(""), row.pane_tty).map(p => p.pid) };
   },
   async readScreen(server, pane, read) {
     const lines = Math.max(1, Math.min(10_000, Math.floor(read.lines)));
@@ -447,6 +456,7 @@ export const tmuxTerminal: TerminalProvider = {
     await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
     await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
     await deps.sleep(submit === "Enter" ? 350 : 150, signal);
+    if (submit === "Enter") await pasteShown(() => tmuxTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, ms => deps.sleep(ms, signal));
     await tmux(server, ["send-keys", "-t", target, submit ?? "Enter"], { signal });
   },
   async create(server, { workspace, label, cwd }) {

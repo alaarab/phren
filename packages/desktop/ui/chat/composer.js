@@ -507,7 +507,10 @@ export function createComposer({ computer, target, provider, branch, project, on
   }
 
   // ---- editor ----
+  // Where the stylesheet's `field-sizing` cannot size the editor, measure it.
+  const sizesItself = !!globalThis.CSS?.supports?.("field-sizing", "content");
   function grow() {
+    if (sizesItself) return;
     input.style.height = "auto";
     input.style.height = Math.min(input.scrollHeight, 180) + "px";
   }
@@ -930,30 +933,29 @@ export function createComposer({ computer, target, provider, branch, project, on
     effortSelect.label.textContent = currentEffortLevel();
   }
 
-  /** The tiny ring button: the context ring, else the Fast settings glyph. */
+  /** The tiny ring button: the context ring, else the Fast settings glyph. Redrawn only when it changes. */
+  let extrasShown = "";
   function renderExtras() {
     const percent = contextPercent(status);
     const show = percent !== null || fastAvailable();
     extrasBtn.hidden = !show;
-    if (!show) return;
+    if (!show || extrasShown === String(percent)) return;
+    extrasShown = String(percent);
     extrasBtn.replaceChildren(percent !== null ? buildRing(percent) : ICON.sliders());
     extrasBtn.title = percent !== null ? `${Math.round(percent)}% of context used` : "Fast mode";
   }
 
+  let primaryShown = "";
   function updatePrimary() {
     const draft = hasDraft();
-    primaryBtn.replaceChildren();
-    if (working && !draft) {
-      primaryBtn.classList.add("stop");
-      primaryBtn.title = "Stop";
-      primaryBtn.disabled = false;
-      primaryBtn.append(ICON.stop());
-    } else {
-      primaryBtn.classList.remove("stop");
-      primaryBtn.title = "Send";
-      primaryBtn.disabled = !draft || submitting || attachments.some(att => !att.base64);
-      primaryBtn.append(ICON.up());
-    }
+    const stops = working && !draft;
+    primaryBtn.disabled = !stops && (!draft || submitting || attachments.some(att => !att.base64));
+    const shown = stops ? "Stop" : "Send";
+    if (shown === primaryShown) return; // every key and status frame asks; the icon changes only with the action
+    primaryShown = shown;
+    primaryBtn.classList.toggle("stop", stops);
+    primaryBtn.title = shown;
+    primaryBtn.replaceChildren(stops ? ICON.stop() : ICON.up());
   }
 
   function updateFooter() {
@@ -972,7 +974,11 @@ export function createComposer({ computer, target, provider, branch, project, on
     try { localStorage.setItem(bgKey, backgroundOpen ? "open" : "closed"); } catch { /* storage unavailable */ }
   }
 
+  let backgroundShown = "";
   function renderBackground() {
+    const next = JSON.stringify([backgroundOpen, backgroundJobs]);
+    if (next === backgroundShown) return;
+    backgroundShown = next;
     const running = backgroundJobs.length;
     backgroundEl.hidden = running === 0;
     bgCount.textContent = running ? `${running} running` : "";
@@ -1000,7 +1006,9 @@ export function createComposer({ computer, target, provider, branch, project, on
     const suggestion = typeof status.suggestion === "string" ? status.suggestion : "";
     const show = source === "claude" && !!suggestion && input.value === "" && attachments.length === 0 && !working && ![...pendings.values()].some(entry => !entry.hidden);
     ghostEl.hidden = !show;
-    ghostEl.dataset.text = show ? suggestion : "";
+    const text = show ? suggestion : "";
+    if (ghostEl.dataset.text === text) return;
+    ghostEl.dataset.text = text;
     ghostEl.replaceChildren();
     if (show) {
       ghostEl.append(node("span", null, suggestion), node("span", "pc-ghost-hint", "  \u21b5"));
@@ -1046,7 +1054,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     popoverAnchor = anchor;
     build(pop);
     placePopover();
-    setTimeout(() => document.addEventListener("pointerdown", onOutside, true), 0);
+    setTimeout(() => { if (popover === pop) document.addEventListener("pointerdown", onOutside, true); }, 0);
     document.addEventListener("keydown", onPopoverKey, true);
   }
 

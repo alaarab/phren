@@ -76,11 +76,14 @@ installSections(document.getElementById("section-pills"), document.getElementByI
 });
 mountUsageRings(document.getElementById("usage-rings"));
 
-// Titlebar status: computers online and the needs-you count.
+// Titlebar status: computers online and the needs-you count, redrawn when they change.
+let needsShown = null;
 store.subscribe((merged) => {
   const computers = merged?.computers ?? [];
   renderComputerCount(countEl, computers);
   const needs = store.needsYou().length;
+  if (needs === needsShown) return;
+  needsShown = needs;
   needsEl.hidden = !needs;
   const needsLabel = `${needs} need${needs === 1 ? "s" : ""} you`;
   needsEl.replaceChildren(el("span", "", String(needs)), el("span", "status-long", ` need${needs === 1 ? "s" : ""} you`));
