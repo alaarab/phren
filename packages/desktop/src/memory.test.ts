@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Computer, HookRequest, HookResponse } from "./contract.js";
-import { blobSha, createMemoryService, safeStorePath } from "./memory.js";
+import { blobSha, createMemoryService, safeFolderName, safeStorePath } from "./memory.js";
 
 const B: Computer = { name: "B", local: false, address: "b", username: "me", port: 22, hostKey: "k", server: "default", keyFile: "/k" };
 
@@ -148,7 +148,7 @@ describe("remote mirror", () => {
     expect(projects.map((p) => p.name)).toEqual(["proj-a", "proj-b"]);
     expect(projects.find((p) => p.name === "proj-a")).toMatchObject({ findings: 1, review: 1 });
     expect(projects.find((p) => p.name === "proj-b")).toMatchObject({ findings: 1 });
-    const mirror = path.join(cacheDir, "B");
+    const mirror = path.join(cacheDir, safeFolderName("B"));
     expect(existsSync(path.join(mirror, "proj-a/FINDINGS.md"))).toBe(true);
     expect(existsSync(path.join(mirror, "proj-a/review.md"))).toBe(true);
     expect(existsSync(path.join(mirror, "stores.yaml"))).toBe(true);
@@ -183,13 +183,13 @@ describe("remote mirror", () => {
     await service(store, cacheDir).projects(B);
     expect(existsSync(path.join(cacheDir, "blobs", goodId))).toBe(true);
     expect(existsSync(path.join(cacheDir, "blobs", forged))).toBe(false);
-    expect(existsSync(path.join(cacheDir, "B", "app/notes/forged.md"))).toBe(false);
+    expect(existsSync(path.join(cacheDir, safeFolderName("B"), "app/notes/forged.md"))).toBe(false);
     if (process.platform !== "win32") {
       const mode = (p: string) => statSync(p).mode & 0o777;
       expect(mode(cacheDir)).toBe(0o700);
       expect(mode(path.join(cacheDir, "blobs"))).toBe(0o700);
       expect(mode(path.join(cacheDir, "blobs", goodId))).toBe(0o600);
-      expect(mode(path.join(cacheDir, "B", "app/FINDINGS.md"))).toBe(0o600);
+      expect(mode(path.join(cacheDir, safeFolderName("B"), "app/FINDINGS.md"))).toBe(0o600);
     }
   });
 
@@ -236,7 +236,7 @@ describe("remote mirror", () => {
     expect(projects.map((p) => p.name)).toEqual(["proj-a", "proj-c"]);
     // Only the new or changed blobs download; the deleted file's blob never does.
     expect(store.calls.blob - blobsAfterFirst).toBe(2);
-    const mirror = path.join(cacheDir, "B");
+    const mirror = path.join(cacheDir, safeFolderName("B"));
     expect(existsSync(path.join(mirror, "proj-a/review.md"))).toBe(false);
     expect(existsSync(path.join(mirror, "proj-c/truths.md"))).toBe(true);
   });
@@ -257,6 +257,22 @@ describe("remote mirror", () => {
     expect((await readdir(blobs)).sort()).toEqual([id(current), id(off), id(recent)].sort());
     expect(store.calls.blob).toBe(0);
     expect((await memory.findings(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it("keeps the stores of two computers whose names clean up to the same folder apart", async () => {
+    const stores: Record<string, FakeStore> = {
+      "WSL: Ubuntu": fakeStore({ "proj-a/FINDINGS.md": "# Findings\n\n- from the distribution\n" }),
+      "WSL_Ubuntu": fakeStore({ "proj-a/FINDINGS.md": "# Findings\n\n- from the server\n" }),
+    };
+    const [one, two] = Object.keys(stores).map((name) => ({ ...B, name }));
+    const svc = createMemoryService({ computers: [one, two], cacheDir: path.join(dir, "cache"), home, syncMs: 0,
+      hookRequest: (computer, ...rest) => stores[computer.name].request(computer, ...rest) });
+    await svc.findings(one, "proj-a");
+    await svc.findings(two, "proj-a");
+    await svc.addFinding(one, { project: "proj-a", text: "The relay must never share the daemon origin" });
+    const sent = Buffer.from(stores["WSL: Ubuntu"].posts[0].content, "base64").toString("utf8");
+    expect(sent).toContain("from the distribution");
+    expect(sent).not.toContain("from the server");
   });
 
   it("approves a queue item and uploads each changed file with its old sha", async () => {
@@ -341,6 +357,35 @@ describe("store writes", () => {
     expect(remote.deletes).toEqual([{ path: "proj-a/notes/2026-10-10.md", sha: blobSha(Buffer.from(day)) }]);
     expect(result.uploaded).toEqual(["proj-a/notes/2026-10-10.md"]);
     expect((await svc.notes(B, "proj-a")).items).toEqual([]);
+  });
+
+  it("does not send a failed delete along with the next save", async () => {
+    const notePath = "proj-a/notes/2026-10-10.md";
+    const remote = fakeStore({ "proj-a/FINDINGS.md": "# Findings\n", [notePath]: "# proj-a Notes — 2026-10-10\n\n## 10:00 <!-- nid:abcdef12 -->\n\nonly note\n" });
+    let down = true;
+    const svc = createMemoryService({ computers: [B], cacheDir: path.join(dir, "cache"), home, syncMs: 0,
+      hookRequest: async (computer, method, requestPath, ...rest) => down && requestPath === "/v1/store/delete"
+        ? { status: 503, headers: {}, body: Buffer.from("{}") } : remote.request(computer, method, requestPath, ...rest) });
+    await expect(svc.removeNote(B, { project: "proj-a", id: "abcdef12" })).rejects.toThrow("503");
+    down = false;
+    const saved = await svc.addFinding(B, { project: "proj-a", text: "An unrelated finding saved right after" });
+    expect(saved.uploaded).toEqual(["proj-a/FINDINGS.md"]);
+    expect(remote.deletes).toEqual([]);
+    expect((await svc.notes(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it("keeps both findings when one of two saves at once fails", async () => {
+    const remote = fakeStore({ "proj-a/FINDINGS.md": "# Findings\n", "proj-b/FINDINGS.md": "# Findings\n" });
+    const svc = createMemoryService({ computers: [B], cacheDir: path.join(dir, "cache"), home, syncMs: 0,
+      hookRequest: async (computer, method, requestPath, body, ...rest) => (body as { path?: string })?.path?.startsWith("proj-a/")
+        ? { status: 503, headers: {}, body: Buffer.from("{}") } : remote.request(computer, method, requestPath, body, ...rest) });
+    const [failed, saved] = await Promise.allSettled([
+      svc.addFinding(B, { project: "proj-a", text: "This save does not reach the computer" }),
+      svc.addFinding(B, { project: "proj-b", text: "This save reaches the computer" }),
+    ]);
+    expect(failed.status).toBe("rejected");
+    expect(saved).toMatchObject({ status: "fulfilled", value: { uploaded: ["proj-b/FINDINGS.md"] } });
+    expect((await svc.findings(B, "proj-b")).items).toHaveLength(1);
   });
 });
 

@@ -148,6 +148,7 @@ Finding lifecycle and editing tools:
 - `resolve_contradiction`
 - `get_contradictions`
 - `edit_finding`
+- `change_findings`
 
 Session continuity tool:
 

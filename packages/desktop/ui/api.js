@@ -39,28 +39,35 @@ export async function hookGet(computer, route, query = {}, { signal } = {}) {
   return parse(await fetch(base(computer) + route + (search ? `?${search}` : ""), { signal }));
 }
 
+/** The largest file a Hook saves (`MAX_FILE_RANGE` in the CLI). */
+const MAX_EDIT_BYTES = 4 * 1024 * 1024;
+
 /** Read a whole text file of the session's repository: {text, version, total}.
  * Decodes once over the concatenated bytes as strict UTF-8, so a multi-byte
  * character split across pages survives and invalid bytes surface as a decode
  * error instead of silent U+FFFD. `bom` marks a leading UTF-8 BOM (kept out of
- * `text`); `binary` marks bytes that are not UTF-8 (`text` is then empty). */
-export async function readRepoFile(computer, target, path) {
+ * `text`); `binary` marks bytes that are not UTF-8 (`text` is then empty).
+ * A file the Hook would not save (over 4 MiB) is refused after its first page
+ * instead of downloaded; with `preview` that page is the answer, `tooLarge`. */
+export async function readRepoFile(computer, target, path, { preview = false } = {}) {
   const chunks = [];
-  let offset = 0, version, total = 0;
+  let offset = 0, version, total = 0, tooLarge = false;
   for (;;) {
     const page = await hookGet(computer, "/v1/files/range", { ...target, path, offset: String(offset), ...(version ? { version } : {}) });
     version = page.version; total = page.total;
+    tooLarge = total > MAX_EDIT_BYTES;
+    if (tooLarge && !preview) throw Object.assign(new Error(`${path} is over 4 MB, too large to open here.`), { code: "file-too-large" });
     chunks.push(Uint8Array.from(atob(page.data), (c) => c.charCodeAt(0)));
     offset += page.length;
-    if (page.eof || page.length === 0) break;
+    if (page.eof || page.length === 0 || tooLarge) break;
   }
   const bytes = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
   let at = 0; for (const c of chunks) { bytes.set(c, at); at += c.length; }
   const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
   let text = "", binary = false;
   try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, { stream: tooLarge }); // a cut page may end inside a character
     if (bom) text = text.slice(1);
   } catch { binary = true; }
-  return { text, bom, binary, version, total };
+  return { text, bom, binary, version, total, ...(tooLarge ? { tooLarge } : {}) };
 }

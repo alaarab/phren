@@ -1815,6 +1815,7 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
         <details class="ref-card"><summary><span class="ref-card-name">get_contradictions</span><span class="ref-card-desc">List unresolved contradictions</span></summary><div class="ref-card-details"><div class="ref-card-params">(project?, finding_text?)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">edit_finding</span><span class="ref-card-desc">Edit in place preserving metadata</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, old_text, new_text)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">remove_finding</span><span class="ref-card-desc">Remove one or more findings by match</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, finding: string | string[])</div></div></details>
+        <details class="ref-card"><summary><span class="ref-card-name">change_findings</span><span class="ref-card-desc">Merge two findings or remove one, with undo</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, operation, findings?, undo?)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">push_changes</span><span class="ref-card-desc">Commit and push phren changes</span></summary><div class="ref-card-details"><div class="ref-card-params">(message?)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">auto_extract_findings</span><span class="ref-card-desc">Extract findings from text with a local Ollama model (<code>git</code> module)</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, text, model?, dryRun?)</div></div></details>
 
@@ -2117,6 +2118,7 @@ pnpm --filter phren-vscode run compile</code></pre>
         <p>Capture findings from editor selections (right-click), the command palette, or the tree view. Right-click findings for lifecycle actions: remove, supersede, retract, resolve contradictions.</p>
 
         <h2 id="vs-settings">Settings <a href="#vs-settings" class="anchor-link">#</a></h2>
+        <p>Sensitivity, proactivity and hooks change your Phren preferences only once you set them here. Left at the default, the store's own preferences stay as they are.</p>
         <div class="table-scroll"><table class="docs-table">
           <thead><tr><th>Setting</th><th>Default</th><th>Description</th></tr></thead>
           <tbody>

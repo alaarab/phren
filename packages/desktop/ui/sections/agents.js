@@ -158,9 +158,6 @@ export function mountAgents(root) {
     handle.addEventListener("pointerup", up);
   });
 
-  // Centre-tab file/diff documents, keyed by the tab id the editor handle owns.
-  const fileHandles = new Map();
-
   function basename(p) { const i = p.lastIndexOf("/"); return i < 0 ? p : p.slice(i + 1); }
 
   function docSubtitle(path, child) {
@@ -183,21 +180,18 @@ export function mountAgents(root) {
       title,
       subtitle,
       persist: { computer, id: child.id, path, diff, ...(commit ? { commit } : {}), ...(options.worktree ? { worktree: options.worktree } : {}) },
-      mount: (el) => {
-        const handle = openEditorDoc(el, {
-          computer, child, path,
-          line: options.line,
-          diff,
-          commit,
-          worktree: options.worktree,
-          openFile: (p, o) => openFileDoc(computer, child, p, o),
-          ask: (text) => askSession(computer, child, text),
-          onDirty: (dirty) => tabs.setTitle(id, (dirty ? "\u25cf " : "") + title, subtitle),
-          onCloseRequest: () => tabs.close(id),
-        });
-        fileHandles.set(id, handle);
-        return { ...handle, close() { if (fileHandles.get(id) === handle) fileHandles.delete(id); handle.close(); } };
-      },
+      mount: (el) => openEditorDoc(el, {
+        computer, child, path,
+        line: options.line,
+        diff,
+        commit,
+        worktree: options.worktree,
+        // What a file opens from its own checkout stays in that checkout.
+        openFile: (p, o) => openFileDoc(computer, child, p, { ...(options.worktree ? { worktree: options.worktree } : {}), ...o }),
+        ask: (text) => askSession(computer, child, text),
+        onDirty: (dirty) => tabs.setTitle(id, (dirty ? "\u25cf " : "") + title, subtitle),
+        onCloseRequest: () => tabs.close(id),
+      }),
     };
   }
 
@@ -498,7 +492,7 @@ export function mountAgents(root) {
   const interceptClose = (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
     const id = target?.closest(".doc-tab")?.dataset.doc;
-    const handle = id && fileHandles.get(id);
+    const handle = id && tabs.handle(id);
     if (!handle?.tryClose) return;
     ev.preventDefault();
     ev.stopPropagation();
@@ -512,7 +506,7 @@ export function mountAgents(root) {
   /** Close the active tab, prompting first when it is a dirty file. */
   function closeActiveTab() {
     const doc = tabs.active();
-    const handle = doc && fileHandles.get(doc.id);
+    const handle = doc && tabs.handle(doc.id);
     if (handle?.tryClose) return handle.tryClose();
     tabs.close();
   }
@@ -665,6 +659,11 @@ export function mountAgents(root) {
       focused: panes.some((p) => p.pane_id === (layout.focused_pane_id ?? target.pane)),
     }));
     if (!tree) return;
+    const unsaved = tabs.list().filter((doc) => tabs.handle(doc.id)?.isDirty?.() === true);
+    if (unsaved.length) {
+      toastNotice(`Mirror tab closes every open tab. Save or close ${unsaved.length === 1 ? unsaved[0].path : `your ${unsaved.length} unsaved files`} first.`);
+      return;
+    }
     bulkClose = true;
     try { for (const doc of tabs.list()) tabs.close(doc.id); } finally { bulkClose = false; }
     tabs.restore(tree, resolveSaved);

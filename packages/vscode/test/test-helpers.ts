@@ -39,6 +39,8 @@ export function fakeClient(overrides: Record<string, unknown> = {}): PhrenClient
     addFinding: vi.fn(async () => ok({})),
     removeFinding: vi.fn(async () => ok({})),
     editFinding: vi.fn(async () => ok({})),
+    // As with a CLI that predates the tool; tests of the new path override it.
+    changeFindings: vi.fn(async () => undefined),
     supersedeFinding: vi.fn(async () => ok({})),
     retractFinding: vi.fn(async () => ok({})),
     resolveContradiction: vi.fn(async () => ok({})),

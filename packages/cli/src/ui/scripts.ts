@@ -2293,7 +2293,9 @@ export function renderGraphHostScript(): string {
     graphRequest('/api/findings/' + encodeURIComponent(currentNode.projectName), 'PUT', {
       old_text: currentNode.tooltipLabel || currentNode.fullLabel || '',
       new_text: nextText,
-      score_key: currentNode.scoreKey || ''
+      score_key: currentNode.scoreKey || '',
+      fid: currentNode.stableId || '',
+      store: currentNode.store || ''
     }).then(function(result) {
       if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Save failed');
       graphToast('Finding updated', 'ok');
@@ -2310,7 +2312,9 @@ export function renderGraphHostScript(): string {
     if (node.kind === 'finding') {
       return graphRequest('/api/findings/' + encodeURIComponent(node.projectName), 'DELETE', {
         text: node.tooltipLabel || node.fullLabel || '',
-        score_key: node.scoreKey || ''
+        score_key: node.scoreKey || '',
+        fid: node.stableId || '',
+        store: node.store || ''
       });
     }
     return Promise.resolve({ ok: false, error: 'unsupported' });
@@ -2328,14 +2332,21 @@ export function renderGraphHostScript(): string {
     });
   }
 
-  function reAddNodes(items) {
-    return Promise.all(items.map(function(it) {
-      if (it.kind === 'finding') {
-        return graphRequest('/api/findings/' + encodeURIComponent(it.projectName), 'POST', { text: it.text }).catch(function() { return { ok: false }; });
-      }
-      return Promise.resolve({ ok: false });
-    })).then(function() {
-      graphToast('Restored ' + items.length + ' items', 'ok');
+  // Put removed or merged findings back from the server's own records, newest
+  // change first, and say how many really came back.
+  function undoChanges(items) {
+    var restored = 0;
+    var failure = '';
+    return items.slice().reverse().reduce(function(chain, item) {
+      return chain.then(function() {
+        return graphRequest('/api/findings/' + encodeURIComponent(item.projectName), 'POST', { action: 'undo', store: item.store, undo: item.undo });
+      }).then(function(r) {
+        if (r && r.ok) restored++;
+        else failure = (r && r.error) || 'no answer';
+      }).catch(function(err) { failure = err.message; });
+    }, Promise.resolve()).then(function() {
+      if (restored === items.length) graphToast('Restored ' + restored + (restored === 1 ? ' change' : ' changes'), 'ok');
+      else graphToast('Restored ' + restored + ' of ' + items.length + ': ' + failure, 'err');
       return reloadGraph(null);
     });
   }
@@ -2344,61 +2355,47 @@ export function renderGraphHostScript(): string {
     if (!nodes || !nodes.length) return;
     if (nodes.length === 1) { deleteNode(nodes[0]); return; }
     if (!confirm('Delete ' + nodes.length + ' items?')) return;
-    var undoItems = nodes.map(function(n) {
-      return {
-        kind: n.kind, projectName: n.projectName,
-        text: n.tooltipLabel || n.fullLabel || '',
-        item: n.stableId || n.id || n.tooltipLabel || n.fullLabel || n.displayLabel || ''
-      };
-    });
-    Promise.all(nodes.map(function(n) {
-      return deleteNodeRequest(n).catch(function() { return { ok: false }; });
-    })).then(function(results) {
-      var ok = results.filter(function(r) { return r && r.ok; }).length;
+    var undoItems = [];
+    nodes.reduce(function(chain, n) {
+      return chain.then(function() { return deleteNodeRequest(n); }).then(function(r) {
+        if (r && r.ok) undoItems.push({ projectName: n.projectName, store: n.store || '', undo: r.undo });
+      }).catch(function() {});
+    }, Promise.resolve()).then(function() {
       return reloadGraph(null).then(function() {
-        graphUndoToast('Deleted ' + ok + ' item' + (ok === 1 ? '' : 's'), function() { reAddNodes(undoItems); });
+        var ok = undoItems.length;
+        if (ok < nodes.length) graphToast('Deleted ' + ok + ' of ' + nodes.length + ' items', 'err');
+        if (ok) graphUndoToast('Deleted ' + ok + ' item' + (ok === 1 ? '' : 's'), function() { undoChanges(undoItems); });
       });
     });
   }
 
-  // Merge two same-project findings into one: remove the originals, then add
-  // their joined text as a single finding. Offers an Undo that restores the
-  // originals and removes the merged bullet.
+  // Merge two findings of one project in one server-side step, which refuses
+  // rather than lose either of them.
   function mergeNodes(nodes) {
     if (!nodes || nodes.length !== 2) return;
     var proj = nodes[0].projectName;
     var t1 = nodes[0].tooltipLabel || nodes[0].fullLabel || '';
     var t2 = nodes[1].tooltipLabel || nodes[1].fullLabel || '';
     if (!t1 || !t2) return;
+    var store = nodes[0].store || '';
+    if (proj !== nodes[1].projectName || store !== (nodes[1].store || '')) {
+      graphToast('Only findings of the same project and store can be merged', 'err');
+      return;
+    }
     if (!confirm('Merge these 2 findings into one?')) return;
-    var merged = t1 + '\\n' + t2;
-    Promise.all(nodes.map(function(n) {
-      return deleteNodeRequest(n).catch(function() { return { ok: false }; });
-    })).then(function() {
-      return graphRequest('/api/findings/' + encodeURIComponent(proj), 'POST', { text: merged });
+    graphRequest('/api/findings/' + encodeURIComponent(proj), 'POST', {
+      action: 'merge', store: store,
+      text: t1, fid: nodes[0].stableId || '', score_key: nodes[0].scoreKey || '',
+      text_2: t2, fid_2: nodes[1].stableId || '', score_key_2: nodes[1].scoreKey || ''
     }).then(function(r) {
-      if (!r || !r.ok) throw new Error(r && r.error ? r.error : 'add failed');
+      if (!r || !r.ok) throw new Error(r && r.error ? r.error : 'no answer');
       return reloadGraph(null).then(function() {
-        graphUndoToast('Merged 2 findings', function() { undoMerge(proj, merged, t1, t2); });
+        graphUndoToast('Merged 2 findings', function() { undoChanges([{ projectName: proj, store: store, undo: r.undo }]); });
       });
     }).catch(function(err) {
       graphToast('Merge failed: ' + err.message, 'err');
       return reloadGraph(null);
     });
-  }
-
-  // Reverse a merge: remove the combined bullet, restore the two originals.
-  function undoMerge(proj, merged, t1, t2) {
-    graphRequest('/api/findings/' + encodeURIComponent(proj), 'DELETE', { text: merged, score_key: '' })
-      .then(function() { return graphRequest('/api/findings/' + encodeURIComponent(proj), 'POST', { text: t1 }); })
-      .then(function() { return graphRequest('/api/findings/' + encodeURIComponent(proj), 'POST', { text: t2 }); })
-      .then(function() {
-        graphToast('Merge undone', 'ok');
-        return reloadGraph(null);
-      }).catch(function(err) {
-        graphToast('Undo failed: ' + err.message, 'err');
-        return reloadGraph(null);
-      });
   }
 
   function deleteCurrentNode() {
@@ -2415,7 +2412,9 @@ export function renderGraphHostScript(): string {
       graphRequest('/api/findings/' + encodeURIComponent(node.projectName), 'PUT', {
         old_text: node.tooltipLabel || node.fullLabel || '',
         new_text: nextText,
-        score_key: node.scoreKey || ''
+        score_key: node.scoreKey || '',
+        fid: node.stableId || '',
+        store: node.store || ''
       }).then(function(result) {
         if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Save failed');
         var api = graphApi();

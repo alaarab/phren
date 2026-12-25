@@ -17,12 +17,11 @@ import {
   approveQueueItem,
   readReviewQueue,
   rejectQueueItem,
-  removeFinding,
   readFindings,
   addFinding as addFindingStore,
   FINDINGS_FILENAME,
 } from "../data/access.js";
-import { entryScoreKey } from "../governance/scores.js";
+import { findingSelector, mergeTwoFindings, removeOneFinding, undoFindingChange, type FindingRef } from "../finding/changes.js";
 import { isValidProjectName, errorMessage, safeProjectPath } from "../utils.js";
 import { readInstallPreferences, writeInstallPreferences, writeGovernanceInstallPreferences, type InstallPreferences } from "../init/preferences.js";
 import {
@@ -1143,61 +1142,68 @@ function handlePostSettingsProjectOverrides(req: Req, res: Res, url: string, ctx
 }
 
 /**
- * Resolve a graph node's score_key back to the exact FINDINGS.md bullet text
- * (including its [tag] prefix). Score keys are minted per-bullet by the graph
- * builder, so this pins the precise entry even when display texts are
- * ambiguous (e.g. two findings differing only by tag). Returns null when the
- * key doesn't resolve — callers fall back to text matching.
+ * The store a graph request names. The graph shows same-named projects of
+ * several stores side by side, so the page sends the node's store and a write
+ * goes there or nowhere. Without one, the project's usual store is used.
  */
-function findBulletTextByScoreKey(phrenPath: string, project: string, scoreKey: string): string | null {
-  try {
-    const file = path.join(phrenPath, project, FINDINGS_FILENAME);
-    if (!fs.existsSync(file)) return null;
-    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
-      const tag = line.match(/^-\s+\[([a-z_-]+)\]\s+(.+?)(?:\s*<!--.*-->)?$/);
-      const plain = tag ? null : line.match(/^-\s+(.+?)(?:\s*<!--.*-->)?$/);
-      const entry = tag ? `[${tag[1]}] ${tag[2].trim()}` : plain ? plain[1].trim() : null;
-      if (!entry) continue;
-      if (entryScoreKey(project, FINDINGS_FILENAME, entry) === scoreKey) return entry;
-    }
-  } catch {
-    // unreadable file — fall back to text matching
+function findingsTarget(ctx: RouteCtx, project: string, storeName: string): { storePath: string; projectDir: string } | { error: string; status: number } {
+  let storePath = resolveProjectBasePath(ctx.phrenPath, project);
+  if (storeName === "primary") storePath = ctx.phrenPath;
+  else if (storeName) {
+    const store = getNonPrimaryStores(ctx.phrenPath).find((entry) => entry.name === storeName);
+    if (!store) return { error: `Store "${storeName}" is not attached here.`, status: 404 };
+    if (store.role === "readonly") return { error: `Store "${storeName}" is read-only.`, status: 403 };
+    storePath = store.path;
   }
-  return null;
+  const projectDir = safeProjectPath(storePath, project);
+  if (!projectDir || !fs.existsSync(projectDir)) return { error: `No project "${project}" in that store.`, status: 404 };
+  const denied = permissionDeniedError(storePath, "edit_finding", project);
+  return denied ? { error: denied, status: 403 } : { storePath, projectDir };
+}
+
+function findingRef(parsed: querystring.ParsedUrlQuery, text: string, suffix = ""): FindingRef {
+  const fid = String(parsed[`fid${suffix}`] || "");
+  return { text, ...(fid ? { fid } : {}), scoreKey: String(parsed[`score_key${suffix}`] || "") };
 }
 
 function handleFindingsWrite(req: Req, res: Res, url: string, pathname: string, ctx: RouteCtx): void {
   const project = decodeURIComponent(pathname.slice("/api/findings/".length));
   if (!project || !isValidProjectName(project)) return jsonErr(res, "Invalid project name", 400);
 
-  if (req.method === "POST") {
-    withPostBody(req, res, url, ctx, (parsed) => {
+  withPostBody(req, res, url, ctx, (parsed) => {
+    const action = req.method === "POST" ? String(parsed.action || "add") : req.method === "PUT" ? "edit" : "remove";
+    if (action === "add") {
       const text = String(parsed.text || "");
       if (!text) return jsonErr(res, "text is required");
       const result = addFindingStore(ctx.phrenPath, project, text);
-      jsonOk(res, { ok: result.ok, message: result.ok ? result.data : undefined, error: result.ok ? undefined : result.error });
-    });
-  } else if (req.method === "PUT") {
-    withPostBody(req, res, url, ctx, (parsed) => {
+      return jsonOk(res, { ok: result.ok, message: result.ok ? result.data : undefined, error: result.ok ? undefined : result.error });
+    }
+    const target = findingsTarget(ctx, project, String(parsed.store || ""));
+    if ("error" in target) return jsonErr(res, target.error, target.status);
+    const text = String(parsed.text || "");
+    if (action === "edit") {
       const oldText = String(parsed.old_text || "");
       const newText = String(parsed.new_text || "");
       if (!oldText || !newText) return jsonErr(res, "old_text and new_text are required");
-      const scoreKey = String(parsed.score_key || "");
-      const resolved = scoreKey ? findBulletTextByScoreKey(ctx.phrenPath, project, scoreKey) : null;
-      const result = editFinding(ctx.phrenPath, project, resolved || oldText, newText);
-      jsonOk(res, { ok: result.ok, error: result.ok ? undefined : result.error });
-    });
-  } else {
-    // DELETE
-    withPostBody(req, res, url, ctx, (parsed) => {
-      const text = String(parsed.text || "");
-      if (!text) return jsonErr(res, "text is required");
-      const scoreKey = String(parsed.score_key || "");
-      const resolved = scoreKey ? findBulletTextByScoreKey(ctx.phrenPath, project, scoreKey) : null;
-      const result = removeFinding(ctx.phrenPath, project, resolved || text);
-      jsonOk(res, { ok: result.ok, error: result.ok ? undefined : result.error });
-    });
-  }
+      const selector = findingSelector(target.projectDir, findingRef(parsed, oldText));
+      const result = selector.ok ? editFinding(target.storePath, project, selector.data, newText) : selector;
+      return jsonOk(res, { ok: result.ok, error: result.ok ? undefined : result.error });
+    }
+    if (action === "undo") {
+      const result = undoFindingChange(target.projectDir, String(parsed.undo || ""));
+      return jsonOk(res, { ok: result.ok, error: result.ok ? undefined : result.error });
+    }
+    if (action === "merge") {
+      const other = String(parsed.text_2 || "");
+      if (!text || !other) return jsonErr(res, "text and text_2 are required");
+      const result = mergeTwoFindings(target.projectDir, findingRef(parsed, text), findingRef(parsed, other, "_2"));
+      return jsonOk(res, result.ok ? { ok: true, undo: result.data.undo } : { ok: false, error: result.error });
+    }
+    if (action !== "remove") return jsonErr(res, `Unknown action: ${action}`);
+    if (!text) return jsonErr(res, "text is required");
+    const result = removeOneFinding(target.projectDir, findingRef(parsed, text));
+    return jsonOk(res, result.ok ? { ok: true, undo: result.data.undo } : { ok: false, error: result.error });
+  });
 }
 
 function handleNotesWrite(req: Req, res: Res, url: string, pathname: string, ctx: RouteCtx): void {

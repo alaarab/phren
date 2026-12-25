@@ -218,6 +218,41 @@ describe("PhrenShell", () => {
     if (findings.ok) expect(findings.data.some((entry) => entry.text.includes("Shell can write findings"))).toBe(false);
   });
 
+  it("removes the finding a displayed id names, not one that mentions the id", async () => {
+    const file = path.join(dir, "demo", "FINDINGS.md");
+    write(file, "# demo FINDINGS\n\n## 2026-03-01\n\n- Use PostgreSQL <!-- fid:aaaa1111 -->\n- Invalidate L1 cache <!-- fid:bbbb2222 -->\n");
+    const shell = createShell(dir);
+    await shell.handleInput(":open demo");
+    await shell.handleInput(":find remove L1");
+    expect(stripAnsi(await shell.render())).toContain("Use PostgreSQL");
+    await shell.handleInput("y");
+    expect(fs.readFileSync(file, "utf8")).not.toContain("Use PostgreSQL");
+    expect(fs.readFileSync(file, "utf8")).toContain("Invalidate L1 cache");
+  });
+
+  it(":undo brings a removed finding back beside what was written since", async () => {
+    const file = path.join(dir, "demo", "FINDINGS.md");
+    const shell = createShell(dir);
+    await shell.handleInput(":open demo");
+    await shell.handleInput(":find remove Existing finding");
+    await shell.handleInput("y");
+    fs.appendFileSync(file, "- Written by another agent\n");
+    await shell.handleInput(":undo");
+    const content = fs.readFileSync(file, "utf8");
+    expect(content).toContain('- Existing finding\n  <!-- phren:cite {"created_at":"2026-03-01T00:00:00.000Z"} -->');
+    expect(content).toContain("- Written by another agent");
+  });
+
+  it("acts on the skill the filtered list highlights", async () => {
+    write(path.join(dir, "demo", "skills", "alpha.md"), "---\nname: alpha\ndescription: first\n---\n# alpha\n");
+    write(path.join(dir, "demo", "skills", "demo.md"), "---\nname: demo\ndescription: second\n---\n# demo\n");
+    const shell = createShell(dir);
+    await shell.handleInput(":open demo");
+    shell.setView("Skills");
+    shell.setFilter("demo");
+    expect(shell.getListItems().map((item) => item.name)).toEqual(["demo"]);
+  });
+
   it("removed queue triage commands are not recognized", async () => {
     const shell = createShell(dir);
     await shell.handleInput(":open demo");

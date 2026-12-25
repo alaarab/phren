@@ -16,6 +16,9 @@ import {
   type DoctorResultLike,
 } from "./types.js";
 import { logger } from "../logger.js";
+import { atomicWriteText } from "../phren-paths.js";
+import { phrenErr, PhrenError, phrenOk, type PhrenResult } from "../phren-core.js";
+import { withSafeLock } from "../shared/data-utils.js";
 export type { ShellView, ShellDeps } from "./types.js";
 import {
   resultMsg,
@@ -63,6 +66,17 @@ function dropLastCharacter(s: string): string {
   chars.pop();
   while (chars.length && /\p{M}/u.test(chars[chars.length - 1]!)) chars.pop();
   return chars.join("");
+}
+
+/** Put a file back as it was before a save, unless somebody changed it since. */
+function restoreFile(file: string, before: string, saved: string): PhrenResult<void> {
+  return withSafeLock(file, () => {
+    if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== saved) {
+      return phrenErr("the file has changed since, so it was left as it is", PhrenError.VALIDATION_ERROR);
+    }
+    atomicWriteText(file, before);
+    return phrenOk(undefined);
+  });
 }
 
 // ── Shell class ──────────────────────────────────────────────────────────────
@@ -197,23 +211,18 @@ export class PhrenShell {
     this.setMessage(this.state.filter ? `  Filter: ${style.yellow(this.state.filter)}` : "  Filter cleared.");
   }
 
-  snapshotForUndo(label: string, file: string): void {
-    try {
-      if (fs.existsSync(file)) {
-        const content = fs.readFileSync(file, "utf8");
-        this.undoStack.push({ label, file, content });
-        if (this.undoStack.length > MAX_UNDO_STACK) this.undoStack.shift();
-      }
-    } catch (err: unknown) {
-      logger.debug("shell", `shell pushUndo: ${errorMessage(err)}`);
-    }
+  pushUndo(entry: UndoEntry): void {
+    this.undoStack.push(entry);
+    if (this.undoStack.length > MAX_UNDO_STACK) this.undoStack.shift();
   }
 
   popUndo(): string {
     const entry = this.undoStack.pop();
     if (!entry) return "Nothing to undo.";
-    try { fs.writeFileSync(entry.file, entry.content); return `Undid: ${entry.label}`; }
-    catch (err: unknown) { return `Undo failed: ${errorMessage(err)}`; }
+    try {
+      const result = entry.undo();
+      return result.ok ? `Undid: ${entry.label}` : `Undo failed: ${result.error}`;
+    } catch (err: unknown) { return `Undo failed: ${errorMessage(err)}`; }
   }
 
   ensureProjectSelected(): string | null {
@@ -236,7 +245,7 @@ export class PhrenShell {
   private currentScroll(): number { return this.viewScrollMap[this.state.view] ?? 0; }
   private setScroll(n: number): void { this.viewScrollMap[this.state.view] = Math.max(0, n); }
 
-  getListItems(): { id?: string; name?: string; text?: string; line?: string; path?: string; scopeType?: string; storePath?: string }[] {
+  getListItems(): { id?: string; stableId?: string; name?: string; text?: string; line?: string; path?: string; scopeType?: string; storePath?: string }[] {
     return getListItems(this.phrenPath, this.profile, this.state, this.healthLineCount);
   }
 
@@ -301,13 +310,16 @@ export class PhrenShell {
   private saveEditor(): boolean {
     const open = this.editor;
     if (!open) return false;
-    // The same undo stack :undo uses, so a bad save is recoverable.
-    this.snapshotForUndo(`edit ${open.state.label}`, open.state.path);
-    const result = saveEditedFile(open.state.path, editorText(open.state), open.kind);
+    const file = open.state.path;
+    const saved = editorText(open.state);
+    const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
+    const result = saveEditedFile(file, saved, open.kind);
     if (!result.ok) {
       open.state = { ...open.state, message: result.error ?? "could not save" };
       return false;
     }
+    // The same undo stack :undo uses, so a bad save is recoverable.
+    if (before !== undefined) this.pushUndo({ label: `edit ${open.state.label}`, undo: () => restoreFile(file, before, saved) });
     // Only a frontmatter change moves what the manifests contain.
     if (result.frontmatterChanged && open.scope) {
       try { syncSkillLinksForScope(this.phrenPath, open.scope); }
@@ -416,7 +428,7 @@ export class PhrenShell {
       setMessage: (msg) => this.setMessage(msg), setView: (view) => this.setView(view),
       setFilter: (value) => this.setFilter(value),
       confirmThen: (label, action) => this.confirmThen(label, action),
-      snapshotForUndo: (label, file) => this.snapshotForUndo(label, file),
+      pushUndo: (entry) => this.pushUndo(entry),
       ensureProjectSelected: () => this.ensureProjectSelected(),
       popUndo: () => this.popUndo(),
       currentCursor: () => this.currentCursor(),

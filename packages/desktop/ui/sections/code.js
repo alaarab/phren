@@ -13,7 +13,6 @@ import { el } from "../dom.js";
 import { store, projectOf } from "../shell/store.js";
 import { showSection, sectionHandle } from "../shell/sections.js";
 import { hookGet, hookPost } from "../api.js";
-import { openEditorDoc } from "../editor.js";
 import { age } from "../time.js";
 import { countOf } from "../text.js";
 
@@ -789,27 +788,8 @@ export function mountCode(root) {
     const row = matchingSession(computer, project);
     if (!row) return false;
     const agents = sectionHandle("agents");
-    if (!agents?.tiles) return false;
-    showSection("agents");
-    const id = `file:${row.computer}/${row.child.id}/${file}`;
-    const title = basename(file);
-    const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
-    const subtitle = [dir, project].filter(Boolean).join(" · ");
-    const doc = {
-      id, kind: "file", computer: row.computer, child: row.child, path: file, title, subtitle,
-      persist: { computer: row.computer, id: row.child.id, path: file, diff: false },
-      mount(elHost) {
-        return openEditorDoc(elHost, {
-          computer: row.computer, child: row.child, path: file, line,
-          openFile: (p, o) => openAtLine(row.computer, project, p, o?.line),
-          ask: () => {},
-          onDirty: (dirty) => agents.tiles.setTitle(id, (dirty ? "\u25cf " : "") + title, subtitle),
-          onCloseRequest: () => agents.tiles.close(id),
-        });
-      },
-    };
-    const handle = agents.tiles.open(doc);
-    if (line != null) handle?.reveal?.(line);
+    if (!agents?.openFileFor) return false;
+    agents.openFileFor(row.computer, row.child, file, line != null ? { line } : {});
     return true;
   }
 

@@ -685,3 +685,18 @@ describe("PhrenClient: large stores", () => {
     expect(calls).toBe(1);
   });
 });
+
+describe("PhrenClient: tools an older CLI lacks", () => {
+  it.each([
+    ["a tool error", { result: { isError: true, content: [{ type: "text", text: "MCP error -32602: Tool change_findings not found" }] } }],
+    ["a protocol error", { error: { code: -32602, message: "MCP error -32602: Tool change_findings not found" } }],
+  ])("answers changeFindings with undefined after %s", async (_name, answer) => {
+    const { client, proc } = await readyClient();
+    proc.stdin.write = vi.fn((data: string) => {
+      const id = JSON.parse(String(data).trim()).id;
+      queueMicrotask(() => reply(proc, { jsonrpc: "2.0", id, ...answer }));
+      return true;
+    });
+    expect(await client.changeFindings("app", "merge", { findings: ["a", "b"] })).toBeUndefined();
+  });
+});

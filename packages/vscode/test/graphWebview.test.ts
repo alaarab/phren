@@ -650,28 +650,40 @@ describe("showGraphWebview: webview <-> extension message protocol", () => {
     expect(vscode.window.showWarningMessage).toHaveBeenCalledWith("Deleted 1 of 2 items.");
   });
 
-  it("mergeFindings removes both originals, adds the merged text, and offers an undo naming the exact originals", async () => {
-    const client = fakeClient();
+  it("merges in one server-side step by stored id and undoes it with the server's code", async () => {
+    const client = fakeClient({ changeFindings: vi.fn(async () => ({ undo: "code-1" })) });
     const { send, panel } = await setup(client);
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValue("Merge");
+
+    await send({ command: "mergeFindings", projectName: "app", text1: "first", stableId1: "aaaa1111", text2: "second" });
+
+    expect(client.changeFindings).toHaveBeenCalledWith("app", "merge", { findings: ["fid:aaaa1111", "second"] });
+    expect(client.removeFinding).not.toHaveBeenCalled();
+    expect(panel.webview.postMessage).toHaveBeenCalledWith({ type: "mergeDone", undo: { projectName: "app", undo: "code-1" } });
+
+    await send({ command: "undoMerge", projectName: "app", undo: "code-1" });
+    expect(client.changeFindings).toHaveBeenLastCalledWith("app", "undo", { undo: "code-1" });
+  });
+
+  it("refuses to merge with a CLI that has no single-step merge, and removes nothing", async () => {
+    const client = fakeClient();
+    const { send } = await setup(client);
     vi.mocked(vscode.window.showWarningMessage).mockResolvedValue("Merge");
 
     await send({ command: "mergeFindings", projectName: "app", text1: "first", text2: "second" });
 
-    expect(client.removeFinding).toHaveBeenNthCalledWith(1, "app", "first");
-    expect(client.removeFinding).toHaveBeenNthCalledWith(2, "app", "second");
-    expect(client.addFinding).toHaveBeenCalledWith("app", "first\nsecond");
-    expect(panel.webview.postMessage).toHaveBeenCalledWith({
-      type: "mergeDone", undo: { projectName: "app", merged: "first\nsecond", originals: ["first", "second"] },
-    });
+    expect(client.removeFinding).not.toHaveBeenCalled();
+    expect(client.addFinding).not.toHaveBeenCalled();
+    expect(vscode.window.showErrorMessage).toHaveBeenCalledWith(expect.stringContaining("newer Phren CLI"));
   });
 
-  it("undoMerge requires exactly 2 originals — a malformed undo payload is a silent no-op", async () => {
-    const client = fakeClient();
+  it("restores a deleted finding from the server's record, not from its display text", async () => {
+    const client = fakeClient({ changeFindings: vi.fn(async () => ({ undo: "code-2" })) });
     const { send } = await setup(client);
 
-    await send({ command: "undoMerge", projectName: "app", merged: "first\nsecond", originals: ["only one"] });
+    await send({ command: "undoDeleteFinding", projectName: "app", text: "the finding", undo: "code-2" });
 
-    expect(client.removeFinding).not.toHaveBeenCalled();
+    expect(client.changeFindings).toHaveBeenCalledWith("app", "undo", { undo: "code-2" });
     expect(client.addFinding).not.toHaveBeenCalled();
   });
 
