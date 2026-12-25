@@ -7,6 +7,7 @@ import { browserEnv } from "./browser-env.js";
 // socket API. It calls herdr.ts's exported `rpc`, the seam the bridge tests
 // fake, so a test that records Herdr requests sees exactly what it did before
 // the provider existed.
+import { pasteShown } from "./claude-composer.js";
 import { herdrSocketPath, rpc, snapshot } from "./herdr.js";
 import { BridgeError, object, objects, type Json } from "./protocol.js";
 import type { AgentStart, PaneProcesses, TerminalPane, TerminalProvider } from "./terminal.js";
@@ -228,7 +229,9 @@ export const herdrTerminal: TerminalProvider = {
       // agent.prompt always uses Enter. Give Claude time to process the
       // bracketed paste before submitting, and queue mid-turn Codex with Tab.
       await rpc(server, "pane.send_text", { pane_id: pane, text: `\x1b[200~${text}\x1b[201~` }, signal);
-      await new Promise(resolve => setTimeout(resolve, submit === "Enter" ? 350 : 150));
+      const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+      await pause(submit === "Enter" ? 350 : 150);
+      if (submit === "Enter") await pasteShown(() => herdrTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, pause);
       try { await rpc(server, "pane.send_keys", { pane_id: pane, keys: [submit] }, signal); }
       catch { throw new Error("Hand-off pasted but submission could not be confirmed."); }
       return;

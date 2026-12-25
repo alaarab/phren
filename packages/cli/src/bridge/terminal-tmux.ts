@@ -18,6 +18,7 @@ import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { hostname, tmpdir, userInfo } from "node:os";
 import path from "node:path";
+import { pasteShown } from "./claude-composer.js";
 import { BridgeError, objects, serverName, type Json } from "./protocol.js";
 import { harnessStatus } from "./harness-status.js";
 import { noteForeground } from "./pane-foreground.js";
@@ -455,6 +456,7 @@ export const tmuxTerminal: TerminalProvider = {
     await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
     await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
     await deps.sleep(submit === "Enter" ? 350 : 150, signal);
+    if (submit === "Enter") await pasteShown(() => tmuxTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, ms => deps.sleep(ms, signal));
     await tmux(server, ["send-keys", "-t", target, submit ?? "Enter"], { signal });
   },
   async create(server, { workspace, label, cwd }) {

@@ -24,7 +24,7 @@ const text = "Review the parser";
 let pane: Json, restore: () => void, sequence = 0, deliveryId: string;
 const prompt = vi.fn(), sendKeys = vi.fn(), expectDelivery = vi.fn();
 const deliveries = { expect: expectDelivery, queue: vi.fn(), status: vi.fn(() => ({ state: "unknown" })), sameMessage: vi.fn(() => true),
-  delivered: vi.fn(), fail: vi.fn(), pending: vi.fn(() => false), awaitLate: vi.fn(async () => "pending") };
+  delivered: vi.fn(), fail: vi.fn(), pending: vi.fn(() => false), awaitLate: vi.fn(async () => "pending"), failUnlessTaken: vi.fn(async () => false) };
 const held = { approval: vi.fn(), terminalPrompt: vi.fn(), servedQuestion: vi.fn() };
 const readScreen = vi.fn(async () => "");
 const context = { agentHooks: { deliveries, ...held }, modelSwitcher: { assertAvailable() {} },
@@ -191,6 +191,17 @@ describe("a hand-off to a Claude lead waiting on its background agents", () => {
     readScreen.mockResolvedValue("✻ Working…\n────\n❯ \n────");
     await handOff();
     expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text, undefined, "Enter");
+  });
+
+  it("says at once that Enter was lost when the text stays in a working Claude's input box", async () => {
+    await noteTurn("default", target.pane, { event: "UserPromptSubmit", ...turn });
+    const handOff = () => paneRouteOnce(context, new URL("http://phren.local/v1/prompt"), { target: claude, text, deliveryId, hookQueued: true }, {} as never, () => {}, {}, undefined, true);
+    readScreen.mockResolvedValue("✻ Working…\n────\n❯ \n────");
+    prompt.mockImplementationOnce(async () => { readScreen.mockResolvedValue(`✻ Working…\n────\n❯ ${text}\n────`); });
+    deliveries.failUnlessTaken.mockResolvedValueOnce(false);
+    expect(await handOff()).toMatchObject({ unsubmitted: true });
+    expect(deliveries.failUnlessTaken).toHaveBeenCalledExactlyOnceWith(deliveryId, claude, expect.stringMatching(/Enter did not submit/));
+    expect(sendKeys).not.toHaveBeenCalled();
   });
 
   it("stays busy for a working lead whose last Stop left nothing running", async () => {
