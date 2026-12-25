@@ -1,5 +1,5 @@
 import { claudeQuestionResolutions, NO_QUESTION_RESOLUTIONS, projectClaudeQuestionResolutions } from "./claude-question-lifecycle.js";
-import { open, readdir, realpath, type FileHandle } from "node:fs/promises";
+import { open, readdir, realpath, stat, type FileHandle } from "node:fs/promises";
 import { lstatSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
@@ -145,8 +145,24 @@ export function listedChildAgent(tree: ChildAgentRelation[], id: string):
   }
 }
 
+/** Those of `runningChildAgents` that work now: a worker queued for a slot does not. */
+export function workingChildAgents(tree: ChildAgentRelation[]): ChildAgentRelation[] {
+  return runningChildAgents(tree).filter(child => !child.queued);
+}
+
+/** The tree with a `finishedAt` on every ended child, so a client can drop it
+ * after a while: where nothing recorded one, its transcript's last write. */
+export async function withFinishTimes(tree: ChildAgentRelation[]): Promise<ChildAgentRelation[]> {
+  return Promise.all(tree.map(async child => {
+    const ended = child.state === "completed" || child.state === "failed" || child.state === "gone";
+    const finishedAt = child.finishedAt ?? (ended && child.transcript ? (await stat(child.transcript).catch(() => undefined))?.mtime.toISOString() : undefined);
+    return { ...child, ...(finishedAt ? { finishedAt } : {}), children: await withFinishTimes(child.children) };
+  }));
+}
+
 /** The running children of a child-agent tree, at any depth: the sub-agents,
- * teammates, workflow agents and fan-out jobs a finished turn still waits on. */
+ * teammates, workflow agents and fan-out jobs a finished turn still waits on,
+ * those queued for a worker slot included. */
 export function runningChildAgents(tree: ChildAgentRelation[]): ChildAgentRelation[] {
   return tree.flatMap(function visit(child): ChildAgentRelation[] {
     return [child, ...child.children.flatMap(visit)];

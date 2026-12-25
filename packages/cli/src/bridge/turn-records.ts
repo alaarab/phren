@@ -64,7 +64,13 @@ const turnRecordSchema = z.object({
      * or finished. The child tree trusts it over its quiet-transcript guess (transcript-claude.ts).
      * `truncated`: the Stop listed more than STOP_TASKS_LIMIT; finished ones were dropped first. */
     tasks: z.object({ running: z.array(taskId).max(STOP_TASKS_LIMIT), finished: z.array(taskId).max(STOP_TASKS_LIMIT),
-      truncated: z.boolean().optional() }).refine(tasks => tasks.running.length + tasks.finished.length <= STOP_TASKS_LIMIT).optional(),
+      truncated: z.boolean().optional(),
+      /** Of `running`: the shells and command monitors, whose processes can be looked for (background-commands.ts). */
+      commands: z.array(taskId).max(STOP_TASKS_LIMIT).optional(),
+      /** Running teammates: Claude lists one until it is shut down, long after it finished, so the child tree alone counts them. */
+      teammates: z.number().int().min(0).max(999).optional(),
+      /** Running tasks that are neither agents nor commands (a socket monitor, an MCP task): nothing to check them by. */
+      other: z.number().int().min(0).max(999).optional() }).refine(tasks => tasks.running.length + tasks.finished.length <= STOP_TASKS_LIMIT).optional(),
   }).optional(),
   at: z.string().datetime(),
 });
@@ -86,7 +92,7 @@ export interface TurnEvent {
   notificationStop?: boolean;
   /** Stop only: the harness's count of in-flight background tasks, when it reports one. */
   background?: number;
-  /** Stop only: the background tasks it listed, `{id, running}` each (validated here). */
+  /** Stop only: the background tasks it listed, `{id, running, kind?}` each (hook-fast.ts `stopTaskKind`) (validated here). */
   backgroundTasks?: unknown;
   /** Stop only: the harness's last assistant message, when it reports one. */
   reply?: string;
@@ -122,17 +128,24 @@ export function closingUtf8(value: string, limit = TURN_CLOSING_LIMIT): string {
 
 /** A Stop's background task list as ids still running and ids finished; undefined when it sent none.
  * Past STOP_TASKS_LIMIT, finished ids go before running ones and the list says it was cut. */
-function stopTasks(value: unknown): { running: string[]; finished: string[]; truncated?: true } | undefined {
+function stopTasks(value: unknown): NonNullable<NonNullable<TurnRecord["stop"]>["tasks"]> | undefined {
   if (!Array.isArray(value)) return undefined;
-  const running: string[] = [], finished: string[] = [];
+  const running: string[] = [], finished: string[] = [], commands: string[] = [];
+  let typed = false, teammates = 0, other = 0;
   for (const task of value) {
-    const { id, running: live } = (task ?? {}) as { id?: unknown; running?: unknown };
+    const { id, running: live, kind } = (task ?? {}) as { id?: unknown; running?: unknown; kind?: unknown };
     if (typeof id !== "string" || !taskId.safeParse(id).success || typeof live !== "boolean") continue;
     (live ? running : finished).push(id);
+    if (typeof kind === "string") typed = true;
+    if (!live) continue;
+    if (kind === "command") commands.push(id);
+    else if (kind === "teammate") teammates++;
+    else if (kind === "other") other++;
   }
-  if (running.length + finished.length <= STOP_TASKS_LIMIT) return { running, finished };
+  const kinds = typed ? { commands: commands.slice(0, STOP_TASKS_LIMIT), ...(teammates ? { teammates } : {}), ...(other ? { other } : {}) } : {};
+  if (running.length + finished.length <= STOP_TASKS_LIMIT) return { running, finished, ...kinds };
   const kept = running.slice(0, STOP_TASKS_LIMIT);
-  return { running: kept, finished: finished.slice(0, STOP_TASKS_LIMIT - kept.length), truncated: true };
+  return { running: kept, finished: finished.slice(0, STOP_TASKS_LIMIT - kept.length), truncated: true, ...kinds };
 }
 
 /** The record after one lifecycle event; undefined for events that say nothing about turns.
@@ -192,7 +205,10 @@ function fitRecord(record: TurnRecord): TurnRecord {
   while (tasks && Buffer.byteLength(JSON.stringify(record)) > MAX_RECORD_BYTES && (tasks.finished.length || tasks.running.length)) {
     const over = Buffer.byteLength(JSON.stringify(record)) - MAX_RECORD_BYTES, drop = Math.max(1, Math.ceil(over / 64));
     const list = tasks.finished.length ? tasks.finished : tasks.running;
-    list.splice(Math.max(0, list.length - drop));
+    for (const id of list.splice(Math.max(0, list.length - drop))) {
+      const at = tasks.commands?.indexOf(id) ?? -1;
+      if (at >= 0) tasks.commands!.splice(at, 1);
+    }
     tasks.truncated = true;
   }
   return record;

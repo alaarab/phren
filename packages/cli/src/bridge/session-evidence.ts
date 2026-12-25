@@ -4,13 +4,18 @@ import { liveWorkers, type LiveWorker } from "./live-workers.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import type { CodexQuestions } from "./questions.js";
 import { type Json, type Provider, type Target, provider, bridgeRoot } from "./protocol.js";
-import { childAgentTree, runningChildAgents } from "./transcripts.js";
+import { liveCommands } from "./background-commands.js";
+import { childAgentTree, runningChildAgents, workingChildAgents } from "./transcripts.js";
 import { readFinalTurn } from "./schedule-watch.js";
 import { codexScreen, recoverCodexEnd, paneRecord, type EffectiveStatusInput } from "./session-activity.js";
 import { turnPhase, type TurnRecord } from "./turn-records.js";
 const CHILD_ACTIVITY_CACHE_MS = 5_000;
 const CHILD_ACTIVITY_PENDING_MS = 30_000;
-interface ChildActivity { workers?: LiveWorker[]; runningChildren: number; childProviders: Provider[] }
+/** `runningChildren`: the agents working now. `openChildren` adds the workers
+ * queued for a slot, which keep their lead's row working; it stays here. */
+export interface ChildActivity { workers?: LiveWorker[]; runningChildren: number; openChildren: number; childProviders: Provider[] }
+/** What a session row carries of it. */
+export function childFields({ openChildren: _, ...fields }: ChildActivity): Omit<ChildActivity, "openChildren"> { return fields; }
 const childActivityCache = new Map<string, { at: number; startedAt: number; stopKey: string; pending: boolean; result: Promise<ChildActivity> }>();
 
 export async function childActivity(source: Provider, session: string, record?: TurnRecord): Promise<ChildActivity> {
@@ -21,9 +26,9 @@ export async function childActivity(source: Provider, session: string, record?: 
   // can arrive in the same millisecond or while a prior lookup is in flight.
   if (cached && cached.stopKey === stopKey && (cached.pending ? now - cached.startedAt < CHILD_ACTIVITY_PENDING_MS : now - cached.at < CHILD_ACTIVITY_CACHE_MS)) return cached.result;
   const result = childAgentTree(source, session, 0, new Set(), "local", stop).then(tree => {
-    const running = runningChildAgents(tree);
+    const open = runningChildAgents(tree), running = workingChildAgents(tree);
     const workers = liveWorkers(tree);
-    return { ...(workers.length ? { workers } : {}), runningChildren: running.length, childProviders: [...new Set(running.map(child => child.provider))].sort() };
+    return { ...(workers.length ? { workers } : {}), runningChildren: running.length, openChildren: open.length, childProviders: [...new Set(running.map(child => child.provider))].sort() };
   });
   const entry = { at: now, startedAt: now, stopKey, pending: true, result };
   // A failure is held for 5 s like an answer, as a backoff, so a missing transcript is not rescanned every tick.
@@ -76,16 +81,17 @@ export async function effectivePaneEvidence(server: string, pane: Json, session:
   const target: Target = { server, pane: String(pane.pane_id), workspace: String(pane.workspace_id), tab: String(pane.tab_id), source: pane.agent as Provider, session };
   let children: ChildActivity | undefined, final: Awaited<ReturnType<typeof readFinalTurn>>;
   const source = provider.safeParse(pane.agent);
-  let question = false;
+  let question = false, commands: number | undefined;
   const recover = pane.agent === "codex" && phase?.phase !== "ended" && (phase?.phase === "working" || pane.agent_status === "working");
   await bounded(Promise.all([
     recover ? recoverCodexEnd(record, () => readFinalTurn("codex", session), () => codexScreen(server, pane)).then(value => { final = value; }) :
     record && phase?.phase === "ended" ? finalEvidence(record).then(value => { final = value; }) : undefined,
     // A failed lookup leaves children pending without cutting the other reads short.
     source.success ? childActivity(source.data, session, record).then(value => { children = value; }, () => undefined) : undefined,
+    phase?.phase === "ended" ? liveCommands(server, pane, record).then(value => { commands = value; }) : undefined,
     hooks?.syncTerminalDialog?.(target, ["blocked", "waiting"].includes(String(pane.agent_status)) || phase?.phase === "working"),
     pane.agent === "codex" ? questions?.pending(target).then(value => { question = !!value?.length; }) : undefined,
   ]), recover ? codexRecoveryMs : undefined);
   const available = availablePaneEvidence(server, pane, session, record, hooks);
-  return { ...available, ...(recover && final && !record ? { paneStatus: "done" } : {}), final, children, childrenPending: source.success && children === undefined, runningChildren: children?.runningChildren, held: available.held || question };
+  return { ...available, ...(recover && final && !record ? { paneStatus: "done" } : {}), final, children, childrenPending: source.success && children === undefined, runningChildren: children?.openChildren, ...(commands !== undefined ? { commands } : {}), held: available.held || question };
 }

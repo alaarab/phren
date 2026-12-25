@@ -50,6 +50,17 @@ export function hookOutput(event: string, result: string): string {
   return "";
 }
 
+/** What kind of background task a Stop lists, from Claude Code's own label: a
+ * command (a shell, or a monitor that runs one) has a process to look for; a
+ * teammate stays listed as running until it is shut down, finished or not.
+ * Undefined for an older version that names no type. */
+export function stopTaskKind(task: Record<string, unknown>): "command" | "teammate" | "agent" | "other" | undefined {
+  if (typeof task.type !== "string") return undefined;
+  if (task.type === "shell" || (task.type === "monitor" && typeof task.command === "string")) return "command";
+  if (task.type === "teammate" || task.type === "in_process_teammate") return "teammate";
+  return task.type === "subagent" || task.type === "workflow" ? "agent" : "other";
+}
+
 /** The forwarder's source, with the ToolUse budget written in. */
 export const fastHookSource = (toolBudgetMs = TOOL_HOOK_BUDGET_MS) => `// Installed by Phren Hook: Claude Code's hook events, forwarded to the running Hook.
 import { open } from "node:fs/promises";
@@ -59,6 +70,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const env = process.env, source = process.argv[2];
 const hookOutput = ${hookOutput.toString()};
+const stopTaskKind = ${stopTaskKind.toString()};
 // A headless run (a helper's or a fan-out worker's \`claude -p\`) inherits the
 // pane's variables; its callbacks are not the pane's conversation (#909), as
 // the bundle's agentHook already decides.
@@ -105,7 +117,7 @@ async function forward(place) {
     ? value.background_tasks.filter(task => !["completed", "failed", "killed", "stopped"].includes(String(plain(task).status))) : undefined;
   const listed = Array.isArray(value.background_tasks) ? value.background_tasks.map(plain)
     .filter(task => typeof task.id === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(task.id))
-    .map(task => ({ id: task.id, running: !["completed", "failed", "killed", "stopped"].includes(String(task.status)) }))
+    .map(task => ({ id: task.id, running: !["completed", "failed", "killed", "stopped"].includes(String(task.status)), ...(stopTaskKind(task) ? { kind: stopTaskKind(task) } : {}) }))
     .sort((a, b) => Number(b.running) - Number(a.running)).slice(0, ${STOP_TASKS_SENT}) : undefined;
   const stop = event !== "Stop" ? {} : { ...(tasks ? { background: tasks.length } : {}), ...(listed ? { backgroundTasks: listed } : {}),
     ...(typeof value.last_assistant_message === "string" && value.last_assistant_message.trim() ? { reply: value.last_assistant_message.slice(0, 16_384) } : {}) };

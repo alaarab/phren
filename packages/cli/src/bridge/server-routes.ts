@@ -74,7 +74,7 @@ import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
-import { availablePaneEvidence, childActivity, effectivePaneEvidence, overviewDialog } from "./session-evidence.js";
+import { availablePaneEvidence, childActivity, childFields, effectivePaneEvidence, overviewDialog } from "./session-evidence.js";
 import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
 import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
 import { readTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
@@ -88,7 +88,7 @@ import type { CodexQuestions } from "./questions.js";
 import { bootedSimulators, type SimulatorAction, simulatorAct, simulatorApps, simulatorDevices, simulatorScreenshot } from "./simulators.js";
 import { macWindowsAct, macWindowsList, macWindowsOwnerOnly, macWindowsRefusal, macWindowsRequestPermission, macWindowsSnapshot, macWindowsSupported } from "./mac-windows.js";
 import { panesByTab, tabActivityKey, type TabActivityStore } from "./tab-activity.js";
-import { childAgentTree, completionEntry, historicalImage, publicChildAgents, refreshTranscript, targetTranscriptPath, transcriptPath, TranscriptReader } from "./transcripts.js";
+import { childAgentTree, completionEntry, historicalImage, publicChildAgents, refreshTranscript, targetTranscriptPath, transcriptPath, TranscriptReader, withFinishTimes, workingChildAgents } from "./transcripts.js";
 import { conversationSearch } from "./conversation-search.js";
 import { listUploads, removeUpload, saveUpload, uploadImage } from "./uploads.js";
 import type { ModelCatalog } from "./models.js";
@@ -388,6 +388,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
     const recordEnrichment: Array<() => Promise<void>> = [];
     const turnPhases = new Map<Json, TurnPhase>();
     const pendingChildren = new Map<Json, Awaited<ReturnType<typeof effectivePaneEvidence>>>();
+    const openChildren = new Map<Json, number>();
     const turnReads = new Map<Json, Promise<TurnRecord | undefined>>();
     const records = Promise.all(tabs.map(async ({ group, tab }) => {
       const agents = agentsByTab.get(JSON.stringify([group.id, tab.id])) ?? [];
@@ -447,11 +448,12 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       });
       recordEnrichment.push(async () => {
         const evidence = pane && typeof session === "string" ? await effectivePaneEvidence(server, pane, session, agentHooks, undefined, record ?? null, OVERVIEW_CODEX_RECOVERY_MS) : undefined;
-        const background = evidence ? liveWork(record, evidence.final, evidence.runningChildren) ?? provisionalWork(evidence) : undefined;
+        const background = evidence ? liveWork(record, evidence.final, evidence.runningChildren, undefined, evidence.commands) ?? provisionalWork(evidence) : undefined;
         if (expired) return;
         if (evidence) {
           if (phase?.phase === "ended" && evidence.childrenPending) pendingChildren.set(tab, evidence);
-          Object.assign(tab, evidence.children);
+          if (evidence.children) Object.assign(tab, childFields(evidence.children));
+          if (evidence.commands !== undefined) tab.runningCommands = evidence.commands;
           const resolved = resolveEffectiveStatus(evidence);
           if (background && resolved === "working" && (phase?.phase === "ended" || ["idle", "done"].includes(String(tab.agentStatus)))) tab.backgroundTasks = background;
           if (resolved) tab.agentStatus = resolved;
@@ -509,8 +511,9 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
         if (expired) return;
         const children = await childActivity(identity.source, identity.session, record).catch(() => undefined);
         if (expired || !children) return;
-        Object.assign(tab, children);
-        markBackground(tab, children.runningChildren);
+        Object.assign(tab, childFields(children));
+        openChildren.set(tab, children.openChildren);
+        markBackground(tab, children.openChildren);
       }),
       eachTab(async ({ group, tab }) => {
         const identity = identified(group, tab);
@@ -539,10 +542,10 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       if (phase?.phase !== "ended") continue;
       // The independent child read can outlast the short status lookup.
       // Replace the Stop estimate even when the tree has zero running rows.
-      const pending = pendingChildren.get(tab);
-      if (pending && typeof tab.runningChildren === "number") {
-        const resolved = resolveEffectiveStatus({ ...pending, childrenPending: false, runningChildren: tab.runningChildren });
-        const background = liveWork(pending.record, pending.final, tab.runningChildren);
+      const pending = pendingChildren.get(tab), open = openChildren.get(tab);
+      if (pending && open !== undefined) {
+        const resolved = resolveEffectiveStatus({ ...pending, childrenPending: false, runningChildren: open });
+        const background = liveWork(pending.record, pending.final, open, undefined, pending.commands);
         if (resolved) tab.agentStatus = resolved;
         if (resolved === "working" && background) tab.backgroundTasks = background;
         else delete tab.backgroundTasks;
@@ -1129,7 +1132,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
               peerError = reason;
               remote = await remoteChildren({ provider: target.source, session: target.session, computer: computerID },
                 // A worker whose turn finished shows as a completed lead.
-                (await dispatchStatus()).map(receipt => receipt.worker?.state === "done" ? { ...receipt, status: "completed" } : receipt), async receipt => {
+                (await dispatchStatus()).map(receipt => receipt.worker?.state === "done" ? { ...receipt, status: "completed", completedAt: receipt.worker.since } : receipt), async receipt => {
                   const peer = peers.find(candidate => candidate.name === receipt.computer);
                   const remoteTarget = targetSchema.safeParse(receipt.target);
                   if (!peer || !remoteTarget.success) return;
@@ -1140,7 +1143,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
                     agents: Array.isArray(snapshot.agents) ? snapshot.agents : [] };
                 });
             }
-            result = { computer: info.computer, agents: publicChildAgents([...local, ...remote]), ...(peerError ? { peerError } : {}) }; break;
+            // The overview's number: remote workers have session rows of their own.
+            result = { computer: info.computer, runningChildren: workingChildAgents(local).length, agents: publicChildAgents(await withFinishTimes([...local, ...remote])), ...(peerError ? { peerError } : {}) }; break;
           }
           case "/v1/subagents/messages": {
             result = await fanoutMessages.list(targetFromURL(url), url.searchParams.get("child")); break;

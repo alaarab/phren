@@ -336,6 +336,14 @@ Refresh the id from the latest overview when the manifest replaces a ticket.
 The top-level `working` count adds running workers to working tabs. The
 lead's `backgroundTasks` already overlaps these rows.
 
+`runningChildren` on a session row, and at the top level of
+`GET /v1/subagents`, is one number: this session's agents working now on this
+computer. Workers queued for a slot, finished agents and Claude teammates that
+idle are not in it, and 0 is sent as 0. Absent means the Hook has not read it
+yet, so keep the last number. Every finished or failed agent in the listing has
+`finishedAt`. `runningCommands` is the number of a Claude session's background
+commands that still have a process, sent once its turn has ended.
+
 ### `account_usage`
 
 List agent usage on this computer and each enrolled computer, merged by
@@ -2582,7 +2590,9 @@ shell left running from an earlier exchange. The shells counted are at most
 the Stop hook's count of Claude background tasks less each task the
 transcript shows finishing after that Stop (a task-notification with a final
 status, including one still queued in an idle session), and none count two
-hours after the Stop, so an old count never keeps a finished session working. `backgroundTasks` is absent on a tab that is working, blocked or waiting
+hours after the Stop, so an old count never keeps a finished session working.
+A command whose process is gone is not counted either, and a teammate only while
+it works: Claude lists one as running until it is shut down. `backgroundTasks` is absent on a tab that is working, blocked or waiting
 on its own turn, and such a tab has no `currentStep`. The Hook's `live_sessions`
 list carries the same field. A tab whose turn ended can carry `waiting`.
 It is `ci` or `queue` when its reply's closing sentence waits on CI or a
