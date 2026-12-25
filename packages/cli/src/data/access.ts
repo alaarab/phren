@@ -204,7 +204,10 @@ function findMatchingFindingBullet(
   match: string,
   exactOnly = false,
 ): FindingBulletMatchResult {
-  const fidNeedle = needle.replace(/^fid:/, "");
+  // Every finding contains an empty needle, and a fid names one finding or none.
+  if (!needle) return { kind: "not_found" };
+  const byFid = /^fid:/.test(needle);
+  const fidNeedle = needle.replace(/^fid:/, "").trim();
   const fidMatch = /^[a-z0-9]{8}$/.test(fidNeedle)
     ? bulletLines.filter(({ line }) => new RegExp(`<!--\\s*fid:${fidNeedle}\\s*-->`).test(line))
     : [];
@@ -215,6 +218,13 @@ function findMatchingFindingBullet(
   const partialMatches = bulletLines.filter(({ line }) => normalizeFindingText(line).includes(needle));
 
   if (fidMatch.length === 1) return { kind: "found", idx: fidMatch[0].i };
+  if (byFid) {
+    const dup = fidMatch.length > 1 ? resolveDuplicateMatches(fidMatch) : null;
+    if (dup) return { kind: "found", idx: dup.i };
+    return fidMatch.length > 1
+      ? { kind: "ambiguous", error: `"${match}" is ambiguous (${fidMatch.length} findings carry it). Use the finding's text.` }
+      : { kind: "not_found" };
+  }
   if (exactMatches.length === 1) return { kind: "found", idx: exactMatches[0].i };
   if (exactMatches.length > 1) {
     const dup = resolveDuplicateMatches(exactMatches);

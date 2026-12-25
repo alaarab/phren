@@ -89,4 +89,11 @@ describe("daily notes", () => {
     const graph = await buildGraph(phrenPath);
     expect(graph.nodes.some((node) => node.fullLabel.includes(phrase))).toBe(false);
   });
+
+  it("never takes a note that mentions an id for the note with that id", () => {
+    const added = addNote(phrenPath, "sample", "Replaces nid:deadbeef from yesterday");
+    expect(added.ok).toBe(true);
+    expect(removeNote(phrenPath, "sample", "nid:deadbeef").ok).toBe(false);
+    expect(getNote(phrenPath, "sample", "Replaces nid").ok).toBe(true);
+  });
 });
