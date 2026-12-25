@@ -165,7 +165,7 @@ describe("a Claude setup dialog hidden by the terminal status", () => {
   it("sends Escape only while the dialog is still on screen", async () => {
     const agentHooks = { ...context.agentHooks, servedKeys: async () => false, menuOpen: () => false,
       cancelHeldQuestion: () => false, answerReleasedQuestion: async () => false, dialogAnswerKeys: () => ["Escape"],
-      clearTerminalPrompt() {}, releaseChoice() {}, menuClosed() {} };
+      promptAnswered() {}, clearTerminalPrompt() {}, releaseChoice() {}, menuClosed() {} };
     const escape = () => paneRouteOnce({ ...context, agentHooks: agentHooks as never }, new URL("http://localhost/v1/keys"),
       { target: claude, keys: ["Escape"] }, {} as never, () => {});
     expect(await escape()).toEqual({ ok: true });
