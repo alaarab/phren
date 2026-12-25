@@ -186,7 +186,9 @@ export class HandOffQueue {
       ...(row.interruptedAt ? { interrupted: true, interruptedAt: row.interruptedAt } : {}),
       ...(row.state === "uncertain" ? { deliveryUncertain: true } : {}), ...(row.error ? { error: row.error } : {}) };
   }
-  enqueue(input: unknown): Promise<Json> {
+  /** `followPane`: a Hook's own notice is for the pane that asked, whichever conversation it shows by then. Anyone
+   * else named a conversation, and a pane that shows another one refuses the message instead of handing it on. */
+  enqueue(input: unknown, options: { followPane?: boolean } = {}): Promise<Json> {
     return this.serial(async () => {
       const data = queuedHandOffSchema.parse(input), id = data.deliveryId ?? randomUUID().replaceAll("-", "");
       const prior = await this.read(id);
@@ -195,7 +197,7 @@ export class HandOffQueue {
         return { ...this.reply(prior), replayed: true };
       }
       if (deliveredNotice(id, data.text)) return { submitted: true, ok: true, delivered: true, queued: false, deliveryId: id, state: "delivered", target: data.target };
-      return this.enqueueNew({ ...data, deliveryId: id });
+      return this.enqueueNew({ ...data, deliveryId: id }, undefined, options.followPane === true || NOTICE_ID.test(id));
     });
   }
   enqueueCiFailure(ciFailure: CiFailure, deliveryId: string, text: string, ciContentHash: string, target: Target, terminal: string): Promise<Json> {
@@ -219,9 +221,9 @@ export class HandOffQueue {
         .slice(0, 20).map(row => ({ ...row.ciFailure, deliveryId: row.deliveryId, state: row.state, createdAt: row.createdAt })),
     }));
   }
-  private async enqueueNew(data: Omit<Row, "terminal" | "createdAt" | "updatedAt" | "state">, sessionTerminal?: string): Promise<Json> {
+  private async enqueueNew(data: Omit<Row, "terminal" | "createdAt" | "updatedAt" | "state">, sessionTerminal?: string, followPane = false): Promise<Json> {
     const row = { ...data } as Row;
-    const pane = await this.validate(row).catch(error => {
+    const pane = await this.validate(row, followPane).catch(error => {
       if (sessionTerminal && error instanceof BridgeError && [404, 409].includes(error.status)) {
         throw new BridgeError(404, "The registered CI origin is no longer live.", { code: "ci-session-not-found" });
       }
@@ -289,9 +291,9 @@ export class HandOffQueue {
    * in the same terminal (a Codex thread change, a Claude /clear), the row
    * follows it: a queued message is for the pane, not for a conversation
    * that is no longer there. Saved by the caller's next state change. */
-  private async validate(row: Row): Promise<Json> {
+  private async validate(row: Row, followPane = true): Promise<Json> {
     try { return await this.options.validate(row.target); } catch (error) {
-      if (row.mode === "now" || row.replaceQueued || row.ciFailure || !(error instanceof BridgeError) || error.status !== 409 || !this.options.current) throw error;
+      if (!followPane || row.mode === "now" || row.replaceQueued || row.ciFailure || !(error instanceof BridgeError) || error.status !== 409 || !this.options.current) throw error;
       const now = await this.options.current(row.target).catch(() => undefined);
       if (!now || now.session === row.target.session || (row.terminal && now.terminal !== row.terminal)) throw error;
       row.target = { ...row.target, session: now.session };

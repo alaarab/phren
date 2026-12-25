@@ -850,15 +850,7 @@
           <div class="shell-view-desc">
             <p>Run init to configure hooks and MCP for your agents:</p>
             <pre><code>phren init</code></pre>
-            <p>Expected output:</p>
-            <pre><code>phren init
-  Detected agents: Claude Code, Copilot
-  Created ~/.phren/
-  Registered MCP server in ~/.claude/settings.json
-  Registered hooks: SessionStart, UserPromptSubmit, PostToolUse, Stop
-  Wrote Copilot MCP config
-  Initialized git repo in ~/.phren
-  Done. Run 'phren verify' to check setup.</code></pre>
+            <p>The default setup creates <code>~/.phren</code>, configures MCP and hooks, and runs verification. The output depends on the agents installed on your machine.</p>
             <p>Init is idempotent: re-running it updates MCP config and hooks without clobbering your data.</p>
           </div>
         </div>
@@ -907,21 +899,14 @@ phren add ~/my-project</code></pre>
           <div class="shell-view-desc">
             <p>Confirm everything is wired up:</p>
             <pre><code>phren verify</code></pre>
-            <p>Expected output:</p>
-            <pre><code>phren verify
-  Root: ~/.phren (shared mode)
-  Profile: main (3 projects)
-  Hooks: Claude Code (SessionStart, UserPromptSubmit, PostToolUse, Stop)
-  MCP: registered in ~/.claude/settings.json
-  Git: clean, remote configured
-  All checks passed.</code></pre>
+            <p>Look for <code>phren verify: ok</code>. A local store can pass without a remote. If a required check fails, follow the fix printed below it.</p>
           </div>
         </div>
 
         <h2 id="gs-quickstart">Quickstart <a href="#gs-quickstart" class="anchor-link">#</a></h2>
         <p>The fastest path from zero to working memory. It combines the steps above:</p>
         <pre><code>phren quickstart</code></pre>
-        <p>This runs <code>phren init</code> followed by an interactive project scaffolding wizard.</p>
+        <p>Enter a project name or press Enter to use the current directory name. For non-interactive setup, use <code>phren init -y</code>.</p>
 
         <h2 id="gs-how-it-works">How It Works <a href="#gs-how-it-works" class="anchor-link">#</a></h2>
         <p>phren operates on three paths during every prompt cycle:</p>
@@ -1300,8 +1285,8 @@ sequenceDiagram
         <h2 id="cfg-governance">Governance Files <a href="#cfg-governance" class="anchor-link">#</a></h2>
         <p>Policy is configured via JSON files in <code>~/.phren/.config/</code>. Use <code>phren config</code> subcommands to read and write these safely.</p>
         <pre><code>phren config policy get
-phren config policy set memoryTTLDays=90 decayMultiplier=0.8
-phren config workflow set findingSensitivity=high</code></pre>
+phren config policy set --ttlDays=90 --decay.d60=0.8
+phren config workflow set --findingSensitivity=aggressive</code></pre>
 
         <h2 id="cfg-hooks">Hook Configuration <a href="#cfg-hooks" class="anchor-link">#</a></h2>
         <p>Four built-in hooks fire automatically for Claude Code:</p>
@@ -1328,10 +1313,9 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
             <tr><td><code>high</code></td><td>Always auto-capture findings</td></tr>
             <tr><td><code>medium</code></td><td>Capture only on explicit signals</td></tr>
             <tr><td><code>low</code></td><td>Fully manual. The agent never captures on its own.</td></tr>
-            <tr><td><code>off</code></td><td>Passive MCP server only</td></tr>
           </tbody>
         </table></div>
-        <pre><code>phren config workflow set proactivity=medium</code></pre>
+        <pre><code>phren config proactivity medium</code></pre>
       </section>
 
       <!-- ============================================================ -->
@@ -1584,8 +1568,13 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
         </div>
 
         <div class="ref-card">
-          <div class="ref-card-name">phren note edit|remove &lt;project&gt; &lt;nid&gt;</div>
-          <div class="ref-card-desc">Edit or remove a note.</div>
+          <div class="ref-card-name">phren note edit &lt;project&gt; &lt;nid&gt; "&lt;text&gt;"</div>
+          <div class="ref-card-desc">Replace a note by ID.</div>
+        </div>
+
+        <div class="ref-card">
+          <div class="ref-card-name">phren note remove &lt;project&gt; &lt;nid&gt;</div>
+          <div class="ref-card-desc">Remove a note by ID.</div>
         </div>
 
         <div class="ref-card">
@@ -1752,7 +1741,7 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
       <!-- ============================================================ -->
       <section class="docs-section" id="mcp-tools">
         <h1>MCP Tools</h1>
-        <p class="docs-subtitle">The phren MCP server has 79 tools. By default an agent sees 10 of them. Every tool returns <code>{ ok, message, data?, error? }</code>.</p>
+        <p class="docs-subtitle">The enabled modules and tool profile determine which tools an agent sees. Every tool returns <code>{ ok, message, data?, error? }</code>.</p>
 
         <h2 id="mcp-profiles">Tool Profiles <a href="#mcp-profiles" class="anchor-link">#</a></h2>
         <p>The server exposes one of two profiles. Switch with <code>phren config mcp-profile core</code> or <code>phren config mcp-profile full</code>, or set <code>PHREN_MCP_PROFILE</code>.</p>
@@ -1761,8 +1750,8 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
             <tr><th>Profile</th><th>What the agent sees</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>core</code></td><td>The default. 12 tools: the ones used in normal work, plus composites that reach the rest by <code>action</code>.</td></tr>
-            <tr><td><code>full</code></td><td>Every tool from your enabled modules (77 with all modules on), plus the 4 composites.</td></tr>
+            <tr><td><code>core</code></td><td>The default. The memory tools below include composites that reach other enabled tools by <code>action</code>.</td></tr>
+            <tr><td><code>full</code></td><td>Every tool from your enabled modules, including composites.</td></tr>
           </tbody>
         </table></div>
 
@@ -1826,6 +1815,7 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
         <details class="ref-card"><summary><span class="ref-card-name">get_contradictions</span><span class="ref-card-desc">List unresolved contradictions</span></summary><div class="ref-card-details"><div class="ref-card-params">(project?, finding_text?)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">edit_finding</span><span class="ref-card-desc">Edit in place preserving metadata</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, old_text, new_text)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">remove_finding</span><span class="ref-card-desc">Remove one or more findings by match</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, finding: string | string[])</div></div></details>
+        <details class="ref-card"><summary><span class="ref-card-name">change_findings</span><span class="ref-card-desc">Merge two findings or remove one, with undo</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, operation, findings?, undo?)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">push_changes</span><span class="ref-card-desc">Commit and push phren changes</span></summary><div class="ref-card-details"><div class="ref-card-params">(message?)</div></div></details>
         <details class="ref-card"><summary><span class="ref-card-name">auto_extract_findings</span><span class="ref-card-desc">Extract findings from text with a local Ollama model (<code>git</code> module)</span></summary><div class="ref-card-details"><div class="ref-card-params">(project, text, model?, dryRun?)</div></div></details>
 
@@ -2128,6 +2118,7 @@ pnpm --filter phren-vscode run compile</code></pre>
         <p>Capture findings from editor selections (right-click), the command palette, or the tree view. Right-click findings for lifecycle actions: remove, supersede, retract, resolve contradictions.</p>
 
         <h2 id="vs-settings">Settings <a href="#vs-settings" class="anchor-link">#</a></h2>
+        <p>Sensitivity, proactivity and hooks change your Phren preferences only once you set them here. Left at the default, the store's own preferences stay as they are.</p>
         <div class="table-scroll"><table class="docs-table">
           <thead><tr><th>Setting</th><th>Default</th><th>Description</th></tr></thead>
           <tbody>

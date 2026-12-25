@@ -83,6 +83,21 @@ describe("opencode file approvals", () => {
     await expect(hooks.answer(target, "per_abc123", "maybe")).rejects.toThrow("not valid");
   });
 
+  it("takes one decision per request, at once and after a Hook restart", async () => {
+    const write = (id: string) => writeFile(requestFile(store), JSON.stringify({ id, sessionID: session, type: "bash",
+      title: "Allow bash?", message: "bash: rm -rf /tmp/x", expiresAt: new Date(Date.now() + 30_000).toISOString() }));
+    await write("per_twice");
+    const hooks = new AgentHooks();
+    const results = await Promise.allSettled([hooks.answer(target, "per_twice", "deny"), hooks.answer(target, "per_twice", "approve")]);
+    expect(results.map(result => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(JSON.parse(await readFile(answerFile(store), "utf8"))).toEqual({ id: "per_twice", decision: "deny" });
+    // Another Hook process wrote the answer; the plugin has not read it yet.
+    await write("per_restart");
+    await writeFile(answerFile(store), JSON.stringify({ id: "per_restart", decision: "deny" }));
+    await expect(new AgentHooks().answer(target, "per_restart", "approve")).rejects.toMatchObject({ status: 409 });
+    expect(JSON.parse(await readFile(answerFile(store), "utf8"))).toEqual({ id: "per_restart", decision: "deny" });
+  });
+
   it("maps both grant scopes to OpenCode's always, and writes the config only for everywhere", async () => {
     const configFile = path.join(config, "opencode", "opencode.json");
     const write = async (id: string, type: string) => writeFile(requestFile(store), JSON.stringify({ id, sessionID: session, type,

@@ -69,6 +69,20 @@ describe("module configuration writes", () => {
     expect(fs.readFileSync(path.join(tmp.path, "demo", "tasks.md"), "utf8")).toContain("Retained");
   });
 
+  it("a computer without the Hook never turns it off for one that has it", () => {
+    fs.writeFileSync(path.join(tmp.path, "phren.root.yaml"), "version: 1\n");
+    migrateModules(tmp.path, false);
+    expect(names()).toEqual(["memory", "git"]);
+    // The same synced store, now on the computer that runs the Hook.
+    migrateModules(tmp.path, true);
+    expect(names()).toEqual(["memory", "hook", "git", "schedules", "conductor"]);
+
+    setModuleEnabled(tmp.path, "conductor", false);
+    setModuleEnabled(tmp.path, "hook", false);
+    migrateModules(tmp.path, true);
+    expect(names()).toEqual(["memory", "git", "schedules"]);
+  });
+
   it("writes nothing while the store is mid-rebase", () => {
     fs.mkdirSync(path.join(tmp.path, ".git", "rebase-merge"), { recursive: true });
     migrateModules(tmp.path, true);

@@ -204,7 +204,10 @@ function selectMatchingFinding(
   needle: string,
   match: string,
 ): PhrenResult<FindingBulletLine | null> {
-  const fidNeedle = needle.replace(/^fid:/, "");
+  // Every finding contains an empty needle, and a fid names one finding or none.
+  if (!needle) return phrenOk(null);
+  const byFid = /^fid:/.test(needle);
+  const fidNeedle = needle.replace(/^fid:/, "").trim();
   const fidMatches = /^[a-z0-9]{8}$/.test(fidNeedle)
     ? bulletLines.filter(({ line }) => new RegExp(`<!--\\s*fid:${fidNeedle}\\s*-->`, "i").test(line))
     : [];
@@ -216,6 +219,10 @@ function selectMatchingFinding(
   });
 
   if (fidMatches.length === 1) return phrenOk(fidMatches[0]);
+  if (byFid) {
+    return fidMatches.length === 0 ? phrenOk(null)
+      : phrenErr(`"${match}" is ambiguous (${fidMatches.length} findings carry it). Use the finding's text.`, PhrenError.AMBIGUOUS_MATCH);
+  }
   if (exactMatches.length === 1) return phrenOk(exactMatches[0]);
   if (exactMatches.length > 1) {
     return phrenErr(`"${match}" is ambiguous (${exactMatches.length} exact matches). Use a more specific phrase.`, PhrenError.AMBIGUOUS_MATCH);

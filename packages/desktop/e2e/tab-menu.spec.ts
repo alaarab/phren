@@ -10,7 +10,7 @@ const chat = (id: string, title: string, session?: string) => {
 };
 const frame = overviewFrame([chat("alpha", "Alpha chat", "sess-alpha"), chat("bravo", "Bravo chat"), chat("charlie", "Charlie chat", "sess-charlie"), chat("delta", "Delta chat")]);
 // The editor is read-only unless the computer reports file writes.
-frame.phren.capabilities = { ...frame.phren.capabilities, fileWrite: true, fileSearch: true, files: true, repositoryFiles: true, fileResolution: true };
+frame.phren.capabilities = { ...frame.phren.capabilities, fileWrite: true, fileSearch: true, files: true, repositoryFiles: true, fileResolution: true, code: true };
 
 test.beforeAll(() => { unlinkUi = linkUi(); });
 test.afterAll(() => { unlinkUi(); });
@@ -233,4 +233,31 @@ test("Close on an inactive unsaved file brings it forward to ask", async ({ page
   await menu(page).getByRole("menuitem", { name: "Close", exact: true }).click();
   await expect(page.locator(".doc-file .ed-close-ask.open")).toBeVisible();
   await expect(page.locator(".doc-tab-file")).toHaveClass(/selected/);
+});
+
+test("Mirror tab keeps every tab open while a file has unsaved changes", async ({ page }) => {
+  await page.route("**/api/layout?*", (r) => r.fulfill({ json: { layout: { focused_pane_id: "alpha", panes: [{ pane_id: "alpha", focused: true, rect: { x: 0, y: 0, width: 80, height: 24 } }] } } }));
+  await page.goto(h!.url, { waitUntil: "domcontentloaded" });
+  await page.locator('.section-pill[data-section="agents"]').click();
+  await page.locator(".sb-row", { hasText: "Alpha chat" }).click();
+  await page.keyboard.press("ControlOrMeta+P");
+  await page.keyboard.type("app");
+  await page.locator(".ed-quick-item", { hasText: "src/app.ts" }).click();
+  await dirtyFile(page);
+  await page.locator('.layout-btn[data-act="mirror"]').click();
+  await expect(page.locator(".pt-toast")).toContainText("Save or close src/app.ts first");
+  await expect(page.locator(".doc-tab-file .doc-tab-title")).toHaveText(/^\u25cf /);
+});
+
+test("a file opened from the Code section asks before it closes with unsaved changes", async ({ page }) => {
+  await page.route("**/api/memory/*/projects", (r) => r.fulfill({ json: { projects: [{ name: "phren" }] } }));
+  await page.route("**/api/memory/*/findings?*", (r) => r.fulfill({ json: { items: [{ id: "f1", text: "Export ready last.", citationData: { file: "src/app.ts", line: 1 } }] } }));
+  await page.route(/\/v1\/code\//, (r) => r.fulfill({ json: { available: true, files: 1, kinds: [], entries: [] } }));
+  await page.goto(`${h!.url}#/code`, { waitUntil: "domcontentloaded" });
+  await page.locator(".cd .segment", { hasText: "Notes" }).click();
+  await page.locator(".cd-note-foot .cd-copy").click();
+  await dirtyFile(page);
+  await page.locator(".doc-tab-file .doc-tab-close").click();
+  await expect(page.locator(".doc-file .ed-close-ask.open")).toBeVisible();
+  await expect(page.locator(".doc-tab-file")).toHaveCount(1);
 });

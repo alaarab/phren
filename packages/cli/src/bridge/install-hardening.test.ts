@@ -25,11 +25,12 @@ vi.mock("node:fs/promises", async importOriginal => {
   };
 });
 vi.mock("./transport.js", () => ({ health: state.health }));
-import { install, OPENCODE_PLUGIN_MARKER, opencodePluginNeedsWrite } from "./install.js";
+import { install, rollback, OPENCODE_PLUGIN_MARKER, opencodePluginNeedsWrite } from "./install.js";
 import { planHookVersionPrune, pruneHookVersions } from "./install-versions.js";
 
 beforeEach(async () => {
-  state.home = await mkdtemp("/tmp/phren-install-");
+  // Windows has no /tmp; elsewhere it keeps socket paths short.
+  state.home = await mkdtemp(process.platform === "win32" ? path.join(process.env.TEMP!, "phren-install-") : "/tmp/phren-install-");
   vi.stubEnv("HOME", state.home); vi.stubEnv("PHREN_BRIDGE_HOME", path.join(state.home, "bridge's folder"));
   vi.stubEnv("PHREN_HERDR_HOME", path.join(state.home, "herdr's folder"));
   for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"]) vi.stubEnv(name, path.join(state.home, name));
@@ -517,6 +518,20 @@ it.skipIf(process.platform === "win32")("matches complete version path segments 
   expect(await versionNames()).toEqual(["0.2.12-dev.1", "0.2.13-dev.9", "0.2.14"]);
 });
 
+it.skipIf(process.platform === "win32")("keeps the version a rollback goes back to, and leaves the running Hook alone when it is gone", async () => {
+  await oldVersions();
+  const root = process.env.PHREN_BRIDGE_HOME!;
+  await mkdir(path.join(root, "versions/0.2.14"));
+  await symlink("versions/0.2.14", path.join(root, "current"));
+  await writeFile(path.join(root, "installed.json"), JSON.stringify({ version: "0.2.14", previous: "9.9.9" }));
+  await pruneHookVersions();
+  expect(await versionNames()).toEqual(["0.2.12-dev.1", "0.2.13-dev.9", "0.2.14", "9.9.9"]);
+  await fsPromises.rm(path.join(root, "versions/9.9.9"), { recursive: true });
+  const { rollback } = await import("./install.js");
+  await expect(rollback()).rejects.toThrow("no longer on this computer");
+  expect(await readlink(path.join(root, "current"))).toBe("versions/0.2.14");
+});
+
 it.skipIf(process.platform === "win32")("plans keep reasons, deletions and bytes without changing the layout or recursively listing payloads", async () => {
   await oldVersions();
   const root = process.env.PHREN_BRIDGE_HOME!;
@@ -538,4 +553,12 @@ it.skipIf(process.platform === "win32")("plans keep reasons, deletions and bytes
   expect(removals).not.toHaveBeenCalled();
   expect(listings.mock.calls.every(([file]) => file === path.join(root, "versions"))).toBe(true);
   expect(await versionNames()).toEqual(before);
+});
+
+it("checks systemd before changing files and explains rollback on a fresh machine", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  state.exec.mockRejectedValue(new Error("spawn systemctl ENOENT"));
+  await expect(install("0.2.14")).rejects.toThrow(/systemd user manager.*--no-service/);
+  await expect(stat(process.env.PHREN_BRIDGE_HOME!)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(rollback()).rejects.toThrow(/No Phren Hook installation/);
 });

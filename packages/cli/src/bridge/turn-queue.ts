@@ -97,7 +97,8 @@ export class TurnQueue {
   change(target: Target, id: string, text?: string): Promise<TurnQueueItem> {
     return this.run(async () => {
       const item = this.find(target, id);
-      if (item.state !== "queued") throw new BridgeError(409, "Only a queued prompt can be edited or cancelled.");
+      // One the Hook lost track of (it stopped while sending) can be let go, so the prompts behind it go on; not edited.
+      if (item.state !== "queued" && !(text === undefined && item.state === "unknown")) throw new BridgeError(409, "Only a queued prompt can be edited or cancelled.");
       const candidate = { ...item, ...(text === undefined ? { state: "cancelled" as const } : { text }), updatedAt: new Date().toISOString() };
       await atomicInPrivateDir(this.file, { items: this.items.map(row => row === item ? candidate : row), boundaries: this.boundaries });
       Object.assign(item, candidate);
@@ -115,6 +116,8 @@ export class TurnQueue {
       await this.save();
     } else if (delivery.state === "failed" && (item.state !== "failed" || item.detail !== delivery.reason)) {
       this.fail(item, "delivery-failed", delivery.reason); await this.save();
+    } else if (delivery.state === "unknown" && item.state === "unknown" && Date.now() - Date.parse(item.updatedAt) > RETENTION_MS) {
+      this.fail(item, "delivery-failed", "The Hook stopped while sending this prompt and never learned whether the agent took it."); await this.save();
     }
   }
   private eligible(item: TurnQueueItem, current: TurnQueuePane, excludeOwn = false, allowConsumed = false): boolean {
@@ -155,8 +158,11 @@ export class TurnQueue {
             if (reason) { this.fail(item, reason); await this.save(); continue; }
             head = item; break;
           }
-          if (this.items.some(item => paneKey(item.target) === key && ["sending", "unknown"].includes(item.state))) return;
-          if (!head || !current || !this.eligible(head, current)) return;
+          if (!head || !current) return;
+          // A send whose outcome is not known holds back the terminal it went into, not one that replaced it.
+          const terminal = current.terminal;
+          if (this.items.some(item => paneKey(item.target) === key && item.terminal === terminal && ["sending", "unknown"].includes(item.state))) return;
+          if ( !this.eligible(head, current)) return;
           return { item: head, text: head.text, boundary: boundary(current.record!) };
         });
         if (!send) continue;

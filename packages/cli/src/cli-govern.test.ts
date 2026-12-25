@@ -342,3 +342,25 @@ describe("citation checks in governance", () => {
     expect(conflicts(phren)).toContain("Retry budget lives in the client wrapper module");
   });
 });
+
+describe("maintain restore", () => {
+  it("waits for a writer of the live file instead of copying over it", async () => {
+    const phren = makePhren();
+    grantAdmin(phren);
+    makeProject(phren, "proj", { "FINDINGS.md": "# live\n", "FINDINGS.md.bak": "# backup\n" });
+    const file = path.join(phren, "proj", "FINDINGS.md");
+    const { handleMaintain } = await importGovern(phren);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    process.env.PHREN_FILE_LOCK_MAX_WAIT_MS = "50";
+    try {
+      fs.writeFileSync(`${file}.lock`, `${process.pid}\n${Date.now()}`);
+      await expect(handleMaintain(["restore", "proj", "--apply"])).rejects.toThrow(/could not acquire lock/);
+      expect(fs.readFileSync(file, "utf8")).toBe("# live\n");
+      fs.unlinkSync(`${file}.lock`);
+      await handleMaintain(["restore", "proj", "--apply"]);
+      expect(fs.readFileSync(file, "utf8")).toBe("# backup\n");
+    } finally {
+      delete process.env.PHREN_FILE_LOCK_MAX_WAIT_MS;
+    }
+  });
+});

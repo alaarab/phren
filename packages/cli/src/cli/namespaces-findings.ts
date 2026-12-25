@@ -3,7 +3,7 @@ import { getPhrenPath } from "../shared.js";
 import { isValidProjectName } from "../utils.js";
 import { addFinding, removeFinding } from "../core/finding.js";
 import { supersedeFinding, retractFinding, resolveFindingContradiction, archiveNote } from "../finding/lifecycle.js";
-import { resolveProjectStorePath } from "./namespaces-utils.js";
+import { resolveProjectStorePath, writeTargetOrExit } from "./namespaces-utils.js";
 
 function printFindingUsage() {
   console.log("Usage:");
@@ -54,7 +54,8 @@ export async function handleFindingNamespace(args: string[]) {
       console.error('Usage: phren finding add <project> "<text>"');
       process.exit(1);
     }
-    const result = addFinding(getPhrenPath(), project, text);
+    const target = writeTargetOrExit(project, "add_finding");
+    const result = addFinding(target.phrenPath, target.project, text);
     if (!result.ok) {
       console.error(result.message);
       process.exit(1);
@@ -70,7 +71,8 @@ export async function handleFindingNamespace(args: string[]) {
       console.error('Usage: phren finding remove <project> "<text>"');
       process.exit(1);
     }
-    const result = removeFinding(getPhrenPath(), project, text);
+    const target = writeTargetOrExit(project, "remove_finding");
+    const result = removeFinding(target.phrenPath, target.project, text);
     if (!result.ok) {
       console.error(result.message);
       process.exit(1);
@@ -104,7 +106,8 @@ export async function handleFindingNamespace(args: string[]) {
       console.error('Usage: phren finding supersede <project> "<text>" --by "<newer guidance>"');
       process.exit(1);
     }
-    const result = supersedeFinding(getPhrenPath(), project, text, byValue);
+    const target = writeTargetOrExit(project, "edit_finding");
+    const result = supersedeFinding(target.phrenPath, target.project, text, byValue);
     if (!result.ok) {
       console.error(result.error);
       process.exit(1);
@@ -138,7 +141,8 @@ export async function handleFindingNamespace(args: string[]) {
       console.error('Usage: phren finding retract <project> "<text>" --reason "<reason>"');
       process.exit(1);
     }
-    const result = retractFinding(getPhrenPath(), project, text, reasonValue);
+    const target = writeTargetOrExit(project, "edit_finding");
+    const result = retractFinding(target.phrenPath, target.project, text, reasonValue);
     if (!result.ok) {
       console.error(result.error);
       process.exit(1);
@@ -197,7 +201,8 @@ export async function handleFindingNamespace(args: string[]) {
       console.error(`Invalid resolution "${resolution}". Valid values: ${validResolutions.join(", ")}`);
       process.exit(1);
     }
-    const result = resolveFindingContradiction(getPhrenPath(), project, findingText, otherText, resolution);
+    const target = writeTargetOrExit(project, "edit_finding");
+    const result = resolveFindingContradiction(target.phrenPath, target.project, findingText, otherText, resolution);
     if (!result.ok) {
       console.error(result.error);
       process.exit(1);

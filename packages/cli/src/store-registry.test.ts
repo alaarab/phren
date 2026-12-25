@@ -24,6 +24,9 @@ import {
   type StoreEntry,
 } from "./store-registry.js";
 
+const syncedYamlPrimary = (folder: string) =>
+  `version: 1\nstores:\n  - id: aaa11111\n    name: personal\n    path: ${folder}\n    role: primary\n    sync: managed-git\n`;
+
 describe("store-registry", () => {
   let tmp: { path: string; cleanup: () => void };
   let phrenDir: string;
@@ -298,6 +301,14 @@ stores:
   // ── getPrimaryStore / getReadableStores / getNonPrimaryStores ────────────
 
   describe("store accessors", () => {
+    it("uses this computer's store folder when the synced primary entry names another one", () => {
+      const elsewhere = path.join(phrenDir, "..", "elsewhere");
+      const registry = syncedYamlPrimary(elsewhere);
+      fs.writeFileSync(storesFilePath(phrenDir), registry);
+      expect(getPrimaryStore(phrenDir).path).toBe(phrenDir);
+      expect(fs.readFileSync(storesFilePath(phrenDir), "utf8")).toBe(registry);
+    });
+
     it("getPrimaryStore returns the primary entry", () => {
       const primary = getPrimaryStore(phrenDir);
       expect(primary.role).toBe("primary");

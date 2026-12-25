@@ -67,6 +67,18 @@ describe("mcp-session tool contract", () => {
     tmp.cleanup();
   });
 
+  it("starts a project with its own newest findings in force and no other project's summary", async () => {
+    const other = parseResult(await server.call("session_start", { project: "beta" }));
+    await server.call("session_end", { sessionId: other.data.sessionId, summary: "Finished the beta migration" });
+    fs.mkdirSync(path.join(tmp.path, "alpha"), { recursive: true });
+    fs.writeFileSync(path.join(tmp.path, "alpha", "FINDINGS.md"), ["# alpha Findings", "", "## 2026-02-07", "", "- Lesson seven", '- Lesson six <!-- phren:status "retracted" -->',
+      "- Lesson five", "- Lesson four", "- Lesson three", "- Lesson two", "- Lesson one", ""].join("\n"));
+
+    const started = parseResult(await server.call("session_start", { project: "alpha" }));
+    expect(started.message).not.toContain("beta migration");
+    expect(started.message.match(/Lesson \w+/g)).toEqual(["seven", "five", "four", "three", "two"].map((name) => `Lesson ${name}`));
+  });
+
   it("rejects session_context and session_end calls without explicit identity", async () => {
     const started = parseResult(await server.call("session_start", { project: "demo" }));
     expect(started.ok).toBe(true);

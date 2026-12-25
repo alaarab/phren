@@ -360,6 +360,8 @@ export function openChanges(el, ctx) {
     } catch { /* optional: the PRs tab reports its own failure */ }
   }
 
+  /** Open a file from the checkout on screen: the session's own, or the worktree entered. */
+  const openHere = (path, options = {}) => ctx.openFile(path, { ...options, ...(state.worktree ? { worktree: state.worktree } : {}) });
   const isAdded = (f) => f.status === "?" || f.status === "A";
   const hasHunks = (data) => ((data && data.sections) || []).some((s) => !s.binary && parsePatch(s.patch || "").length > 0);
   // A new file has no diff hunks until it is staged; its content is read instead. null: unreadable.
@@ -659,7 +661,7 @@ export function openChanges(el, ctx) {
     if (where) {
       const cite = button(where, "chg-knows-cite", (e) => {
         e.stopPropagation();
-        if (file) ctx.openFile(file, item.citation.line ? { line: item.citation.line } : {});
+        if (file) openHere(file, item.citation.line ? { line: item.citation.line } : {});
       });
       cite.title = file ? `Open ${file}` : where;
       meta.appendChild(cite);
@@ -690,7 +692,7 @@ export function openChanges(el, ctx) {
     // Keep the name opening the centre diff; Preview offers inline review.
     row.onclick = () => {
       if (f.status === '?' || f.status === 'D') toggleDiff(f);
-      else ctx.openFile(f.path, {diff:true, ...(state.worktree ? {worktree:state.worktree} : {})});
+      else openHere(f.path, { diff: true });
     };
     row.appendChild(div("chg-tile " + tileClass(f.status), f.status === "?" ? "?" : f.status));
     const main = div("chg-main");
@@ -717,8 +719,8 @@ export function openChanges(el, ctx) {
     mark.title = item?.fingerprint ? (reviewed ? 'Mark file unreviewed' : 'Mark file reviewed') : 'Cannot mark reviewed without a complete patch';
     row.appendChild(mark);
     actions.appendChild(icon('≡', 'Preview diff and add notes', () => toggleDiff(f)));
-    actions.appendChild(icon("↗", "Open file", () => ctx.openFile(f.path)));
-    if (f.status !== "?" && f.status !== "D") actions.appendChild(icon("⇄", "Open side-by-side diff", () => ctx.openFile(f.path, { diff: true })));
+    actions.appendChild(icon("↗", "Open file", () => openHere(f.path)));
+    if (f.status !== "?" && f.status !== "D") actions.appendChild(icon("⇄", "Open side-by-side diff", () => openHere(f.path, { diff: true })));
     if (f.staged) actions.appendChild(icon("−", "Unstage", () => doUnstage(f)));
     else {
       actions.appendChild(icon("+", "Stage", () => doStage(f)));
@@ -1045,8 +1047,7 @@ export function openChanges(el, ctx) {
       if (f.binary) st.appendChild(span("", "binary"));
       else { if (f.additions) st.appendChild(span("chg-adds", "+" + f.additions)); if (f.deletions) st.appendChild(span("chg-dels", "−" + f.deletions)); }
       row.appendChild(st);
-      row.onclick = () => ctx.openFile(f.path, { commit: { sha: d.sha, short: d.short, parent: (d.parents || [])[0] || null, oldPath: f.oldPath || f.path },
-        ...(state.worktree ? { worktree: state.worktree } : {}) });
+      row.onclick = () => openHere(f.path, { commit: { sha: d.sha, short: d.short, parent: (d.parents || [])[0] || null, oldPath: f.oldPath || f.path } });
       sec.appendChild(row);
     }
     if (d.truncated) sec.appendChild(div("chg-note", `Showing ${(d.files || []).length} of ${d.totalFiles} files; some patches were cut short.`));
@@ -1085,8 +1086,8 @@ export function openChanges(el, ctx) {
       if (f.removed) st.appendChild(span("chg-dels", "−" + f.removed));
       row.appendChild(st);
       const actions = div("chg-actions");
-      if (uncommitted.has(f.path) && f.status !== "D") actions.appendChild(icon("⇄", "Open the file's uncommitted diff", () => ctx.openFile(f.path, { diff: true })));
-      actions.appendChild(icon("↗", "Open file", () => ctx.openFile(f.path)));
+      if (uncommitted.has(f.path) && f.status !== "D") actions.appendChild(icon("⇄", "Open the file's uncommitted diff", () => openHere(f.path, { diff: true })));
+      actions.appendChild(icon("↗", "Open file", () => openHere(f.path)));
       row.appendChild(actions);
       row.onclick = () => { state.sessionOpen = state.sessionOpen === f.path ? null : f.path; render(); };
       sec.appendChild(row);

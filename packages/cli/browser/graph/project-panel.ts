@@ -663,11 +663,11 @@ function renderBulkBar(): void {
   }
 }
 
-/** True when the current picks are exactly two findings in the same project. */
+/** True when the current picks are exactly two findings in the same project of the same store. */
 function mergeEligible(): boolean {
   if (picked.size !== 2) return false;
   const nodes = [...picked].map((id) => state.nodeById.get(id));
-  return nodes.every((n) => n?.kind === "finding") && nodes[0]?.project === nodes[1]?.project;
+  return nodes.every((n) => n?.kind === "finding") && nodes[0]?.project === nodes[1]?.project && nodes[0]?.store === nodes[1]?.store;
 }
 
 /** Hand the two picked findings to the host to merge into one. */

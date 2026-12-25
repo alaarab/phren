@@ -349,6 +349,7 @@ export async function handleStoreNamespace(args: string[]) {
           encoding: "utf8",
           stdio: ["ignore", "pipe", "pipe"],
           timeout: 30_000,
+          maxBuffer: 64 * 1024 * 1024,
           env: nonInteractiveGitEnv(),
         }).trim();
         return { ok: true, output };
@@ -369,7 +370,7 @@ export async function handleStoreNamespace(args: string[]) {
         continue;
       }
 
-      const result = await mergeStoreUpstream(store.path, { git });
+      const result = await mergeStoreUpstream(store.path, { git, team: store.role === "team" });
       if (result.status === "busy") {
         console.log(`  ${store.name}: SKIP (${result.detail})`);
         hasErrors = true;

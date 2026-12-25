@@ -129,7 +129,7 @@ describe("phren skills", () => {
     expect(result.err).toContain('Skill not found: "ghost" in project "demo"');
   });
 
-  it("links an added skill into the project, adding the .md extension", async () => {
+  it("keeps an added skill discoverable after its source is gone", async () => {
     const source = path.join(projects, "incoming", "gamma-skill");
     fs.mkdirSync(path.dirname(source), { recursive: true });
     fs.writeFileSync(source, "# Gamma\n");
@@ -140,7 +140,11 @@ describe("phren skills", () => {
     expect(result.exitCode).toBe(0);
     expect(result.err).toBe("");
     expect(result.out).toContain("into demo.");
+    fs.unlinkSync(source);
     expect(fs.readFileSync(dest, "utf8")).toBe("# Gamma\n");
+    const shown = await run(["show", "gamma-skill", "--project", "demo"]);
+    expect(shown.exitCode).toBe(0);
+    expect(shown.out).toContain("# Gamma");
   });
 
   it("refuses to add a skill whose destination already exists and leaves it untouched", async () => {

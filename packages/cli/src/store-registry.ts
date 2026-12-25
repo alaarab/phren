@@ -335,7 +335,10 @@ export function resolveAllStores(phrenPath: string, options: { migrateAttachment
 }
 
 function resolveStoreEntries(phrenPath: string, registry: StoreRegistry | null): StoreEntry[] {
-  const stores: StoreEntry[] = registry ? [...registry.stores] : [implicitPrimaryStore(phrenPath)];
+  // The synced primary entry can carry another computer's path; the store asked about is the one here.
+  const stores: StoreEntry[] = registry
+    ? registry.stores.map((s) => s.role === "primary" ? { ...s, path: phrenPath } : s)
+    : [implicitPrimaryStore(phrenPath)];
 
   // Append PHREN_FEDERATION_PATHS entries that aren't already in the registry
   const knownPaths = new Set(stores.map((s) => s.path));
@@ -399,6 +402,11 @@ export function getReadableStores(phrenPath: string): StoreEntry[] {
 /** Non-primary stores (for federation search, multi-store sync). */
 export function getNonPrimaryStores(phrenPath: string): StoreEntry[] {
   return resolveAllStores(phrenPath).filter((s) => s.role !== "primary");
+}
+
+/** Whether this computer may push a store's commits. Every sync path asks this one question. */
+export function canPushStore(store: Pick<StoreEntry, "role" | "sync">): boolean {
+  return store.role !== "readonly" && store.sync !== "pull-only";
 }
 
 /** Find a store by name. */

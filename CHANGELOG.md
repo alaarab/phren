@@ -5,9 +5,47 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- MCP tool `change_findings` merges two findings or removes one, and can undo it.
+
 ### Fixed
 
 - `phren bridge update` also updates the `phren` command, which used to stay on its old version without a word. `phren status` and `phren doctor` say so when the command and the Hook differ. `--hook-only` leaves the command alone.
+- Merging, editing, deleting and undoing in the memory graph act on exactly the finding you picked, in its own store. A merge keeps both findings' words, and undo never overwrites newer changes.
+- In the shell, removing a finding takes the one you name, undo leaves newer edits alone, and skill actions apply to the skill shown in a filtered list.
+- `/resume` starts fresh when this project has no saved conversation, instead of opening another project's.
+- Team stores: automatic sync commits only the team's own files. Private files in the folder, staged or not, stay on your computer. Pull-only stores are never pushed.
+- Sync never cancels or commits a merge you are resolving by hand, and `push_changes` never publishes conflict markers. It also sends commits an earlier failed push left behind.
+- Consolidation no longer loses findings in files with Windows line endings.
+- Findings accepted while the file was busy, or during a crash, are kept and written later.
+- A finding you add again after retracting it is no longer lost when old findings are archived.
+- When two computers reword the same finding, both versions stay and each has its own ID.
+- An empty or unknown ID never edits or removes another finding or note.
+- Rejecting an expired finding in the review queue removes it.
+- Dreaming keeps a truth unless its exact words are saved as a finding.
+- Findings and notes are no longer written into read-only stores, or into your personal store when the list of team stores cannot be read.
+- Sync always uses this computer's store folder, even if the synced settings name another computer's path.
+- A single finding saved by an agent keeps its type, citation and "supersedes" link. Text of several lines becomes one finding.
+- Memory scopes hold everywhere: search, archives, prompt recall (with `PHREN_SCOPE`), memory detail, search summaries and team journals.
+- Search filters by date, tag and status look at each finding. `include_history` finds superseded and retracted ones. Notes and review entries can be found again.
+- Recall no longer shows a finding you just retracted, removed or reworded, nor projects outside the current profile.
+- `get_project_summary` with `store/project` answers from that store only.
+- Starting a session shows that project's own last summary and its five newest findings still in force.
+- A write that times out finishes before the next one starts, and a leftover lock file that cannot be deleted no longer hangs phren.
+- A computer without the Hook no longer turns the Hook off for the others on the same store.
+- Restoring a backup waits for running writes. `phren doctor` renames a badly named project in all profiles, or changes nothing and says why.
+- An approval answered from the phone is tied to the command on the screen. A newer question with the same choices is refused instead of being approved by the older one.
+- An approval denied or expired while "Allow for this project" was being saved no longer leaves a standing permission. Of two answers to one OpenCode approval the first counts, also after a Hook restart. An answer to Codex while its connection is down says so and the approval stays.
+- Two retries of the same phone message send it once. A message for an OpenCode session is recorded before it goes, so a restarted Hook does not send it again.
+- A hand-off is refused when its pane shows another conversation than the one it names. A queued one still follows its pane, and the answer names the conversation that got it.
+- Moving a session stops the old agent only while the pane still runs that conversation. It waits for an agent that was slow to confirm the hand-off request, and a move cut off by a Hook restart settles by itself instead of blocking the pane.
+- A queued prompt whose sending was cut off no longer holds back another terminal in the same pane, and it can be cancelled.
+- A worker is followed by its computer's identity, not only its name, and a sleeping computer no longer delays approvals and returns from the others.
+- A message to a Claude session that switched account is no longer reported as failed because both accounts hold the conversation.
+- A crash no longer repeats rows in a Codex chat, and a long OpenCode chat is no longer written again for every word of a reply.
+- Housekeeping never deletes a cache or scratch folder that holds a Git checkout with work that is nowhere else.
+- The version `phren bridge rollback` goes back to is kept, and checked before the running Hook stops. Scheduled runs left open by a restart are picked up even when the first read fails.
 
 ## [0.4.11] - 2026-12-25
 

@@ -478,7 +478,7 @@ export interface SkillEntry {
   storePath?: string;
 }
 
-export function getProjectSkills(phrenPath: string, project: string): SkillEntry[] {
+function getProjectSkills(phrenPath: string, project: string): SkillEntry[] {
   const storePath = resolveProjectStorePath(phrenPath, project);
   return getScopedSkills(storePath, "", project).map((skill) => ({
     name: skill.name,
@@ -512,15 +512,18 @@ function readSkillBody(skillPath: string): string[] {
   }
 }
 
+/** The skills the list shows for a filter; what a key acts on comes from this same list. */
+export function visibleSkills(phrenPath: string, project: string, filter?: string): SkillEntry[] {
+  const skills = getProjectSkills(phrenPath, project);
+  return filter ? skills.filter((s) => s.name.toLowerCase().includes(filter.toLowerCase())) : skills;
+}
+
 function renderSkillsView(ctx: ViewContext, cursor: number, height: number): string[] {
   const cols = renderWidth();
   const project = ctx.state.project;
   if (!project) return [style.dim("  No project selected.")];
 
-  const skills = getProjectSkills(ctx.phrenPath, project);
-  const filtered = ctx.state.filter
-    ? skills.filter((s) => s.name.toLowerCase().includes(ctx.state.filter!.toLowerCase()))
-    : skills;
+  const filtered = visibleSkills(ctx.phrenPath, project, ctx.state.filter);
 
   if (!filtered.length) {
     return [style.dim(`  No skills for ${project}. Use "phren skills add ${project} <path>" to add one.`)];

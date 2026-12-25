@@ -1,13 +1,16 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
-import { runtimeDir, PhrenResult, phrenOk, phrenErr, PhrenError, atomicWriteText } from "../shared.js";
+import { debugLog, runtimeDir, PhrenResult, phrenOk, phrenErr, PhrenError, atomicWriteText } from "../shared.js";
 import { withFileLock } from "../shared/governance.js";
+import { FileLockBusyError } from "../governance/locks.js";
 import { addFindingToFile } from "../shared/content.js";
 import { isValidProjectName, errorMessage } from "../utils.js";
-import { buildSourceComment, type FindingProvenanceSource } from "../content/citation.js";
+import { buildScopeComment, buildSourceComment, type FindingProvenanceSource } from "../content/citation.js";
 import { getCurrentActor } from "../machine-identity.js";
-import { FINDINGS_FILENAME } from "../data/access.js";
+import { FINDINGS_FILENAME, parseFindingsContent, type FindingItem } from "../data/access.js";
+import { singleLineFinding } from "../content/metadata.js";
+import { storeAwareProjectPath } from "../store-routing.js";
 
 interface FindingJournalEntry {
   at: string;
@@ -46,6 +49,22 @@ function journalFileFor(phrenPath: string, project: string, sessionId?: string):
   return path.join(projectDir, `${sanitizeSessionId(sessionId)}.jsonl`);
 }
 
+/** `<session>.jsonl.<pid>.<uuid>.claim`; older versions wrote no pid. */
+const CLAIM_SUFFIX = /\.jsonl(?:\.(\d+))?\.[0-9a-f-]{36}\.claim$/;
+const ABANDONED_CLAIM_MS = 60 * 60 * 1000;
+
+/** A claim whose compaction died: its entries were accepted and are still to be written. */
+function abandonedClaim(file: string): boolean {
+  const claim = CLAIM_SUFFIX.exec(file);
+  if (!claim) return false;
+  if (claim[1]) {
+    try { process.kill(Number(claim[1]), 0); }
+    catch (err: unknown) { if ((err as NodeJS.ErrnoException).code === "ESRCH") return true; }
+  }
+  // Claiming renames the file, which leaves its mtime alone but moves its ctime.
+  try { return Date.now() - fs.statSync(file).ctimeMs > ABANDONED_CLAIM_MS; } catch { return false; }
+}
+
 function listJournalFiles(phrenPath: string, project?: string): string[] {
   const root = journalRoot(phrenPath);
   const projects = project ? [project] : fs.readdirSync(root).filter((entry) => fs.statSync(path.join(root, entry)).isDirectory());
@@ -54,7 +73,7 @@ function listJournalFiles(phrenPath: string, project?: string): string[] {
     const projectDir = path.join(root, projectName);
     if (!fs.existsSync(projectDir)) continue;
     for (const entry of fs.readdirSync(projectDir)) {
-      if (!entry.endsWith(".jsonl")) continue;
+      if (!entry.endsWith(".jsonl") && !abandonedClaim(path.join(projectDir, entry))) continue;
       files.push(path.join(projectDir, entry));
     }
   }
@@ -99,26 +118,27 @@ export function compactFindingJournals(phrenPath: string, project?: string): Fin
     failed: 0,
   };
 
-  for (const filePath of listJournalFiles(phrenPath, project)) {
-    const claimed = `${filePath}.${crypto.randomUUID()}.claim`;
+  for (const found of listJournalFiles(phrenPath, project)) {
+    const filePath = found.replace(CLAIM_SUFFIX, ".jsonl");
+    const claimed = `${filePath}.${process.pid}.${crypto.randomUUID()}.claim`;
     try {
-      fs.renameSync(filePath, claimed);
+      fs.renameSync(found, claimed);
     } catch {
       continue;
     }
 
     result.filesProcessed += 1;
-    try {
-      const entries = fs.readFileSync(claimed, "utf8")
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => {
-          try { return JSON.parse(line) as FindingJournalEntry; } catch { return null; }
-        })
-        .filter((entry): entry is FindingJournalEntry => Boolean(entry && entry.project && entry.text));
-
-      for (const entry of entries) {
-        result.entriesProcessed += 1;
+    const lines = fs.readFileSync(claimed, "utf8").split("\n").filter(Boolean);
+    const retry: string[] = [];
+    let busy = false;
+    for (const line of lines) {
+      let entry: FindingJournalEntry | null;
+      try { entry = JSON.parse(line) as FindingJournalEntry; } catch { continue; }
+      if (!entry?.project || !entry.text) continue;
+      // Another process holds the findings file: waiting out the lock once is enough.
+      if (busy) { retry.push(line); continue; }
+      result.entriesProcessed += 1;
+      try {
         const write = addFindingToFile(phrenPath, entry.project, entry.text, {
           ...(entry.repo ? { repo: entry.repo } : {}),
           ...(entry.commit ? { commit: entry.commit } : {}),
@@ -128,13 +148,23 @@ export function compactFindingJournals(phrenPath: string, project?: string): Fin
         });
         if (!write.ok) {
           result.failed += 1;
-          continue;
-        }
-        if (write.data.status === "skipped") result.skipped += 1;
+          // Text that may not be saved never will be; anything else can still work later.
+          if (write.code !== PhrenError.VALIDATION_ERROR && write.code !== PhrenError.EMPTY_INPUT) retry.push(line);
+        } else if (write.data.status === "skipped") result.skipped += 1;
         else result.added += 1;
+      } catch (err: unknown) {
+        debugLog(`finding journal: kept an entry of ${entry.project} for a later run: ${errorMessage(err)}`);
+        result.failed += 1;
+        retry.push(line);
+        busy = err instanceof FileLockBusyError;
       }
-    } finally {
-      try { fs.unlinkSync(claimed); } catch {}
+    }
+    // Entries go back to the journal before their claim goes; a claim that cannot be handed back is found again later.
+    try {
+      if (retry.length) withFileLock(filePath, () => fs.appendFileSync(filePath, retry.join("\n") + "\n"));
+      fs.unlinkSync(claimed);
+    } catch (err: unknown) {
+      debugLog(`finding journal: left ${path.basename(claimed)} for a later run: ${errorMessage(err)}`);
     }
   }
 
@@ -156,6 +186,7 @@ export function appendTeamJournal(
   finding: string,
   actor?: string,
   machine?: string,
+  scope?: string,
 ): PhrenResult<string> {
   const resolvedActor = actor || getCurrentActor();
   const date = new Date().toISOString().slice(0, 10);
@@ -166,7 +197,8 @@ export function appendTeamJournal(
   try {
     fs.mkdirSync(journalDir, { recursive: true });
     const sourceComment = buildSourceComment({ source: "human", machine, actor: resolvedActor });
-    const entry = `- ${finding}${sourceComment ? ` ${sourceComment}` : ""}\n`;
+    const metadata = [`<!-- fid:${crypto.randomBytes(4).toString("hex")} -->`, `<!-- created: ${date} -->`, scope ? buildScopeComment(scope) : "", sourceComment];
+    const entry = `- ${singleLineFinding(finding)} ${metadata.filter(Boolean).join(" ")}\n`;
     if (fs.existsSync(journalPath)) {
       fs.appendFileSync(journalPath, entry);
     } else {
@@ -202,6 +234,15 @@ export function readTeamJournalEntries(
         .map((line) => line.slice(2).trim());
       return { file, date, actor, entries };
     });
+}
+
+/** The journal's findings, newest file first, in the shape readFindings gives. */
+export function readTeamJournalFindings(phrenPath: string, project: string): FindingItem[] {
+  const journalDir = storeAwareProjectPath(phrenPath, project, TEAM_JOURNAL_DIR);
+  if (!journalDir || !fs.existsSync(journalDir)) return [];
+  return fs.readdirSync(journalDir).filter((file) => file.endsWith(".md")).sort().reverse()
+    .flatMap((file) => parseFindingsContent(fs.readFileSync(path.join(journalDir, file), "utf8")).reverse())
+    .map((item, index) => ({ ...item, id: `J${index + 1}` }));
 }
 
 /**

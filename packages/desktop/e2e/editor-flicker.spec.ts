@@ -329,6 +329,36 @@ test("quick open shows the search opened last and keeps the chosen row in view",
   await expect(page.locator("#pane .ed-quick-item.sel")).toBeInViewport({ ratio: 1 });
 });
 
+test("the file tree can expand, navigate, cancel Quick Open and open a file by keyboard", async ({ page }) => {
+  git["git/tree"] = b => ({ entries: b.path
+    ? [{ kind: "file", name: "a.ts", path: "src/a.ts" }]
+    : [{ kind: "dir", name: "src", path: "src" }, { kind: "file", name: "b.ts", path: "b.ts" }] });
+  await mount(page, "/editor.js", "openFileTree");
+  const tree = page.getByRole("tree", { name: "Repository files" });
+  const folder = tree.getByRole("treeitem", { name: "src" });
+  const file = tree.getByRole("treeitem", { name: "a.ts" });
+  await folder.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(folder).toHaveAttribute("aria-expanded", "true");
+  await expect(file).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(file).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect(folder).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("ArrowDown");
+  await expect(tree.getByRole("treeitem", { name: "b.ts" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  const quick = page.locator("#pane .ed-qp");
+  await expect(quick).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(quick).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  expect(await page.evaluate(() => (window as any).opened[0][0])).toBe("b.ts");
+});
+
 test("a folder that could not be read is read again when it is reopened", async ({ page }) => {
   let fail = true;
   git["git/tree"] = (b) => b.path ? (fail ? { __status: 503, error: "offline" } : { entries: [{ name: "a.ts", path: "src/a.ts", kind: "file" }] }) : { entries: [{ name: "src", path: "src", kind: "dir" }] };
@@ -434,6 +464,25 @@ test("replacement skips binary and missing matches and keeps the BOM on both pat
   await expect.poll(() => writes).toEqual(["\uFEFFbar", "\uFEFFbar"]);
 });
 
+test("Replace all refuses a newer revision even when the same line still matches", async ({ page }) => {
+  const writes: unknown[] = [];
+  git["files/search"] = () => {
+    const result = hits("a.ts", "old foo");
+    return { ...result, matches: result.matches.map(group => ({ ...group, version: "searched" })) };
+  };
+  git["files/range"] = () => fileText("new foo");
+  git["files/write"] = body => { writes.push(body); return {}; };
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .search-query-input").fill("foo");
+  await expect(page.locator("#pane .search-row")).toBeVisible();
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("bar");
+  await page.locator("#pane .search-replace-all").click();
+  await page.locator("#pane .search-confirm button").first().click();
+  await expect(page.locator("#pane .search-summary")).toContainText("Skipped a.ts");
+  expect(writes).toEqual([]);
+});
+
 test("Replace all drops confirmation on replacement and search edits", async ({ page }) => {
   git["files/search"] = () => hits("a.ts", "foo");
   await mount(page, "/search.js", "openSearch");
@@ -466,4 +515,68 @@ test("whole-word regex replacement leaves embedded matches alone", async ({ page
   await page.locator("#pane .search-replace-input").fill("dog");
   await page.locator("#pane .search-replace-file").click();
   await expect.poll(() => written).toBe("dog concatenate écat");
+});
+
+test("replace leaves a file alone when a matched line changed after the search", async ({ page }) => {
+  let text = "foo one\n";
+  const writes: string[] = [];
+  git["files/search"] = () => hits("a.ts", "foo one");
+  git["files/range"] = () => fileText(text);
+  git["files/write"] = (body) => { writes.push(body.content); return { version: "v2" }; };
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .search-query-input").fill("foo");
+  await expect(page.locator("#pane .search-row")).toHaveCount(1);
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("bar");
+  text = "keep this foo\n";
+  await page.locator("#pane .search-replace-file").click();
+  await expect(page.locator("#pane .search-summary")).toContainText("a.ts changed");
+  await page.locator("#pane .search-replace-all").click();
+  await page.locator("#pane .search-confirm button").first().click();
+  await expect(page.locator("#pane .search-summary")).toContainText("Skipped a.ts");
+  expect(writes).toEqual([]);
+});
+
+test("every way to open a changed file in a worktree opens the worktree's file", async ({ page }) => {
+  await mount(page, "/changes.js", "openChanges");
+  await page.locator('#pane [data-view="worktrees"]').click();
+  await page.locator("#pane .chg-wt-row").click();
+  const row = page.locator("#pane .chg-row", { hasText: "b.ts" });
+  await row.hover();
+  await row.getByLabel("Open file").or(row.getByTitle("Open file")).first().click();
+  await row.getByTitle("Open side-by-side diff").first().click();
+  expect(await page.evaluate(() => (window as any).opened)).toEqual([
+    ["src/b.ts", { worktree: "wt1" }], ["src/b.ts", { diff: true, worktree: "wt1" }],
+  ]);
+});
+
+test("a worktree's file is read from and saved to that worktree, apart from the session's own copy", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { store } = await import("/shell/store.js" as string);
+    store.can = () => true;
+  });
+  const writes: any[] = [];
+  git["files/range"] = (q) => fileText(q.worktree ? "in the worktree\n" : "in the checkout\n");
+  git["files/write"] = (body) => { writes.push(body); return { version: "v2" }; };
+  await mount(page, "/editor.js", "openEditorDoc", { path: "a.ts" });
+  await expect(page.locator("#pane .view-lines")).toContainText("checkout", { timeout: 20_000 });
+  await page.evaluate(() => { document.querySelector("#pane")!.id = "first"; });
+  await mount(page, "/editor.js", "openEditorDoc", { path: "a.ts", worktree: "wt1" });
+  await expect(page.locator("#pane .view-lines")).toContainText("worktree", { timeout: 20_000 });
+  await page.evaluate(() => (window as any).pane.save());
+  expect(writes).toMatchObject([{ path: "a.ts", worktree: "wt1", content: "in the worktree\n" }]);
+});
+
+test("a file too large to save opens its first part read-only, without reading the rest", async ({ page }) => {
+  const reads: string[] = [];
+  git["files/range"] = (q) => {
+    reads.push(q.offset);
+    // The page ends inside a two-byte character.
+    const part = Buffer.concat([Buffer.from("first part\n"), Buffer.from("é").subarray(0, 1)]);
+    return { data: part.toString("base64"), length: 4 * 1024 * 1024, total: 200 * 1024 * 1024, eof: false, version: "v1" };
+  };
+  await mount(page, "/editor.js", "openEditorDoc", { path: "big.log" });
+  await expect(page.locator("#pane .view-lines")).toContainText("first", { timeout: 20_000 });
+  await expect(page.locator("#pane .ed-banner")).toContainText("over 4 MB");
+  expect(reads).toEqual(["0"]);
 });

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rename, rm, utimes } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -82,6 +82,27 @@ describe.skipIf(!hasNodeSqlite)("Codex thread store", () => {
       expect(await store.turnSettled(replacementThread, "turn-1")).toBe(true);
       expect(await store.turnSettled(thread, "turn-1")).toBeUndefined();
     } finally { await store.close(); }
+  });
+
+  it("does not repeat rows a crash left behind without their state, and rebuilds a cut file", async () => {
+    turn("completed", 1);
+    insert(1, { type: "userMessage", id: "u1", content: [{ type: "text", text: "First question" }] });
+    const file = (await materializeCodexThread(thread))!, stateFile = file + ".state.json";
+    const before = await readFile(stateFile, "utf8");
+    insert(2, { type: "userMessage", id: "u2", content: [{ type: "text", text: "Second question" }] });
+    await materializeCodexThread(thread);
+    const whole = await readFile(file, "utf8");
+    // Killed between the append and the state's write.
+    await writeFile(stateFile, before);
+    await materializeCodexThread(thread);
+    expect(await readFile(file, "utf8")).toBe(whole);
+    await writeFile(file, whole.slice(0, 40));
+    await materializeCodexThread(thread);
+    expect(await readFile(file, "utf8")).toBe(whole);
+    // A state an older Hook moved on without counting is taken as it is.
+    await writeFile(stateFile, JSON.stringify({ ...JSON.parse(await readFile(stateFile, "utf8")), bytes: 10, bytesFor: "older" }));
+    await materializeCodexThread(thread);
+    expect(await readFile(file, "utf8")).toBe(whole);
   });
 
   it("keeps growing agent-message deltas out of history until the turn finishes", async () => {

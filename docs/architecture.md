@@ -148,6 +148,7 @@ Finding lifecycle and editing tools:
 - `resolve_contradiction`
 - `get_contradictions`
 - `edit_finding`
+- `change_findings`
 
 Session continuity tool:
 
@@ -324,7 +325,7 @@ Stop Hook
 
 ### Write Routing
 
-Projects are claimed by stores in the registry. Bare project names resolve unambiguously when only one store contains the project; otherwise `store/project` syntax disambiguates. The `phren promote` command moves findings from personal to team stores explicitly — no silent routing.
+Projects are claimed by stores in the registry. Bare project names resolve unambiguously when only one store contains the project; otherwise `store/project` syntax disambiguates. The `phren promote` command copies findings from personal to team stores explicitly — no silent routing.
 
 ## Phren Hook and the iPhone
 

@@ -1,6 +1,6 @@
 # MCP API Reference
 
-Phren exposes 93 MCP tools across 19 modules, through two presentation profiles. Runtime availability is controlled by the eight built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
+Phren exposes 94 MCP tools across 20 modules, through two presentation profiles. Runtime availability is controlled by the eight built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
 
 
 ## Core profile
@@ -837,7 +837,7 @@ available to gitboy-scoped keys. All four routes use **POST** with JSON bodies:
 | `/v1/prompt/after-turn` | `{target, id, text}` | `{item}` (new item, or the existing item for that id) |
 | `/v1/prompt/after-turn/list` | `{target}` | `{items: [...]}` in FIFO creation order, including retained finished items |
 | `/v1/prompt/after-turn/edit` | `{target, id, text}` | `{item}` with the replacement text; position is unchanged |
-| `/v1/prompt/after-turn/cancel` | `{target, id}` | `{item}` in state `cancelled` |
+| `/v1/prompt/after-turn/cancel` | `{target, id}` | `{item}` in state `cancelled`; allowed for `queued` and for `unknown`, a send the Hook lost track of |
 
 `target` is `{server, workspace, tab, pane, source, session}`, exactly as for
 `/v1/prompt`: use the session row's target. `source` is `claude`, `codex`,
@@ -868,15 +868,15 @@ contains the existing delivery path's human-readable explanation. Treat
 | `cancelled` | Cancelled while unsent; never sent. |
 | `unknown` | A send may have happened without a conclusive receipt, including a Hook restart during `sending`. Never automatically resent. |
 
-Only `queued` can be edited or cancelled; every other state returns 409,
+Only `queued` can be edited, and only `queued` or `unknown` cancelled; every other state returns 409,
 including a repeat cancellation. A send moves `queued` → `sending` →
 `delivered`, `failed` or `unknown`. A subsequently conclusive delivery receipt
 can resolve `unknown` to `delivered` or `failed`; a late confirmed submission
 also corrects a `delivery-failed` item to `delivered`. Definite permanent send
 refusals become `failed` with `delivery-failed`. A retryable startup refusal
 returns to `queued` without consuming its turn boundary. An unresolved `sending` or
-`unknown` item holds later items for that pane; the client must not assume it
-is safe to retry an unknown send under a new id.
+`unknown` item holds later items for that pane's terminal until it is cancelled, or for a day; the
+client must not assume it is safe to retry an unknown send under a new id.
 
 The Hook requires an ended turn record (Stop after the latest prompt), no
 awaited background shells or running children under the session-activity rules,
@@ -1050,7 +1050,7 @@ An uncertain result is never retried automatically.
 
 ### `get_memory_detail`
 
-Fetch the full content of a specific memory entry by its ID. Use it to expand a `search_knowledge` excerpt or a row from [clanker mode](#clanker-mode). A `fid:xxxxxxxx` finding ID returns that entry with its continuation lines and citations in `data.content`, plus `data.source`, the `mem:` id of the file it lives in.
+Fetch the full content of a specific memory entry by its ID. Use it to expand a `search_knowledge` excerpt or a row from [clanker mode](#clanker-mode). A `fid:xxxxxxxx` finding ID returns that entry with its continuation lines and citations in `data.content`, plus `data.source`, the `mem:` id of the file it lives in. With a memory scope active (`PHREN_SCOPE`, or the session's `agentScope`), findings of another scope are left out of a document and not found by ID.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1063,7 +1063,7 @@ Fetch the full content of a specific memory entry by its ID. Use it to expand a 
 
 Search marks a finding whose cited file changed on gitboy since the cited commit as `[may be out of date: <file> changed in <sha7> "<summary>"]`, or `changed since cited` when commit details are unavailable. Checks share a 1,500 ms budget and a runtime cache; failures are `unknown` and show no warning. Document results include citation freshness alongside each citation. Hook memory findings expose optional `citationFreshness` (`state`, `checkedAt`, optional `head` and `lastCommit` with `sha`, `summary`, `authoredAt`); Hook responses use the cache and refresh in the background. Prompt injection only reads cached checks. A repository on another host is checked against its gitboy mirror when `git config phren.<domain>.mirror <gitboy domain>` is set; the mirror must use the same owner/repo path. Set `PHREN_CITATION_FRESHNESS=off` to disable.
 
-Search the user's personal project store using FTS5 full-text search with synonym expansion.
+Search the user's personal project store using FTS5 full-text search with synonym expansion. `tag`, `since`, `status` and the active memory scope are applied finding by finding, in FINDINGS.md, topic archives and team journals; documents that hold no findings are not filtered by date. Notes and review entries are found here, though never injected into a prompt.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1099,7 +1099,7 @@ Get a project's summary card and list of indexed documents. The summary is cut a
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `name` | string | yes | Project name (e.g. "my-app", "backend"). |
+| `name` | string | yes | Project name (e.g. "my-app", "backend"), or `store/project` to read one store's copy. A bare name that several stores have means the primary store's. |
 
 ### `list_projects`
 
@@ -1112,7 +1112,7 @@ List all projects in the active phren profile with a brief summary of each. Show
 
 ### `get_findings`
 
-List recent findings for a project without requiring a search query.
+List recent findings for a project without requiring a search query. In a team store this includes the journal entries not yet folded into FINDINGS.md, with `J` ids.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1305,10 +1305,10 @@ Record a single insight to a project's FINDINGS.md. Call this the moment you dis
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
-| `finding` | string or string[] | yes | The insight, as a single bullet point (or an array of bullet points for batch capture). Be specific enough to act on without extra context. |
-| `citation` | object | no | Optional source citation: `{ file?, line?, repo?, commit?, name? }`. `name` links the finding to a function, type or variable; the older `symbol` spelling is accepted until 0.3.1. |
+| `finding` | string or string[] | yes | The insight, as a single bullet point (or an array of bullet points for batch capture). Be specific enough to act on without extra context. Line breaks become spaces: a finding is one line. |
+| `citation` | object | no | Optional source citation: `{ file?, line?, repo?, commit?, name? }`. `name` links the finding to a function, type or variable; the older `symbol` spelling is accepted until 0.3.1. Used with a single finding, also when it arrives as an array of one. |
 | `sessionId` | string | no | Full Phren session UUID from `session_start`. Pass it to include this write in session metrics. |
-| `findingType` | enum | no | Prefix the finding inline with a type tag. One of: `decision`, `pitfall`, `pattern`, `bug`. |
+| `findingType` | enum | no | Prefix the finding, or each finding of a batch without a tag, inline with a type tag. One of: `decision`, `pitfall`, `pattern`, `bug`. |
 | `scope` | string | no | Optional memory scope label (defaults to `shared`; for example `researcher` or `builder`). |
 
 Active findings in `FINDINGS.md` use fuzzy duplicate detection. Topic archives (including `.older.md`) block only exact matches after normalizing case and whitespace, removing comments and confidence markers, and ignoring a leading type tag. Only archive bullets with status `active` block an add. A skipped archive duplicate names the original `fid` or file in the message; batch responses also include `duplicates` entries with `text`, `file`, and `fid` when present.
@@ -1380,9 +1380,20 @@ Remove a finding from FINDINGS.md by matching text.
 | `project` | string | yes | Project name. |
 | `finding` | string | yes | Partial text to match against existing findings. |
 
+### `change_findings`
+
+Merge two findings, or remove one, as a single step that can be undone. A merge keeps the first finding's id and metadata, writes one bullet and refuses a result over 2,000 characters, findings with different scopes and findings that are no longer active; nothing is changed when it refuses. The result's `undo` code works once, in the same server process, and puts the original lines back.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project` | string | yes | Project name, optionally store-qualified. |
+| `operation` | `merge`, `remove` or `undo` | yes | What to do. |
+| `findings` | string[] | for merge and remove | Two findings to merge or one to remove, each as `fid:xxxxxxxx` or its whole text. |
+| `undo` | string | for undo | The code an earlier merge or removal returned. |
+
 ### `push_changes`
 
-Commit and push any changes in the phren repo.
+Commit and push any changes in the phren repo, and commits an earlier push could not send. Team stores follow: only their team paths, and never a readonly or pull-only store. While a merge or rebase is unfinished in a store, nothing is saved there and the message says so.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1550,7 +1561,7 @@ Pass the full Phren session UUID whenever supplying a `sessionId` to an MCP tool
 
 ### `session_start`
 
-Mark the start of a session. Returns prior summary, recent findings and project preferences. Designed for agents without native lifecycle hooks.
+Mark the start of a session. Returns the project's last summary, its five newest findings in force and its preferences. Designed for agents without native lifecycle hooks.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -2139,7 +2150,9 @@ eight `include` path patterns (a bare `*.ts` matches in every folder) and `limit
 so ignored and binary files are skipped. The reply is
 `{matches: [{file, lines: [{line, column, text, offset?}]}], files, total, truncated}`
 with at most 50 matches per file; `text` is at most 300 characters starting at
-`offset`. An invalid expression answers 400 `search-invalid-regex`, output past
+`offset`. With `versions: true` each file also carries the `version` its range read has
+(`null` when it could not be read), so a replacement can tell that the file changed.
+An invalid expression answers 400 `search-invalid-regex`, output past
 4 MiB 413 `search-too-broad`. Hook advertises `fileSearch`. `POST /v1/files/list`
 (same target) returns `{files, total, truncated}`: every tracked and untracked,
 not ignored, file path in the repository (at most 20,000), for quick open.

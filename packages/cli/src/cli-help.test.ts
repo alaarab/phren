@@ -60,6 +60,23 @@ describe("formatCommand", () => {
     expect(out!).not.toContain("projects add");
   });
 
+  it.each([
+    ["projects", ["export", "import", "archive", "unarchive"]],
+    ["finding", ["list", "add", "remove", "supersede", "retract", "contradictions", "resolve"]],
+    ["store", ["subscribe", "unsubscribe", "activity"]],
+    ["review", ["approve", "reject"]],
+    ["profile", ["list", "switch"]],
+    ["hooks", ["show", "edit"]],
+    ["skills", ["edit"]],
+    ["config", ["access", "dreaming", "account-failover", "llm"]],
+    ["maintain", ["prune [project] [--dry-run]", "consolidate [project] [--dry-run]"]],
+    ["graph", ["link"]],
+    ["search", ["--history", "--from-history"]],
+    ["promote", ["<project> <finding> --to <store>"]],
+  ] as const)("shows the documented forms of phren %s", (command, forms) => {
+    for (const form of forms) expect(formatCommand(command)).toContain(`phren ${command} ${form}`);
+  });
+
   it("returns content for hidden commands so operators can read their help", () => {
     expect(formatCommand("hook-prompt")).not.toBeNull();
     expect(formatCommand("link")).not.toBeNull();

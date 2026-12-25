@@ -106,6 +106,11 @@ describe("live dialogs in narrow panes", () => {
       options: [{ label: "Yes, and don't ask again for this command in this directory" }, { label: "No, and tell Claude what to do differently" }, { key: "Escape" }],
     });
   });
+  it("keeps the command Claude draws above its question, and nothing from above its rule", () => {
+    const screen = (command: string) => `Earlier reply\n${"─".repeat(40)}\n Bash command\n\n   ${command}\n   Clean the build\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend`;
+    expect(claudePermissionDialog(screen("rm -rf build"))).toMatchObject({ title: "Do you want to proceed?", body: "Bash command\nrm -rf build\nClean the build" });
+    expect(claudePermissionDialog(screen("rm -rf src"))?.body).toContain("rm -rf src");
+  });
   it.each(["intermediate", "last", "both"])("joins a wrapped %s Codex option before checking for stale output", which => {
     let screen = recorded("codex/approval-narrow.txt");
     if (which === "intermediate") screen = screen.replace("what to do\n     differently", "what to do differently");

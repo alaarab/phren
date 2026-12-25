@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat, truncate } from "node:fs/promises";
 import { codexHome } from "../home-paths.js";
 import path from "node:path";
 import { atomic, bridgeRoot, object, objects, sessionId, type Json } from "./protocol.js";
@@ -12,7 +12,10 @@ import { atomic, bridgeRoot, object, objects, sessionId, type Json } from "./pro
 const OUTPUT_TAIL = 4_000;
 const STALLED_AFTER_MS = 10 * 60 * 1_000;
 
-interface Emitted { version?: 2; upgrading?: boolean; forwardDone?: boolean; updateTarget?: number; updateAt?: number; updateOrdinal?: number; updateItem?: string; deferred?: Record<string, string>; lastOrdinal: number; maxUpdated: number; count: number; turnSignature?: string; scanOrdinal?: number; scanItem?: string; done: Record<string, "call" | "queued" | "done"> }
+interface Emitted { version?: 2; upgrading?: boolean; forwardDone?: boolean; updateTarget?: number; updateAt?: number; updateOrdinal?: number; updateItem?: string; deferred?: Record<string, string>; lastOrdinal: number; maxUpdated: number; count: number; turnSignature?: string; bytes?: number; bytesFor?: string; scanOrdinal?: number; scanItem?: string; done: Record<string, "call" | "queued" | "done"> }
+
+/** Which state `bytes` was counted for: an older Hook keeps the field but does not count, so its state's never matches. */
+const progressMark = (state: Emitted) => JSON.stringify([state.scanOrdinal, state.scanItem, state.maxUpdated, state.updateAt, state.updateOrdinal, state.updateItem, Object.keys(state.done).length]);
 
 export function materializedRoot(): string { return path.join(bridgeRoot(), "codex-threads"); }
 export function materializedPath(session: string): string { return path.join(materializedRoot(), `${session}.jsonl`); }
@@ -228,6 +231,13 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
         await rm(outputFile, { force: true });
       }
     }
+    // Rows appended before a crash, whose state was never written, would be appended again: the file goes back to
+    // what the state counted. One that is shorter or gone is built anew.
+    if (state.bytes !== undefined && state.bytesFor === progressMark(state)) {
+      const size = await stat(outputFile).then(info => info.size, () => -1);
+      if (size > state.bytes) await truncate(outputFile, state.bytes);
+      else if (size < state.bytes) { state = { lastOrdinal: -1, maxUpdated: -1, count: 0, done: {} }; await rm(outputFile, { force: true }); }
+    }
     state.version = 2;
     const fresh = state.count === 0 && state.scanOrdinal === undefined;
     let turn: Json = {};
@@ -342,6 +352,8 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
       const handle = await open(outputFile, "a", 0o600);
       try { await handle.appendFile(lines.join("\n") + "\n"); } finally { await handle.close(); }
     }
+    state.bytes = await stat(outputFile).then(info => info.size, () => 0);
+    state.bytesFor = progressMark(state);
     await atomic(progressFile, JSON.stringify(state));
     if (upgrading && state.forwardDone && state.updateTarget === undefined) {
       await rename(outputFile, file);

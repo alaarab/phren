@@ -79,8 +79,8 @@ export function findMostRecentSummary(phrenPath: string): string | null {
 }
 
 /** Find the most recent session with a summary and project context. */
-function findMostRecentSummaryWithProject(phrenPath: string): { summary: string | null; project?: string; endedAt?: string } {
-  const result = findMostRecentSummaryRecord(phrenPath);
+function findMostRecentSummaryWithProject(phrenPath: string, project?: string): { summary: string | null; project?: string; endedAt?: string } {
+  const result = findMostRecentSummaryRecord(phrenPath, project);
   return {
     summary: result.summary,
     project: result.project,
@@ -286,9 +286,9 @@ export function register(server: McpServer, ctx: McpContext): void {
     // Find most recent prior session for context.
     // When no explicit project is provided, prefer the last ENDED session's
     // project (completed context) over an active session from a different client.
-    const priorEnded = findMostRecentSummaryWithProject(phrenPath);
-    const priorResult = findMostRecentSession(phrenPath);
-    const prior = priorResult?.state ?? null;
+    const priorEnded = findMostRecentSummaryWithProject(phrenPath, project);
+    const latest = findMostRecentSession(phrenPath)?.state ?? null;
+    const prior = !project || !latest?.project || latest.project === project ? latest : null;
     const priorSummary = priorEnded?.summary ?? prior?.summary ?? null;
     const priorProject = priorEnded?.project ?? prior?.project;
     const priorEndedAt = priorEnded?.endedAt ?? prior?.endedAt;
@@ -328,8 +328,9 @@ export function register(server: McpServer, ctx: McpContext): void {
         const findings = readFindings(projectStorePath, activeProject);
         if (findings.ok) {
           const bullets = findings.data
+            .filter((entry) => entry.status !== "superseded" && entry.status !== "retracted")
             .filter((entry) => isMemoryScopeVisible(normalizeMemoryScope(entry.scope), activeScope))
-            .slice(-5)
+            .slice(0, 5) // newest first
             .map((entry) => `- ${entry.text}`);
           if (bullets.length > 0) {
             parts.push(`## Recent findings (${activeProject})\n${bullets.join("\n")}`);

@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  assertHousekeepingGit, cacheDecision, checkoutBlockers, parseLsofCwds, removeCacheEntry, removeWorktreeSafely,
+  assertHousekeepingGit, cacheDecision, checkoutBlockers, parseLsofCwds, removeApprovedPath, removeCacheEntry, removeWorktreeSafely,
   SafetyViolation, type CacheRule, type InUseSources,
 } from "./safety.js";
 
@@ -186,6 +186,25 @@ describe("cache allowlist", () => {
     expect(await cacheDecision(link, context)).toMatchObject({ verdict: "keep", reason: "symlink" });
     expect((await removeCacheEntry(link, context)).removed).toBe(false);
     expect((await stat(path.join(precious, "work.swift"))).isFile()).toBe(true);
+  });
+
+  it("keeps a cache entry with a checkout whose work is nowhere else, at any depth, and lets a pushed one go", async () => {
+    const { derived, old, context } = await caches();
+    const { base, git } = await pushedRepository();
+    const build = path.join(derived, "job-12"), checkout = path.join(build, "builds", "app");
+    await mkdir(path.dirname(checkout), { recursive: true });
+    await git(base, "clone", "-q", path.join(base, "remote.git"), checkout);
+    await old(build);
+    expect(await cacheDecision(build, context)).toMatchObject({ verdict: "auto" });
+    await writeFile(path.join(checkout, "unsaved.txt"), "work"); await old(build);
+    expect(await removeCacheEntry(build, context)).toMatchObject({ removed: false, decision: { verdict: "keep", reason: "git-checkout", blockers: [{ code: "untracked-files" }] } });
+    // The owner's own request does not override it either, and a recent entry is looked through too.
+    const recent = { ...context, rules: context.rules.map(rule => ({ ...rule, minAgeDays: 60 })) };
+    expect(await removeCacheEntry(build, recent, true)).toMatchObject({ removed: false, decision: { reason: "git-checkout" } });
+    expect((await removeApprovedPath(build, recent)).decision).toMatchObject({ allowed: false });
+    expect((await stat(path.join(checkout, "unsaved.txt"))).isFile()).toBe(true);
+    // Clones the tool makes for itself are part of its cache.
+    expect(await cacheDecision(build, { ...context, rules: context.rules.map(rule => ({ ...rule, ownClones: ["builds"] })) })).toMatchObject({ verdict: "auto" });
   });
 
   it("keeps a cache entry a process is using, and removes it once free", async () => {

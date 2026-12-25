@@ -4,7 +4,7 @@ import { getPhrenPath } from "../shared.js";
 export async function handleReviewNamespace(args: string[]) {
   const subcommand = args[0];
 
-  if (!subcommand || subcommand === "--help" || subcommand === "-h") {
+  if (subcommand === "--help" || subcommand === "-h") {
     console.log("Usage:");
     console.log("  phren review [project]                       Show review queue items");
     console.log("  phren review approve <project> <text>        Approve and remove item");

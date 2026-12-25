@@ -251,7 +251,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // takes the hand_off path, and the new agent starts through the launch path.
   succession = dispatches ? new ConductorSuccessionService({ root, computer: { id: computerID, name: hostname() }, snapshot, validate: target => validateTarget(target, false, true),
     isSuccessor: async (origin, id) => (await readTurn(origin.server, origin.pane))?.dispatch === id,
-    deliver: (target, text, deliveryId) => handOffs!.enqueue({ target, text, deliveryId }),
+    deliver: (target, text, deliveryId) => handOffs!.enqueue({ target, text, deliveryId }, { followPane: true }),
     checkWorkers: from => preflightConductorWorkers(from, computerID),
   }) : undefined;
   const mover = new SessionMover({

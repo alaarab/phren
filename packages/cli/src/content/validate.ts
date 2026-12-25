@@ -7,7 +7,7 @@ import { execFileSync } from "child_process";
 import { debugLog, EXEC_TIMEOUT_MS, getProjectDirs } from "../shared.js";
 import { errorMessage } from "../utils.js";
 import { countActiveFindings } from "./archive.js";
-import { METADATA_REGEX } from "./metadata.js";
+import { isArchiveEnd, isArchiveStart, METADATA_REGEX, normalizeFindingText, parseFindingId } from "./metadata.js";
 import { getNonPrimaryStores, getStoreProjectDirs } from "../store-registry.js";
 import { FINDINGS_FILENAME } from "../filenames.js";
 
@@ -372,7 +372,31 @@ export function mergeFindings(ours: string, theirs: string, base?: string): stri
         `starting with "${lost[0].slice(0, 80)}". Resolve this conflict by hand.`,
     );
   }
-  return text;
+  return separateDivergedFindings(text);
+}
+
+/**
+ * One id per finding: when both sides rewrote the same finding, both versions
+ * survive a merge, and the second takes an id of its own, derived from its old
+ * id and its text so repeating the merge gives the same one.
+ * Archive blocks keep a finding's earlier versions under one id.
+ */
+export function separateDivergedFindings(content: string): string {
+  const owner = new Map<string, string>();
+  let archived = false;
+  return content.split("\n").map((line) => {
+    if (isArchiveStart(line)) archived = true;
+    if (isArchiveEnd(line)) { archived = false; return line; }
+    const fid = !archived && line.startsWith("- ") ? parseFindingId(line)?.toLowerCase() : undefined;
+    if (!fid) return line;
+    const text = normalizeFindingText(line);
+    const first = owner.get(fid);
+    if (first === undefined) { owner.set(fid, text); return line; }
+    if (first === text) return line;
+    const own = crypto.createHash("sha256").update(`${fid}\n${text}`).digest("hex").slice(0, 8);
+    owner.set(own, text);
+    return line.replace(METADATA_REGEX.findingId, `<!-- fid:${own} -->`);
+  }).join("\n");
 }
 
 /**

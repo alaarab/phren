@@ -5,6 +5,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { register as registerSearch } from "../tools/search.js";
 import { register as registerFinding } from "../tools/finding.js";
+import { register as registerFindingChanges } from "../tools/finding-changes.js";
 import { register as registerMemory } from "../tools/memory.js";
 import { register as registerData } from "../tools/data.js";
 import { register as registerGraph } from "../tools/graph.js";
@@ -31,6 +32,7 @@ import type { McpContext } from "../tools/types.js";
 const ALL_REGISTER_FNS = [
   registerSearch,
   registerFinding,
+  registerFindingChanges,
   registerMemory,
   registerData,
   registerGraph,

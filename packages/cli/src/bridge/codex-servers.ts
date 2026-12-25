@@ -71,7 +71,7 @@ export type CodexNextTurn = NonNullable<CodexServerEntry["nextTurn"]>;
  * a registered thread is offered here with the function that answers it, and
  * withdrawn once any client (the pane's TUI, or this one) answered it. */
 export interface CodexApprovalSink {
-  request(target: Target, request: PendingServerRequest, answer: (result: Json) => void): void;
+  request(target: Target, request: PendingServerRequest, answer: (result: Json) => unknown): void;
   resolved(target: Target, requestId: AppServerRequestId): void;
   /** The pane moved to another thread; input still pending on `previous` will not show there. */
   threadChanged?(previous: Target): void;
@@ -423,8 +423,7 @@ export class CodexServers {
   answerQuestion(entry: CodexServerEntry, requestId: AppServerRequestId, result: Json): boolean {
     const client = this.live.get(entry.id)?.client;
     if (!client?.pending.has(requestId)) return false;
-    client.respond(requestId, result);
-    return true;
+    return client.respond(requestId, result);
   }
 
   /** One proactive refresh of the shared Codex sign-in (codex-auth-refresh.ts)

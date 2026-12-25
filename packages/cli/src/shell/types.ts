@@ -1,5 +1,6 @@
 
 import type { ShellState } from "../data/access.js";
+import type { PhrenResult } from "../phren-core.js";
 import type { runDoctor } from "../link/link.js";
 
 // Projects is level 0 (the home screen); these sub-views are level 1 (drill-down into a project)
@@ -17,8 +18,8 @@ export const TAB_ICONS: Record<string, string> = {
 
 export interface UndoEntry {
   label: string;
-  file: string;
-  content: string;
+  /** Takes back only this change; refuses when what it changed has moved on. */
+  undo: () => PhrenResult<unknown>;
 }
 
 export const MAX_UNDO_STACK = 10;

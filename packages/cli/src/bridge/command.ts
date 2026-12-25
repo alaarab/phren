@@ -1,7 +1,6 @@
 import { defaultPhrenPath } from "../phren-paths.js";
 import { migratePeers, removePeer } from "./peers.js";
 import { readFile } from "node:fs/promises";
-import { serve } from "./server.js";
 import { dispatch, health } from "./transport.js";
 import { install, rollback, uninstall } from "./install.js";
 import { servers, serversStrict, sharedSnapshot } from "./herdr.js";
@@ -219,6 +218,7 @@ export async function runBridge(args: string[], version: string): Promise<number
     // sudo -A runs <bridge>/askpass, which runs this: the password on stdout, or exit 1.
     case "askpass": return args[1] === "--secret-exec" && args.length === 2 ? (await import("./secret.js")).secretAskpass() : askpass(args[1]);
     case "serve": {
+      const { serve } = await import("./server.js");
       // The subprocess bridge suite supplies this fixture; no agent binaries or
       // machine-specific catalogue caches should affect its HTTP assertions.
       const fixture = process.env.NODE_ENV === "test" ? process.env.PHREN_TEST_MODEL_CATALOG : undefined;

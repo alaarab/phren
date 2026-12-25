@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, expect, type Page, type ConsoleMessage } from "@playwright/test";
 import { createWebUiHarness, type WebUiHarness } from "./web-ui-harness";
 
@@ -1111,6 +1113,8 @@ test.describe.serial("graph visualization e2e", () => {
     // Captured rather than hard-coded: these specs share one store and mutate
     // it in order, so repo-a's finding count depends on what ran before. The
     // merge rule is "two into one", which is what the deltas below assert.
+    const stored = () => readFileSync(join(harness.phrenDir, "repo-a", "FINDINGS.md"), "utf8");
+    const original = stored();
     const before = await repoAFindings();
     expect(before).toBeGreaterThanOrEqual(2);
 
@@ -1129,9 +1133,12 @@ test.describe.serial("graph visualization e2e", () => {
     await panel.locator("[data-pp-bulk-merge]").click();
     await expect.poll(repoAFindings, { timeout: 10_000 }).toBe(before - 1);
 
+    expect(stored().split("\n").filter(line => line.startsWith("- "))).toHaveLength(before - 1);
+
     // Undo splits the merged bullet back into the two originals (net-zero).
     await page.locator("#toast-container button", { hasText: "Undo" }).click();
     await expect.poll(repoAFindings, { timeout: 10_000 }).toBe(before);
+    expect(stored()).toBe(original);
   });
 
   test("contents pane multi-select shows a bulk delete bar", async ({ page }) => {
@@ -1268,6 +1275,8 @@ test.describe.serial("graph visualization e2e", () => {
     await openGraphTab(page);
     const repoAFindings = () => page.evaluate(() =>
       (window as any).phrenGraph.getData().nodes.filter((n: any) => n.kind === "finding" && n.projectName === "repo-a").length);
+    const stored = () => readFileSync(join(harness.phrenDir, "repo-a", "FINDINGS.md"), "utf8");
+    const original = stored();
     const before = await repoAFindings();
     expect(before).toBeGreaterThan(1);
 
@@ -1285,6 +1294,7 @@ test.describe.serial("graph visualization e2e", () => {
     // The undo toast restores everything (leaves the fixture as it was).
     await page.locator("#toast-container button", { hasText: "Undo" }).click();
     await expect.poll(repoAFindings, { timeout: 10_000 }).toBe(before);
+    expect(stored()).toBe(original);
   });
 
   test("contents pane collapses to a tab and reopens", async ({ page }) => {

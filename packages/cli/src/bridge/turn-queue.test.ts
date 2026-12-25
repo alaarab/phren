@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createRouteHandler, type RouteContext } from "./server-routes.js";
-import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PromptDeliveries } from "./prompt-deliveries.js";
@@ -94,6 +94,29 @@ it("reloads an interrupted send as unknown and never resends it or releases the 
   expect(restarted.list(target).map(item => item.state)).toEqual(["unknown", "queued"]);
   expect(send).toHaveBeenCalledTimes(1);
   release(); await sending;
+});
+
+it("does not hold back a new terminal, or a prompt behind a lost send that was let go", async () => {
+  const lost = async () => {
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    saved.items[0].state = "sending"; await writeFile(file, JSON.stringify(saved));
+    return new TurnQueue(file, deps);
+  };
+  await enqueue(); await enqueue("message-0002"); await turn("Stop");
+  let restarted = await lost();
+  await restarted.tick(); expect(send).not.toHaveBeenCalled();
+  await expect(restarted.change(target, "message-0001", "Other words")).rejects.toMatchObject({ status: 409 });
+  expect(await restarted.change(target, "message-0001")).toMatchObject({ state: "cancelled" });
+  await restarted.tick(); expect(send.mock.calls.map(call => call[2])).toEqual(["message-0002"]);
+
+  await deliveries.submitted(target, "Review this"); await restarted.tick();
+  restarted = await lost();
+  terminal = "terminal-2"; event.terminal = "terminal-2";
+  try {
+    await turn("UserPromptSubmit"); await turn("Stop");
+    await restarted.enqueue(target, "message-0003", "In the new terminal"); await restarted.tick();
+    expect(send.mock.calls.map(call => call[2])).toEqual(["message-0002", "message-0003"]);
+  } finally { event.terminal = "terminal-1"; }
 });
 
 it("retains delivery failure details without retrying the send", async () => {

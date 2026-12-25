@@ -31,7 +31,7 @@ export class StorePulls {
   request(storeId: string): string | undefined {
     const store = this.localStores().find(entry => entry.id === storeId || registeredStoreIdentity(entry.path) === storeId);
     if (!store) return undefined;
-    this.pulls.request(store.path);
+    this.pulls.request(store.path, store.role === "team");
     return registeredStoreIdentity(store.path);
   }
 
@@ -52,7 +52,7 @@ export class StorePulls {
       const url = await runGitWithin(1000, store.path, ["remote", "get-url", "--", remote], execProbe);
       const repository = url.ok ? parseRemoteUrl(url.output)?.path.toLowerCase() : undefined;
       if (repository !== identity.repository) continue;
-      this.pulls.request(store.path);
+      this.pulls.request(store.path, store.role === "team");
       return { ok: true };
     }
     throw new BridgeError(404, "Not found.");

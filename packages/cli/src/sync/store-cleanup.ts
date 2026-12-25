@@ -4,19 +4,21 @@
  * and worktrees whose folders are gone. Each is removed only once it is
  * clearly abandoned, never while a process could still own it.
  */
+import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { runtimeDir } from "../phren-paths.js";
 import { gitOperationRecovery, inProgressGitOperation } from "./git-state.js";
 import { resolveStoreConflicts } from "./conflict-resolve.js";
-import { BACKUP_REF_PREFIX, SENSITIVE_STORE_PATHSPECS, type RunStoreGit } from "./store-merge.js";
+import { BACKUP_REF_PREFIX, stageStoreWrites, type RunStoreGit } from "./store-merge.js";
+import { nonInteractiveGitEnv } from "../utils-helpers.js";
 
 /** Git state untouched this long is abandoned: no Phren step holds a merge open for minutes. */
 export const STALE_GIT_STATE_MS = 60 * 60 * 1000;
 export const STALE_INDEX_LOCK_MS = 10 * 60 * 1000;
 export const BACKUP_REF_KEEP_DAYS = 14;
 
-export interface CleanupOptions { now?: number; backupKeepDays?: number }
+export interface CleanupOptions { now?: number; backupKeepDays?: number; team?: boolean }
 
 function gitDir(store: string): string | undefined {
   const dotGit = path.join(store, ".git");
@@ -39,17 +41,47 @@ function pidAlive(pid: number): boolean {
 }
 
 /**
+ * What a person or a session did to an open merge since Git stopped in it,
+ * found by repeating the merge in memory: "resolving" when a conflicted file
+ * was changed or staged (or that cannot be ruled out), "edited" when only
+ * cleanly merged files have staged changes, "untouched" otherwise. Only the
+ * last can be aborted without losing anyone's work.
+ */
+function mergeWork(store: string): "untouched" | "edited" | "resolving" {
+  const run = (args: string[]) => spawnSync("git", args, {
+    cwd: store, encoding: "utf8", env: nonInteractiveGitEnv(), timeout: 30_000, maxBuffer: 256 * 1024 * 1024,
+  });
+  const list = (text: string) => text.split("\0").filter(Boolean);
+  // Exit 1 means conflicts; anything else (an older Git without merge-tree --write-tree) cannot be judged.
+  const again = run(["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", "HEAD", "MERGE_HEAD"]);
+  if (again.status !== 0 && again.status !== 1) return "resolving";
+  const [tree, ...conflicts] = list(again.stdout);
+  const unmerged = new Set(list(run(["diff", "--name-only", "--diff-filter=U", "-z"]).stdout));
+  // Marker lines name the branches, which differ between the two merges.
+  const plain = (text: string) => text.replace(/\r\n/g, "\n").replace(/^([<>|])\1{6}.*$/gm, "$1");
+  for (const file of new Set(conflicts)) {
+    if (!unmerged.has(file)) return "resolving";
+    const merged = run(["show", `${tree}:${file}`]);
+    let current: string | undefined;
+    try { current = fs.readFileSync(path.join(store, file), "utf8"); } catch { /* deleted */ }
+    if (merged.status === 0 ? current === undefined || plain(current) !== plain(merged.stdout) : current !== undefined) return "resolving";
+  }
+  const staged = run(["diff", "--cached", "--name-only", "--no-renames", "-z", tree]);
+  if (staged.status !== 0) return "resolving";
+  return list(staged.stdout).some((file) => !unmerged.has(file)) ? "edited" : "untouched";
+}
+
+/**
  * Finish an abandoned merge that `git merge --abort` refused (worktree files
  * written after the merge staged them). Resolve what conflict-resolve.ts can,
  * stage the worktree so no local edit is lost, and commit the merge. Returns
  * false when a conflict still needs a person or the commit fails, so the
  * caller can say the merge is stuck rather than silently claim success.
  */
-async function finishAbandonedMerge(store: string, git: RunStoreGit): Promise<boolean> {
+async function finishAbandonedMerge(store: string, git: RunStoreGit, team?: boolean): Promise<boolean> {
   try {
     if (resolveStoreConflicts(store).unresolved.length > 0) return false;
-    if (!(await git(store, ["add", "--sparse", "-A"])).ok) return false;
-    await git(store, ["reset", "HEAD", "--", ...SENSITIVE_STORE_PATHSPECS]);
+    if (!(await stageStoreWrites(store, git, team)).ok) return false;
     const commit = await git(store, ["-c", "commit.gpgsign=false", "commit", "--no-edit"]);
     return commit.ok && inProgressGitOperation(store) !== "merge";
   } catch { return false; }
@@ -69,21 +101,25 @@ export async function cleanupStore(store: string, git: RunStoreGit, options: Cle
       fs.rmSync(path.join(dir, "index.lock"), { force: true });
       done.push(`removed a Git index lock left ${Math.round(age / 60_000)} minutes ago`);
     }
-  } else if (operation && operation !== "sequencer") {
-    const marker = { rebase: fs.existsSync(path.join(dir, "rebase-merge")) ? "rebase-merge" : "rebase-apply", merge: "MERGE_HEAD", "cherry-pick": "CHERRY_PICK_HEAD", revert: "REVERT_HEAD" }[operation];
+  } else if (operation === "merge") {
+    // Phren starts no rebase, cherry-pick or revert, so those always belong to a person and stay.
     // The newest of the marker and the index: someone resolving by hand keeps touching the index.
-    const ages = [ageMs(path.join(dir, marker), now), ageMs(path.join(dir, "index"), now)].filter((age): age is number => age !== undefined);
+    const ages = [ageMs(path.join(dir, "MERGE_HEAD"), now), ageMs(path.join(dir, "index"), now)].filter((age): age is number => age !== undefined);
     if (ages.length && Math.min(...ages) > STALE_GIT_STATE_MS) {
       const hours = Math.round(Math.min(...ages) / 3_600_000);
       const abort = gitOperationRecovery(operation).split(" ").slice(1);
-      if ((await git(store, abort)).ok) done.push(`aborted a ${operation} abandoned ${hours} hours ago`);
-      else if (operation === "merge") {
+      const work = mergeWork(store);
+      if (work === "resolving") {
+        done.push(`kept a merge left open ${hours} hours ago: its conflicts are being resolved by hand (git status in the store)`);
+      } else if (work === "untouched" && (await git(store, abort)).ok) done.push(`aborted a merge abandoned ${hours} hours ago`);
+      else {
         // `git merge --abort` refuses with "Entry ... not uptodate" once a
-        // session has written to a file the merge staged. Leaving the merge
-        // open makes every later sync abort, so finish it instead of aborting:
+        // session has written to a file the merge staged, and would drop an
+        // edit that was staged too. Leaving the merge open makes every later
+        // sync abort, so finish it instead of aborting:
         // resolve what conflict-resolve.ts can, keep the local edits, commit.
         // Report the outcome either way so the stuck state is never silent.
-        const finished = await finishAbandonedMerge(store, git);
+        const finished = await finishAbandonedMerge(store, git, options.team);
         done.push(finished
           ? `finished a merge abandoned ${hours} hours ago that could not be aborted, keeping local edits`
           : `a merge abandoned ${hours} hours ago could not be aborted or finished; resolve it by hand (git status in the store)`);

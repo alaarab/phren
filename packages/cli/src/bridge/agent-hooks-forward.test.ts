@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import path from "node:path";
 vi.hoisted(() => { process.env.PHREN_APPROVAL_HOLD_MS = "300"; });
 
 import { AgentHooks, agentHook } from "./agent-hooks.js";
+import { listGrants } from "./grants.js";
 import { localSocket } from "./agent-hook-stores.js";
 import { rpc, snapshot, validateTarget } from "./herdr.js";
 import type { ApprovalPushService } from "./push.js";
@@ -33,13 +34,13 @@ const dialog = " Bash command\n\n   rm -rf build\n\n Do you want to proceed?\n â
 const lease = { server: target.server, pane: target.pane, source: target.source };
 
 /** Claude's hook subprocess: posts the ask and waits for the Hook's answer. */
-function ask(input: unknown = { command: "rm -rf build" }, toolUseId?: string): Promise<string> {
+function ask(input: unknown = { command: "rm -rf build" }, toolUseId?: string, tool = "Bash"): Promise<string> {
   return new Promise((resolve, reject) => {
     const req = request({ socketPath: localSocket(), path: "/hook", method: "POST" }, res => {
       let body = ""; res.on("data", chunk => { body += chunk; }); res.on("end", () => resolve(body));
     });
     req.on("error", reject);
-    req.end(JSON.stringify({ event: "PermissionRequest", target, tool: "Bash", input, toolUseId }));
+    req.end(JSON.stringify({ event: "PermissionRequest", target, tool, input, toolUseId }));
   });
 }
 
@@ -57,17 +58,18 @@ function event(body: Record<string, unknown>): Promise<string> {
 describe.skipIf(process.platform === "win32")("a dispatched worker's approval, forwarded to the dispatching Hook", () => {
   let bridge: string, previous: string | undefined, hooks: AgentHooks;
   const notify = vi.fn(async (_value: { binding: string; provider: string; computer?: string; request?: string; project?: string }) => true);
+  let screen = dialog;
   const keys = () => vi.mocked(rpc).mock.calls.filter(call => call[1] === "agent.send_keys").map(call => call[2]?.keys);
 
   beforeEach(async () => {
-    notify.mockClear();
+    notify.mockClear(); screen = dialog;
     bridge = await mkdtemp(path.join(tmpdir(), "phren-forward-"));
     previous = process.env.PHREN_BRIDGE_HOME; process.env.PHREN_BRIDGE_HOME = bridge;
     vi.mocked(snapshot).mockReset().mockResolvedValue({ panes: [pane] });
     vi.mocked(validateTarget).mockReset().mockResolvedValue({});
     vi.mocked(rpc).mockReset().mockImplementation(async (_server, method) => {
       if (method === "pane.process_info") return { process_info: { foreground_processes: [{ pid: process.pid }] } };
-      if (method === "agent.read") return { read: { text: dialog } };
+      if (method === "agent.read") return { read: { text: screen } };
       if (method === "agent.send_keys") return { ok: true };
       throw new Error(`Unexpected RPC ${method}`);
     });
@@ -255,16 +257,43 @@ describe.skipIf(process.platform === "win32")("a dispatched worker's approval, f
       await hooks.observeWaitingPanes("default", [pane], async () => target);
       expect(hooks.workerApproval(target)).toBeDefined();
     });
-    // The pane's generic title is shared; the command rides in the choice's body.
-    const prompts = (hooks as unknown as { terminalPrompts: Map<string, { choice: { body?: string } }> }).terminalPrompts;
-    const entry = prompts.get(JSON.stringify(target))!;
-    entry.choice.body = "rm -rf build";
+    // The pane's generic title is shared; the command Claude draws above the question is not.
     const first = hooks.workerApproval(target)!.actionId;
     expect(hooks.workerApproval(target)!.actionId).toBe(first);
-    entry.choice.body = "rm -rf src";
-    expect(hooks.workerApproval(target)!.actionId).not.toBe(first);
+    screen = dialog.replace("rm -rf build", "rm -rf src");
+    // Answered before any tick has seen the new dialog: the screen is read again first.
     await expect(hooks.answer(target, first, "approve")).rejects.toMatchObject({ status: 409 });
     expect(keys()).toEqual([]);
+    await hooks.observeWaitingPanes("default", [pane], async () => target);
+    const second = hooks.workerApproval(target)!.actionId;
+    expect(second).not.toBe(first);
+    await hooks.answer(target, second, "approve");
+    expect(keys()).toEqual([["1"]]);
+  });
+
+  it("saves no standing grant for a call denied first, and asks again when the grant cannot be saved", async () => {
+    hooks.leaseDispatch([lease]);
+    const input = { action: "dispatch", computer: "anywhere", project: "phren", harness: "claude", prompt: "Check", label: "Check" };
+    const held = async () => { await vi.waitFor(() => expect(hooks.workerApproval(target)).toBeDefined()); return hooks.workerApproval(target)!.actionId; };
+    let answer = ask(input, undefined, "mcp__phren__phren_admin"), id = await held();
+    const results = await Promise.allSettled([hooks.answer(target, id, "deny"), hooks.answer(target, id, "allow-everywhere")]);
+    expect(results.map(result => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(JSON.parse(await answer)).toMatchObject({ hookSpecificOutput: { decision: { behavior: "deny" } } });
+    expect(await listGrants(bridge)).toEqual([]);
+
+    // The other way round: the grant is being written, so a denial comes too late.
+    answer = ask(input, undefined, "mcp__phren__phren_admin"); id = await held();
+    const late = await Promise.allSettled([hooks.answer(target, id, "allow-everywhere"), hooks.answer(target, id, "deny")]);
+    expect(late.map(result => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(JSON.parse(await answer)).toMatchObject({ hookSpecificOutput: { decision: { behavior: "allow" } } });
+    expect(await listGrants(bridge)).toHaveLength(1);
+
+    await writeFile(path.join(bridge, "conductor.yaml"), "grants: [", { mode: 0o600 });
+    answer = ask(input, undefined, "mcp__phren__phren_admin"); id = await held();
+    await expect(hooks.answer(target, id, "allow-everywhere")).rejects.toThrow();
+    expect(hooks.workerApproval(target)!.actionId).toBe(id);
+    await hooks.answer(target, id, "approve");
+    expect(JSON.parse(await answer)).toMatchObject({ hookSpecificOutput: { decision: { behavior: "allow" } } });
   });
 
   it("forgets a forwarded dialog when it disappears and its pane reports working", async () => {

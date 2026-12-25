@@ -77,6 +77,18 @@ describe("vectorFallback content hydration", () => {
     expect(results[0].content).toBe("");
   });
 
+  it("returns only documents the active index holds, under their indexed names", async () => {
+    const kept = path.join(tmp.path, "kept", "FINDINGS.md");
+    const excluded = path.join(tmp.path, "excluded", "FINDINGS.md");
+    writeFile(kept, "- Kept insight");
+    writeFile(excluded, "- Excluded insight");
+    (getEmbeddingCache(tmp.path) as any)._setEntries([kept, excluded].map((file) => ({ path: file, model: "nomic-embed-text", vec: [0.1, 0.2, 0.3] })));
+    vi.mocked(cosineSimilarity).mockReturnValue(0.8);
+    const indexed = new Map([[kept, { project: "kept", filename: "FINDINGS.md", type: "findings" }]]);
+    const results = await vectorFallback(tmp.path, "test query", new Set(), 5, undefined, () => indexed);
+    expect(results.map((row) => [row.project, row.path])).toEqual([["kept", kept]]);
+  });
+
   it("only reads files for results passing the 0.50 cosine threshold", async () => {
     const highFile = path.join(tmp.path, "proj", "high.md");
     const lowFile = path.join(tmp.path, "proj", "low.md");

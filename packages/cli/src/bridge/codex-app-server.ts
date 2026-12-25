@@ -87,7 +87,8 @@ export interface AppServerClient {
   /** Decline every pending server request of the thread, then interrupt, so a
    * parked approval cannot block the turn's teardown. */
   interruptTurn(threadId: string, turnId: string): Promise<void>;
-  respond(requestId: AppServerRequestId, result: unknown): void;
+  /** False when the request is no longer parked on an open connection: nothing was sent. */
+  respond(requestId: AppServerRequestId, result: unknown): boolean;
   respondError(requestId: AppServerRequestId, code: number, message: string): void;
   on(listener: AppServerListener): () => void;
   /** Called once when the connection ends, from either side. */
@@ -334,9 +335,11 @@ class AppServerConnection implements AppServerClient {
     await this.turnInterrupt({ threadId, turnId });
   }
 
-  respond(requestId: AppServerRequestId, result: unknown): void {
-    if (!this.pending.delete(requestId)) return;
+  respond(requestId: AppServerRequestId, result: unknown): boolean {
+    if (!this.pending.has(requestId) || this.ws.readyState !== WebSocket.OPEN) return false;
     this.write({ id: requestId, result });
+    this.pending.delete(requestId);
+    return true;
   }
 
   respondError(requestId: AppServerRequestId, code: number, message: string): void {

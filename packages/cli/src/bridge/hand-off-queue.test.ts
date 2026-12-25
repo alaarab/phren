@@ -348,6 +348,14 @@ describe("durable Hook hand-off queue", () => {
     expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser", "Next change"]);
     expect(forward).toHaveBeenCalledExactlyOnceWith(origin, 'Hand-off handoff-0001: uncertain. Message: "Review parser"', expect.any(String));
   });
+  it("refuses a message for a conversation its pane no longer shows, and follows it only for the Hook's own notice", async () => {
+    const session = "22222222-2222-4222-8222-222222222222"; pane.agent_status = "idle";
+    validate.mockImplementation(async (where: Target) => { if (where.session !== session) throw new BridgeError(409, "This pane's conversation changed. Reopen the chat."); return pane; });
+    const q = new HandOffQueue({ root, validate, send, current: async () => ({ session, terminal: pane.terminal_id }) });
+    await expect(q.enqueue(message())).rejects.toMatchObject({ status: 409 });
+    expect(send).not.toHaveBeenCalled();
+    expect(await q.enqueue(message("handoff-0002"), { followPane: true })).toMatchObject({ delivered: true, target: { ...target, session } });
+  });
   it("follows its pane to the conversation that replaced the one it was queued for", async () => {
     // A Codex pane went through four threads in six hours (w6D, 2026-10-04);
     // each queued hand-off failed as "This pane's conversation changed".

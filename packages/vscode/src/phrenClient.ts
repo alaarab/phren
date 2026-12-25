@@ -350,6 +350,32 @@ export class PhrenClient {
     return this.callTool("remove_finding", { project, finding: text });
   }
 
+  /**
+   * Merge or remove findings in one server-side step that can be undone, or
+   * undo one. Resolves to undefined when the CLI is too old to know the tool.
+   */
+  async changeFindings(
+    project: string,
+    operation: "merge" | "remove" | "undo",
+    args: { findings?: string[]; undo?: string },
+  ): Promise<{ undo?: string } | undefined> {
+    let response: unknown;
+    try {
+      response = await this.callTool("change_findings", { project, operation, ...args });
+    } catch (error) {
+      if (/change_findings.*(not found|unknown)|unknown tool/i.test(error instanceof Error ? error.message : String(error))) return undefined;
+      throw error;
+    }
+    // Some servers answer an unknown tool with plain text instead of an error.
+    const record = asRecord(response);
+    if (record?.ok !== true) {
+      if (typeof response === "string" && !/change_findings.*(not found|unknown)|unknown tool/i.test(response)) throw new Error(response);
+      return undefined;
+    }
+    const undo = asRecord(record.data)?.undo;
+    return { undo: typeof undo === "string" ? undo : undefined };
+  }
+
   async getReviewQueue(project?: string): Promise<unknown> {
     return this.callTool("get_review_queue", project ? { project } : {});
   }

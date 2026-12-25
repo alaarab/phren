@@ -12,6 +12,7 @@ import {
   atomicWriteText,
   debugLog,
   ensurePrivateDir,
+  homePath,
   projectSlugFromPath,
   readRootManifest,
   writeRootManifest,
@@ -153,6 +154,11 @@ export function configureHooksIfEnabled(
   const wrapperInstalled = installPhrenCliWrapper(phrenPath);
   if (wrapperInstalled) {
     log(`  ${verb} CLI wrapper: ~/.local/bin/phren`);
+    const bin = homePath(".local", "bin");
+    if (process.platform !== "win32" && !process.env.PATH?.split(path.delimiter).some(dir => dir && path.resolve(dir) === bin)) {
+      log('  To use phren in this shell, run: export PATH="$HOME/.local/bin:$PATH"');
+      log("  Add that line to your shell profile for future sessions, or run npx @phren/cli instead.");
+    }
   } else {
     log(`  Note: phren CLI wrapper not installed (existing non-managed binary, or no entry script found)`);
   }

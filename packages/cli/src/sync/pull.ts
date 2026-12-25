@@ -105,7 +105,7 @@ function logPeriodicSync(phrenPath: string, detail: string): void {
 
 
 /** Shared timestamps + a process lock give all MCP clients one check per store/interval. */
-export async function pollStore(phrenPath: string, seconds: number, git: RunGit = runPollGit, now = Date.now(), immediate = false): Promise<PullResult> {
+export async function pollStore(phrenPath: string, seconds: number, git: RunGit = runPollGit, now = Date.now(), immediate = false, team?: boolean): Promise<PullResult> {
   const skipped: PullResult = { status: "not-due", detail: "Periodic check not due." };
   if ((!seconds && !immediate) || !periodicPullEnabled(phrenPath) || !fs.existsSync(path.join(phrenPath, ".git"))) return skipped;
   const releasePoll = tryFileLock(runtimeFile(phrenPath, "pull-poll"));
@@ -177,6 +177,7 @@ export async function pollStore(phrenPath: string, seconds: number, git: RunGit 
         git,
         advertisedHead: remoteHead,
         commitMessage: "auto-save phren (periodic pull)",
+        team,
       });
       if (merged.committedLocalWrites) logPeriodicSync(phrenPath, "committed uncommitted store writes before pull");
       if (merged.status === "busy" || merged.status === "conflict") {
@@ -208,7 +209,8 @@ export function startPullPolling(phrenPath: string, options: PollingOptions): { 
     try {
       const seconds = resolvePullInterval(phrenPath);
       if (!seconds || !periodicPullEnabled(phrenPath)) return;
-      const stores = [...new Set([phrenPath, ...getNonPrimaryStores(phrenPath).map((store) => store.path)])];
+      const teams = new Map(getNonPrimaryStores(phrenPath).map((store) => [store.path, store.role === "team"]));
+      const stores = [...new Set([phrenPath, ...teams.keys()])];
       for (const store of stores) {
         if (stopped) break;
         await options.runExclusive(async () => {
@@ -221,7 +223,7 @@ export function startPullPolling(phrenPath: string, options: PollingOptions): { 
           // another client's pull, so HEAD is read again only after a check.
           let after = before;
           if (Date.now() - startedAt >= seconds * 1000) {
-            const result = await pollStore(store, seconds, git);
+            const result = await pollStore(store, seconds, git, Date.now(), false, teams.get(store));
             if (result.status === "error") debugLog(result.detail);
             if (result.status !== "not-due") after = await git(store, ["rev-parse", "HEAD"]);
           }

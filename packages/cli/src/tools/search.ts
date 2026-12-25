@@ -35,17 +35,20 @@ import {
   getDocSourceKey,
   queryDocBySourceKey,
   normalizeMemoryId,
+  type DocRow,
+  type SqlJsDatabase,
 } from "../shared/index.js";
+import { readTeamJournalFindings } from "../finding/journal.js";
 import { runCustomHooks } from "../hooks.js";
 import { entryScoreKey, getQualityMultiplier, getRetentionPolicy, recordLookupEvents } from "../shared/governance.js";
 import { bestFindingNodeId } from "../finding-graph-id.js";
 import { callLlm } from "../content/dedup.js";
-import { markStaleCitations, rankResults, searchKnowledgeRows, applyTrustFilter, searchFederatedStores, type FederatedDocRow } from "../shared/retrieval.js";
-import { parseCitationComment, formatActorAttribution, parseScopeComment, parseSourceComment, collectSymbolCitations } from "../content/citation.js";
+import { markStaleCitations, rankResults, searchKnowledgeRows, applyTrustFilter, filterFindings, findingVisibleInScope, holdsFindings, readSourceBullets, searchFederatedStores, type FederatedDocRow } from "../shared/retrieval.js";
+import { parseCitationComment, formatActorAttribution, collectSymbolCitations } from "../content/citation.js";
 import { resolveActiveSessionScope } from "./session.js";
 import { logger } from "../logger.js";
 import { recordMemoryOpen } from "../recall/trace.js";
-import { CLANKER_FETCH_HINT, type ClankerRow, clankerEnabled, findEntry, formatRow, queryTerms, rowKeywords, rowTitle, rowsForDoc } from "../clanker.js";
+import { CLANKER_FETCH_HINT, type ClankerRow, clankerEnabled, findEntry, formatRow, queryTerms, rowKeywords, rowTitle, rowsForDoc, termScore } from "../clanker.js";
 import { DETAIL_PAGE_CHARS, LIST_TEXT_MAX_CHARS, SUMMARY_MAX_CHARS, SUMMARY_MAX_TRUTHS, clipText, shrinkToBudget, snippetBudget } from "../response-budget.js";
 
 /**
@@ -84,22 +87,13 @@ function findingRowKey(row: { path: string; project: string; filename: string })
   return row.path || `${row.project}/${row.filename}`;
 }
 
-function summarizeFindingStatuses(content: string, includeHistory: boolean, filterStatus?: FindingLifecycleStatus): FindingLifecycleSummary | null {
-  const statuses = content
+function summarizeFindingStatuses(content: string): FindingLifecycleSummary | null {
+  const statuses = [...new Set(content
     .split("\n")
     .filter(line => line.startsWith("- "))
-    .map(line => parseFindingLifecycle(line).status);
+    .map(line => parseFindingLifecycle(line).status))];
   if (!statuses.length) return null;
-
-  const deduped = [...new Set(statuses)];
-  const visible = deduped.filter(status => includeHistory || !HISTORY_FINDING_STATUSES.has(status));
-  if (!visible.length) return null;
-
-  const filtered = filterStatus ? visible.filter(status => status === filterStatus) : visible;
-  if (!filtered.length) return null;
-
-  const primaryStatus = filtered.includes("active") ? "active" : filtered[0];
-  return { statuses: filtered, primaryStatus };
+  return { statuses, primaryStatus: statuses.includes("active") ? "active" : statuses[0] };
 }
 
 function lifecycleSortBucket(summary?: FindingLifecycleSummary): number {
@@ -109,28 +103,21 @@ function lifecycleSortBucket(summary?: FindingLifecycleSummary): number {
   return 2;
 }
 
-function filterFindingsContentByScope(content: string, activeScope: string): string {
-  const lines = content.split("\n");
-  const out: string[] = [];
-  let keepCitation = false;
-  for (const line of lines) {
-    if (line.startsWith("- ")) {
-      const itemScope = normalizeMemoryScope(parseScopeComment(line) ?? parseSourceComment(line)?.scope);
-      keepCitation = isMemoryScopeVisible(itemScope, activeScope);
-      if (keepCitation) out.push(line);
-      continue;
-    }
-    if (/^\s*<!--\s*phren:cite\s+\{.*\}\s*-->\s*$/.test(line.trim())) {
-      if (keepCitation) out.push(line);
-      continue;
-    }
-    keepCitation = false;
-    out.push(line);
-  }
-  return out.join("\n");
+/** Superseded and retracted findings about the query, read from the files: FINDINGS.md drops them from the index. */
+function retiredFindingRows(db: SqlJsDatabase, query: string, project: string | undefined): DocRow[] {
+  const docs = queryDocRows(
+    db,
+    `SELECT project, filename, type, '' AS content, path FROM docs WHERE type = 'findings'${project ? " AND project = ?" : ""}`,
+    project ? [project] : [],
+  ) ?? [];
+  const terms = queryTerms(query);
+  return docs.flatMap((doc) => {
+    const retired = [...readSourceBullets(doc.path)?.values() ?? []].filter(({ line }) =>
+      HISTORY_FINDING_STATUSES.has(parseFindingLifecycle(line).status) && termScore(line, terms) >= 0.5);
+    // Each under its own date, which the trust rules read from the heading.
+    return retired.length ? [{ ...doc, content: retired.map(({ line, date }) => date ? `## ${date}\n\n${line}` : line).join("\n\n") }] : [];
+  });
 }
-
-
 
 // ── Handlers ─────────────────────────────────────────────────────────────────
 
@@ -157,7 +144,9 @@ async function handleGetMemoryDetail(ctx: McpContext, { id: rawId, offset }: { i
   }
 
   const db = ctx.db();
-  const doc = queryDocBySourceKey(db, phrenPath, id.slice(4));
+  const found = queryDocBySourceKey(db, phrenPath, id.slice(4));
+  const activeScope = found ? resolveActiveSessionScope(phrenPath, found.project) : undefined;
+  const [doc] = found ? filterFindings([found], ({ line }) => findingVisibleInScope(line, activeScope)) : [];
   if (!doc) {
     return mcpResponse({ ok: false, error: `Memory not found: ${id}` });
   }
@@ -230,7 +219,7 @@ function handleGetEntryDetail(ctx: McpContext, entryId: string) {
       logger.debug("search", `get_memory_detail entry read: ${errorMessage(err)}`);
     }
     const entry = findEntry(fileText, entryId) ?? findEntry(doc.content, entryId);
-    if (!entry) continue;
+    if (!entry || !findingVisibleInScope(entry.line, resolveActiveSessionScope(ctx.phrenPath, doc.project))) continue;
     const content = clipText(entry.text, DETAIL_PAGE_CHARS);
     const source = getDocSourceKey(doc, ctx.phrenPath);
     return mcpResponse({
@@ -279,7 +268,8 @@ async function handleSearchKnowledge(
     if (filterProject && !isValidProjectName(filterProject)) {
       return mcpResponse({ ok: false, error: `Invalid project name: "${project}"` });
     }
-    const fetchLimit = (filterTag || since || filterStatus) ? Math.min(maxResults * 5, 200) : maxResults;
+    const activeScope = resolveActiveSessionScope(phrenPath, filterProject);
+    const fetchLimit = (filterTag || since || filterStatus || activeScope) ? Math.min(maxResults * 5, 200) : maxResults;
     const retrieval = await searchKnowledgeRows(db, {
       query,
       maxResults,
@@ -322,6 +312,17 @@ async function handleSearchKnowledge(
       }
     }
 
+    if ((includeHistory || (filterStatus && HISTORY_FINDING_STATUSES.has(filterStatus))) && (!filterType || filterType === "findings")) {
+      const retired = retiredFindingRows(db, query, filterProject);
+      const byPath = new Map(retired.map((row) => [row.path, row]));
+      rows = rows.map((row) => {
+        const more = byPath.get(row.path);
+        byPath.delete(row.path);
+        return more ? { ...row, content: `${row.content.trimEnd()}\n\n${more.content}` } : row;
+      });
+      rows.push(...byPath.values());
+    }
+
     if (rows.length === 0) {
       logSearchMiss(phrenPath, query, filterProject);
       // A project the index has never seen is not a search that found nothing.
@@ -333,28 +334,18 @@ async function handleSearchKnowledge(
       return mcpResponse({ ok: true, message: "No results found.", data: { query, results: [] } });
     }
 
-    const activeScope = resolveActiveSessionScope(phrenPath, filterProject);
     if (activeScope) {
-      rows = rows
-        .map((row) => {
-          if (row.type === "findings") {
-            const filteredContent = filterFindingsContentByScope(row.content, activeScope);
-            const hasVisible = filteredContent.split("\n").some((line) => line.startsWith("- "));
-            return hasVisible ? { ...row, content: filteredContent } : null;
-          }
-          return row;
-        })
-        .filter((row): row is NonNullable<typeof row> => Boolean(row));
+      rows = filterFindings(rows, ({ line }) => findingVisibleInScope(line, activeScope));
       if (rows.length === 0) {
         logSearchMiss(phrenPath, query, filterProject);
         return mcpResponse({ ok: true, message: "No results found.", data: { query, results: [] } });
       }
     }
 
-    // Filter by observation tag if requested
+    // Filter by observation tag if requested: finding by finding, or on the whole text of other documents
     if (filterTag && rows) {
-      const tagPattern = `[${filterTag.toLowerCase()}]`;
-      rows = rows.filter(row => row.content.toLowerCase().includes(tagPattern));
+      const tagged = (text: string) => text.toLowerCase().includes(`[${filterTag}]`);
+      rows = filterFindings(rows.filter(row => tagged(row.content)), ({ line }) => tagged(line));
       if (rows.length === 0) {
         logSearchMiss(phrenPath, query, filterProject);
         return mcpResponse({ ok: true, message: `No results found with tag [${filterTag}].`, data: { query, results: [] } });
@@ -393,12 +384,8 @@ async function handleSearchKnowledge(
         return mcpResponse({ ok: false, error: `Invalid since format "${since}". Use "7d", "YYYY-MM", or "YYYY-MM-DD".` });
       }
       if (sinceDate && !isNaN(sinceDate.getTime())) {
-        const sinceMs = sinceDate.getTime();
-        rows = rows.filter(row => {
-          const createdDates = [...row.content.matchAll(/<!-- created: (\d{4}-\d{2}-\d{2}) -->/g)];
-          if (createdDates.length === 0) return true;
-          return createdDates.some(m => new Date(`${m[1]}T00:00:00Z`).getTime() >= sinceMs);
-        });
+        const sinceDay = sinceDate.toISOString().slice(0, 10);
+        rows = filterFindings(rows, ({ date }) => !date || date >= sinceDay);
         if (rows.length === 0) {
           logSearchMiss(phrenPath, query, filterProject);
         return mcpResponse({ ok: true, message: `No results found since ${since}.`, data: { query, results: [] } });
@@ -409,13 +396,17 @@ async function handleSearchKnowledge(
     const lifecycleByRowKey = new Map<string, FindingLifecycleSummary>();
     if (rows) {
       const filteredRows = [];
-      for (const row of rows) {
-        if (row.type !== "findings") {
+      const shown = filterFindings(rows, ({ line }) => {
+        const itemStatus = parseFindingLifecycle(line).status;
+        return filterStatus ? itemStatus === filterStatus : includeHistory || !HISTORY_FINDING_STATUSES.has(itemStatus);
+      });
+      for (const row of shown) {
+        if (!holdsFindings(row)) {
           if (filterStatus) continue;
           filteredRows.push(row);
           continue;
         }
-        const summary = summarizeFindingStatuses(row.content, includeHistory, filterStatus);
+        const summary = summarizeFindingStatuses(row.content);
         if (!summary) continue;
         lifecycleByRowKey.set(findingRowKey(row), summary);
         filteredRows.push(row);
@@ -438,10 +429,11 @@ async function handleSearchKnowledge(
       query,
     );
 
-    // Apply trust filter — same as hook-prompt uses — to strip stale/low-confidence findings
+    // Same trust rules as prompt recall for findings; notes and review entries stay, since this search asked for them
     try {
       const policy = getRetentionPolicy(phrenPath);
-      const trustResult = applyTrustFilter(rows, policy.ttlDays, policy.minInjectConfidence, policy.decay, phrenPath);
+      const trustResult = applyTrustFilter(rows, policy.ttlDays, policy.minInjectConfidence, policy.decay, phrenPath,
+        { explicit: true, keepRetired: includeHistory || Boolean(filterStatus && HISTORY_FINDING_STATUSES.has(filterStatus)) });
       rows = trustResult.rows;
     } catch (err: unknown) {
       debugLog(`search_knowledge trustFilter: ${errorMessage(err)}`);
@@ -591,7 +583,9 @@ async function handleSearchKnowledge(
     let synthesis: string | undefined;
     if (synthesize && results.length > 0) {
       try {
-        const synthKey = createHash("sha256").update([query, filterProject ?? "", filterType ?? "", filterTag ?? "", since ?? ""].join("|")).digest("hex").slice(0, 16);
+        const snippets = results.slice(0, 5).map((r, i) => `[${i + 1}] ${r.snippet}`).join("\n");
+        // Keyed by the text it summarizes: another scope or a retraction since makes it another summary.
+        const synthKey = createHash("sha256").update(JSON.stringify([query, snippets])).digest("hex").slice(0, 16);
         const synthCachePath = runtimeFile(phrenPath, "synth-cache.json");
         let synthCache: Record<string, { result: string; ts: number }> = {};
         try { synthCache = JSON.parse(fs.readFileSync(synthCachePath, "utf8")); } catch (err: unknown) {
@@ -602,7 +596,6 @@ async function handleSearchKnowledge(
         if (cached && Date.now() - cached.ts < SYNTH_CACHE_TTL_MS) {
           synthesis = cached.result;
         } else {
-          const snippets = results.slice(0, 5).map((r, i) => `[${i + 1}] ${r.snippet}`).join("\n");
           const synthPrompt = `Summarize these search results for "${query}" in 2-3 sentences. No headers, no lists. Plain paragraph only.\n\n${snippets}`;
           synthesis = await callLlm(synthPrompt, undefined, 300);
           if (synthesis) {
@@ -640,15 +633,25 @@ async function handleGetProjectSummary(ctx: McpContext, { name }: { name: string
   const { parseStoreQualified } = await import("../store-routing.js");
   const { storeName, projectName } = parseStoreQualified(name);
   const lookupName = projectName;
+  const stores = resolveAllStores(ctx.phrenPath);
+  const primary = stores.find((s) => s.role === "primary");
+  const named = storeName ? stores.find((s) => s.name === storeName) : undefined;
+  if (storeName && !named) return mcpResponse({ ok: false, error: `Store "${storeName}" not found.`, data: { available: stores.map((s) => s.name) } });
 
   const db = ctx.db();
-  let docs = queryDocRows(db, "SELECT project, filename, type, content, path FROM docs WHERE project = ?", [lookupName]);
+  // The same project name can exist in several stores; answer from one. A file outside every store
+  // (a repository's own AGENTS.md) belongs to the primary store's project.
+  const storeOf = (file: string) => stores.filter((s) => path.resolve(file).startsWith(path.resolve(s.path) + path.sep))
+    .sort((a, b) => b.path.length - a.path.length)[0] ?? primary; // a store may lie inside another's folder
+  const indexed = queryDocRows(db, "SELECT project, filename, type, content, path FROM docs WHERE project = ?", [lookupName]) ?? [];
+  const owner = named ?? (indexed.some((doc) => storeOf(doc.path) === primary) ? primary : indexed[0] && storeOf(indexed[0].path));
+  const owned = indexed.filter((doc) => storeOf(doc.path) === owner);
+  let docs = owned.length > 0 ? owned : null;
 
-  // If not in primary index and store-qualified, try reading from the store's filesystem
-  if (!docs && storeName) {
-    const store = resolveAllStores(ctx.phrenPath).find((s) => s.name === storeName);
-    if (store && fs.existsSync(path.join(store.path, lookupName))) {
-      const projDir = path.join(store.path, lookupName);
+  // If not in the index and store-qualified, try reading from the store's filesystem
+  if (!docs && named) {
+    if (isValidProjectName(lookupName) && fs.existsSync(path.join(named.path, lookupName))) {
+      const projDir = path.join(named.path, lookupName);
       const fsDocs: Array<{ project: string; filename: string; type: string; content: string; path: string }> = [];
       for (const [file, type] of [["summary.md", "summary"], ["AGENTS.md", "claude"], [FINDINGS_FILENAME, "findings"], ["truths.md", "canonical"]] as const) {
         const filePath = path.join(projDir, file);
@@ -705,7 +708,7 @@ async function handleGetProjectSummary(ctx: McpContext, { name }: { name: string
       summary,
       summaryTruncated,
       // What the project holds, counted the way every graph counts it.
-      counts: projectMemoryCounts(storeName ? (resolveAllStores(ctx.phrenPath).find((s) => s.name === storeName)?.path ?? ctx.phrenPath) : ctx.phrenPath, lookupName),
+      counts: projectMemoryCounts(owner?.path ?? ctx.phrenPath, lookupName),
       agentsMdPath: claudeDoc?.path ?? null,
       claudeMdPath: claudeDoc?.path ?? null,
       truthsPath: canonicalDoc?.path ?? null,
@@ -846,7 +849,10 @@ async function handleGetFindings(
   // Always read with archive so we can compute historyCount without a second read
   const result = readFindings(phrenPath, project, { includeArchived: true });
   if (!result.ok) return mcpResponse({ ok: false, error: result.error });
-  const allItems = result.data;
+  // A team's journal is part of its findings until (and after) it is folded into FINDINGS.md.
+  const known = new Set(result.data.flatMap(f => [f.stableId ?? "", f.text]));
+  const journal = readTeamJournalFindings(phrenPath, project).filter(f => !known.has(f.stableId ?? f.text) && !known.has(f.text));
+  const allItems = [...journal, ...result.data];
   const historyCount = allItems.filter(f => f.tier === "archived" || HISTORY_FINDING_STATUSES.has(f.status)).length;
   const visibleItems = includeHistory
     ? allItems

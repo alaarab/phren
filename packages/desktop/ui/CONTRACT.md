@@ -410,8 +410,9 @@ Words in the UI: function, type, variable, method, class; never "symbol".
 
 ## Find in files
 
-`POST /v1/files/search {target, query, regex?, caseSensitive?, wholeWord?, include?: string[], limit?}`
-→ `{matches:[{file, lines:[{line, column, text, offset?}]}], files, total, truncated}`.
+`POST /v1/files/search {target, query, regex?, caseSensitive?, wholeWord?, include?: string[], limit?, versions?}`
+→ `{matches:[{file, version?, lines:[{line, column, text, offset?}]}], files, total, truncated}`.
+With `versions: true`, each file includes its range-read version or `null` if unavailable. Replacement checks the version and displayed lines before submitting that version to the write route.
 `column` is 1-based in the full line; `text` is at most 300 chars starting at `offset` (0 when absent).
 Errors: 400 code "search-invalid-regex", 413 code "search-too-broad". Hooks without
 `capabilities.fileSearch` answer 404: show "Update Phren on <computer> to search here."

@@ -129,6 +129,9 @@ async function refuseOutsidePools(pane: Json, account: string): Promise<void> {
   if (refused) throw new BridgeError(409, `Claude account ${account} may not take this session: ${refused}.`, { code: "account_pool" });
 }
 
+interface MoveSource { terminal?: string; pids: number[] }
+/** How long after a restart a local launch may still turn out to have worked. */
+const LOCAL_RECOVERY_MS = 60_000;
 const MOVE_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_MOVES = 256;
 const MAX_RECORD_BYTES = 32_768;
@@ -648,6 +651,7 @@ export class SessionMover {
     const holdsRole = await this.deps.isConductor?.(target.server, pane) ?? false;
     if (holdsRole && !caller.owner) throw new BridgeError(403, "Only the owner can move the conductor.");
     reserve();
+    const source = await this.sourceOf(target, pane);
     const conductor = holdsRole ? await recordedConductor() : undefined;
     if (holdsRole && (!conductor || conductor.server !== target.server || conductor.pane !== target.pane)) {
       throw new BridgeError(409, "The conductor changed during the move; nothing was transferred.");
@@ -720,8 +724,9 @@ export class SessionMover {
       await this.deps.succession!.begin(record.id, conductor, target, peer, computerId, record);
     }
     await saveMove(record);
+    this.sources.set(record.id, source);
     const key = `${target.server}\0${target.pane}`;
-    const work = (resume ? this.switchAccount(record) : this.run(record, data.handoffTimeoutMs ?? DEFAULT_HANDOFF_MS, conductor, peer, project)).finally(() => this.running.delete(key));
+    const work = (resume ? this.switchAccount(record) : this.run(record, data.handoffTimeoutMs ?? DEFAULT_HANDOFF_MS, conductor, peer, project)).finally(() => { this.running.delete(key); this.sources.delete(record.id); });
     this.running.set(key, work);
     return record;
   }
@@ -1024,7 +1029,9 @@ export class SessionMover {
     const transaction = (await (await import("./conductor-role.js")).readRoleState())?.succession;
     if (transaction?.side === "origin" && ["preparing", "prepared"].includes(transaction.phase) && transaction.resume && !await readMove(transaction.id)) await saveMove(moveRecordSchema.parse(transaction.resume));
     for (const record of await listMoves(this.now)) {
-      if (["moved", "failed"].includes(record.state) || !record.to.computer || !record.project) continue;
+      if (["moved", "failed"].includes(record.state)) continue;
+      if (!record.to.computer) { await this.reconcileLocal(record).catch(error => logger.warn("move", `Settling move ${record.id} after a restart failed: ${error instanceof Error ? error.message : String(error)}`)); continue; }
+      if (!record.project) continue;
       if (record.recovery && Date.parse(record.recovery.nextAt) > this.now) continue;
       const key = `${record.from.target.server}\0${record.from.target.pane}`;
       if (this.running.has(key) || this.admissions.has(key)) continue;
@@ -1089,6 +1096,43 @@ export class SessionMover {
     }
   }
 
+  /** A move on this computer that a Hook restart cut off: its outcome is read from what runs now. Nothing is asked,
+   * stopped or started again. */
+  private async reconcileLocal(record: MoveRecord): Promise<void> {
+    const from = record.from.target, key = `${from.server}\0${from.pane}`;
+    if (this.running.has(key) || this.admissions.has(key)) return;
+    if (record.state === "handing-off") {
+      await this.withdrawRequest(record, "The Hook restarted before the agent wrote its hand-off.");
+      await this.update(record, { state: "failed", error: "The Hook restarted while the agent was asked for its hand-off. The chat was left running; start the move again." });
+      return;
+    }
+    const panes = await this.deps.snapshot(from.server);
+    const place = record.paneTarget ?? record.target, next = place && findPane(panes, place);
+    const arrived = record.continuation === "resume" ? undefined : (await briefArrival(record.id).catch(() => undefined))?.accepted?.target;
+    let target = arrived && arrived.source === record.to.harness ? arrived : undefined;
+    if (record.continuation === "resume" && record.state === "launching") {
+      for (const pane of (Array.isArray(panes.panes) ? panes.panes : []) as Json[]) {
+        if (pane.agent !== "claude" || await this.deps.identity(from.server, pane).catch(() => undefined) !== from.session) continue;
+        target = { server: from.server, workspace: String(pane.workspace_id), tab: String(pane.tab_id), pane: String(pane.pane_id), source: "claude", session: from.session! };
+      }
+    }
+    const conductor = record.modeForced === "conductor" ? await recordedConductor() : undefined;
+    // A conductor's move is done only once the role was given over.
+    const settled = record.modeForced !== "conductor" || (!!place && !!conductor && conductor.server === place.server && conductor.pane === place.pane);
+    if (record.state !== "exiting" && settled && (target || (place && next?.agent === record.to.harness))) {
+      await this.update(record, { state: "moved", movedAt: new Date(this.now).toISOString(), ...(target ? { target } : record.target ? {} : { linkPending: true }), error: undefined });
+      return;
+    }
+    // The launch or the exit command may still be taking effect.
+    if (this.now - Date.parse(record.updatedAt) < LOCAL_RECOVERY_MS) return;
+    const pane = findPane(panes, placeOf(from));
+    const running = pane?.agent === from.source && await this.deps.identity(from.server, pane).catch(() => undefined) === from.session;
+    const where = record.handoff ? ` The hand-off is at ${record.handoff.path}.` : "";
+    await this.update(record, { state: "failed", error: (running ? `The Hook restarted during the move; the old chat is still running.${where}`
+      : record.continuation === "resume" ? `The Hook restarted during the account switch. Resume the chat with \`claude --resume ${from.session}\`.`
+      : `The Hook restarted during the move and the new agent was not confirmed.${where}`).slice(0, 500) });
+  }
+
   /** An ordinary move never acquires permission to stop a conductor merely
    * because the owner promoted its source while the hand-off was running. */
   private async checkPromotion(record: MoveRecord): Promise<void> {
@@ -1129,7 +1173,9 @@ export class SessionMover {
       const sent = await this.deps.deliver(from, handoffRequest(record.id, record.to, record.mode), `move-${record.id}`);
       // A lost delivery acknowledgement can still have reached the agent;
       // its marked transcript reply is authoritative for the normal window.
-      if (sent.state !== "uncertain" && sent.ok !== true && sent.queued !== true) return { reason: `the request could not be delivered (${String(sent.error ?? sent.state ?? "not confirmed")}).` };
+      // So can one typed and not confirmed yet (a slow submission hook).
+      const maybe = sent.state === "uncertain" || sent.state === "typed" || (sent.state !== "failed" && sent.deliveryUncertain === true);
+      if (!maybe && sent.ok !== true && sent.queued !== true) return { reason: `the request could not be delivered (${String(sent.error ?? sent.state ?? "not confirmed")}).` };
       // From here the owner may stop the agent's step so the request goes in (`interrupt`, which the queue
       // answers `typed` or `writing` once it went).
       this.asking.add(record.id);
@@ -1195,6 +1241,32 @@ export class SessionMover {
     }
   }
 
+  /** The terminal and process a move was asked to replace, read when it was accepted. */
+  private sources = new Map<string, MoveSource>();
+  private async sourceOf(target: Target, pane: Json): Promise<MoveSource> {
+    return { ...(typeof pane.terminal_id === "string" ? { terminal: pane.terminal_id } : {}), pids: await this.agentPids(target) };
+  }
+  private async agentPids(target: Target): Promise<number[]> {
+    const found = await this.deps.terminal.processes(target.server, target.pane).catch(() => undefined);
+    return (found?.foregroundPids ?? []).filter(pid => pid !== found?.shellPid);
+  }
+  /** Before every step that stops the old agent: the pane must still run the conversation, in the terminal and
+   * process, the move was asked about. The hand-off can take minutes, and the owner may have started another agent
+   * there since. False once no agent runs there any more. */
+  private async stillSource(record: MoveRecord): Promise<boolean> {
+    await this.checkPromotion(record);
+    const from = record.from.target, source = this.sources.get(record.id);
+    const pane = findPane(await this.deps.snapshot(from.server), placeOf(from));
+    if (!pane) throw new BridgeError(409, "The pane closed while the old agent exited; nothing was started.");
+    if (!pane.agent) return false;
+    const [session, pids] = await Promise.all([this.deps.identity(from.server, pane).catch(() => undefined), source?.pids.length ? this.agentPids(from) : []]);
+    if (pane.agent !== from.source || (source?.terminal && pane.terminal_id !== source.terminal) || (session && from.session && session !== from.session)
+      || (pids.length && !pids.some(pid => source!.pids.includes(pid)))) {
+      throw new BridgeError(409, "The pane runs another conversation than the one being moved; it was left running and nothing was started.");
+    }
+    return true;
+  }
+
   /** Ends the old agent with its own exit command; an interrupt, then a kill, only when it hangs. */
   private async exit(record: MoveRecord): Promise<"clean" | "interrupted" | "killed"> {
     const from = record.from.target;
@@ -1218,21 +1290,20 @@ export class SessionMover {
       pane = findPane(await this.deps.snapshot(from.server), placeOf(from));
     }
     // A turn still running (a hand-off that ran late) is stopped first, as Esc in the terminal would.
-    if (pane?.agent_status === "working") {
-      await this.checkPromotion(record);
+    if (pane?.agent_status === "working" && await this.stillSource(record)) {
       await this.deps.terminal.sendKeys(from.server, from.pane, ["esc"]).catch(() => undefined);
       await this.sleep(1_000);
     }
-    await this.checkPromotion(record);
+    if (!await this.stillSource(record)) return "clean";
     await this.deps.terminal.prompt(from.server, from.pane, EXIT_COMMANDS[from.source] ?? "/exit").catch(() => undefined);
     if (await gone(exitMs)) return "clean";
-    for (let n = 0; n < 2; n++) { await this.checkPromotion(record); await this.deps.terminal.sendKeys(from.server, from.pane, ["ctrl+c"]).catch(() => undefined); await this.sleep(500); }
+    for (let n = 0; n < 2; n++) { if (!await this.stillSource(record)) return "interrupted"; await this.deps.terminal.sendKeys(from.server, from.pane, ["ctrl+c"]).catch(() => undefined); await this.sleep(500); }
     if (await gone(5_000)) return "interrupted";
     const { foregroundPids, shellPid } = await this.deps.terminal.processes(from.server, from.pane);
     const agent = foregroundPids.filter(pid => pid !== shellPid);
     const kill = this.deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-      await this.checkPromotion(record);
+      if (!await this.stillSource(record)) return "killed";
       for (const pid of agent) { try { kill(pid, signal); } catch { /* already gone */ } }
       if (await gone(5_000)) return "killed";
     }

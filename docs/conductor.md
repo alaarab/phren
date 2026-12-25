@@ -1344,6 +1344,12 @@ and the old chat unannotated. A slow new conversation stays `linking` for up to
 three minutes; timeout settles as `moved` with `linkPending: true`, a `notice`
 and `paneTarget` naming the pane. See the [Hook route contract](phren-hook.md#session-moves).
 
+Before each step that stops the old agent the Hook checks that the pane still
+runs the conversation, terminal and process the move was asked about; another
+agent there is left running and the move fails. A move on this computer that a
+Hook restart cut off settles from what runs then: `moved` when the new agent
+arrived, else `failed` with where the hand-off is. Nothing is started again.
+
 A dispatched worker keeps its dispatch. The new agent gets the same
 `PHREN_DISPATCH_ID`. While the move runs, the worker reads as working, so the
 hand-off turn is never returned as done. Afterwards `/v1/dispatch/workers`
@@ -1356,6 +1362,7 @@ path. `dispatch_returns` rows carry `moves`.
 
 `hand_off` uses the receiving Hook's durable queue. A busy worker returns
 `{ok:true, queued:true, delivered:false, deliveryId, state:"queued", target}`.
+A pane that shows another conversation than the named one refuses the hand-off.
 The Hook waits for idle or done in the same conversation and terminal, then
 attempts the message once. It does not wait for a working Claude session: Claude
 Code keeps text typed during a turn in its own message queue and takes it at its

@@ -185,6 +185,8 @@ export function classifyFile(filename: string, relPath: string): string {
   if (pathHasSegment(relPath, "notes")) return "notes";
   if (pathHasSegment(relPath, "reference")) return "reference";
   if (pathHasSegment(relPath, "skills")) return "skill";
+  // A team store's findings, one file per author and day (finding/journal.ts).
+  if (pathHasSegment(relPath, "journal") && /^\d{4}-\d{2}-\d{2}-.+\.md$/.test(filename)) return "findings";
   const mapped = FILE_TYPE_MAP[filename.toLowerCase()];
   if (mapped) return mapped;
   return "other";
@@ -490,7 +492,7 @@ function indexInputsKey(phrenPath: string, profile: string | undefined, projectD
   hash.update(`\u0000${stamp(path.join(phrenPath, ".runtime", "manual-links.json"))}`);
   const shared = path.join(phrenPath, "global", "shared");
   let sharedFiles: string[] = [];
-  try { sharedFiles = fs.readdirSync(shared).sort(); } catch { /* none */ }
+  try { sharedFiles = fs.readdirSync(shared, { recursive: true, encoding: "utf8" }).sort(); } catch { /* none */ }
   for (const name of sharedFiles) hash.update(`\u0000${name}\u0000${stamp(path.join(shared, name))}`);
   return hash.digest("hex");
 }

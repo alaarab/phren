@@ -26,11 +26,11 @@ import { confirmDialogRead, DIALOG_READ_MS } from "./dialog-observation.js";
 import { answerClaudeQuestionDialog, claudeQuestionDialog, type DialogAnswer, type DialogQuestion } from "./claude-question-dialog.js";
 import { answeredQuestionInput, claudePermissionDialog, opencodePermissionDialog, passwordLine, permissionPrompt, questionChoice, terminalChoice, terminalQuestions, visibleTerminalChoice,
   type TerminalChoice, type TerminalQuestion } from "./terminal-choice.js";
-import { directoryNames, opencodeApprovalFile, opencodeRequest, readOpencodeRequest } from "./opencode-approvals.js";
+import { directoryNames, opencodeApprovalFile, opencodeRequest, readOpencodeRequest, writeOpencodeAnswer } from "./opencode-approvals.js";
 import { allowOpencodeToolEverywhere } from "./opencode-permissions.js";
 import { ApprovalWatchLeases, bindingPath, localSocket, PushBindingStore } from "./agent-hook-stores.js";
 import { notePaneTranscript, paneAccountKey } from "./pane-accounts.js";
-import { callIdentity, dialogIdentity, passwordIdentity, type PromptIdentity, PromptIds } from "./prompt-ids.js";
+import { callIdentity, dialogIdentity, passwordIdentity, type PromptIdentity, PromptIds, sameBody } from "./prompt-ids.js";
 import { eventStatus, notePaneStatus, screenDialogState, settleBlockedPane } from "./pane-status.js";
 import { checkpointBoundary, checkpointActivityArrived } from "./checkpoints.js";
 import { normalizedPromptEntryId } from "./prompt-identity.js";
@@ -97,9 +97,11 @@ export function watchHangUp(res: ServerResponse): () => boolean {
 }
 
 interface HeldReply { end(body: string): unknown; readonly destroyed: boolean }
-interface Pending { target: Target; response: HeldReply; tool: string; input: unknown; toolUseId?: string; dialogSeenAt?: number; message: string; request: string; requestKind: RequestKind; title?: string; choice?: TerminalChoice; expiresAt: string; timer?: NodeJS.Timeout; conductor?: ConductorCall;
+interface Pending { target: Target; response: HeldReply; tool: string; input: unknown; toolUseId?: string; dialogSeenAt?: number; message: string; request: string; requestKind: RequestKind; title?: string; choice?: TerminalChoice; expiresAt: string; timer?: NodeJS.Timeout; expire?: () => void; conductor?: ConductorCall;
   /** A server request of the Hook's own Codex app-server: answered over RPC, never held on a timer. */
-  appServer?: { requestId: AppServerRequestId; answer: (result: Json) => void } }
+  appServer?: { requestId: AppServerRequestId; 
+    /** `false` when the request could not be sent (its connection is down). */
+    answer: (result: Json) => unknown } }
 
 /** What a dispatched worker's Hook tells the dispatching Hook it is waiting on:
  * a card without the request's full message or details, which can run to 32 KB
@@ -252,7 +254,7 @@ export class AgentHooks {
   private releasedHolds = new Map<string, { action: string; expiresAt: number; pushed: boolean }>();
   /** Terminal dialogs pushed to phones: by pane, the dialog last pushed; by
    * action, what an answer from the notification types. */
-  private dialogPushes = new Map<string, { action: string; title: string }>();
+  private dialogPushes = new Map<string, { action: string; title: string; body?: string }>();
   private dialogActions = new Map<string, { target: Target; choice: TerminalChoice; expiresAt: number }>();
   /** Terminal dialogs offered to a dispatching Hook, by pane: the `dialog-` action minted for the dialog's current title. */
   private forwardedDialogs = new Map<string, { action: string; title: string; body?: string }>();
@@ -1079,9 +1081,8 @@ export class AgentHooks {
     if (!reply) throw new BridgeError(400, "The approval answer is not valid.");
     const file = held.fanout && opencodeApprovalFile(held.fanout.session, "answer");
     if (!held.fanout || !file || opencodeRequest(held.fanout.session)?.id !== id) throw new BridgeError(409, "This approval is no longer pending.");
-    if (decision === "allow-everywhere") await allowOpencodeToolEverywhere(held.request.type);
     // The launcher reads the same approve/deny/always vocabulary the plugin does.
-    await atomicInPrivateDir(file, JSON.stringify({ id, decision: decision === "approve" || decision === "deny" ? decision : "always" }));
+    await writeOpencodeAnswer(file, id, decision, () => decision === "allow-everywhere" ? allowOpencodeToolEverywhere(held.request.type) : undefined);
     this.opencode.delete(id); this.pushBindings.dropAction(id);
   }
   async answer(target: Target, id: string, decision: unknown, updatedInput?: unknown) {
@@ -1121,8 +1122,7 @@ export class AgentHooks {
       if (request?.id !== id) throw new BridgeError(409, "This approval is no longer pending.");
       // Everywhere also writes the user's OpenCode config, before the plugin
       // is unblocked so a failed write leaves the ask answerable.
-      if (decision === "allow-everywhere") await allowOpencodeToolEverywhere(request.type);
-      await atomicInPrivateDir(file, JSON.stringify({ id, decision: decision === "approve" || decision === "deny" ? decision : "always" }));
+      await writeOpencodeAnswer(file, id, decision, () => decision === "allow-everywhere" ? allowOpencodeToolEverywhere(request.type) : undefined);
       this.opencode.delete(id); this.pushBindings.dropAction(id);
       return;
     }
@@ -1140,19 +1140,34 @@ export class AgentHooks {
     if (grantAnswer) {
       const conductor = entry.conductor!;
       if (grantAnswer === "allow-project" && !conductor.project) throw new BridgeError(400, "This call has no project to scope a grant to.");
-      await ensureGrant({
-        scope: grantAnswer === "allow-everywhere" ? "global" : `project:${conductor.project}`,
-        actions: [conductor.action],
-        ...(conductor.computer && conductor.computer !== "anywhere" ? { computers: [conductor.computer] } : {}),
-      });
+      // Taken before the grant is written: a denial or the hold's end can no longer win while a standing grant is saved.
+      this.pending.delete(id); clearTimeout(entry.timer);
+      try {
+        await ensureGrant({
+          scope: grantAnswer === "allow-everywhere" ? "global" : `project:${conductor.project}`,
+          actions: [conductor.action],
+          ...(conductor.computer && conductor.computer !== "anywhere" ? { computers: [conductor.computer] } : {}),
+        });
+      } catch (error) {
+        // No grant was saved, so the call is asked again for what is left of its hold.
+        if (!entry.response.destroyed) {
+          this.pending.set(id, entry);
+          if (entry.expire) entry.timer = setTimeout(entry.expire, Math.max(1_000, Date.parse(entry.expiresAt) - Date.now()));
+        }
+        throw error;
+      }
+      if (entry.response.destroyed) {
+        this.pushedHolds.delete(id); this.dropPushBindings(id);
+        throw new BridgeError(409, "The standing permission was saved, but this call stopped waiting before it was answered.");
+      }
     }
-    if (this.pending.get(id) !== entry || entry.response.destroyed) throw new BridgeError(409, "This approval is no longer pending.");
-    this.pending.delete(id); this.dropPushBindings(id); clearTimeout(entry.timer);
-    settleBlockedPane(entry.target.server, entry.target.pane, 0);
+    // Sent before the card goes: a Codex server that is reconnecting refuses it, and the approval stays.
     entry.response.end(JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: {
       behavior: effective === "approve" ? "allow" : "deny", ...(effective === "deny" ? { message: "Declined in Phren." } : {}),
       ...(answered ? { updatedInput: answered } : {}),
     } } }));
+    this.pending.delete(id); this.dropPushBindings(id); clearTimeout(entry.timer);
+    settleBlockedPane(entry.target.server, entry.target.pane, 0);
   }
   /** A held approval that is really a terminal dialog, answered from the
    * phone with its own keys: let the callback fall back to the terminal at
@@ -1250,12 +1265,13 @@ export class AgentHooks {
       const entry = this.terminalPrompts.get(key);
       const title = entry?.dialog || entry?.released ? entry.choice?.title : undefined;
       if (!entry?.choice || !title) { this.dropDialogPush(key); continue; }
-      if (this.dialogPushes.get(key)?.title === title) continue;
+      const shown = this.dialogPushes.get(key);
+      if (shown?.title === title && sameBody(shown.body, entry.choice.body)) continue;
       this.dropDialogPush(key);
       // Its own notification is already on the phone: answer that one.
       if (this.adoptReleasedHold(key, target, entry.choice, title)) continue;
       const action = `dialog-${randomUUID()}`, binding = randomUUID(), expiresAt = Date.now() + DIALOG_PUSH_MS;
-      this.dialogPushes.set(key, { action, title });
+      this.dialogPushes.set(key, { action, title, body: entry.choice.body });
       this.dialogActions.set(action, { target, choice: entry.choice, expiresAt });
       this.pushBindings.add(binding, { action, expiresAt });
       const cwd = await trustedDirectory(pane).catch(() => undefined);
@@ -1332,10 +1348,10 @@ export class AgentHooks {
     const pushedDialog = this.dialogPushes.get(key);
     // A dialog is the same one only with the same title and command: Claude and Codex share generic titles.
     const pushedAction = pushedDialog && this.dialogActions.get(pushedDialog.action);
-    let action = pushedDialog?.title === title && pushedAction && pushedAction.choice.body === entry.choice.body && pushedAction.expiresAt > Date.now() ? pushedDialog.action : undefined;
+    let action = pushedDialog?.title === title && pushedAction && sameBody(pushedAction.choice.body, entry.choice.body) && pushedAction.expiresAt > Date.now() ? pushedDialog.action : undefined;
     if (!action) {
       const known = this.forwardedDialogs.get(key);
-      if (known?.title === title && known.body === entry.choice.body && (this.dialogActions.get(known.action)?.expiresAt ?? 0) > Date.now()) action = known.action;
+      if (known?.title === title && sameBody(known.body, entry.choice.body) && (this.dialogActions.get(known.action)?.expiresAt ?? 0) > Date.now()) action = known.action;
       else {
         this.dropForwardedDialog(key);
         while (this.forwardedDialogs.size >= 64) this.dropForwardedDialog(this.forwardedDialogs.keys().next().value!);
@@ -1379,7 +1395,7 @@ export class AgentHooks {
     this.releasedHolds.delete(key);
     if (hold.expiresAt <= Date.now()) { this.dropPushBindings(hold.action); return false; }
     this.dialogActions.set(hold.action, { target, choice, expiresAt: hold.expiresAt });
-    if (hold.pushed) this.dialogPushes.set(key, { action: hold.action, title });
+    if (hold.pushed) this.dialogPushes.set(key, { action: hold.action, title, body: choice.body });
     else {
       this.dropForwardedDialog(key);
       this.forwardedDialogs.set(key, { action: hold.action, title, body: choice.body });
@@ -1416,7 +1432,7 @@ export class AgentHooks {
     // since that tick the dialog may have been answered and replaced by another
     // with the same title, and the keys must only ever answer the one forwarded.
     const live = await this.screenDialog(dialog.target, await this.paneLines(dialog.target));
-    if (!live || live.title !== dialog.choice.title || live.body !== dialog.choice.body) { this.dropDialogPush(key); throw new BridgeError(409, "That question in the terminal has changed. Open phren to answer it."); }
+    if (!live || dialogIdentity(live)?.signature !== dialogIdentity(dialog.choice)?.signature) { this.dropDialogPush(key); this.dialogReads.delete(key); throw new BridgeError(409, "That question in the terminal has changed. Open phren to answer it."); }
     const option = decision === "approve"
       ? live.options.find(row => /^(yes|allow|approve|proceed|continue|run)\b/i.test(row.label)) ?? live.options[0]
       : live.options.find(row => /^(no|deny|reject|don'?t|cancel|skip)\b/i.test(row.label));
@@ -1461,7 +1477,7 @@ export class AgentHooks {
    * approval card like a held PermissionRequest, pushed the same way, but
    * with no hold timer. The request stays parked in Codex until someone
    * answers it, here or in the pane's TUI (`codexResolved`). */
-  codexRequest(target: Target, request: PendingServerRequest, answer: (result: Json) => void): void {
+  codexRequest(target: Target, request: PendingServerRequest, answer: (result: Json) => unknown): void {
     const shown = appServerApproval(request);
     if (!shown || this.closed) return;
     // Replayed after a reconnect: the card stays, answered through the new connection.
@@ -1474,7 +1490,11 @@ export class AgentHooks {
       reply.destroyed = true;
       // "{}" gives the request back to the pane: it stays parked in Codex.
       const behavior = object(object(object((() => { try { return JSON.parse(body); } catch { return {}; } })()).hookSpecificOutput).decision).behavior;
-      if (behavior === "allow" || behavior === "deny") held.answer(appServerDecision(request, behavior === "allow"));
+      if ((behavior === "allow" || behavior === "deny") && held.answer(appServerDecision(request, behavior === "allow")) === false) {
+        // Codex's connection is down: it re-sends the request once it is back, so the card stays.
+        reply.destroyed = false;
+        throw new BridgeError(503, "Codex is reconnecting; the answer was not sent. Try again in a moment.", { code: "codex-reconnecting" });
+      }
     } };
     const cwd = typeof request.params.cwd === "string" && path.isAbsolute(request.params.cwd) ? request.params.cwd : undefined;
     const summary = approvalSummary({ tool: shown.tool, input: shown.input, cwd });
@@ -1713,7 +1733,7 @@ export class AgentHooks {
         // notification keeps working: its binding waits for the pane's dialog
         // and then answers that, instead of going dead with the hold.
         let released = false;
-        const timer = setTimeout(() => {
+        const expire = () => {
           const dialogSeenAt = this.pending.get(action)?.dialogSeenAt;
           released = true; this.pending.delete(action); this.rememberTerminalPrompt(target, body, dialogSeenAt);
           // The id was already handed out (phone card, push, dispatcher): it keeps answering the dialog.
@@ -1721,14 +1741,15 @@ export class AgentHooks {
           this.releasedHolds.set(targetKey(target), { action, expiresAt: pushed ?? Date.now() + DIALOG_PUSH_MS, pushed: pushed !== undefined });
           this.pushedHolds.delete(action);
           res.end("{}");
-        }, APPROVAL_HOLD_MS);
+        };
+        const timer = setTimeout(expire, APPROVAL_HOLD_MS);
         const expiresAt = new Date(Date.now() + APPROVAL_HOLD_MS).toISOString();
         const { choice, title } = permissionPrompt(String(body.tool || "action"), body.input);
         const summary = approvalSummary({ tool: String(body.tool || "action"), input: body.input, cwd, question: body.tool === "AskUserQuestion" });
         this.pending.set(action, { target, response: res, tool: String(body.tool || "action").slice(0, 200), input: body.input, toolUseId: typeof body.toolUseId === "string" ? body.toolUseId : undefined, title,
-          message: JSON.stringify(body.input || {}, null, 2).slice(0, 32_768), ...summary, ...(choice ? { choice } : {}), expiresAt, timer,
+          message: JSON.stringify(body.input || {}, null, 2).slice(0, 32_768), ...summary, ...(choice ? { choice } : {}), expiresAt, timer, expire,
           ...(conductor ? { conductor } : {}) });
-        res.on("close", () => { clearTimeout(timer); this.pending.delete(action); this.pushedHolds.delete(action); if (!released) this.dropPushBindings(action); });
+        res.on("close", () => { clearTimeout(timer); clearTimeout(this.pending.get(action)?.timer); this.pending.delete(action); this.pushedHolds.delete(action); if (!released) this.dropPushBindings(action); });
         if (this.push.available) {
           const binding = randomUUID(), pushExpiresAt = Date.now() + DIALOG_PUSH_MS;
           this.pushBindings.add(binding, { action, expiresAt: pushExpiresAt });

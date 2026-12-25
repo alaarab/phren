@@ -684,6 +684,20 @@ describe("link", () => {
       }
     });
 
+    it("accepts a new health file before the first hooks but reports a failed save", async () => {
+      const dir = path.join(phrenPath, ".runtime");
+      fs.mkdirSync(dir, { recursive: true });
+      const health = path.join(dir, "runtime-health.json");
+      fs.writeFileSync(health, '{"schemaVersion":1}');
+      const fresh = await runDoctor(phrenPath);
+      for (const name of ["runtime-health-file", "runtime-auto-save", "runtime-prompt"]) {
+        expect(fresh.checks.find(check => check.name === name)?.ok, name).toBe(true);
+      }
+      fs.writeFileSync(health, JSON.stringify({ lastAutoSave: { status: "failed" } }));
+      const failed = await runDoctor(phrenPath);
+      expect(failed.checks.find(check => check.name === "runtime-auto-save")?.ok).toBe(false);
+    });
+
     it("does not dial a remote the caller has just fetched from", async () => {
       execFileSync("git", ["init", "-q", phrenPath]);
       execFileSync("git", ["-C", phrenPath, "remote", "add", "origin", path.join(tmpRoot, "gone.git")]);

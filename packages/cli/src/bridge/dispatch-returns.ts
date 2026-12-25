@@ -908,6 +908,9 @@ function scheduleClose(receipt: Receipt): void {
     receipt.closePending = { at: done.at, turn: done.turn };
 }
 
+const ARRIVAL_WAIT_MS = 2_000;
+const REPLACED_COMPUTER = "Another computer answers under this name now; what it says about this worker is not taken.";
+
 /** Dispatching side: follows open dispatches and delivers their returns. */
 export class DispatchReturns {
   private lastDraftTurns = new Map<string, string>();
@@ -963,6 +966,24 @@ export class DispatchReturns {
 
   private isSelf(receipt: Receipt): boolean { return !!this.localComputer && receipt.computerId === this.localComputer.id; }
 
+  /** Hook ids of enrolled computers, by their pinned key: asked once in ten minutes. */
+  private peerIds = new Map<string, { id: string; at: number }>();
+  private async peerId(peer: HookPeer): Promise<string | undefined> {
+    const key = `${peer.name}\0${peerFingerprint(peer)}`, known = this.peerIds.get(key);
+    if (known && this.now() - known.at < 600_000) return known.id;
+    const id = await this.request(peer, "/v1/health", undefined, 5_000).then(health => object(health.computer).id, () => undefined);
+    if (typeof id !== "string") return undefined;
+    this.peerIds.set(key, { id, at: this.now() });
+    return id;
+  }
+  /** False when another computer answers under the name a dispatch was placed on: its "gone" says nothing about the
+   * worker, and an answer meant for the worker must not reach it. A computer that cannot be asked is not refused. */
+  private async placedOn(receipt: Receipt, peer: HookPeer): Promise<boolean> {
+    if (!receipt.computerId || receipt.moves?.some(move => move.to.computer)) return true;
+    const id = await this.peerId(peer);
+    return id === undefined || id === receipt.computerId;
+  }
+
   private async verifiedMovedPeer(receipt: Receipt, peer: HookPeer, identity?: () => Promise<string | undefined>): Promise<boolean> {
     const move = receipt.moves?.slice().reverse().find(move => move.to.computer);
     if (!move) return true;
@@ -980,6 +1001,7 @@ export class DispatchReturns {
     const peer = this.isSelf(receipt) ? undefined : (await this.peers().catch(() => [] as HookPeer[])).find(candidate => candidate.name === receipt.computer);
     if (peer) {
       if (!await this.verifiedMovedPeer(receipt, peer)) throw new BridgeError(503, "The moved worker's destination identity is no longer verified; its approval was retained.");
+      if (!await this.placedOn(receipt, peer)) throw new BridgeError(503, `${receipt.computer} is another computer now than the one this worker runs on; its approval was retained.`);
       if (question) await this.request(peer, "/v1/questions/answer", { target, ...question });
       else await this.request(peer, "/v1/approvals/answer", { target, actionId, decision });
       return;
@@ -1044,12 +1066,24 @@ export class DispatchReturns {
     const now = this.now();
     const unconfirmed = (await dispatchStatus()).filter(receipt => receipt.state === "uncertain" && receipt.brief === "launch"
       && now - Date.parse(receipt.createdAt) < WATCH_MS).slice(0, 64);
+    // Computers side by side, and one that does not answer is not asked again in this round.
+    const groups = new Map<string, Receipt[]>();
     for (const receipt of unconfirmed) {
+      const key = this.isSelf(receipt) ? "\0self" : receipt.computer;
+      groups.set(key, [...groups.get(key) ?? [], receipt]);
+    }
+    await Promise.all([...groups.values()].map(receipts => this.confirmArrivalsOn(receipts, peers)));
+  }
+  private async confirmArrivalsOn(receipts: Receipt[], peers: HookPeer[]): Promise<void> {
+    let silent = false;
+    for (const receipt of receipts) {
+      if (silent) return;
       const peer = this.isSelf(receipt) ? undefined : peers.find(candidate => candidate.name === receipt.computer);
       if (!peer && !this.isSelf(receipt) && !this.isLocal(receipt.computer)) continue;
-      if (peer && !await this.verifiedMovedPeer(receipt, peer)) continue;
+      if (peer && (!await this.verifiedMovedPeer(receipt, peer) || !await this.placedOn(receipt, peer))) continue;
       if (!peer && !this.isSelf(receipt) && receipt.moves?.some(move => move.to.computer)) continue;
-      const arrival = await (peer ? arrivalOf({ request: route => this.request(peer, route) }, receipt.id) : this.localArrival(receipt.id)).catch(() => undefined);
+      const arrival = await (peer ? arrivalOf({ request: route => this.request(peer, route) }, receipt.id) : this.localArrival(receipt.id))
+        .catch(error => { silent = !!peer && !(error instanceof BridgeError && error.status < 500); return undefined; });
       if (!arrival?.accepted) continue;
       const named = arrival.accepted.target;
       await updateReceipt(receipt.id, current => {
@@ -1061,9 +1095,14 @@ export class DispatchReturns {
     }
   }
 
+  private arrivals?: Promise<void>;
   /** Ask each peer, once, about every open dispatch placed on it. */
   async poll(): Promise<void> {
-    await this.confirmArrivals(await this.peers().catch(() => [] as HookPeer[]));
+    // A computer that is asleep must not hold up the others' workers and approvals: what is not known in two seconds
+    // is picked up by a later round.
+    this.arrivals ??= this.peers().catch(() => [] as HookPeer[]).then(peers => this.confirmArrivals(peers)).catch(() => undefined).finally(() => { this.arrivals = undefined; });
+    let waited: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.arrivals, new Promise<void>(resolve => { waited = setTimeout(resolve, ARRIVAL_WAIT_MS); })]).finally(() => clearTimeout(waited));
     const now = this.now();
     const open = (await dispatchStatus()).filter(receipt => (receipt.state === "accepted" || receipt.state === "uncertain")
       && receipt.target && !receipt.closedAt && receipt.worker?.state !== "gone" && now - Date.parse(receipt.createdAt) < WATCH_MS);
@@ -1091,6 +1130,11 @@ export class DispatchReturns {
           await updateReceipt(receipt.id, value => { value.error = "The moved worker's destination identity is no longer verified; receipt routing and approvals were retained."; return true; }).catch(() => undefined);
           return undefined;
         }
+        if (peer && !await this.placedOn(receipt, peer)) {
+          if (receipt.error !== REPLACED_COMPUTER) await updateReceipt(receipt.id, value => { value.error = REPLACED_COMPUTER; return true; }).catch(() => undefined);
+          return undefined;
+        }
+        if (receipt.error === REPLACED_COMPUTER) await updateReceipt(receipt.id, value => { delete value.error; return true; }).catch(() => undefined);
         if (receipt.error?.startsWith("The moved worker's destination identity")) await updateReceipt(receipt.id, value => { delete value.error; return true; }).catch(() => undefined);
         return receipt;
       }))).filter((receipt): receipt is Receipt => !!receipt);

@@ -457,6 +457,45 @@ describe("the dispatching Hook's returns loop", () => {
       return agent.success ? { agent: agent.data, terminal: String(pane!.terminal_id) } : undefined;
     } });
   const loop = () => new DispatchReturns({ snapshot: async () => local, identity: recordedIdentity, deliver, now: () => clock });
+  it("takes nothing about a worker from another computer that has its computer's name now", async () => {
+    await service().dispatch(brief, conductorPane);
+    const answer = vi.mocked(peerRequest).getMockImplementation()!;
+    let id = "30000000-0000-4000-8000-000000000099";
+    remote = herdrSnapshot({}, ["w1P:p2"]);
+    vi.mocked(peerRequest).mockImplementation(async (peer, route, data) => route === "/v1/health" ? { computer: { id } } : answer(peer, route, data));
+    clock += LAUNCH_GRACE_MS;
+    await loop().tick();
+    let [saved] = await dispatchStatus();
+    expect(saved.returned).toBeUndefined();
+    expect(saved.error).toContain("Another computer");
+    id = remoteID;
+    await loop().tick();
+    [saved] = await dispatchStatus();
+    expect(saved.returned).toMatchObject({ state: "gone" });
+    expect(saved.error ?? "").not.toContain("Another computer");
+  });
+
+  it("reads the other computers' workers while one that sleeps is asked for its arrivals", async () => {
+    await service().dispatch(brief, conductorPane);
+    remote = herdrSnapshot(); finalTurn = { completed: true, lastAssistant: "Passed." };
+    const asleep = await service().dispatch(brief, conductorPane), second = await service().dispatch(brief, conductorPane);
+    for (const id of [asleep.id, second.id]) await updateReceipt(String(id), value => { value.computer = "Sleeper"; value.state = "uncertain"; value.brief = "launch"; delete value.target; delete value.computerId; return true; });
+    const [awake] = await vi.mocked(hookPeers)();
+    vi.mocked(hookPeers).mockResolvedValue([awake, { ...awake, name: "Sleeper" }]);
+    const answer = vi.mocked(peerRequest).getMockImplementation()!;
+    let asked = 0, wake!: (error: Error) => void;
+    vi.mocked(peerRequest).mockImplementation(async (peer, route, data) => {
+      if (peer.name !== "Sleeper") return answer(peer, route, data);
+      asked++; return new Promise((_resolve, reject) => { wake = reject; });
+    });
+    const returns = loop();
+    await returns.tick();
+    expect(await returns.take(false)).toMatchObject([{ state: "done" }]);
+    // One that does not answer is not asked about its other workers in the same round.
+    wake(new Error("offline")); await new Promise(resolve => setTimeout(resolve, 20));
+    expect(asked).toBe(1);
+  });
+
   it("keeps silent dispatches readable without notifying the origin", async () => {
     remote = herdrSnapshot();
     finalTurn = { completed: true, lastAssistant: "Passed." };

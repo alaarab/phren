@@ -9,13 +9,15 @@ import {
   applyTrustFilter,
   DEFAULT_MIN_QUERY_RELEVANCE,
   detectTaskIntent,
+  filterFindings,
+  findingVisibleInScope,
   promptRarity,
   rankResults,
   searchDocumentsAsync,
   selectSnippets,
   tokenizeForOverlap,
 } from "../shared/retrieval.js";
-import { debugLog } from "../shared.js";
+import { debugLog, normalizeMemoryScope } from "../shared.js";
 import { buildRobustFtsQuery, clampFloat, clampInt, extractKeywordEntries, extractKeywordWords } from "../utils.js";
 import { isMachinePrompt } from "./prompt-source.js";
 import type { RecallAbstainReason, RecallDocRef, RecallPipelineInput, RecallResult } from "./types.js";
@@ -76,6 +78,10 @@ export async function runPromptPipeline(input: RecallPipelineInput): Promise<Rec
   let rows = await searchDocumentsAsync(db, safeQuery, prompt, keywords, detectedProject, false, phrenPath);
   result.stageMs.searchMs = Date.now() - tSearch0;
   if (!rows || !rows.length) return abstain("no-search-results");
+
+  // Only PHREN_SCOPE: a prompt hook cannot tell which agent session started with a scope is its own.
+  const activeScope = normalizeMemoryScope(process.env.PHREN_SCOPE);
+  if (activeScope) rows = filterFindings(rows, ({ line }) => findingVisibleInScope(line, activeScope));
 
   const policy = mergeConfig(phrenPath, detectedProject ?? undefined).retentionPolicy;
   const tTrust0 = Date.now();

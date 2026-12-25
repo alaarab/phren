@@ -1,6 +1,8 @@
 import type { SqlJsDatabase } from "../shared/index.js";
-import { parseStoreQualified } from "../store-routing.js";
-import { describeUnavailableStore, resolveAllStores, type StoreEntry } from "../store-registry.js";
+import { parseStoreQualified, resolveProjectForWrite } from "../store-routing.js";
+import { canPushStore, describeUnavailableStore, resolveAllStores, type StoreEntry } from "../store-registry.js";
+import { PhrenError, parsePhrenErrorCode, withoutPhrenErrorCode } from "../phren-core.js";
+import { errorMessage, isValidProjectName } from "../utils.js";
 import { logger } from "../logger.js";
 import { MCP_RESPONSE_MAX_CHARS, clipText } from "../response-budget.js";
 
@@ -69,7 +71,8 @@ export function resolveStoreForProject(
   mode: StoreAccessMode = "write",
 ): { phrenPath: string; project: string; storeRole: string } {
   const { storeName, projectName } = parseStoreQualified(projectInput);
-  const stores = resolveAllStores(ctx.phrenPath);
+  // A registry that cannot be fully read may hide the store that owns this project, so a write stops there.
+  const stores = resolveAllStores(ctx.phrenPath, { requireComplete: mode === "write" });
 
   if (!storeName) {
     // Check if any non-readonly store claims this project via projects[] array.
@@ -89,6 +92,18 @@ export function resolveStoreForProject(
         `read for "${projectName}" fell back to primary: ${describeUnavailableStore(claiming)}`,
       );
     }
+    if (mode === "write") {
+      try {
+        const { store } = resolveProjectForWrite(ctx.phrenPath, projectName);
+        return { phrenPath: store.path, project: projectName, storeRole: store.role };
+      } catch (err: unknown) {
+        const code = parsePhrenErrorCode(errorMessage(err));
+        // In no store at all: the caller reports the missing or invalid project itself.
+        if (code !== PhrenError.NOT_FOUND && !(code === PhrenError.VALIDATION_ERROR && !isValidProjectName(projectName))) {
+          throw new Error(withoutPhrenErrorCode(errorMessage(err)), { cause: err });
+        }
+      }
+    }
     return { phrenPath: ctx.phrenPath, project: projectName, storeRole: "primary" };
   }
 
@@ -98,6 +113,9 @@ export function resolveStoreForProject(
   }
   if (store.role === "readonly") {
     throw new Error(`Store "${storeName}" is read-only`);
+  }
+  if (mode === "write" && !canPushStore(store)) {
+    throw new Error(`Store "${storeName}" is pull-only, so changes made here would never leave this computer`);
   }
   // An explicitly named store has no defensible fallback — the caller asked for
   // that store by name, so say it isn't here rather than answering from another.

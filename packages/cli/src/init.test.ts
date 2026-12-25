@@ -18,7 +18,6 @@ import {
   parseMcpMode,
   resetVSCodeProbeCache,
   runInit,
-  getVerifyOutcomeNote,
   runPostInitVerify,
   setHooksEnabledPreference,
   setMcpEnabledPreference,
@@ -1023,7 +1022,7 @@ describe("runPostInitVerify", () => {
     }
   });
 
-  it("explains hooks-only or local-only verify failures without hiding them", () => {
+  it("accepts local-only and disabled integrations but still requires requested sync", () => {
     const { path: tmpDir, cleanup } = makeTempDir("phren-verify-mode-note-");
     const home = path.join(tmpDir, "home");
     const phren = path.join(tmpDir, "phren");
@@ -1053,11 +1052,18 @@ describe("runPostInitVerify", () => {
       );
       fs.mkdirSync(path.join(phren, "demo"), { recursive: true });
 
+      execFileSync("git", ["init", "-q", phren]);
       const result = runPostInitVerify(phren);
       const mcpCheck = result.checks.find((check) => check.name === "mcp-config");
-      expect(mcpCheck?.ok).toBe(false);
+      expect(mcpCheck?.ok).toBe(true);
       expect(mcpCheck?.detail).toContain("expected while MCP mode is OFF");
-      expect(getVerifyOutcomeNote(phren, result.checks)).toContain("local-only / hooks-only mode");
+      expect(result.ok).toBe(true);
+      fs.writeFileSync(path.join(phren, ".runtime", "install-preferences.json"),
+        JSON.stringify({ mcpEnabled: false, hooksEnabled: false, syncIntent: "sync", installedVersion: VERSION }));
+      fs.writeFileSync(path.join(home, ".claude", "settings.json"), "{}");
+      const synced = runPostInitVerify(phren);
+      expect(synced.checks.filter(check => !check.ok).map(check => check.name)).toEqual(["git-remote"]);
+      expect(synced.ok).toBe(false);
     } finally {
       process.env.HOME = origHome;
       process.env.USERPROFILE = origProfile;

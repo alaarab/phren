@@ -150,6 +150,27 @@ describe("handleAddFinding", () => {
   });
 });
 
+describe("finding commands and stores that only receive changes", () => {
+  it("refuses to add to, edit or remove from a readonly store", async () => {
+    const reference = path.join(phrenPath, ".teams", "reference");
+    const file = path.join(reference, "library", "FINDINGS.md");
+    const content = "# library Findings\n\n## 2026-01-01\n\n- Pin the schema version\n";
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+    writeStoreRegistry(phrenPath, { version: 1, stores: [
+      { id: "aaa11111", name: "personal", path: phrenPath, role: "primary", sync: "managed-git" },
+      { id: "bbb22222", name: "reference", path: reference, role: "readonly", sync: "pull-only" },
+    ] });
+    const { handleFindingNamespace } = await import("./namespaces-findings.js");
+    expect(await exitCodeOf(() => actions.handleAddFinding("library", "A saved insight"))).toBe(1);
+    expect(await exitCodeOf(() => handleFindingNamespace(["remove", "library", "Pin the schema"]))).toBe(1);
+    expect(await exitCodeOf(() => handleFindingNamespace(["retract", "library", "Pin the schema version", "--reason=old"]))).toBe(1);
+    for (const line of stderr) expect(line).toBe('Store "reference" is read-only.');
+    expect(stderr).toHaveLength(3);
+    expect(fs.readFileSync(file, "utf8")).toBe(content);
+  });
+});
+
 describe("handleQualityFeedback", () => {
   it("flushes recorded feedback into the persisted memory scores", async () => {
     const key = "gamma/FINDINGS.md:abc123def456";

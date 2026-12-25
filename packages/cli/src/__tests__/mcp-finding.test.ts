@@ -38,8 +38,8 @@ type ToolHandler = (args: Record<string, unknown>) => Promise<{ content: { type:
 function makeMockServer() {
   const tools = new Map<string, ToolHandler>();
   return {
-    registerTool(name: string, _meta: unknown, handler: ToolHandler) {
-      tools.set(name, handler);
+    registerTool(name: string, meta: { inputSchema: { parse(args: unknown): Record<string, unknown> } }, handler: ToolHandler) {
+      tools.set(name, (args) => handler(meta.inputSchema.parse(args)));
     },
     call(name: string, args: Record<string, unknown>) {
       const handler = tools.get(name);
@@ -74,6 +74,26 @@ describe("add_finding MCP tool", () => {
     const result = parseResult(await server.call("add_finding", { project: PROJECT, finding }));
     expect(result.ok).toBe(true);
     expect(fs.readFileSync(findingsPath(), "utf8")).toContain(finding);
+  });
+
+  it("keeps the type, citation and supersession of one finding, sent as a text or a list of one", async () => {
+    const server = makeMockServer();
+    const ctx: McpContext = { phrenPath: tmp.path, profile: "", db: () => { throw new Error("unused"); },
+      rebuildIndex: async () => {}, updateFileInIndex: () => {}, withWriteQueue: async fn => fn() };
+    register(server as any, ctx);
+    fs.writeFileSync(findingsPath(), SAMPLE_FINDINGS);
+    const added = parseResult(await server.call("add_finding", { project: PROJECT, finding: "Sessions live in Postgres", findingType: "decision",
+      citation: { file: "src/session.ts", line: 7, supersedes: "SQLite WAL mode is required for concurrent readers" } }));
+    expect(added.ok).toBe(true);
+    await server.call("add_finding", { project: PROJECT, finding: ["Uploads go straight to the bucket"], findingType: "pattern", citation: { file: "src/upload.ts" } });
+    await server.call("add_finding", { project: PROJECT, finding: ["Ship weekly on Tuesdays", "[bug] The queue stalls at midnight"], findingType: "decision" });
+
+    const content = fs.readFileSync(findingsPath(), "utf8");
+    expect(content).toMatch(/^- \[decision\] Sessions live in Postgres .*\n {2}<!-- phren:cite .*"file":"src\/session.ts","line":7/m);
+    expect(content).toMatch(/^- SQLite WAL mode .*phren:status "superseded"/m);
+    expect(content).toMatch(/^- \[pattern\] Uploads go straight .*\n {2}<!-- phren:cite .*"file":"src\/upload.ts"/m);
+    expect(content).toMatch(/^- \[decision\] Ship weekly on Tuesdays .*<!-- source:/m);
+    expect(content).toMatch(/^- \[bug\] The queue stalls/m);
   });
 
   it("rejects a finding over 5000 chars through the registered tool", async () => {

@@ -5,23 +5,49 @@ import { makeTempDir } from "../test-helpers.js";
 
 // Windows answers a create of a lock file another process is deleting with
 // EPERM rather than EEXIST; stand in for that one write.
-const fail = vi.hoisted(() => ({ code: undefined as string | undefined, times: Infinity }));
+const fail = vi.hoisted(() => ({ code: undefined as string | undefined, times: Infinity, unlink: undefined as number | undefined }));
 vi.mock("fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("fs")>();
   const writeFileSync = ((...args: Parameters<typeof actual.writeFileSync>) => {
     if (fail.code && fail.times-- > 0) throw Object.assign(new Error(`${fail.code}: operation not permitted, open`), { code: fail.code });
     return actual.writeFileSync(...args);
   }) as typeof actual.writeFileSync;
-  return { ...actual, default: { ...actual, writeFileSync }, writeFileSync };
+  const unlinkSync = ((...args: Parameters<typeof actual.unlinkSync>) => {
+    // Refused only so often, so a loop that never waits ends by taking the lock instead of hanging the run.
+    if (fail.unlink && fail.unlink-- > 0) throw Object.assign(new Error("EACCES: permission denied, unlink"), { code: "EACCES" });
+    return actual.unlinkSync(...args);
+  }) as typeof actual.unlinkSync;
+  return { ...actual, default: { ...actual, writeFileSync, unlinkSync }, writeFileSync, unlinkSync };
 });
 
-const { tryFileLock } = await import("./locks.js");
+const { tryFileLock, withFileLock } = await import("./locks.js");
 
 const platform = process.platform;
 afterEach(() => {
   fail.code = undefined;
   fail.times = Infinity;
+  fail.unlink = undefined;
+  vi.unstubAllEnvs();
   Object.defineProperty(process, "platform", { value: platform });
+});
+
+describe("withFileLock", () => {
+  it("gives up on a stale lock it may not delete", () => {
+    const tmp = makeTempDir("phren-staleloop-");
+    try {
+      vi.stubEnv("PHREN_FILE_LOCK_MAX_WAIT_MS", "50");
+      vi.stubEnv("PHREN_FILE_LOCK_POLL_MS", "10");
+      const target = path.join(tmp.path, "FINDINGS.md");
+      fs.writeFileSync(`${target}.lock`, "0\n");
+      fs.utimesSync(`${target}.lock`, new Date(0), new Date(0));
+      fail.unlink = 20;
+      expect(() => withFileLock(target, () => "written")).toThrow(/could not acquire lock/);
+      fail.unlink = undefined;
+      expect(withFileLock(target, () => "written")).toBe("written");
+    } finally {
+      tmp.cleanup();
+    }
+  });
 });
 
 describe("tryFileLock", () => {

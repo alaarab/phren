@@ -1,5 +1,5 @@
 import { request, type RequestOptions } from "node:http";
-import { BridgeError, object, socketPath, type Json } from "./protocol.js";
+import { hookConnectionError, BridgeError, object, socketPath, type Json } from "./protocol.js";
 
 export async function hookRequest(route: string, data?: Json, options: RequestOptions = { socketPath: socketPath() }, timeout = 75_000): Promise<Json> {
   return new Promise((resolve, reject) => {
@@ -26,7 +26,8 @@ export async function hookRequest(route: string, data?: Json, options: RequestOp
       });
     });
     const timer = setTimeout(() => req.destroy(new BridgeError(504, "Hook did not confirm the request. Do not retry a dispatch automatically.")), timeout);
-    req.on("close", () => clearTimeout(timer)); req.on("error", reject); req.end(payload);
+    req.on("close", () => clearTimeout(timer)); req.on("error", error => reject(options.socketPath === socketPath() ? hookConnectionError(error) : error));
+    req.end(payload);
   });
 }
 

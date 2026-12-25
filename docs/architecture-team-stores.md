@@ -5,7 +5,7 @@
 | Phase | Status | Notes |
 |-------|--------|-------|
 | Phase 1: Store Registry + Read Path | COMPLETE | Store registry, store-qualified IDs, multi-store search, per-store sync, `store_list` MCP tool, CLI `store add/list/remove/sync` |
-| Phase 2: Explicit Team Writes | 90% complete | Journal append format, write routing, per-store git sync, provenance. Missing: `phren promote` CLI command |
+| Phase 2: Explicit Team Writes | 90% complete | Journal append format, write routing, per-store git sync, provenance. `phren promote` copies one matching finding. |
 | Phase 3: Team Features | 40% | Design documented below. Consolidation not yet store-aware. Cross-store skills and advisory dedup not started |
 
 Incorporates feedback from GPT-5.4 architectural review.
@@ -165,7 +165,7 @@ description: "Forge platform team knowledge"
 default_role: team
 ```
 
-When `phren store add --remote <url>` clones, it reads this file to populate the registry entry.
+When `phren store add <name> --remote <url>` clones, it reads this file to populate the registry entry.
 
 ## Phase 2: Explicit Team Writes
 
@@ -173,7 +173,7 @@ When `phren store add --remote <url>` clones, it reads this file to populate the
 
 ```bash
 # Promote a finding from personal to team store
-phren promote "finding text..." --to forge-team
+phren promote forge "finding text..." --to forge-team
 
 # Add finding directly to team store
 phren finding add forge-team/forge "Always validate JWT expiry..."
@@ -199,7 +199,7 @@ forge-team/
 │   │   └── 2026-03-25-sam.md
 ```
 
-Journal files are append-only — no conflicts possible. `FINDINGS.md` is regenerated from journal entries periodically (consolidation compacts them).
+Journal files are append-only — no conflicts possible. An entry carries the same ID, date, scope and source comments as a finding in FINDINGS.md, and search, recall and `get_findings` treat it as one. `FINDINGS.md` is regenerated from journal entries periodically (consolidation compacts them).
 
 **Why this works with git:**
 - Git handles many small appended files well
@@ -245,7 +245,7 @@ function resolveWriteStore(project: string): StoreEntry {
 
 ### Git Sync Per Store
 
-Session start pulls every attached store; a pull commits the store's local writes before merging. The primary store is pushed by the background sync the Stop hook schedules. The same background sync then commits each team store's team-safe paths and pushes any team store that is dirty or ahead of its upstream, and session start schedules it whenever a pull leaves a team store ahead. `push_changes` runs the same team-store sync. Readonly stores are only pulled.
+Session start pulls every attached store; a pull commits the store's local writes before merging. In a team store every automatic commit takes only the team-safe paths (journals, findings, truths, notes, summaries, reference, skills and project config); any other file, staged or not, stays on your computer. The primary store is pushed by the background sync the Stop hook schedules. The same background sync then commits each team store's team-safe paths and pushes any team store that is dirty or ahead of its upstream, and session start schedules it whenever a pull leaves a team store ahead. `push_changes` runs the same team-store sync. Readonly and `pull-only` stores are only pulled.
 
 ```
 Session start
@@ -254,7 +254,7 @@ Session start
 
 Background sync (scheduled by Stop or session start)
 ├─ Primary store: push, merge and retry on rejection
-└─ For each team store:
+└─ For each team store that may push:
     ├─ git add the team-safe pathspecs, commit if staged
     └─ push when ahead of upstream (merge and retry on rejection)
 ```
@@ -288,7 +288,7 @@ No copying: a team-store project's skills stay in the team store. `phren link` a
 ### Cross-Store Finding Dedup
 
 - **Never dedupe on write** — show both with store provenance
-- **Explicit promote** — `phren promote "finding" --to team-store` moves a personal finding to team
+- **Explicit promote** — `phren promote <project> "finding" --to team-store` copies a personal finding to team
 - **Advisory at search time** — flag near-duplicates across stores in search results
 
 ### RBAC Reality Check

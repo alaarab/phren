@@ -21,7 +21,7 @@ import { runSearch, runFragmentSearch, parseFragmentSearchArgs, runRelatedDocs, 
 import { resolveRuntimeProfile } from "../runtime-profile.js";
 import { getProjectConsolidationStatus, CONSOLIDATION_ENTRY_THRESHOLD } from "../content/validate.js";
 import { listAllSessions } from "../tools/session.js";
-import { resolveProjectStorePath } from "./namespaces-utils.js";
+import { resolveProjectStorePath, writeTargetOrExit } from "./namespaces-utils.js";
 
 async function runAndPrint(fn: () => Promise<{ lines: string[]; exitCode: number }>) {
   const result = await fn();
@@ -51,8 +51,9 @@ export async function handleAddFinding(project: string, learning: string) {
     process.exit(1);
   }
 
+  const target = writeTargetOrExit(project, "add_finding");
   try {
-    const result = addFindingCore(getPhrenPath(), project, learning);
+    const result = addFindingCore(target.phrenPath, target.project, learning);
     if (!result.ok) {
       console.error(result.message);
       process.exit(1);

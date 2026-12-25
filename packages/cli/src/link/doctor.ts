@@ -790,7 +790,8 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   const autoSaveAt = typeof autoSaveObj?.["at"] === "string" ? autoSaveObj["at"] : undefined;
   checks.push({
     name: "runtime-auto-save",
-    ok: autoSaveStatus === "saved-pushed" || autoSaveStatus === "saved-local" || autoSaveStatus === "clean",
+    // Init creates a health file before the first Stop or prompt hook runs.
+    ok: lastAutoSave === undefined || autoSaveStatus === "saved-pushed" || autoSaveStatus === "saved-local" || autoSaveStatus === "clean",
     detail: describeAutoSave(
       { status: autoSaveStatus, at: autoSaveAt, detail: typeof autoSaveObj?.["detail"] === "string" ? autoSaveObj["detail"] : undefined },
       isRecord(runtime?.["lastSync"]) ? runtime["lastSync"] as { ahead?: number; behind?: number } : undefined,
@@ -799,12 +800,12 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   // Each store against its remote: diverged, unsynced for over an hour, or
   // failing. --fix runs a full reconcile.
   try {
-    const { resolveAllStores } = await import("../store-registry.js");
+    const { canPushStore, resolveAllStores } = await import("../store-registry.js");
     const { syncStore, storeSyncState } = await import("../sync/store-sync.js");
     for (const store of resolveAllStores(phrenPath).filter((entry) => entry.available !== false && fs.existsSync(path.join(entry.path, ".git")))) {
       let synced = "";
       if (fix) {
-        const outcome = await syncStore(store.path, { push: store.role !== "readonly" && store.sync !== "pull-only", source: "doctor" });
+        const outcome = await syncStore(store.path, { push: canPushStore(store), team: store.role === "team", source: "doctor" });
         synced = `${outcome.status}: ${outcome.detail}${outcome.cleaned.length ? ` (${outcome.cleaned.join("; ")})` : ""}`;
       }
       const state = await storeSyncState(store.name, store.path);
@@ -826,7 +827,7 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   }
   checks.push({
     name: "runtime-prompt",
-    ok: Boolean(runtime?.["lastPromptAt"]),
+    ok: runtime?.["lastPromptAt"] === undefined || Boolean(runtime.lastPromptAt),
     detail: runtime?.["lastPromptAt"] ? `last prompt hook run @ ${runtime["lastPromptAt"]}` : "no prompt runtime record yet",
   });
 

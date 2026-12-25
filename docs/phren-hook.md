@@ -1092,7 +1092,7 @@ minutes (the first pass a minute after it starts; `PHREN_STORE_SYNC_SECONDS`
 changes it, `0` turns it off; the manual preset and project-local installs never
 sync), so schedules and findings converge on a computer nobody is typing
 on. Each pass removes abandoned state (a Git index lock older than ten minutes,
-a merge or rebase untouched for an hour, Phren lock files whose process has
+a merge left open for an hour whose files nobody touched, Phren lock files whose process has
 exited, backup refs older than 14 days, worktree records whose folders are
 gone), commits pending store writes, merges the remote and pushes. A readonly or
 pull-only store only pulls.

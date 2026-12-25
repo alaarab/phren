@@ -32,6 +32,10 @@ describe("lifecycle hooks load only what they run", () => {
     expect([...graph].filter(file => file.startsWith("fanout/") || file.startsWith("bridge/transcript"))).toEqual([]);
   });
 
+  it("bridge status and account commands do not load the Hook server", () => {
+    expect(staticGraph("bridge/command.ts").has("bridge/server.ts")).toBe(false);
+  });
+
   it("the registry loads each hook's own handler file", () => {
     expect(fs.readFileSync(path.join(src, "cli-registry.ts"), "utf8")).not.toContain('import("./cli/hooks-session.js")');
   });
@@ -48,9 +52,23 @@ describe("the short-lived bundle", () => {
     for (const name of names) expect(lookupCommand(name)?.standalone, name).toBeFalsy();
   });
 
+  it("answers version probes without loading the CLI or its dependencies", () => {
+    const probe = fs.mkdtempSync(path.join(process.env.HOME!, "version-"));
+    try {
+      fs.mkdirSync(path.join(probe, "dist"));
+      fs.writeFileSync(path.join(probe, "package.json"), JSON.stringify({ type: "module", version: "1.2.3" }));
+      for (const file of ["index.js", "package-metadata.js", "compile-cache.js"]) {
+        fs.copyFileSync(path.join(dist, file), path.join(probe, "dist", file));
+      }
+      for (const flag of ["--version", "-v", "version"]) {
+        expect(execFileSync(process.execPath, [path.join(probe, "dist/index.js"), flag], { encoding: "utf8" }).trim()).toBe("phren v1.2.3");
+      }
+    } finally { fs.rmSync(probe, { recursive: true, force: true }); }
+  });
+
   it("finds the package files the plain modules find", () => {
     const run = (entry: string, ...args: string[]) => execFileSync(process.execPath, [path.join(dist, entry), ...args], { encoding: "utf8" });
-    for (const args of [["--version"], ["--help"]]) expect(run("index.js", ...args)).toBe(run("main.js", ...args));
+    for (const args of [["--version"], ["--help"], ["help", "all"]]) expect(run("index.js", ...args)).toBe(run("main.js", ...args));
     expect(run("index.js", "--version")).toContain(JSON.parse(fs.readFileSync(path.resolve(dist, "../package.json"), "utf8")).version);
     // A module's own path must survive bundling, or its assets and package.json are looked for beside the chunk.
     const bundle = path.join(dist, "short-lived");

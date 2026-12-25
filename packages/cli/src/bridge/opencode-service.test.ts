@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import * as http from "node:http";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { paneClient, servedPane } from "./opencode-panes.js";
@@ -234,6 +234,27 @@ it("writes a conversation as the event log the transcript readers take", async (
 it("moves a 1.x launch's model, agent and variant flags off the command line", () => {
   expect(serviceLaunchArgs(["--model", "opencode-go/glm-5.3", "--agent", "conductor", "--variant", "high", "--auto"]))
     .toEqual({ args: ["--auto"], model: "opencode-go/glm-5.3", agent: "conductor", variant: "high" });
+});
+
+it("leaves the log alone while an answer is being written, and appends its rows when it is done", async () => {
+  const time = { created: 1794957002535, updated: 1794957003600, busy: 1794957003553, idle: 0 };
+  fake.sessions.push(session(ROOT, "Long answer", { time }));
+  const answer = (text: string, done = false) => ({ id: "msg_2", type: "assistant", time: { created: 1794957003567, ...(done ? { completed: 1794957009000 } : {}) },
+    ...(done ? { finish: "stop" } : {}), content: [{ type: "text", text }] });
+  fake.messages[ROOT] = [answer("The"), { id: "msg_1", type: "user", time: { created: 1794957003559 }, text: "one" }];
+  const file = (await materializeOpencodeSession(ROOT))!, first = await stat(file);
+  for (const text of ["The answer", "The answer is"]) {
+    fake.messages[ROOT][0] = answer(text);
+    await materializeOpencodeSession(ROOT);
+    expect(JSON.parse(await readFile(`${file}.preview.json`, "utf8")).text).toBe(text);
+  }
+  expect(await stat(file)).toMatchObject({ ino: first.ino, size: first.size, mtimeMs: first.mtimeMs });
+  Object.assign(time, { updated: 1794957009000, idle: 1794957009000 });
+  fake.messages[ROOT][0] = answer("The answer is 4.", true);
+  await Promise.all([materializeOpencodeSession(ROOT), materializeOpencodeSession(ROOT)]);
+  const rows = (await readFile(file, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+  expect(rows.map(row => [row.seq, row.type])).toEqual([[0, "user/message"], [1, "assistant/message"]]);
+  expect((await stat(file)).ino).toBe(first.ino);
 });
 
 it("serves an OpenCode 2 conversation as a transcript and refreshes it before a read", async () => {

@@ -126,7 +126,9 @@ export async function handOff(input: unknown, options: { deliveryId?: string; no
     : await findInOverview(request, found => found.pane === target.pane && found.session === target.session, peer?.server)
       .then(found => found?.label, () => undefined);
   const queued = result.queued === true && result.deliveryUncertain !== true;
-  return { ok: delivered || queued, delivered, target,
+  // The Hook answers with the conversation that has the message.
+  const accepted = targetSchema.safeParse(result.target);
+  return { ok: delivered || queued, delivered, target: accepted.success ? accepted.data : target,
     ...(typeof result.submitted === "boolean" ? { submitted: delivered } : {}),
     ...(result.interrupted === true ? { interrupted: true } : {}),
     ...(typeof result.interruptedAt === "string" ? { interruptedAt: result.interruptedAt } : {}),

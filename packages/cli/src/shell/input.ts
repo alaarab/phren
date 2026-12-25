@@ -13,22 +13,25 @@ import {
   listProjectCards,
   readFindings,
   readReviewQueue,
-  removeFinding,
   removeProjectFromProfile,
   resetShellState,
   saveShellState,
   setMachineProfile,
   ShellState,
   loadShellState,
-  FINDINGS_FILENAME,
+  type FindingItem,
 } from "../data/access.js";
 import { runtimeFile } from "../shared.js";
 import { handleGovernMemories } from "../cli/govern.js";
 import { runSearch } from "../cli/search.js";
 import { consolidateProjectFindings } from "../governance/policy.js";
+import { normalizeFindingText } from "../content/metadata.js";
+import { removeOneFinding, undoFindingChange } from "../finding/changes.js";
+import { phrenErr, PhrenError, phrenOk, type PhrenResult } from "../phren-core.js";
+import { ensureProject } from "../shared/data-utils.js";
 import { style } from "./render.js";
-import { SUB_VIEWS, enabledSubViews, TAB_ICONS, type DoctorResultLike, type ShellDeps, type ShellView } from "./types.js";
-import { getProjectSkills, getHookEntries, writeInstallPreferences } from "./view.js";
+import { SUB_VIEWS, enabledSubViews, TAB_ICONS, type DoctorResultLike, type ShellDeps, type ShellView, type UndoEntry } from "./types.js";
+import { visibleSkills, getHookEntries, writeInstallPreferences } from "./view.js";
 import { resolveProjectStorePath } from "../cli/namespaces-utils.js";
 import { openInEditor } from "../editor/launch.js";
 import { removeSkillPath, setSkillEnabledAndSync } from "../skill/files.js";
@@ -52,7 +55,7 @@ interface PaletteHost {
   setMessage(msg: string): void;
   setView(view: ShellState["view"]): void;
   confirmThen(label: string, action: () => void): void;
-  snapshotForUndo(label: string, file: string): void;
+  pushUndo(entry: UndoEntry): void;
   ensureProjectSelected(): string | null;
   popUndo(): string;
 }
@@ -62,7 +65,7 @@ export interface NavigationHost extends PaletteHost {
   currentCursor(): number;
   setCursor(n: number): void;
   moveCursor(delta: number): void;
-  getListItems(): { id?: string; name?: string; text?: string; line?: string; path?: string; scopeType?: string; storePath?: string }[];
+  getListItems(): { id?: string; stableId?: string; name?: string; text?: string; line?: string; path?: string; scopeType?: string; storePath?: string }[];
   startInput(ctx: string, initial: string): void;
   inputMqId: string;
   prevHealthView: ShellView | undefined;
@@ -98,6 +101,34 @@ export function editTargetFor(
   return null;
 }
 
+
+type ChosenFinding = Pick<FindingItem, "id" | "text" | "stableId">;
+
+/** The one finding a typed id (L3, fid:…) or text means. An id is never searched for as text. */
+function chooseFinding(phrenPath: string, project: string, match: string): PhrenResult<ChosenFinding> {
+  const all = readFindings(phrenPath, project);
+  if (!all.ok) return all;
+  let hits: FindingItem[];
+  if (/^L\d+$/i.test(match)) hits = all.data.filter((item) => item.id === match.toUpperCase());
+  else if (/^fid:/i.test(match)) hits = all.data.filter((item) => item.stableId === match.slice(4).toLowerCase());
+  else {
+    const needle = normalizeFindingText(match);
+    if (!needle) return phrenErr("Nothing to match.", PhrenError.EMPTY_INPUT);
+    hits = all.data.filter((item) => normalizeFindingText(item.text) === needle);
+    if (hits.length === 0) hits = all.data.filter((item) => normalizeFindingText(item.text).includes(needle));
+  }
+  if (hits.length === 0) return phrenErr(`No finding matches "${match}".`, PhrenError.NOT_FOUND);
+  if (hits.length > 1) return phrenErr(`${hits.length} findings match "${match}": ${hits.slice(0, 5).map((item) => item.id).join(", ")}. Use one of these ids.`, PhrenError.AMBIGUOUS_MATCH);
+  return phrenOk(hits[0]);
+}
+
+function removeWithUndo(host: PaletteHost, project: string, finding: ChosenFinding): void {
+  const dir = ensureProject(host.phrenPath, project);
+  if (!dir.ok) { host.setMessage(`  ${resultMsg(dir)}`); return; }
+  const removed = removeOneFinding(dir.data, { fid: finding.stableId, text: finding.text });
+  if (removed.ok) host.pushUndo({ label: `remove finding ${finding.id}`, undo: () => undoFindingChange(dir.data, removed.data.undo) });
+  host.setMessage(`  ${removed.ok ? removed.data.message : resultMsg(removed)}`);
+}
 
 export async function executePalette(host: PaletteHost, input: string): Promise<void> {
   const trimmed = input.trim();
@@ -177,11 +208,10 @@ export async function executePalette(host: PaletteHost, input: string): Promise<
     if (action === "remove") {
       const match = parts.slice(2).join(" ").trim();
       if (!match) { host.setMessage("  Usage: :find remove <id|match>"); return; }
-      host.confirmThen(`Remove finding "${match}"?`, () => {
-        const file = path.join(host.phrenPath, project!, FINDINGS_FILENAME);
-        host.snapshotForUndo(`find remove "${match}"`, file);
-        host.setMessage(`  ${resultMsg(removeFinding(host.phrenPath, project!, match))}`);
-      });
+      const found = chooseFinding(host.phrenPath, project, match);
+      if (!found.ok) { host.setMessage(`  ${resultMsg(found)}`); return; }
+      const shown = found.data.text.length > 80 ? `${found.data.text.slice(0, 78)}…` : found.data.text;
+      host.confirmThen(`Remove finding ${found.data.id} "${shown}"?`, () => removeWithUndo(host, project, found.data));
       return;
     }
     host.setMessage("  Usage: :find add <text> | :find remove <id|match>");
@@ -435,7 +465,7 @@ export function completeInput(line: string, phrenPath: string, profile: string, 
 
 export function getListItems(
   phrenPath: string, profile: string, state: ShellState, healthLineCount: number,
-): { id?: string; name?: string; text?: string; line?: string; path?: string; scopeType?: string; storePath?: string }[] {
+): { id?: string; stableId?: string; name?: string; text?: string; line?: string; path?: string; scopeType?: string; storePath?: string }[] {
   switch (state.view) {
     case "Projects": {
       const cards = listProjectCards(phrenPath, profile);
@@ -459,16 +489,13 @@ export function getListItems(
     }
     case "Skills": {
       if (!state.project) return [];
-      const allSkills = getProjectSkills(phrenPath, state.project).map((s) => ({
+      return visibleSkills(phrenPath, state.project, state.filter).map((s) => ({
         name: s.name,
         text: `${s.enabled ? "enabled" : "disabled"} · ${s.path}`,
         path: s.path,
         scopeType: s.scopeType,
         storePath: s.storePath,
       }));
-      return state.filter
-        ? allSkills.filter((s) => `${s.name} ${s.text}`.toLowerCase().includes(state.filter!.toLowerCase()))
-        : allSkills;
     }
     case "Hooks": {
       return getHookEntries(phrenPath).map((e) => ({ name: e.event, text: e.enabled ? "active" : "inactive" }));
@@ -538,10 +565,7 @@ async function doViewAction(host: NavigationHost, key: string): Promise<void> {
       else if ((key === "d" || key === "\x7f") && item?.text) {
         if (!project) { host.setMessage("Select a project first."); return; }
         host.confirmThen(`Delete finding ${style.dim(item.id ?? "")}?`, () => {
-          const file = path.join(host.phrenPath, project!, FINDINGS_FILENAME);
-          host.snapshotForUndo(`remove finding ${item.id ?? ''}`, file);
-          const r = removeFinding(host.phrenPath, project!, item.text!);
-          host.setMessage(`  ${resultMsg(r)}`);
+          removeWithUndo(host, project, { id: item.id ?? "", text: item.text!, stableId: item.stableId });
           host.setCursor(Math.max(0, cursor - 1));
         });
       }

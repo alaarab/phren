@@ -48,6 +48,11 @@ export async function planHookVersionPrune(): Promise<HookVersionPrunePlan> {
     const others = entries.filter(entry => entry.version !== current).sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (const entry of others.slice(0, 2)) keep(entry.version, "one of the two newest other versions by directory mtime");
 
+    // What `phren bridge rollback` promises, however many failed installs came after it.
+    const previous = await readFile(path.join(root, "installed.json"), "utf8").then(text => (JSON.parse(text) as { previous?: unknown }).previous,
+      error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; });
+    if (typeof previous === "string" && entries.some(entry => entry.version === previous)) keep(previous, "previous (rollback)");
+
     // One Hook owns the root's socket; an uncertain running version keeps everything.
     const socket = await optionalMetadata(socketPath());
     if (socket) {
