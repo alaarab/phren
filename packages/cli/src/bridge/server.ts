@@ -67,6 +67,7 @@ import { SideQuestions } from "./side-questions.js";
 import { AccountUsageReader } from "./usage.js";
 import { paneOwners, processTable, ResourceMonitor } from "./resources.js";
 import { ALERT_CHECK_MS, HealthAlerts } from "./machine-health-alerts.js";
+import { ownerFindings } from "./machine-health.js";
 import { createScheduleLauncher, Scheduler, scheduleRunsFile } from "./schedules.js";
 import { DREAM_TICK_MS, DreamScheduler, dreamProjectOf, effectiveDreamSessions, dreamStoreProjects, dreamTickerEnabled, readLastRun, runDreamChild } from "./dream-schedule.js";
 import { getDreamingConfig } from "../config/dreaming.js";
@@ -459,10 +460,10 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     void import("../link/link.js").then(({ repairMissingRepoLinks }) => repairMissingRepoLinks(scheduleStore)).catch(() => {});
   }, 15 * 60_000);
   const canaryTimer = setInterval(() => { countTick("canary"); void dailyCanaryDue().then(due => due ? canary("daily") : undefined).catch(() => {}); }, 10 * 60_000);
-  // A new high machine health finding reaches the phone once (machine-health-alerts.ts).
+  // Only a finding that endangers the computer reaches the phone, once (machine-health.ts `ownerFindings`).
   const healthAlerts = new HealthAlerts(finding => agentHooks.push.notifyMachineHealth({ computer: hostname(), ...finding }));
   const healthTimer = setInterval(() => { countTick("health"); void resources.read().then(value => {
-    healthAlerts.observe(value.health, Date.now());
+    healthAlerts.observe(ownerFindings(value.health, value.disk?.freeBytes), Date.now());
     void housekeeper?.observe(value)?.catch(() => {});
   }).catch(() => {}); }, ALERT_CHECK_MS);
   const housekeepingTimer = setInterval(() => { countTick("housekeeping"); void housekeeper?.run().catch(() => {}); }, HOUSEKEEPING_TICK_MS);

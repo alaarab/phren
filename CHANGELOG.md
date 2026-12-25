@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- Notices about swap, load, memory and a filling disk stay on the computer's page and in the conductor's hourly check. Only a disk with less than 5 GB free becomes a "Needs you" row and a push, once and in plain words. Open rows of the other kinds close by themselves.
+
 ### Fixed
 
 - A session no longer shows agents "working in background" that finished long ago: the count is the agents working now, the same in the session list and in the agent list. Claude teammates count only while they work, and a background command only while its process runs. Finished agents carry the time they ended.

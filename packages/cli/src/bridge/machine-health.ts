@@ -19,6 +19,17 @@ export type HealthCheck = "swap" | "disk" | "load" | "memory-hog" | "memory-leak
   // Slow platform probes (machine-probes.ts).
   | "restart-loop" | "failed-units" | "backup" | "os-updates" | "crashes" | "oom" | "journal" | "gpu" | "stale-lock";
 
+/** Under this much free disk, work and data are in danger. */
+export const OWNER_DISK_BYTES = 5 * 1024 ** 3;
+
+/** The findings that may reach the owner, by a push and an inbox row. All
+ * others (swap, load, memory, processes, a disk that is only getting full) stay
+ * on the computer's page and in `machine_health`, which the conductor's hourly
+ * check reads: an agent can deal with those. */
+export function ownerFindings(findings: readonly HealthFinding[] | undefined, diskFreeBytes: number | undefined): HealthFinding[] {
+  return diskFreeBytes !== undefined && diskFreeBytes < OWNER_DISK_BYTES ? (findings ?? []).filter(finding => finding.check === "disk") : [];
+}
+
 export interface HealthFinding {
   id: string;
   check: HealthCheck;
@@ -119,7 +130,8 @@ export function assessHealth(value: ComputerResources, rows: readonly ProcessRow
   if (free !== undefined) {
     const rate = oldest?.diskFreeBytes !== undefined && hours > 0 ? (oldest.diskFreeBytes - free) / hours : 0;
     const fix = "Free space: clear simulator clones (xcrun simctl delete unavailable), DerivedData, caches and old swap.";
-    if (free < 10 * GB) add("disk", "", "high", `${gb(free)} free on the home volume`, "Builds, swap and the store will start failing.", fix);
+    if (free < OWNER_DISK_BYTES) add("disk", "", "high", `Only ${gb(free)} of disk left`, "Saving, builds and agents will soon fail.", fix);
+    else if (free < 10 * GB) add("disk", "", "high", `${gb(free)} free on the home volume`, "Builds, swap and the store will start failing.", fix);
     else if (free < 20 * GB) add("disk", "", "warn", `${gb(free)} free on the home volume`, "Getting close to the 10 GB floor.", fix);
     else if (rate >= 2 * GB) add("disk", "", "warn", `Disk filling at ${gb(rate)}/h`, `${gb(free)} free, about ${Math.round(free / rate)}h left at this rate.`, "Find what is writing: swap growth, logs, or a runaway build.");
   }

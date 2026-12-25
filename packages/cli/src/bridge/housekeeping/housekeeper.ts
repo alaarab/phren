@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { tryFileLock } from "../../governance/locks.js";
-import type { HealthCheck } from "../machine-health.js";
+import { type HealthCheck, ownerFindings } from "../machine-health.js";
 import type { InboxSource } from "../owner-inbox.js";
 import { atomicInPrivateDir, bridgeRoot } from "../protocol.js";
 import type { ComputerResources } from "../resources.js";
@@ -84,7 +84,6 @@ const HEALTH_AREAS: Partial<Record<HealthCheck, Area>> = {
   swap: "memory", load: "memory", "memory-hog": "memory", "memory-leak": "memory", oom: "memory",
   disk: "disk", orphan: "sessions", "stale-lock": "sessions", "simulator-clones": "simulators",
 };
-const SUSTAINED: ReadonlySet<HealthCheck> = new Set(["swap", "load", "memory-hog", "memory-leak"]);
 
 /** Warnings are machine-health findings, with their ids and wording, so the
  * phone and the conductor's `machine_health` name the same thing the same way. */
@@ -93,8 +92,7 @@ export const healthCheck: Check = {
   run: async ({ resources }) => (resources.health ?? []).flatMap(finding => {
     const area = HEALTH_AREAS[finding.check];
     if (!area) return [];
-    // Disk under the RC floor wakes the owner at once; pressure only once it lasts (see `pass`).
-    const notify = finding.check === "disk" && (resources.disk?.freeBytes ?? Infinity) < DISK_FLOOR_BYTES;
+    const notify = ownerFindings([finding], resources.disk?.freeBytes).length > 0;
     return [{ id: finding.id, section: "warning" as const, area, kind: "health" as const, severity: finding.severity, title: finding.title,
       reason: finding.detail, fix: finding.fix, target: { name: finding.check }, fingerprint: finding.severity, ...(notify ? { notify } : {}) }];
   }),
@@ -233,9 +231,6 @@ export class Housekeeper {
       catch (error) { errors.push({ check: check.name, message: error instanceof Error ? error.message.slice(0, 300) : String(error) }); }
     }
     const previous = await this.latest();
-    // Pressure notifies once it was already there on the previous pass.
-    const before = new Set(previous?.items.map(item => item.id));
-    for (const draft of drafts) if (draft.id && SUSTAINED.has(draft.target.name as HealthCheck) && before.has(draft.id)) draft.notify = true;
     const report = buildReport({ computer: this.options.computer, trigger, startedAt, finishedAt: this.now(), drafts, previous, health: healthOf(resources), errors });
     if (persist) {
       await this.store.save(report, this.now());
@@ -303,13 +298,13 @@ export class Housekeeper {
     return edge ? this.run(edge) : undefined;
   }
 
-  /** Warnings worth waking the owner for, as owner-inbox sources keyed by item
+  /** The warnings that may reach the owner (machine-health.ts `ownerFindings`), as owner-inbox sources keyed by item
    * id: a reworded finding stays one row, which resolves itself when it goes. */
   inboxSources(): InboxSource[] {
     const view = this.cachedView;
     if (!view || !this.current) return [];
     return view.warnings.filter(item => item.notify).map(item => ({
-      source: `housekeeping:${item.id}`, kind: "needs-you" as const, title: `Housekeeping on ${this.current!.computer}: ${item.title}`.slice(0, 500),
+      source: `housekeeping:${item.id}`, kind: "needs-you" as const, title: `${this.current!.computer}: ${item.title}. ${item.detail}`.slice(0, 500),
     }));
   }
 

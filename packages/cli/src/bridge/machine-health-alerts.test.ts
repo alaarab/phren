@@ -1,12 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { HealthAlerts, MAX_PER_HOUR, REPEAT_AFTER_MS } from "./machine-health-alerts.js";
-import type { HealthFinding } from "./machine-health.js";
+import { ownerFindings, OWNER_DISK_BYTES, type HealthFinding } from "./machine-health.js";
 import { machineHealthPushPayload } from "./push.js";
 
 const HOUR = 3_600_000;
 const f = (id: string, severity: HealthFinding["severity"] = "high"): HealthFinding => ({ id, check: "swap", severity, title: id, detail: "d", fix: "x" });
 
 describe("machine health alerts", () => {
+  it("reach the owner only for a disk that is nearly full", () => {
+    const disk: HealthFinding = { ...f("disk"), check: "disk" }, all = [f("swap"), f("load:cpu"), f("memory-hog:node"), disk];
+    expect(ownerFindings(all, OWNER_DISK_BYTES - 1)).toEqual([disk]);
+    expect(ownerFindings(all, OWNER_DISK_BYTES)).toEqual([]);
+    expect(ownerFindings(all, undefined)).toEqual([]);
+  });
+
   it("pushes a high finding once while it stands, and again only after it clears for long enough", () => {
     const sent: string[] = [];
     const alerts = new HealthAlerts(async finding => { sent.push(finding.id); });

@@ -200,7 +200,7 @@ describe("automatic cache cleanup", () => {
 });
 
 describe("housekeeping warnings", () => {
-  it("are machine-health findings with their ids and wording, notifying for low disk at once and pressure once it lasts", async () => {
+  it("are machine-health findings with their ids and wording, and only a disk that is nearly full is for the owner", async () => {
     let health = [
       finding("disk", "disk", "high", "8.0 GB free on the home volume"),
       finding("load:cpu", "load", "warn", "Load 60 on 10 cores"),
@@ -211,14 +211,14 @@ describe("housekeeping warnings", () => {
     await housekeeper.run();
     let view = (await housekeeper.view())!;
     expect(view.warnings.map(w => [w.id, w.area, w.severity, w.title, w.notify ?? false])).toEqual([
-      ["disk", "disk", "high", "8.0 GB free on the home volume", true],
+      ["disk", "disk", "high", "8.0 GB free on the home volume", false],
       ["simulator-clones", "simulators", "warn", "12 simulator test clones running", false],
       ["load:cpu", "memory", "warn", "Load 60 on 10 cores", false],
     ]);
-    await housekeeper.run();
+    // However long it lasts: load, memory and swap are for the conductor's hourly check.
+    await housekeeper.run(); await housekeeper.run();
     view = (await housekeeper.view())!;
-    expect(view.warnings.find(w => w.id === "load:cpu")?.notify).toBe(true);
-    expect(view.warnings.find(w => w.id === "simulator-clones")?.notify).toBeUndefined();
+    expect(view.warnings.filter(w => w.notify)).toEqual([]);
     health = [];
     await housekeeper.run();
     expect((await housekeeper.view())!.warnings).toEqual([]);
@@ -259,19 +259,30 @@ describe("housekeeping in the owner inbox", () => {
   // The disk-janitor's weekly inbox id collided with its own changed text and
   // failed every day ("This inbox id names another item").
   it("is one row per notifying warning while it lasts, and resolves itself when it goes", async () => {
-    let health = [finding("disk", "disk", "warn", "15.0 GB free on the home volume")];
-    const { housekeeper } = await keeper({ checks: [healthCheck], read: () => resources({ freeGB: 15, health }) });
+    let health = [finding("disk", "disk", "high", "Only 4.8 GB of disk left"), finding("swap", "swap", "high", "Swap 97% full")], freeGB = 4.8;
+    const { housekeeper } = await keeper({ checks: [healthCheck], read: () => resources({ freeGB, health }) });
     const inbox = new OwnerInbox(async () => housekeeper.inboxSources(), path.join(await temp(), "owner-inbox.json"));
     const open = async () => ((await inbox.run({ action: "list" })) as { items: Array<{ title: string }> }).items.map(item => item.title);
 
     await housekeeper.run();
-    expect(await open()).toEqual(["Housekeeping on mini: 15.0 GB free on the home volume"]);
-    health = [finding("disk", "disk", "warn", "14.2 GB free on the home volume")];
+    expect(await open()).toEqual([expect.stringMatching(/^mini: Only 4\.8 GB of disk left\. /)]);
+    health = [finding("disk", "disk", "high", "Only 4.1 GB of disk left")];
     await housekeeper.run();
-    expect(await open()).toEqual(["Housekeeping on mini: 14.2 GB free on the home volume"]);
-    health = [];
+    expect(await open()).toEqual([expect.stringMatching(/^mini: Only 4\.1 GB of disk left\. /)]);
+    freeGB = 9; health = [finding("disk", "disk", "high", "9.0 GB free on the home volume")];
     await housekeeper.run();
     expect(await open()).toEqual([]);
+  });
+
+  it("closes the rows an earlier Hook opened for notices that are no longer the owner's", async () => {
+    const health = [finding("swap", "swap", "high", "Swap 97% full")];
+    const { housekeeper } = await keeper({ checks: [healthCheck], read: () => resources({ freeGB: 60, health }) });
+    const file = path.join(await temp(), "owner-inbox.json");
+    const before = new OwnerInbox(async () => [{ source: "housekeeping:swap", kind: "needs-you", title: "Housekeeping on mini: Swap 97% full" }], file);
+    expect(((await before.run({ action: "list" })) as { items: unknown[] }).items).toHaveLength(1);
+    await housekeeper.run();
+    const after = new OwnerInbox(async () => housekeeper.inboxSources(), file);
+    expect(((await after.run({ action: "list" })) as { items: unknown[] }).items).toEqual([]);
   });
 });
 
