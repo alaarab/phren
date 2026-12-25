@@ -636,6 +636,10 @@ Immediate messages take priority over ordinary queued work. Add
 this session while they are still queued. The CLI outside an agent pane
 identifies the sender by the invoking shell. A standalone MCP client keeps
 its identity for the life of its connection. Already typed messages remain.
+The sender gets no notice about the messages it replaced.
+
+A Claude session at an empty prompt takes a hand-off at once, also while its
+helpers or background commands still run. A dialog on its screen holds it back.
 
 `delivered: true` requires the harness to acknowledge the prompt, through its
 submission hook or its API. While the agent holds the text, the receipt shows `state: "typed"` and

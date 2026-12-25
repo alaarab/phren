@@ -131,6 +131,8 @@ export class PromptDeliveries {
   private writing: Promise<void> = Promise.resolve();
   /** Panes (server, pane, agent) that sent a UserPromptSubmit or Stop since the Hook started. */
   private hookPanes = new Set<string>();
+  /** Panes whose agent took messages before the Hook restarted. Apart from `hookPanes`: a hook missed during the restart still leaves the transcript to settle by. */
+  private waitingPanes = new Set<string>();
   /** When each pane (server, pane, agent) last sent a Stop since the Hook started. */
   private lastStop = new Map<string, number>();
   // A locally started Claude turn has no delivery record to claim its prompt id.
@@ -177,6 +179,10 @@ export class PromptDeliveries {
         if (record.id && record.promptEntryId && record.entry === undefined) record.awaitingRow = true;
         this.records.push(record);
       }
+      // A Claude terminal that took an earlier message sends hooks, so what it still holds after a Hook restart is
+      // waiting for its turn, not lost.
+      for (const held of this.records) if (held.source === "claude" && held.terminal && PromptDeliveries.open(held)
+        && this.records.some(record => record.state === "delivered" && record.terminal === held.terminal && this.samePane(record, held))) this.waitingPanes.add(this.paneKey(held));
     } catch { /* No file yet, or an unreadable one: start empty. */ }
     try {
       for (const [id, row] of Object.entries(object(JSON.parse(readFileSync(landedFile(file), "utf8"))))) {
@@ -323,7 +329,7 @@ export class PromptDeliveries {
   }
   /** Whether `record` still holds its pane: open, and either young or in a pane whose hooks will settle it. */
   private inFlight(record: Record): boolean {
-    return PromptDeliveries.open(record) && (this.now() - record.at < IN_FLIGHT_MS || this.hookPanes.has(this.paneKey(record)));
+    return PromptDeliveries.open(record) && (this.now() - record.at < IN_FLIGHT_MS || this.hookPanes.has(this.paneKey(record)) || this.waitingPanes.has(this.paneKey(record)));
   }
   /** Whether any message typed into `target`'s pane is still waiting to be taken or refused.
    * A pre-typing guard can exclude only its own freshly registered reservation by id. */

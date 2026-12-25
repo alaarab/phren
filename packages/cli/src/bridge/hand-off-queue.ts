@@ -246,11 +246,12 @@ export class HandOffQueue {
       if (!replaces(row, other)) continue;
       other.state = "failed";
       other.error = "Replaced by a newer hand-off from the same sender.";
+      other.notified = true; // The sender asked for it.
       await this.save(other);
     }
     const ahead = older.some(other => samePane(other.target, row.target) && other.state === "queued" &&
       (row.mode !== "now" || other.mode === "now"));
-    if (!ahead) await this.attempt(row, pane);
+    if (!ahead) { await this.attempt(row, pane); await this.follow(row); }
     return this.reply(row);
   }
   /**
@@ -381,7 +382,10 @@ export class HandOffQueue {
       }
       // A sender hears when a hand-off went wrong: not "uncertain" for a message the agent still holds, and not
       // "delivered", which would start a turn in its chat to say all is well (the status query answers that).
-      for (const row of rows) if (row.origin && !row.notified && ["delivered", "failed", "uncertain"].includes(row.state) && !this.stillHeld(row)) {
+      for (const row of rows) if (row.origin && !row.notified && ["delivered", "failed", "uncertain"].includes(row.state)) {
+        // The agent can take a message this sweep typed at any moment, which ends "held": read its outcome now.
+        await this.follow(row);
+        if (this.stillHeld(row)) continue;
         if (row.state === "delivered") { row.notified = true; await this.save(row); continue; }
         const text = await this.noticeOf(row);
         if (row.originComputer) { remote.push(row); continue; }
@@ -406,7 +410,13 @@ export class HandOffQueue {
     // Sent outside the lock: the sender's Hook may be holding its own lock
     // while it waits on this one, and two Hooks each waiting on the other
     // left both refusing every hand-off until a peer request timed out.
-    await Promise.all(remote.map(async row => {
+    await Promise.all(remote.map(async ({ deliveryId }) => {
+      const row = await this.serial(async () => {
+        const current = await this.read(deliveryId);
+        if (current?.state !== "delivered") return current;
+        current.notified = true; await this.save(current); return undefined; // Arrived while this notice waited.
+      });
+      if (!row) return;
       const result = await this.options.notify?.(row.origin!, await this.noticeOf(row), this.noticeId(row), row.originComputer!).catch(() => undefined);
       if (!result || (!result.queued && !result.delivered && !result.deliveryUncertain)) return;
       await this.serial(async () => {

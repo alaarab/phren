@@ -34,6 +34,20 @@ export function isClaudeHelperRow(line: string): boolean {
   return helper.test(line);
 }
 
+/** Rows an owner's own status line may take between the input box and the mode footer. */
+const STATUS_ROWS = 3;
+/** The last row under Claude's input box: its mode, or its hints alone when the mode is not named. */
+const isFooter = (row: string) => footerMode(row) !== undefined || /^\? for shortcuts\b/.test(row) || /(?:^|·\s*)↓ to manage\b/.test(row);
+
+/** Where Claude's input box starts (its "❯" row) when `rows[footer]` is the footer under it, else -1. */
+export function claudeBoxAbove(rows: string[], footer: number): number {
+  if (!isFooter(rows[footer] ?? "")) return -1;
+  const above: number[] = [];
+  for (let i = footer - 1; i >= 0 && above.length < STATUS_ROWS + 2; i--) if (rows[i]) above.push(i);
+  const border = above.findIndex(i => /^[─━═]+$/.test(rows[i])), prompt = above[border + 1];
+  return border >= 0 && prompt !== undefined && /^❯(?!\s*\d+[.)])(?:\s|$)/.test(rows[prompt]) ? prompt : -1;
+}
+
 export function withoutClaudeHelpers(screen: string): string[] {
   const lines = screen.split(/\r?\n/);
   const rows = lines.map(line => stripTerminal(line).trim());
@@ -47,9 +61,8 @@ export function withoutClaudeHelpers(screen: string): string[] {
     const label = helper.exec(rows[i])?.[1];
     if (!label || /\bEsc to cancel\b/i.test(rows[i])) break;
     if (label !== "main") continue;
-    const footer = previous(i), border = previous(footer), prompt = previous(border);
-    if (prompt >= 0 && footerMode(rows[footer]) && /^[─━═]+$/.test(rows[border])
-      && /^❯(?!\s*\d+[.)])(?:\s|$)/.test(rows[prompt])) return lines.slice(0, footer + 1);
+    const footer = previous(i);
+    if (claudeBoxAbove(rows, footer) >= 0) return lines.slice(0, footer + 1);
   }
   return lines;
 }
