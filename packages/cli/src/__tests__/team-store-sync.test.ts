@@ -14,7 +14,9 @@ import { execFileSync } from "child_process";
 import { makeTempDir, grantAdmin } from "../test-helpers.js";
 import { applyDreamProposals, findingVersions } from "../dream/apply.js";
 import { register } from "../tools/finding.js";
-import { addStoreToRegistry } from "../store-registry.js";
+import { addStoreToRegistry, removeStoreFromRegistry } from "../store-registry.js";
+import { pullAtSessionStart } from "../cli/session-git.js";
+import { syncAllStores } from "../sync/store-sync.js";
 import type { McpContext } from "../tools/types.js";
 
 // Real Git: each test runs dozens of git processes, which take 10-25x longer
@@ -176,6 +178,59 @@ describe("push_changes syncs team stores", () => {
     expect(remoteFiles).not.toContain("secrets.txt");
   });
 
+  it.each([
+    ["the periodic store sync", async () => { await syncAllStores(tmpDir, { source: "test" }); }],
+    ["the session start pull", async () => { await pullAtSessionStart(storePath, undefined, undefined, true); }],
+  ])("%s commits only team paths, and leaves other staged files alone", async (_label, sync) => {
+    fs.writeFileSync(path.join(storePath, PROJECT, "journal", "2026-08-16-bob.md"), "- [gotcha] X\n");
+    fs.writeFileSync(path.join(storePath, "private-notes.txt"), "not for colleagues\n");
+    fs.writeFileSync(path.join(storePath, "staged-notes.txt"), "not for colleagues either\n");
+    git(storePath, ["add", "staged-notes.txt"]);
+
+    await sync();
+
+    const committed = git(storePath, ["ls-tree", "-r", "--name-only", "HEAD"]).split("\n");
+    expect(committed).toContain(`${PROJECT}/journal/2026-08-16-bob.md`);
+    expect(committed).not.toContain("private-notes.txt");
+    expect(committed).not.toContain("staged-notes.txt");
+    expect(git(storePath, ["status", "--porcelain"])).toContain("A  staged-notes.txt");
+  });
+
+  it("never pushes a pull-only team store", async () => {
+    removeStoreFromRegistry(tmpDir, "acme");
+    addStoreToRegistry(tmpDir, { id: "aabbccdd", name: "acme", path: storePath, role: "team", sync: "pull-only", projects: [PROJECT] });
+    fs.writeFileSync(path.join(storePath, "local.md"), "local\n");
+    git(storePath, ["add", "local.md"]);
+    git(storePath, ["commit", "-m", "local only"]);
+
+    const result = await server.call("push_changes", {});
+    expect(result.data.teamStores).toBeUndefined();
+    expect(git(bareRemote, ["ls-tree", "-r", "--name-only", "main"])).not.toContain("local.md");
+  });
+
+  it.each([["team", () => storePath], ["primary", () => tmpDir]])("does not conclude an unfinished merge in the %s store", async (_label, root) => {
+    const store = root();
+    const file = path.join(store, PROJECT, "FINDINGS.md");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const commit = (text: string) => {
+      fs.writeFileSync(file, text);
+      git(store, ["add", "--", `${PROJECT}/FINDINGS.md`]);
+      git(store, ["commit", "-m", "edit"]);
+    };
+    commit("# base\n");
+    git(store, ["checkout", "--quiet", "-b", "other"]);
+    commit("# theirs\n");
+    git(store, ["checkout", "--quiet", "main"]);
+    commit("# ours\n");
+    try { git(store, ["merge", "other"]); } catch { /* expected conflict */ }
+    const head = git(store, ["rev-parse", "HEAD"]);
+
+    await server.call("push_changes", {});
+
+    expect(git(store, ["rev-parse", "HEAD"])).toBe(head);
+    expect(git(store, ["status", "--porcelain"])).toContain(`UU ${PROJECT}/FINDINGS.md`);
+  });
+
   it("reports a team push failure instead of hiding it", async () => {
     git(storePath, ["remote", "set-url", "origin", path.join(tmpDir, "does-not-exist.git")]);
     fs.writeFileSync(path.join(storePath, PROJECT, "journal", "2026-08-16-carol.md"), "- [decision] Y\n");
@@ -185,6 +240,23 @@ describe("push_changes syncs team stores", () => {
     expect(result.data.teamStores[0].pushed).toBe(false);
     expect(result.data.teamStores[0].error).toBeTruthy();
     expect(result.message).toContain('Team store "acme" failed');
+  });
+});
+
+describe("push_changes in the primary store", () => {
+  it("retries a push that failed after its commit, instead of saying all is up to date", async () => {
+    const remote = path.join(tmpDir, "remote.git", "primary.git");
+    fs.mkdirSync(remote);
+    git(remote, ["init", "--bare", "--initial-branch=main"]);
+    git(tmpDir, ["remote", "add", "origin", remote]);
+    git(tmpDir, ["push", "-u", "origin", "main"]);
+    fs.writeFileSync(path.join(tmpDir, "saved-offline.md"), "saved\n");
+    git(tmpDir, ["add", "saved-offline.md"]);
+    git(tmpDir, ["commit", "-m", "committed while offline"]);
+
+    const result = await server.call("push_changes", {});
+    expect(result.data.pushed).toBe(true);
+    expect(git(remote, ["ls-tree", "-r", "--name-only", "main"])).toContain("saved-offline.md");
   });
 });
 

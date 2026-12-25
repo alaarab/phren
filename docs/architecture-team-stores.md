@@ -245,7 +245,7 @@ function resolveWriteStore(project: string): StoreEntry {
 
 ### Git Sync Per Store
 
-Session start pulls every attached store; a pull commits the store's local writes before merging. The primary store is pushed by the background sync the Stop hook schedules. The same background sync then commits each team store's team-safe paths and pushes any team store that is dirty or ahead of its upstream, and session start schedules it whenever a pull leaves a team store ahead. `push_changes` runs the same team-store sync. Readonly stores are only pulled.
+Session start pulls every attached store; a pull commits the store's local writes before merging. In a team store every automatic commit takes only the team-safe paths (journals, findings, truths, notes, summaries, reference, skills and project config); any other file, staged or not, stays on your computer. The primary store is pushed by the background sync the Stop hook schedules. The same background sync then commits each team store's team-safe paths and pushes any team store that is dirty or ahead of its upstream, and session start schedules it whenever a pull leaves a team store ahead. `push_changes` runs the same team-store sync. Readonly and `pull-only` stores are only pulled.
 
 ```
 Session start
@@ -254,7 +254,7 @@ Session start
 
 Background sync (scheduled by Stop or session start)
 ├─ Primary store: push, merge and retry on rejection
-└─ For each team store:
+└─ For each team store that may push:
     ├─ git add the team-safe pathspecs, commit if staged
     └─ push when ahead of upstream (merge and retry on rejection)
 ```

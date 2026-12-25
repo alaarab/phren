@@ -800,12 +800,12 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   // Each store against its remote: diverged, unsynced for over an hour, or
   // failing. --fix runs a full reconcile.
   try {
-    const { resolveAllStores } = await import("../store-registry.js");
+    const { canPushStore, resolveAllStores } = await import("../store-registry.js");
     const { syncStore, storeSyncState } = await import("../sync/store-sync.js");
     for (const store of resolveAllStores(phrenPath).filter((entry) => entry.available !== false && fs.existsSync(path.join(entry.path, ".git")))) {
       let synced = "";
       if (fix) {
-        const outcome = await syncStore(store.path, { push: store.role !== "readonly" && store.sync !== "pull-only", source: "doctor" });
+        const outcome = await syncStore(store.path, { push: canPushStore(store), team: store.role === "team", source: "doctor" });
         synced = `${outcome.status}: ${outcome.detail}${outcome.cleaned.length ? ` (${outcome.cleaned.join("; ")})` : ""}`;
       }
       const state = await storeSyncState(store.name, store.path);

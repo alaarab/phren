@@ -45,10 +45,9 @@ import {
 } from "../finding/lifecycle.js";
 import { iterateProjectFindings, type FindingTier } from "../finding/locate.js";
 import { permissionDeniedError } from "../governance/rbac.js";
-import { TEAM_STORE_PATHSPECS } from "../cli/session-git.js";
 import { withFileLock } from "../governance/locks.js";
 import { runtimeFile } from "../phren-paths.js";
-import { mergeStoreUpstream, type RunStoreGit } from "../sync/store-merge.js";
+import { commitLocalStoreWrites, mergeStoreUpstream, type RunStoreGit } from "../sync/store-merge.js";
 
 
 
@@ -630,16 +629,16 @@ export interface TeamStoreSyncResult {
 }
 
 /**
- * Commit and push the team-safe pathspecs of every attached team store. Team
- * stores are independent repos, so push_changes runs this whatever happens to
- * the primary store.
+ * Commit and push the team-safe pathspecs of every attached team store that
+ * may push (a pull-only one never does). Team stores are independent repos, so
+ * push_changes runs this whatever happens to the primary store.
  */
 export async function syncTeamStores(phrenPath: string): Promise<TeamStoreSyncResult[]> {
   const teamResults: TeamStoreSyncResult[] = [];
   try {
     const { execFileSync } = await import("child_process");
-    const { getNonPrimaryStores } = await import("../store-registry.js");
-    const teamStores = getNonPrimaryStores(phrenPath).filter((s) => s.role === "team");
+    const { canPushStore, getNonPrimaryStores } = await import("../store-registry.js");
+    const teamStores = getNonPrimaryStores(phrenPath).filter((s) => s.role === "team" && canPushStore(s));
 
     for (const store of teamStores) {
       if (!fs.existsSync(store.path) || !fs.existsSync(path.join(store.path, ".git"))) continue;
@@ -647,6 +646,7 @@ export async function syncTeamStores(phrenPath: string): Promise<TeamStoreSyncRe
         execFileSync("git", args, {
           cwd: store.path,
           encoding: "utf8",
+          maxBuffer: 64 * 1024 * 1024,
           timeout: opts.timeout ?? EXEC_TIMEOUT_MS,
           env: nonInteractiveGitEnv(opts.env),
           stdio: ["ignore", "pipe", "pipe"],
@@ -657,17 +657,9 @@ export async function syncTeamStores(phrenPath: string): Promise<TeamStoreSyncRe
       };
 
       try {
-        if (runStoreGit(["status", "--porcelain"])) {
-          // Stage each team-safe pathspec individually — a single no-match
-          // (e.g. no */truths.md in this store) used to abort the whole add.
-          for (const spec of TEAM_STORE_PATHSPECS) {
-            try { runStoreGit(["add", "--sparse", "--", spec]); } catch { /* best-effort */ }
-          }
-          if (runStoreGit(["diff", "--cached", "--name-only"])) {
-            const actor = process.env.PHREN_ACTOR || process.env.USER || "unknown";
-            runStoreGit(["commit", "-m", storeCommitMessage(`phren: ${actor} team sync`)]);
-          }
-        }
+        const actor = process.env.PHREN_ACTOR || process.env.USER || "unknown";
+        const saved = await commitLocalStoreWrites(store.path, mergeStoreGit, `phren: ${actor} team sync`, true);
+        if (saved.error) throw new Error(saved.error);
         // A clean tree can still hold commits the remote lacks: the session-start
         // pull commits local writes before merging, and nothing else pushed them.
         let ahead = 1;
@@ -719,6 +711,7 @@ async function handlePushChanges(
       {
         cwd: phrenPath,
         encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
         timeout: opts.timeout ?? EXEC_TIMEOUT_MS,
         env: nonInteractiveGitEnv(opts.env),
         stdio: ["ignore", "pipe", "pipe"],
@@ -735,7 +728,12 @@ async function handlePushChanges(
 
     try {
       const status = runGit(["status", "--porcelain"]);
-      if (!status) return mcpResponse({ ok: true, message: `Nothing to save. Phren is up to date.${teamSuffix}`, data: { files: 0, pushed: false, ...teamData } });
+      // A clean tree can still hold commits an earlier push never delivered.
+      let ahead = 0;
+      if (!status) {
+        try { ahead = Number(runGit(["rev-list", "--count", "@{u}..HEAD"])); } catch { /* no upstream to compare with */ }
+        if (!ahead) return mcpResponse({ ok: true, message: `Nothing to save. Phren is up to date.${teamSuffix}`, data: { files: 0, pushed: false, ...teamData } });
+      }
       const files = status.split("\n").filter(Boolean);
       const projectNames = Array.from(
         new Set(
@@ -747,17 +745,10 @@ async function handlePushChanges(
       const commitMsg = message || `phren: save ${files.length} file(s) across ${projectNames.length} project(s)`;
 
       runCustomHooks(phrenPath, "pre-save");
-      // Stage all files including untracked (new project dirs, first FINDINGS.md, etc.)
-      runGit(["add", "--sparse", "-A"]);
-      // Belt-and-suspenders: unstage sensitive files that .gitignore should
-      // already block (mirrors the same defensive reset in cli/session-stop.ts's
-      // auto-save). .config/auth-profiles.json is the legacy path for
-      // auth/profiles.ts's credential store (API keys, OpenAI Codex OAuth
-      // tokens) — this catches a store where the file was already tracked
-      // before it was gitignored, so a later token refresh doesn't get
-      // re-staged and pushed. Failures here are non-fatal (files may not exist).
-      try { runGit(["reset", "HEAD", "--", ".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"]); } catch { /* best effort */ }
-      runGit(["commit", "-m", storeCommitMessage(commitMsg)]);
+      // Everything including untracked files (new project dirs, first
+      // FINDINGS.md), minus credentials; refused during an unfinished merge.
+      const saved = await commitLocalStoreWrites(phrenPath, mergeGit, commitMsg, false);
+      if (saved.error) throw new Error(saved.error);
 
       let hasRemote = false;
       try {
@@ -800,7 +791,8 @@ async function handlePushChanges(
       const changedFiles = status.split("\n").filter(Boolean).length;
       runCustomHooks(phrenPath, "post-save", { PHREN_FILES_CHANGED: String(changedFiles), PHREN_PUSHED: String(pushed) });
       if (pushed) {
-        return mcpResponse({ ok: true, message: `Saved ${changedFiles} changed file(s). Pushed to remote.${teamSuffix}`, data: { files: changedFiles, pushed: true, ...teamData } });
+        const did = status ? `Saved ${changedFiles} changed file(s). Pushed to remote.` : `Pushed ${ahead} commit(s) saved earlier.`;
+        return mcpResponse({ ok: true, message: `${did}${teamSuffix}`, data: { files: changedFiles, pushed: true, ...teamData } });
       } else {
         return mcpResponse({
           ok: true,

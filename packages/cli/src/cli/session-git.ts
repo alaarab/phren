@@ -9,7 +9,7 @@ import { errorMessage, runGit } from "../utils.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { FileLockBusyError, withFileLock } from "../governance/locks.js";
 import { runtimeFile } from "../phren-paths.js";
-import { mergeStoreUpstream, type GitResult, type RunStoreGit } from "../sync/store-merge.js";
+import { mergeStoreUpstream, TEAM_STORE_PATHSPECS, type GitResult, type RunStoreGit } from "../sync/store-merge.js";
 import { aheadBehind, appendSyncLog, logSyncOutcome, type AheadBehind } from "../sync/outcome.js";
 import { activeStoreAuthFailure, authBackoffActive, isGitAuthFailure, storeAuthDetail, withStoreAuthBackoff } from "../sync/auth.js";
 
@@ -157,28 +157,7 @@ export async function hasUnrelatedHistories(cwd: string): Promise<boolean> {
   return !mergeBase.ok || !mergeBase.output?.trim();
 }
 
-/**
- * Files phren is allowed to auto-stage in a team store. Anything not in this
- * list (notably `.runtime/`, secrets, build output) is skipped on session-stop
- * and `push_changes`.
- */
-export const TEAM_STORE_PATHSPECS = [
-  "*/journal/*",
-  "*/truths.md",
-  "*/FINDINGS.md",
-  "*/FINDINGS.md.bak",
-  "*/summary.md",
-  "*/review.md",
-  "*/AGENTS.md",
-  "*/topic-config.json",
-  "*/phren.project.yaml",
-  "*/reference/**",
-  "*/skills/**",
-  "*/notes/**",
-  ":(top,glob)*/dreams/????????T??????Z-??????.json",
-  ":(top,glob)*/dreams/decisions/*/[0-9]*-????????-????-????-????-????????????.json",
-  ".phren-team.yaml",
-] as const;
+export { TEAM_STORE_PATHSPECS };
 
 export async function countUnsyncedCommits(cwd: string): Promise<number> {
   const upstream = await runBestEffortGit(["rev-parse", "--abbrev-ref", "@{upstream}"], cwd);
@@ -206,15 +185,15 @@ interface SessionPull {
 }
 
 /** Startup pulls share the store's Git lock and never rewrite local commits. */
-export async function pullAtSessionStart(cwd: string, git: RunStoreGit = runSessionStoreGit, now = Date.now()): Promise<SessionPull> {
-  const result = await pullAtSessionStartUnlogged(cwd, git, now);
+export async function pullAtSessionStart(cwd: string, git: RunStoreGit = runSessionStoreGit, now = Date.now(), team?: boolean): Promise<SessionPull> {
+  const result = await pullAtSessionStartUnlogged(cwd, git, now, team);
   const counts = await aheadBehind(cwd, git);
   if (result.skipped) appendSyncLog(cwd, "session-start-pull", `skipped ${result.output}`);
   else logSyncOutcome(cwd, "session-start-pull", { ok: result.ok, detail: result.ok ? result.output : result.error, counts });
   return counts ? { ...result, counts } : result;
 }
 
-async function pullAtSessionStartUnlogged(cwd: string, git: RunStoreGit, now: number): Promise<SessionPull> {
+async function pullAtSessionStartUnlogged(cwd: string, git: RunStoreGit, now: number, team?: boolean): Promise<SessionPull> {
   let locked = false;
   try {
     return await withFileLock(runtimeFile(cwd, "git-op"), async () => {
@@ -224,6 +203,7 @@ async function pullAtSessionStartUnlogged(cwd: string, git: RunStoreGit, now: nu
       const result = await mergeStoreUpstream(cwd, {
         git: withStoreAuthBackoff(git, () => now),
         commitMessage: "auto-save phren (session start)",
+        team,
       });
       return result.status === "updated" || result.status === "unchanged"
         ? { ok: true, output: result.detail }

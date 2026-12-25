@@ -13,7 +13,7 @@ import { runtimeFile } from "../phren-paths.js";
 import { isGitAuthFailure, withStoreAuthBackoff } from "./auth.js";
 import { aheadBehind, firstLine, logSyncOutcome, syncConflictSummary, type AheadBehind } from "./outcome.js";
 import { periodicPullEnabled, runGitWithin, runPollGit } from "./pull.js";
-import { resolveAllStores } from "../store-registry.js";
+import { canPushStore, resolveAllStores } from "../store-registry.js";
 import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
 import { cleanupStore } from "./store-cleanup.js";
@@ -35,6 +35,8 @@ export interface StoreSyncOptions {
   now?: number;
   /** A pull-only store never pushes. */
   push?: boolean;
+  /** A shared store: only its team paths are committed. */
+  team?: boolean;
   /** Names the caller in background-sync.log. */
   source?: string;
 }
@@ -60,15 +62,15 @@ export async function syncStore(store: string, options: StoreSyncOptions = {}): 
   if (!release) return { status: "busy", detail: "Another Phren Git operation is running.", cleaned: [] };
   let outcome: StoreSyncOutcome;
   try {
-    const cleaned = await cleanupStore(store, raw, { now });
-    outcome = { ...(await reconcile(store, withStoreAuthBackoff(raw, () => now), options.push !== false)), cleaned };
+    const cleaned = await cleanupStore(store, raw, { now, team: options.team });
+    outcome = { ...(await reconcile(store, withStoreAuthBackoff(raw, () => now), options.push !== false, options.team)), cleaned };
   } finally { release(); }
   record(store, source, outcome, now);
   return outcome;
 }
 
-async function reconcile(store: string, git: RunStoreGit, push: boolean): Promise<Omit<StoreSyncOutcome, "cleaned">> {
-  const merge = () => mergeStoreUpstream(store, { git, commitMessage: "auto-save phren (store sync)" });
+async function reconcile(store: string, git: RunStoreGit, push: boolean, team?: boolean): Promise<Omit<StoreSyncOutcome, "cleaned">> {
+  const merge = () => mergeStoreUpstream(store, { git, commitMessage: "auto-save phren (store sync)", team });
   let merged = await merge();
   let backupRef = merged.backupRef;
   if (merged.status === "busy" || merged.status === "conflict" || merged.status === "error") {
@@ -123,12 +125,11 @@ function record(store: string, source: string, outcome: StoreSyncOutcome, now: n
 }
 
 /** Every store this computer has, in turn: a readonly or pull-only store only pulls. */
-export async function syncAllStores(primary: string, options: Omit<StoreSyncOptions, "push"> = {}): Promise<Array<{ name: string; outcome: StoreSyncOutcome }>> {
+export async function syncAllStores(primary: string, options: Omit<StoreSyncOptions, "push" | "team"> = {}): Promise<Array<{ name: string; outcome: StoreSyncOutcome }>> {
   if (!periodicPullEnabled(primary)) return [];
   const results: Array<{ name: string; outcome: StoreSyncOutcome }> = [];
   for (const entry of resolveAllStores(primary).filter((store) => store.available !== false).slice(0, 16)) {
-    const push = entry.role !== "readonly" && entry.sync !== "pull-only";
-    results.push({ name: entry.name, outcome: await syncStore(entry.path, { ...options, push }) });
+    results.push({ name: entry.name, outcome: await syncStore(entry.path, { ...options, push: canPushStore(entry), team: entry.role === "team" }) });
   }
   return results;
 }

@@ -401,6 +401,11 @@ export function getNonPrimaryStores(phrenPath: string): StoreEntry[] {
   return resolveAllStores(phrenPath).filter((s) => s.role !== "primary");
 }
 
+/** Whether this computer may push a store's commits. Every sync path asks this one question. */
+export function canPushStore(store: Pick<StoreEntry, "role" | "sync">): boolean {
+  return store.role !== "readonly" && store.sync !== "pull-only";
+}
+
 /** Find a store by name. */
 export function findStoreByName(phrenPath: string, name: string): StoreEntry | undefined {
   return resolveAllStores(phrenPath).find((s) => s.name === name);
