@@ -17,6 +17,8 @@ import { migrateInvalidProjectNames, formatMigrationSummary } from "../project-m
 import { ROOT_MANIFEST_FILENAME } from "../phren-paths.js";
 import { STORES_FILENAME } from "../store-registry.js";
 import { commandVersion, versionAtLeast, nearestWritableTarget, resolveEntryScript } from "../init/shared.js";
+import { VERSION } from "../package-metadata.js";
+import { versionDrift } from "../bridge/command-version.js";
 import { validateGovernanceJson } from "../shared/governance.js";
 import { errorMessage } from "../utils.js";
 import { buildIndex, queryRows } from "../shared/index.js";
@@ -717,6 +719,9 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
           ? "hook commands repaired to the current entrypoint"
           : "hook commands resolve to an entrypoint that exists",
   });
+
+  const drift = versionDrift(VERSION);
+  checks.push({ name: "hook-version", ok: !drift, detail: drift ?? "the phren command and Phren Hook have the same version, or no Hook is installed" });
 
   const runtimeHealthPath = runtimeHealthFile(phrenPath);
   let runtime: Record<string, unknown> | null = null;

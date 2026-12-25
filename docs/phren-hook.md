@@ -985,7 +985,14 @@ npx --yes @phren/cli@0.3.67 bridge uninstall
 ```
 
 `update` installs the version of the CLI you invoke; choose an explicit newer
-version when upgrading. On Linux, Codex workers started by an earlier Hook
+version when upgrading. It then brings the `phren` command to the same version:
+every older global npm install on your PATH (or beside the Node that runs it) is
+updated where it is. For a source checkout or another package manager it prints
+what to run. A newer command is left alone. If npm fails the Hook update still
+stands, and the line to run yourself is printed. `--hook-only` or
+`PHREN_UPDATE_COMMAND=off` skips the command. Running sessions keep working with
+the version they started with. `phren status` and `phren doctor` say so when the
+two versions differ. On Linux, Codex workers started by an earlier Hook
 (before scoped servers) run inside the Hook's service and stop when it restarts: `install` and
 `update` name them and wait up to ten minutes for their running turns to
 finish (`--force` restarts at once). The systemd unit uses `Restart=always`,
