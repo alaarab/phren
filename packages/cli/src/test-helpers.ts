@@ -227,12 +227,13 @@ export function runCliExec(args: string[], env: Record<string, string> = {}): Cl
  * Run the built CLI binary via spawnSync and return stdout/stderr/exitCode.
  * Preferred when the test needs to observe non-zero exit codes cleanly.
  */
-export function runCliSpawn(args: string[], env: Record<string, string> = {}): CliResult {
+export function runCliSpawn(args: string[], env: Record<string, string> = {}, input?: string): CliResult {
   ensureCliBuilt();
   const result = spawnSync(process.execPath, [CLI_PATH, ...args], {
     encoding: "utf8",
     env: { ...process.env, ...CLI_TEST_ENV, ...env },
-    stdio: ["ignore", "pipe", "pipe"],
+    input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     timeout: 30000,
   });
   if (result.error) throw result.error;

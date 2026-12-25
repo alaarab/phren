@@ -63,7 +63,6 @@ export {
   ensureGovernanceFiles,
   repairPreexistingInstall,
   runPostInitVerify,
-  getVerifyOutcomeNote,
   listTemplates,
   detectProjectDir,
   isProjectTracked,
@@ -774,6 +773,11 @@ export async function runInit(opts: InitOptions = {}) {
     );
   }
 
+  // Persist the local machine alias and map it to the selected profile.
+  const effectiveMachine = opts.machine?.trim() || getMachineName();
+  persistMachineName(effectiveMachine);
+  updateMachinesYaml(phrenPath, effectiveMachine, opts.profile || "default");
+
   // If CWD is a project dir, bootstrap it now when onboarding or defaults allow it.
   if (cwdProjectPath && shouldBootstrapCurrentProject) {
     try {
@@ -789,10 +793,6 @@ export async function runInit(opts: InitOptions = {}) {
     }
   }
 
-  // Persist the local machine alias and map it to the selected profile.
-  const effectiveMachine = opts.machine?.trim() || getMachineName();
-  persistMachineName(effectiveMachine);
-  updateMachinesYaml(phrenPath, effectiveMachine, opts.profile);
   ensureGovernanceFiles(phrenPath);
   setManagementPresetPreference(phrenPath, managementPreset);
   const repaired = repairPreexistingInstall(phrenPath, { caps: managementCaps, preset: managementPreset });

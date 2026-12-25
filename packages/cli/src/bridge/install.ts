@@ -286,6 +286,13 @@ export async function install(version: string, noService = false, force = false)
   if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version)) throw new Error("Invalid helper version.");
   const modules = moduleSnapshot(defaultPhrenPath(), undefined, true);
   if (!modules.has("hook")) throw new Error(disabledHint("hook"));
+  // Check the service manager before staging a bundle or replacing any files.
+  if (process.platform === "linux" && !noService) {
+    try { await exec("systemctl", ["--user", "show", "--property=Version"], { timeout: 5000 }); }
+    catch {
+      throw new Error("Phren Hook needs a running systemd user manager. Check systemctl --user status or use phren bridge install --no-service to install without starting it.");
+    }
+  }
   const root = bridgeRoot(), herdr = herdrRoot(), versions = path.join(root, "versions");
   await mkdir(versions, { recursive: true, mode: 0o700 }); await chmod(root, 0o700);
   const serviceLog = path.join(root, "service.log");
@@ -547,7 +554,9 @@ async function restoreAgentHooks(edits: SettingsEdit[]) {
 }
 
 export async function rollback() {
-  const config = JSON.parse(await readFile(path.join(bridgeRoot(), "installed.json"), "utf8")) as { version: string; previous?: string; store?: string };
+  const installed = await missingFile(readFile(path.join(bridgeRoot(), "installed.json"), "utf8"));
+  if (installed === undefined) throw new Error("No Phren Hook installation to roll back. Run phren bridge install first.");
+  const config = JSON.parse(installed) as { version: string; previous?: string; store?: string };
   if (!config.previous || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(config.previous)) throw new Error("No previous helper version is available.");
   await stopService(); await activate(config.previous); await startService();
   // The version now in `current/` decides whether Claude's callbacks run its

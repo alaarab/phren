@@ -125,6 +125,10 @@ const PROJECTS_SUBCOMMANDS: Subcommand[] = [
   { name: "list", usage: "phren projects list", summary: "List all tracked projects" },
   { name: "configure", usage: "phren projects configure <name> [--ownership <mode>] [--hooks on|off]", summary: "Update per-project settings" },
   { name: "remove", usage: "phren projects remove <name>", summary: "Remove a project" },
+  { name: "export", usage: "phren projects export <name>", summary: "Print a project as JSON" },
+  { name: "import", usage: "phren projects import <file>", summary: "Import a project from a JSON file" },
+  { name: "archive", usage: "phren projects archive <name>", summary: "Hide a project from the active index" },
+  { name: "unarchive", usage: "phren projects unarchive <name>", summary: "Restore an archived project" },
 ];
 
 const SCHEDULE_SUBCOMMANDS: Subcommand[] = [
@@ -158,9 +162,10 @@ const ISSUE_SUBCOMMANDS: Subcommand[] = [
 ];
 
 const SKILLS_SUBCOMMANDS: Subcommand[] = [
-  { name: "list", usage: "phren skills list", summary: "List installed skills" },
-  { name: "add", usage: "phren skills add <project> <path>", summary: "Link a skill into a project" },
-  { name: "show", usage: "phren skills show <name>", summary: "Show skill content" },
+  { name: "list", usage: "phren skills list [--project <name>]", summary: "List installed skills" },
+  { name: "add", usage: "phren skills add <project> <path>", summary: "Copy a skill into a project" },
+  { name: "show", usage: "phren skills show <name> [--project <name>]", summary: "Show skill content" },
+  { name: "edit", usage: "phren skills edit <name> [--project <name>]", summary: "Open the skill in your editor" },
   { name: "resolve", usage: "phren skills resolve <project|global>", summary: "Print resolved skill manifest" },
   { name: "doctor", usage: "phren skills doctor <project|global>", summary: "Diagnose skill visibility" },
   { name: "sync", usage: "phren skills sync <project|global>", summary: "Regenerate skill mirror" },
@@ -174,6 +179,8 @@ const SKILLS_SUBCOMMANDS: Subcommand[] = [
 
 const HOOKS_SUBCOMMANDS: Subcommand[] = [
   { name: "list", usage: "phren hooks list [--project <name>]", summary: "Show hook status per tool" },
+  { name: "show", usage: "phren hooks show <tool>", summary: "Show hook configuration" },
+  { name: "edit", usage: "phren hooks edit <tool>", summary: "Edit hook configuration" },
   { name: "enable", usage: "phren hooks enable <tool>", summary: "Enable hooks for a tool" },
   { name: "disable", usage: "phren hooks disable <tool>", summary: "Disable hooks for a tool" },
   { name: "add-custom", usage: "phren hooks add-custom <event> <cmd|--webhook url>", summary: "Add a custom hook" },
@@ -182,27 +189,31 @@ const HOOKS_SUBCOMMANDS: Subcommand[] = [
 ];
 
 const CONFIG_SUBCOMMANDS: Subcommand[] = [
-  { name: "show", usage: "phren config show [--project <name>]", summary: "Show current config" },
+  { name: "show", usage: "phren config show [--project <name>] [--diff] [--json]", summary: "Show current config" },
   { name: "policy", usage: "phren config policy [get|set ...]", summary: "Retention, TTL, confidence, decay" },
   { name: "workflow", usage: "phren config workflow [get|set ...]", summary: "Risky-memory thresholds" },
   { name: "proactivity", usage: "phren config proactivity [level] [--scope base|findings]", summary: "Auto-capture level; --scope limits it to findings" },
   { name: "proactivity.findings", usage: "phren config proactivity.findings [level]", summary: "Findings-only auto-capture level" },
   { name: "finding-sensitivity", usage: "phren config finding-sensitivity [lvl]", summary: "Set finding capture sensitivity" },
   { name: "index", usage: "phren config index [get|set ...]", summary: "Indexer include/exclude globs" },
-  { name: "synonyms", usage: "phren config synonyms [list|add|remove]", summary: "Manage learned synonyms" },
+  { name: "access", usage: "phren config access [--project <name>] [get|set ...]", summary: "Manage access lists" },
+  { name: "dreaming", usage: "phren config dreaming [--project <name>] [get|set --key=value ...|unset key ...]", summary: "Configure memory reorganization" },
+  { name: "llm", usage: "phren config llm [get|set model|endpoint|key]", summary: "Configure semantic deduplication and conflicts" },
+  { name: "account-failover", usage: "phren config account-failover [on|off]", summary: "Continue a rate-limited worker on another account" },
+  { name: "synonyms", usage: "phren config synonyms <list|add|remove> <project> [term] [synonyms]", summary: "Manage learned synonyms" },
   { name: "project-ownership", usage: "phren config project-ownership [mode]", summary: "Default ownership for new projects" },
   { name: "machines", usage: "phren config machines", summary: "Registered machines" },
   { name: "profiles", usage: "phren config profiles", summary: "Profiles and projects" },
-  { name: "telemetry", usage: "phren config telemetry [on|off]", summary: "Opt-in usage telemetry" },
-  { name: "mcp-profile", usage: "phren config mcp-profile [core|full]", summary: "MCP tool surface: 10 core tools or all of them" },
+  { name: "telemetry", usage: "phren config telemetry [on|off|reset]", summary: "Opt-in usage telemetry" },
+  { name: "mcp-profile", usage: "phren config mcp-profile [core|full]", summary: "MCP tool surface: core or full for enabled modules" },
   { name: "clanker", usage: "phren config clanker [on|off]", summary: "Compact id/title/keyword rows from the hook and search/list tools; full text by id" },
   { name: "pull-interval", usage: "phren config pull-interval [seconds|off]", summary: "Periodic MCP remote checks (default: off; 0 disables)" },
 ];
 
 const MAINTAIN_SUBCOMMANDS: Subcommand[] = [
-  { name: "govern", usage: "phren maintain govern [project]", summary: "Queue stale memories for review" },
-  { name: "prune", usage: "phren maintain prune [project]", summary: "Delete expired entries" },
-  { name: "consolidate", usage: "phren maintain consolidate [project]", summary: "Deduplicate findings" },
+  { name: "govern", usage: "phren maintain govern [project] [--dry-run]", summary: "Queue stale memories for review" },
+  { name: "prune", usage: "phren maintain prune [project] [--dry-run]", summary: "Delete expired entries" },
+  { name: "consolidate", usage: "phren maintain consolidate [project] [--dry-run]", summary: "Deduplicate findings" },
   { name: "summarize", usage: "phren maintain summarize [project] [--llm] [--force]", summary: "Write what each topic archive amounts to, and what phren knows per project" },
   { name: "review-truths", usage: "phren maintain review-truths [project] [--days <n>]", summary: "List old or temporary truths for review (default: 90 days)" },
   { name: "extract", usage: "phren maintain extract [project]", summary: "Mine git/GitHub signals" },
@@ -217,6 +228,9 @@ const STORE_SUBCOMMANDS: Subcommand[] = [
   { name: "add", usage: "phren store add <name> --remote <url>", summary: "Add a team store" },
   { name: "remove", usage: "phren store remove <name>", summary: "Remove a store (local only)" },
   { name: "sync", usage: "phren store sync", summary: "Pull and push all stores" },
+  { name: "activity", usage: "phren store activity [--limit N]", summary: "Recent team findings" },
+  { name: "subscribe", usage: "phren store subscribe <name> <project...>", summary: "Subscribe to projects in a store" },
+  { name: "unsubscribe", usage: "phren store unsubscribe <name> <project...>", summary: "Unsubscribe from projects in a store" },
 ];
 
 const TEAM_SUBCOMMANDS: Subcommand[] = [
@@ -453,7 +467,8 @@ export const REGISTRY: Command[] = [
   {
     name: "search",
     topic: "core",
-    usage: "phren search <query>",
+    usage: "phren search <query> [--project <name>] [--type <type>] [--limit <n>] [--all] | phren search --history | phren search --from-history <n>",
+    cheatUsage: "phren search <query>",
     summary: "Search what phren knows",
     featured: true,
     run: async (args, ctx) => {
@@ -475,7 +490,8 @@ export const REGISTRY: Command[] = [
   {
     name: "doctor",
     topic: "core",
-    usage: "phren doctor [--fix]",
+    usage: "phren doctor [--fix] [--check-data] [--agents] [--parity]",
+    cheatUsage: "phren doctor [--fix]",
     summary: "Diagnose and repair",
     featured: true,
     run: async (args) => {
@@ -486,7 +502,7 @@ export const REGISTRY: Command[] = [
   {
     name: "web-ui",
     topic: "core",
-    usage: "phren web-ui [--port <n>]",
+    usage: "phren web-ui [--port <n>] [--no-open]",
     summary: "Open the knowledge graph",
     featured: true,
     run: async (args) => {
@@ -497,8 +513,12 @@ export const REGISTRY: Command[] = [
   {
     name: "graph",
     topic: "core",
-    usage: "phren graph",
+    usage: "phren graph [--project <name>] [--limit <n>]",
+    cheatUsage: "phren graph",
     summary: "Fragment knowledge graph",
+    subcommands: [
+      { name: "link", usage: "phren graph link <project> <finding> <fragment>", summary: "Link a finding to a fragment" },
+    ],
     featured: true,
     run: async (args) => {
       const { handleGraphNamespace } = await import("./cli/graph.js");
@@ -585,6 +605,10 @@ export const REGISTRY: Command[] = [
     topic: "core",
     usage: "phren review [project]",
     summary: "Show review queue",
+    subcommands: [
+      { name: "approve", usage: "phren review approve <project> <text>", summary: "Approve a queued item" },
+      { name: "reject", usage: "phren review reject <project> <text>", summary: "Reject a queued item" },
+    ],
     run: async (args) => {
       const { handleReviewNamespace } = await import("./cli/namespaces.js");
       await handleReviewNamespace(args);
@@ -603,7 +627,7 @@ export const REGISTRY: Command[] = [
   {
     name: "sessions",
     topic: "core",
-    usage: "phren sessions",
+    usage: "phren sessions [session-id]",
     summary: "List recent sessions",
     run: async (args) => {
       const { handleSessionsView } = await import("./cli/ops.js");
@@ -624,6 +648,15 @@ export const REGISTRY: Command[] = [
     topic: "core",
     usage: "phren finding <subcommand>",
     summary: "Manage findings",
+    subcommands: [
+      { name: "list", usage: "phren finding list <project>", summary: "List findings" },
+      { name: "add", usage: "phren finding add <project> <text>", summary: "Add a finding" },
+      { name: "remove", usage: "phren finding remove <project> <text>", summary: "Remove a finding" },
+      { name: "supersede", usage: "phren finding supersede <project> <text> --by <replacement>", summary: "Replace outdated guidance" },
+      { name: "retract", usage: "phren finding retract <project> <text> --reason <reason>", summary: "Retract a finding" },
+      { name: "contradictions", usage: "phren finding contradictions [project]", summary: "List contradictions" },
+      { name: "resolve", usage: "phren finding resolve <project> <a> <b> <keep_a|keep_b|keep_both|retract_both>", summary: "Resolve a contradiction" },
+    ],
     run: async (args) => {
       const { handleFindingNamespace } = await import("./cli/namespaces.js");
       await handleFindingNamespace(args);
@@ -681,8 +714,8 @@ export const REGISTRY: Command[] = [
   {
     name: "promote",
     topic: "core",
-    usage: "phren promote <finding> --to <store>",
-    summary: "Move a finding from personal to a team store",
+    usage: "phren promote <project> <finding> --to <store>",
+    summary: "Copy a finding from personal to a team store",
     run: async (args) => {
       const { handlePromoteNamespace } = await import("./cli/namespaces.js");
       await handlePromoteNamespace(args);
@@ -840,7 +873,7 @@ export const REGISTRY: Command[] = [
   {
     name: "uninstall",
     topic: "setup",
-    usage: "phren uninstall",
+    usage: "phren uninstall [--yes]",
     summary: "Remove phren config and hooks",
     run: native("runUninstallCommand"),
   },
@@ -859,6 +892,10 @@ export const REGISTRY: Command[] = [
     topic: "setup",
     usage: "phren profile <subcommand>",
     summary: "Manage machine-to-profile mappings",
+    subcommands: [
+      { name: "list", usage: "phren profile list", summary: "Show profiles and the current selection" },
+      { name: "switch", usage: "phren profile switch <name>", summary: "Map this machine to a profile" },
+    ],
     run: async (args) => {
       const { handleProfileNamespace } = await import("./cli/namespaces.js");
       await handleProfileNamespace(args);

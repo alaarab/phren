@@ -1002,11 +1002,26 @@ describe("CLI integration: init", () => {
 
   afterEach(() => cleanup());
 
+  it("quickstart exits cleanly at EOF and lists the chosen project after setup", () => {
+    const env = cliEnv.env();
+    const cancelled = runCli(["quickstart"], env);
+    expect(cancelled.exitCode).toBe(1);
+    expect(cancelled.stderr).toContain("phren init -y");
+    expect(fs.existsSync(path.join(cliEnv.phrenDir, "phren.root.yaml"))).toBe(false);
+    const setup = runCli(["quickstart"], env, "demo-custom\n");
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(runCli(["projects", "list"], env).stdout).toContain("demo-custom");
+  }, CLI_INTEGRATION_TIMEOUT_MS);
+
   it("init with --machine persists the local machine alias across a second init", () => {
-    const { exitCode } = runCli(
+    const { exitCode, stdout, stderr } = runCli(
       ["init", "-y", "--machine", "test-box", "--mcp", "off"],
       cliEnv.env({ PHREN_ACTOR: "cli-test" })
     );
+    expect(stderr).not.toContain("is not mapped in machines.yaml");
+    if (process.platform !== "win32") {
+      expect(stdout).toContain('export PATH="$HOME/.local/bin:$PATH"');
+    }
     expect(exitCode).toBe(0);
     expect(runCli(["init", "-y", "--mcp", "off"], cliEnv.env({ PHREN_ACTOR: "cli-test" })).exitCode).toBe(0);
     const machineFile = path.join(cliEnv.homeDir, ".phren", ".machine-id");
@@ -1052,6 +1067,13 @@ describe("CLI integration: verify", () => {
   });
 
   afterEach(() => cleanup());
+
+  it("shows the combined review queue when the optional project is omitted", () => {
+    grantAdmin(cliEnv.phrenDir);
+    const result = runCli(["review"], cliEnv.env());
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("No items in review queue.");
+  });
 
   it("verify shows fix suggestions for failures", () => {
     fs.mkdirSync(cliEnv.phrenDir, { recursive: true });
@@ -1180,9 +1202,10 @@ describe("CLI integration: temp HOME subprocess stability", () => {
       cliEnv.env()
     );
     const output = stdout + stderr;
-    expect(exitCode).toBe(1);
-    expect(output).toContain("phren verify:");
-    expect(output).toContain("local-only / hooks-only mode");
+    expect(exitCode).toBe(0);
+    expect(output).toContain("phren verify: ok");
+    expect(output).toContain("local-only sync mode");
+    expect(output).not.toContain("FAIL");
     expect(output).toContain("installed-version");
     expect(output).toContain("fts-index");
     expect(output).toContain("hook-entrypoint");

@@ -790,7 +790,8 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   const autoSaveAt = typeof autoSaveObj?.["at"] === "string" ? autoSaveObj["at"] : undefined;
   checks.push({
     name: "runtime-auto-save",
-    ok: autoSaveStatus === "saved-pushed" || autoSaveStatus === "saved-local" || autoSaveStatus === "clean",
+    // Init creates a health file before the first Stop or prompt hook runs.
+    ok: lastAutoSave === undefined || autoSaveStatus === "saved-pushed" || autoSaveStatus === "saved-local" || autoSaveStatus === "clean",
     detail: describeAutoSave(
       { status: autoSaveStatus, at: autoSaveAt, detail: typeof autoSaveObj?.["detail"] === "string" ? autoSaveObj["detail"] : undefined },
       isRecord(runtime?.["lastSync"]) ? runtime["lastSync"] as { ahead?: number; behind?: number } : undefined,
@@ -826,7 +827,7 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   }
   checks.push({
     name: "runtime-prompt",
-    ok: Boolean(runtime?.["lastPromptAt"]),
+    ok: runtime?.["lastPromptAt"] === undefined || Boolean(runtime.lastPromptAt),
     detail: runtime?.["lastPromptAt"] ? `last prompt hook run @ ${runtime["lastPromptAt"]}` : "no prompt runtime record yet",
   });
 

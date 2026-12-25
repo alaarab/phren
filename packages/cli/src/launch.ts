@@ -10,10 +10,17 @@ import { enablePhrenCompileCache } from "./compile-cache.js";
 const SHORT_LIVED = new Set([
   "hook-prompt", "hook-session-start", "hook-stop", "hook-context", "hook-tool",
   "background-sync", "background-maintenance", "background-reindex",
-  "status", "search", "add-finding", "--version", "-v", "--help", "-h",
+  "status", "search", "add-finding", "--help", "-h",
 ]);
 
-const bundled = SHORT_LIVED.has(process.argv[2] ?? "");
-if (bundled) enablePhrenCompileCache();
-const program: string = bundled ? "./short-lived/main.js" : "./main.js";
-await import(program);
+// Version probes need only package metadata, even before the compile cache is warm.
+const command = process.argv[2] ?? "";
+if (process.argv.length === 3 && ["--version", "-v", "version"].includes(command)) {
+  const { VERSION } = await import("./package-metadata.js");
+  console.log(`phren v${VERSION}`);
+} else {
+  const bundled = SHORT_LIVED.has(command) || command === "help";
+  if (bundled) enablePhrenCompileCache();
+  const program: string = bundled ? "./short-lived/main.js" : "./main.js";
+  await import(program);
+}

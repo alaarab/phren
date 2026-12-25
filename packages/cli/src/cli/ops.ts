@@ -63,31 +63,29 @@ export async function handleQuickstart() {
   const dirBasename = path.basename(process.cwd());
   const readline = await import("readline");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const projectName = await new Promise<string>((resolve) => {
+  const projectName = await new Promise<string>((resolve, reject) => {
+    rl.once("close", () => reject(new Error("Quickstart needs a project name. Run phren init -y for non-interactive setup.")));
     rl.question(`Project name [${dirBasename}]: `, (answer) => {
-      rl.close();
       resolve(answer.trim() || dirBasename);
+      rl.close();
     });
   });
 
   const normalizedProjectName = normalizeProjectNameForCreate(projectName);
   if (!isValidProjectName(normalizedProjectName)) {
-    console.error(`Error: invalid project name "${projectName}". Use lowercase letters, numbers, hyphens, or underscores.`);
-    return;
+    throw new Error(`Invalid project name "${projectName}". Use lowercase letters, numbers, hyphens, or underscores.`);
   }
 
   console.log(`\nInitializing phren for "${normalizedProjectName}"...\n`);
 
-  await runInit({ yes: true });
+  await runInit({ yes: true, _walkthroughProject: normalizedProjectName === dirBasename ? undefined : normalizedProjectName });
   const phrenPath = getPhrenPath();
-  await runLink(phrenPath, {});
 
   const existingProject = findProjectNameCaseInsensitive(phrenPath, normalizedProjectName);
   if (existingProject && existingProject !== normalizedProjectName) {
-    console.error(
-      `Error: project "${existingProject}" already exists with different casing. Refusing to create "${normalizedProjectName}" because it would split the same project on case-sensitive filesystems.`
+    throw new Error(
+      `Project "${existingProject}" already exists with different casing. Refusing to create "${normalizedProjectName}" because it would split the same project on case-sensitive filesystems.`
     );
-    return;
   }
 
   const projectDir = path.join(phrenPath, normalizedProjectName);
@@ -95,6 +93,16 @@ export async function handleQuickstart() {
     fs.mkdirSync(projectDir, { recursive: true });
     fs.writeFileSync(path.join(projectDir, FINDINGS_FILENAME), `# ${normalizedProjectName} Findings\n`);
   }
+
+  // On an existing store init refreshes integrations without scaffolding.
+  const { resolveRuntimeProfile } = await import("../runtime-profile.js");
+  const profile = resolveRuntimeProfile(phrenPath);
+  if (profile) {
+    const { addProjectToProfile } = await import("../profile-store.js");
+    const added = addProjectToProfile(phrenPath, profile, normalizedProjectName);
+    if (!added.ok) throw new Error(added.error);
+  }
+  await runLink(phrenPath, {});
 
   console.log(`\n\u2713 phren ready. Project: ${normalizedProjectName}. Try: phren search 'your query'`);
 }

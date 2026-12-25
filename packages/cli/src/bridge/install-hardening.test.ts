@@ -25,7 +25,7 @@ vi.mock("node:fs/promises", async importOriginal => {
   };
 });
 vi.mock("./transport.js", () => ({ health: state.health }));
-import { install, OPENCODE_PLUGIN_MARKER, opencodePluginNeedsWrite } from "./install.js";
+import { install, rollback, OPENCODE_PLUGIN_MARKER, opencodePluginNeedsWrite } from "./install.js";
 import { planHookVersionPrune, pruneHookVersions } from "./install-versions.js";
 
 beforeEach(async () => {
@@ -538,4 +538,12 @@ it.skipIf(process.platform === "win32")("plans keep reasons, deletions and bytes
   expect(removals).not.toHaveBeenCalled();
   expect(listings.mock.calls.every(([file]) => file === path.join(root, "versions"))).toBe(true);
   expect(await versionNames()).toEqual(before);
+});
+
+it("checks systemd before changing files and explains rollback on a fresh machine", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  state.exec.mockRejectedValue(new Error("spawn systemctl ENOENT"));
+  await expect(install("0.2.14")).rejects.toThrow(/systemd user manager.*--no-service/);
+  await expect(stat(process.env.PHREN_BRIDGE_HOME!)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(rollback()).rejects.toThrow(/No Phren Hook installation/);
 });

@@ -119,6 +119,13 @@ describe("phren projects namespace", () => {
     expect(config.hooks?.enabled).toBe(false);
   });
 
+  it("accepts the spaced flags shown by help and rejects missing values before writing", async () => {
+    writeProject("spaced");
+    expect((await run(["configure", "spaced", "--ownership", "detached", "--hooks", "off"])).exitCode).toBe(0);
+    expect((await run(["configure", "spaced", "--hooks", "on", "--ownership"])).exitCode).toBe(1);
+    expect(readProjectConfig(store, "spaced")).toMatchObject({ ownership: "detached", hooks: { enabled: false } });
+  });
+
   it("rejects invalid ownership and hook values without writing config", async () => {
     writeProject("delta");
 
@@ -232,6 +239,10 @@ describe("phren projects namespace", () => {
 
   it("removes a project only when its name is typed back", async () => {
     writeProject("doomed", { "summary.md": "# Doomed\n", "nested/deep.md": "deep\n" });
+
+    const eof = await runWithStdin(["remove", "doomed"], "");
+    expect(eof.stdout).toContain("Aborted.");
+    expect(existsSync(path.join(store, "doomed"))).toBe(true);
 
     const aborted = await runWithStdin(["remove", "doomed"], "not-the-name\n");
     expect(aborted.exitCode).toBe(0);

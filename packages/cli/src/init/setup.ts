@@ -505,27 +505,6 @@ function repairGlobalClaudeSymlink(phrenPath: string): boolean {
   }
 }
 
-function isExpectedVerifyFailure(phrenPath: string, check: Pick<PostInitCheck, "name" | "ok">): boolean {
-  if (check.ok) return false;
-  const prefs = readInstallPreferences(phrenPath);
-  // git-remote failure is only expected when the user chose local-only (no clone URL)
-  if (check.name === "git-remote") return prefs.syncIntent !== "sync";
-  if (check.name === "mcp-config" && prefs.mcpEnabled === false) return true;
-  if (check.name === "hooks-registered" && prefs.hooksEnabled === false) return true;
-  return false;
-}
-
-export function getVerifyOutcomeNote(phrenPath: string, checks: PostInitCheck[]): string | null {
-  const failures = checks.filter((check) => !check.ok);
-  if (failures.length === 0) return null;
-  const expectedFailures = failures.filter((check) => isExpectedVerifyFailure(phrenPath, check));
-  if (expectedFailures.length === 0) return null;
-  if (expectedFailures.length === failures.length) {
-    return "Setup looks usable in local-only / hooks-only mode; remaining issues are optional sync or MCP checks.";
-  }
-  return "Some reported issues are optional for your chosen install mode; review git-remote / MCP failures separately from hard failures.";
-}
-
 interface HookEntrypointCheckDeps {
   pathExists?: typeof fs.existsSync;
   versionReader?: typeof commandVersion;
@@ -550,7 +529,7 @@ export function getHookEntrypointCheck(deps: HookEntrypointCheckDeps = {}): Post
   };
 }
 
-function gitRemoteStatus(phrenPath: string): { ok: boolean; detail: string } {
+function gitRemoteStatus(phrenPath: string, wantSync: boolean): { ok: boolean; detail: string } {
   try {
     execFileSync("git", ["-C", phrenPath, "rev-parse", "--is-inside-work-tree"], {
       env: nonInteractiveGitEnv(),
@@ -560,7 +539,7 @@ function gitRemoteStatus(phrenPath: string): { ok: boolean; detail: string } {
   } catch {
     return { ok: false, detail: "phren path is not a git repository" };
   }
-  let remote: string;
+  let remote = "";
   try {
     remote = execFileSync("git", ["-C", phrenPath, "remote", "get-url", "origin"], {
       env: nonInteractiveGitEnv(),
@@ -568,9 +547,13 @@ function gitRemoteStatus(phrenPath: string): { ok: boolean; detail: string } {
       stdio: ["ignore", "pipe", "ignore"],
       timeout: EXEC_TIMEOUT_QUICK_MS,
     }).trim();
-    if (!remote) return { ok: false, detail: "git origin remote not configured" };
   } catch {
-    return { ok: false, detail: "git origin remote not configured" };
+    // A newly initialized local store has no origin.
+  }
+  if (!remote) {
+    return wantSync
+      ? { ok: false, detail: "sync configured but no git origin remote found" }
+      : { ok: true, detail: "no remote configured (local-only sync mode)" };
   }
 
   // Connectivity test: verify the remote is reachable (10s timeout)
@@ -964,23 +947,11 @@ export function runPostInitVerify(phrenPath: string): { ok: boolean; checks: Pos
     });
   } else {
 
-    const gitRemote = gitRemoteStatus(phrenPath);
-    const wantSync = prefs.syncIntent === "sync";
-    const gitRemoteDetail = gitRemote.ok
-      ? gitRemote.detail
-      : wantSync
-        ? `${gitRemote.detail} — sync was configured but remote is missing or unreachable`
-        : `${gitRemote.detail} (optional unless you want cross-machine sync)`;
-    const gitRemoteFix = gitRemote.ok
-      ? undefined
-      : wantSync
-        ? `Your clone URL didn't work. Fix: cd ${phrenPath} && git remote add origin <URL> && git push -u origin main`
-        : "Optional: initialize a repo and add an origin remote for cross-machine sync.";
+    const gitRemote = gitRemoteStatus(phrenPath, prefs.syncIntent === "sync");
     checks.push({
       name: "git-remote",
-      ok: gitRemote.ok,
-      detail: gitRemoteDetail,
-      fix: gitRemoteFix,
+      ...gitRemote,
+      fix: gitRemote.ok ? undefined : `Check the store repository and its origin with git -C "${phrenPath}" remote -v`,
     });
 
     const settingsPath = hookConfigPath("claude");
@@ -1006,31 +977,23 @@ export function runPostInitVerify(phrenPath: string): { ok: boolean; checks: Pos
     }
     checks.push({
       name: "mcp-config",
-      ok: mcpOk,
+      ok: mcpOk || prefs.mcpEnabled === false,
       detail: mcpOk
         ? "MCP server registered in Claude settings"
         : prefs.mcpEnabled === false
           ? "MCP server not found in ~/.claude/settings.json (expected while MCP mode is OFF)"
           : "MCP server not found in ~/.claude/settings.json",
-      fix: mcpOk
-        ? undefined
-        : prefs.mcpEnabled === false
-          ? "Optional: run `phren mcp-mode on` or `phren init` if you want MCP enabled."
-          : "Run `phren init` to register the MCP server",
+      fix: mcpOk || prefs.mcpEnabled === false ? undefined : "Run `phren init` to register the MCP server",
     });
     checks.push({
       name: "hooks-registered",
-      ok: hooksOk,
+      ok: hooksOk || prefs.hooksEnabled === false,
       detail: hooksOk
         ? "All lifecycle hooks registered"
         : prefs.hooksEnabled === false
           ? "One or more hooks missing from ~/.claude/settings.json (expected while hooks mode is OFF)"
           : "One or more hooks missing from ~/.claude/settings.json",
-      fix: hooksOk
-        ? undefined
-        : prefs.hooksEnabled === false
-          ? "Optional: run `phren hooks-mode on` or `phren init` if you want hooks enabled."
-          : "Run `phren init` to install or refresh hooks",
+      fix: hooksOk || prefs.hooksEnabled === false ? undefined : "Run `phren init` to install or refresh hooks",
     });
   }
 
