@@ -10,6 +10,7 @@ import { resolveRuntimeConfig, checkRuntimePaths } from "./runtimeConfig";
 import { phrenLog } from "./log";
 import { type ExtensionContext as PhrenExtCtx, toErrorMessage, asRecord, asArraySafe } from "./extensionContext";
 import { runOnboardingIfNeeded, registerOnboardingCommands, handleWalkthroughChecks } from "./onboarding";
+import { applyExplicitSettings } from "./settingsSync";
 import { registerFindingCommands } from "./commands/finding-commands";
 import { registerProjectCommands } from "./commands/project-commands";
 import { registerMachineCommands } from "./commands/machine-commands";
@@ -33,8 +34,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(vscode.commands.registerCommand("phren.showLog", () => phrenLog.show()));
 
   const config = vscode.workspace.getConfiguration("phren");
-  await runOnboardingIfNeeded(config, outputChannel);
-  const runtimeConfig = resolveRuntimeConfig(vscode.workspace.getConfiguration("phren"));
+  let runtimeConfig = resolveRuntimeConfig(config);
+  if (await runOnboardingIfNeeded(config, runtimeConfig, outputChannel)) {
+    runtimeConfig = resolveRuntimeConfig(vscode.workspace.getConfiguration("phren"));
+  }
 
   phrenLog.info(`Phren store path: ${runtimeConfig.storePath}`);
   phrenLog.info(`Node path: ${runtimeConfig.nodePath}`);
@@ -43,7 +46,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   // --- Register onboarding commands (available even without backend) ---
-  context.subscriptions.push(...registerOnboardingCommands(config, outputChannel));
+  context.subscriptions.push(...registerOnboardingCommands(runtimeConfig.storePath));
 
   // --- Diagnose the paths we are about to spawn against ---
   // The walkthrough checks below show the one notification; the exact reason
@@ -52,7 +55,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   if (!startupCheck.ok) phrenLog.error(`Phren startup check: ${startupCheck.message}`);
 
   // --- Check walkthrough state; bail if backend/store not ready ---
-  const ready = await handleWalkthroughChecks(runtimeConfig, outputChannel);
+  const ready = await handleWalkthroughChecks(runtimeConfig);
   if (!ready) {
     await vscode.commands.executeCommand("setContext", "phren.activationComplete", true);
     return;
@@ -131,8 +134,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   registerEditorCommands(context, phrenClient);
 
-  // --- Sync VS Code settings to phren preference files ---
-  syncSettingsToPreferences(runtimeConfig.storePath, config);
+  // --- Hand explicitly set VS Code settings to phren ---
+  // Not awaited: activation does not depend on it, and failures go to the log.
+  const logSettingsError = (message: string) => phrenLog.error(message);
+  void applyExplicitSettings(phrenClient, config, logSettingsError);
   const configChangeDisposable = vscode.workspace.onDidChangeConfiguration(async (e) => {
     if (
       e.affectsConfiguration("phren.proactivity") ||
@@ -146,8 +151,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       e.affectsConfiguration("phren.findingSensitivity")
     ) {
       const updated = vscode.workspace.getConfiguration("phren");
-      syncSettingsToPreferences(runtimeConfig.storePath, updated);
-      outputChannel.appendLine("Phren settings synced to preference files.");
+      await applyExplicitSettings(phrenClient, updated, logSettingsError, (key) => e.affectsConfiguration(`phren.${key}`));
+      outputChannel.appendLine("Phren settings applied.");
 
       // Notify when semantic features are toggled on
       const semanticDedup = updated.get<boolean>("semanticDedup", false);
@@ -328,134 +333,5 @@ async function detectAndOfferWorkspaceFolders(
     }
   } catch (error) {
     outputChannel.appendLine(`Workspace folder detection failed: ${toErrorMessage(error)}`);
-  }
-}
-
-// ── Settings → phren preference file sync ──────────────────────────────────
-
-interface ConfigSource {
-  get<T>(section: string, defaultValue: T): T;
-}
-
-/**
- * Synchronous file lock matching the protocol used by the phren MCP server
- * (governance-locks.ts). Lock file is `filePath + ".lock"`, created with the
- * O_EXCL flag. Both processes must use this convention for mutual exclusion to work.
- */
-function withFileLockSync<T>(filePath: string, fn: () => T): T {
-  const lockPath = filePath + ".lock";
-  const maxWait = 5000;
-  const pollInterval = 100;
-  const staleThreshold = 30000;
-
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  let waited = 0;
-  let hasLock = false;
-
-  const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-  const sleep = (ms: number) => Atomics.wait(sleepBuf, 0, 0, ms);
-
-  while (waited < maxWait) {
-    try {
-      fs.writeFileSync(lockPath, `${process.pid}\n${Date.now()}`, { flag: "wx" });
-      hasLock = true;
-      break;
-    } catch {
-      try {
-        const stat = fs.statSync(lockPath);
-        if (Date.now() - stat.mtimeMs > staleThreshold) {
-          try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
-          continue;
-        }
-      } catch { /* lock file may have been released between checks */ }
-      sleep(pollInterval);
-      waited += pollInterval;
-    }
-  }
-
-  if (!hasLock) {
-    try { return fn(); } catch { return {} as T; }
-  }
-
-  try {
-    return fn();
-  } finally {
-    try { fs.unlinkSync(lockPath); } catch { /* ignore */ }
-  }
-}
-
-function readJsonFileSafe(filePath: string): Record<string, unknown> {
-  try {
-    if (fs.existsSync(filePath)) {
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    }
-  } catch {
-    // Corrupt or missing file — start fresh
-  }
-  return {};
-}
-
-function writeJsonFileAtomic(filePath: string, data: Record<string, unknown>): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.tmp-${Date.now()}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + "\n");
-  fs.renameSync(tmpPath, filePath);
-}
-
-function patchJsonFile(filePath: string, patch: Record<string, unknown>): void {
-  withFileLockSync(filePath, () => {
-    const current = readJsonFileSafe(filePath);
-    writeJsonFileAtomic(filePath, { ...current, ...patch, updatedAt: new Date().toISOString() });
-  });
-}
-
-function syncSettingsToPreferences(storePath: string, config: ConfigSource): void {
-  try {
-    const governancePrefsPath = path.join(storePath, ".config", "install-preferences.json");
-    const runtimePrefsPath = path.join(storePath, ".runtime", "install-preferences.json");
-
-    // Proactivity → governance install-preferences.json
-    const proactivity = config.get<string>("proactivity", "");
-    const proactivityFindings = config.get<string>("proactivityFindings", "");
-    const governancePatch: Record<string, unknown> = {};
-    if (proactivity && ["high", "medium", "low"].includes(proactivity)) {
-      governancePatch.proactivity = proactivity;
-    }
-    if (proactivityFindings && ["high", "medium", "low"].includes(proactivityFindings)) {
-      governancePatch.proactivityFindings = proactivityFindings;
-    }
-    if (Object.keys(governancePatch).length > 0) {
-      patchJsonFile(governancePrefsPath, governancePatch);
-    }
-
-    // Hooks enabled → runtime install-preferences.json
-    const hooksEnabled = config.get<boolean>("hooksEnabled", true);
-    patchJsonFile(runtimePrefsPath, { hooksEnabled });
-
-    // Auto-extract / auto-capture → runtime install-preferences.json
-    const autoExtract = config.get<boolean>("autoExtract", true);
-    const autoCapture = config.get<boolean>("autoCapture", false);
-    patchJsonFile(runtimePrefsPath, { autoExtract, autoCapture });
-
-
-    // Semantic dedup/conflict + LLM model → runtime install-preferences.json
-    const semanticDedup = config.get<boolean>("semanticDedup", false);
-    const semanticConflict = config.get<boolean>("semanticConflict", false);
-    const llmModel = config.get<string>("llmModel", "");
-    const semanticPatch: Record<string, unknown> = { semanticDedup, semanticConflict };
-    if (llmModel) semanticPatch.llmModel = llmModel;
-    patchJsonFile(runtimePrefsPath, semanticPatch);
-
-    // Finding sensitivity → governance policy.json
-    const findingSensitivity = config.get<string>("findingSensitivity", "");
-    if (findingSensitivity && ["minimal", "conservative", "balanced", "aggressive"].includes(findingSensitivity)) {
-      const policyPath = path.join(storePath, ".config", "policy.json");
-      patchJsonFile(policyPath, { findingSensitivity });
-    }
-  } catch {
-    // Best-effort: don't crash the extension if preference files can't be written
   }
 }

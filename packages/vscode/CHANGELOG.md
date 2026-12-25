@@ -10,6 +10,9 @@ changelog is at the repository root. The Marketplace listing shows this file.
 - Merging two findings in the graph happens in one step: it either saves the merged finding or changes nothing. Before, a merged text over the length limit lost both. Merging needs a Phren CLI that has this step; with an older one the graph says so and leaves your findings alone.
 - Undo in the graph brings back the original findings with their ids, dates and citations, and says how many could be restored.
 - Editing or deleting a finding in the graph always changes the one you picked, also when another starts with the same words.
+- Opening VS Code no longer changes your Phren preferences. Only settings you set yourself are applied, and through Phren's own configuration, so finding sensitivity now takes effect. Before, the defaults turned disabled hooks back on and raised a low proactivity.
+- A lock file that cannot be removed no longer freezes VS Code.
+- The extension starts when it has a backend and a store, also without an MCP entry in Claude or VS Code Server. Setup and "Track Project" use the store path you configured.
 
 ## [0.8.0] - 2026-11-28
 

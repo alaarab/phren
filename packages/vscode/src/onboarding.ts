@@ -21,19 +21,38 @@ interface CommandOptions {
   env?: NodeJS.ProcessEnv;
 }
 
+interface RuntimePaths {
+  mcpServerPath?: string;
+  storePath: string;
+}
+
+/** Setup commands must work on the store VS Code is configured for, not the default one. */
+function setupOptions(storePath: string): CommandOptions {
+  return storePath === GLOBAL_PHREN_STORE_PATH ? {} : { env: { PHREN_PATH: storePath } };
+}
+
+/** The extension starts its own server, so a backend and a store are all it needs. */
+function isReady(runtime: RuntimePaths): boolean {
+  return pathExists(runtime.mcpServerPath) && pathExists(runtime.storePath);
+}
+
+/** Resolves to true when setup ran, so the paths may have changed. */
 export async function runOnboardingIfNeeded(
   config: vscode.WorkspaceConfiguration,
+  runtime: RuntimePaths,
   outputChannel: vscode.OutputChannel,
-): Promise<void> {
-  const markerFile = path.join(os.homedir(), ".phren", ".onboarding-complete");
+): Promise<boolean> {
+  const { storePath } = runtime;
+  const options = setupOptions(storePath);
+  const markerFile = path.join(storePath, ".onboarding-complete");
   const completed = config.get<boolean>(ONBOARDING_COMPLETE_SETTING, false);
   if (completed) {
-    return;
+    return false;
   }
   // Fallback: marker file catches the case where VS Code setting failed to persist
   // but only if the store still looks valid (not a stale marker from a removed install)
-  if (fs.existsSync(markerFile) && pathExists(GLOBAL_PHREN_STORE_PATH) && hasPhrenMcpEntry(outputChannel)) {
-    return;
+  if (fs.existsSync(markerFile) && isReady(runtime)) {
+    return false;
   }
 
   outputChannel.appendLine("Running first-time Phren onboarding...");
@@ -42,9 +61,7 @@ export async function runOnboardingIfNeeded(
   try {
     // Initialize phren store — run automatically if missing or incomplete
     // No global install needed: init installs a CLI wrapper at ~/.local/bin/phren
-    // A partial ~/.phren (e.g. from a failed clone) is not sufficient;
-    // we check for the store AND MCP config before considering setup done.
-    const needsInit = !pathExists(GLOBAL_PHREN_STORE_PATH) || !hasPhrenMcpEntry(outputChannel);
+    const needsInit = !isReady(runtime);
     if (needsInit) {
       const initChoice = await vscode.window.showInformationMessage(
         "Phren needs to be initialized. Set up now?",
@@ -52,8 +69,8 @@ export async function runOnboardingIfNeeded(
         "Skip",
       );
       if (initChoice === "Initialize Phren") {
-        const cloneResult = await promptForCloneUrl();
-        if (cloneResult.cancelled) return;
+        const cloneResult = await promptForCloneUrl(storePath);
+        if (cloneResult.cancelled) return false;
 
         const initArgs = [PHREN_PACKAGE_NAME, "init", "--yes"];
         if (cloneResult.url) {
@@ -63,6 +80,7 @@ export async function runOnboardingIfNeeded(
           cloneResult.url ? "Cloning existing Phren store..." : "Initializing Phren...",
           getNpxCommand(),
           initArgs,
+          options,
         );
         if (result.ok) {
           await vscode.window.showInformationMessage("Phren initialized successfully.");
@@ -70,11 +88,11 @@ export async function runOnboardingIfNeeded(
 
           // Post-init: check if sync is broken (user intended sync but remote isn't working)
           try {
-            const verifyResult = await runCommand(getNpxCommand(), [PHREN_PACKAGE_NAME, "verify"]);
+            const verifyResult = await runCommand(getNpxCommand(), [PHREN_PACKAGE_NAME, "verify"], options);
             // verify exits non-zero when checks fail; look for git-remote FAIL in stdout
             if (verifyResult.stdout.includes("FAIL git-remote")) {
               // Read syncIntent from preferences to distinguish broken sync from intentional local
-              const prefsPath = path.join(GLOBAL_PHREN_STORE_PATH, ".runtime", "install-preferences.json");
+              const prefsPath = path.join(storePath, ".runtime", "install-preferences.json");
               if (fs.existsSync(prefsPath)) {
                 const prefsData = safeParseJson(fs.readFileSync(prefsPath, "utf8"));
                 if (prefsData?.syncIntent === "sync") {
@@ -84,7 +102,7 @@ export async function runOnboardingIfNeeded(
                   );
                   if (action === "How to Fix") {
                     await vscode.window.showInformationMessage(
-                      `Run in terminal:\n  cd ${GLOBAL_PHREN_STORE_PATH}\n  git remote add origin <YOUR_REPO_URL>\n  git push -u origin main`,
+                      `Run in terminal:\n  cd ${storePath}\n  git remote add origin <YOUR_REPO_URL>\n  git push -u origin main`,
                     );
                   }
                 }
@@ -115,6 +133,7 @@ export async function runOnboardingIfNeeded(
             "Adding workspace to Phren projects...",
             getNpxCommand(),
             [PHREN_PACKAGE_NAME, "add", workspaceFolder],
+            options,
           );
           if (result.ok) {
             await vscode.window.showInformationMessage("Workspace added to Phren projects.");
@@ -145,18 +164,16 @@ export async function runOnboardingIfNeeded(
       outputChannel.appendLine("Phren onboarding incomplete — will retry on next activation.");
     }
   }
+  return true;
 }
 
 /**
  * Register onboarding commands (available even without the backend running).
  */
-export function registerOnboardingCommands(
-  config: vscode.WorkspaceConfiguration,
-  outputChannel: vscode.OutputChannel,
-): vscode.Disposable[] {
+export function registerOnboardingCommands(storePath: string): vscode.Disposable[] {
   const installBackend = vscode.commands.registerCommand("phren.installBackend", async () => {
     try {
-      const cloneResult = await promptForCloneUrl();
+      const cloneResult = await promptForCloneUrl(storePath);
       if (cloneResult.cancelled) return;
 
       const initArgs = [PHREN_PACKAGE_NAME, "init", "--yes"];
@@ -167,6 +184,7 @@ export function registerOnboardingCommands(
         cloneResult.url ? "Cloning existing Phren store..." : "Installing Phren...",
         getNpxCommand(),
         initArgs,
+        setupOptions(storePath),
       );
       if (result.ok) {
         await vscode.commands.executeCommand("setContext", "phren.backendInstalled", true);
@@ -190,7 +208,7 @@ export function registerOnboardingCommands(
 
   const initStore = vscode.commands.registerCommand("phren.initStore", async () => {
     try {
-      const cloneResult = await promptForCloneUrl();
+      const cloneResult = await promptForCloneUrl(storePath);
       if (cloneResult.cancelled) return;
 
       const initArgs = [PHREN_PACKAGE_NAME, "init", "--yes"];
@@ -201,6 +219,7 @@ export function registerOnboardingCommands(
         cloneResult.url ? "Cloning existing Phren store..." : "Initializing Phren...",
         getNpxCommand(),
         initArgs,
+        setupOptions(storePath),
       );
       if (result.ok) {
         await vscode.commands.executeCommand("setContext", "phren.storeInitialized", true);
@@ -231,11 +250,10 @@ export function registerOnboardingCommands(
  * Returns true if the extension should continue activating (backend + store ready).
  */
 export async function handleWalkthroughChecks(
-  runtimeConfig: { mcpServerPath?: string; storePath: string },
-  outputChannel: vscode.OutputChannel,
+  runtimeConfig: RuntimePaths,
 ): Promise<boolean> {
   const backendInstalled = !!runtimeConfig.mcpServerPath;
-  const storeInitialized = pathExists(runtimeConfig.storePath) && hasPhrenMcpEntry(outputChannel);
+  const storeInitialized = pathExists(runtimeConfig.storePath);
   await vscode.commands.executeCommand("setContext", "phren.backendInstalled", backendInstalled);
   await vscode.commands.executeCommand("setContext", "phren.storeInitialized", storeInitialized);
 
@@ -286,30 +304,8 @@ function offerSetupActions(message: string, actions: Record<string, string>): vo
   });
 }
 
-export function hasPhrenMcpEntry(outputChannel?: vscode.OutputChannel): boolean {
-  const configFiles = [
-    path.join(os.homedir(), ".claude", "settings.json"),
-    path.join(os.homedir(), ".claude.json"),
-    path.join(os.homedir(), ".vscode-server", "data", "User", "mcp.json"),
-  ];
-
-  for (const configFile of configFiles) {
-    if (!fs.existsSync(configFile)) continue;
-    try {
-      const raw = fs.readFileSync(configFile, "utf8");
-      const json = safeParseJson(raw);
-      const mcpServers = asRecord(json?.mcpServers);
-      const servers = asRecord(json?.servers);
-      if (mcpServers?.phren || servers?.phren) return true;
-    } catch (error) {
-      outputChannel?.appendLine(`Failed to read ${configFile}: ${toErrorMessage(error)}`);
-    }
-  }
-  return false;
-}
-
-async function promptForCloneUrl(): Promise<{ url?: string; cancelled: boolean }> {
-  if (pathExists(GLOBAL_PHREN_STORE_PATH)) {
+async function promptForCloneUrl(storePath: string): Promise<{ url?: string; cancelled: boolean }> {
+  if (pathExists(storePath)) {
     return { cancelled: false };
   }
   const choice = await vscode.window.showQuickPick(
