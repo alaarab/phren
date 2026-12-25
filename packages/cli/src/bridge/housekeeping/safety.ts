@@ -1,4 +1,4 @@
-import { lstat, readdir, readlink, realpath, rm, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { execProbe as exec } from "../probe-processes.js";
@@ -307,6 +307,8 @@ export interface CacheRule {
   root: string;
   /** Minimum age of an entry, by mtime, before it may be acted on. */
   minAgeDays: number;
+  /** Folders below an entry whose Git clones the tool made for itself and makes again (`*`: the whole cache). */
+  ownClones?: string[];
 }
 
 /** Caches the disk-janitor proved safe to remove; every other path is
@@ -318,9 +320,9 @@ export function cacheRules(home = homedir(), platform: NodeJS.Platform = process
   ];
   if (platform === "darwin") rules.push(
     { id: "xctest-devices", root: path.join(home, "Library/Developer/XCTestDevices"), minAgeDays: 2 },
-    { id: "derived-data", root: path.join(home, "Library/Developer/Xcode/DerivedData"), minAgeDays: 14 },
+    { id: "derived-data", root: path.join(home, "Library/Developer/Xcode/DerivedData"), minAgeDays: 14, ownClones: ["SourcePackages"] },
     { id: "ios-device-support", root: path.join(home, "Library/Developer/Xcode/iOS DeviceSupport"), minAgeDays: 90 },
-    { id: "swiftpm-cache", root: path.join(home, "Library/Caches/org.swift.swiftpm"), minAgeDays: 30 },
+    { id: "swiftpm-cache", root: path.join(home, "Library/Caches/org.swift.swiftpm"), minAgeDays: 30, ownClones: ["*"] },
   );
   return rules;
 }
@@ -338,6 +340,34 @@ export function protectedRoots(home = homedir()): string[] {
     path.join(home, "Sites"),
     path.join(home, ".ssh"),
   ];
+}
+
+const MAX_WALKED = 2_000_000;
+/** Why `dir` may not be deleted for the Git checkouts in it, at any depth: each must pass the checkout rules, and a
+ * bare repository or a folder that cannot be read keeps it. Submodules are judged with their checkout. */
+export async function checkoutsInside(dir: string, sources: InUseSources, ownClones: string[] = []): Promise<Blocker[]> {
+  if (ownClones.includes("*")) return [];
+  let walked = 0;
+  const visit = async (folder: string): Promise<Blocker[]> => {
+    const entries = await readdir(folder, { withFileTypes: true });
+    if ((walked += entries.length) > MAX_WALKED) throw new Error("too many files to look through");
+    const git = entries.find(entry => entry.name === ".git");
+    if (git) {
+      const submodule = git.isFile() && /[\\/]\.git[\\/](?:.*[\\/])?modules[\\/]/.test(await readFile(path.join(folder, ".git"), "utf8"));
+      const blockers = submodule ? [] : await checkoutBlockers(folder, git.isDirectory() ? "repository" : "worktree", sources);
+      if (blockers.length) return blockers.map(blocker => ({ ...blocker, detail: `${path.relative(path.dirname(dir), folder)}: ${blocker.detail}` }));
+    } else if (["HEAD", "objects", "refs"].every(name => entries.some(entry => entry.name === name))) {
+      return [{ code: "inspection-failed", detail: `${path.relative(path.dirname(dir), folder)}: a bare repository` }];
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name === ".git" || ownClones.includes(entry.name)) continue;
+      const blockers = await visit(path.join(folder, entry.name));
+      if (blockers.length) return blockers;
+    }
+    return [];
+  };
+  try { return (await lstat(dir)).isDirectory() ? await visit(dir) : []; }
+  catch (error) { return [{ code: "inspection-failed", detail: error instanceof Error ? error.message.slice(0, 300) : String(error) }]; }
 }
 
 export type CacheDecision =
@@ -384,6 +414,8 @@ export async function cacheDecision(target: string, context: CacheContext): Prom
   if (!fresh || fresh.isSymbolicLink() || fresh.dev !== info.dev || fresh.ino !== info.ino || fresh.mtimeMs !== info.mtimeMs ||
     !freshParent || pathKey(freshParent) !== pathKey(parent)) return { verdict: "keep", reason: "changed" };
   if (ageDays < matched.minAgeDays) return { verdict: "suggest", rule: matched.id, reason: "too-recent" };
+  const work = await checkoutsInside(abs, context, matched.ownClones);
+  if (work.length) return { verdict: "keep", rule: matched.id, reason: "git-checkout", blockers: work };
   return { verdict: "auto", rule: matched.id };
 }
 
@@ -395,6 +427,10 @@ export async function removeCacheEntry(target: string, context: CacheContext, ow
   const decision = await cacheDecision(target, context);
   const approvedRecent = ownerApproved && decision.verdict === "suggest" && decision.reason === "too-recent";
   if (decision.verdict !== "auto" && !approvedRecent) return { removed: false, decision };
+  if (approvedRecent) {
+    const work = await checkoutsInside(target, context, (context.rules ?? cacheRules()).find(rule => rule.id === decision.rule)?.ownClones);
+    if (work.length) return { removed: false, decision: { verdict: "keep", rule: decision.rule, reason: "git-checkout", blockers: work } };
+  }
   if (!await removePath(target)) return { removed: false, decision: { verdict: "keep", reason: "in-use" } };
   return { removed: true, decision };
 }
@@ -444,7 +480,12 @@ export async function deletionDecision(target: string, context: DeletionContext)
 
   const cache = await cacheDecision(target, context);
   if (cache.verdict === "auto") return { allowed: true, rule: cache.rule };
-  if (cache.verdict === "suggest" && cache.rule) return { allowed: true, rule: cache.rule }; // only too recent; the owner asked
+  const heldWork = async (ownClones?: string[]): Promise<PathDecision | undefined> => {
+    const work = await checkoutsInside(abs, context, ownClones);
+    return work.length ? { allowed: false, reason: "It holds a git checkout with work that is nowhere else, or that could not be checked.", blockers: work } : undefined;
+  };
+  if (cache.verdict === "suggest" && cache.rule) // only too recent; the owner asked
+    return await heldWork((context.rules ?? cacheRules()).find(rule => rule.id === cache.rule)?.ownClones) ?? { allowed: true, rule: cache.rule };
   if (cache.verdict === "keep" && cache.reason !== "protected-path")
     return { allowed: false, reason: cache.blockers?.length ? plainReason(cache.blockers) : "Phren won't remove it.", ...(cache.blockers ? { blockers: cache.blockers } : {}) };
   if (cache.verdict === "keep") return { allowed: false, reason: "It is under a folder Phren never touches." };
@@ -454,7 +495,7 @@ export async function deletionDecision(target: string, context: DeletionContext)
     if (info.uid !== (context.uid ?? process.getuid?.() ?? info.uid)) return { allowed: false, reason: "Another user owns it." };
     if ((context.now ?? Date.now()) - info.mtimeMs < TMP_MIN_AGE_MS) return { allowed: false, reason: "It was changed in the last day." };
     if (info.isDirectory() && await exists(path.join(abs, ".git"))) return { allowed: false, reason: "It is a git checkout; remove it as a worktree." };
-    return await inUse(abs) ?? { allowed: true, rule: "tmp" };
+    return await inUse(abs) ?? await heldWork() ?? { allowed: true, rule: "tmp" };
   }
   return { allowed: false, reason: "Phren only deletes caches, scratch folders and node_modules." };
 }
