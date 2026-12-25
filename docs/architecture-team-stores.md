@@ -5,7 +5,7 @@
 | Phase | Status | Notes |
 |-------|--------|-------|
 | Phase 1: Store Registry + Read Path | COMPLETE | Store registry, store-qualified IDs, multi-store search, per-store sync, `store_list` MCP tool, CLI `store add/list/remove/sync` |
-| Phase 2: Explicit Team Writes | 90% complete | Journal append format, write routing, per-store git sync, provenance. Missing: `phren promote` CLI command |
+| Phase 2: Explicit Team Writes | 90% complete | Journal append format, write routing, per-store git sync, provenance. `phren promote` copies one matching finding. |
 | Phase 3: Team Features | 40% | Design documented below. Consolidation not yet store-aware. Cross-store skills and advisory dedup not started |
 
 Incorporates feedback from GPT-5.4 architectural review.
@@ -165,7 +165,7 @@ description: "Forge platform team knowledge"
 default_role: team
 ```
 
-When `phren store add --remote <url>` clones, it reads this file to populate the registry entry.
+When `phren store add <name> --remote <url>` clones, it reads this file to populate the registry entry.
 
 ## Phase 2: Explicit Team Writes
 
@@ -173,7 +173,7 @@ When `phren store add --remote <url>` clones, it reads this file to populate the
 
 ```bash
 # Promote a finding from personal to team store
-phren promote "finding text..." --to forge-team
+phren promote forge "finding text..." --to forge-team
 
 # Add finding directly to team store
 phren finding add forge-team/forge "Always validate JWT expiry..."
@@ -288,7 +288,7 @@ No copying: a team-store project's skills stay in the team store. `phren link` a
 ### Cross-Store Finding Dedup
 
 - **Never dedupe on write** — show both with store provenance
-- **Explicit promote** — `phren promote "finding" --to team-store` moves a personal finding to team
+- **Explicit promote** — `phren promote <project> "finding" --to team-store` copies a personal finding to team
 - **Advisory at search time** — flag near-duplicates across stores in search results
 
 ### RBAC Reality Check

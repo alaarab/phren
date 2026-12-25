@@ -21,13 +21,15 @@ Fresh stores enable memory only. Enable what you need: [modules](docs/modules.md
 
 ## Install
 
+Use Node.js 22.19 or newer and Git. From your project directory, run
+
 ```bash
 npx @phren/cli init
 ```
 
-One command. Sets up `~/.phren`, wires up MCP for your tools, installs hooks. Next time you open a project, context starts flowing automatically. On a new machine? Re-run init and you're back in sync.
+This creates `~/.phren` and configures MCP and hooks. Run `phren verify` to check the setup. If your shell cannot find `phren`, use `npx @phren/cli verify` or add `~/.local/bin` to your PATH. On a new machine, [connect your existing store](https://alaarab.github.io/phren/docs.html#gs-syncing) before running init.
 
-Periodic remote checks are off by default. Enable them with `phren config pull-interval 60` to check shared Git stores every minute while an MCP server is running. Clients sharing a store coordinate one check; only changed remote refs trigger a fetch, and automatic updates are fast-forward only. Use `phren config pull-interval 600` for ten minutes, or `phren config pull-interval off` to disable periodic checks. See [Git sync](https://alaarab.github.io/phren/docs.html#syncing) for details.
+Periodic remote checks are off by default. Enable them with `phren config pull-interval 60` to check shared Git stores every minute while an MCP server is running. Clients sharing a store coordinate one check; only changed remote refs trigger a fetch, and automatic updates are fast-forward only. Use `phren config pull-interval 600` for ten minutes, or `phren config pull-interval off` to disable periodic checks. See [Git sync](https://alaarab.github.io/phren/docs.html#gs-syncing) for details.
 
 ---
 
@@ -45,7 +47,7 @@ Periodic remote checks are off by default. Enable them with `phren config pull-i
 - Findings link to fragments (named concepts like "auth" or "build") that connect knowledge across projects
 
 **Sessions:**
-- Mark boundaries with `session_start` / `session_end`
+- Mark boundaries with the MCP tool `session` (actions `start` and `end`), or `session_start` and `session_end` in the full profile
 - Next session sees your prior summary, recent findings, and where you left off
 - Checkpoints track edited files and failing tests so you can resume exactly where you stopped
 
@@ -149,15 +151,15 @@ One conversation reads the project's issues and sends independent briefs to enro
 
 ## CLI quick reference
 
-`phren` has 75 registered commands: 56 you will use (setup, projects, core, skills, hooks, config, maintain, stores, team) and 19 internal ones that hooks and background jobs call. `phren --help` prints the cheat sheet; `phren help <command>` the details.
+`phren --help` shows common commands. Use `phren help all` for the commands enabled in this store and `phren help <command>` for details.
 
 ```bash
 phren                                   Interactive memory shell
 phren search <query>                    Full-text search with FTS5
 phren add-finding <project> "insight"
-phren note add <project> "daily note"  Add a lightweight daily note
+phren note add <project> "daily note"   Add a lightweight daily note
 phren issue list --project <project>    List the project's forge issues (see docs/issues.md)
-phren session_start <project>           Start a session
+phren session-context                   Show current session state
 phren store list                        List personal + team stores
 phren team init <name> --remote <url>
 phren team join <url>                   Join a team store
@@ -165,7 +167,7 @@ phren shell --view findings --here      Open the shell on this project's finding
 phren shell --view graph                Walk the knowledge graph in the terminal
 phren web-ui [--port 3499]              Launch the web UI (3D graph, dashboard)
 phren export vault <dir>                Generate a linked Obsidian vault
-phren doctor                            Health check & auto-fix
+phren doctor                            Check health (use --fix to repair)
 ```
 
 See full CLI docs at [alaarab.github.io/phren](https://alaarab.github.io/phren/).
@@ -203,7 +205,7 @@ All use the same phren store. No vendor lock-in.
 
 | Package | Description |
 |---------|-------------|
-| [`@phren/cli`](packages/cli) | CLI, MCP server, data layer (77 commands; 10 MCP tools by default, 93 implementation tools gated by enabled modules; FTS5, hooks), the interactive shell and terminal graph, the web UI |
+| [`@phren/cli`](packages/cli) | CLI, MCP server, data layer (FTS5, hooks and module-specific MCP tools), the interactive shell and terminal graph, the web UI |
 | [`phren-vscode`](packages/vscode) | VS Code extension (sidebar, graph, onboarding) |
 | [`integrations/herdr`](integrations/herdr) | Herdr plugin: keybinding → `phren shell --here` in a pane |
 | [`integrations/omarchy`](integrations/omarchy) | Omarchy plugin: bar widget + app launcher entries for the shell and web viewer |

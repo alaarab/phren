@@ -6,7 +6,7 @@ Quick start:
   This creates ~/.phren, registers MCP for detected agents, sets up lifecycle hooks, and registers your machine.
   Open a prompt in your project directory. Context injection starts immediately.
 
-MCP Tools (82 across 18 catalog modules):
+MCP tools (availability depends on the enabled modules and profile):
 
   Search and browse:
     search_knowledge(query, type?, limit?, project?, tag?, since?, status?, include_history?, synthesize?) - FTS5 search with synonym expansion, filterable by tag/date/lifecycle
@@ -158,7 +158,7 @@ CLI Commands:
     phren projects configure <name> [--ownership <mode>] [--hooks on|off] - update settings
     phren projects remove <name>          - remove project
     phren projects export <name>          - export project as JSON
-    phren projects import <data>          - import project from JSON
+    phren projects import <file>          - import project from JSON
     phren projects archive <name>         - archive project
     phren projects unarchive <name>       - restore archived project
 
@@ -167,7 +167,7 @@ CLI Commands:
     phren config workflow get|set ...     - approval workflow settings
     phren config access get|set ...       - role-based permissions
     phren config index get|set ...        - indexer include/exclude globs
-    phren config synonyms [list|add|remove] - manage learned synonyms
+    phren config synonyms <list|add|remove> <project> [term] [synonyms] - manage learned synonyms
     phren config project-ownership [mode] - default ownership for new projects
     phren config telemetry [on|off]       - opt-in usage telemetry
     phren config machines                 - registered machines
@@ -204,7 +204,7 @@ CLI Commands:
     phren store list                      - list registered stores
     phren store add <name> --remote <url> - add a team store
     phren store remove <name>             - remove a store (local only)
-    phren store sync                      - pull all stores
+    phren store sync                      - pull and push stores
 
   Modes:
     phren mcp-mode on|off|status          - toggle MCP integration
