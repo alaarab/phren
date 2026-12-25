@@ -128,7 +128,7 @@ CLI Commands:
     phren skills list [--project <name>]  - list installed skills
     phren skills show <name>              - show skill content
     phren skills edit <name>              - edit skill in $EDITOR
-    phren skills add <project> <path>     - link/copy skill into project
+    phren skills add <project> <path>     - copy skill into project
     phren skills enable <project|global> <name>  - enable disabled skill
     phren skills disable <project|global> <name> - disable skill
     phren skills remove <project> <name>  - remove project skill

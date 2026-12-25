@@ -159,7 +159,7 @@ const ISSUE_SUBCOMMANDS: Subcommand[] = [
 
 const SKILLS_SUBCOMMANDS: Subcommand[] = [
   { name: "list", usage: "phren skills list", summary: "List installed skills" },
-  { name: "add", usage: "phren skills add <project> <path>", summary: "Link a skill into a project" },
+  { name: "add", usage: "phren skills add <project> <path>", summary: "Copy a skill into a project" },
   { name: "show", usage: "phren skills show <name>", summary: "Show skill content" },
   { name: "resolve", usage: "phren skills resolve <project|global>", summary: "Print resolved skill manifest" },
   { name: "doctor", usage: "phren skills doctor <project|global>", summary: "Diagnose skill visibility" },

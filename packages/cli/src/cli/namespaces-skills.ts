@@ -8,7 +8,6 @@ import {
   hookConfigPath,
 } from "../shared.js";
 import { isValidProjectName, errorMessage, getOptionValue, safeProjectPath } from "../utils.js";
-import { logger } from "../logger.js";
 import { statFileOrDirectory } from "../phren-paths.js";
 import { readInstallPreferences, updateInstallPreferences, writeInstallPreferences, type InstallPreferences } from "../init/preferences.js";
 import { buildSkillManifest, findLocalSkill, findSkill, getAllSkills, skillMirrorPath } from "../skill/registry.js";
@@ -237,14 +236,10 @@ export function handleSkillsNamespace(args: string[], profile: string) {
       process.exit(1);
     }
 
-    try {
-      fs.symlinkSync(source, dest);
-      console.log(`Linked skill ${fileName} into ${project}.`);
-    } catch (err: unknown) {
-      if ((process.env.PHREN_DEBUG)) logger.debug("cli-namespaces", `skill add symlinkFailed: ${errorMessage(err)}`);
-      fs.copyFileSync(source, dest, fs.constants.COPYFILE_EXCL);
-      console.log(`Copied skill ${fileName} into ${project}.`);
-    }
+    // The registry deliberately skips symlinks. Keep a portable copy in the
+    // store so the skill can be read, edited and synced on other machines.
+    fs.copyFileSync(source, dest, fs.constants.COPYFILE_EXCL);
+    console.log(`Copied skill ${fileName} into ${project}.`);
     return;
   }
 
