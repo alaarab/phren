@@ -84,6 +84,7 @@ function harness(options: { found?: boolean; capabilities?: Json } = {}) {
     approval: vi.fn(() => undefined),
     servedQuestion: vi.fn(() => undefined),
     passwordPrompt: vi.fn(() => false),
+    promptId: vi.fn(() => undefined),
     compacting: vi.fn(() => false),
     terminalPrompt: vi.fn(() => undefined),
     syncTerminalDialog: vi.fn(async () => undefined),

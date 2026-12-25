@@ -1952,6 +1952,37 @@ schedules:
       } finally { socket.terminate(); }
     });
 
+    it("types a password or a key only into the prompt whose id the phone sends", async () => {
+      agentStatus = "blocked";
+      paneLines = "This command will run with elevated privileges.\nPassword:";
+      const socket = new WebSocket(`ws+unix:${root}/bridge/hook.sock:/v1/status?${new URLSearchParams(target)}`);
+      const frames: any[] = []; socket.on("message", data => frames.push(JSON.parse(data.toString())));
+      const id = () => frames.at(-1)?.agentStatus?.promptId;
+      const sent = () => commands.filter(c => c.method === "agent.send_keys").map(c => c.params.keys);
+      try {
+        await once(socket, "open");
+        await waitFor(() => frames.at(-1)?.agentStatus?.passwordPrompt === true && !!id(), 5_000);
+        const first = id();
+        expect(frames.at(-1).agentStatus.capabilities.promptIds).toBe(true);
+        // Another prompt took its place after the last frame.
+        paneLines = "This command will run with elevated privileges.\nPassword:\nPassword for the archive:";
+        const late = await api("/v1/secret", { target, text: "sample", promptId: first });
+        expect(late).toMatchObject({ status: 409, data: { code: "prompt-changed" } });
+        paneLines = "Allow the tool to run?\n› 1. Yes\n  2. No\n";
+        expect(await api("/v1/keys", { target, keys: ["1"], promptId: first })).toMatchObject({ status: 409, data: { code: "prompt-changed" } });
+        expect(sent()).toEqual([]);
+        // The one on screen is answered once under its id; a second tap is refused.
+        paneLines = "This command will run with elevated privileges.\nPassword:\nPassword for the archive:";
+        await waitFor(() => frames.at(-1)?.agentStatus?.passwordPrompt === true && !!id() && id() !== first, 5_000);
+        const second = id();
+        expect((await api("/v1/secret", { target, text: "sample", promptId: second })).status).toBe(200);
+        expect(sent()).toEqual([[..."sample"], ["enter"]]);
+        expect(await api("/v1/secret", { target, text: "sample", promptId: second })).toMatchObject({ status: 409, data: { code: "prompt-changed" } });
+        // An older phone sends no id and works as before.
+        expect((await api("/v1/secret", { target, text: "sample" })).status).toBe(200);
+      } finally { socket.terminate(); }
+    }, 20_000);
+
     it("lists the models a computer's agents offer", async () => {
       expect((await api("/v1/models?source=codex")).data).toEqual({ models: [] });
       const claude = await api("/v1/models?source=claude");

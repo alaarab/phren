@@ -5,6 +5,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- Every prompt a session shows (approval, question, dialog, password) has its own id, `agentStatus.promptId`. An answer from the phone that names it is refused when another prompt has taken its place, and nothing is typed. Older apps work as before.
+
+### Fixed
+
+- Claude setup dialogs now show as blocked even when the terminal reports idle. Hand-offs wait and phone messages are refused until the dialog closes.
+
 ## [0.4.9] - 2026-12-24
 
 ### Changed

@@ -73,7 +73,7 @@ import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
-import { availablePaneEvidence, childActivity, effectivePaneEvidence } from "./session-evidence.js";
+import { availablePaneEvidence, childActivity, effectivePaneEvidence, overviewDialog } from "./session-evidence.js";
 import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
 import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
 import { readTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
@@ -243,7 +243,7 @@ async function chatRepositories(target: Target, pane: Json) {
   return recentFileRepositories(await observedChatFolders(target, pane));
 }
 
-export const capabilities = { browsers: true, browserHost: true, browserTasks: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, uploadParts: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
+export const capabilities = { browsers: true, browserHost: true, browserTasks: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, promptIds: true, uploadParts: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
   files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveFresh: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
 
@@ -318,11 +318,11 @@ export function selectedServer(url: URL): string {
  * `session.snapshot`. `GET /v1/workspaces` passes a fresh snapshot; the
  * `/v1/overview` stream passes the shared one it already holds.
  */
-export type WorkspacesReader = (server: string, s: Json, watchApprovals: boolean, live?: () => boolean) => Promise<Json>;
+export type WorkspacesReader = (server: string, s: Json, watchApprovals: boolean, live?: () => boolean, dialogs?: "refresh" | "cached") => Promise<Json>;
 
 export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "agentHooks" | "journal" | "tabActivity" | "contextUsage" | "turnQueue">): WorkspacesReader {
   const { modules, info, agentHooks, journal, tabActivity, contextUsage } = ctx;
-  return async (server, s, watchApprovals, live) => {
+  return async (server, s, watchApprovals, live, dialogs = "refresh") => {
     const { generation, stamps: lastChanged } = await tabActivity.observe(server, s);
     if (watchApprovals && (live?.() ?? true)) agentHooks.overview.renew(server);
     const context = await contextUsage.read(server, s);
@@ -362,6 +362,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       const agents = agentsByTab.get(JSON.stringify([group.id, tab.id])) ?? [];
       tab.queuedPrompts = agents.reduce((count, pane) => count + (ctx.turnQueue?.count(server, String(pane.pane_id)) ?? 0), 0);
       if (agents.length !== 1) continue;
+      if (dialogs === "refresh" && (live?.() ?? true) && overviewDialog(server, agents[0])) tab.agentStatus = "blocked";
       const chat = chatStates.get(agents[0]);
       tab.browserWatch = chat?.browserWatch ?? "unknown";
       if (chat?.starting === true) tab.starting = true;
@@ -398,7 +399,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       if (phase) turnPhases.set(tab, phase);
       if (pane && typeof session === "string") {
         const available = availablePaneEvidence(server, pane, session, record, agentHooks);
-        if (available.held || ["blocked", "waiting"].includes(String(available.paneStatus)) || phase?.phase === "working") {
+        if (available.held || available.dialog || ["blocked", "waiting"].includes(String(available.paneStatus)) || phase?.phase === "working") {
           const status = resolveEffectiveStatus(available);
           if (status) tab.agentStatus = status;
         }
@@ -794,7 +795,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             let currentAccount: string | undefined;
             if (session) {
               const server = selectedServer(url);
-              const rows = objects((await readWorkspaces(server, await snapshot(server), false)).groups).flatMap(group => objects(group.children));
+              const rows = objects((await readWorkspaces(server, await snapshot(server), false, undefined, "cached")).groups).flatMap(group => objects(group.children));
               const current = rows.find(row => object(row.target).session === session && row.agent === "claude");
               if (current) currentAccount = String(object(current.account).id ?? "default");
             }

@@ -1,3 +1,5 @@
+import { idleDialog } from "./pane-status.js";
+import { terminalProvider } from "./terminal.js";
 import { liveWorkers, type LiveWorker } from "./live-workers.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import type { CodexQuestions } from "./questions.js";
@@ -39,11 +41,18 @@ async function bounded<T>(work: Promise<T>, ms = 100): Promise<T | undefined> {
   finally { clearTimeout(timer); }
 }
 
+/** Only an overview request starts a probe. Even a stuck provider cannot
+ * hold up a response or keep the observation alive past its deadline. */
+export function overviewDialog(server: string, pane: Json): boolean {
+  return idleDialog(server, pane, async () => bounded(terminalProvider().readScreen(server, String(pane.pane_id),
+    { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 2_000 }), 2_000));
+}
+
 /** Evidence already in memory must not wait on children, transcripts or dialogs. */
 export function availablePaneEvidence(server: string, pane: Json, session: string, record?: TurnRecord, hooks?: AgentHooks): EffectiveStatusInput {
   const target: Target = { server, pane: String(pane.pane_id), workspace: String(pane.workspace_id), tab: String(pane.tab_id), source: pane.agent as Provider, session };
   const held = !!(hooks?.approval?.(target) || hooks?.servedQuestion?.(target));
-  return { paneStatus: pane.agent_status, record, held, dialog: !!hooks?.confirmedTerminalDialog?.(target) };
+  return { paneStatus: pane.agent_status, record, held, dialog: idleDialog(server, pane) || !!hooks?.confirmedTerminalDialog?.(target) };
 }
 
 const finalReads = new Map<string, ReturnType<typeof readFinalTurn>>();

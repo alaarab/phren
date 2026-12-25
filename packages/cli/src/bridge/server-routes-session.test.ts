@@ -3,6 +3,7 @@ import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetPaneStatus } from "./pane-status.js";
 import { TurnQueue } from "./turn-queue.js";
 import { object, objects, type Json, type Target } from "./protocol.js";
 import { setTerminalProvider, terminalProvider } from "./terminal.js";
@@ -61,6 +62,39 @@ const turn = (pane: string, terminal: string, events: Array<[string, Partial<Par
   events.reduce((previous, [event, extra]) => previous.then(() => noteTurn("default", pane, { event, input: "owner", terminal, source: "claude", session: sessions[pane], ...extra }).then(() => undefined)), Promise.resolve());
 
 describe("session rows on a computer with background work and dispatched workers", () => {
+  it("shares a background dialog read across overviews and restores idle after dismissal", async () => {
+    resetPaneStatus();
+    const snapshot = structuredClone(recorded);
+    const id = "w13:p2", pane = objects(snapshot.panes).find(row => row.pane_id === id)!;
+    pane.agent_status = "idle";
+    objects(snapshot.tabs).find(tab => tab.tab_id === pane.tab_id)!.agent_status = "idle";
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    let finish!: (screen: string) => void;
+    const pending = new Promise<string>(resolve => { finish = resolve; });
+    const screen = vi.fn(async () => pending);
+    const restore = setTerminalProvider({ ...terminalProvider(), readScreen: async (_, key) => key === id ? screen() : "" });
+    const status = async () => tabOf(await read(snapshot), id, snapshot).agentStatus;
+    const deadline = setTimeout(() => finish("timeout"), 1_500);
+    try {
+      await effectiveStatusRows("default", snapshot);
+      expect(screen).not.toHaveBeenCalled();
+      expect(await Promise.all([status(), status()])).toEqual(["idle", "idle"]);
+      expect(screen).toHaveBeenCalledTimes(1);
+      finish("Setup\nEsc to close");
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(await status()).toBe("blocked");
+      now += 29_999;
+      expect(await status()).toBe("blocked");
+      expect(screen).toHaveBeenCalledTimes(1);
+      screen.mockResolvedValue("────\n❯ \n────");
+      now++;
+      await status();
+      expect(await status()).toBe("idle");
+      expect(screen).toHaveBeenCalledTimes(2);
+    } finally { clearTimeout(deadline); finish(""); restore(); resetPaneStatus(); }
+  });
+
   it("shows an idle tab whose Stop left background tasks as working, and names a dispatched worker by its label", async () => {
     const snapshot = structuredClone(recorded);
     const panes = objects(snapshot.panes);

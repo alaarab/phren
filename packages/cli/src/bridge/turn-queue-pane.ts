@@ -27,6 +27,6 @@ export function turnQueuePaneReader(agentHooks: Pick<AgentHooks, "approval" | "t
     return { terminal: String(pane.terminal_id), source: String(pane.agent), session, record,
       background: liveWork(record, final, runningChildAgents(children).length) ?? 0,
       held: guards.held!() || screenDialog(target.source, screen),
-      ready: await takesPrompt(target.server, pane, session, guards) };
+      ready: await takesPrompt(target.server, pane, session, { ...guards, screen: async () => screen }) };
   };
 }
