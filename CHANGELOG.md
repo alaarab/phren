@@ -5,6 +5,22 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-25
+
+### Added
+
+- Every "Needs you" row can carry a recommendation and one button that carries it out: send the answer to the agent, allow what it waits for, open a page, or run a command. One tap on the paired phone does it once, for exactly the row it showed, and the row is gone. Only what costs money, deletes something or cannot be undone asks once more. A row closed by mistake can be put back. (`capabilities.inboxActions`; the phone app shows the buttons in a later version.)
+
+### Changed
+
+- `phren owner-inbox add` and the `owner_inbox` tool need a recommendation and an action (`--recommend`, `--action reply|open|run`, `--label`).
+- Notices about swap, load, memory and a filling disk stay on the computer's page and in the conductor's hourly check. Only a disk with less than 5 GB free becomes a "Needs you" row and a push, once and in plain words. Open rows of the other kinds close by themselves.
+
+### Fixed
+
+- A dispatched session keeps the name it was dispatched under after `claude --resume` in another terminal, unless someone renamed it since.
+- A session no longer shows agents "working in background" that finished long ago: the count is the agents working now, the same in the session list and in the agent list. Claude teammates count only while they work, and a background command only while its process runs. Finished agents carry the time they ended.
+
 ## [0.4.10] - 2026-12-25
 
 ### Added

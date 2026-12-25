@@ -71,6 +71,8 @@ export interface OverviewStreamOptions {
   secrets?: { list(): unknown[]; subscribe(listener: (requests: unknown[]) => void): () => void };
   /** Terminal owner actions waiting for the phone (`GET /v1/owner-confirms`), for phones that ask with `confirms=1`. */
   ownerConfirms?: { list(): unknown[]; subscribe(listener: (requests: unknown[]) => void): () => void };
+  /** Inbox rows a tap changed, for phones that ask with `inboxActions=1`. */
+  inboxActions?: { subscribe(listener: (rows: unknown[]) => void): () => void };
   /** This computer's resources (`GET /v1/resources`), for phones that ask. */
   resources?: () => Promise<unknown>;
   snapshot?: (server: string, maxAgeMs: number) => Promise<Json>;
@@ -114,7 +116,7 @@ export function overviewStream(options: OverviewStreamOptions) {
 
   /** Streams one server's overview until the client closes. Returns the
    * tick function, for tests that drive time themselves. */
-  return function stream(client: OverviewClient, server: string, watchApprovals: boolean, withResources = false, typedMux = false, withSudo = false, withSecrets = false, withConfirms = false) {
+  return function stream(client: OverviewClient, server: string, watchApprovals: boolean, withResources = false, typedMux = false, withSudo = false, withSecrets = false, withConfirms = false, withInbox = false) {
     let closed = false, busy = false, resourcesPending = false, first = true, overviewSent = false;
     const deadlineTimers = new Set<NodeJS.Timeout>();
     // Subscribed at once, so the phone counts as able to answer while the first overview builds.
@@ -124,6 +126,8 @@ export function overviewStream(options: OverviewStreamOptions) {
       ? options.secrets.subscribe(requests => { if (!closed && overviewSent) send(client, { type: "secrets", requests }); }) : undefined;
     const unsubscribeConfirms = withConfirms && options.ownerConfirms
       ? options.ownerConfirms.subscribe(requests => { if (!closed && overviewSent) send(client, { type: "ownerConfirms", requests }); }) : undefined;
+    const unsubscribeInbox = withInbox && options.inboxActions
+      ? options.inboxActions.subscribe(rows => { if (!closed && overviewSent) send(client, { type: "inboxActions", rows }); }) : undefined;
     let snapshotKey = "", builtAt = 0, sentKey = "", sentAt = 0, resourcesAt = -Infinity;
     /** What an open request waiting for an answer needs, once the phone has its first overview. */
     const afterFirst = () => {
@@ -208,7 +212,7 @@ export function overviewStream(options: OverviewStreamOptions) {
       closed = true; clearInterval(timer);
       for (const deadline of deadlineTimers) clearTimeout(deadline);
       deadlineTimers.clear();
-      unsubscribe?.(); unsubscribeSecrets?.(); unsubscribeConfirms?.();
+      unsubscribe?.(); unsubscribeSecrets?.(); unsubscribeConfirms?.(); unsubscribeInbox?.();
     };
     client.once("close", stop);
     client.once("error", stop);

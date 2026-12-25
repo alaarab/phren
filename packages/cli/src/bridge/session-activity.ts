@@ -1,5 +1,6 @@
 import { snapshotForeground } from "./pane-foreground.js";
 import { briefLabel } from "./launch-brief.js";
+import { dispatchedName } from "./session-names.js";
 import { codexStartupStatus, idleClaude, observeIdleDialog, screenDialogState } from "./pane-status.js";
 import { type Json, provider } from "./protocol.js";
 import type { FinalTurn } from "./schedule-watch.js";
@@ -130,20 +131,31 @@ export async function takesHandOff(server: string, pane: Json, session: string |
   return screen !== undefined && screenDialogState("claude", screen) === "gone" && !guards.held();
 }
 
+/** The Stop's count without its teammates, which Claude lists as running until
+ * they are shut down: eighteen that had finished days before kept a lead at
+ * "18 working in background". The child tree counts the ones that work. */
+function stopCount(record: TurnRecord | undefined): number | undefined {
+  const count = record?.stop?.background;
+  return count === undefined ? undefined : Math.max(0, count - (record?.stop?.tasks?.teammates ?? 0));
+}
+
 /** The background shells and monitors a turn still awaits, from its transcript
  * final turn. A recorded ended turn bounds `FinalTurn.awaited` by the Stop's
  * count less the tasks that finished since, and by the 2-hour cap; a Stop that
  * named no count leaves the transcript's own awaited shells, and a Stop the
  * Hook never saw falls back to them too. Undefined once none is awaited. A log
  * tail, a watcher or a shell left from an earlier exchange is not awaited, so
- * it never holds a turn open. */
-export function awaitedShells(record: TurnRecord | undefined, final: FinalTurn | undefined, now = Date.now()): number | undefined {
+ * it never holds a turn open. `commands`, when it was read, is how many of the
+ * Stop's commands still have a process (background-commands.ts): one that died
+ * without a closing line in the transcript is not awaited. */
+export function awaitedShells(record: TurnRecord | undefined, final: FinalTurn | undefined, now = Date.now(), commands?: number): number | undefined {
   const phase = record ? turnPhase(record) : undefined;
   if (phase?.phase === "ended") {
     if (!(now - Date.parse(phase.at) < BACKGROUND_STALE_MS)) return undefined;
-    const recorded = backgroundLeft(phase.background, phase.at, final?.finishedTasks);
+    const recorded = backgroundLeft(stopCount(record), phase.at, final?.finishedTasks);
     const shells = phase.background !== undefined ? recorded : final?.awaited ?? 0;
-    return shells && final?.awaited ? Math.min(shells, final.awaited) : undefined;
+    const alive = commands === undefined ? Infinity : commands + (record?.stop?.tasks?.other ?? 0);
+    return shells && final?.awaited ? Math.min(shells, final.awaited, alive) || undefined : undefined;
   }
   return final?.completed ? final.awaited || undefined : undefined;
 }
@@ -152,8 +164,8 @@ export function awaitedShells(record: TurnRecord | undefined, final: FinalTurn |
  * monitors plus the running children (sub-agents, teammates, workflows,
  * fan-out jobs) the caller counted. Leftover shells are awaited by neither, so
  * they do not hold a session or a dispatched worker open. */
-export function liveWork(record: TurnRecord | undefined, final: FinalTurn | undefined, runningChildren = 0, now = Date.now()): number | undefined {
-  const total = (awaitedShells(record, final, now) ?? 0) + runningChildren;
+export function liveWork(record: TurnRecord | undefined, final: FinalTurn | undefined, runningChildren = 0, now = Date.now(), commands?: number): number | undefined {
+  const total = (awaitedShells(record, final, now, commands) ?? 0) + runningChildren;
   return total || undefined;
 }
 
@@ -201,7 +213,10 @@ export interface EffectiveStatusInput {
   record?: TurnRecord;
   /** The transcript's final turn, when the caller already read it. */
   final?: FinalTurn;
+  /** Children the turn still waits on: the running ones and those queued for a worker slot. */
   runningChildren?: number;
+  /** The Stop's background commands that still have a process, when that was read. */
+  commands?: number;
   /** Child discovery has not answered (still running, timed out or failed). */
   childrenPending?: boolean;
   /** A real held approval or question the Hook serves. */
@@ -240,7 +255,7 @@ export function resolveEffectiveStatus(input: EffectiveStatusInput): string | un
   if (input.record?.source === "codex" && phase?.phase !== "ended" && currentCompletion(input.record, input.final))
     return input.runningChildren ? "working" : "done";
   if (phase?.phase === "working") return "working";
-  const background = liveWork(input.record, input.final, input.runningChildren ?? 0, input.now);
+  const background = liveWork(input.record, input.final, input.runningChildren ?? 0, input.now, input.commands);
   if (background) return "working";
   if (provisionalWork(input)) return "working";
   if (phase?.phase === "ended") {
@@ -252,7 +267,7 @@ export function resolveEffectiveStatus(input: EffectiveStatusInput): string | un
 /** The Stop's own running count, standing in for children until discovery answers. */
 export function provisionalWork(input: EffectiveStatusInput): number | undefined {
   const phase = input.record ? turnPhase(input.record) : undefined;
-  return input.childrenPending && phase?.phase === "ended" ? runningTasks(input.record, input.final, input.now) || undefined : undefined;
+  return input.childrenPending && phase?.phase === "ended" ? runningTasks(input.record, input.final, input.now, input.commands) || undefined : undefined;
 }
 
 /** Every background task the finished turn left running, awaited or not, less
@@ -260,11 +275,14 @@ export function provisionalWork(input: EffectiveStatusInput): number | undefined
  * tasks finished since, else the transcript's own count, and nothing once the
  * Stop is BACKGROUND_STALE_MS old. A turn whose reply says it waits on such a
  * task is still working, and a pane running one is not closed. */
-export function runningTasks(record: TurnRecord | undefined, final: FinalTurn | undefined, now = Date.now()): number {
+export function runningTasks(record: TurnRecord | undefined, final: FinalTurn | undefined, now = Date.now(), commands?: number): number {
   const phase = record ? turnPhase(record) : undefined, endless = final?.endless ?? 0;
   if (phase?.phase === "ended" && phase.background !== undefined) {
     if (!(now - Date.parse(phase.at) < BACKGROUND_STALE_MS)) return 0;
-    return Math.max(0, backgroundLeft(phase.background, phase.at, final?.finishedTasks) - endless);
+    const dead = commands === undefined ? 0 : Math.max(0, (record?.stop?.tasks?.commands?.length ?? 0) - commands);
+    // A finish the transcript shows and a process that is gone are often the same task.
+    const count = stopCount(record) ?? 0;
+    return Math.max(0, Math.min(backgroundLeft(count, phase.at, final?.finishedTasks), count - dead) - endless);
   }
   if (phase?.phase === "ended" && !(now - Date.parse(phase.at) < BACKGROUND_STALE_MS)) return 0;
   return final?.completed ? Math.max(0, (final.background ?? 0) - endless) : 0;
@@ -360,7 +378,8 @@ export function isBriefTitle(title: string): boolean {
  * The name a session is shown under, first that applies:
  * 1. the agent pane's own label, when meaningful (a rename from the phone or
  *    from Herdr or tmux itself; a pane has none until someone sets one);
- * 2. the dispatch label its dispatcher gave it;
+ * 2. the dispatch label its dispatcher gave it, also after the conversation was
+ *    resumed in another terminal (there a later `/rename` in Claude wins);
  * 3. for a dispatch with no stored label (sent before labels were kept), the
  *    tab label, else the workspace label, when meaningful;
  * 4. the harness's own title, unless it is brief boilerplate, which is
@@ -382,7 +401,11 @@ export function sessionTitle(input: { dispatched: boolean; paneLabel?: unknown; 
 }
 
 /** `sessionTitle` for a pane, given its own turn record (the guarded one from `paneRecord`). */
-export async function recordTitle(record: TurnRecord | undefined, input: { paneLabel?: unknown; harnessTitle?: unknown; tabLabel?: unknown; workspaceLabel?: unknown; fallbackLabel?: unknown }): Promise<string | undefined> {
-  const dispatch = record?.dispatch;
-  return sessionTitle({ ...input, dispatched: !!dispatch, dispatchLabel: dispatch ? await briefLabel(dispatch) : undefined });
+export async function recordTitle(record: TurnRecord | undefined, input: { paneLabel?: unknown; harnessTitle?: unknown; tabLabel?: unknown; workspaceLabel?: unknown; fallbackLabel?: unknown;
+  /** Which conversation the pane shows: a dispatched worker resumed in another terminal has no dispatch in its record. */
+  source?: unknown; session?: unknown }): Promise<string | undefined> {
+  const dispatch = record?.dispatch, source = record?.source ?? input.source, session = record?.session ?? input.session;
+  const label = dispatch ? await briefLabel(dispatch)
+    : typeof source === "string" && typeof session === "string" ? await dispatchedName(source, session) : undefined;
+  return sessionTitle({ ...input, dispatched: !!dispatch, dispatchLabel: label });
 }

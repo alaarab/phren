@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { recoverCodexEnd, BACKGROUND_STALE_MS, isBriefTitle, liveBackground, markBackground, meaningfulLabel, ownRecord, plainTitle, provisionalWork, recordedBackground, replyExcerpt, resolveEffectiveStatus, sessionTitle, takesPrompt } from "./session-activity.js";
+import { awaitedShells, liveWork, runningTasks, recoverCodexEnd, BACKGROUND_STALE_MS, isBriefTitle, liveBackground, markBackground, meaningfulLabel, ownRecord, plainTitle, provisionalWork, recordedBackground, replyExcerpt, resolveEffectiveStatus, sessionTitle, takesPrompt } from "./session-activity.js";
 import { nextTurn, noteTurn, type TurnRecord } from "./turn-records.js";
 
 const session = "00000001-1111-4111-8111-111111111111";
@@ -95,6 +95,42 @@ describe("background work keeps a session working", () => {
     const agentsOnly: Record<string, unknown> = { agentStatus: "done" };
     markBackground(agentsOnly, undefined); markBackground(agentsOnly, 0 + 1);
     expect(agentsOnly).toEqual({ agentStatus: "working", backgroundTasks: 1 });
+  });
+
+  describe("from a Stop that names what each task is", () => {
+    const stopped = (tasks: { id: string; running: boolean; kind: string }[]) => {
+      let value = nextTurn(undefined, { event: "UserPromptSubmit", input: "owner", terminal: "term_a", source: "claude", session })!;
+      value = nextTurn(value, { event: "Stop", terminal: "term_a", source: "claude", session, background: tasks.filter(task => task.running).length, backgroundTasks: tasks })!;
+      return value;
+    };
+    const many = (count: number, kind: string) => Array.from({ length: count }, (_, i) => ({ id: `${kind}-${i}`, running: true, kind }));
+
+    it("never counts teammates by the Stop: Claude lists them as running days after they finished", () => {
+      const value = stopped(many(18, "teammate"));
+      expect(value.stop!.tasks).toMatchObject({ commands: [], teammates: 18 });
+      expect(runningTasks(value, { completed: true })).toBe(0);
+      expect(provisionalWork({ paneStatus: "idle", record: value, final: { completed: true }, childrenPending: true })).toBeUndefined();
+      // Whether the child tree was read in time makes no difference to the row.
+      expect(resolveEffectiveStatus({ paneStatus: "idle", record: value, final: { completed: true }, childrenPending: true }))
+        .toBe(resolveEffectiveStatus({ paneStatus: "idle", record: value, final: { completed: true }, childrenPending: false, runningChildren: 0 }));
+      // One that works is in the child tree, and counts from there.
+      expect(liveWork(value, { completed: true }, 1)).toBe(1);
+    });
+
+    it("drops a command whose process is gone, and keeps one that runs", () => {
+      const value = stopped(many(2, "command")), final = { completed: true, awaited: 2 };
+      expect(awaitedShells(value, final)).toBe(2); // Nobody could look: the Stop is believed.
+      expect(awaitedShells(value, final, undefined, 1)).toBe(1);
+      expect(awaitedShells(value, final, undefined, 0)).toBeUndefined();
+      expect(runningTasks(value, final, undefined, 1)).toBe(1);
+      expect(resolveEffectiveStatus({ paneStatus: "idle", record: value, final, runningChildren: 0, commands: 0 })).toBe("idle");
+      expect(resolveEffectiveStatus({ paneStatus: "idle", record: value, final, runningChildren: 0, commands: 1 })).toBe("working");
+    });
+
+    it("keeps what has no process to look for, such as a socket monitor", () => {
+      const value = stopped([...many(1, "command"), ...many(1, "other")]);
+      expect(awaitedShells(value, { completed: true, awaited: 2 }, undefined, 0)).toBe(1);
+    });
   });
 
   it("trusts a record only for this pane's terminal, agent and conversation", () => {

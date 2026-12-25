@@ -80,6 +80,14 @@ describe("remote ancestry projection", () => {
     ]);
   });
 
+  it("says when a finished lead ended, and nothing for one that runs", async () => {
+    const at = "2026-01-02T03:04:05.000Z";
+    const [ended] = await remoteChildren(parent, [{ ...receipt(), state: "completed", endedAt: at }], new Map());
+    expect(ended).toMatchObject({ state: "completed", finishedAt: at });
+    const [open] = await remoteChildren(parent, [{ ...receipt(), endedAt: at }], new Map());
+    expect(open.finishedAt).toBeUndefined();
+  });
+
   it("keeps an offline and a completed lead visible", async () => {
     const completed = receipt({ id: "20000000-0000-4000-8000-000000000002", state: "completed",
       target: remoteTarget("cccccccc-3333-4333-8333-333333333333") });

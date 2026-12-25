@@ -336,6 +336,14 @@ Refresh the id from the latest overview when the manifest replaces a ticket.
 The top-level `working` count adds running workers to working tabs. The
 lead's `backgroundTasks` already overlaps these rows.
 
+`runningChildren` on a session row, and at the top level of
+`GET /v1/subagents`, is one number: this session's agents working now on this
+computer. Workers queued for a slot, finished agents and Claude teammates that
+idle are not in it, and 0 is sent as 0. Absent means the Hook has not read it
+yet, so keep the last number. Every finished or failed agent in the listing has
+`finishedAt`. `runningCommands` is the number of a Claude session's background
+commands that still have a process, sent once its turn has ended.
+
 ### `account_usage`
 
 List agent usage on this computer and each enrolled computer, merged by
@@ -2582,7 +2590,9 @@ shell left running from an earlier exchange. The shells counted are at most
 the Stop hook's count of Claude background tasks less each task the
 transcript shows finishing after that Stop (a task-notification with a final
 status, including one still queued in an idle session), and none count two
-hours after the Stop, so an old count never keeps a finished session working. `backgroundTasks` is absent on a tab that is working, blocked or waiting
+hours after the Stop, so an old count never keeps a finished session working.
+A command whose process is gone is not counted either, and a teammate only while
+it works: Claude lists one as running until it is shut down. `backgroundTasks` is absent on a tab that is working, blocked or waiting
 on its own turn, and such a tab has no `currentStep`. The Hook's `live_sessions`
 list carries the same field. A tab whose turn ended can carry `waiting`.
 It is `ci` or `queue` when its reply's closing sentence waits on CI or a
@@ -2895,7 +2905,7 @@ With an issue-bound dispatch or an explicit `issue`, `issueLinks: {linked, error
 Full profile or `phren_admin(action:"owner_inbox",...)` in core. `operation` defaults
 to `list`; optional `includeResolved` shows history (manual items, and automatic ones resolved in the last 14 days). `add` requires `title`, with
 optional `project`, stable UUID `id`, `command` (a paste-able shell command,
-at most 20 lines; phren never runs it), `pr` (an HTTPS
+at most 20 lines; phren runs it only when the owner taps a `run` action), `pr` (an HTTPS
 pull or merge request URL, stored normalized), `issue` (the forge issue the item
 carries out, `domain/owner/name#N`, at most 300 characters, for example
 `github.com/alaarab/phren#42`), `key` (a dedupe key) and `blocks` (true only when
@@ -2903,7 +2913,12 @@ work is stopped until the owner acts: the item then counts on the phone's badge,
 alerts and never expires). An item that doesn't block closes itself after 14
 days with no change unless the same add is repeated. An `issue` identifies an
 open item like a PR or `key` does, and a list shows one item per issue with the
-others in `also`.
+others in `also`. Every `add` through the tool or the command also needs
+`recommendation` (one sentence, at most 200 characters) and `suggest`, the
+one-tap action: `{kind:"reply",label,text,session?}`, `{kind:"open",label,url}`
+or `{kind:"run",label,folder?}`, with `confirm:true` for what costs money,
+deletes something or cannot be undone (see [Suggest one action](conductor.md#suggest-one-action)).
+A remote `add` needs `inboxActions` on the destination Hook.
 `resolve` requires `id` and accepts `resolution`, `computer` (the item's
 `inboxComputer`, omitted for local), and `ifUpdatedAt` (the item's `updatedAt`).
 A stale `ifUpdatedAt` returns 409. Use the prompt's own route to answer or

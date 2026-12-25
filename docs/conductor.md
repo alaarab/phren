@@ -1487,11 +1487,38 @@ Three rules keep the list short:
 
 A remote add with `blocks` needs `ownerInboxRules` on the destination Hook.
 
+### Suggest one action
+
+Every item an agent adds carries one sentence of advice and one button, so the
+owner can settle it with a tap. `phren owner-inbox add` and the `owner_inbox`
+tool refuse an add without them.
+
+| Action | What the tap does |
+| --- | --- |
+| `--action reply --reply "<answer>"` | Sends the answer to the session that asked, as the owner's own message. `--session` names another session on the same computer. |
+| `--action open --url <address>` | Opens an https page (http only for a computer's own address). |
+| `--action run --command "<command>"` | Runs the command in the owner's login shell on the computer that holds the item, in `--folder` or the home folder, for at most ten minutes. |
+
+`--label` is the button, at most 24 characters. Add `--confirm` when the action
+costs money, deletes something or cannot be undone: the phone then asks once
+more. A command phren cannot read as harmless always asks once more. A pane that
+waits for a permission gets its own Allow button.
+
+The tap needs the paired phone's signature, counts once, and only for the action
+exactly as the phone showed it: the same text, on the same computer. No agent
+and no other computer can send one. If the text changed since, the phone shows
+it again. A done action closes the item. If the agent has
+moved on, nothing is sent and the item goes. A failed command stays listed with
+the end of what it printed.
+
+To give an older item its action, add it again under its `--id`. `list --actions`
+shows what the phone gets.
+
 For example, run these commands from a shell.
 
 ```sh
-phren owner-inbox add "Restart the router" --project phren
-phren owner-inbox add "Merge phren#940: owner inbox" --command "gh pr merge 940 -R alaarab/phren --squash" --issue github.com/alaarab/phren#940 --pr https://github.com/alaarab/phren/pull/940
+phren owner-inbox add "Turn on the new header for everyone?" --recommend "Yes: it ran a week without a report." --action reply --label "Turn it on" --reply "Yes, turn it on for everyone."
+phren owner-inbox add "Merge phren#940: owner inbox" --recommend "Merge it: every check passed." --action run --label "Merge" --command "gh pr merge 940 -R alaarab/phren --squash" --issue github.com/alaarab/phren#940 --pr https://github.com/alaarab/phren/pull/940
 phren owner-inbox list --all
 phren owner-inbox resolve <id> --computer <name> --resolution "Restarted"
 ```

@@ -1,6 +1,6 @@
 # Housekeeping
 
-Phren Hook keeps an eye on each computer's chores: disk, load, caches, leftover worktrees, idle panes, simulators and docker. It writes a report, shows the items that need you in the owner inbox, and, for a short list of proven-safe caches only, cleans up by itself. Everything else waits for the owner.
+Phren Hook keeps an eye on each computer's chores: disk, load, caches, leftover worktrees, idle panes, simulators and docker. It writes a report, puts a nearly full disk in the owner inbox, and, for a short list of proven-safe caches only, cleans up by itself. Everything else waits for the owner.
 
 This page holds the safety rules and the `GET /v1/housekeeping` contract that the phone and desktop build against. The reasoning behind the design is in the housekeeping audit in the Phren store (`phren/reference/housekeeping-audit-2026-11.md`).
 
@@ -72,7 +72,7 @@ interface Target { path?: string; repo?: string; branch?: string; pid?: number; 
 - **Ids.** A suggestion or kept item's `id` hashes its kind, target and state fingerprint (16 hex), so a changed state is a new id. Warnings are machine-health findings and keep that finding's id (`disk`, `load:cpu`, `swap`, `orphan:node`, `simulator-clones`, ...) and its wording (`title`, `detail` and `fix`), so the phone and the conductor's `machine_health` name the same thing the same way. Their fingerprint is the severity. Nothing is ever keyed by day.
 - **Wording.** `title`, `detail`, `reason` and `actionLabel` are plain sentences from the Hook, ready to show ("Remove worktree", "It has commits that aren't on any remote.").
 - **Which findings.** Warnings come from the machine-health checks `swap`, `load`, `memory-hog`, `memory-leak` and `oom` (area memory), `disk`, `orphan` and `stale-lock` (sessions) and `simulator-clones` (simulators). The other machine-health checks (backups, OS updates, crashes) are not housekeeping.
-- **`notify: true`** marks the warnings worth waking the owner for: the `disk` warning while free disk is under the 20 GB floor, from its first pass; `swap`, `load`, `memory-hog` and `memory-leak` once they were already there on the previous pass; and, from slice 3, a failed auto-clean. Suggestions never notify. Use the warning's `id` as the notification id. Push: warnings are machine-health findings, and a new `high` finding already sends one APNs push (`PHREN_HEALTH`, at most 3 an hour). That push now carries `phren.housekeeping: { computer, id }`, so an app that knows housekeeping opens the item there, while an older one still opens Resources. There is no second push for the same finding.
+- **`notify: true`** marks what really endangers the computer: the `disk` warning while less than 5 GB is free. It becomes one owner-inbox row and one APNs push (`PHREN_HEALTH`, with `phren.housekeeping: { computer, id }` so the app opens the item). Everything else (swap, load, memory growth, a disk that is only getting full, leftover processes) stays on the computer's page and in `machine_health`, which the conductor's hourly check reads; it never reaches the owner by itself. Suggestions never notify.
 - **Gone items** (no longer found, or dismissed) are left out.
 
 ### Inventory (`?inventory=1`)
@@ -142,7 +142,7 @@ Every 15 minutes, a minute after the Hook starts, at once when free disk first d
 
 ### Owner inbox
 
-Each warning with `notify: true` appears in the owner inbox as a `needs-you` entry whose source is `housekeeping:<id>`. A reworded finding stays one row, and the row resolves itself when the warning goes. This fixes the disk-janitor's daily "This inbox id names another item" failure.
+Each warning with `notify: true` appears in the owner inbox as a `needs-you` entry whose source is `housekeeping:<id>`. A reworded finding stays one row, and the row resolves itself when the warning goes. Rows of other kinds that an earlier version opened close at the first check. This fixes the disk-janitor's daily "This inbox id names another item" failure.
 
 ## CLI
 

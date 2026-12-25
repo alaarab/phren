@@ -53,6 +53,7 @@ export interface DispatchTreeReceipt {
   readonly parentTarget?: unknown;
   readonly status?: string;
   readonly completedAt?: string;
+  readonly endedAt?: string;
 }
 
 export interface RemoteDispatchSnapshot {
@@ -238,12 +239,14 @@ export async function remoteChildren(
     const snapshotAgents = snapshot?.agents ?? snapshot?.children;
     const projected = available && Array.isArray(snapshotAgents)
       ? projectAgents(snapshotAgents, parent, receipt, computer, target.data, 2, state) : [];
+    const finishedAt = [receipt.completedAt, receipt.endedAt].find(at => at !== undefined && Number.isFinite(Date.parse(at)));
     children.push({
       id: publicID(parent, computer.id, receipt.id, "lead"),
       provider: target.data.source,
       path: receipt.label.slice(0, 200),
       callId: `dispatch:${receipt.id}`,
       state: completed ? "completed" : available ? "running" : "unavailable",
+      ...(completed && finishedAt ? { finishedAt } : {}),
       ...(receipt.model !== undefined ? { model: receipt.model.slice(0, 200) } : {}),
       computer,
       remote: { target: target.data },

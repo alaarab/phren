@@ -95,7 +95,7 @@ describe("what a Stop payload says", () => {
     expect(stopFacts({ background_tasks: [{ id: "b1", type: "shell", status: "running" }, { id: "a2", type: "subagent", status: "pending" },
       { id: "b3", type: "shell", status: "completed" }], last_assistant_message: "Tests pass." })).toEqual({ background: 2, reply: "Tests pass.",
       // Each task by id, for the child tree; one without a usable id is counted but not listed.
-      backgroundTasks: [{ id: "b1", running: true }, { id: "a2", running: true }, { id: "b3", running: false }] });
+      backgroundTasks: [{ id: "b1", running: true, kind: "command" }, { id: "a2", running: true, kind: "agent" }, { id: "b3", running: false, kind: "command" }] });
     expect(stopFacts({ background_tasks: [{ id: "../x", status: "running" }, { status: "running" }] })).toEqual({ background: 2, backgroundTasks: [] });
     expect(stopFacts({ background_tasks: [] })).toEqual({ background: 0, backgroundTasks: [] });
     // Codex and older Claude Code say nothing about background work.

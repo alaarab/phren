@@ -2200,9 +2200,16 @@ schedules:
       await writeFile(path.join(workers, `${ticketId}.json`), JSON.stringify(ticket));
       const job = "codex-slinger", directory = path.join(root, ".phren/.runtime/agent-fanouts", job);
       try {
-        const listed = (await api("/v1/subagents?" + new URLSearchParams({ ...target, remote: "0" }))).data.agents as any[];
+        const { agents: listed, runningChildren } = (await api("/v1/subagents?" + new URLSearchParams({ ...target, remote: "0" }))).data as { agents: any[]; runningChildren: number };
         const queued = listed.find(agent => agent.path === "nw-unit-slinger");
         expect(queued).toMatchObject({ provider: "codex", state: "running", queued: true, position: 1 });
+        // One number for both routes: the agents working now, without those waiting for a slot.
+        const working = (rows: any[]): number => rows.reduce((sum, row) => sum + (row.state === "running" && !row.queued ? 1 : 0) + working(row.children ?? []), 0);
+        expect(runningChildren).toBe(working(listed));
+        const onRow = async () => (await api("/v1/workspaces")).data.groups.flatMap((group: any) => group.children)
+          .find((tab: any) => tab.target?.session === session)?.runningChildren;
+        await waitFor(async () => await onRow() === runningChildren, 6_000);
+        expect(await onRow()).toBe(runningChildren);
         for (const agent of listed) {
           const page = await api("/v1/subagents/transcript?" + new URLSearchParams({ ...target, child: agent.id }));
           expect(page.status, `${agent.path}: ${JSON.stringify(page.data)}`).toBe(200);
