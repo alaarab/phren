@@ -29,7 +29,8 @@ import { install, rollback, OPENCODE_PLUGIN_MARKER, opencodePluginNeedsWrite } f
 import { planHookVersionPrune, pruneHookVersions } from "./install-versions.js";
 
 beforeEach(async () => {
-  state.home = await mkdtemp("/tmp/phren-install-");
+  // Windows has no /tmp; elsewhere it keeps socket paths short.
+  state.home = await mkdtemp(process.platform === "win32" ? path.join(process.env.TEMP!, "phren-install-") : "/tmp/phren-install-");
   vi.stubEnv("HOME", state.home); vi.stubEnv("PHREN_BRIDGE_HOME", path.join(state.home, "bridge's folder"));
   vi.stubEnv("PHREN_HERDR_HOME", path.join(state.home, "herdr's folder"));
   for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"]) vi.stubEnv(name, path.join(state.home, name));

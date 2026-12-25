@@ -6,7 +6,7 @@ import { getNonPrimaryStores } from "../store-registry.js";
 import { resolveProjectForWrite } from "../store-routing.js";
 import { permissionDeniedError } from "../governance/rbac.js";
 import { getPhrenPath } from "../shared.js";
-import { withoutPhrenErrorCode } from "../phren-core.js";
+import { parsePhrenErrorCode, PhrenError, withoutPhrenErrorCode } from "../phren-core.js";
 import { errorMessage } from "../utils.js";
 
 export function resolveProjectStorePath(phrenPath: string, project: string): string {
@@ -30,6 +30,8 @@ export function writeTargetOrExit(
     if (denied) throw new Error(denied);
     return { phrenPath: store.path, project: projectName };
   } catch (err: unknown) {
+    // In no store at all: the command checks the text first, then reports the missing project itself.
+    if (!projectInput.includes("/") && parsePhrenErrorCode(errorMessage(err)) === PhrenError.NOT_FOUND) return { phrenPath: getPhrenPath(), project: projectInput };
     console.error(withoutPhrenErrorCode(errorMessage(err)));
     return process.exit(1);
   }
