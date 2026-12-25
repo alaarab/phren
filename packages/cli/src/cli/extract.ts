@@ -536,13 +536,15 @@ export async function handleExtractMemories(
     }
     const line = `${candidate.text} (source commit ${commitKey})`;
     if (candidate.score >= threshold) {
-      remember(commitKey, subjectKey);
-      appendFindingJournal(getPhrenPath(), project, line, {
+      const saved = appendFindingJournal(getPhrenPath(), project, line, {
         source,
         sessionId,
         repo: repoRoot,
         commit: rec.hash,
       });
+      // Not remembered as processed, so the next run extracts it again.
+      if (!saved.ok) { debugLog(`extract-memories: ${saved.error}`); continue; }
+      remember(commitKey, subjectKey);
       accepted++;
     } else {
       // Queued candidates are NOT written to FINDINGS.md — approving one is what
@@ -551,9 +553,13 @@ export async function handleExtractMemories(
         text: `[confidence ${candidate.score.toFixed(2)}] ${line}`,
         meta: buildQueueProvenanceMeta({ source, sessionId, repo: repoRoot, commit: rec.hash }),
       }], { origin: "machine" });
-      if (!qr1.ok && qr1.code === PhrenError.OVER_BUDGET) { heldBack++; continue; }
+      if (!qr1.ok) {
+        if (qr1.code === PhrenError.OVER_BUDGET) heldBack++;
+        else debugLog(`extract-memories: ${qr1.error}`);
+        continue;
+      }
       remember(commitKey, subjectKey);
-      if (qr1.ok) queued += qr1.data;
+      queued += qr1.data;
     }
   }
 
@@ -577,23 +583,29 @@ export async function handleExtractMemories(
       recordFeedback(getPhrenPath(), key, "regression", undefined, "explicit");
     }
     if (c.score >= threshold) {
-      remember(commitKey, subjectKey);
-      appendFindingJournal(getPhrenPath(), project, line, {
+      const saved = appendFindingJournal(getPhrenPath(), project, line, {
         source,
         sessionId,
         repo: repoRoot,
         commit: c.commit,
         file: c.file,
       });
+      // Not remembered as processed, so the next run extracts it again.
+      if (!saved.ok) { debugLog(`extract-memories: ${saved.error}`); continue; }
+      remember(commitKey, subjectKey);
       accepted++;
     } else {
       const qr2 = appendReviewQueue(getPhrenPath(), project, "Review", [{
         text: `[confidence ${c.score.toFixed(2)}] ${line}`,
         meta: buildQueueProvenanceMeta({ source, sessionId, repo: repoRoot, commit: c.commit, file: c.file }),
       }], { origin: "machine" });
-      if (!qr2.ok && qr2.code === PhrenError.OVER_BUDGET) { heldBack++; continue; }
+      if (!qr2.ok) {
+        if (qr2.code === PhrenError.OVER_BUDGET) heldBack++;
+        else debugLog(`extract-memories: ${qr2.error}`);
+        continue;
+      }
       remember(commitKey, subjectKey);
-      if (qr2.ok) queued += qr2.data;
+      queued += qr2.data;
     }
   }
 
