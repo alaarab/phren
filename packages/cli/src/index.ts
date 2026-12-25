@@ -163,10 +163,12 @@ async function main() {
     console.error("Failed to build phren index at startup:", msg);
     process.exit(1);
   }
-  let writeQueue: Promise<void> = Promise.resolve();
-  let writeQueueDepth = 0;
   const MAX_QUEUE_DEPTH = 50;
-  const WRITE_TIMEOUT_MS = 30_000;
+  const { createWriteQueue, WriteTimeoutError } = await import("./mcp/write-queue.js");
+  const writes = createWriteQueue({
+    timeoutMs: 30_000,
+    onError: (error) => debugLog(`Write queue error: ${error instanceof Error ? error.stack || error.message : String(error)}`),
+  });
   async function rebuildIndex(force = false) {
     runCustomHooks(phrenPath, "pre-index");
     const oldDb = db;
@@ -191,50 +193,23 @@ async function main() {
     runCustomHooks(phrenPath, "post-index");
   }
   async function withWriteQueue<T>(fn: () => Promise<T>): Promise<T | { content: { type: "text"; text: string }[] }> {
-    if (writeQueueDepth >= MAX_QUEUE_DEPTH) {
+    if (writes.depth() >= MAX_QUEUE_DEPTH) {
       return mcpResponse({ ok: false, error: `Write queue full (${MAX_QUEUE_DEPTH} items). Try again shortly.`, errorCode: "TIMEOUT" });
     }
-    writeQueueDepth++;
-    const run = writeQueue.then(async () => {
-      try {
-        return await Promise.race([
-          fn(),
-          new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Write timeout after 30s")), WRITE_TIMEOUT_MS))
-        ]);
-      } catch (err: unknown) {
-        const message = errorMessage(err);
-        if (message.includes("Write timeout") || message.includes("Write queue full")) {
-          debugLog(`Write queue timeout: ${message}`);
-          return mcpResponse({ ok: false, error: `Write queue timeout: ${message}`, errorCode: "TIMEOUT" });
-        }
-        throw err;
-      } finally {
-        writeQueueDepth = Math.max(0, writeQueueDepth - 1);
-      }
-    });
-    writeQueue = run.then(() => undefined).catch((error): void => {
-      try {
-        const message = error instanceof Error
-          ? error.stack || error.message
-          : String(error);
-        debugLog(`Write queue error: ${message}`);
-      } catch (logError: unknown) {
-        const message = logError instanceof Error ? logError.message : String(logError);
-        structuredLog("error", "write-queue", `Failed to log write queue error: ${message}`);
-      }
-    });
-    return run;
+    try {
+      return await writes.write(fn);
+    } catch (err: unknown) {
+      if (!(err instanceof WriteTimeoutError)) throw err;
+      debugLog(err.message);
+      return mcpResponse({ ok: false, error: err.message, errorCode: "TIMEOUT" });
+    }
   }
 
-  const runIndexExclusive = (fn: () => Promise<void>): Promise<unknown> => {
-    const run = writeQueue.then(fn);
-    writeQueue = run.catch((error: unknown) => {
-      // Busy is expected under concurrent writers and retried by the caller.
-      if (isIndexBusyError(error)) debugLog(`index-refresh: ${errorMessage(error)}`);
-      else logger.warn("index-refresh", errorMessage(error));
-    });
-    return run;
-  };
+  const runIndexExclusive = (fn: () => Promise<void>): Promise<unknown> => writes.exclusive(fn, (error: unknown) => {
+    // Busy is expected under concurrent writers and retried by the caller.
+    if (isIndexBusyError(error)) debugLog(`index-refresh: ${errorMessage(error)}`);
+    else logger.warn("index-refresh", errorMessage(error));
+  });
   const localIndex = localIndexRefresh({
     isFresh: () => localInputs?.() ?? false,
     refresh: () => rebuildIndex(true),
@@ -418,11 +393,8 @@ async function main() {
     structuredLog("info", "shutdown", `Received ${signal}, draining write queue...`);
     stopWatching();
     await polling.stop();
-    try {
-      await writeQueue;
-    } catch {
-      // Write queue errors already logged
-    }
+    // Write errors were logged as they happened.
+    await writes.idle();
     // Persist any pending embeddings; bounded so a slow/unreachable Ollama
     // can't stall shutdown.
     try {
