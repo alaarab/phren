@@ -5,9 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- MCP tool `change_findings` merges two findings or removes one, and can undo it.
+
 ### Fixed
 
 - `phren bridge update` also updates the `phren` command, which used to stay on its old version without a word. `phren status` and `phren doctor` say so when the command and the Hook differ. `--hook-only` leaves the command alone.
+- Merging, editing, deleting and undoing in the memory graph act on exactly the finding you picked, in its own store. A merge keeps both findings' words, and undo never overwrites newer changes.
+- In the shell, removing a finding takes the one you name, undo leaves newer edits alone, and skill actions apply to the skill shown in a filtered list.
+- `/resume` starts fresh when this project has no saved conversation, instead of opening another project's.
 - An approval answered from the phone is tied to the command on the screen. A newer question with the same choices is refused instead of being approved by the older one.
 - An approval denied or expired while "Allow for this project" was being saved no longer leaves a standing permission. Of two answers to one OpenCode approval the first counts, also after a Hook restart. An answer to Codex while its connection is down says so and the approval stays.
 - Two retries of the same phone message send it once. A message for an OpenCode session is recorded before it goes, so a restarted Hook does not send it again.
