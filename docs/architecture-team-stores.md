@@ -199,7 +199,7 @@ forge-team/
 │   │   └── 2026-03-25-sam.md
 ```
 
-Journal files are append-only — no conflicts possible. `FINDINGS.md` is regenerated from journal entries periodically (consolidation compacts them).
+Journal files are append-only — no conflicts possible. An entry carries the same ID, date, scope and source comments as a finding in FINDINGS.md, and search, recall and `get_findings` treat it as one. `FINDINGS.md` is regenerated from journal entries periodically (consolidation compacts them).
 
 **Why this works with git:**
 - Git handles many small appended files well

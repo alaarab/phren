@@ -20,7 +20,7 @@ import {
   FINDING_TYPES,
   normalizeMemoryScope,
 } from "../shared.js";
-import { getCurrentActor, getMachineName, storeCommitMessage } from "../machine-identity.js";
+import { getCurrentActor, getMachineName } from "../machine-identity.js";
 import { type FindingProvenance } from "../content/citation.js";
 import { singleLineFinding } from "../content/metadata.js";
 import { loadCodePackage } from "../modules/code-package.js";

@@ -1050,7 +1050,7 @@ An uncertain result is never retried automatically.
 
 ### `get_memory_detail`
 
-Fetch the full content of a specific memory entry by its ID. Use it to expand a `search_knowledge` excerpt or a row from [clanker mode](#clanker-mode). A `fid:xxxxxxxx` finding ID returns that entry with its continuation lines and citations in `data.content`, plus `data.source`, the `mem:` id of the file it lives in.
+Fetch the full content of a specific memory entry by its ID. Use it to expand a `search_knowledge` excerpt or a row from [clanker mode](#clanker-mode). A `fid:xxxxxxxx` finding ID returns that entry with its continuation lines and citations in `data.content`, plus `data.source`, the `mem:` id of the file it lives in. With a memory scope active (`PHREN_SCOPE`, or the session's `agentScope`), findings of another scope are left out of a document and not found by ID.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1063,7 +1063,7 @@ Fetch the full content of a specific memory entry by its ID. Use it to expand a 
 
 Search marks a finding whose cited file changed on gitboy since the cited commit as `[may be out of date: <file> changed in <sha7> "<summary>"]`, or `changed since cited` when commit details are unavailable. Checks share a 1,500 ms budget and a runtime cache; failures are `unknown` and show no warning. Document results include citation freshness alongside each citation. Hook memory findings expose optional `citationFreshness` (`state`, `checkedAt`, optional `head` and `lastCommit` with `sha`, `summary`, `authoredAt`); Hook responses use the cache and refresh in the background. Prompt injection only reads cached checks. A repository on another host is checked against its gitboy mirror when `git config phren.<domain>.mirror <gitboy domain>` is set; the mirror must use the same owner/repo path. Set `PHREN_CITATION_FRESHNESS=off` to disable.
 
-Search the user's personal project store using FTS5 full-text search with synonym expansion.
+Search the user's personal project store using FTS5 full-text search with synonym expansion. `tag`, `since`, `status` and the active memory scope are applied finding by finding, in FINDINGS.md, topic archives and team journals; documents that hold no findings are not filtered by date. Notes and review entries are found here, though never injected into a prompt.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1099,7 +1099,7 @@ Get a project's summary card and list of indexed documents. The summary is cut a
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `name` | string | yes | Project name (e.g. "my-app", "backend"). |
+| `name` | string | yes | Project name (e.g. "my-app", "backend"), or `store/project` to read one store's copy. A bare name that several stores have means the primary store's. |
 
 ### `list_projects`
 
@@ -1112,7 +1112,7 @@ List all projects in the active phren profile with a brief summary of each. Show
 
 ### `get_findings`
 
-List recent findings for a project without requiring a search query.
+List recent findings for a project without requiring a search query. In a team store this includes the journal entries not yet folded into FINDINGS.md, with `J` ids.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1305,10 +1305,10 @@ Record a single insight to a project's FINDINGS.md. Call this the moment you dis
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
-| `finding` | string or string[] | yes | The insight, as a single bullet point (or an array of bullet points for batch capture). Be specific enough to act on without extra context. |
-| `citation` | object | no | Optional source citation: `{ file?, line?, repo?, commit?, name? }`. `name` links the finding to a function, type or variable; the older `symbol` spelling is accepted until 0.3.1. |
+| `finding` | string or string[] | yes | The insight, as a single bullet point (or an array of bullet points for batch capture). Be specific enough to act on without extra context. Line breaks become spaces: a finding is one line. |
+| `citation` | object | no | Optional source citation: `{ file?, line?, repo?, commit?, name? }`. `name` links the finding to a function, type or variable; the older `symbol` spelling is accepted until 0.3.1. Used with a single finding, also when it arrives as an array of one. |
 | `sessionId` | string | no | Full Phren session UUID from `session_start`. Pass it to include this write in session metrics. |
-| `findingType` | enum | no | Prefix the finding inline with a type tag. One of: `decision`, `pitfall`, `pattern`, `bug`. |
+| `findingType` | enum | no | Prefix the finding, or each finding of a batch without a tag, inline with a type tag. One of: `decision`, `pitfall`, `pattern`, `bug`. |
 | `scope` | string | no | Optional memory scope label (defaults to `shared`; for example `researcher` or `builder`). |
 
 Active findings in `FINDINGS.md` use fuzzy duplicate detection. Topic archives (including `.older.md`) block only exact matches after normalizing case and whitespace, removing comments and confidence markers, and ignoring a leading type tag. Only archive bullets with status `active` block an add. A skipped archive duplicate names the original `fid` or file in the message; batch responses also include `duplicates` entries with `text`, `file`, and `fid` when present.
@@ -1382,7 +1382,7 @@ Remove a finding from FINDINGS.md by matching text.
 
 ### `push_changes`
 
-Commit and push any changes in the phren repo.
+Commit and push any changes in the phren repo, and commits an earlier push could not send. Team stores follow: only their team paths, and never a readonly or pull-only store. While a merge or rebase is unfinished in a store, nothing is saved there and the message says so.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -1550,7 +1550,7 @@ Pass the full Phren session UUID whenever supplying a `sessionId` to an MCP tool
 
 ### `session_start`
 
-Mark the start of a session. Returns prior summary, recent findings and project preferences. Designed for agents without native lifecycle hooks.
+Mark the start of a session. Returns the project's last summary, its five newest findings in force and its preferences. Designed for agents without native lifecycle hooks.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
