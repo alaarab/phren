@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HAND_OFF_MAX_ROWS, HAND_OFF_QUEUE_TIMEOUT_MS, HAND_OFF_RETENTION_MS, HandOffQueue } from "./hand-off-queue.js";
 import { IN_FLIGHT_MS, PromptDeliveries } from "./prompt-deliveries.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
-import { codexPromptReady, takesPrompt } from "./session-activity.js";
+import { codexPromptReady, takesHandOff, takesPrompt } from "./session-activity.js";
 import { noteTurn } from "./turn-records.js";
 
 const target: Target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "claude", session: "11111111-1111-4111-8111-111111111111" };
@@ -31,6 +31,67 @@ describe("durable Hook hand-off queue", () => {
     await q.tick();
     expect(send).toHaveBeenCalledTimes(1);
     expect(await q.status(message().deliveryId, target)).toMatchObject({ delivered: true, queued: false });
+  });
+
+  describe("a Claude session at an empty prompt while its helpers still run", () => {
+    // What Claude draws there: Herdr reads such a pane working, idle or done, by version.
+    const RULE = "─".repeat(60);
+    const screen = (footer = ["  ⏵⏵ auto mode on (shift+tab to cycle) · ↓ to manage"], box = "❯ ") => ["● Two helpers are still working.", "", RULE, box, RULE, "", ...footer, "",
+      "  ● main", "  ◯ parser-fixes  Fix the parser findings      11m 17s · ↓ 256.7k tokens", "  ◯ docs-fixes  Fix the docs findings      48m 18s · ↓ 106.8k tokens"].join("\n");
+    const origin: Target = { ...target, pane: "sender" };
+    const senderPane = { terminal_id: "term1", agent: "claude", agent_status: "idle", pane_id: "sender" };
+    const helpers = (shown: () => string, more: object = {}) => new HandOffQueue({ root, send, ...more,
+      validate: async where => where.pane === "sender" ? senderPane : pane,
+      ready: (where, current) => takesHandOff(where.server, current, where.session, { held: () => false, screen: async () => shown() }) });
+
+    it.each([
+      ["working", screen()], ["idle", screen()], ["done", screen()],
+      ["working", screen(["  ⏵⏵ auto mode on · 2 background tasks · esc to interrupt · ↓ to manage"])],
+      ["working", screen(["  repo · main · 40% left", "  ⏵⏵ accept edits on · ↓ to manage"])],
+      ["working", screen(["  2 background tasks · ↓ to manage"])],
+    ])("types a hand-off there at once (%s)", async (status, shown) => {
+      pane = { ...pane, pane_id: target.pane, agent: "claude", agent_status: status };
+      expect(await helpers(() => shown).enqueue(message())).toMatchObject({ delivered: true, queued: false });
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+    it("still waits behind a dialog drawn over the helpers", async () => {
+      pane = { ...pane, pane_id: target.pane, agent: "claude", agent_status: "working" };
+      const q = helpers(() => `${screen()}\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel`);
+      expect(await q.enqueue(message())).toMatchObject({ queued: true });
+      await q.tick();
+      expect(send).not.toHaveBeenCalled();
+    });
+    it("drops the sender's older orders for a new one, without a notice about each", async () => {
+      pane = { ...pane, pane_id: target.pane, agent: "claude", agent_status: "working" };
+      let shown = "half drawn";
+      const q = helpers(() => shown);
+      await q.enqueue({ ...message("old-order-1", "Use the old plan"), origin });
+      await q.enqueue({ ...message("old-order-2", "Use the second plan"), origin });
+      await q.enqueue({ ...message("new-order-1", "Use the new plan"), origin, replaceQueued: true });
+      shown = screen();
+      await q.tick(); await q.tick(); await q.tick();
+      expect(send.mock.calls.map(call => call[1])).toEqual(["Use the new plan"]);
+      expect(await q.status("old-order-1", target)).toMatchObject({ state: "failed", error: expect.stringContaining("Replaced") });
+    });
+    it.each(["this computer", "another computer"])("sends no \"uncertain\" to a sender on %s for a message that arrived meanwhile", async where => {
+      // Live: taken two seconds after typing, in the sweep that typed it, which then announced its older state.
+      pane = { ...pane, pane_id: target.pane, agent: "claude", agent_status: "working" };
+      const remote = where === "another computer", states = new Map<string, "queued" | "delivered">();
+      const notify = vi.fn(async () => ({ delivered: true }));
+      let shown = "half drawn";
+      const q = helpers(() => shown, { notify, delivery: (_t: Target, id: string) => ({ state: states.get(id) ?? "unknown" }), held: (_t: Target, id: string) => states.get(id) === "queued" });
+      send.mockImplementation(async (_t, _s, id, typing) => {
+        await typing(); states.set(id, "queued");
+        setImmediate(() => states.set(id, "delivered"));
+        return { ok: true, queued: true };
+      });
+      await q.enqueue({ ...message(), origin, ...(remote ? { originComputer: "Desk" } : {}) });
+      shown = screen();
+      await q.tick(); await q.tick(); await q.tick();
+      expect(send.mock.calls.map(call => call[1])).toEqual(["Review parser"]);
+      expect(notify).not.toHaveBeenCalled();
+      expect(await q.status(message().deliveryId, target)).toMatchObject({ state: "delivered" });
+    });
   });
 
   it("queues busy workers, survives restart, and delivers once at idle even with concurrent retries", async () => {

@@ -157,6 +157,22 @@ describe("held messages Claude submits as one turn", () => {
     expect(store.status("rowc-0003", claudeTarget).state).toBe("failed");
   });
 
+  it("still hold a message a working Claude has not reached, long after a Hook restart, when that Claude took one before", async () => {
+    const store = deliveries();
+    await send(store, "before-001", "First order", claudeTarget);
+    await store.submitted(claudeTarget, "First order");
+    await send(store, "waiting-01", "Second order", claudeTarget);
+    await send(store, "other-pane", "Third order", { ...claudeTarget, pane: "w6:p2" });
+    await store.flush();
+    const restarted = deliveries();
+    clock += IN_FLIGHT_MS * 3;
+    expect(restarted.held("waiting-01", claudeTarget)).toBe(true);
+    // Nothing shows that this one's agent ever answers.
+    expect(restarted.held("other-pane", { ...claudeTarget, pane: "w6:p2" })).toBe(false);
+    await restarted.submitted(claudeTarget, "Second order");
+    expect(restarted.held("waiting-01", claudeTarget)).toBe(false);
+    expect(restarted.status("waiting-01", claudeTarget).state).toBe("delivered");
+  });
   it("settle a later identical batch, and keep the joined turn's row across a restart", async () => {
     const store = deliveries();
     await send(store, "again-j001", "A", claudeTarget);

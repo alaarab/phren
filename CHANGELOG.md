@@ -11,6 +11,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A hand-off reaches a Claude session at an empty prompt while its helpers still run, also with a status line under the prompt or a footer that names no mode.
+- A sender no longer gets an "uncertain" notice for a message that arrived meanwhile, or that a busy Claude still holds after a Hook restart.
+- `--replace-queued` no longer sends a "failed" notice for each older hand-off it drops.
 - `phren bridge update` also updates the `phren` command, which used to stay on its old version without a word. `phren status` and `phren doctor` say so when the command and the Hook differ. `--hook-only` leaves the command alone.
 - Merging, editing, deleting and undoing in the memory graph act on exactly the finding you picked, in its own store. A merge keeps both findings' words, and undo never overwrites newer changes.
 - In the shell, removing a finding takes the one you name, undo leaves newer edits alone, and skill actions apply to the skill shown in a filtered list.

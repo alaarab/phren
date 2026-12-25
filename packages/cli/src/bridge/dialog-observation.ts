@@ -1,5 +1,5 @@
 import { stripTerminal } from "../terminal-text.js";
-import { claudeFooterMode, isClaudeHelperRow, withoutClaudeHelpers } from "./claude-footer-mode.js";
+import { claudeBoxAbove, claudeFooterMode, isClaudeHelperRow, withoutClaudeHelpers } from "./claude-footer-mode.js";
 import { intervalFromEnv } from "./limits.js";
 
 /** Discovery is frequent by default; an owner can still cap polling explicitly.
@@ -34,6 +34,8 @@ export function dialogHasClosed(screen: string): boolean {
   for (let index = 0; index < lines.length; index++) {
     if (/^(?:[>❯›]?\s*\d+[.)]|Do you want|Would you like|Ready to code|Allow\b|Trust\b|Teach auto|△\s*Permission|[☐☒]|.*Esc to cancel)/i.test(lines[index])) cue = index;
   }
+  // Claude's whole input box above its footer, also with a status line between the two.
+  if (claudeBoxAbove(lines, lines.length - 1) > cue) return true;
   for (let index = lines.length - 1; index > cue; index--) {
     if (isClaudeHelperRow(lines[index])) continue;
     if (/\besc to interrupt\b/i.test(lines[index]) && liveTail(index)) return true;

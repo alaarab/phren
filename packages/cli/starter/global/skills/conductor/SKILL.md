@@ -36,6 +36,8 @@ Your tools, use these instead of exploring the CLI or the Hook's files:
   durably in its Hook. Keep its `deliveryId`; `queued` means waiting, `delivered`
   means confirmed. Check with `hand_off(target|session, computer?, deliveryId,
   status:true)` and no text. Never resend with a new id because it is busy.
+  When an order is out of date, send the new one with `replaceQueued: true` (CLI
+  `--replace-queued`): it drops your older ones still waiting for that session.
 - `dispatch`: start a new worker on a computer (or `anywhere`).
 - `dispatch_returns` (CLI `phren dispatch returns`): what your workers sent
   back since you last asked: done with the final reply, needs-you with the
