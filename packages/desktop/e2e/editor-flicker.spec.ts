@@ -487,3 +487,47 @@ test("replace leaves a file alone when a matched line changed after the search",
   await expect(page.locator("#pane .search-summary")).toContainText("Skipped a.ts");
   expect(writes).toEqual([]);
 });
+
+test("every way to open a changed file in a worktree opens the worktree's file", async ({ page }) => {
+  await mount(page, "/changes.js", "openChanges");
+  await page.locator('#pane [data-view="worktrees"]').click();
+  await page.locator("#pane .chg-wt-row").click();
+  const row = page.locator("#pane .chg-row", { hasText: "b.ts" });
+  await row.hover();
+  await row.getByLabel("Open file").or(row.getByTitle("Open file")).first().click();
+  await row.getByTitle("Open side-by-side diff").first().click();
+  expect(await page.evaluate(() => (window as any).opened)).toEqual([
+    ["src/b.ts", { worktree: "wt1" }], ["src/b.ts", { diff: true, worktree: "wt1" }],
+  ]);
+});
+
+test("a worktree's file is read from and saved to that worktree, apart from the session's own copy", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { store } = await import("/shell/store.js" as string);
+    store.can = () => true;
+  });
+  const writes: any[] = [];
+  git["files/range"] = (q) => fileText(q.worktree ? "in the worktree\n" : "in the checkout\n");
+  git["files/write"] = (body) => { writes.push(body); return { version: "v2" }; };
+  await mount(page, "/editor.js", "openEditorDoc", { path: "a.ts" });
+  await expect(page.locator("#pane .view-lines")).toContainText("checkout", { timeout: 20_000 });
+  await page.evaluate(() => { document.querySelector("#pane")!.id = "first"; });
+  await mount(page, "/editor.js", "openEditorDoc", { path: "a.ts", worktree: "wt1" });
+  await expect(page.locator("#pane .view-lines")).toContainText("worktree", { timeout: 20_000 });
+  await page.evaluate(() => (window as any).pane.save());
+  expect(writes).toMatchObject([{ path: "a.ts", worktree: "wt1", content: "in the worktree\n" }]);
+});
+
+test("a file too large to save opens its first part read-only, without reading the rest", async ({ page }) => {
+  const reads: string[] = [];
+  git["files/range"] = (q) => {
+    reads.push(q.offset);
+    // The page ends inside a two-byte character.
+    const part = Buffer.concat([Buffer.from("first part\n"), Buffer.from("é").subarray(0, 1)]);
+    return { data: part.toString("base64"), length: 4 * 1024 * 1024, total: 200 * 1024 * 1024, eof: false, version: "v1" };
+  };
+  await mount(page, "/editor.js", "openEditorDoc", { path: "big.log" });
+  await expect(page.locator("#pane .view-lines")).toContainText("first", { timeout: 20_000 });
+  await expect(page.locator("#pane .ed-banner")).toContainText("over 4 MB");
+  expect(reads).toEqual(["0"]);
+});

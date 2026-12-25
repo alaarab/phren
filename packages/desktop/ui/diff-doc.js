@@ -279,6 +279,7 @@ export function openDiffDoc(el, opts, env) {
         return file.binary ? { text: "", binary: true } : { text: file.text };
       } catch (err) {
         if (err.status === 404) return { text: "", missing: true };
+        if (err.code === "file-too-large") return { text: "", tooLarge: true };
         throw err;
       }
     }
