@@ -868,15 +868,15 @@ contains the existing delivery path's human-readable explanation. Treat
 | `cancelled` | Cancelled while unsent; never sent. |
 | `unknown` | A send may have happened without a conclusive receipt, including a Hook restart during `sending`. Never automatically resent. |
 
-Only `queued` can be edited or cancelled; every other state returns 409,
+Only `queued` can be edited, and only `queued` or `unknown` cancelled; every other state returns 409,
 including a repeat cancellation. A send moves `queued` → `sending` →
 `delivered`, `failed` or `unknown`. A subsequently conclusive delivery receipt
 can resolve `unknown` to `delivered` or `failed`; a late confirmed submission
 also corrects a `delivery-failed` item to `delivered`. Definite permanent send
 refusals become `failed` with `delivery-failed`. A retryable startup refusal
 returns to `queued` without consuming its turn boundary. An unresolved `sending` or
-`unknown` item holds later items for that pane's terminal until it is cancelled, or for a day; the client must not assume it
-is safe to retry an unknown send under a new id.
+`unknown` item holds later items for that pane's terminal until it is cancelled, or for a day; the
+client must not assume it is safe to retry an unknown send under a new id.
 
 The Hook requires an ended turn record (Stop after the latest prompt), no
 awaited background shells or running children under the session-activity rules,
