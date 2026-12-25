@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { execProbe } from "./probe-processes.js";
-import { mkdir, readFile, stat, unlink } from "node:fs/promises";
+import { appendFile, mkdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { homeDir } from "../home-paths.js";
@@ -504,7 +504,10 @@ function eventLines(messages: Json[]): string[] {
   return lines;
 }
 
-const sessions = new Map<string, { stamp: string; messages: Map<string, Json> }>();
+const sessions = new Map<string, { stamp: string; messages: Map<string, Json>; lines: string[] }>();
+const running = new Map<string, Promise<string | undefined>>();
+/** The rows one message gives, without their place in the log. */
+const rowsOf = (message: Json | undefined) => message ? JSON.stringify(eventLines([message])) : "[]";
 
 /** Brings a session's event log up to date with the service and returns the
  * file, or undefined when the service does not know the session. Safe to call
@@ -512,6 +515,15 @@ const sessions = new Map<string, { stamp: string; messages: Map<string, Json> }>
  * session rereads its newest pages; a turn's end rereads it whole, so
  * messages OpenCode removed (a revert, a compaction) leave the log too. */
 export async function materializeOpencodeSession(session: string): Promise<string | undefined> {
+  // One at a time: two streams of the same chat would append the same rows twice.
+  const under = running.get(session);
+  if (under) return under;
+  const work = materialize(session).finally(() => running.delete(session));
+  running.set(session, work);
+  return work;
+}
+
+async function materialize(session: string): Promise<string | undefined> {
   if (!SESSION.test(session)) return undefined;
   const file = path.join(opencodeSessionsRoot(), `${session}.events.jsonl`);
   const written = () => stat(file).then(() => file, () => undefined);
@@ -523,27 +535,39 @@ export async function materializeOpencodeSession(session: string): Promise<strin
   const working = Number(time.busy ?? 0) > Number(time.idle ?? 0);
   if (known?.stamp === stamp && !working && await written()) return file;
   // At work only the newest messages change: stop at the first page that brings nothing new.
-  const messages = working && known ? known.messages : new Map<string, Json>();
-  let route = `/api/session/${session}/message?limit=50`, changed = messages !== known?.messages;
+  // A copy: pages read before a request failed must still count as new the next time.
+  const messages = new Map<string, Json>(working && known ? known.messages : []);
+  let route = `/api/session/${session}/message?limit=50`, changed = !(working && known), rows = changed;
   for (let page = 0; page < 400; page++) {
     const body = await get(live, route, 10_000);
     if (!body) return written();
     let fresh = false;
     for (const message of objects(body.data)) {
       const id = String(message.id);
-      if (JSON.stringify(messages.get(id)) !== JSON.stringify(message)) fresh = true;
+      if (JSON.stringify(messages.get(id)) !== JSON.stringify(message)) {
+        fresh = true;
+        // An answer still being written gives the log no row yet: only the preview changes.
+        rows ||= rowsOf(messages.get(id)) !== rowsOf(message);
+      }
       messages.set(id, message);
     }
     changed ||= fresh;
     const next = object(body.cursor).next;
-    if (typeof next !== "string" || (messages === known?.messages && !fresh)) break;
+    if (typeof next !== "string" || (working && known && !fresh)) break;
     route = `/api/session/${session}/message?limit=50&cursor=${encodeURIComponent(next)}`;
   }
   if (!changed && await written()) return file;
   const ordered = [...messages.values()].sort((a, b) => Number(object(a.time).created ?? 0) - Number(object(b.time).created ?? 0) || String(a.id).localeCompare(String(b.id)));
   await mkdir(opencodeSessionsRoot(), { recursive: true, mode: 0o700 });
-  const lines = eventLines(ordered);
-  await atomic(file, lines.length ? `${lines.join("\n")}\n` : "");
+  let lines = known?.lines ?? [];
+  if (rows || !known || !await written()) {
+    const next = eventLines(ordered), shared = lines.length;
+    // Finished rows are added at the end; the whole log is written again only when an earlier row changed.
+    if (known && shared && next.length >= shared && lines.every((line, index) => line === next[index]) && await written()) {
+      if (next.length > shared) await appendFile(file, `${next.slice(shared).join("\n")}\n`);
+    } else await atomic(file, next.length ? `${next.join("\n")}\n` : "");
+    lines = next;
+  }
   // An answer still being written is the live preview, as the plugin wrote it.
   const latest = ordered.at(-1), user = [...ordered].reverse().find(message => message.type === "user");
   const streaming = working && latest?.type === "assistant" && !object(latest.time).completed && !latest.finish
@@ -551,7 +575,7 @@ export async function materializeOpencodeSession(session: string): Promise<strin
   if (streaming && user) await atomic(`${file}.preview.json`, { turnStartedAt: new Date(Number(object(user.time).created)).toISOString(), text: streaming });
   else await unlink(`${file}.preview.json`).catch(() => {});
   sessions.delete(session);
-  sessions.set(session, { stamp, messages });
+  sessions.set(session, { stamp, messages, lines });
   if (sessions.size > 8) sessions.delete(sessions.keys().next().value!);
   return file;
 }
