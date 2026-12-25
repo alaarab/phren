@@ -46,6 +46,13 @@ export function object(value: unknown): Json { return isRecord(value) ? value : 
 export function objects(value: unknown): Json[] { return Array.isArray(value) ? value.map(object) : []; }
 export function bridgeRoot(): string { return process.env.PHREN_BRIDGE_HOME || path.join(homedir(), ".local/share/phren/bridge"); }
 export function socketPath(): string { return path.join(bridgeRoot(), "hook.sock"); }
+/** Preserve errno for callers that handle an offline Hook specially. */
+export function hookConnectionError(error: NodeJS.ErrnoException): Error {
+  if (error.code === "ENOENT" || error.code === "ECONNREFUSED") {
+    error.message = "Phren Hook is not running. Start it with `phren bridge install`.";
+  }
+  return error;
+}
 export class BridgeError extends Error {
   constructor(public status: number, message: string, public details?: Json) { super(message); }
 }

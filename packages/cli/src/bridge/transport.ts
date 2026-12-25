@@ -6,7 +6,7 @@ import { request } from "node:http";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
-import { BridgeError, object, PROTOCOL, serverName, socketPath, bridgeRoot, atomic, type Json } from "./protocol.js";
+import { hookConnectionError, BridgeError, object, PROTOCOL, serverName, socketPath, bridgeRoot, atomic, type Json } from "./protocol.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
 import { coreTerminalEndpoint, isCoreAddress, liveCoreTerminal } from "./terminal-core.js";
 import { tmuxAttach } from "./terminal-tmux.js";
@@ -40,7 +40,7 @@ export async function health(): Promise<Json> {
       });
       response.on("error", reject);
     });
-    req.on("error", reject); req.on("timeout", () => req.destroy(new Error("Phren Hook did not answer."))); req.end();
+    req.on("error", error => reject(hookConnectionError(error))); req.on("timeout", () => req.destroy(new Error("Phren Hook did not answer."))); req.end();
   });
 }
 
