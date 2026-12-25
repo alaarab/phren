@@ -7,7 +7,7 @@ import { logger } from "../logger.js";
 import { normalizedPromptEntryId } from "./prompt-identity.js";
 import { atomicInPrivateDir, BridgeError, object, objects, provider, sessionId, type Json, type Provider, type Target } from "./protocol.js";
 import { claudePromptIdentity } from "./transcript-claude.js";
-import { transcriptPath, unwrapPastedContent } from "./transcripts.js";
+import { targetTranscriptPath, transcriptPath, unwrapPastedContent } from "./transcripts.js";
 
 /** A delivery the agent's turn ended without: the reason the phone shows. */
 export const TURN_ENDED_WITHOUT_IT = "The agent finished its turn without taking the message.";
@@ -736,7 +736,7 @@ export class PromptDeliveries {
    * client has opened that conversation. Custom transcript readers supply their own bindings. */
   private async refreshClaudeQueue(target: Pick<Target, "server" | "pane" | "source" | "session">): Promise<void> {
     if (target.source !== "claude" || this.landed !== transcriptEntries) return;
-    try { await this.claudeQueueBindings(target, await transcriptPath("claude", target.session)); } catch { /* Transcript not readable yet. */ }
+    try { await this.claudeQueueBindings(target, await recordPath(target)); } catch { /* Transcript not readable yet. */ }
   }
   /** Whether the transcript shows the agent took `record`'s message, claiming the entry it settled with.
    * An entry settles one message: the table of records' `entry` offsets (per conversation) is the only
@@ -1027,14 +1027,18 @@ export function matchingOffsets(buffer: Buffer, start: number, record: { hash: s
   });
 }
 
-export async function transcriptSize(record: { source: Provider; session: string }): Promise<number | undefined> {
+/** The transcript of the pane's own account: after an account switch two Claude homes hold the same conversation. */
+const recordPath = (record: { source: Provider; session: string; server?: string; pane?: string }) => record.server && record.pane
+  ? targetTranscriptPath({ server: record.server, pane: record.pane, source: record.source, session: record.session }) : transcriptPath(record.source, record.session);
+
+export async function transcriptSize(record: { source: Provider; session: string; server?: string; pane?: string }): Promise<number | undefined> {
   // A Codex 0.155 thread's copy is read as it stands: finding the transcript first appends what the thread store
   // holds now, which may already be this message, and a failed append must not read as an empty conversation.
   const copy = record.source === "codex" && sessionId.safeParse(record.session).success
     ? await stat(materializedPath(record.session)).catch(() => undefined) : undefined;
   if (copy) return copy.size;
   try {
-    const file = await transcriptPath(record.source, record.session);
+    const file = await recordPath(record);
     // Its copy made just now holds both older messages and maybe this one: no position tells them apart,
     // so only a row stamped after registration (a user row with its creation time) can confirm it.
     return file === materializedPath(record.session) ? undefined : (await stat(file)).size;
@@ -1046,8 +1050,8 @@ export async function transcriptSize(record: { source: Provider; session: string
 
 /** The 0-based line of the row starting at byte `offset`: the newlines before it, as the transcript index counts
  * rows (transcript-index.ts), so it is the `line` the conversation stream gives that row. */
-export async function transcriptLine(record: { source: Provider; session: string }, offset: number, uuid?: string): Promise<number | undefined> {
-  const file = await open(await transcriptPath(record.source, record.session), "r");
+export async function transcriptLine(record: { source: Provider; session: string; server?: string; pane?: string }, offset: number, uuid?: string): Promise<number | undefined> {
+  const file = await open(await recordPath(record), "r");
   try {
     if ((await file.stat()).size <= offset) return undefined;
     // The file may have been replaced since the row was claimed (a copy made again): a row must still start at the
@@ -1126,7 +1130,7 @@ function claudeUserText(raw: Json): string | undefined {
 }
 
 async function transcriptEntries(record: { source: Provider; session: string; hash: string; at: number; cursor?: number }, cursor?: number): Promise<TranscriptEntry[]> {
-  const file = await open(await transcriptPath(record.source, record.session), "r");
+  const file = await open(await recordPath(record), "r");
   try {
     if (record.source === "claude") return (await claudeStretches(file, [record.cursor])).flatMap(({ start, buffer }) => matchingOffsets(buffer, start, record));
     const size = (await file.stat()).size, start = cursor ?? Math.max(0, size - TRANSCRIPT_TAIL_BYTES);

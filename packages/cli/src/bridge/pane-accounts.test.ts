@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { nativeClaudeTranscript } from "./fanouts.js";
 import { notePaneTranscript, paneAccount, paneAccountKey, recordPaneAccount } from "./pane-accounts.js";
+import { transcriptLine, transcriptSize } from "./prompt-deliveries.js";
 import { targetTranscriptPath, transcriptAccount, transcriptPath } from "./transcripts.js";
 
 const session = "bbbbbbbb-1111-4111-8111-111111111111";
@@ -52,6 +53,14 @@ describe("Claude transcripts across accounts", () => {
     expect(await targetTranscriptPath({ server: "srv", pane: "p9", source: "claude", session: shared })).toBe(work);
     await expect(targetTranscriptPath({ server: "srv", pane: "other", source: "claude", session: shared })).rejects.toThrow("not available");
   });
+});
+
+it("follows a typed message in the transcript of the pane's account when two homes hold the conversation", async () => {
+  await transcript(".claude", shared);
+  await writeFile(await transcript(".claude-work", shared), "{}\n{}\n");
+  recordPaneAccount(paneAccountKey("srv", "p8"), "work");
+  expect(await transcriptSize({ source: "claude", session: shared, server: "srv", pane: "p8" })).toBe(6);
+  expect(await transcriptLine({ source: "claude", session: shared, server: "srv", pane: "p8" }, 3)).toBe(1);
 });
 
 describe("a pane's account", () => {
