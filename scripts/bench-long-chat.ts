@@ -2,13 +2,18 @@
  * What a very long chat costs the Hook: opening it, paging back, following it.
  *
  *   pnpm exec tsx scripts/bench-long-chat.ts [--entries 106000] [--megabytes 460]
- *     [--file <sample.jsonl>] [--runs 3] [--json] [--pages <dir>]
+ *     [--file <sample.jsonl>] [--runs 3] [--json] [--pages <dir>] [--only open]
+ *     [--limit-first-ms 200] [--limit-memory-mb 150]
  *
  * Generates an invented Claude Code transcript (or reuses --file, which it
  * writes when missing) and runs every scenario in a fresh process, so each
  * starts with empty caches as a restarted Hook does. The file itself is in the
  * system's file cache. `--pages` also writes the frames a phone receives, for
  * measuring an app's parsing. It never talks to a running Hook.
+ *
+ * The --limit options make it a check: it fails when the chat's first page,
+ * with nothing remembered or from saved positions, takes longer or opening it
+ * needs more memory. A chat's size must not decide how it opens.
  *
  * stall is the longest time the process could not serve anything else.
  */
@@ -65,6 +70,12 @@ const scenarios: Record<string, (file: string, pages?: string) => Promise<Measur
     if (pages) await writeFile(path.join(pages, "backlog.json"), data);
     out["first frame bytes"] = Buffer.byteLength(data); out["first frame rows"] = page.entries.length;
     await timed(out, "reopen", () => open(file));
+    return out;
+  },
+  /** A Hook that has read this chat before and was restarted since. */
+  async restarted(file) {
+    const out: Measures = {};
+    await timed(out, "first frame after a restart", () => open(file));
     return out;
   },
   /** A phone asks for the chat's sub-agents as it opens the chat. */
@@ -144,6 +155,7 @@ const scenarios: Record<string, (file: string, pages?: string) => Promise<Measur
 };
 
 const { values } = parseArgs({ options: { entries: { type: "string", default: "106000" }, megabytes: { type: "string", default: "460" },
+  "limit-first-ms": { type: "string" }, "limit-memory-mb": { type: "string" }, only: { type: "string" },
   file: { type: "string" }, runs: { type: "string", default: "3" }, json: { type: "boolean" }, pages: { type: "string" }, child: { type: "string" } } });
 
 async function child(name: string, file: string) {
@@ -163,11 +175,16 @@ async function main() {
     if (!await stat(sample).catch(() => undefined)) await writeLongTranscript(sample, { entries: Number(values.entries), bytes: Number(values.megabytes) * 1e6 });
     if (values.pages) await mkdir(values.pages, { recursive: true });
     const results: Record<string, number[]> = {}, load = loadavg()[0];
-    for (const name of Object.keys(scenarios)) for (let run = 0; run < Number(values.runs); run++) {
+    for (const name of Object.keys(scenarios).filter(name => !values.only || values.only.split(",").includes(name))) for (let round = 0; round < Number(values.runs); round++) {
       const file = path.join(root, `${SESSION}.jsonl`);
       await rm(file, { force: true }); await copyFile(sample, file, constants.COPYFILE_FICLONE);
-      const { stdout } = await promisify(execFile)(process.execPath, ["--expose-gc", ...process.execArgv, fileURLToPath(import.meta.url),
-        "--child", name, "--file", file, ...(values.pages ? ["--pages", values.pages] : [])], { maxBuffer: 1e7 });
+      // Each scenario starts as a new Hook; only "restarted" finds what an earlier one saved.
+      const bridge = path.join(root, "bridge"), env = { ...process.env, PHREN_BRIDGE_HOME: bridge };
+      await rm(bridge, { recursive: true, force: true });
+      const run = (scenario: string) => promisify(execFile)(process.execPath, ["--expose-gc", ...process.execArgv, fileURLToPath(import.meta.url),
+        "--child", scenario, "--file", file, ...(values.pages ? ["--pages", values.pages] : [])], { maxBuffer: 1e7, env });
+      if (name === "restarted") await run("index");
+      const { stdout } = await run(name);
       for (const [key, value] of Object.entries(JSON.parse(stdout) as Measures)) (results[key] ??= []).push(value);
     }
     const median = Object.fromEntries(Object.entries(results).map(([key, list]) => [key, [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)]]));
@@ -176,6 +193,10 @@ async function main() {
       console.log(`Sample ${((await stat(sample)).size / 1e6).toFixed(0)} MB, load ${load.toFixed(1)} to ${loadavg()[0].toFixed(1)}, median of ${values.runs}`);
       for (const [key, value] of Object.entries(median)) console.log(`${key.padEnd(44)} ${value}`);
     }
+    const over = (limit: string | undefined, keys: string[]) => limit === undefined ? [] : keys.filter(key => !(median[key] <= Number(limit))).map(key => `${key} is ${median[key]}, over ${limit}`);
+    const failures = [...over(values["limit-first-ms"], ["first frame ms", "first frame after a restart ms"]),
+      ...over(values["limit-memory-mb"], ["open: peak memory added MB", "restarted: peak memory added MB"])];
+    if (failures.length) throw new Error(failures.join("; "));
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 

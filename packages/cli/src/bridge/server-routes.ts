@@ -39,6 +39,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import path from "node:path";
 import { stat } from "node:fs/promises";
+import { OverviewMemory, overviewEvidence } from "./overview-memory.js";
 import { z } from "zod";
 import { sudoAnswer } from "./sudo.js";
 import { secretAnswer } from "./secret.js";
@@ -144,6 +145,7 @@ export interface HookInfo {
 }
 
 export interface RouteContext {
+  overviewMemory?: OverviewMemory;
   browsers?: BrowserRegistry;
   browserHost?: BrowserHost;
   turnQueue?: TurnQueue;
@@ -245,7 +247,7 @@ async function chatRepositories(target: Target, pane: Json) {
 
 export const capabilities = { browsers: true, browserHost: true, browserTasks: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, promptIds: true, uploadParts: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
-  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveFresh: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
+  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
 
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
@@ -599,6 +601,10 @@ async function moveDestination(move: MoveRecord, caller: PeerIdentity | undefine
   if (!peer || object((await peerRequest(peer, "/v1/health", undefined, 5_000)).computer).id !== move.computerId) throw new BridgeError(403, "The move destination's enrollment changed.");
 }
 
+/** Requests after which the list held in memory has other rows or names than the computer, or shows
+ * a request as open that this one answered. Also when it failed: it may have acted before that. */
+export const CHANGES_PANES = /^\/v1\/(workspaces\/|sessions\/(move|rename|stop|pin)|dispatch$|dispatch\/(close|cancel|approve)|conductor\/(make|stop|call)|(approvals|questions|push)\/answer$|keys$|prompt$)/;
+
 /** Destinations whose enrollment was checked for a move's conversation pages, until when. */
 const verifiedPages = new Map<string, number>();
 
@@ -624,7 +630,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
   const { version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks, journal,
     modelCatalog, accountUsage, resources, launches, locatedDirectories, fanoutMessages, canary } = ctx;
   const { conversationReader, childConversationReader, emptyPage } = ctx.streams;
-  const readWorkspaces = workspacesReader(ctx);
+  const overviewMemory = ctx.overviewMemory ?? new OverviewMemory(workspacesReader(ctx), overviewEvidence(agentHooks));
+  const readWorkspaces = overviewMemory.read;
   const fleet = async () => fleetOverview(readWorkspaces, (await servers()).filter(row => row.running !== false).map(row => String(row.session)));
   const gitWrites = new GitWriteDiagnostics();
   const paneContext = { ...ctx, gitWrites };
@@ -1064,7 +1071,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
               break;
             }
             const server = selectedServer(url);
-            result = muxReplyForClient(await readWorkspaces(server, await snapshot(server), url.searchParams.get("watchApprovals") === "1"), typedMuxRequest(url));
+            result = muxReplyForClient(await overviewMemory.get(server, url.searchParams.get("watchApprovals") === "1"), typedMuxRequest(url));
             break;
           }
           case "/v1/workspaces/layout": {
@@ -1561,6 +1568,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
       const failure = { error: error instanceof BridgeError ? error.message : "Phren Hook could not complete this request. Run phren bridge doctor on the computer.",
         ...(error instanceof BridgeError ? error.details : {}) };
       response.end(JSON.stringify(["peer", CI_FAILURE_SCOPE].includes(String(request.headers?.["x-phren-origin"])) ? { ...failure, error: redactPeerHandoff(failure.error) } : failure));
+    } finally {
+      if (request.method === "POST" && CHANGES_PANES.test((request.url ?? "").split("?")[0])) overviewMemory.changed();
     }
   };
 }

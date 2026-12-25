@@ -6,7 +6,7 @@ const state = vi.hoisted(() => ({ exec: vi.fn() }));
 vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal<typeof import("node:child_process")>(),
   execFile: Object.assign(() => {}, { [Symbol.for("nodejs.util.promisify.custom")]: state.exec }),
 }));
-import { opencodePidSession, paneChatState, paneIdentity } from "./herdr.js";
+import { openingPane, OPENING_MS, opencodePidSession, paneChatState, paneIdentity, resetSharedHerdrState, sharedSnapshot } from "./herdr.js";
 import { recordedSession } from "./agent-hooks.js";
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 it("accepts an opencode ses_ session reported by Herdr", async () => {
@@ -242,4 +242,39 @@ it("reads every foreground process in one lsof and keeps what it printed when on
     expect(state.exec).toHaveBeenCalledTimes(1);
     expect(state.exec.mock.calls[0][1]).toEqual(["-a", "-p", "4242,4243", "-Fn"]);
   } finally { restore(); await rm(root, { recursive: true, force: true }); }
+});
+
+it("opens a chat from memory only while the last look found that conversation in that pane", async () => {
+  const { setTerminalProvider } = await import("./terminal.js");
+  const session = "aaaaaaaa-1111-4111-8111-111111111111", other = "bbbbbbbb-1111-4111-8111-111111111111";
+  const root = await mkdtemp(path.join((await import("node:os")).tmpdir(), "phren-opening-"));
+  vi.stubEnv("PHREN_BRIDGE_HOME", root);
+  vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+  let now = 1_000_000; vi.spyOn(Date, "now").mockImplementation(() => now);
+  let held = session;
+  state.exec.mockReset().mockImplementation(async () => ({ stdout: `n/claude/${held}.jsonl\n` }));
+  const pane = { pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1", terminal_id: "term-1", agent: "claude" };
+  let panes = [pane];
+  const restore = setTerminalProvider({ snapshot: async () => ({ panes }), processes: async () => ({ foregroundPids: [4242] }) } as unknown as import("./terminal.js").TerminalProvider);
+  const target = { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1", source: "claude" as const, session };
+  try {
+    resetSharedHerdrState();
+    expect(openingPane(target)).toBeUndefined();
+    await sharedSnapshot("default", 0);
+    expect(openingPane(target)).toBeUndefined(); // The pane is known, its conversation is not.
+    await paneIdentity("default", pane, true);
+    expect(openingPane(target)).toEqual(pane);
+    expect(openingPane({ ...target, session: other })).toBeUndefined();
+    expect(openingPane({ ...target, tab: "w1:t2" })).toBeUndefined();
+    now += OPENING_MS;
+    expect(openingPane(target)).toBeUndefined();
+    // The pane shows another conversation now.
+    held = other; await sharedSnapshot("default", 0); await paneIdentity("default", pane, true);
+    expect(openingPane(target)).toBeUndefined();
+    // Another terminal took the pane's place.
+    held = session; await paneIdentity("default", pane, true);
+    expect(openingPane(target)).toEqual(pane);
+    panes = [{ ...pane, terminal_id: "term-2" }]; now += 1; await sharedSnapshot("default", 0);
+    expect(openingPane(target)).toBeUndefined();
+  } finally { restore(); resetSharedHerdrState(); await rm(root, { recursive: true, force: true }); }
 });

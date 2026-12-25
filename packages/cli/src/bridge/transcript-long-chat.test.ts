@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { appendFile, mkdtemp, open, rm, stat, type FileHandle } from "node:fs/promises";
+import { appendFile, mkdtemp, open, readdir, rm, truncate, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { writeLongTranscript } from "./__fixtures__/long-transcript.js";
@@ -38,10 +38,10 @@ describe("a very long conversation", () => {
     finally { parses.mockRestore(); reads.mockRestore(); }
   }
 
-  it("says how large it is, opens on its newest rows and pages back within the frame budget", async () => {
+  it("opens on its newest rows and pages back within the frame budget", async () => {
     const reader = new TranscriptReader(file, "claude");
     const page = await reader.read();
-    expect(page).toMatchObject({ totalLines: size.entries, transcriptBytes: size.bytes, hasMore: true });
+    expect(page).toMatchObject({ totalLines: size.entries, hasMore: true });
     expect(page.entries.at(-1)?.line).toBe(size.entries - 1);
     expect(page.entries.length).toBeLessThanOrEqual(60);
     let before = page.startLine;
@@ -74,7 +74,28 @@ describe("a very long conversation", () => {
     expect(value.reset).toBe(false);
     expect(parsed).toBeLessThan(row.length * 10);
     expect(read).toBeLessThan(1_048_576);
-    expect(value.transcriptBytes).toBe((await stat(file)).size);
+  });
+
+  it("opens from saved positions after a restart by reading its end, and counts again when they are not this file's", async () => {
+    const other = path.join(root, "22222222-0000-4000-8000-000000001153.jsonl"), bridge = path.join(root, "bridge");
+    const sample = await writeLongTranscript(other, { entries: 3_000, bytes: 24_000_000 });
+    vi.stubEnv("PHREN_BRIDGE_HOME", bridge);
+    // A module of its own per opening: what a restarted Hook remembers.
+    const reopen = async () => { vi.resetModules(); const fresh = await import("./transcripts.js"); return cost(() => new fresh.TranscriptReader(other, "claude").read()); };
+    try {
+      const first = await reopen();
+      expect(first.value.totalLines).toBe(sample.entries);
+      expect(first.read).toBeGreaterThan(sample.bytes);
+      await vi.waitFor(async () => expect(await readdir(path.join(bridge, "transcript-positions"))).toHaveLength(1));
+      await appendFile(other, `${JSON.stringify({ type: "assistant", uuid: "later", message: { id: "later", role: "assistant", content: [{ type: "text", text: "Later." }] } })}\n`);
+      const second = await reopen();
+      expect(second.value.totalLines).toBe(sample.entries + 1);
+      expect(second.value.entries.slice(0, -1).map(entry => entry.line)).toEqual(first.value.entries.map(entry => entry.line).slice(-(second.value.entries.length - 1)));
+      expect(second.read).toBeLessThan(sample.bytes / 4);
+      // Rewritten in place and shorter: the saved positions say nothing about it.
+      await truncate(other, 0); await writeFile(other, `${JSON.stringify({ type: "user", message: { role: "user", content: "Only row" } })}\n`);
+      expect((await reopen()).value.totalLines).toBe(1);
+    } finally { vi.unstubAllEnvs(); vi.resetModules(); }
   });
 
   it("lists sub-agents without parsing the tool output and pictures around them", async () => {

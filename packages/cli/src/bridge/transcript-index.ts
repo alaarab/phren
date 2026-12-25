@@ -1,6 +1,8 @@
-import { open, type FileHandle } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
-import { BridgeError } from "./protocol.js";
+import { open, readFile, readdir, rm, stat, type FileHandle } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
+import { z } from "zod";
+import { atomicInPrivateDir, BridgeError, bridgeRoot } from "./protocol.js";
 
 const BLOCK = 65_536;
 // Counting lines reads the whole file once; large reads keep that to a few
@@ -9,6 +11,26 @@ const SCAN_BLOCK = 1_048_576;
 const CHECKPOINT_BYTES = 524_288;
 const MAX_ROW_BYTES = 67_108_864;
 interface Position { line: number; offset: number }
+
+/** A conversation's positions are kept on disk once it has grown this much
+ * since the last time, so a restarted Hook opens it from its end without
+ * counting its lines again. Smaller ones are counted in a few milliseconds. */
+const SAVE_BYTES = 8_388_608;
+/** This much before the last counted row must still read the same for saved positions to be used. */
+const SEAL_BYTES = 4_096;
+const MAX_SAVED = 256;
+const savedSchema = z.object({ version: z.literal(1), identity: z.string().max(100), complete: z.number().int().positive(), lines: z.number().int().positive(),
+  seal: z.string().length(64), checkpoints: z.array(z.tuple([z.number().int().min(0), z.number().int().min(0)])).min(1).max(20_000) });
+const savedFolder = () => path.join(bridgeRoot(), "transcript-positions");
+const savedPath = (file: string) => path.join(savedFolder(), createHash("sha256").update(file).digest("hex") + ".json");
+
+/** Only the newest MAX_SAVED stay; a conversation dropped here is counted again when it is next opened. */
+async function pruneSaved(): Promise<void> {
+  const folder = savedFolder(), names = (await readdir(folder)).filter(name => name.endsWith(".json"));
+  if (names.length <= MAX_SAVED) return;
+  const files = await Promise.all(names.map(async name => ({ name, at: (await stat(path.join(folder, name)).catch(() => undefined))?.mtimeMs ?? 0 })));
+  for (const { name } of files.sort((a, b) => b.at - a.at).slice(MAX_SAVED)) await rm(path.join(folder, name), { force: true });
+}
 
 /** A sparse byte/line index, shared by live readers, history pages, and images.
  * Indexing counts newlines without decoding JSON or retaining transcript text.
@@ -22,6 +44,7 @@ class TranscriptIndex {
   private complete = 0;
   private checkpoints: Position[] = [{ line: 0, offset: 0 }];
   private tail: Promise<void> = Promise.resolve();
+  private saved = 0;
 
   constructor(readonly file: string) {}
   /** Bytes up to the end of the last complete line. */
@@ -42,8 +65,9 @@ class TranscriptIndex {
     const meta = await handle.stat();
     if (!meta.isFile() || meta.size > 4_294_967_296) throw new BridgeError(413, "This conversation exceeds the transcript limit.");
     const identity = `${meta.dev}:${meta.ino}`;
+    if (!this.identity && meta.size >= SAVE_BYTES) await this.restore(handle, identity, meta.size, meta.mtimeMs).catch(() => {});
     if (identity !== this.identity || meta.size < this.scanned || (meta.size === this.scanned && meta.mtimeMs !== this.modified)) {
-      this.identity = identity; this.revision = randomUUID(); this.scanned = 0; this.complete = 0; this.lines = 0;
+      this.identity = identity; this.revision = randomUUID(); this.saved = 0; this.scanned = 0; this.complete = 0; this.lines = 0;
       this.checkpoints = [{ line: 0, offset: 0 }];
     }
     this.modified = meta.mtimeMs;
@@ -60,6 +84,31 @@ class TranscriptIndex {
       }
       this.scanned += bytesRead;
     }
+    if (this.complete - this.saved >= SAVE_BYTES) { this.saved = this.complete; await this.save(handle).catch(() => {}); }
+  }
+
+  private async seal(handle: FileHandle, end: number): Promise<string> {
+    const length = Math.min(SEAL_BYTES, end), buffer = Buffer.alloc(length);
+    const { bytesRead } = await handle.read(buffer, 0, length, end - length);
+    return createHash("sha256").update(buffer.subarray(0, bytesRead)).digest("hex");
+  }
+
+  private async save(handle: FileHandle): Promise<void> {
+    const value = { version: 1, identity: this.identity, complete: this.complete, lines: this.lines, seal: await this.seal(handle, this.complete),
+      checkpoints: this.checkpoints.map(({ line, offset }) => [line, offset]) };
+    // The page does not wait for the disk.
+    void atomicInPrivateDir(savedPath(this.file), value).then(pruneSaved).catch(() => {});
+  }
+
+  /** Takes up the positions an earlier Hook saved, when they are this file's:
+   * the same file, at least as long, with the same bytes where they end. */
+  private async restore(handle: FileHandle, identity: string, size: number, modified: number): Promise<void> {
+    const saved = savedSchema.parse(JSON.parse(await readFile(savedPath(this.file), "utf8")));
+    const last = saved.checkpoints.at(-1)!;
+    if (saved.identity !== identity || saved.complete > size || last[0] > saved.lines || last[1] > saved.complete || await this.seal(handle, saved.complete) !== saved.seal) return;
+    this.identity = identity; this.modified = modified; this.lines = saved.lines;
+    this.scanned = this.complete = this.saved = saved.complete;
+    this.checkpoints = saved.checkpoints.map(([line, offset]) => ({ line, offset }));
   }
 
   private async position(handle: FileHandle, line: number, signal?: AbortSignal): Promise<number> {

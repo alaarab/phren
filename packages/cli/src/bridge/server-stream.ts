@@ -4,15 +4,15 @@ import { z } from "zod";
 import { logger } from "../logger.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import { queuedQuestion, threadHealth } from "./codex-threads.js";
-import { SNAPSHOT_SHARE_MS, trustedDirectory, validateTarget } from "./herdr.js";
+import { openingPane, SNAPSHOT_SHARE_MS, trustedDirectory, validateTarget } from "./herdr.js";
 import { repositoryBranch } from "./projects.js";
 import { BridgeError, type Json, MAX_FRAME, object, type Provider, type Target, targetFromURL } from "./protocol.js";
 import type { CodexQuestions } from "./questions.js";
 import type { HookInfo } from "./server-routes.js";
 import type { SideQuestions } from "./side-questions.js";
 import { claudeInputState } from "./claude-input-state.js";
-import { effectivePaneEvidence } from "./session-evidence.js";
-import { resolveEffectiveStatus } from "./session-activity.js";
+import { availablePaneEvidence, effectivePaneEvidence } from "./session-evidence.js";
+import { paneRecord, resolveEffectiveStatus } from "./session-activity.js";
 import { turnPhase } from "./turn-records.js";
 import { TranscriptPreviewStream } from "./transcript-preview.js";
 import { childAgentTree, listedChildAgent, refreshTranscript, targetTranscriptPath, TranscriptReader } from "./transcripts.js";
@@ -79,7 +79,7 @@ export function transcriptStreams(ctx: StreamContext) {
       throw error;
     }
   }
-  const emptyPage = { entries: [], totalLines: 0, transcriptBytes: 0, startLine: 0, hasMore: false, reset: true };
+  const emptyPage = { entries: [], totalLines: 0, startLine: 0, hasMore: false, reset: true };
   /** The transcript of an agent the conversation spawned. The child is a
    * parent-scoped id from `/v1/subagents`; the file is only ever reached
    * through the relation, never by a path or session the phone names. */
@@ -104,7 +104,7 @@ export function transcriptStreams(ctx: StreamContext) {
     const abort = new AbortController();
     let reader: TranscriptReader | undefined, timer: ReturnType<typeof setInterval> | undefined;
     let unwatch: (() => void) | undefined;
-    let busy = false, ready = false, first = true;
+    let busy = false, ready = false, first = true, fromMemory = false;
     let awaitingTranscript = false, lastTranscriptLookup = 0;
     let initialPane: Json;
     let busyAt = 0, statusSentAt = 0, statusKey = "";
@@ -152,7 +152,11 @@ export function transcriptStreams(ctx: StreamContext) {
           // One resolved status for every surface on this tick. A notification
           // or a stale idle snapshot cannot end an unanswered foreground turn.
           if (child === null) void agentHooks.reconcileSubmissions?.(target);
-          const evidence = child === null ? await effectivePaneEvidence(target.server, pane, conversation.session, agentHooks, codexQuestions) : { paneStatus: pane.agent_status, record: undefined };
+          // A page opened from memory waits for nothing but its own file: what the
+          // Hook already knows decides its boundary, and the tick right after it reads the rest.
+          const opening = first && fromMemory && child === null && !!reader;
+          const evidence = opening ? availablePaneEvidence(target.server, pane, conversation.session, await paneRecord(target.server, pane, conversation.session).catch(() => undefined), agentHooks)
+            : child === null ? await effectivePaneEvidence(target.server, pane, conversation.session, agentHooks, codexQuestions) : { paneStatus: pane.agent_status, record: undefined };
           const resolvedStatus = resolveEffectiveStatus(evidence);
           if (awaitingTranscript) await findTranscript();
           if (awaitingTranscript) {
@@ -192,7 +196,7 @@ export function transcriptStreams(ctx: StreamContext) {
               }
               previews.observe(page.entries);
             }
-            const preview = child === null
+            const preview = child === null && !opening
               ? await previews.update(resolvedStatus, reader.file, undefined, { ended: evidence.record ? turnPhase(evidence.record).phase === "ended" : false })
               : undefined;
             // `activityVerb` stays for phones that predate `activity`.
@@ -316,7 +320,11 @@ export function transcriptStreams(ctx: StreamContext) {
       } catch { stop(); client.close(1008, "Invalid history request"); }
     });
     try {
-      initialPane = await validateTarget(target);
+      // Only a chat's page opens from memory. A status stream's first frame says
+      // what the pane shows now: a dialog that has gone must not come back.
+      const known = url.pathname === "/v1/transcripts" ? openingPane(target) : undefined;
+      fromMemory = !!known;
+      initialPane = known ?? await validateTarget(target);
       if (abort.signal.aborted) return;
       unwatch = agentHooks.watch(target);
       if (url.pathname === "/v1/transcripts") {
@@ -328,6 +336,7 @@ export function transcriptStreams(ctx: StreamContext) {
       ready = true;
       timer = setInterval(() => { countTick(url.pathname === "/v1/transcripts" ? "stream-transcripts" : "stream-status"); void tick(); }, 500);
       await tick();
+      if (fromMemory) void tick();
     } catch (error) { stop(); throw error; }
   }
   return { conversationReader, childConversationReader, emptyPage, stream };

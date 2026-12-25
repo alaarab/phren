@@ -59,9 +59,6 @@ export const moveRequestSchema = z.object({
    * `saved-history` continues immediately on this computer or a peer; `agent-summary` asks a healthy
    * source for an optional summary. Omitted/`handoff` automatically skips an exhausted source. */
   continuation: z.enum(["handoff", "resume", "summary-by-target", "agent-summary", "saved-history"]).default("handoff"),
-  /** The same agent and account in a fresh conversation, for a chat grown very large: without this,
-   * a move that changes nothing is refused. */
-  fresh: z.boolean().optional(),
   /** Kept on a retry: the same id returns the move already under way. */
   id: z.string().uuid().optional(),
   /** How long the agent gets to write its hand-off before Phren builds one. */
@@ -659,8 +656,7 @@ export class SessionMover {
     if (conductor && to.harness === "copilot") throw new BridgeError(400, "Copilot cannot run as a conductor.");
     const account = target.source === "claude" ? this.deps.paneAccount?.(target.server, pane) ?? DEFAULT_ACCOUNT : undefined;
     const sameHarness = to.harness === target.source && (to.harness !== "claude" || (to.account ?? account) === account);
-    if (data.fresh && data.continuation === "resume") throw new BridgeError(400, "A fresh conversation starts from a hand-off; it cannot resume the old one.");
-    if (!peer && sameHarness && !to.model && !to.effort && !data.fresh) throw new BridgeError(400, "The session already runs there. Choose another harness, account, model or effort.");
+    if (!peer && sameHarness && !to.model && !to.effort) throw new BridgeError(400, "The session already runs there. Choose another harness, account, model or effort.");
     if (data.continuation === "resume") {
       if (peer) throw new BridgeError(400, "Switching account keeps the conversation on this computer; continue on another computer with a hand-off.");
       if (target.source !== "claude" || to.harness !== "claude") throw new BridgeError(400, "Only a Claude conversation can switch account.");

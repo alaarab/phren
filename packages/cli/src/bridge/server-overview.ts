@@ -59,6 +59,8 @@ function withinDeadline<T>(work: Promise<T>, ms: number, timers: Set<NodeJS.Time
 
 export interface OverviewStreamOptions {
   read: WorkspacesReader;
+  /** The last overview built for this server, sent at once while the first one of the stream is built. */
+  held?: (server: string) => Json | undefined;
   /** The Hook's info, as `/v1/health` reports it. */
   info: () => Json;
   /** Renews the approval watch lease `watchApprovals=1` asks for. */
@@ -123,6 +125,13 @@ export function overviewStream(options: OverviewStreamOptions) {
     const unsubscribeConfirms = withConfirms && options.ownerConfirms
       ? options.ownerConfirms.subscribe(requests => { if (!closed && overviewSent) send(client, { type: "ownerConfirms", requests }); }) : undefined;
     let snapshotKey = "", builtAt = 0, sentKey = "", sentAt = 0, resourcesAt = -Infinity;
+    /** What an open request waiting for an answer needs, once the phone has its first overview. */
+    const afterFirst = () => {
+      if (!overviewSent && unsubscribe) send(client, { type: "sudo", requests: options.sudo!.list() });
+      if (!overviewSent && unsubscribeSecrets) send(client, { type: "secrets", requests: options.secrets!.list() });
+      if (!overviewSent && unsubscribeConfirms) send(client, { type: "ownerConfirms", requests: options.ownerConfirms!.list() });
+      overviewSent = true;
+    };
     const collectResources = () => {
       const at = now();
       if (!withResources || !options.resources || resourcesPending || at - resourcesAt < resourcesMs) return;
@@ -149,7 +158,12 @@ export function overviewStream(options: OverviewStreamOptions) {
           tickTimer.unref();
           deadlineTimers.add(tickTimer);
         });
-        // The first frame reads a fresh snapshot, as a poll would.
+        const remembered = first && !sentKey ? options.held?.(server) : undefined;
+        if (remembered) {
+          const overview = muxReplyForClient(remembered, typedMux), { phren: _phren, ...rows } = overview;
+          if (send(client, { type: "overview", ...overview })) { sentKey = JSON.stringify(rows); sentAt = at; afterFirst(); }
+        }
+        // The first one built reads a fresh snapshot, as a poll would.
         const held = await Promise.race([snapshot(server, first ? 0 : tickMs), deadline]);
         if (closed) return;
         const key = JSON.stringify(held);
@@ -159,13 +173,10 @@ export function overviewStream(options: OverviewStreamOptions) {
           if (closed) return;
           const { phren: _phren, ...rows } = overview;
           const rowsKey = JSON.stringify(rows);
-          if (first || rowsKey !== sentKey) {
+          if (rowsKey !== sentKey) {
             if (send(client, { type: "overview", ...overview })) {
               sentKey = rowsKey; sentAt = at;
-              if (!overviewSent && unsubscribe) send(client, { type: "sudo", requests: options.sudo!.list() });
-              if (!overviewSent && unsubscribeSecrets) send(client, { type: "secrets", requests: options.secrets!.list() });
-              if (!overviewSent && unsubscribeConfirms) send(client, { type: "ownerConfirms", requests: options.ownerConfirms!.list() });
-              overviewSent = true;
+              afterFirst();
             }
             first = false;
             return;

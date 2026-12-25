@@ -1787,7 +1787,7 @@ Without `moveToComputer`, existing clients and local moves are unchanged.
 ### Session moves
 
 With capability `sessionMove`, `POST /v1/sessions/move` takes
-`{target, to: {harness, account?, model?, effort?}, mode?: "replace" | "new-chat", continuation?, fresh?, id?, handoffTimeoutMs?}`
+`{target, to: {harness, account?, model?, effort?}, mode?: "replace" | "new-chat", continuation?, id?, handoffTimeoutMs?}`
 and answers once the move is checked and recorded, with `{ok, move}`. The
 hand-off, exit and relaunch continue after the answer. `GET
 /v1/sessions/move?id=<uuid>` returns `{move}`, and `GET /v1/sessions/moves`
@@ -1815,11 +1815,7 @@ keeps at most 2,000,000 characters, with omitted messages marked. A healthy
 source's summary supplements this history. Failure to save context prevents
 the source from being exited. Phones that omit `continuation` need no changes.
 
-With `capabilities.moveFresh: true`, `fresh: true` lets a move keep the same
-harness and account: the agent writes its hand-off, exits, and starts a new
-conversation from it. Phones offer this for a chat that has become very large.
-Without `fresh`, a move that changes nothing is refused with 400, and so is
-`fresh` together with `continuation: "resume"`.
+A move that changes nothing is refused with 400.
 
 While a move is `handing-off`, its hand-off request waits for the agent's step
 to end. The phone's "Stop <agent> and hand off now" sends the owner-only
@@ -2278,3 +2274,27 @@ Live session rows in `GET /v1/workspaces` (single-agent tabs), `WS /v1/overview`
 Use `phren browser ask "Log in" [--browser <id>] [--timeout <seconds>]` to request owner help and wait (default 900 seconds); it prints one outcome line and exits 0 after take + release, or 1 on timeout, browser end, cancellation, or no live browser.
 
 The phone explicitly takes control, can take over from another device, and releases with Done; disconnect or 120 seconds without input also releases it. Hook browser rows include `control: {held, since}` and `help: {reason, t} | null`. Recordings retain take, release, and help handoffs in `meta.handoffs`. Input applies to the streamed page, is limited to 60 messages per second and 1000 characters per text message, and uses normalized frame coordinates. Only Chromium supports input. A new help request for the same browser supersedes the previous request with a timeout outcome.
+
+## Lists and chats open from memory
+
+Finding out what a computer's panes show takes several questions to the
+terminal server and, on a Mac, a process per pane. Under load that is seconds,
+so nothing a person opens waits for it:
+
+- `GET /v1/workspaces` builds a new list, and answers with the last one when
+  that is not ready within `PHREN_OVERVIEW_PATIENCE_MS` (40 ms). The new one is
+  there for the next request. `WS /v1/overview` sends the last list first and
+  the new one when it is built, if it differs. A list older than 90 s, or from
+  before a pane was opened, closed, moved, renamed or answered, is never sent;
+  nor is one from when other approvals, questions or dialogs were open than the
+  Hook knows of now. For 12
+  hours after someone looked, the Hook rebuilds the list every 30 s.
+- `WS /v1/transcripts` sends the first page at once when the Hook saw that
+  conversation in that pane within the last 12 s, and checks the pane right
+  after; a pane that holds another conversation closes the stream. Anything
+  that types into a pane, and the first frame of `WS /v1/status`, is checked
+  before it happens.
+- A chat opens from the end of its transcript, whatever its size. Where its
+  lines start is kept in `transcript-positions/` for each conversation over
+  8 MB, and used after a restart when the file is still the same one and reads
+  the same where the positions end; otherwise the lines are counted again.
