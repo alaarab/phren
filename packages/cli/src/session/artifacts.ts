@@ -202,7 +202,8 @@ export function findMostRecentSummaryWithProject(phrenPath: string, project?: st
     };
   }
 
-  const projectMatch = results.find(({ data }) => data.project === project);
+  // Another project's summary would mislead; one from a session that named no project may still help.
+  const projectMatch = results.find(({ data }) => data.project === project) ?? results.find(({ data }) => !data.project);
   if (projectMatch) {
     return {
       summary: projectMatch.data.summary ?? null,
@@ -212,14 +213,7 @@ export function findMostRecentSummaryWithProject(phrenPath: string, project?: st
     };
   }
 
-  if (results.length === 0) return { summary: null };
-  const fallback = results[0].data;
-  return {
-    summary: fallback.summary ?? null,
-    sessionId: fallback.sessionId,
-    project: fallback.project,
-    endedAt: fallback.endedAt,
-  };
+  return { summary: null };
 }
 
 export function startSessionRecord(phrenPath: string, options: StartSessionOptions = {}): string {
@@ -319,12 +313,8 @@ export function loadLastSessionSnapshot(phrenPath: string, project?: string): Se
   const snapshots = listSessionMessageSnapshots(phrenPath);
   if (snapshots.length === 0) return null;
 
-  if (project) {
-    const projectSnapshot = snapshots.find(({ snapshot }) => snapshot.project === project);
-    if (projectSnapshot) return projectSnapshot.snapshot;
-  }
-
-  return snapshots[0]?.snapshot ?? null;
+  const match = project ? snapshots.find(({ snapshot }) => snapshot.project === project) : snapshots[0];
+  return match?.snapshot ?? null;
 }
 
 export function loadLastSessionMessages(phrenPath: string, project?: string): SerializedSessionMessage[] | null {

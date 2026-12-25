@@ -75,6 +75,7 @@ describe("session artifacts", () => {
 
     expect(findMostRecentSummaryWithProject(tmp.path, "alpha").summary).toBe("alpha summary");
     expect(findMostRecentSummaryWithProject(tmp.path, "alpha").project).toBe("alpha");
+    expect(findMostRecentSummaryWithProject(tmp.path, "gamma")).toEqual({ summary: null });
   });
 
   it("prefers a project-matched resume snapshot over a newer snapshot from another project", () => {
@@ -89,6 +90,8 @@ describe("session artifacts", () => {
       messages: [{ role: "user", content: "continue beta" }],
     });
 
+    expect(loadLastSessionSnapshot(tmp.path, "gamma")).toBeNull();
+    expect(loadLastSessionSnapshot(tmp.path)?.sessionId).toBe("beta-1");
     const snapshot = loadLastSessionSnapshot(tmp.path, "alpha");
     expect(snapshot?.sessionId).toBe("alpha-1");
     expect(snapshot?.project).toBe("alpha");
