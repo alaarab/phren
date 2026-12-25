@@ -1180,9 +1180,10 @@ describe("CLI integration: temp HOME subprocess stability", () => {
       cliEnv.env()
     );
     const output = stdout + stderr;
-    expect(exitCode).toBe(1);
-    expect(output).toContain("phren verify:");
-    expect(output).toContain("local-only / hooks-only mode");
+    expect(exitCode).toBe(0);
+    expect(output).toContain("phren verify: ok");
+    expect(output).toContain("local-only sync mode");
+    expect(output).not.toContain("FAIL");
     expect(output).toContain("installed-version");
     expect(output).toContain("fts-index");
     expect(output).toContain("hook-entrypoint");
