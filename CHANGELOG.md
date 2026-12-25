@@ -9,6 +9,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - Every prompt a session shows (approval, question, dialog, password) has its own id, `agentStatus.promptId`. An answer from the phone that names it is refused when another prompt has taken its place, and nothing is typed. Older apps work as before.
 
+### Changed
+
+- The list of sessions and the first page of a chat come from memory, so they open at once on a loaded computer; the current state follows as soon as it is read.
+- A chat's size no longer decides how fast it opens. The Hook keeps a small file of positions for each long conversation, so a restarted Hook also opens it from its end.
+
+### Removed
+
+- The size hint for very large chats: `transcriptBytes` on transcript frames, `fresh: true` on `POST /v1/sessions/move` and the capability `moveFresh`. A long chat needs no fresh start.
+
 ### Fixed
 
 - Claude setup dialogs now show as blocked even when the terminal reports idle. Hand-offs wait and phone messages are refused until the dialog closes.

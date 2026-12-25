@@ -206,7 +206,9 @@ the number removed and allocated bytes freed (measured by `du`) without making
 installation fail. The read-only prune plan lists kept versions with their
 reasons, directories to remove, and their total allocated bytes.
 The root is private (0700); its `hook.sock` and agent-only `agent.sock` are 0600.
-`computer-id`, process-bound `bindings/`, per-pane turn records in `turns/`
+`computer-id`, `transcript-positions/` (for each conversation over 8 MB, where its
+lines start and a hash of the last 4 KB counted, no text; the newest 256 are kept),
+process-bound `bindings/`, per-pane turn records in `turns/`
 (last prompt and Stop times, the Stop's final message up to 4000 bytes, for
 dispatch returns), `turn-queue.json` (the Hook-held after-turn queue, including
 unsent prompt text; finished items retained for 24 hours), bounded `activity.jsonl` and

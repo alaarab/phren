@@ -457,15 +457,10 @@ describe("moving a session to another agent", () => {
     expect(await readFile(path.join(path.dirname(record.handoff!.path), "brief.md"), "utf8")).toContain(prompt);
   });
 
-  it("starts the same agent and account over from a hand-off only when asked for a fresh conversation", async () => {
+  it("refuses a move that changes nothing", async () => {
     const { deps, launches, typed } = world({ reply: writes });
     await expect(move(deps, { harness: "claude", account: "default" })).rejects.toThrow("already runs there");
-    await expect(move(deps, { harness: "claude", account: "work" }, { fresh: true, continuation: "resume" })).rejects.toThrow("cannot resume");
     expect([launches, typed]).toEqual([[], []]);
-    const record = await move(deps, { harness: "claude", account: "default" }, { fresh: true });
-    expect(record).toMatchObject({ state: "moved", exit: "clean", target: { session: NEXT, source: "claude" }, handoff: { source: "agent" } });
-    expect(launches).toHaveLength(1);
-    expect(String(object(launches[0].data.brief).text)).toContain("## Next steps");
   });
 
   it.each(["throw", "refused", "failed-state", "undelivered", "terminal-throw"])("fails a new-chat move when first-prompt delivery fails (%s)", async failure => {

@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import type { AgentHooks } from "./agent-hooks.js";
-import { validateTarget } from "./herdr.js";
+import { openingPane, validateTarget } from "./herdr.js";
 import { logger } from "../logger.js";
 import type { ModuleSnapshot } from "../modules/runtime.js";
 import { type Json, MAX_FRAME } from "./protocol.js";
@@ -54,6 +54,7 @@ vi.mock("./transcripts.js", async importOriginal => {
 vi.mock("./herdr.js", async importOriginal => ({
   ...await importOriginal<typeof import("./herdr.js")>(),
   validateTarget: vi.fn(),
+  openingPane: vi.fn(() => undefined),
   trustedDirectory: vi.fn(async () => { throw new Error("no project folder"); }),
 }));
 
@@ -128,6 +129,26 @@ afterEach(() => {
 });
 
 describe("status stream", () => {
+  it("opens a chat's page from memory, checks the pane right after, and never reads status from memory", async () => {
+    vi.mocked(openingPane).mockReturnValue(pane as never);
+    try {
+      const h = harness(), chat = new FakeClient(), status = new FakeClient();
+      vi.mocked(validateTarget).mockImplementation(() => new Promise<Json>(() => undefined));
+      transcript.pages.push({ entries: [], totalLines: 0, startLine: 0, hasMore: false, reset: true } as never);
+      await open(h.streams, chat, target, "/v1/transcripts");
+      expect(chat.frames()[0]).toMatchObject({ type: "backlog" });
+      // The page is out while the check of the pane still waits for its answer.
+      expect(vi.mocked(validateTarget)).toHaveBeenCalledTimes(1);
+      chat.close(1000);
+
+      void open(h.streams, status, target);
+      await tickBy(0);
+      expect(status.frames()).toEqual([]);
+      expect(vi.mocked(validateTarget)).toHaveBeenCalledTimes(2);
+      status.close(1000);
+    } finally { vi.mocked(openingPane).mockReset().mockReturnValue(undefined); }
+  });
+
   it("polls every 500ms but sends only status changes and a 20-second refresh", async () => {
     const h = harness(), client = new FakeClient();
     await open(h.streams, client, target);

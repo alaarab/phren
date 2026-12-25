@@ -523,20 +523,20 @@ export class TranscriptReader {
   get ambiguousPromptIds(): ReadonlySet<string> { return this.ambiguous; }
   /** A fresh opening page with the same reader options, for a reset after an
    * identity already delivered by this stream became ambiguous. */
-  snapshot(signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; transcriptBytes: number; startLine: number; hasMore: boolean; reset: boolean }> {
+  snapshot(signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean }> {
     const reader = new TranscriptReader(this.file, this.source, this.imageLine, this.changes, this.includeSidechain, this.cwd, this.queueBindings);
     reader.resolveClaudeQuestionsThrough(this.questionBoundary);
     return reader.read(undefined, signal);
   }
-  async read(before?: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; transcriptBytes: number; startLine: number; hasMore: boolean; reset: boolean }> {
+  async read(before?: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean }> {
     return this.readPage(before, undefined, signal);
   }
   /** Resume a fresh live reader after the last raw line the client retained. */
-  async readAfter(afterLine: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; transcriptBytes: number; startLine: number; hasMore: boolean; reset: boolean }> {
+  async readAfter(afterLine: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean }> {
     if (!Number.isSafeInteger(afterLine) || afterLine < 0) throw new BridgeError(400, "Invalid transcript cursor.");
     return this.readPage(undefined, afterLine, signal);
   }
-  private async readPage(before?: number, afterLine?: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; transcriptBytes: number; startLine: number; hasMore: boolean; reset: boolean }> {
+  private async readPage(before?: number, afterLine?: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean }> {
     const resolvedQuestions = this.source === "claude" && !this.includeSidechain
       ? await claudeQuestionResolutions(this.file, this.questionBoundary, signal) : NO_QUESTION_RESOLUTIONS;
     const identities = JSON.stringify([...resolvedQuestions.resolved]);
@@ -690,7 +690,7 @@ export class TranscriptReader {
       // page is never a replacement. The history route reads with a fresh
       // reader, and a reset there made the phone drop every recent row it
       // held and keep only the older page.
-      return { entries: entries.reverse(), totalLines: held ?? index.lines, transcriptBytes: index.size,
+      return { entries: entries.reverse(), totalLines: held ?? index.lines,
         startLine: cursor, hasMore: cursor > 0,
         reset: before !== undefined ? false : (resuming && !pastEnd ? false : reset) || skippedLiveLines };
     }, signal);

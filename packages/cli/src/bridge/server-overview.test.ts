@@ -52,6 +52,22 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 describe("overview stream", () => {
   afterEach(() => { vi.useRealTimers(); });
 
+  it("sends the remembered overview at once and the new one when it is built, only if it differs", async () => {
+    let branch = "main", release = () => {};
+    const read = async () => { await new Promise<void>(resolve => { release = resolve; }); return { groups: [{ id: "w1", branch }] }; };
+    const stream = overviewStream({ snapshot: async () => ({ panes: [] }), read, info: () => ({}), renew: () => {}, tickMs: 60_000,
+      held: () => ({ groups: [{ id: "w1", branch: "main" }] }) });
+    for (const next of ["main", "feature"]) {
+      branch = next;
+      const client = new FakeClient(), opened = stream(client, "default", false);
+      await settle();
+      expect(client.frames.map(frame => frame.groups)).toEqual([[{ id: "w1", branch: "main" }]]);
+      release(); await opened; await settle();
+      expect(client.frames.map(frame => (frame.groups as Json[])[0].branch)).toEqual(next === "main" ? ["main"] : ["main", "feature"]);
+      client.close();
+    }
+  });
+
   it("isolates a failed mux stream from another source on the same computer", async () => {
     const stream = overviewStream({ info: () => ({}), renew: () => {}, tickMs: 60_000,
       snapshot: async server => { if (server === "broken") throw new Error("source unavailable"); return { panes: [] }; },

@@ -267,7 +267,7 @@ export function knownPanes(maxAgeMs: number): Json[] | undefined {
 }
 
 /** For tests: forget every shared snapshot and the server list. */
-export function resetSharedHerdrState(): void { sharedSnapshots.clear(); inFlightSnapshots.clear(); snapshotGenerations.clear(); serverList = undefined; knownServers = undefined; }
+export function resetSharedHerdrState(): void { remembered.clear(); sharedSnapshots.clear(); inFlightSnapshots.clear(); snapshotGenerations.clear(); serverList = undefined; knownServers = undefined; }
 /** The agent's Herdr name. Newer Herdr keeps it in `agents[].name` rather
  * than on the pane (`agent_name`); read either. */
 export function paneAgentName(s: Json, pane: Json | undefined): string | undefined {
@@ -371,6 +371,33 @@ const identityKey = (server: string, pane: Json, pids: number[]) => JSON.stringi
 /** The pane's identity and, when it had to look, the foreground PIDs it read,
  * so a caller that also needs them does not ask Herdr a second time. */
 async function resolveIdentity(server: string, pane: Json, fresh: boolean): Promise<PaneIdentity & { pids?: number[] }> {
+  const identity = await lookUpIdentity(server, pane, fresh);
+  const key = rememberedKey(server, pane);
+  remembered.delete(key);
+  if (identity.sessionId) remembered.set(key, { at: Date.now(), session: identity.sessionId });
+  while (remembered.size > 256) remembered.delete(remembered.keys().next().value!);
+  return identity;
+}
+
+/** How old a pane's conversation, and the snapshot listing the pane, may be to
+ * open a chat for reading. The activity timer looks at every pane every five
+ * seconds, so an open chat starts from what it found instead of asking the
+ * terminal server and lsof again; the stream checks for real right after. */
+export const OPENING_MS = 12_000;
+const remembered = new Map<string, { at: number; session: string }>();
+const rememberedKey = (server: string, pane: Json) => JSON.stringify([server, pane.pane_id, pane.terminal_id, pane.agent]);
+
+/** The target's pane for a reader that is about to open it, from memory: when
+ * the last look, at most OPENING_MS ago, found the target's conversation there.
+ * Otherwise `validateTarget` decides. Never for anything that acts on the pane. */
+export function openingPane(target: Target): Json | undefined {
+  const s = sharedSnapshots.get(target.server);
+  const pane = s && Date.now() - s.at < OPENING_MS ? findPane(s.value, target) : undefined;
+  const known = pane && remembered.get(rememberedKey(target.server, pane));
+  return known && known.session === target.session && Date.now() - known.at < OPENING_MS ? pane : undefined;
+}
+
+async function lookUpIdentity(server: string, pane: Json, fresh: boolean): Promise<PaneIdentity & { pids?: number[] }> {
   // A tmux snapshot read every pane's foreground with the panes. A poller
   // resolves from it, as old as the pane it asks about, and looks again only
   // when that names no conversation; each look runs tmux and ps.

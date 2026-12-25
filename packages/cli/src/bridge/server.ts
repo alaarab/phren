@@ -74,6 +74,7 @@ import { dailyCanaryDue, runCanary } from "./canary.js";
 import { defaultPhrenPath } from "../shared.js";
 import { capabilitiesForModules, createRouteHandler, effectiveStatusRows, type HookInfo, requireRoute, selectedServer, workspacesReader } from "./server-routes.js";
 import { typedMuxRequest } from "./mux-wire.js";
+import { OverviewMemory } from "./overview-memory.js";
 import { overviewStream } from "./server-overview.js";
 import { GitWatch } from "./git-watch.js";
 import { transcriptStreams } from "./server-stream.js";
@@ -348,12 +349,14 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const streams = transcriptStreams({ modules, agentHooks, codexQuestions, sideQuestions, settingsSwitcher, info, activeCapabilities });
   const { stream } = streams;
   // One workspaces reader for the overview stream and the housekeeping inventory's sessions.
-  const readWorkspaces = workspacesReader({ modules, info, agentHooks, journal, tabActivity, contextUsage, turnQueue });
+  const overviewMemory = new OverviewMemory(workspacesReader({ modules, info, agentHooks, journal, tabActivity, contextUsage, turnQueue }));
+  const readWorkspaces = overviewMemory.read;
   // The overview's badge: one read at a time, bounded so a slow housekeeping read cannot hold up resources.
   const overviewBadge = boundedBadge(() => housekeeper ? housekeeper.badge() : Promise.resolve(undefined));
   // The phone's overview, pushed over a WebSocket when it changes.
   const overview = overviewStream({
     read: readWorkspaces,
+    held: server => overviewMemory.recent(server),
     info: () => ({ ...info, capabilities: info.capabilities }),
     renew: server => agentHooks.overview.renew(server),
     // The overview's resources frame carries the housekeeping badge; the phone re-fetches /v1/housekeeping when its revision changes.
@@ -365,7 +368,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const gitWatch = new GitWatch();
   // 256 KiB: gitboy's /memory/files asks about up to 500 paths in one query string.
   const http = createServer({ maxHeaderSize: 256 * 1024 }, createRouteHandler({ version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks,
-    journal, tabActivity, contextUsage, modelCatalog, modelSwitcher, settingsSwitcher, permissionModeSwitcher, sideQuestions, accountUsage, resources, housekeeper, codexQuestions, launches, locatedDirectories,
+    journal, tabActivity, contextUsage, modelCatalog, modelSwitcher, settingsSwitcher, permissionModeSwitcher, sideQuestions, accountUsage, overviewMemory, resources, housekeeper, codexQuestions, launches, locatedDirectories,
     fanoutMessages, canary, streams, returns, handOffs, inbox, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost }));
   http.requestTimeout = 20_000; http.headersTimeout = 10_000; http.maxHeadersCount = 32;
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65_536, perMessageDeflate: false });
@@ -472,6 +475,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     countTick("activity");
     // Served OpenCode panes: follow new ones, drop those whose process is gone.
     agentHooks.paneServers.tick();
+    overviewMemory.keepWarm();
     if (recording) return;
     recording = true;
     void (async () => {
