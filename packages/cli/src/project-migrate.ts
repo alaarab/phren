@@ -4,9 +4,9 @@ import { listInvalidProjectDirs, normalizeProjectNameForCreate } from "./phren-p
 import { isValidProjectName, errorMessage } from "./utils.js";
 import {
   listProfiles,
-  addProjectToProfile,
-  removeProjectFromProfile,
+  renameProjectInProfile,
 } from "./profile-store.js";
+import { PhrenError } from "./phren-core.js";
 import { logger } from "./logger.js";
 
 export type MigrationOutcome =
@@ -77,6 +77,13 @@ export function migrateInvalidProjectNames(phrenPath: string): MigrationResult {
       continue;
     }
 
+    // Profiles first: once the folder has a valid name, no later run would look at it again.
+    const profiles = renameInProfiles(phrenPath, from, to);
+    if (profiles.error) {
+      outcomes.push({ from, to, action: "error", reason: `profile update failed: ${profiles.error}` });
+      continue;
+    }
+
     try {
       if (sameInode) {
         // Two-step rename forces the case change on case-insensitive filesystems
@@ -88,6 +95,7 @@ export function migrateInvalidProjectNames(phrenPath: string): MigrationResult {
         fs.renameSync(oldDir, newDir);
       }
     } catch (err: unknown) {
+      for (const name of profiles.changed) renameProjectInProfile(phrenPath, name, to, from);
       outcomes.push({
         from,
         to,
@@ -97,32 +105,27 @@ export function migrateInvalidProjectNames(phrenPath: string): MigrationResult {
       continue;
     }
 
-    updateProfileReferences(phrenPath, from, to);
-
     outcomes.push({ from, to, action: "renamed" });
   }
 
   return { outcomes };
 }
 
-function updateProfileReferences(phrenPath: string, oldName: string, newName: string): void {
+/** Rename a project in every profile that lists it, or in none: a failure puts the profiles already changed back. */
+function renameInProfiles(phrenPath: string, from: string, to: string): { changed: string[]; error?: string } {
   const profiles = listProfiles(phrenPath);
-  if (!profiles.ok) {
-    logger.debug("project-migrate", `updateProfileReferences listProfiles: ${profiles.error}`);
-    return;
-  }
-  for (const profile of profiles.data) {
-    if (!profile.projects.includes(oldName)) continue;
-    const removed = removeProjectFromProfile(phrenPath, profile.name, oldName);
-    if (!removed.ok) {
-      logger.debug("project-migrate", `remove ${oldName} from ${profile.name}: ${removed.error}`);
-      continue;
+  if (!profiles.ok) return { changed: [], ...(profiles.code === PhrenError.FILE_NOT_FOUND ? {} : { error: profiles.error }) };
+  const changed: string[] = [];
+  for (const { name, projects } of profiles.data) {
+    if (!projects.includes(from)) continue;
+    const renamed = renameProjectInProfile(phrenPath, name, from, to);
+    if (!renamed.ok) {
+      for (const done of changed) renameProjectInProfile(phrenPath, done, to, from);
+      return { changed: [], error: `${name}: ${renamed.error}` };
     }
-    const added = addProjectToProfile(phrenPath, profile.name, newName);
-    if (!added.ok) {
-      logger.debug("project-migrate", `add ${newName} to ${profile.name}: ${added.error}`);
-    }
+    changed.push(name);
   }
+  return { changed };
 }
 
 export function formatMigrationSummary(result: MigrationResult): string {

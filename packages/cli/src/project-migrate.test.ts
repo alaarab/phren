@@ -96,6 +96,25 @@ describe("invalid project name handling", () => {
       expect(profile.projects).not.toContain("MYPROJECT");
     });
 
+    it("changes nothing when a profile cannot be updated, so a later run can finish the job", () => {
+      fs.mkdirSync(path.join(phrenDir, "MYPROJECT"));
+      writeProfileYaml("default", ["MYPROJECT"]);
+      writeProfileYaml("work", ["MYPROJECT"]);
+      const listed = (name: string) => (yaml.load(fs.readFileSync(path.join(phrenDir, "profiles", `${name}.yaml`), "utf8")) as { projects: string[] }).projects;
+      const lock = path.join(phrenDir, "profiles", "work.yaml.lock");
+      fs.writeFileSync(lock, `${process.pid}\n${Date.now()}`);
+      process.env.PHREN_FILE_LOCK_MAX_WAIT_MS = "50";
+      try {
+        expect(migrateInvalidProjectNames(phrenDir).outcomes[0]).toMatchObject({ action: "error", reason: expect.stringContaining("work") });
+      } finally { delete process.env.PHREN_FILE_LOCK_MAX_WAIT_MS; }
+      expect(fs.readdirSync(phrenDir)).toContain("MYPROJECT");
+      expect([listed("default"), listed("work")]).toEqual([["MYPROJECT"], ["MYPROJECT"]]);
+
+      fs.unlinkSync(lock);
+      expect(migrateInvalidProjectNames(phrenDir).outcomes[0]).toMatchObject({ action: "renamed" });
+      expect([listed("default"), listed("work")]).toEqual([["myproject"], ["myproject"]]);
+    });
+
     it("skips when the target lowercase dir already exists as a separate directory", () => {
       fs.mkdirSync(path.join(phrenDir, "myproject"));
       fs.writeFileSync(path.join(phrenDir, "myproject", "marker-lower"), "lower");
