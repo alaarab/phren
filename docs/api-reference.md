@@ -2150,7 +2150,9 @@ eight `include` path patterns (a bare `*.ts` matches in every folder) and `limit
 so ignored and binary files are skipped. The reply is
 `{matches: [{file, lines: [{line, column, text, offset?}]}], files, total, truncated}`
 with at most 50 matches per file; `text` is at most 300 characters starting at
-`offset`. An invalid expression answers 400 `search-invalid-regex`, output past
+`offset`. With `versions: true` each file also carries the `version` its range read has
+(`null` when it could not be read), so a replacement can tell that the file changed.
+An invalid expression answers 400 `search-invalid-regex`, output past
 4 MiB 413 `search-too-broad`. Hook advertises `fileSearch`. `POST /v1/files/list`
 (same target) returns `{files, total, truncated}`: every tracked and untracked,
 not ignored, file path in the repository (at most 20,000), for quick open.

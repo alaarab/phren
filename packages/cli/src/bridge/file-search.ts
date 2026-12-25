@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readFileRange } from "./file-range.js";
 import { git } from "./projects.js";
 import { BridgeError } from "./protocol.js";
 
@@ -6,6 +7,7 @@ import { BridgeError } from "./protocol.js";
  * usual case and whole-word switches, and optional git pathspecs to include. */
 export const fileSearchSchema = z.object({
   query: z.string().min(1).max(200).refine(value => !/[\x00\n\r]/.test(value), "One line of text only."),
+  versions: z.boolean().optional(),
   regex: z.boolean().optional(),
   caseSensitive: z.boolean().optional(),
   wholeWord: z.boolean().optional(),
@@ -68,8 +70,19 @@ export async function searchRepository(root: string, input: FileSearch) {
     list.push(entry);
     groups.set(file, list);
   }
+  // Only replacement clients need the extra metadata reads. Bound open file
+  // handles and keep a file searchable if it disappeared during grep.
+  const matches = [...groups].map(([file, lines]) => ({ file, lines }));
+  if (input.versions) {
+    for (let i = 0; i < matches.length; i += 8) {
+      await Promise.all(matches.slice(i, i + 8).map(async group => {
+        const meta = await readFileRange(root, group.file, 0, 0).catch(() => null);
+        Object.assign(group, { version: meta?.version ?? null });
+      }));
+    }
+  }
   return {
-    matches: [...groups].map(([file, lines]) => ({ file, lines })),
+    matches,
     files: groups.size, total, truncated,
   };
 }

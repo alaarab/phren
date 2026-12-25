@@ -32,6 +32,12 @@ describe("searchRepository", () => {
       { line: 1, column: 5, text: "let accent = green" }, { line: 2, column: 7, text: "const Accent = 1" }]);
   });
 
+  it("returns file revisions on request without changing ordinary search responses", async () => {
+    const result = await search({ query: "accent", versions: true });
+    expect(result.matches[0]).toMatchObject({ version: expect.any(String) });
+    expect((await search({ query: "accent" })).matches[0]).not.toHaveProperty("version");
+  });
+
   it("honours case, whole word, regex and path patterns", async () => {
     expect((await search({ query: "Accent", caseSensitive: true })).total).toBe(1);
     expect(files(await search({ query: "accent", wholeWord: true }))).toEqual(["src/app.ts"]);

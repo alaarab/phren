@@ -274,6 +274,7 @@ export function openSearch(el, ctx) {
     const body = {
       target,
       query,
+      versions: true,
       regex: toggles.regex,
       caseSensitive: toggles.case,
       wholeWord: toggles.word,
@@ -354,7 +355,9 @@ export function openSearch(el, ctx) {
     const { text, version, binary, bom } = await readRepoFile(ctx.computer, target, group.file);
     if (binary) throw new Error("Cannot replace in a binary file.");
     const { content, count } = applyReplacements(text, group.lines, replacement, search);
-    if (count && !sameLines(text, group.lines)) throw Object.assign(new Error(`${group.file} changed.`), { status: 409 });
+    // The version covers the parts of a long line the results did not show; older Hooks send none.
+    const changed = group.version !== undefined && group.version !== version;
+    if (count && (changed || !sameLines(text, group.lines))) throw Object.assign(new Error(`${group.file} changed.`), { status: 409 });
     if (count) await hookPost(ctx.computer, "/v1/files/write", {
       target, path: group.file, content: (bom ? "\uFEFF" : "") + content, version,
     });

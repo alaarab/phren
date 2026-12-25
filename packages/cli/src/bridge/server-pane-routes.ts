@@ -948,7 +948,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     const repository = await gitRoot(await gitRepository(pane, target, data.child, data.worktree));
     if (!repository) throw new BridgeError(409, "This pane is not in a project repository.");
     result = await searchRepository(repository, fileSearchSchema.parse({
-      query: data.query, regex: data.regex, caseSensitive: data.caseSensitive, wholeWord: data.wholeWord, include: data.include, limit: data.limit,
+      query: data.query, versions: data.versions, regex: data.regex, caseSensitive: data.caseSensitive, wholeWord: data.wholeWord, include: data.include, limit: data.limit,
     }));
   }
   else if (url.pathname.startsWith("/v1/git/")) {

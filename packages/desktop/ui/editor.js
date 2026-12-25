@@ -39,6 +39,7 @@ function injectStyle() {
 .ed-children{margin-left:14px;}
 .ed-node{display:flex;align-items:center;gap:4px;height:24px;padding:0 10px;font-family:${MONO};font-size:12.5px;color:var(--muted);white-space:nowrap;cursor:pointer;}
 .ed-node:hover{background:var(--surface);}
+.ed-node:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;}
 .ed-disc{width:12px;flex:none;color:var(--dim);}
 .ed-name{overflow:hidden;text-overflow:ellipsis;}
 .ed-count{margin-left:auto;color:var(--dim);font-size:11px;}
@@ -308,6 +309,7 @@ function ensureProviders(monaco) {
 
 const workspaces = new Map(); // session key -> Promise<workspace>
 let wsSeq = 0;
+let treeGroupId = 0;
 let saveOverrideInstalled = false;
 
 /** The session's target, reading another of its repository's worktrees when one is named. */
@@ -476,6 +478,48 @@ export function openFileTree(el, ctx) {
   header.append(title, quickButton);
   const tree = document.createElement("div");
   tree.className = "ed-tree";
+  tree.setAttribute("role", "tree");
+  tree.setAttribute("aria-label", "Repository files");
+  let current = null;
+  function selectNode(node) {
+    if (!node) return;
+    if (current) current.tabIndex = -1;
+    current = node;
+    node.tabIndex = 0;
+  }
+  function treeItem(node, name) {
+    node.setAttribute("role", "treeitem");
+    node.setAttribute("aria-label", name);
+    node.tabIndex = -1;
+    if (!current) selectNode(node);
+    node.addEventListener("focus", () => selectNode(node));
+    node.addEventListener("click", () => node.focus());
+  }
+  tree.addEventListener("keydown", event => {
+    const node = event.target.closest(".ed-node");
+    if (!node || event.altKey || event.ctrlKey || event.metaKey) return;
+    const visible = [...tree.querySelectorAll(".ed-node")].filter(el => el.getClientRects().length);
+    const index = visible.indexOf(node);
+    const expanded = node.getAttribute("aria-expanded");
+    switch (event.key) {
+      case "ArrowDown": visible[index + 1]?.focus(); break;
+      case "ArrowUp": visible[index - 1]?.focus(); break;
+      case "Home": visible[0]?.focus(); break;
+      case "End": visible.at(-1)?.focus(); break;
+      case "ArrowRight":
+        if (expanded === "false") node.click();
+        else if (expanded === "true") node.nextElementSibling?.querySelector(".ed-node")?.focus();
+        break;
+      case "ArrowLeft":
+        if (expanded === "true") node.click();
+        else node.closest(".ed-children")?.previousElementSibling?.focus();
+        break;
+      case "Enter": case " ": node.click(); break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  });
   root.append(header, tree);
 
   const quick = document.createElement("div");
@@ -520,15 +564,22 @@ export function openFileTree(el, ctx) {
     count.className = "ed-count";
     if (entry.fileCount != null) count.textContent = String(entry.fileCount);
     node.append(disc, name, count);
+    treeItem(node, entry.name);
+    node.setAttribute("aria-expanded", "false");
     const children = document.createElement("div");
     children.className = "ed-children";
+    children.setAttribute("role", "group");
+    children.id = "ed-group-" + (++treeGroupId);
+    node.setAttribute("aria-owns", children.id);
     children.style.display = "none";
     const wrap = document.createElement("div");
+    wrap.setAttribute("role", "none");
     wrap.append(node, children);
     container.appendChild(wrap);
     let loaded = false;
     node.addEventListener("click", async () => {
       const open = children.style.display === "none";
+      node.setAttribute("aria-expanded", String(open));
       disc.textContent = open ? "▾" : "▸";
       children.style.display = open ? "block" : "none";
       if (open && !loaded) { loaded = true; loaded = await loadDir(entry.path, children); }
@@ -538,6 +589,7 @@ export function openFileTree(el, ctx) {
   function addFile(container, entry) {
     const node = document.createElement("div");
     node.className = "ed-node";
+    treeItem(node, entry.name);
     node.dataset.path = entry.path;
     const disc = document.createElement("span");
     disc.className = "ed-disc";
@@ -570,7 +622,9 @@ export function openFileTree(el, ctx) {
     return [...paths];
   }
 
+  let returnFocus = null;
   function openQuick() {
+    returnFocus = document.activeElement;
     quick.classList.add("open");
     quickInput.value = "";
     quickList.innerHTML = "";
@@ -618,7 +672,8 @@ export function openFileTree(el, ctx) {
 
   function closeQuick() {
     quick.classList.remove("open");
-    quickInput.blur();
+    if (quick.contains(document.activeElement)) returnFocus?.focus();
+    returnFocus = null;
   }
 
   loadDir("", tree);
@@ -859,7 +914,7 @@ export function openEditorDoc(el, opts) {
     diffHost.style.display = "block";
     let file;
     try {
-      const res = await hookPost(computer, "/v1/diff", { target, paths: [opts.path] });
+      const res = await hookPost(computer, "/v1/diff", { target, ...(worktree ? { worktree } : {}), paths: [opts.path] });
       file = (res.files || []).find((f) => f.path === opts.path);
     } catch (err) { showBanner("danger", err.message || "Diff failed."); return; }
     const sections = ((file && file.sections) || []).filter((s) => s.patch && !s.binary);

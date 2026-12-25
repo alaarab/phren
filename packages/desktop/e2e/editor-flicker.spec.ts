@@ -329,6 +329,36 @@ test("quick open shows the search opened last and keeps the chosen row in view",
   await expect(page.locator("#pane .ed-quick-item.sel")).toBeInViewport({ ratio: 1 });
 });
 
+test("the file tree can expand, navigate, cancel Quick Open and open a file by keyboard", async ({ page }) => {
+  git["git/tree"] = b => ({ entries: b.path
+    ? [{ kind: "file", name: "a.ts", path: "src/a.ts" }]
+    : [{ kind: "dir", name: "src", path: "src" }, { kind: "file", name: "b.ts", path: "b.ts" }] });
+  await mount(page, "/editor.js", "openFileTree");
+  const tree = page.getByRole("tree", { name: "Repository files" });
+  const folder = tree.getByRole("treeitem", { name: "src" });
+  const file = tree.getByRole("treeitem", { name: "a.ts" });
+  await folder.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(folder).toHaveAttribute("aria-expanded", "true");
+  await expect(file).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(file).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowLeft");
+  await expect(folder).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("ArrowDown");
+  await expect(tree.getByRole("treeitem", { name: "b.ts" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  const quick = page.locator("#pane .ed-qp");
+  await expect(quick).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(quick).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  expect(await page.evaluate(() => (window as any).opened[0][0])).toBe("b.ts");
+});
+
 test("a folder that could not be read is read again when it is reopened", async ({ page }) => {
   let fail = true;
   git["git/tree"] = (b) => b.path ? (fail ? { __status: 503, error: "offline" } : { entries: [{ name: "a.ts", path: "src/a.ts", kind: "file" }] }) : { entries: [{ name: "src", path: "src", kind: "dir" }] };
@@ -432,6 +462,25 @@ test("replacement skips binary and missing matches and keeps the BOM on both pat
   await page.locator("#pane .search-replace-all").click();
   await page.locator("#pane .search-confirm button").first().click();
   await expect.poll(() => writes).toEqual(["\uFEFFbar", "\uFEFFbar"]);
+});
+
+test("Replace all refuses a newer revision even when the same line still matches", async ({ page }) => {
+  const writes: unknown[] = [];
+  git["files/search"] = () => {
+    const result = hits("a.ts", "old foo");
+    return { ...result, matches: result.matches.map(group => ({ ...group, version: "searched" })) };
+  };
+  git["files/range"] = () => fileText("new foo");
+  git["files/write"] = body => { writes.push(body); return {}; };
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .search-query-input").fill("foo");
+  await expect(page.locator("#pane .search-row")).toBeVisible();
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("bar");
+  await page.locator("#pane .search-replace-all").click();
+  await page.locator("#pane .search-confirm button").first().click();
+  await expect(page.locator("#pane .search-summary")).toContainText("Skipped a.ts");
+  expect(writes).toEqual([]);
 });
 
 test("Replace all drops confirmation on replacement and search edits", async ({ page }) => {
