@@ -2285,7 +2285,9 @@ so nothing a person opens waits for it:
   that is not ready within `PHREN_OVERVIEW_PATIENCE_MS` (40 ms). The new one is
   there for the next request. `WS /v1/overview` sends the last list first and
   the new one when it is built, if it differs. A list older than 90 s, or from
-  before a pane was opened, closed, moved or renamed, is never sent. For 12
+  before a pane was opened, closed, moved, renamed or answered, is never sent;
+  nor is one from when other approvals, questions or dialogs were open than the
+  Hook knows of now. For 12
   hours after someone looked, the Hook rebuilds the list every 30 s.
 - `WS /v1/transcripts` sends the first page at once when the Hook saw that
   conversation in that pane within the last 12 s, and checks the pane right

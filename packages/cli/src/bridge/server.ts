@@ -74,7 +74,7 @@ import { dailyCanaryDue, runCanary } from "./canary.js";
 import { defaultPhrenPath } from "../shared.js";
 import { capabilitiesForModules, createRouteHandler, effectiveStatusRows, type HookInfo, requireRoute, selectedServer, workspacesReader } from "./server-routes.js";
 import { typedMuxRequest } from "./mux-wire.js";
-import { OverviewMemory } from "./overview-memory.js";
+import { OverviewMemory, overviewEvidence } from "./overview-memory.js";
 import { overviewStream } from "./server-overview.js";
 import { GitWatch } from "./git-watch.js";
 import { transcriptStreams } from "./server-stream.js";
@@ -349,7 +349,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   const streams = transcriptStreams({ modules, agentHooks, codexQuestions, sideQuestions, settingsSwitcher, info, activeCapabilities });
   const { stream } = streams;
   // One workspaces reader for the overview stream and the housekeeping inventory's sessions.
-  const overviewMemory = new OverviewMemory(workspacesReader({ modules, info, agentHooks, journal, tabActivity, contextUsage, turnQueue }));
+  const overviewMemory = new OverviewMemory(workspacesReader({ modules, info, agentHooks, journal, tabActivity, contextUsage, turnQueue }), overviewEvidence(agentHooks));
   const readWorkspaces = overviewMemory.read;
   // The overview's badge: one read at a time, bounded so a slow housekeeping read cannot hold up resources.
   const overviewBadge = boundedBadge(() => housekeeper ? housekeeper.badge() : Promise.resolve(undefined));

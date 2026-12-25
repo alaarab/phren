@@ -203,6 +203,9 @@ export async function snapshot(server: string): Promise<Json> {
   return value;
 }
 
+/** The last snapshot anyone took of this server, however old. */
+export function latestSnapshot(server: string): Json | undefined { return sharedSnapshots.get(server)?.value; }
+
 function retireSnapshot(server: string, entry: InFlightSnapshot): void {
   if (inFlightSnapshots.get(server) !== entry) return;
   inFlightSnapshots.delete(server);

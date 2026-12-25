@@ -39,7 +39,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import path from "node:path";
 import { stat } from "node:fs/promises";
-import { OverviewMemory } from "./overview-memory.js";
+import { OverviewMemory, overviewEvidence } from "./overview-memory.js";
 import { z } from "zod";
 import { sudoAnswer } from "./sudo.js";
 import { secretAnswer } from "./secret.js";
@@ -601,8 +601,9 @@ async function moveDestination(move: MoveRecord, caller: PeerIdentity | undefine
   if (!peer || object((await peerRequest(peer, "/v1/health", undefined, 5_000)).computer).id !== move.computerId) throw new BridgeError(403, "The move destination's enrollment changed.");
 }
 
-/** Requests after which the list has other rows or names than the one held in memory. */
-const CHANGES_PANES = /^\/v1\/(workspaces\/|sessions\/(move|rename|stop|pin)|dispatch$|dispatch\/(close|cancel)|conductor\/(make|stop))/;
+/** Requests after which the list held in memory has other rows or names than the computer, or shows
+ * a request as open that this one answered. Also when it failed: it may have acted before that. */
+export const CHANGES_PANES = /^\/v1\/(workspaces\/|sessions\/(move|rename|stop|pin)|dispatch$|dispatch\/(close|cancel|approve)|conductor\/(make|stop|call)|(approvals|questions|push)\/answer$|keys$|prompt$)/;
 
 /** Destinations whose enrollment was checked for a move's conversation pages, until when. */
 const verifiedPages = new Map<string, number>();
@@ -629,7 +630,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
   const { version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks, journal,
     modelCatalog, accountUsage, resources, launches, locatedDirectories, fanoutMessages, canary } = ctx;
   const { conversationReader, childConversationReader, emptyPage } = ctx.streams;
-  const overviewMemory = ctx.overviewMemory ?? new OverviewMemory(workspacesReader(ctx));
+  const overviewMemory = ctx.overviewMemory ?? new OverviewMemory(workspacesReader(ctx), overviewEvidence(agentHooks));
   const readWorkspaces = overviewMemory.read;
   const fleet = async () => fleetOverview(readWorkspaces, (await servers()).filter(row => row.running !== false).map(row => String(row.session)));
   const gitWrites = new GitWriteDiagnostics();
@@ -1557,7 +1558,6 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = { ok: true, authority: await clearProjectAuthority(data, "phone") };
         } else result = { ok: true, grant: await removeGrant(data) };
       } else throw new BridgeError(405, "Unsupported request method.");
-      if (request.method === "POST" && CHANGES_PANES.test(url.pathname)) overviewMemory.changed();
       const payload = JSON.stringify(result);
       if (Buffer.byteLength(payload) > MAX_FRAME) throw new BridgeError(413, "The response is too large.");
       response.setHeader("Content-Type", "application/json"); response.end(payload);
@@ -1568,6 +1568,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
       const failure = { error: error instanceof BridgeError ? error.message : "Phren Hook could not complete this request. Run phren bridge doctor on the computer.",
         ...(error instanceof BridgeError ? error.details : {}) };
       response.end(JSON.stringify(["peer", CI_FAILURE_SCOPE].includes(String(request.headers?.["x-phren-origin"])) ? { ...failure, error: redactPeerHandoff(failure.error) } : failure));
+    } finally {
+      if (request.method === "POST" && CHANGES_PANES.test((request.url ?? "").split("?")[0])) overviewMemory.changed();
     }
   };
 }
