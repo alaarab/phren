@@ -1177,9 +1177,9 @@ function collectTtlExpiredEntries(
   project: string,
   ttlDays: number,
   lastRetrieval: Map<string, number>,
-): string[] {
+): ReviewQueueEntry[] {
   const now = Date.now();
-  const expired: string[] = [];
+  const expired: ReviewQueueEntry[] = [];
   let content: string;
   try {
     content = fs.readFileSync(file, "utf8");
@@ -1206,7 +1206,8 @@ function collectTtlExpiredEntries(
     const daysSinceRetrieval = retrievedAt ? Math.floor((now - retrievedAt) / 86_400_000) : Infinity;
     if (daysSinceRetrieval <= retrievalGraceDays) continue;
 
-    expired.push(`[ttl-expired: ${createdDate}] ${line.slice(2).trim()}`);
+    // The id lets a review find the whole finding again when its text was cut for the queue.
+    expired.push({ text: `[ttl-expired: ${createdDate}] ${line.slice(2).trim()}`, meta: line.match(METADATA_REGEX.findingId)?.[0] });
   }
   return expired;
 }
@@ -1302,7 +1303,7 @@ export function pruneDeadMemories(phrenPath: string, project?: string, dryRun?: 
     ttlExpired += expiredEntries.length;
     if (dryRun) {
       for (const entry of expiredEntries) {
-        dryRunDetails.push(`[dry-run] [${projectName}] Would move to review queue: ${entry.slice(0, 120)}`);
+        dryRunDetails.push(`[dry-run] [${projectName}] Would move to review queue: ${entry.text.slice(0, 120)}`);
       }
       continue;
     }

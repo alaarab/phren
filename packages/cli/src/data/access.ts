@@ -48,7 +48,7 @@ import {
   withoutTypeTag,
 } from "../content/metadata.js";
 import { withSafeLock, ensureProject, walkDirectory } from "../shared/data-utils.js";
-import { iterateProjectFindings, rewriteFindingLine } from "../finding/locate.js";
+import { iterateProjectFindings, locateFinding, rewriteFindingLine } from "../finding/locate.js";
 import { storeAwareProjectPath } from "../store-routing.js";
 import { getNonPrimaryStores, getStoreProjectDirs } from "../store-registry.js";
 export {
@@ -632,9 +632,9 @@ function parseQueueLine(line: string): ParsedQueueLine {
   const confidence = rawText.match(/\[confidence\s+([01](?:\.\d+)?)\]/i);
   const source = parseSourceComment(line);
   const citation = parseCitationComment(line);
-  // Strip the confidence marker from the canonical text so it doesn't pollute FINDINGS.md
+  // Strip the expiry and confidence markers from the canonical text: they are not part of the finding
   const sanitized = normalizeQueueEntryText(
-    rawText.replace(/\s*\[confidence\s+[01](?:\.\d+)?\]/gi, "").trim(),
+    rawText.replace(/^\[ttl-expired:[^\]]*\]\s*/i, "").replace(/\s*\[confidence\s+[01](?:\.\d+)?\]/gi, "").trim(),
     { truncate: true },
   );
   const text = sanitized.ok ? sanitized.data.text : "";
@@ -736,6 +736,16 @@ function locateQueueLine(phrenPath: string, project: string, lineText: string): 
   const idx = lines.findIndex((l) => l.trim() === lineText.trim());
   if (idx === -1) return phrenErr(`Queue item not found in "${project}".`, PhrenError.NOT_FOUND);
   return phrenOk(lines[idx]);
+}
+
+/** The finding a queue line is about: its text, or the whole stored text when the queue holds a cut copy with an id. */
+function queuedFindingText(phrenPath: string, project: string, line: string): string {
+  const { text } = parseQueueLine(line);
+  const fid = parseFindingId(line);
+  if (!fid || !text.endsWith("…")) return text;
+  const located = locateFinding(phrenPath, project, { fid });
+  const start = normalizeFindingText(text.slice(0, -1));
+  return located.kind === "found" && normalizeFindingText(located.finding.line).startsWith(start) ? located.finding.text : text;
 }
 
 /** Drop a queue line from review.md. */
@@ -864,7 +874,7 @@ export function approveQueueItemDetailed(
   if (!located.ok) return forwardErr(located);
 
   const parsed = parseQueueLine(located.data);
-  const text = parsed.text;
+  const text = queuedFindingText(phrenPath, project, located.data);
   if (!text) {
     // Nothing usable to promote — dequeue so the malformed line stops blocking the queue.
     const dequeued = dequeueLine(phrenPath, project, lineText);
@@ -957,8 +967,7 @@ export function rejectQueueItemDetailed(
   const located = locateQueueLine(phrenPath, project, lineText);
   if (!located.ok) return forwardErr(located);
 
-  const parsed = parseQueueLine(located.data);
-  const text = parsed.text;
+  const text = queuedFindingText(phrenPath, project, located.data);
 
   const finish = (outcome: QueueRejectOutcome, message: string): PhrenResult<QueueRejectResult> => {
     const dequeued = dequeueLine(phrenPath, project, lineText);
