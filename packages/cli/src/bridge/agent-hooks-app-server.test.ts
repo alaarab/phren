@@ -65,6 +65,17 @@ describe.skipIf(process.platform === "win32")("approvals from the Hook's own Cod
     expect(hooks.approval(target)).toBeUndefined();
   });
 
+  it("keeps the card when Codex's connection is down, until the answer can be sent", async () => {
+    hooks.codexRequest(target, command, () => false);
+    const action = String(hooks.approval(target)!.actionId);
+    await expect(hooks.answer(target, action, "approve")).rejects.toMatchObject({ status: 503 });
+    expect(hooks.approval(target)!.actionId).toBe(action);
+    hooks.codexRequest(target, command, result => answers.push(result));
+    await hooks.answer(target, action, "approve");
+    expect(answers).toEqual([{ decision: "accept" }]);
+    expect(hooks.approval(target)).toBeUndefined();
+  });
+
   it("leaves questions and elicitations to the pane", () => {
     hooks.codexRequest(target, { requestId: 6, method: "item/tool/requestUserInput", params: { questions: [] } }, result => answers.push(result));
     hooks.codexRequest(target, { requestId: 7, method: "mcpServer/elicitation/request", params: {} }, result => answers.push(result));

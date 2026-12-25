@@ -248,7 +248,14 @@ export function claudePermissionDialog(text: string): TerminalChoice | undefined
   // examples and composer text are not the harness's prompt.
   if (!/^\s*(?:Do you want to |Would you like to |Allow |Trust |Teach auto mode about your environment|Ready to code).*\?\s*$/i.test(lines[start] ?? "")) return;
   if (lines.slice(0, start + 1).filter(line => /^\s*```/.test(line)).length % 2) return;
-  return numberedDialog(lines.slice(start).join("\n"));
+  const dialog = numberedDialog(lines.slice(start).join("\n"));
+  if (!dialog) return;
+  // What the question is about (the command, the edit) is drawn above it, below Claude's own rule. Two dialogs
+  // with the same question differ only there, so it belongs to what an answer is for.
+  let rule = start - 1;
+  while (rule >= 0 && !/^\s*─{8,}\s*$/.test(lines[rule])) rule--;
+  const body = lines.slice(rule + 1, start).map(line => line.trim()).filter(Boolean).join("\n").slice(-4_000);
+  return { ...(dialog.title ? { title: dialog.title } : {}), ...(body ? { body } : {}), options: dialog.options };
 }
 
 /** Read the question a terminal dialog is asking from the request it carries:

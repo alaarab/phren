@@ -12,8 +12,11 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex").s
 /** A dialog by its words. The highlighted row is left out: moving through a dialog does not make it another. */
 export function dialogIdentity(choice: TerminalChoice | undefined, message = ""): PromptIdentity | undefined {
   if (!choice && !message) return undefined;
-  return { kind: "dialog", signature: hash(JSON.stringify([choice?.title ?? message, choice?.body ?? "", (choice?.options ?? []).map(option => option.label)])) };
+  return { kind: "dialog", signature: hash(JSON.stringify([choice?.title ?? message, bare(choice?.body ?? ""), (choice?.options ?? []).map(option => option.label)])) };
 }
+
+/** The same command under a dialog's question, whatever the pane's width wraps it to. */
+export const sameBody = (a: string | undefined, b: string | undefined) => bare(a ?? "") === bare(b ?? "");
 
 /** A password read by the end of its screen without spaces, so a resized pane
  * is the same prompt and a second one below the first ("Sorry, try again.") is not. */
