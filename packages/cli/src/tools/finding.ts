@@ -231,7 +231,7 @@ export async function handleAddFinding(
         const added: string[] = [];
         const journals = new Set<string>();
         for (const taggedFinding of accepted) {
-          const result = appendTeamJournal(phrenPath, project, taggedFinding, provenance.actor, provenance.machine);
+          const result = appendTeamJournal(phrenPath, project, taggedFinding, provenance.actor, provenance.machine, normalizedScope);
           if (result.ok) {
             added.push(taggedFinding);
             journals.add(path.join(phrenPath, project, "journal", result.data));

@@ -148,7 +148,7 @@ function extractDateHeading(line: string): string | null {
   const heading = line.match(/^##\s+(.+)$/);
   if (!heading) return null;
   const raw = heading[1].trim();
-  const direct = raw.match(/^(\d{4}-\d{2}-\d{2})$/);
+  const direct = raw.match(/^(\d{4}-\d{2}-\d{2})(?: \([^)]*\))?$/); // a team journal names its author
   if (direct) return direct[1];
   const archived = raw.match(/^Archived\s+(\d{4}-\d{2}-\d{2})$/i);
   if (archived) return archived[1];

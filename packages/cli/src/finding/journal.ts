@@ -6,9 +6,11 @@ import { withFileLock } from "../shared/governance.js";
 import { FileLockBusyError } from "../governance/locks.js";
 import { addFindingToFile } from "../shared/content.js";
 import { isValidProjectName, errorMessage } from "../utils.js";
-import { buildSourceComment, type FindingProvenanceSource } from "../content/citation.js";
+import { buildScopeComment, buildSourceComment, type FindingProvenanceSource } from "../content/citation.js";
 import { getCurrentActor } from "../machine-identity.js";
-import { FINDINGS_FILENAME } from "../data/access.js";
+import { FINDINGS_FILENAME, parseFindingsContent, type FindingItem } from "../data/access.js";
+import { singleLineFinding } from "../content/metadata.js";
+import { storeAwareProjectPath } from "../store-routing.js";
 
 interface FindingJournalEntry {
   at: string;
@@ -184,6 +186,7 @@ export function appendTeamJournal(
   finding: string,
   actor?: string,
   machine?: string,
+  scope?: string,
 ): PhrenResult<string> {
   const resolvedActor = actor || getCurrentActor();
   const date = new Date().toISOString().slice(0, 10);
@@ -194,7 +197,8 @@ export function appendTeamJournal(
   try {
     fs.mkdirSync(journalDir, { recursive: true });
     const sourceComment = buildSourceComment({ source: "human", machine, actor: resolvedActor });
-    const entry = `- ${finding}${sourceComment ? ` ${sourceComment}` : ""}\n`;
+    const metadata = [`<!-- fid:${crypto.randomBytes(4).toString("hex")} -->`, `<!-- created: ${date} -->`, scope ? buildScopeComment(scope) : "", sourceComment];
+    const entry = `- ${singleLineFinding(finding)} ${metadata.filter(Boolean).join(" ")}\n`;
     if (fs.existsSync(journalPath)) {
       fs.appendFileSync(journalPath, entry);
     } else {
@@ -230,6 +234,15 @@ export function readTeamJournalEntries(
         .map((line) => line.slice(2).trim());
       return { file, date, actor, entries };
     });
+}
+
+/** The journal's findings, newest file first, in the shape readFindings gives. */
+export function readTeamJournalFindings(phrenPath: string, project: string): FindingItem[] {
+  const journalDir = storeAwareProjectPath(phrenPath, project, TEAM_JOURNAL_DIR);
+  if (!journalDir || !fs.existsSync(journalDir)) return [];
+  return fs.readdirSync(journalDir).filter((file) => file.endsWith(".md")).sort().reverse()
+    .flatMap((file) => parseFindingsContent(fs.readFileSync(path.join(journalDir, file), "utf8")).reverse())
+    .map((item, index) => ({ ...item, id: `J${index + 1}` }));
 }
 
 /**
