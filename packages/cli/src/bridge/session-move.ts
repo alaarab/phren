@@ -1107,18 +1107,18 @@ export class SessionMover {
       return;
     }
     const panes = await this.deps.snapshot(from.server);
-    const place = record.paneTarget ?? (record.target && placeOf(record.target)), next = place && findPane(panes, place);
+    const place = record.paneTarget ?? record.target, next = place && findPane(panes, place);
     const arrived = record.continuation === "resume" ? undefined : (await briefArrival(record.id).catch(() => undefined))?.accepted?.target;
     let target = arrived && arrived.source === record.to.harness ? arrived : undefined;
     if (record.continuation === "resume" && record.state === "launching") {
-      for (const pane of objects(panes.panes)) {
+      for (const pane of (Array.isArray(panes.panes) ? panes.panes : []) as Json[]) {
         if (pane.agent !== "claude" || await this.deps.identity(from.server, pane).catch(() => undefined) !== from.session) continue;
         target = { server: from.server, workspace: String(pane.workspace_id), tab: String(pane.tab_id), pane: String(pane.pane_id), source: "claude", session: from.session! };
       }
     }
     const conductor = record.modeForced === "conductor" ? await recordedConductor() : undefined;
     // A conductor's move is done only once the role was given over.
-    const settled = record.modeForced !== "conductor" || (!!place && conductor?.server === place.server && conductor.pane === place.pane);
+    const settled = record.modeForced !== "conductor" || (!!place && !!conductor && conductor.server === place.server && conductor.pane === place.pane);
     if (record.state !== "exiting" && settled && (target || (record.target && next?.agent === record.to.harness))) {
       await this.update(record, { state: "moved", movedAt: new Date(this.now).toISOString(), ...(target ? { target } : {}), error: undefined });
       return;
