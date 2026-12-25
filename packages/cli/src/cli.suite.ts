@@ -1002,6 +1002,17 @@ describe("CLI integration: init", () => {
 
   afterEach(() => cleanup());
 
+  it("quickstart exits cleanly at EOF and lists the chosen project after setup", () => {
+    const env = cliEnv.env();
+    const cancelled = runCli(["quickstart"], env);
+    expect(cancelled.exitCode).toBe(1);
+    expect(cancelled.stderr).toContain("phren init -y");
+    expect(fs.existsSync(path.join(cliEnv.phrenDir, "phren.root.yaml"))).toBe(false);
+    const setup = runCli(["quickstart"], env, "demo-custom\n");
+    expect(setup.exitCode, setup.stderr).toBe(0);
+    expect(runCli(["projects", "list"], env).stdout).toContain("demo-custom");
+  }, CLI_INTEGRATION_TIMEOUT_MS);
+
   it("init with --machine persists the local machine alias across a second init", () => {
     const { exitCode, stdout, stderr } = runCli(
       ["init", "-y", "--machine", "test-box", "--mcp", "off"],
