@@ -317,14 +317,9 @@ export function saveSessionMessages(
 
 export function loadLastSessionSnapshot(phrenPath: string, project?: string): SessionMessagesSnapshot | null {
   const snapshots = listSessionMessageSnapshots(phrenPath);
-  if (snapshots.length === 0) return null;
-
-  if (project) {
-    const projectSnapshot = snapshots.find(({ snapshot }) => snapshot.project === project);
-    if (projectSnapshot) return projectSnapshot.snapshot;
-  }
-
-  return snapshots[0]?.snapshot ?? null;
+  // A project without a snapshot has none: another project's conversation is never a stand-in.
+  const match = project ? snapshots.find(({ snapshot }) => snapshot.project === project) : snapshots[0];
+  return match?.snapshot ?? null;
 }
 
 export function loadLastSessionMessages(phrenPath: string, project?: string): SerializedSessionMessage[] | null {

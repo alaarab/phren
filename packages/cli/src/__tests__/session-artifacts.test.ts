@@ -95,6 +95,15 @@ describe("session artifacts", () => {
     expect(snapshot?.messages[0]?.content).toBe("continue alpha");
   });
 
+  it("returns nothing for a project without a snapshot instead of another project's conversation", () => {
+    writeMessageSnapshot(tmp.path, "beta-1", {
+      project: "beta",
+      savedAt: "2026-03-02T12:00:00.000Z",
+      messages: [{ role: "user", content: "continue beta" }],
+    });
+    expect(loadLastSessionSnapshot(tmp.path, "alpha")).toBeNull();
+  });
+
   it("ignores message snapshot files when scanning session state files", () => {
     writeSession(tmp.path, {
       sessionId: "state-1",
