@@ -490,6 +490,24 @@ describe("consolidateProjectFindings", () => {
     expect(bullets.length).toBe(2);
   });
 
+  it("keeps every finding of a file with CRLF line endings", () => {
+    const phren = makePhren();
+    grantAdmin(phren);
+    const text = "# crlfproj FINDINGS\r\n\r\n## 2025-01-01\r\n\r\n- Use parameterized queries\r\n- Pin the schema version\r\n";
+    makeProject(phren, "crlfproj", { "FINDINGS.md": text });
+    expect(consolidateProjectFindings(phren, "crlfproj").ok).toBe(true);
+    expect(fs.readFileSync(path.join(phren, "crlfproj", "FINDINGS.md"), "utf8")).toBe(text);
+  });
+
+  it("refuses to rewrite a file whose findings stand under no date", () => {
+    const phren = makePhren();
+    grantAdmin(phren);
+    const text = "# undated FINDINGS\n\n- Use parameterized queries\n\n## 2025-01-01\n\n- Pin the schema version\n";
+    makeProject(phren, "undated", { "FINDINGS.md": text });
+    expect(consolidateProjectFindings(phren, "undated").ok).toBe(false);
+    expect(fs.readFileSync(path.join(phren, "undated", "FINDINGS.md"), "utf8")).toBe(text);
+  });
+
   it("deduplicates entries that differ only by trailing whitespace", () => {
     const phren = makePhren();
     grantAdmin(phren);

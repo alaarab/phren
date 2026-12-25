@@ -1357,7 +1357,8 @@ export function consolidateProjectFindings(phrenPath: string, project: string, d
   // Q23: see docs/decisions/Q23-per-file-lock-concurrent-writers.md
   const result = withFileLock(file, (): PhrenResult<string> => {
     const raw = fs.readFileSync(file, "utf8");
-    const lines = raw.split("\n");
+    const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+    const lines = raw.split(/\r?\n/);
 
     // Q12: see docs/decisions/Q12-active-vs-archive-separation.md
     const archiveBlocks: string[] = [];
@@ -1428,6 +1429,12 @@ export function consolidateProjectFindings(phrenPath: string, project: string, d
       }
     }
 
+    // The rewrite below holds only what was read under a date heading.
+    const undated = activeLines.filter((line) => line.startsWith("- ")).length - totalBullets;
+    if (undated > 0) {
+      return phrenErr(`Kept ${project}'s findings as they are: ${undated} finding(s) stand under no date heading and would be lost by consolidating.`, PhrenError.VALIDATION_ERROR);
+    }
+
     const dates = [...byDate.keys()].sort().reverse();
     const duplicatesRemoved = totalBullets - uniqueBullets;
 
@@ -1455,7 +1462,7 @@ export function consolidateProjectFindings(phrenPath: string, project: string, d
 
     fs.copyFileSync(file, file + ".bak");
     const tmpFile = file + `.tmp-${crypto.randomUUID()}`;
-    fs.writeFileSync(tmpFile, out.join("\n").trimEnd() + "\n");
+    fs.writeFileSync(tmpFile, out.join(eol).trimEnd() + eol);
     renameOverSync(tmpFile, file);
     appendAuditLog(phrenPath, "consolidate_project", `project=${project} dates=${dates.length}`);
     return phrenOk(`Consolidated findings for ${project}.`);
