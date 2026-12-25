@@ -7,6 +7,8 @@ import { hookRequest } from "./client.js";
 import { CodexServerUnavailable, codexServers } from "./codex-servers.js";
 import { handOff } from "./hand-off.js";
 import { paneIdentity, snapshot, validateStartingTarget, validateTarget } from "./herdr.js";
+import { availablePaneEvidence } from "./session-evidence.js";
+import { resolveEffectiveStatus } from "./session-activity.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
 import { paneRoute, paneRouteOnce, type PaneRouteContext } from "./server-pane-routes.js";
 import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
@@ -135,6 +137,41 @@ describe("a prompt the terminal refused", () => {
     prompt.mockRejectedValue(new BridgeError(409, "Herdr: pane w1:p1 is not an agent", { herdrCode: "agent_not_found" }));
     await expect(send()).rejects.toMatchObject({ status: 409 });
     expect(expectDelivery.mock.calls.map(call => (call[3] as AbortSignal).aborted)).toEqual([true]);
+  });
+});
+
+describe("a Claude setup dialog hidden by the terminal status", () => {
+  const claude = { ...target, source: "claude" as const };
+  beforeEach(() => {
+    pane.agent = "claude";
+    readScreen.mockResolvedValue("Setup\nEnter to confirm · Esc to cancel");
+  });
+  it.each(["idle", "done"])("refuses phone and queued messages while %s and publishes the dialog immediately", async status => {
+    pane.agent_status = status;
+    const send = (hookQueued: boolean) => paneRouteOnce(context, new URL("http://localhost/v1/prompt"),
+      { target: claude, text, deliveryId, hookQueued }, {} as never, () => {});
+    await expect(send(false)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/dialog/i) });
+    expect(resolveEffectiveStatus(availablePaneEvidence(target.server, pane, target.session))).toBe("blocked");
+    await expect(send(true)).rejects.toMatchObject({ status: 409, details: { code: "hand-off-busy" } });
+    expect(prompt).not.toHaveBeenCalled();
+    expect(sendKeys).not.toHaveBeenCalled();
+    expect(expectDelivery).not.toHaveBeenCalled();
+    readScreen.mockResolvedValue("────\n❯ \n────");
+    expectDelivery.mockResolvedValue("delivered");
+    expect(await send(true)).toMatchObject({ delivered: true });
+    expect(resolveEffectiveStatus(availablePaneEvidence(target.server, pane, target.session))).toBe(status);
+  });
+
+  it("sends Escape only while the dialog is still on screen", async () => {
+    const agentHooks = { ...context.agentHooks, servedKeys: async () => false, menuOpen: () => false,
+      cancelHeldQuestion: () => false, answerReleasedQuestion: async () => false, dialogAnswerKeys: () => ["Escape"],
+      clearTerminalPrompt() {}, releaseChoice() {}, menuClosed() {} };
+    const escape = () => paneRouteOnce({ ...context, agentHooks: agentHooks as never }, new URL("http://localhost/v1/keys"),
+      { target: claude, keys: ["Escape"] }, {} as never, () => {});
+    expect(await escape()).toEqual({ ok: true });
+    readScreen.mockResolvedValue("────\n❯ \n────");
+    await expect(escape()).rejects.toMatchObject({ status: 409 });
+    expect(sendKeys).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, ["esc"]);
   });
 });
 

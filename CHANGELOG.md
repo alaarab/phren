@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude setup dialogs now show as blocked even when the terminal reports idle. Hand-offs wait and phone messages are refused until the dialog closes.
+
 ## [0.4.9] - 2026-12-24
 
 ### Changed

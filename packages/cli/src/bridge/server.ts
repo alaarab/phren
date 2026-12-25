@@ -270,7 +270,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     inventory: {
       sessions: async () => (await Promise.all((await recentServers()).map(async server => {
         const name = String(server.session);
-        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false));
+        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false, undefined, "cached"));
       }))).flat(),
       dispatches: async () => (await dispatchStatus()).flatMap(receipt => receipt.target ? [{ id: receipt.id, server: receipt.target.server, pane: receipt.target.pane,
         ...(receipt.returned ? { returned: { read: receipt.returned.read } } : {}), ...(receipt.closedAt ? { closedAt: receipt.closedAt } : {}) }] : []),
@@ -282,7 +282,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     processSources: { rows: processTable, owners: paneOwners,
       conductors: async () => new Set((await Promise.all((await recentServers()).map(async server => {
         const name = String(server.session);
-        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false));
+        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false, undefined, "cached"));
       }))).flat().filter(row => row.role === "conductor").map(row => `${row.pane.target.server}/${row.pane.target.pane}`)) } });
   const tabActivity = new TabActivityStore();
   const codexQuestions = new CodexQuestions(undefined, codexServers);
