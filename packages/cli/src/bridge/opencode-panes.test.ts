@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -186,6 +186,26 @@ describe("prompts", () => {
     // The TUI's own slash commands are typed into it.
     await send("/models").catch(() => undefined);
     expect(typed).toEqual(["/models"]);
+  });
+
+  it("records a message before OpenCode gets it, so a restarted Hook does not send it twice", async () => {
+    registerPaneServer(paneServersDir(), entry());
+    const file = path.join(bridge, "deliveries.json"), deliveryId = "delivery-served-2";
+    const context = (agentHooks: AgentHooks) => ({ agentHooks, modelSwitcher: { assertAvailable() {} }, settingsSwitcher: { assertAvailable() {} }, permissionModeSwitcher: { assertAvailable() {} }, sideQuestions: { assertAvailable() {} } }) as never;
+    const send = (hooks: AgentHooks) => paneRoute(context(hooks), new URL("http://phren.local/v1/prompt"), { target, text: "hello", deliveryId }, {} as never);
+    let onDisk = "";
+    vi.spyOn(server.client, "prompt").mockImplementation(async () => { onDisk = await readFile(file, "utf8"); return { delivered: false, reason: "timeout" }; });
+    const first = new AgentHooks(undefined, undefined, file);
+    expect(await send(first)).toEqual({ ok: true, deliveryUncertain: true, state: "queued" });
+    expect(onDisk).toContain(deliveryId);
+    await first.deliveries.flush();
+    // What a Hook that died while waiting for OpenCode's answer reads at its start.
+    await writeFile(file, onDisk);
+    const restarted = new AgentHooks(undefined, undefined, file);
+    expect(restarted.deliveries.status(deliveryId, target)).toMatchObject({ state: "queued" });
+    expect(await send(restarted)).toMatchObject({ ok: true, state: "queued", replayed: true });
+    expect(server.client.prompt).toHaveBeenCalledTimes(1);
+    await restarted.deliveries.flush();
   });
 
   it("types into a pane the Hook did not start", async () => {

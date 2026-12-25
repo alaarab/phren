@@ -464,18 +464,25 @@ async function typeSecret(server: string, pane: string, text: string, stillAsked
 
 const promptOnce = new PromptOnce();
 
+/** The message's record, on disk before OpenCode gets it: an answer that never comes, or a Hook restart, must not
+ * make a retry send the work twice. */
+interface ServedReservation { reserve(): Promise<void>; cancel(): void }
+
 /** A prompt for an OpenCode pane the Hook started with its own server: sent
  * over that API into the conversation the TUI shows (a new one, shown first,
  * when it has none) and confirmed by the user turn appearing there. Undefined
  * when the pane has no server entry, the text is a slash command (the TUI's
  * own menus), or nothing reached OpenCode; the caller then types it. */
-async function servedPrompt(target: { server: string; pane: string; source: string }, session: string | undefined, text: string, typing: () => void | Promise<void>, sessionBound = false): Promise<Json | undefined> {
+async function servedPrompt(target: { server: string; pane: string; source: string }, session: string | undefined, text: string, typing: () => void | Promise<void>, sessionBound = false,
+  reservation?: ServedReservation): Promise<Json | undefined> {
   if (target.source !== "opencode" || text.trim().startsWith("/")) return undefined;
   const entry = servedPane(target.server, target.pane);
   if (!entry) return undefined;
   await typing();
+  await reservation?.reserve();
   const sent = await sendServedPrompt(entry, session, text);
   if (!sent.sent) {
+    reservation?.cancel();
     if (sessionBound) throw new BridgeError(409, "The OpenCode session could not accept the CI hand-off yet.", { code: "hand-off-busy" });
     return undefined;
   }
@@ -519,8 +526,8 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   // now. Only a failed one is typed again, under the same id.
   const known = id ? deliveryReply(ctx.agentHooks, id, object(data.target), String(data.text ?? "")) : undefined;
   if (known && known.state !== "failed") return { ...known, replayed: true };
-  if (known) promptOnce.forget(id!);
-  return promptOnce.run(id, scope, async typing => object(await paneRouteOnce(ctx, url, data, response, typing, headers)));
+  return promptOnce.run(id, scope, async typing => object(await paneRouteOnce(ctx, url, data, response, typing, headers)),
+    () => known?.state === "failed");
 }
 
 export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string, handOff = false): Promise<unknown> {
@@ -652,9 +659,22 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       throw new BridgeError(409, "This agent needs input in the terminal first.");
     }
     const text = typeof data.text === "string" && data.text && data.text.length <= 32768 && !/[\x00-\x08\x0b-\x1f\x7f]/.test(data.text) ? data.text : undefined;
-    const served = text === undefined ? undefined : await servedPrompt(target, target.session, text, prepareAddressed, sessionTerminal !== undefined);
+    const servedId = deliveryIdSchema.parse(data.deliveryId), notSent = new AbortController();
+    const served = text === undefined ? undefined : await servedPrompt(target, target.session, text, prepareAddressed, sessionTerminal !== undefined, {
+      async reserve() {
+        if (!servedId || !text) return;
+        void agentHooks.deliveries.expect(target, text, 0, notSent.signal, servedId, typeof pane.terminal_id === "string" ? pane.terminal_id : undefined, sessionTerminal !== undefined);
+        await agentHooks.deliveries.flush();
+      },
+      cancel: () => notSent.abort(),
+    });
+    if (served && !served.delivered && servedId) {
+      if (agentHooks.deliveries.status(servedId, target).state === "delivered") return { ok: true, delivered: true, state: "delivered" };
+      agentHooks.deliveries.queue(servedId, target);
+      return { ...served, state: "queued" };
+    }
     if (served?.delivered && text) {
-      const id = deliveryIdSchema.parse(data.deliveryId);
+      const id = servedId;
       if (sessionTerminal === undefined) agentHooks.deliveries.delivered(id, target, text);
       else agentHooks.deliveries.delivered(id, target, text, true);
     }

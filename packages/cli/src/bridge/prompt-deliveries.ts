@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { open, stat, type FileHandle } from "node:fs/promises";
 import { z } from "zod";
 import { materializedPath } from "./codex-threads.js";
+import { logger } from "../logger.js";
 import { normalizedPromptEntryId } from "./prompt-identity.js";
 import { atomicInPrivateDir, BridgeError, object, objects, provider, sessionId, type Json, type Provider, type Target } from "./protocol.js";
 import { claudePromptIdentity } from "./transcript-claude.js";
@@ -257,8 +258,14 @@ export class PromptDeliveries {
       await atomicInPrivateDir(file, { records: rows, promptClaims });
       await atomicInPrivateDir(landedFile(file), landed);
       await atomicInPrivateDir(queueBindingsFile(file), queue);
-    }).catch(() => undefined);
+      this.unsaved = false;
+    }).catch(error => {
+      // A full disk must not stop the owner from writing to an agent, so the message still goes; say it once.
+      if (!this.unsaved) logger.warn("deliveries", `Message states could not be saved; a retry after a Hook restart may send one twice: ${error instanceof Error ? error.message : String(error)}`);
+      this.unsaved = true;
+    });
   }
+  private unsaved = false;
   /** Settled writes, for tests and an orderly shutdown. */
   flush(): Promise<void> { return this.writing; }
 

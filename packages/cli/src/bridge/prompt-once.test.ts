@@ -47,3 +47,17 @@ it("binds an id to one pane and text, not to the conversation, and forgets it af
   now = 600_001;
   expect(await once.run("id-000004", promptScope(target, "other"), send)).toEqual({ ok: true });
 });
+
+it("runs one retry of a message the agent never took, and lets a second retry join it", async () => {
+  const once = new PromptOnce(), scope = promptScope(target, "hello");
+  let failed = false, sends = 0, release!: () => void;
+  const send = async (typing: () => void) => { sends++; typing(); if (sends === 2) await new Promise<void>(resolve => { release = resolve; }); failed = false; return { ok: true, sends }; };
+  await once.run("id-000005", scope, send, () => failed);
+  failed = true;
+  const first = once.run("id-000005", scope, send, () => failed), second = once.run("id-000005", scope, send, () => failed);
+  await Promise.resolve();
+  release();
+  expect(await first).toEqual({ ok: true, sends: 2 });
+  expect(await second).toEqual({ ok: true, sends: 2, replayed: true });
+  expect(sends).toBe(2);
+});
