@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-25
+
 ### Added
 
 - Every "Needs you" row can carry a recommendation and one button that carries it out: send the answer to the agent, allow what it waits for, open a page, or run a command. One tap on the paired phone does it once, for exactly the row it showed, and the row is gone. Only what costs money, deletes something or cannot be undone asks once more. A row closed by mistake can be put back. (`capabilities.inboxActions`; the phone app shows the buttons in a later version.)

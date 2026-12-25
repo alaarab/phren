@@ -129,7 +129,7 @@ pnpm lint          # lint all packages
 
 ## Current Version
 
-`@phren/cli` 0.4.10 (see `packages/cli/package.json`).
+`@phren/cli` 0.4.11 (see `packages/cli/package.json`).
 
 ## Reference Documentation
 
