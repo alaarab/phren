@@ -8,6 +8,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Fixed
 
 - `phren bridge update` also updates the `phren` command, which used to stay on its old version without a word. `phren status` and `phren doctor` say so when the command and the Hook differ. `--hook-only` leaves the command alone.
+- An approval answered from the phone is tied to the command on the screen. A newer question with the same choices is refused instead of being approved by the older one.
+- An approval denied or expired while "Allow for this project" was being saved no longer leaves a standing permission. Of two answers to one OpenCode approval the first counts, also after a Hook restart. An answer to Codex while its connection is down says so and the approval stays.
+- Two retries of the same phone message send it once. A message for an OpenCode session is recorded before it goes, so a restarted Hook does not send it again.
+- A hand-off is refused when its pane shows another conversation than the one it names. A queued one still follows its pane, and the answer names the conversation that got it.
+- Moving a session stops the old agent only while the pane still runs that conversation. It waits for an agent that was slow to confirm the hand-off request, and a move cut off by a Hook restart settles by itself instead of blocking the pane.
+- A queued prompt whose sending was cut off no longer holds back another terminal in the same pane, and it can be cancelled.
+- A worker is followed by its computer's identity, not only its name, and a sleeping computer no longer delays approvals and returns from the others.
+- A message to a Claude session that switched account is no longer reported as failed because both accounts hold the conversation.
+- A crash no longer repeats rows in a Codex chat, and a long OpenCode chat is no longer written again for every word of a reply.
+- Housekeeping never deletes a cache or scratch folder that holds a Git checkout with work that is nowhere else.
+- The version `phren bridge rollback` goes back to is kept, and checked before the running Hook stops. Scheduled runs left open by a restart are picked up even when the first read fails.
 
 ## [0.4.11] - 2026-12-25
 

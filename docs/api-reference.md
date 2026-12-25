@@ -837,7 +837,7 @@ available to gitboy-scoped keys. All four routes use **POST** with JSON bodies:
 | `/v1/prompt/after-turn` | `{target, id, text}` | `{item}` (new item, or the existing item for that id) |
 | `/v1/prompt/after-turn/list` | `{target}` | `{items: [...]}` in FIFO creation order, including retained finished items |
 | `/v1/prompt/after-turn/edit` | `{target, id, text}` | `{item}` with the replacement text; position is unchanged |
-| `/v1/prompt/after-turn/cancel` | `{target, id}` | `{item}` in state `cancelled` |
+| `/v1/prompt/after-turn/cancel` | `{target, id}` | `{item}` in state `cancelled`; allowed for `queued` and for `unknown`, a send the Hook lost track of |
 
 `target` is `{server, workspace, tab, pane, source, session}`, exactly as for
 `/v1/prompt`: use the session row's target. `source` is `claude`, `codex`,
@@ -875,7 +875,7 @@ can resolve `unknown` to `delivered` or `failed`; a late confirmed submission
 also corrects a `delivery-failed` item to `delivered`. Definite permanent send
 refusals become `failed` with `delivery-failed`. A retryable startup refusal
 returns to `queued` without consuming its turn boundary. An unresolved `sending` or
-`unknown` item holds later items for that pane; the client must not assume it
+`unknown` item holds later items for that pane's terminal until it is cancelled, or for a day; the client must not assume it
 is safe to retry an unknown send under a new id.
 
 The Hook requires an ended turn record (Stop after the latest prompt), no

@@ -1119,8 +1119,8 @@ export class SessionMover {
     const conductor = record.modeForced === "conductor" ? await recordedConductor() : undefined;
     // A conductor's move is done only once the role was given over.
     const settled = record.modeForced !== "conductor" || (!!place && !!conductor && conductor.server === place.server && conductor.pane === place.pane);
-    if (record.state !== "exiting" && settled && (target || (record.target && next?.agent === record.to.harness))) {
-      await this.update(record, { state: "moved", movedAt: new Date(this.now).toISOString(), ...(target ? { target } : {}), error: undefined });
+    if (record.state !== "exiting" && settled && (target || (place && next?.agent === record.to.harness))) {
+      await this.update(record, { state: "moved", movedAt: new Date(this.now).toISOString(), ...(target ? { target } : record.target ? {} : { linkPending: true }), error: undefined });
       return;
     }
     // The launch or the exit command may still be taking effect.
