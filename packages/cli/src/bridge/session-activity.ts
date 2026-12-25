@@ -1,5 +1,6 @@
 import { snapshotForeground } from "./pane-foreground.js";
 import { briefLabel } from "./launch-brief.js";
+import { dispatchedName } from "./session-names.js";
 import { codexStartupStatus, idleClaude, observeIdleDialog, screenDialogState } from "./pane-status.js";
 import { type Json, provider } from "./protocol.js";
 import type { FinalTurn } from "./schedule-watch.js";
@@ -377,7 +378,8 @@ export function isBriefTitle(title: string): boolean {
  * The name a session is shown under, first that applies:
  * 1. the agent pane's own label, when meaningful (a rename from the phone or
  *    from Herdr or tmux itself; a pane has none until someone sets one);
- * 2. the dispatch label its dispatcher gave it;
+ * 2. the dispatch label its dispatcher gave it, also after the conversation was
+ *    resumed in another terminal (there a later `/rename` in Claude wins);
  * 3. for a dispatch with no stored label (sent before labels were kept), the
  *    tab label, else the workspace label, when meaningful;
  * 4. the harness's own title, unless it is brief boilerplate, which is
@@ -399,7 +401,11 @@ export function sessionTitle(input: { dispatched: boolean; paneLabel?: unknown; 
 }
 
 /** `sessionTitle` for a pane, given its own turn record (the guarded one from `paneRecord`). */
-export async function recordTitle(record: TurnRecord | undefined, input: { paneLabel?: unknown; harnessTitle?: unknown; tabLabel?: unknown; workspaceLabel?: unknown; fallbackLabel?: unknown }): Promise<string | undefined> {
-  const dispatch = record?.dispatch;
-  return sessionTitle({ ...input, dispatched: !!dispatch, dispatchLabel: dispatch ? await briefLabel(dispatch) : undefined });
+export async function recordTitle(record: TurnRecord | undefined, input: { paneLabel?: unknown; harnessTitle?: unknown; tabLabel?: unknown; workspaceLabel?: unknown; fallbackLabel?: unknown;
+  /** Which conversation the pane shows: a dispatched worker resumed in another terminal has no dispatch in its record. */
+  source?: unknown; session?: unknown }): Promise<string | undefined> {
+  const dispatch = record?.dispatch, source = record?.source ?? input.source, session = record?.session ?? input.session;
+  const label = dispatch ? await briefLabel(dispatch)
+    : typeof source === "string" && typeof session === "string" ? await dispatchedName(source, session) : undefined;
+  return sessionTitle({ ...input, dispatched: !!dispatch, dispatchLabel: label });
 }

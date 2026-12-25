@@ -435,7 +435,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       }
       if (completion) tab.completion = completion;
       if (seen) tab.seenCompletion = seen;
-      const title = await recordTitle(record, { paneLabel: tab.paneLabel, harnessTitle: tab.title, tabLabel: tab.label, workspaceLabel: group.label, fallbackLabel: tab.label });
+      const title = await recordTitle(record, { paneLabel: tab.paneLabel, harnessTitle: tab.title, tabLabel: tab.label, workspaceLabel: group.label, fallbackLabel: tab.label, source: pane?.agent, session });
       if (expired) return;
       tab.title = title;
       // Apply every row's small-file metadata before starting transcript reads.

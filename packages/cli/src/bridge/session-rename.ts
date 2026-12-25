@@ -1,4 +1,3 @@
-import { open } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { codexHome } from "../home-paths.js";
@@ -11,7 +10,9 @@ import type { PaneClient } from "./opencode-pane-server.js";
 import { BridgeError, id, type Json, objects, type Target } from "./protocol.js";
 import { terminalProvider, type TerminalProvider } from "./terminal.js";
 import { visibleTerminalChoice } from "./terminal-choice.js";
+import { lastCustomTitle, tail } from "./transcript-title.js";
 import { targetTranscriptPath } from "./transcripts.js";
+export { lastCustomTitle };
 
 /** Renaming a session from the phone: the pane's and tab's terminal labels,
  * then the harness's own rename where one can be driven remotely. */
@@ -40,20 +41,6 @@ export interface RenameDeps {
   verifyMs: number;
 }
 
-const TAIL_BYTES = 262_144;
-
-/** The last `custom-title` in the tail of a Claude transcript. */
-export function lastCustomTitle(text: string): string | undefined {
-  for (const line of text.split("\n").reverse()) {
-    if (!line.includes('"custom-title"')) continue;
-    try {
-      const row = JSON.parse(line) as Json;
-      if (row.type === "custom-title" && typeof row.customTitle === "string") return row.customTitle;
-    } catch { /* a line cut by the tail window */ }
-  }
-  return undefined;
-}
-
 /** The last `thread_name` written for `thread` in a Codex `session_index.jsonl`. */
 export function lastIndexedName(text: string, thread: string): string | undefined {
   for (const line of text.split("\n").reverse()) {
@@ -64,17 +51,6 @@ export function lastIndexedName(text: string, thread: string): string | undefine
     } catch { /* a line cut by the tail window */ }
   }
   return undefined;
-}
-
-async function tail(file: string): Promise<string | undefined> {
-  const handle = await open(file, "r").catch(() => undefined);
-  if (!handle) return undefined;
-  try {
-    const { size } = await handle.stat();
-    const length = Math.min(size, TAIL_BYTES), buffer = Buffer.alloc(length);
-    await handle.read(buffer, 0, length, size - length);
-    return buffer.toString("utf8");
-  } finally { await handle.close(); }
 }
 
 export const defaultRenameDeps: RenameDeps = {

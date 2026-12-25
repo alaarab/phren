@@ -38,9 +38,9 @@ async function titleFor(server: string, snapshot: Json, pane: Json): Promise<str
   const tab = objects(snapshot.tabs).find(candidate => candidate.tab_id === pane.tab_id && candidate.workspace_id === pane.workspace_id);
   const workspace = objects(snapshot.workspaces).find(candidate => candidate.workspace_id === pane.workspace_id);
   // The Hook's own binding is terminal/source checked; Herdr's report is the fallback.
-  const record = await paneRecord(server, pane, await boundSession(server, pane) ?? reportedSession(pane));
+  const session = await boundSession(server, pane) ?? reportedSession(pane), record = await paneRecord(server, pane, session);
   const title = await recordTitle(record, { paneLabel: pane.label, harnessTitle: pane.title || pane.terminal_title_stripped,
-    tabLabel: tab?.label, workspaceLabel: workspace?.label, fallbackLabel: pane.label || pane.pane_id });
+    tabLabel: tab?.label, workspaceLabel: workspace?.label, fallbackLabel: pane.label || pane.pane_id, source: pane.agent, session });
   return title ?? String(pane.pane_id);
 }
 

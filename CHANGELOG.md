@@ -11,6 +11,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A dispatched session keeps the name it was dispatched under after `claude --resume` in another terminal, unless someone renamed it since.
 - A session no longer shows agents "working in background" that finished long ago: the count is the agents working now, the same in the session list and in the agent list. Claude teammates count only while they work, and a background command only while its process runs. Finished agents carry the time they ended.
 
 ## [0.4.10] - 2026-12-25

@@ -212,7 +212,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       const view = await snapshot(target.server);
       const named = (rows: unknown, key: string, id: string) => objects(rows).find(row => row[key] === id)?.label;
       return await recordTitle(await paneRecord(target.server, pane, target.session), { paneLabel: pane.label, harnessTitle: pane.title || pane.terminal_title_stripped,
-        tabLabel: named(view.tabs, "tab_id", target.tab), workspaceLabel: named(view.workspaces, "workspace_id", target.workspace) })
+        tabLabel: named(view.tabs, "tab_id", target.tab), workspaceLabel: named(view.workspaces, "workspace_id", target.workspace), source: target.source, session: target.session })
         ?? paneProject(typeof pane.cwd === "string" ? pane.cwd : undefined);
     },
     ready: async (target, pane, immediate, midTurn) => {

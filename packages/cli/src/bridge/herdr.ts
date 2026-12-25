@@ -701,7 +701,7 @@ export async function panes(server: string, workspace: string, tab: string): Pro
       const record = await paneRecord(server, p, typeof chat.sessionId === "string" ? chat.sessionId : undefined);
       const t = objects(s.tabs).find(candidate => candidate.tab_id === tab && candidate.workspace_id === workspace);
       const w = objects(s.workspaces).find(candidate => candidate.workspace_id === workspace);
-      const title = await recordTitle(record, { paneLabel: p.label, harnessTitle: p.title || p.terminal_title_stripped, tabLabel: t?.label, workspaceLabel: w?.label, fallbackLabel: p.label || p.pane_id });
+      const title = await recordTitle(record, { paneLabel: p.label, harnessTitle: p.title || p.terminal_title_stripped, tabLabel: t?.label, workspaceLabel: w?.label, fallbackLabel: p.label || p.pane_id, source: p.agent, session: chat.sessionId });
       const moveFields = typeof chat.sessionId === "string" && provider.safeParse(p.agent).success
         ? moveSessionFields(moves, { server, workspace, tab, pane: String(p.pane_id), source: p.agent as Target["source"], session: chat.sessionId }, title) : {};
       return { id: p.pane_id, label: p.label || p.pane_id, agent: p.agent, agentStatus: p.agent_status,
