@@ -205,6 +205,23 @@ export function computeMtimeKey(storePath: string): string {
   }
 }
 
+/** Address a finding by its stored id when it has one; its text otherwise. */
+function findingSelector(stableId: unknown, text: string): string {
+  return typeof stableId === "string" && /^[a-z0-9]{8}$/.test(stableId) ? `fid:${stableId}` : text;
+}
+
+/** Remove a finding; the returned code restores its original record. An older CLI removes it without one. */
+async function removeForUndo(client: PhrenClient, project: string, selector: string): Promise<string | undefined> {
+  const change = await client.changeFindings(project, "remove", { findings: [selector] });
+  if (!change) await client.removeFinding(project, selector);
+  return change?.undo;
+}
+
+async function restoreFinding(client: PhrenClient, project: string, text: string, undo: string | undefined): Promise<void> {
+  if (undo) await client.changeFindings(project, "undo", { undo });
+  else await client.addFinding(project, text);
+}
+
 export async function showGraphWebview(client: PhrenClient, context: vscode.ExtensionContext): Promise<void> {
   const panel = vscode.window.createWebviewPanel(
     "phren.fragmentGraph",
@@ -274,7 +291,7 @@ export async function showGraphWebview(client: PhrenClient, context: vscode.Exte
       if (!isValidProjectName(projectName)) return;
 
       try {
-        await mutate(() => client.editFinding(projectName, oldText, newText));
+        await mutate(() => client.editFinding(projectName, findingSelector(message.stableId, oldText), newText));
         if (nodeId) {
           panel.webview.postMessage({ type: "nodeUpdated", id: nodeId, changes: { text: newText } });
         } else {
@@ -301,12 +318,12 @@ export async function showGraphWebview(client: PhrenClient, context: vscode.Exte
       if (confirmed !== "Delete") return;
 
       try {
-        await mutate(() => client.removeFinding(projectName, text));
+        const undo = await mutate(() => removeForUndo(client, projectName, findingSelector(message.stableId, text)));
         if (nodeId) {
           panel.webview.postMessage({
             type: "nodeRemoved",
             id: nodeId,
-            undo: { kind: "finding", projectName, text, label: "Finding deleted" },
+            undo: { kind: "finding", projectName, text, undo, label: "Finding deleted" },
           });
         } else {
           await refreshGraph();
@@ -323,7 +340,7 @@ export async function showGraphWebview(client: PhrenClient, context: vscode.Exte
       if (!projectName || !text) return;
       if (!isValidProjectName(projectName)) return;
       try {
-        await mutate(() => client.addFinding(projectName, text));
+        await mutate(() => restoreFinding(client, projectName, text, asString(message.undo)));
         await refreshGraph();
       } catch (err) {
         vscode.window.showErrorMessage(`Failed to restore finding: ${toErrorMessage(err)}`);
@@ -348,17 +365,19 @@ export async function showGraphWebview(client: PhrenClient, context: vscode.Exte
       );
       if (confirmed !== "Delete") return;
 
-      const deleted: Array<{ kind: string; projectName: string; text: string; item: string }> = [];
+      const deleted: Array<{ kind: string; projectName: string; text: string; item: string; undo?: string }> = [];
+      let failed = 0;
       await mutate(async () => {
-        for (const it of items) {
+        // Newest removal first, so each one finds its old place again.
+        for (const it of items.reverse()) {
           const kind = asString(it.kind);
           const projectName = asString(it.projectName);
           if (!projectName || !isValidProjectName(projectName)) continue;
           try {
             if (kind === "finding") {
               const text = asString(it.text) ?? "";
-              await client.removeFinding(projectName, text);
-              deleted.push({ kind, projectName, text, item: "" });
+              const undo = await removeForUndo(client, projectName, findingSelector(it.stableId, text));
+              deleted.push({ kind, projectName, text, item: "", undo });
             }
           } catch {
             // Skip failures; the refresh below reflects whatever succeeded.
@@ -391,17 +410,21 @@ export async function showGraphWebview(client: PhrenClient, context: vscode.Exte
       if (confirmed !== "Merge") return;
 
       try {
-        const merged = `${text1}\n${text2}`;
-        await mutate(async () => {
-          await client.removeFinding(projectName, text1);
-          await client.removeFinding(projectName, text2);
-          await client.addFinding(projectName, merged);
-        });
+        // One server-side step: it either writes the merged finding or changes
+        // nothing. An older CLI has no such step, and removing two findings
+        // before saving one could lose both.
+        const change = await mutate(() => client.changeFindings(projectName, "merge", {
+          findings: [findingSelector(message.stableId1, text1), findingSelector(message.stableId2, text2)],
+        }));
+        if (!change) {
+          vscode.window.showErrorMessage("Merging findings needs a newer Phren CLI. Update it with: phren update");
+          return;
+        }
         await refreshGraph();
-        // Offer an in-graph undo (restore originals, drop the merged bullet).
+        // Offer an in-graph undo (the server puts the original records back).
         void panel.webview.postMessage({
           type: "mergeDone",
-          undo: { projectName, merged, originals: [text1, text2] },
+          undo: { projectName, undo: change.undo },
         });
       } catch (err) {
         vscode.window.showErrorMessage(`Failed to merge findings: ${toErrorMessage(err)}`);
@@ -411,15 +434,10 @@ export async function showGraphWebview(client: PhrenClient, context: vscode.Exte
 
     if (command === "undoMerge") {
       const projectName = asString(message.projectName);
-      const merged = asString(message.merged) ?? "";
-      const originals = asArray(message.originals).filter((t): t is string => typeof t === "string");
-      if (!projectName || !isValidProjectName(projectName) || !merged || originals.length !== 2) return;
+      const undo = asString(message.undo);
+      if (!projectName || !isValidProjectName(projectName) || !undo) return;
       try {
-        await mutate(async () => {
-          await client.removeFinding(projectName, merged);
-          await client.addFinding(projectName, originals[0]);
-          await client.addFinding(projectName, originals[1]);
-        });
+        await mutate(() => client.changeFindings(projectName, "undo", { undo }));
         await refreshGraph();
       } catch (err) {
         vscode.window.showErrorMessage(`Failed to undo merge: ${toErrorMessage(err)}`);
@@ -432,19 +450,22 @@ export async function showGraphWebview(client: PhrenClient, context: vscode.Exte
         .map((entry) => asRecord(entry))
         .filter((entry): entry is Record<string, unknown> => Boolean(entry));
       if (!items.length) return;
+      let failed = 0;
       await mutate(async () => {
-        for (const it of items) {
+        // Newest removal first, so each one finds its old place again.
+        for (const it of items.reverse()) {
           const kind = asString(it.kind);
           const projectName = asString(it.projectName);
           if (!projectName || !isValidProjectName(projectName)) continue;
           try {
-            if (kind === "finding") await client.addFinding(projectName, asString(it.text) ?? "");
+            if (kind === "finding") await restoreFinding(client, projectName, asString(it.text) ?? "", asString(it.undo));
           } catch {
-            // best-effort restore
+            failed++;
           }
         }
       });
       await refreshGraph();
+      if (failed > 0) vscode.window.showWarningMessage(`Restored ${items.length - failed} of ${items.length} findings.`);
       return;
     }
 
@@ -1491,6 +1512,7 @@ ${graphScript}
       label: n.label,
       fullLabel: n.text || n.label,
       scoreKey: n.scoreKey || '',
+      stableId: n.stableId || '',
       refCount: n.refCount || 0,
       entityType: n.entityType || n.subtype || '',
       section: n.section || '',
@@ -1829,6 +1851,7 @@ ${graphScript}
             vscode.postMessage({
               command: 'saveFindingEdit',
               projectName: currentNode.projectName,
+              stableId: currentNode.stableId || '',
               nodeId: currentNode.id,
               oldText: currentNode.text,
               newText: nextText
@@ -1837,7 +1860,7 @@ ${graphScript}
           return;
         }
         if (action === 'delete') {
-          vscode.postMessage({ command: 'deleteFinding', projectName: currentNode.projectName, text: currentNode.text, nodeId: currentNode.id });
+          vscode.postMessage({ command: 'deleteFinding', projectName: currentNode.projectName, text: currentNode.text, stableId: currentNode.stableId || '', nodeId: currentNode.id });
           hidePopover(true);
           return;
         }
@@ -1909,7 +1932,7 @@ ${graphScript}
     if ((event.key === 'Delete' || event.key === 'Backspace') && currentNode) {
       if (currentNode.kind === 'finding') {
         event.preventDefault();
-        vscode.postMessage({ command: 'deleteFinding', projectName: currentNode.projectName, text: currentNode.text, nodeId: currentNode.id });
+        vscode.postMessage({ command: 'deleteFinding', projectName: currentNode.projectName, text: currentNode.text, stableId: currentNode.stableId || '', nodeId: currentNode.id });
         hidePopover(true);
       }
     }
@@ -2029,7 +2052,7 @@ ${graphScript}
         var undo = data.undo;
         showUndoToast(undo.label || 'Deleted', function() {
           if (undo.kind === 'finding') {
-            vscode.postMessage({ command: 'undoDeleteFinding', projectName: undo.projectName, text: undo.text });
+            vscode.postMessage({ command: 'undoDeleteFinding', projectName: undo.projectName, text: undo.text, undo: undo.undo });
           }
         });
       }
@@ -2040,10 +2063,10 @@ ${graphScript}
         vscode.postMessage({ command: 'undoDeleteBatch', items: batch.items });
       });
     }
-    if (data.type === 'mergeDone' && data.undo && data.undo.merged) {
+    if (data.type === 'mergeDone' && data.undo && data.undo.undo) {
       var mergeUndo = data.undo;
       showUndoToast('Merged 2 findings', function() {
-        vscode.postMessage({ command: 'undoMerge', projectName: mergeUndo.projectName, merged: mergeUndo.merged, originals: mergeUndo.originals });
+        vscode.postMessage({ command: 'undoMerge', projectName: mergeUndo.projectName, undo: mergeUndo.undo });
       });
     }
   });
@@ -2059,7 +2082,7 @@ ${graphScript}
   function deleteNodeMsg(node) {
     if (!node) return;
     if (node.kind === 'finding') {
-      vscode.postMessage({ command: 'deleteFinding', projectName: node.projectName, text: node.text || node.fullLabel || '', nodeId: node.id });
+      vscode.postMessage({ command: 'deleteFinding', projectName: node.projectName, text: node.text || node.fullLabel || '', stableId: node.stableId || '', nodeId: node.id });
     }
   }
   if (window.phrenGraph && window.phrenGraph.onItemAction) {
@@ -2072,6 +2095,7 @@ ${graphScript}
           vscode.postMessage({
             command: 'saveFindingEdit',
             projectName: payload.projectName,
+            stableId: payload.stableId || '',
             nodeId: payload.id,
             oldText: payload.text || payload.fullLabel || '',
             newText: nextText
@@ -2081,12 +2105,14 @@ ${graphScript}
           command: 'mergeFindings',
           projectName: payload[0].projectName,
           text1: payload[0].text || payload[0].fullLabel || '',
+          stableId1: payload[0].stableId || '',
           text2: payload[1].text || payload[1].fullLabel || '',
+          stableId2: payload[1].stableId || '',
         });
       } else if (action === 'delete-batch' && Array.isArray(payload)) {
         // One message → one confirm on the extension side (not N modals).
         vscode.postMessage({ command: 'deleteBatch', items: payload.map(function(n) {
-          return { kind: n.kind, projectName: n.projectName, text: n.text || n.fullLabel || '' };
+          return { kind: n.kind, projectName: n.projectName, text: n.text || n.fullLabel || '', stableId: n.stableId || '' };
         }) });
       }
     });

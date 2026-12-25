@@ -17,7 +17,7 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
       ...core(["search_knowledge", "get_memory_detail", "get_project_summary", "add_finding", "revise_finding", "session", "phren_admin", "list_issues", "get_issue"]),
       ...full([
         "list_projects", "get_findings", "store_list", "supersede_finding", "retract_finding",
-        "resolve_contradiction", "get_contradictions", "edit_finding", "remove_finding", "push_changes",
+        "resolve_contradiction", "get_contradictions", "edit_finding", "remove_finding", "change_findings", "push_changes",
         "pin_memory", "unpin_memory", "get_truths", "memory_feedback", "export_project", "import_project", "manage_project",
         "search_fragments", "get_related_docs", "read_graph", "link_findings", "cross_project_fragments",
         "session_start", "session_end", "session_context", "session_history",

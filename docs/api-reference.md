@@ -1,6 +1,6 @@
 # MCP API Reference
 
-Phren exposes 93 MCP tools across 19 modules, through two presentation profiles. Runtime availability is controlled by the eight built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
+Phren exposes 94 MCP tools across 20 modules, through two presentation profiles. Runtime availability is controlled by the eight built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
 
 
 ## Core profile
@@ -1379,6 +1379,17 @@ Remove a finding from FINDINGS.md by matching text.
 |-----------|------|----------|-------------|
 | `project` | string | yes | Project name. |
 | `finding` | string | yes | Partial text to match against existing findings. |
+
+### `change_findings`
+
+Merge two findings, or remove one, as a single step that can be undone. A merge keeps the first finding's id and metadata, writes one bullet and refuses a result over 2,000 characters, findings with different scopes and findings that are no longer active; nothing is changed when it refuses. The result's `undo` code works once, in the same server process, and puts the original lines back.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| `project` | string | yes | Project name, optionally store-qualified. |
+| `operation` | `merge`, `remove` or `undo` | yes | What to do. |
+| `findings` | string[] | for merge and remove | Two findings to merge or one to remove, each as `fid:xxxxxxxx` or its whole text. |
+| `undo` | string | for undo | The code an earlier merge or removal returned. |
 
 ### `push_changes`
 

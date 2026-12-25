@@ -25,6 +25,7 @@ export type RawNode = {
   store?: string;
   tagged?: boolean;
   scoreKey?: string;
+  stableId?: string;
   scoreKeys?: string[];
   priority?: string;
   section?: string;

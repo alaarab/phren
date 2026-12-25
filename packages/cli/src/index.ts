@@ -342,6 +342,7 @@ async function main() {
   const loadTools = () => Promise.all([
     import("./tools/search.js"),
     import("./tools/finding.js"),
+    import("./tools/finding-changes.js"),
     import("./tools/memory.js"),
     import("./tools/data.js"),
     import("./tools/graph.js"),

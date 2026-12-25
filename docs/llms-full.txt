@@ -33,6 +33,7 @@ MCP tools (availability depends on the enabled modules and profile):
     get_contradictions(project?, finding_text?) - list unresolved contradicted findings
     edit_finding(project, old_text, new_text) - edit a finding in place while preserving inline metadata
     remove_finding(project, finding: string | string[]) - remove one or more findings by matching text
+    change_findings(project, operation: "merge" | "remove" | "undo", findings?, undo?) - merge two findings or remove one; the returned undo code restores the originals
     push_changes(message?) - commit and push all phren changes
 
   Fragment graph:

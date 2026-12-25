@@ -36,7 +36,7 @@ Outside the pnpm workspace:
 | File | Purpose |
 |------|---------|
 | `packages/cli/src/launch.ts` | The published `dist/index.js` (`scripts/build.mjs` swaps the names): runs hooks, `status`, `search`, `add-finding`, `--version` and `--help` from the bundled chunks in `dist/short-lived/`, everything else from the plain modules. A command added here needs its handler in `served` in `scripts/build.mjs`. |
-| `packages/cli/src/index.ts` | Built as `dist/main.js`. Entry point: top-level invocation routing + MCP server (93 tools registered; the `core` profile exposes 9, see `src/mcp/profile.ts`) |
+| `packages/cli/src/index.ts` | Built as `dist/main.js`. Entry point: top-level invocation routing + MCP server (94 tools registered; the `core` profile exposes 9, see `src/mcp/profile.ts`) |
 | `packages/cli/src/tools/issues.ts` | MCP tools `list_issues`, `get_issue`, `create_issue`, `update_issue`, `claim_issue`, `comment_issue` and `close_issue`, backed by `src/forge/`; the `phren issue` command in `src/cli/issues.ts` parses refs and prints tables |
 | `packages/cli/src/tools/summaries.ts` | MCP tools `get_topic_summaries` / `set_topic_summary`: the agent reads a topic's bullets and stores its own paragraph, under the invented-identifier check; driven by the `/phren-summarize` skill |
 | `packages/cli/src/content/summarize.ts` | The archive's shape: `## Now` blocks at the top of `reference/topics/*.md` (structural, or LLM prose with `--llm`), the `What phren knows` block in `summary.md` the hook injects once per session, and the split of oversized topic files into `<topic>.older.md`. Run by `phren maintain summarize` and by background maintenance. |

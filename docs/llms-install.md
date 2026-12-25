@@ -70,7 +70,7 @@ Team stores sync independently via git. Findings and notes in a team store are v
 
 Destructive maintenance commands (`prune` and `consolidate`) should be run with `--dry-run` first. On write paths that rewrite `FINDINGS.md`, phren creates/updates `FINDINGS.md.bak` and reports changed backup paths (for example, `Updated backups (1): <project>/FINDINGS.md.bak`). `--dry-run` previews changes without creating backups.
 
-## MCP Tools (93)
+## MCP Tools (94)
 
 ### Search and Browse
 
@@ -117,6 +117,7 @@ Notes are explicitly searchable but excluded from automatic hook context, findin
 | `get_contradictions` | `project?`, `finding_text?` | List unresolved contradicted findings across one project or all projects, optionally filtered by selector. |
 | `edit_finding` | `project`, `old_text`, `new_text` | Edit a finding in place while preserving inline metadata such as `fid` and citations. |
 | `remove_finding` | `project`, `finding: string \| string[]` | Remove one or more findings by text match. Pass a string or array. |
+| `change_findings` | `project`, `operation`, `findings?`, `undo?` | Merge two findings or remove one as a single step; the returned undo code puts the originals back with their ids, dates and citations. |
 | `push_changes` | `message?` | Commit and push all phren changes. Fetches and merges on push conflicts. |
 | `auto_extract_findings` | `project`, `text`, `model?`, `dryRun?` | Extract findings from text (max 10000 chars). |
 
