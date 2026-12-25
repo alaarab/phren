@@ -1504,8 +1504,10 @@ costs money, deletes something or cannot be undone: the phone then asks once
 more. A command phren cannot read as harmless always asks once more. A pane that
 waits for a permission gets its own Allow button.
 
-The tap needs the paired phone's signature, counts once, and only for the item
-exactly as the phone showed it. A done action closes the item. If the agent has
+The tap needs the paired phone's signature, counts once, and only for the action
+exactly as the phone showed it: the same text, on the same computer. No agent
+and no other computer can send one. If the text changed since, the phone shows
+it again. A done action closes the item. If the agent has
 moved on, nothing is sent and the item goes. A failed command stays listed with
 the end of what it printed.
 

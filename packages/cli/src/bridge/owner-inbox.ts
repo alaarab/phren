@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { parseForgeUrl } from "../forge/links.js";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, targetSchema, startingTargetSchema, computerName } from "./protocol.js";
-import { actedSchema, actionWire, approveAction, inboxActionSchema, recommendationSchema, type InboxActed, type RowAction } from "./owner-inbox-actions.js";
+import { actedSchema, actionWire, approveAction, deceptive, inboxActionSchema, recommendationSchema, type InboxActed, type RowAction } from "./owner-inbox-actions.js";
 import { tryFileLock } from "../governance/locks.js";
 const title = z.string().trim().min(1).max(500).refine(s => !/[\x00-\x1f\x7f]/.test(s));
 /** A paste-able shell command for the owner; phren runs it only on their signed tap (owner-inbox-actions.ts). \n and \t
@@ -212,7 +212,10 @@ export class OwnerInbox {
       ? { ...acted, state: "failed", result: "Phren restarted while this ran. Check what it did before trying again." } : acted;
   }
   private actionOf(row: InboxItem, meta: InboxMeta): RowAction | undefined {
-    if (row.kind === "manual") return meta[row.id]?.action;
+    if (row.kind === "manual") {
+      const action = meta[row.id]?.action;
+      return action?.kind === "run" && (!row.command || deceptive(row.command)) ? undefined : action;
+    }
     if (!row.actionId || !this.approvable?.(row)) return undefined;
     return approveAction(row.source?.startsWith("schedule-approval:") ? "Approve" : "Allow", row.title);
   }
@@ -373,6 +376,7 @@ export class OwnerInbox {
         if (settled.length !== rows.length) { rows.splice(0, rows.length, ...settled); changed = true; }
       }
       if (data.action === "add") {
+        if (data.suggest?.kind === "run" && data.command && deceptive(data.command)) throw new BridgeError(400, "The command has invisible or direction-changing characters. Write it without them.");
         if (!data.title) throw new BridgeError(400, "Name the owner inbox item.");
         // The schema guarantees a pr parses as a pull request; store its normalized url.
         const pr = data.pr ? parseForgeUrl(data.pr) : undefined;

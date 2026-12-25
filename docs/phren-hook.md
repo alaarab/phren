@@ -2104,11 +2104,13 @@ With `capabilities.inboxActions: 1`, `actions=1` on a read (it includes
 An add takes `recommendation` and `suggest`, the same action without the fields
 the Hook fills in.
 
-`POST /v1/owner-inbox/act` takes `{id,ifUpdatedAt,tap,confirmed?}`, where `tap`
-is a new UUID for each tap, and answers `{ok:true,state,result?}`. It needs the
+`POST /v1/owner-inbox/act` takes `{id,ifUpdatedAt,tap,action,confirmed?}`, where `tap`
+is a new UUID for each tap and `action` is the row's `action` exactly as it was
+shown, every field unchanged. The signature so covers the command, folder and
+computer the owner saw, and the Hook runs only that. It answers `{ok:true,state,result?}`. It needs the
 phone's signature like a close, and goes to the Hook that owns the row. The same
 `tap` again gets the first answer, also after a Hook restart. These answer 409 and
-do nothing: a changed or handled row, `confirm-required` (send `confirmed:true`
+do nothing: a changed or handled row, `action-changed` (show it again), `confirm-required` (send `confirmed:true`
 after asking), `already-running`, `no-action`, and `no-longer-waiting`, which
 also takes the row off the list. A command still running after two seconds
 answers `running`; `WS /v1/overview?inboxActions=1` then sends

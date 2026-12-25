@@ -72,6 +72,15 @@ export function withSession<T extends { suggest?: InboxAction }>(input: T, env: 
   return input.suggest?.kind === "reply" && !input.suggest.session && session ? { ...input, suggest: { ...input.suggest, session } } : input;
 }
 
+/** Characters that make a command read differently from what runs: a row with one gets no button. */
+export const deceptive = (command: string) => /[\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202f\u205f-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0]|[\u{e0000}-\u{e0fff}]/u.test(command);
+/** Whether two actions say exactly the same, whatever the order of their fields. */
+export function sameAction(a: unknown, b: unknown): boolean {
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return a === b;
+  const left = Object.entries(a), right = b as Record<string, unknown>;
+  return left.length === Object.keys(right).length && left.every(([key, value]) => Object.hasOwn(right, key) && sameAction(value, right[key]));
+}
+
 /** A row an agent adds says what it recommends and the action for it. */
 export function requireAction(input: { recommendation?: string; suggest?: InboxAction; command?: string; computer?: string }): void {
   if (!input.recommendation || !input.suggest) {
@@ -86,7 +95,9 @@ export function requireAction(input: { recommendation?: string; suggest?: InboxA
   if (input.suggest.kind === "run" && !input.command) throw new BridgeError(400, "A run action needs --command.", { code: "inbox-action-required" });
 }
 
-export const inboxActSchema = z.object({ id: z.string().uuid(), ifUpdatedAt: z.string().min(1).max(64), tap: z.string().uuid(), confirmed: z.boolean().optional() }).strict();
+export const inboxActSchema = z.object({ id: z.string().uuid(), ifUpdatedAt: z.string().min(1).max(64), tap: z.string().uuid(),
+  /** The action exactly as the phone showed it, so its signature covers the text, the folder and the computer. */
+  action: z.record(z.string(), z.unknown()), confirmed: z.boolean().optional() }).strict();
 
 export interface InboxActionDeps {
   /** Types the owner's answer into the conversation, once per `deliveryId`; false when it has no pane here any more. */
@@ -154,11 +165,15 @@ export class InboxActions {
     return result;
   }
 
-  private async perform({ id, ifUpdatedAt, tap, confirmed }: z.infer<typeof inboxActSchema>): Promise<InboxActResult> {
+  private async perform({ id, ifUpdatedAt, tap, action: shown, confirmed }: z.infer<typeof inboxActSchema>): Promise<InboxActResult> {
     const { row, action, acted } = await this.inbox.claim(id, ifUpdatedAt, tap);
     // After a Hook restart the store still knows the tap.
     if (acted?.tap === tap) return { ok: true, state: acted.state, ...(acted.result ? { result: acted.result } : {}) };
     if (!action) throw new BridgeError(409, "This row has no action.", { code: "no-action" });
+    // Compared word for word with what runs next, not only by revision: the store is a file an agent can write.
+    if (!sameAction(shown, actionWire(row, action, this.inbox.computer))) {
+      throw new BridgeError(409, "This action changed after it was shown. Nothing was done; look at it again.", { code: "action-changed" });
+    }
     if (actionConfirms(action, row.command) && confirmed !== true) {
       throw new BridgeError(409, "This cannot be undone, so it asks once more. Nothing was done.", { code: "confirm-required" });
     }

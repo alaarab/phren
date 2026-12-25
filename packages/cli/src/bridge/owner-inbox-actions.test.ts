@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
@@ -75,8 +75,13 @@ async function call(pathname: string, method: string, payload?: unknown, headers
 function signed(pathname: string, payload: Json) {
   return call(pathname, "POST", payload, { [OWNER_PROOF_HEADER]: proof(owner, JSON.stringify(payload), pathname) });
 }
-const act = (row: { id: string; updatedAt: string }, more: Json = {}) =>
-  signed("/v1/owner-inbox/act", { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), ...more });
+/** A tap on the action as the list shows it, or on the one given. */
+const act = async (row: { id: string; updatedAt: string }, more: Json = {}) => {
+  const action = (await listed()).find(item => item.id === row.id)?.action ?? shown.get(row.id) ?? {};
+  shown.set(row.id, action);
+  return signed("/v1/owner-inbox/act", { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), action, ...more });
+};
+const shown = new Map<string, unknown>();
 const listed = async () => (await call("/v1/owner-inbox?local=1&compact=1&actions=1", "GET")).data.items as Json[];
 
 /** Add a real persisted row and hand back its stored revision. */
@@ -143,7 +148,7 @@ describe("one-tap actions", () => {
 
   it("needs the paired phone's signature, never a peer's or an agent's word", async () => {
     const row = await add({ title: TITLE, recommendation: "Merge it.", suggest: reply });
-    const body = { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID() };
+    const body = { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), action: reply };
     expect((await call("/v1/owner-inbox/act", "POST", body)).data).toMatchObject({ code: "owner-proof-required" });
     expect((await call("/v1/owner-inbox/act", "POST", body, { "x-phren-origin": "peer" })).status).toBe(403);
     expect((await call("/v1/owner-inbox/act", "POST", { ...body, origin: { pane: "p" } })).status).toBe(403);
@@ -156,6 +161,64 @@ describe("one-tap actions", () => {
     await add({ id: ID, title: "Delete the branch?", recommendation: "Delete it.", suggest: { ...reply, text: "Yes, delete it." } });
     expect((await act(row)).status).toBe(409);
     expect(replies).toEqual([]);
+  });
+
+  describe("a command", () => {
+    const command = "systemctl --user restart preview";
+    const suggest = { kind: "run", label: "Restart", folder: "~/app" };
+    const addRun = () => add({ id: ID, title: "Restart the preview", command, recommendation: "Restart it.", suggest });
+
+    it("never runs on an agent's, a peer's or an unpaired phone's call", async () => {
+      const row = await addRun(), body = { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), confirmed: true, action: (await listed())[0].action };
+      const stranger = phone(), raw = JSON.stringify(body);
+      for (const headers of [{}, { "x-phren-origin": "peer" }, { "x-phren-owner-confirm": "wait" }, { [OWNER_PROOF_HEADER]: proof(stranger, raw) },
+        // A signature for other text, or for closing the row, does not carry over.
+        { [OWNER_PROOF_HEADER]: proof(owner, raw.replace("preview", "other")) }, { [OWNER_PROOF_HEADER]: proof(owner, raw, "/v1/owner-inbox/close") }] as Record<string, string>[]) {
+        expect((await call("/v1/owner-inbox/act", "POST", body, headers)).status).toBe(403);
+      }
+      const agent = { ...body, origin: { pane: "p" } };
+      expect((await signed("/v1/owner-inbox/act", agent)).status).toBe(403);
+      expect(confirmed).toBe(0);
+      expect(ran).toEqual([]);
+    });
+
+    it("runs only the text, folder and computer that were shown", async () => {
+      const row = await addRun(), action = (await listed())[0].action as Json;
+      for (const other of [{ ...action, command: `${command} ` }, { ...action, folder: "~" }, { ...action, computer: { id: "computer-2", name: "Test" } }, { ...action, confirm: true }, {}]) {
+        expect(await act(row, { action: other })).toMatchObject({ status: 409, data: { code: "action-changed" } });
+      }
+      expect(ran).toEqual([]);
+      expect((await act(row, { action })).data.state).toBe("running");
+      expect(ran).toEqual([`~/app ${command}`]);
+    });
+
+    it("asks again when the text changed after it was shown, even behind the row's back", async () => {
+      const row = await addRun(), action = (await listed())[0].action;
+      const file = path.join(root, "owner-inbox.json");
+      // The same revision with another command, written straight to the file.
+      await writeFile(file, (await readFile(file, "utf8")).replace("restart preview", "restart other"));
+      expect(await act(row, { action })).toMatchObject({ status: 409, data: { code: "action-changed" } });
+      await add({ id: ID, title: "Restart the preview", command: "systemctl --user stop preview", recommendation: "Stop it.", suggest });
+      expect((await act(row, { action })).status).toBe(409);
+      expect(ran).toEqual([]);
+      expect((await listed())[0].action).toMatchObject({ command: "systemctl --user stop preview" });
+    });
+
+    it("gets no button when it reads differently from what runs", async () => {
+      await expect(add({ title: "Look", command: "ls \u202etxt", recommendation: "Look.", suggest })).rejects.toThrow(/invisible/);
+      expect(await listed()).toEqual([]);
+    });
+  });
+
+  it("answers an app from before the buttons exactly as it did", async () => {
+    await add({ id: ID, title: TITLE, blocks: true, recommendation: "Merge it.", suggest: reply });
+    const keys = ["createdAt", "id", "kind", "state", "title", "updatedAt"];
+    const compact = (await call("/v1/owner-inbox?local=1&compact=1&issues=1&rules=1", "GET")).data.items[0];
+    expect(Object.keys(compact).sort()).toEqual([...keys, "blocks"].sort());
+    expect(Object.keys((await call("/v1/owner-inbox?local=1", "GET")).data.items[0]).sort()).toEqual(keys);
+    // It closes the row the way it always did.
+    const closed = await signed("/v1/owner-inbox/close", { id: ID, ifUpdatedAt: compact.updatedAt, decision: "resolve" });
+    expect(Object.keys(closed.data.item).sort()).toEqual([...keys, "inboxComputer", "resolvedAt", "resolution"].sort());
   });
 
   it("asks once more before what cannot be undone", async () => {
