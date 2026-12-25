@@ -68,8 +68,8 @@ it("uses this computer's primary path even when the synced path exists elsewhere
   const elsewhere = path.join(root, "elsewhere"); await mkdir(elsewhere);
   await writeFile(path.join(root, "stores.yaml"), JSON.stringify({ version: 1, stores: [{ id, name: "default", role: "primary", sync: "managed-git", path: elsewhere }] }));
   pulls.request(id);
-  await vi.waitFor(() => expect(pull).toHaveBeenCalledWith(root));
-  expect(pull).not.toHaveBeenCalledWith(elsewhere);
+  await vi.waitFor(() => expect(pull).toHaveBeenCalledWith(root, false));
+  expect(pull.mock.calls.map(([store]) => store)).not.toContain(elsewhere);
 });
 it("resolves a portable store identity across different local attachment ids", async () => {
   const attached = path.join(root, "attached"); await mkdir(attached);
@@ -78,7 +78,7 @@ it("resolves a portable store identity across different local attachment ids", a
   await writeFile(path.join(root, ".runtime", "attached-stores.yaml"), JSON.stringify({ version: 1, stores: [{ id: "aabbccdd", name: "team", path: attached, role: "team", sync: "managed-git" }] }));
   expect(pulls.request("aabbccdd")).toBe(portable);
   expect(await route({ "x-phren-origin": "peer" }, { storeId: portable, repository: "alice/memory", branch: "main" })).toMatchObject({ status: 200 });
-  await vi.waitFor(() => expect(pull).toHaveBeenCalledWith(attached));
+  await vi.waitFor(() => expect(pull).toHaveBeenCalledWith(attached, true));
   expect(await route({ "x-phren-origin": "peer" }, { storeId: portable, repository: "other/memory", branch: "main" })).toMatchObject({ status: 404 });
   expect(await route({ "x-phren-origin": "peer" }, { storeId: portable, repository: "alice/memory", branch: "other" })).toMatchObject({ status: 404 });
 });
