@@ -20,7 +20,7 @@ async function computer() {
   const home = await temp();
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: home,
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" };
-  const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", ["-C", cwd, ...args], { env })).stdout;
+  const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", ["-C", cwd, ...args], { env, timeout: 10_000 })).stdout;
   const projects = path.join(home, "Projects"), app = path.join(projects, "app"), remote = path.join(home, "remote.git");
   await mkdir(app, { recursive: true });
   await git(home, "init", "-q", "--bare", remote);
@@ -89,7 +89,7 @@ describe("inventory", () => {
   });
 
   it("lets a pane be closed only when nothing would be lost", async () => {
-    const pane = (id: string, extra: Partial<SessionRow> = {}): SessionRow => ({ pane: { target: { server: "default", pane: id } }, agent: "claude", status: "idle", ...extra });
+    const pane = (id: string, extra: Partial<SessionRow> = {}): SessionRow => ({ pane: { target: { server: "default", pane: id } }, agent: "claude", session: "s", terminal: "term", status: "idle", ...extra });
     const sessions = [pane("p1", { idleSeconds: 7200 }), pane("p2", { status: "working" }), pane("p3"), pane("p4", { role: "conductor" }), pane("p5")];
     const dispatches: PaneDispatch[] = [{ server: "default", pane: "p3", returned: { read: false } }, { server: "default", pane: "p5" }];
     const inventory = await scanInventory({ processes: async () => [], panes: async () => [], roots: [], tmpRoots: [], rules: [], sessions: async () => sessions, dispatches: async () => dispatches });
@@ -112,8 +112,9 @@ describe("inventory", () => {
         target: { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1", source: "claude", session: "s" } },
       { label: "shell", target: { server: "default", pane: "w1:p2" } },
     ] }] };
-    expect(sessionRowsFromOverview(overview, now)).toEqual([{ pane: { target: { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1" }, label: "phren" },
-      agent: "claude", title: "housekeeping", status: "idle", cwd: "/Users/a/Projects/phren", idleSeconds: 3600 }]);
+    const panes = [{ workspace_id: "w1", tab_id: "w1:t1", pane_id: "w1:p1", agent: "claude", terminal_id: "term" }];
+    expect(sessionRowsFromOverview(overview, now, panes)).toEqual([{ pane: { target: { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1" }, label: "phren" },
+      agent: "claude", session: "s", terminal: "term", title: "housekeeping", status: "idle", cwd: "/Users/a/Projects/phren", idleSeconds: 3600 }]);
   });
 
   it.each([["11.2GB", 11_200_000_000], ["512MB", 512_000_000], ["0B", 0], ["1.5GiB", 1_610_612_736]])("reads docker's %s", (text, bytes) => {
@@ -130,12 +131,49 @@ describe("handling inventory rows", () => {
       inventory: options, ...extra });
   }
 
+  it.each([false, true])("rechecks node_modules at approval for a new private clone (nested %s)", async nested => {
+    const { options, app, git } = await computer();
+    const housekeeper = await keeper(options);
+    await housekeeper.run("manual");
+    await housekeeper.scan();
+    const modules = path.join(app, "node_modules"), lib = path.join(modules, "lib");
+    const row = (await housekeeper.view(false, true))!.inventory!.space.find(item => item.path === modules)!;
+    expect(row.action).toMatchObject({ allowed: true, label: "Delete node_modules" });
+    if (nested) {
+      await git(app, "clone", "-q", "-b", "main", app, lib);
+      await git(lib, "commit", "--allow-empty", "-qm", "local library work");
+    }
+    const [result] = (await housekeeper.approve([row.action!.id], "phone")).results;
+    expect(result.status).toBe(nested ? "refused" : "done");
+    if (nested) expect((await git(lib, "log", "-1", "--format=%s")).trim()).toBe("local library work");
+    else await expect(stat(modules)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([
+    { session: "replacement" }, { terminal: "replacement" }, { status: "working" },
+    { terminal: undefined }, { session: undefined }, { status: "unknown" },
+  ])("refuses a scanned close action after a fresh pane check finds %o", async change => {
+    const original = { pane: { target: { server: "default", workspace: "w1", tab: "t1", pane: "p1" } },
+      agent: "claude", status: "idle", terminal: "term", session: "s" };
+    const closed: string[] = [];
+    const housekeeper = await keeper({ home: await temp(), platform: "linux", roots: [], tmpRoots: [], rules: [],
+      processes: async () => [], panes: async () => [], dispatches: async () => [],
+      sessions: async () => [original], freshSession: async () => ({ ...original, ...change }) },
+      { closePane: async (_server: string, pane: string) => { closed.push(pane); } });
+    await housekeeper.run("manual");
+    await housekeeper.scan();
+    const action = (await housekeeper.view(false, true))!.inventory!.sessions[0].action;
+    expect(action.allowed).toBe(true);
+    expect((await housekeeper.approve([action.id], "phone")).results).toMatchObject([{ status: "refused" }]);
+    expect(closed).toEqual([]);
+  });
+
   it("approves rows by action id, re-checks each live, and drops what it handled", async () => {
     const machine = await computer();
     let status = "idle";
     const closed: string[] = [];
     const housekeeper = await keeper({ ...machine.options,
-      sessions: async () => [{ pane: { target: { server: "default", pane: "p1" } }, agent: "claude", status }], dispatches: async () => [] },
+      sessions: async () => [{ pane: { target: { server: "default", pane: "p1" } }, agent: "claude", session: "s", terminal: "term", status }], dispatches: async () => [] },
       { closePane: async (_server: string, pane: string) => { closed.push(pane); } });
     await housekeeper.run("manual");
     await housekeeper.scan();

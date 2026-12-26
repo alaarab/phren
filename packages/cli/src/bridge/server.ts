@@ -86,7 +86,8 @@ import { copyClaudeConversation, SessionMover, transcriptTail } from "./session-
 import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import { paneAccount, paneAccountKey } from "./pane-accounts.js";
 import { readTurn } from "./turn-records.js";
-import { codexPromptReady, codexQueueReady, codexScreen, paneRecord, recordTitle, takesHandOff, takesPrompt } from "./session-activity.js";
+import { codexPromptReady, codexQueueReady, codexScreen, paneRecord, recordTitle, resolveEffectiveStatus, takesHandOff, takesPrompt } from "./session-activity.js";
+import { effectivePaneEvidence } from "./session-evidence.js";
 import { readLaunchBrief } from "./launch-brief.js";
 import { conductorPane, readRoleState } from "./conductor-role.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
@@ -292,8 +293,23 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     inventory: {
       sessions: async () => (await Promise.all((await recentServers()).map(async server => {
         const name = String(server.session);
-        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false, undefined, "cached"));
+        const current = await sharedSnapshot(name, 4000);
+        return sessionRowsFromOverview(await readWorkspaces(name, current, false, undefined, "cached"), Date.now(), objects(current.panes));
       }))).flat(),
+      freshSession: async (server, id) => {
+        const current = await snapshot(server);
+        const pane = objects(current.panes).find(p => p.pane_id === id);
+        if (!pane || typeof pane.terminal_id !== "string" || typeof pane.agent !== "string") return;
+        const session = await paneIdentity(server, pane, true);
+        const target = targetSchema.parse({ server, workspace: pane.workspace_id, tab: pane.tab_id, pane: id, source: pane.agent, session });
+        const evidence = await effectivePaneEvidence(server, pane, target.session, agentHooks, codexQuestions);
+        const conductor = await conductorPane(server, current);
+        const live = await validateTarget(target, false, true);
+        if (live.terminal_id !== pane.terminal_id || evidence.childrenPending) return;
+        const status = ["idle", "done"].includes(String(live.agent_status)) ? resolveEffectiveStatus(evidence) : String(live.agent_status);
+        return { pane: { target }, agent: target.source, session: target.session, terminal: pane.terminal_id, status,
+          role: conductor?.pane_id === id ? "conductor" : undefined };
+      },
       dispatches: async () => (await dispatchStatus()).flatMap(receipt => receipt.target ? [{ id: receipt.id, server: receipt.target.server, pane: receipt.target.pane,
         ...(receipt.returned ? { returned: { read: receipt.returned.read } } : {}), ...(receipt.closedAt ? { closedAt: receipt.closedAt } : {}) }] : []),
       ...(process.platform === "darwin" ? { simulators: () => listSimulators(), xcodebuildRunning } : {}),

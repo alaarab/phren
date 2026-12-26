@@ -24,7 +24,7 @@ async function pushedRepository() {
   const base = await temp("phren-hk-");
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: base,
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" };
-  const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", ["-C", cwd, ...args], { env })).stdout;
+  const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", ["-C", cwd, ...args], { env, timeout: 10_000 })).stdout;
   const remote = path.join(base, "remote.git"), root = path.join(base, "repo"), worktree = path.join(base, "repo-feature");
   await mkdir(root);
   await git(base, "init", "-q", "--bare", remote);
@@ -205,6 +205,47 @@ describe("cache allowlist", () => {
     expect((await stat(path.join(checkout, "unsaved.txt"))).isFile()).toBe(true);
     // Clones the tool makes for itself are part of its cache.
     expect(await cacheDecision(build, { ...context, rules: context.rules.map(rule => ({ ...rule, ownClones: ["builds"] })) })).toMatchObject({ verdict: "auto" });
+  });
+
+  async function buildJob() {
+    const { base, remote, git } = await pushedRepository();
+    const root = path.join(base, "phren-ci-builds"), job = path.join(root, "job");
+    await mkdir(root);
+    await git(base, "clone", "-q", "-b", "main", remote, job);
+    const context = { ...idle, rules: [{ id: "phren-ci-builds", root, minAgeDays: 7 }], now: Date.now() + 10 * 86_400_000 };
+    return { job, git, remote, context };
+  }
+
+  it("keeps a private branch when the build checkout is on an unborn branch", async () => {
+    const { job, git, context } = await buildJob();
+    await git(job, "commit", "--allow-empty", "-qm", "private");
+    const commit = await git(job, "rev-parse", "main");
+    await git(job, "switch", "--orphan", "empty");
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "unpushed-commits" }] } });
+    expect(await git(job, "rev-parse", "main")).toBe(commit);
+  });
+
+  it.each(["branch", "stash"])("keeps a clean pinned submodule's private %s", async kind => {
+    const { job, git, remote, context } = await buildJob();
+    await git(job, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-b", "main", remote, "lib");
+    await git(job, "commit", "-qm", "pin library");
+    await git(job, "push", "-q", "origin", "main");
+    const sub = path.join(job, "lib");
+    expect(await cacheDecision(job, context)).toMatchObject({ verdict: "auto" });
+    if (kind === "branch") {
+      await git(sub, "switch", "-qc", "private");
+      await git(sub, "commit", "--allow-empty", "-qm", "private");
+      await git(sub, "switch", "-q", "main");
+    } else {
+      await writeFile(path.join(sub, "a.txt"), "draft\n");
+      await git(sub, "stash", "-q");
+    }
+    const ref = kind === "branch" ? "refs/heads/private" : "refs/stash";
+    const commit = await git(sub, "rev-parse", ref);
+    expect(await git(job, "status", "--porcelain")).toBe("");
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false,
+      decision: { blockers: [{ code: kind === "branch" ? "unpushed-submodule" : "stash" }] } });
+    expect(await git(sub, "rev-parse", ref)).toBe(commit);
   });
 
   it("keeps a cache entry a process is using, and removes it once free", async () => {

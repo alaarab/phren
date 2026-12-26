@@ -13,10 +13,10 @@ import {
   type ActionKind, type ApproveResult, type Area, type Badge, badgeOf, type InventoryView, buildReport, type Cleaned, healthOf, type HousekeepingView,
   type ItemDraft, type StoredItem, type StoredReport, type Trigger, viewOf,
 } from "./report.js";
-import { actionId, type Inventory, type InventoryOptions, type InventorySession, type InventorySpace, type InventoryWorktree, scanInventory } from "./inventory.js";
+import { actionId, type Inventory, type InventoryOptions, type InventorySession, type InventorySpace, type InventoryWorktree, paneCloseAction, scanInventory } from "./inventory.js";
 import { endProcess, type InventoryProcess, listProcesses, type ProcessSources } from "./processes.js";
 
-import { cacheRules, type DeletionContext, type InUseSources, type PaneDispatch, paneCloseBlock, plainReason, protectedRoots, removeApprovedPath, removeCacheEntry, removeWorktreeSafely } from "./safety.js";
+import { cacheRules, type DeletionContext, type InUseSources, type PaneDispatch, plainReason, protectedRoots, removeApprovedPath, removeCacheEntry, removeWorktreeSafely } from "./safety.js";
 
 
 /**
@@ -490,7 +490,8 @@ export class Housekeeper {
   private fresh(): ExecutorDeps {
     const inv = this.options.inventory;
     return {
-      sessions: async () => (await inv?.sessions?.()) ?? [],
+      freshSession: inv?.freshSession ?? (async (server, pane) => (await inv?.sessions?.())?.find(row =>
+        row.pane.target.server === server && row.pane.target.pane === pane)),
       dispatches: async () => { if (!inv?.dispatches) throw new Error("dispatches unavailable"); return inv.dispatches(); },
       closePane: this.options.closePane,
       command: this.options.command ?? (async (file, args) => { await promisify(execFile)(file, args, { timeout: 120_000 }); }),
@@ -502,7 +503,7 @@ export class Housekeeper {
 }
 
 interface ExecutorDeps {
-  sessions: () => Promise<Array<Pick<InventorySession, "pane" | "status"> & { role?: string }>>;
+  freshSession: NonNullable<InventoryOptions["freshSession"]>;
   dispatches: () => Promise<PaneDispatch[]>;
   closePane?: (server: string, pane: string) => Promise<void>;
   command: (file: string, args: string[]) => Promise<void>;
@@ -540,12 +541,18 @@ const EXECUTORS: Partial<Record<ActionKind, Executor>> = {
   "close-pane": async (item, _sources, deps) => {
     const pane = item.pane?.target;
     if (!pane || !deps.closePane) return { status: "refused", reason: "This computer's Hook can't close panes." };
-    const live = (await deps.sessions()).find(row => row.pane.target.server === pane.server && row.pane.target.pane === pane.pane);
-    if (!live) return { status: "refused", reason: "The pane is already closed." };
-    const dispatches = await deps.dispatches().catch(() => undefined);
-    if (!dispatches) return { status: "refused", reason: "Phren couldn't check its dispatches, so it stays open." };
-    const block = paneCloseBlock({ server: pane.server, pane: pane.pane, status: live.status, role: live.role }, dispatches);
-    if (block) return { status: "refused", reason: block };
+    // Only race the reads. A late answer must never close a pane.
+    const check = async () => {
+      const dispatches = await deps.dispatches();
+      const live = await deps.freshSession(pane.server, pane.pane);
+      return live && paneCloseAction(live, dispatches);
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 5_000); });
+    const action = await Promise.race([check().catch(() => undefined), timeout]).finally(() => clearTimeout(timer));
+    if (!action) return { status: "refused", reason: "Phren couldn't verify this session." };
+    if (!action.allowed || action.id !== item.fingerprint)
+      return { status: "refused", reason: action.reason ?? "The session changed. Scan again." };
     await deps.closePane(pane.server, pane.pane);
     return { status: "done", freedBytes: 0 };
   },

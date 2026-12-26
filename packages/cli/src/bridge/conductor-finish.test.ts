@@ -18,6 +18,8 @@ import { HandOffQueue } from "./hand-off-queue.js";
 import { readFinalTurn } from "./schedule-watch.js";
 import { recentUncommitted } from "./worker-unfinished.js";
 import { dispatchClonePaths } from "./dispatch-clone.js";
+import { git } from "./projects.js";
+import { setWorkerProcessScan } from "./worker-identity.js";
 import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
 import { stripTerminal } from "../terminal-text.js";
 import { ownerInboxSources, remoteSource } from "./owner-inbox-sources.js";
@@ -577,10 +579,46 @@ describe("finished worker lifecycle", () => {
     vi.mocked(recentUncommitted).mockResolvedValue(0);
     expect(await closeFinishedWorker({ target, dispatch, turn: value.returned!.turn })).toEqual({ ok: true, closed: true });
   });
+  it("keeps a keyed clone edited after the clean return was cached, through acknowledgment and later cleanup", async () => {
+    const paths = dispatchClonePaths(dispatch);
+    await mkdir(paths.cloneDir, { recursive: true });
+    await git(paths.cloneDir, "init", "-q", "-b", "main");
+    const file = path.join(paths.cloneDir, "work.txt");
+    await writeFile(file, "original\n");
+    await git(paths.cloneDir, "add", "work.txt");
+    await git(paths.cloneDir, "-c", "user.name=Sample", "-c", "user.email=sample@example.com", "commit", "-qm", "start");
+    await git(paths.cloneDir, "update-ref", "refs/remotes/origin/main", "HEAD");
+    await writeFile(paths.agentTokenFile, "token\n");
+    pane.cwd = paths.cloneDir;
+    const actual = await vi.importActual<typeof import("./worker-unfinished.js")>("./worker-unfinished.js");
+    vi.mocked(recentUncommitted).mockImplementation(actual.recentUncommitted);
+    const value: Receipt = { ...receipt(), ...paths, computer: "local", idempotencyKey: "gitboy:host:finished",
+      submittedAt: new Date().toISOString() };
+    const observeWorker = async () => (await workerStates({ targets: [{ ...target, dispatch }] })).workers[0];
+    observe(value, await observeWorker(), Date.now());
+    expect(value.returned).toMatchObject({ state: "done", read: false });
+    expect(vi.mocked(recentUncommitted).mock.lastCall?.[0]).toBe(paths.cloneDir);
+    await save(value);
+    await writeFile(file, "owner edit\n");
+    expect(await actual.uncommittedFiles(paths.cloneDir)).toBe(1);
+    expect((await observeWorker()).unfinished).toBeUndefined();
+    const returns = new DispatchReturns({ peers: async () => [], isLocal: () => true,
+      close: current => closeFinishedWorker({ target, dispatch, turn: current.closePending!.turn }) });
+    setWorkerProcessScan(async () => ({ ok: true }));
+    try {
+      expect(await returns.acknowledgeOne(dispatch, value.returned!.at)).toMatchObject({ acknowledged: true });
+      expect(closePane).toHaveBeenCalledExactlyOnceWith(target.server, target.pane);
+      await expect(stat(paths.agentTokenFile)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(file, "utf8")).toBe("owner edit\n");
+      await returns.cleanup();
+      expect(await readFile(file, "utf8")).toBe("owner edit\n");
+    } finally { setWorkerProcessScan(undefined); }
+  });
   it("removes the clone and token on the Hook that launched the worker", async () => {
     const value = receipt(); observe(value, (await workerStates({ targets: [target] })).workers[0], Date.now()); await save(value);
     const paths = dispatchClonePaths(dispatch);
-    await mkdir(path.join(paths.cloneDir, ".git"), { recursive: true });
+    await mkdir(paths.cloneDir, { recursive: true });
+    await git(paths.cloneDir, "init", "-q");
     await writeFile(paths.gitConfigFile, "managed config\n");
     await writeFile(paths.agentTokenFile, "token\n");
     expect(await closeFinishedWorker({ target, dispatch, turn: value.returned!.turn })).toEqual({ ok: true, closed: true });

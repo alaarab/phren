@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { countGit } from "./metrics.js";
 import { gitRoot } from "./projects.js";
+import { inspectGitCheckout } from "./housekeeping/safety.js";
 import { EMPTY_TREE } from "./launch-worktree.js";
 import { credentialFreeRemote, keyedExplicitEnv, removeAgentTokenFile } from "./git-credential.js";
 import { detectHost } from "./git-hosts.js";
@@ -156,14 +157,25 @@ export async function createDispatchClone(checkout: string, request: { branch: s
   };
 }
 
-/** Remove a dispatch's clone, managed config and token file; only paths this Hook made. */
+/** Remove secrets even when a fresh inspection keeps the clone for recovery. */
 export async function removeDispatchClone(paths: Partial<DispatchClonePaths> | undefined): Promise<void> {
   if (!paths) return;
   const remove = async (candidate: string | undefined, removeOne: (canonical: string) => Promise<void>) => {
     if (!candidate) return;
     try { await removeOne(await assertManagedClonePath(candidate)); } catch { /* outside the managed root: never touch it */ }
   };
-  await remove(paths.cloneDir, canonical => rm(canonical, { recursive: true, force: true }));
+  const clone = paths.cloneDir;
+  if (clone) await remove(clone, async canonical => {
+    // A return's cached status can predate an edit. Close, retries and startup
+    // reconciliation all come through here, including after the pane is gone.
+    const before = await lstat(clone);
+    if (!before.isDirectory()) return;
+    const { facts, blockers } = await inspectGitCheckout(canonical, "repository");
+    if (!facts?.main || blockers.length) return;
+    const current = await lstat(clone);
+    if (current.dev !== before.dev || current.ino !== before.ino) return;
+    await rm(canonical, { recursive: true, force: true });
+  });
   await remove(paths.gitConfigFile, canonical => unlink(canonical));
   await remove(paths.agentTokenFile, canonical => removeAgentTokenFile(canonical));
   await remove(paths.workerFile, canonical => unlink(canonical));
