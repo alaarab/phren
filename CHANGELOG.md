@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Shared stores**: finishing an interrupted merge no longer publishes files you had staged outside the team folders, and a side that cannot be read is no longer taken for deleted.
+- **Findings** that mention "consolidated:" keep their id and source when older ones are archived. New findings land outside archived blocks, and replacing one marks exactly the finding you meant.
+- **Two processes** can no longer hold the same store lock after one of them crashed.
+- **Moving `stores.yaml`** to its newer form waits until the whole file can be read.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

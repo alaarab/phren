@@ -64,7 +64,7 @@ export const TEAM_STORE_PATHSPECS = [
 ] as const;
 
 /** A checkout with a team bootstrap file is shared, whoever is asking. */
-function isTeamStore(cwd: string, team?: boolean): boolean {
+export function isTeamStore(cwd: string, team?: boolean): boolean {
   return team ?? fs.existsSync(path.join(cwd, ".phren-team.yaml"));
 }
 
