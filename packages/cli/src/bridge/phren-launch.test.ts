@@ -33,6 +33,34 @@ describe("launching phren's own agent", () => {
   });
   afterEach(() => { restore(); setLaunchInventory(undefined); resetLaunchIds(); vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
 
+  it.each(["coordinates", "snapshot"])("places overlapping same-label launches in their own roots using %s", async mode => {
+    const other = path.join(home, "other"); mkdirSync(other);
+    const roots = new Map<string, string>(), started: string[] = [];
+    const restoreOverlap = setTerminalProvider({
+      kind: "fake",
+      snapshot: async () => ({
+        workspaces: [...roots.keys()].map(key => ({ workspace_id: key, label: "Sweep" })),
+        tabs: [...roots.keys()].map(key => ({ workspace_id: key, tab_id: `${key}:t1`, label: "Sweep" })),
+        panes: [...roots.keys()].map(key => ({ workspace_id: key, tab_id: `${key}:t1`, pane_id: `${key}:p1` })),
+      }),
+      create: async (_server: string, placement: PanePlacement) => {
+        // Another same-label shell can appear first even when create tells us exactly which pane it opened.
+        if (mode === "coordinates" && !roots.size) roots.set("w0", home);
+        const workspace = `w${roots.size + 1}`;
+        roots.set(workspace, placement.cwd!);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        return mode === "coordinates" ? { workspace, tab: `${workspace}:t1`, pane: `${workspace}:p1` } : undefined;
+      },
+      startAgent: async (_server: string, pane: string) => { started.push(pane); },
+    } as unknown as TerminalProvider);
+    try {
+      const results = await Promise.all([cwd, other].map(root => launchSession("tmux", { cwd: root, label: "Sweep", kind: "phren" })));
+      expect(results.map(row => roots.get(String(row.workspaceId)))).toEqual([cwd, other]);
+      expect(started.sort()).toEqual(results.map(row => row.paneId).sort());
+      expect(new Set(started).size).toBe(2);
+    } finally { restoreOverlap(); }
+  }, 5000);
+
   it("starts a quick chat without cwd in the configured Phren directory", async () => {
     // A nonstandard store: never derive its location from the SSH username or home.
     vi.stubEnv("PHREN_PATH", cwd);

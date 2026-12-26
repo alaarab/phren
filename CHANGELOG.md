@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Two launches at the same moment with the same label each get their own pane.
+- A schedule that continues an old session only closes older panes it can prove are its own and finished.
+- A schedule that runs once stays done after its history is trimmed, and runs again when you give it a new time.
+- Cron days work as in cron itself: with a step such as `*/2` for the day of the month or the week, both day fields must match.
+- A stuck lock beside Claude's settings no longer blocks a launch without end.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

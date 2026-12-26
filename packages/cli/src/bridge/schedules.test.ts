@@ -138,6 +138,18 @@ async function driveWatch(options: {
 }
 
 describe("scheduled prompt timing", () => {
+  it.each([
+    ["0 9 */2 * *", "2026-01-03"],
+    ["0 9 * * */2", "2026-01-03"],
+    ["0 9 */2 * 5", "2026-01-09"],
+    ["0 9 2 * */2", "2026-04-02"],
+    ["0 9 3 * 5", "2026-01-02"],
+  ])("matches cron day fields in %s", (cron, date) => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "cron", cron, createdAt: "2026-01-01T09:00:00.000Z" });
+    expect(nextRun(item)?.toISOString()).toBe(`${date}T09:00:00.000Z`);
+  });
+
   it("computes all five schedule forms in the computer's local timezone across DST", () => {
     process.env.TZ = "America/Los_Angeles";
     expect(nextRun(schedule({ every: "interval", at: undefined, interval: "6h" }))?.toISOString()).toBe("2026-03-07T22:00:00.000Z");
@@ -391,6 +403,64 @@ describe("blocked-at-startup watch loop", () => {
 });
 
 describe("Scheduler", () => {
+  it("remembers Monday's firing after 2001 unrelated minute runs and a restart", async () => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "weekly", days: ["mon"], notify: [] });
+    const fixture = await storeFixture(item);
+    let now = new Date("2026-03-09T07:30:00Z"), launches = 0;
+    const restart = () => new Scheduler({ now: () => now, store: fixture.store, runsFile: fixture.runs, computer: "Desk",
+      launch: async () => { launches++; return { launch: { mode: "headless" }, completion: Promise.resolve({ status: "finished" as const }) }; } });
+    const first = restart();
+    await first.tick();
+    const weekly = await waitForStatus(first, "finished");
+    const minutes = Array.from({ length: 2001 }, (_, i): ScheduleRun => ({
+      id: `minute-${i}`, scheduleId: item.id, project: "other", status: "finished", launch: { mode: "headless" },
+      startedAt: new Date(now.getTime() + (i + 1) * 60_000).toISOString(),
+    }));
+    await writeScheduleRuns(fixture.runs, [weekly, ...minutes]);
+    now = new Date(minutes.at(-1)!.startedAt);
+    const resumed = restart();
+    expect(await resumed.history({ project: "demo" })).toEqual([]);
+    await resumed.tick();
+    expect(launches).toBe(1);
+    expect((await resumed.statuses()).schedules[0].nextRun).toBe("2026-03-16T07:30:00.000Z");
+    now = new Date("2026-03-16T07:30:00Z");
+    await resumed.tick();
+    expect(launches).toBe(2);
+    await waitForStatus(resumed, "finished");
+  });
+
+  it.each(["early", "late"])("consumes only the scheduled time of a one-time run when it runs %s", async timing => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "once", once: "2026-09-20T09:00:00", notify: [] });
+    const fixture = await storeFixture(item);
+    let now = new Date(timing === "early" ? "2026-09-20T08:00:00Z" : "2026-09-20T10:00:00Z");
+    const fired: string[] = [];
+    const scheduler = new Scheduler({ now: () => now, store: fixture.store, runsFile: fixture.runs, computer: "Desk",
+      launch: async ({ schedule }) => {
+        fired.push(schedule.once!);
+        return { launch: { mode: "headless" }, completion: Promise.resolve({ status: "finished" as const }) };
+      } });
+    if (timing === "early") await scheduler.launchNow("demo", item.id);
+    else await scheduler.tick();
+    await waitForStatus(scheduler, "finished");
+    now = new Date("2026-09-20T10:01:00Z");
+    const enabled = { ...item, enabled: true, updatedAt: now.toISOString() };
+    await writeScheduleDocument(fixture.project, [enabled]);
+    await scheduler.tick();
+    expect(fired).toEqual([item.once]);
+    const later = "2026-09-21T09:00:00";
+    now = new Date("2026-09-20T10:02:00Z");
+    await writeScheduleDocument(fixture.project, [{ ...enabled, once: later, updatedAt: now.toISOString() }]);
+    await scheduler.tick();
+    expect(fired).toHaveLength(1);
+    expect((await scheduler.statuses()).schedules[0].nextRun).toBe(`${later}.000Z`);
+    now = new Date(`${later}Z`);
+    await scheduler.tick();
+    expect(fired).toEqual([item.once, later]);
+    await waitForStatus(scheduler, "finished");
+  });
+
   it("does not launch a schedule with a running record", async () => {
     const fixture = await storeFixture(schedule({ every: "interval", at: undefined, interval: "30m", createdAt: "2026-09-20T08:00:00.000Z" }));
     const running: ScheduleRun = { id: "run-one", scheduleId: "7f3a2c1d", project: "demo", startedAt: "2026-09-20T08:30:00.000Z",
@@ -1024,6 +1094,7 @@ describe("a schedule that continues its session", () => {
       launch: async context => {
         const continued = context.reuse && await continueSession(context, context.reuse, deliver, controller.signal, {
           screen: async () => "", keys: async () => {}, close: async (_server, pane) => { closed.push(String(pane.pane_id)); },
+          identity: async (_server, pane) => (pane.agent_session as { value?: string } | undefined)?.value,
           panes: view, transcriptStamp: async () => ({ size: transcript, mtimeMs: 1 }),
           watch: (server, target, signal, startup) => watchHerdrRun(server, target, signal, startup, {
             pause: async () => {}, panes: view, transcriptStamp: async () => ({ size: transcript, mtimeMs: 1 }), finalTurn: async () => undefined }), ...extra.env });
@@ -1069,9 +1140,28 @@ describe("a schedule that continues its session", () => {
   });
 
   const open = { watch: (() => new Promise<never>(() => {})) as ContinueEnv["watch"] };
-  const at = (id: number, status: string, agent = "codex") => ({ workspace_id: "w1", tab_id: "w1:t1", pane_id: `w1:p${id}`, agent, agent_status: status });
+  const conversation = (id: number) => `${id}`.repeat(8) + "-1111-4111-8111-111111111111";
+  const at = (id: number, status: string, agent = "codex") => ({ workspace_id: "w1", tab_id: "w1:t1", pane_id: `w1:p${id}`,
+    terminal_id: `term-${id}`, agent, agent_status: status, agent_session: { kind: "id", agent, value: conversation(id) } });
   const ranIn = (id: number, day: number): ScheduleRun => ({ ...earlier, id: `run-${id}`, batchId: `b${id}`, startedAt: `2026-09-${day}T08:00:00.000Z`,
-    launch: { ...earlier.launch, paneId: `w1:p${id}`, sessionId: `${id}`.repeat(8) + "-1111-4111-8111-111111111111" } });
+    launch: { ...earlier.launch, paneId: `w1:p${id}`, terminalId: `term-${id}`, sessionId: conversation(id) } });
+
+  it.each(["replaced conversation", "replaced terminal", "working", "missing identity", "legacy record"])("keeps an older pane after delivery with %s", async change => {
+    const older = at(1, "idle"), newest = at(2, "idle");
+    const first = ranIn(1, 19);
+    if (change === "legacy record") delete first.launch.terminalId;
+    const current = { ...older };
+    if (change === "replaced conversation") current.agent_session = at(3, "idle").agent_session;
+    if (change === "replaced terminal") current.terminal_id = "other";
+    if (change === "working") current.agent_status = "working";
+    const run = await fire([[older, newest], [current, newest]], undefined, {
+      earlier: [first, ranIn(2, 20)],
+      env: { watch: async () => ({ status: "finished" }), ...(change === "missing identity" ? { identity: async () => undefined } : {}) },
+    });
+    expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
+    expect(run.closed).toEqual([]);
+    expect((await waitForStatus(run.scheduler, "finished")).launch.terminalId).toBe("term-2");
+  });
 
   it("continues the newest live pane of the schedule and closes its older finished panes", async () => {
     // Three panes from three firings; the newest closed on its own, so the middle one is the newest live.

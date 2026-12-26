@@ -8,7 +8,7 @@ import { z } from "zod";
 import { homeDir } from "../home-paths.js";
 import { defaultPhrenPath } from "../phren-paths.js";
 import { agentNames, findPane, isConductorName, paneChatState, paneIdentity, seedStartingToken, servers, snapshot } from "./herdr.js";
-import { type AgentStart, agentNotReady, terminalKind, terminalName, terminalProvider } from "./terminal.js";
+import { type AgentStart, type PanePlacement, agentNotReady, terminalKind, terminalName, terminalProvider } from "./terminal.js";
 import { tmuxScroll } from "./terminal-tmux.js";
 import { intervalFromEnv } from "./limits.js";
 import { createLaunchWorktree, launchWorktreeSchema, type LaunchWorktree } from "./launch-worktree.js";
@@ -346,8 +346,8 @@ export interface LaunchOptions {
 /**
  * "Open on a computer": a new Herdr workspace (or a tab in an existing one)
  * in the project's directory, with the chosen agent started in its pane.
- * Herdr's create calls do not return identifiers, so the new tab is found
- * by diffing snapshots; `agent.start` returns once Herdr has detected the
+ * Use the provider's pane ids, falling back to a snapshot difference for
+ * older providers. `agent.start` returns once Herdr has detected the
  * agent and it is ready for input, which can take most of `timeoutMs`.
  * A `launchId` (a UUID the caller keeps for one intended launch) makes it
  * idempotent: the same id again returns the first launch's pane while it is
@@ -401,6 +401,50 @@ async function stillListed(server: string, result: Json): Promise<boolean> {
   const s = await snapshot(server);
   return objects(s.tabs).some(t => t.tab_id === result.tabId && t.workspace_id === result.workspaceId)
     && objects(s.panes).some(p => p.pane_id === result.paneId && p.tab_id === result.tabId && p.workspace_id === result.workspaceId);
+}
+
+// A provider can omit the new ids. Keep the baseline, create and any
+// discovery together on this server, but let agents start concurrently.
+const placements = new Map<string, Promise<void>>();
+
+async function createLaunchPane(server: string, placement: PanePlacement, onCreated: () => void): Promise<LaunchOptions["into"]> {
+  const previous = placements.get(server) ?? Promise.resolve();
+  let release!: () => void;
+  const turn = new Promise<void>(resolve => { release = resolve; });
+  const tail = previous.then(() => turn);
+  placements.set(server, tail);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([previous, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new BridgeError(409, "Timed out waiting to create a pane.")), SHELL_READY_MS);
+    })]);
+    const before = await snapshot(server);
+    const knownWorkspaces = new Set(objects(before.workspaces).map(w => w.workspace_id));
+    const knownTabs = new Set(objects(before.tabs).map(t => t.tab_id));
+    const created = await terminalProvider().create(server, placement);
+    onCreated();
+    if (created) return { workspaceId: id.parse(created.workspace), tabId: id.parse(created.tab), paneId: id.parse(created.pane) };
+
+    const { workspace, label } = placement;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const s = await snapshot(server);
+      const fresh = objects(s.tabs).filter(t => !knownTabs.has(t.tab_id)
+        && (workspace ? t.workspace_id === workspace : !knownWorkspaces.has(t.workspace_id)));
+      const tab = fresh.find(t => t.label === label)
+        ?? fresh.find(t => objects(s.workspaces).some(w => w.workspace_id === t.workspace_id && w.label === label))
+        ?? fresh[0];
+      const pane = tab && objects(s.panes).find(p => p.tab_id === tab.tab_id && p.workspace_id === tab.workspace_id && !p.agent);
+      if (tab && pane && id.safeParse(tab.workspace_id).success && id.safeParse(tab.tab_id).success && id.safeParse(pane.pane_id).success) {
+        return { workspaceId: String(tab.workspace_id), tabId: String(tab.tab_id), paneId: String(pane.pane_id) };
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    release();
+    void tail.then(() => { if (placements.get(server) === tail) placements.delete(server); });
+  }
 }
 
 async function startSession(server: string, data: Json, options: LaunchOptions): Promise<Json> {
@@ -510,8 +554,6 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   const variables = { ...askpassEnv(), ...(dispatchId ? { [DISPATCH_ID_ENV]: dispatchId } : {}),
     ...(suppliedStartingToken ? { PHREN_STARTING_TOKEN: suppliedStartingToken } : {}), ...served?.env, ...(home ? claudeLaunchEnv(home) : {}) };
   if (workspace && !objects(before.workspaces).some(w => w.workspace_id === workspace)) throw new BridgeError(409, "The workspace changed.");
-  const knownWorkspaces = new Set(objects(before.workspaces).map(w => w.workspace_id));
-  const knownTabs = new Set(objects(before.tabs).map(t => t.tab_id));
   // Created last, once nothing else can refuse the launch, so a refusal
   // never leaves a checkout or branch behind. A keyed dispatch gets a fresh
   // clone with its own managed global config; an unkeyed launch keeps the
@@ -582,22 +624,15 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   // Without it, a computer whose home folder is not trusted stops every
   // briefed Claude launch at that screen.
   if (briefLaunch && kind === "claude") await pretrustFolder(kind, briefRoot(), "brief folder", trustEnv);
-  if (!options.into) {
-    try { await terminalProvider().create(server, { workspace, label, cwd, ...(env ? { env } : {}) }); }
-    catch (error) { await removeAgentTokenFile(agentTokenFile); await worktree?.discard(); if (scratch) await rmdir(scratch).catch(() => undefined); throw error; }
-  }
-  let created: { workspaceId: string; tabId: string; paneId: string } | undefined = options.into;
-  for (let attempt = 0; attempt < 25 && !created; attempt++) {
-    const s = await snapshot(server);
-    const fresh = objects(s.tabs).filter(t => !knownTabs.has(t.tab_id)
-      && (workspace ? t.workspace_id === workspace : !knownWorkspaces.has(t.workspace_id)));
-    const tab = fresh.find(t => t.label === label)
-      ?? fresh.find(t => objects(s.workspaces).some(w => w.workspace_id === t.workspace_id && w.label === label))
-      ?? fresh[0];
-    const pane = tab && objects(s.panes).find(p => p.tab_id === tab.tab_id && p.workspace_id === tab.workspace_id && !p.agent);
-    if (tab && pane && id.safeParse(tab.workspace_id).success && id.safeParse(tab.tab_id).success && id.safeParse(pane.pane_id).success) {
-      created = { workspaceId: String(tab.workspace_id), tabId: String(tab.tab_id), paneId: String(pane.pane_id) };
-    } else await new Promise(resolve => setTimeout(resolve, 200));
+  let created = options.into;
+  if (!created) {
+    let opened = false;
+    try { created = await createLaunchPane(server, { workspace, label, cwd, ...(env ? { env } : {}) }, () => { opened = true; }); }
+    catch (error) {
+      await removeAgentTokenFile(agentTokenFile);
+      if (!opened) { await worktree?.discard(); if (scratch) await rmdir(scratch).catch(() => undefined); }
+      throw error;
+    }
   }
   if (!created) { await removeAgentTokenFile(agentTokenFile); throw new BridgeError(409, `${terminalName(server)} created "${label}" but its pane did not appear. Check ${terminalName(server)} on the computer.`); }
   if (suppliedStartingToken) seedStartingToken(server, { workspace_id: created.workspaceId, tab_id: created.tabId, pane_id: created.paneId }, suppliedStartingToken);
@@ -703,7 +738,8 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
     await new JobRegistry().register({ pane: { server, pane: created.paneId, ...(created.workspaceId ? { workspace: created.workspaceId } : {}), agent: kind, label },
       ...(sessionId ? { session: sessionId } : {}), agent: kind, label, command: kind }).catch(() => undefined);
   }
-  return { ok: true, ...created, cwd, agent: kind, agentStatus, role, sessionId, target, ...(account ? { account } : {}), ...(choice ? { accountChoice: choice.reason } : {}), ...(permissionMode ? { permissionMode } : {}), ...(unchecked.length ? { unchecked } : {}),
+  return { ok: true, ...created, cwd, agent: kind, agentStatus, role, sessionId, target, ...(typeof pane?.terminal_id === "string" ? { terminalId: pane.terminal_id } : {}),
+    ...(account ? { account } : {}), ...(choice ? { accountChoice: choice.reason } : {}), ...(permissionMode ? { permissionMode } : {}), ...(unchecked.length ? { unchecked } : {}),
     // The caller types the brief itself unless it went with the launch.
     ...(brief ? { briefLaunched: appServer ? briefTurn !== undefined : !!briefLaunch || !!servedBrief,
       briefState: appServer ? briefTurn ?? "unconfirmed" : served || viaService ? (servedBrief?.delivered ? "sent" : "uncertain") : briefLaunch ? "sent" : "unconfirmed" } : {}),

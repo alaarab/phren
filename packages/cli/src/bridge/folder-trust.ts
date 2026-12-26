@@ -60,19 +60,29 @@ export function claudeProjectKey(dir: string, platform: NodeJS.Platform = proces
 /** Claude takes `<file>.lock` (a proper-lockfile directory) around each config write; so does this. */
 const LOCK_WAIT_MS = 3_000, LOCK_STALE_MS = 10_000;
 
-async function withClaudeLock<T>(file: string, work: () => Promise<T>): Promise<T> {
-  const lock = `${file}.lock`, deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try { await mkdir(lock); break; } catch (error) {
+async function acquireClaudeLock(lock: string): Promise<void> {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (; Date.now() < deadline;) {
+    try { await mkdir(lock); return; } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const held = await stat(lock).catch(() => undefined);
       // A lock nobody refreshed for LOCK_STALE_MS belongs to a process that
       // died holding it; proper-lockfile takes it over the same way.
-      if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) { await rmdir(lock).catch(() => undefined); continue; }
-      if (Date.now() >= deadline) throw new Error(`${path.basename(lock)} is held by another process`);
+      if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) {
+        await rmdir(lock).catch(error => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        });
+        continue;
+      }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
+  throw new Error(`${path.basename(lock)} is held by another process`);
+}
+
+async function withClaudeLock<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const lock = `${file}.lock`;
+  await acquireClaudeLock(lock);
   try { return await work(); } finally {
     await utimes(lock, new Date(), new Date()).catch(() => undefined);
     await rmdir(lock).catch(() => undefined);

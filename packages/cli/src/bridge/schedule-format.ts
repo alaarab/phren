@@ -82,6 +82,7 @@ export interface ScheduleLaunchRecord {
   workspaceId?: string;
   tabId?: string;
   paneId?: string;
+  terminalId?: string;
   sessionId?: string;
   server?: string;
   jobDir?: string;
@@ -344,7 +345,7 @@ interface CronField { values: number[]; wildcard: boolean }
 interface ParsedCron { minute: CronField; hour: CronField; day: CronField; month: CronField; weekday: CronField }
 
 function parseCronField(text: string, minimum: number, maximum: number, sunday = false): CronField {
-  const values = new Set<number>(), wildcard = text === "*" || text.startsWith("*/");
+  const values = new Set<number>(), wildcard = text.startsWith("*");
   for (const part of text.split(",")) {
     const [rangeText, stepText] = part.split("/");
     if (part.split("/").length > 2 || stepText !== undefined && !/^\d+$/.test(stepText)) throw new Error(`Invalid cron field: ${text}`);
@@ -376,10 +377,9 @@ function parseCron(value: string): ParsedCron {
 
 function cronDayMatches(cron: ParsedCron, date: Date): boolean {
   const day = cron.day.values.includes(date.getDate()), weekday = cron.weekday.values.includes(date.getDay());
-  if (cron.day.wildcard && cron.weekday.wildcard) return true;
-  if (cron.day.wildcard) return weekday;
-  if (cron.weekday.wildcard) return day;
-  return day || weekday;
+  // Vixie cron, entry.c (DOM_STAR/DOW_STAR) and cron.c (find_jobs):
+  // a leading star, even with a step, requires both day sets to match.
+  return cron.day.wildcard || cron.weekday.wildcard ? day && weekday : day || weekday;
 }
 
 function nextCron(schedule: Schedule, after: Date): Date | null {
@@ -415,9 +415,23 @@ function localDate(value: string): Date | null {
     && date.getHours() === parts[3] && date.getMinutes() === parts[4] && date.getSeconds() === parts[5] ? date : null;
 }
 
-export function nextRun(schedule: Schedule, lastRun?: ScheduleRun): Date | null {
+interface ScheduleOccurrence {
+  startedAt: string;
+  /** Local scheduled time, null for a periodic firing, absent in legacy history. */
+  once?: string | null;
+}
+
+export function nextRun(schedule: Schedule, lastRun?: ScheduleRun | ScheduleOccurrence): Date | null {
   if (schedule.every === "event") return null;
-  if (schedule.every === "once") return lastRun ? null : localDate(schedule.once!);
+  if (schedule.every === "once") {
+    const due = localDate(schedule.once!);
+    if (!lastRun) return due;
+    if ("once" in lastRun) return lastRun.once === schedule.once ? null : due;
+    // Old Hooks saved only the start time. Keep a consumed run suppressed
+    // unless a later edit moved the occurrence beyond that run.
+    const started = Date.parse(lastRun.startedAt);
+    return due && due.getTime() > started && Date.parse(schedule.updatedAt) > started ? due : null;
+  }
   const after = new Date(lastRun?.startedAt ?? schedule.createdAt);
   if (!Number.isFinite(after.getTime())) return null;
   if (schedule.every === "interval") return new Date(after.getTime() + intervalMilliseconds(schedule.interval!));
@@ -453,15 +467,21 @@ export function reusableLaunches(runs: readonly ScheduleRun[]): ScheduleLaunchRe
   return found;
 }
 
-export async function readScheduleRuns(file: string): Promise<ScheduleRun[]> {
+// The Hook's local JSONL holds both the bounded history and one small
+// occurrence per owning project/schedule. Older readers skip non-run lines.
+export async function readScheduleState(file: string) {
+  const runs: ScheduleRun[] = [], consumed = new Map<string, ScheduleOccurrence>();
   let text: string;
   try { text = await readFile(file, "utf8"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
-  const runs: ScheduleRun[] = [];
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { runs, consumed }; throw error; }
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     try {
       const raw = object(JSON.parse(line));
+      if (typeof raw.consumed === "string" && typeof raw.startedAt === "string") {
+        consumed.set(raw.consumed, { startedAt: raw.startedAt, ...(typeof raw.once === "string" || raw.once === null ? { once: raw.once } : {}) });
+        continue;
+      }
       const launch = object(raw.launch);
       if (typeof raw.id !== "string" || typeof raw.scheduleId !== "string" || typeof raw.project !== "string"
           || typeof raw.startedAt !== "string" || !(SCHEDULE_RUN_STATUSES as readonly string[]).includes(String(raw.status))
@@ -471,10 +491,22 @@ export async function readScheduleRuns(file: string): Promise<ScheduleRun[]> {
       runs.push(raw as unknown as ScheduleRun);
     } catch { /* A torn final line does not hide older history. */ }
   }
-  return runs;
+  return { runs, consumed };
 }
 
-export async function writeScheduleRuns(file: string, runs: ScheduleRun[]): Promise<void> {
+export async function readScheduleRuns(file: string): Promise<ScheduleRun[]> {
+  return (await readScheduleState(file)).runs;
+}
+
+export async function writeScheduleRuns(file: string, runs: ScheduleRun[], occurrences?: Map<string, ScheduleOccurrence>): Promise<void> {
+  const consumed = occurrences ?? (await readScheduleState(file)).consumed;
+  // Seed legacy schedules before their last history row can be evicted.
+  for (let index = runs.length - 1; index >= 0; index--) {
+    const run = runs[index];
+    if (run.trigger) continue;
+    const key = `${run.scheduleProject ?? run.project}/${run.scheduleId}`;
+    if (!consumed.has(key)) consumed.set(key, { startedAt: run.startedAt });
+  }
   // Open children still block their owner. Keep entire retained batches so
   // trimming cannot hide a sibling's failure from the aggregate status.
   const counts = new Map<string, number>();
@@ -496,7 +528,9 @@ export async function writeScheduleRuns(file: string, runs: ScheduleRun[]): Prom
   const batches = new Set(runs.filter(run => recent.has(run.id) || runningStatuses.has(run.status))
     .map(run => run.batchId).filter((id): id is string => Boolean(id)));
   const kept = runs.filter(run => recent.has(run.id) || runningStatuses.has(run.status) || (run.batchId && batches.has(run.batchId)));
-  await atomicInPrivateDir(file, kept.map(run => JSON.stringify(run)).join("\n") + (kept.length ? "\n" : ""));
+  const lines = kept.map(run => JSON.stringify(run));
+  for (const [key, occurrence] of consumed) lines.push(JSON.stringify({ consumed: key, ...occurrence }));
+  await atomicInPrivateDir(file, lines.join("\n") + (lines.length ? "\n" : ""));
 }
 
 export function newScheduleId(existing: Iterable<string>): string {

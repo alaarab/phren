@@ -42,6 +42,8 @@ When the stored `session` field is absent or set to `new`, each firing starts a 
 | `cron` | `cron` | `cron: "0 7 * * 1-5"` |
 | `event` | `event` (document version 2) | `event: github.workflow_run.completed` |
 
+A cron expression has five fields. When both the day of the month and the day of the week are plain values, either may match; when one of them starts with `*` (also `*/2`), both must match.
+
 Times have no zone in the file. The Hook evaluates them in the assigned computer's local time zone. A nonexistent wall-clock time during a daylight-saving transition is skipped. A once schedule disables itself after its run is recorded, provided its timing and revision still match the occurrence that fired. An edit accepted during launch admission is left unchanged.
 
 The `computer` value names a key in `machines.yaml`. Matching is case-insensitive and ignores a trailing `.local`, so `Desk`, `desk`, and `desk.local` identify the same computer. There is no `any` computer mode.

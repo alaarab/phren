@@ -89,6 +89,20 @@ describe("folder trust", () => {
     expect(JSON.parse(await readFile(claudeFile, "utf8")).projects[claudeProjectKey(other)]).toBeUndefined();
   });
 
+  it.each(["file", "nonempty directory"])("reports a stale Claude lock that is a %s", async shape => {
+    const { env, claudeFile, project } = await sandbox();
+    await writeFile(claudeFile, "{}");
+    const lock = `${claudeFile}.lock`;
+    if (shape === "nonempty directory") await mkdir(lock);
+    const retained = shape === "file" ? lock : path.join(lock, "keep");
+    await writeFile(retained, "keep");
+    const old = new Date(Date.now() - 60_000);
+    await utimes(lock, old, old);
+    await expect(ensureClaudeFolderTrusted(project, env)).rejects.toMatchObject({ syscall: "rmdir" });
+    expect(await readFile(retained, "utf8")).toBe("keep");
+    expect(await readFile(claudeFile, "utf8")).toBe("{}");
+  }, 4000);
+
   it("writes a quoted trusted-project entry for a dotted Codex project directory", async () => {
     const { home, env, codexFile } = await sandbox();
     const dotted = path.join(home, "my.repo");
