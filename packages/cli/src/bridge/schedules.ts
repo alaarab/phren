@@ -91,6 +91,24 @@ export class Scheduler {
 
   approveLocalEdit(project: string, schedule: Schedule): void { this.approvals.saveLocal(project, schedule); }
 
+  /** Bind an old run to the first one-time definition this Hook sees.
+   * Run before taking the YAML edit lock, in the same order as prepareRun. */
+  async rememberOnce(project: string, schedule: Schedule): Promise<void> {
+    if (schedule.every !== "once" || !this.owns(schedule)) return;
+    await this.exclusive(async () => this.pinOnce(project, schedule, await readScheduleState(this.runsFile)));
+  }
+
+  private async pinOnce(project: string, schedule: Schedule, { runs, consumed }: Awaited<ReturnType<typeof readScheduleState>>): Promise<void> {
+    const key = `${project}/${schedule.id}`;
+    if (consumed.get(key)?.once) return;
+    const last = runs.filter(run => (run.scheduleProject ?? run.project) === project && run.scheduleId === schedule.id
+      && (!run.outcome || run.outcome === "accepted")).at(-1);
+    const startedAt = consumed.get(key)?.startedAt ?? last?.startedAt;
+    if (!startedAt) return;
+    consumed.set(key, { startedAt, once: schedule.once });
+    await writeScheduleRuns(this.runsFile, runs, consumed);
+  }
+
   async approveSchedule(projectName: string, id: string, expectedFingerprint: string): Promise<{ ok: true }> {
     const directory = this.projectDirectory(projectName), project = path.basename(directory);
     return withScheduleLock(directory, () => {
@@ -113,7 +131,9 @@ export class Scheduler {
         const { lastRun: last, lastRuns } = latestScheduleBatch(matching);
         const running = matching.some(run => runningStatuses.has(run.status));
         const owned = this.owns(schedule, names);
-        const due = owned ? nextRun(schedule, consumed.get(`${project}/${schedule.id}`) ?? last) : null;
+        const occurrence = consumed.get(`${project}/${schedule.id}`);
+        if (owned && schedule.every === "once" && !occurrence?.once && (occurrence || last)) await this.rememberOnce(project, schedule);
+        const due = owned ? nextRun(schedule, occurrence ?? last) : null;
         const problems = await scheduleProblems(schedule, project, { store: this.store, owned, locate: this.locateProject });
         result.push({ ...schedule, project, lastRuns, owned, ...(problems.length ? { problems } : {}), nextRun: due?.toISOString() ?? null,
           lastRun: last ? { startedAt: last.startedAt, ...(last.finishedAt ? { finishedAt: last.finishedAt } : {}), status: last.status,
@@ -242,6 +262,7 @@ export class Scheduler {
       }
       if (!this.owns(schedule)) throw new BridgeError(409, `${schedule.computer} owns this schedule; run it from that computer.`);
       const matching = runs.filter(run => (run.scheduleProject ?? run.project) === project && run.scheduleId === id);
+      if (schedule.every === "once") await this.pinOnce(project, schedule, { runs, consumed });
       let eventFields: Record<string, string> | undefined;
       if (event) {
         // Recheck the current definition after ingestion's snapshot.
@@ -296,7 +317,8 @@ export class Scheduler {
         ...(event ? { trigger: { event: event.event, deliveryId: event.deliveryId }, outcome: "accepted", fields: eventFields } : {}),
       } as ScheduleRun }));
       // One atomic replacement reserves every target before any external launch.
-      if (schedule.every !== "event") consumed.set(key, { startedAt, once: schedule.every === "once" ? schedule.once : null });
+      if (schedule.every === "once") consumed.set(key, { startedAt, once: schedule.once });
+      else consumed.delete(key);
       await writeScheduleRuns(this.runsFile, [...runs, ...children.map(child => child.run)], consumed);
       for (const child of children) this.own.add(child.run.id);
       if (schedule.every === "once" && schedule.enabled) {

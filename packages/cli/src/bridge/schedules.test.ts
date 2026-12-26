@@ -138,6 +138,14 @@ async function driveWatch(options: {
 }
 
 describe("scheduled prompt timing", () => {
+  it("finds the next leap Sunday beyond eight years and rejects impossible month days", () => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "cron", cron: "0 9 29 2 */7", createdAt: "2032-02-29T09:00:00.000Z" });
+    expect(nextRun(item)?.toISOString()).toBe("2060-02-29T09:00:00.000Z");
+    expect(nextRun({ ...item, cron: "0 9 30 2 *" })).toBeNull();
+    expect(nextRun({ ...item, cron: "0 9 30 2 1" })?.toISOString()).toBe("2033-02-07T09:00:00.000Z");
+  });
+
   it.each([
     ["0 9 */2 * *", "2026-01-03"],
     ["0 9 * * */2", "2026-01-03"],
@@ -403,6 +411,18 @@ describe("blocked-at-startup watch loop", () => {
 });
 
 describe("Scheduler", () => {
+  it("reads the documented JSONL example as one real run and its one-time occurrence", async () => {
+    const doc = await readFile(new URL("../../../../docs/schedules.md", import.meta.url), "utf8");
+    const example = doc.replaceAll("\r\n", "\n").match(/```jsonl\n([^`]*"consumed"[^`]*)```/)?.[1];
+    expect(example).toBeDefined();
+    const fixture = await storeFixture(schedule());
+    await writeFile(fixture.runs, example!);
+    const runs = await readScheduleRuns(fixture.runs);
+    expect(runs).toHaveLength(1);
+    await writeScheduleRuns(fixture.runs, runs);
+    expect(await readFile(fixture.runs, "utf8")).toBe(example);
+  });
+
   it("remembers Monday's firing after 2001 unrelated minute runs and a restart", async () => {
     process.env.TZ = "UTC";
     const item = schedule({ every: "weekly", days: ["mon"], notify: [] });
@@ -420,7 +440,11 @@ describe("Scheduler", () => {
     await writeScheduleRuns(fixture.runs, [weekly, ...minutes]);
     now = new Date(minutes.at(-1)!.startedAt);
     const resumed = restart();
-    expect(await resumed.history({ project: "demo" })).toEqual([]);
+    expect(await resumed.history({ project: "demo" })).toEqual([weekly]);
+    const rows = (await readFile(fixture.runs, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(rows).toHaveLength(2001);
+    expect(rows.every(row => row.id && row.launch && row.status)).toBe(true);
+    expect(rows[0]).toEqual(weekly);
     await resumed.tick();
     expect(launches).toBe(1);
     expect((await resumed.statuses()).schedules[0].nextRun).toBe("2026-03-16T07:30:00.000Z");
@@ -428,6 +452,28 @@ describe("Scheduler", () => {
     await resumed.tick();
     expect(launches).toBe(2);
     await waitForStatus(resumed, "finished");
+  });
+
+  it("pins an early legacy run to the first observed time before any later edit", async () => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "once", once: "2026-09-20T09:00:00", updatedAt: "2026-09-20T08:30:00Z" });
+    const fixture = await storeFixture(item);
+    const legacy = { id: "old", scheduleId: item.id, project: "demo", status: "finished",
+      startedAt: "2026-09-20T08:00:00Z", launch: { mode: "headless" } };
+    await writeFile(fixture.runs, JSON.stringify(legacy) + "\n");
+    let launches = 0;
+    const restart = () => new Scheduler({ now: () => new Date("2026-09-20T09:00:00Z"), store: fixture.store, runsFile: fixture.runs,
+      computer: "Desk", launch: async () => { launches++; return { launch: { mode: "headless" } }; } });
+    expect((await restart().statuses()).schedules[0].nextRun).toBeNull();
+    const rows = (await readFile(fixture.runs, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(rows).toEqual([legacy, { consumed: `demo/${item.id}`, startedAt: legacy.startedAt, once: item.once }]);
+    await restart().tick();
+    expect(launches).toBe(0);
+    // An older Hook rewrites only the lines it recognizes as runs.
+    await writeFile(fixture.runs, JSON.stringify(legacy) + "\n");
+    const later = "2026-09-21T10:00:00";
+    await writeScheduleDocument(fixture.project, [{ ...item, once: later }]);
+    expect((await restart().statuses()).schedules[0].nextRun).toBe(`${later}.000Z`);
   });
 
   it.each(["early", "late"])("consumes only the scheduled time of a one-time run when it runs %s", async timing => {
@@ -1192,6 +1238,17 @@ describe("a schedule that continues its session", () => {
     expect(run.fresh).toEqual([]);
     expect(run.deliveries).toHaveLength(1);
   });
+
+  it("keeps the newer pane with an unresolved dialog when an older one accepts", async () => {
+    const run = await fire([[at(1, "idle", "claude"), at(2, "idle", "claude"), at(3, "idle", "claude")]], undefined, {
+      earlier: [ranIn(1, 18), ranIn(2, 19), ranIn(3, 20)], harness: "claude",
+      env: { watch: async () => ({ status: "finished" }), screen: async (_server, pane) => pane === "w1:p3"
+        ? "Teach auto mode about your environment?\n❯ 1. Yes\n  2. No\nEsc to cancel" : "" },
+    });
+    expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
+    expect(run.closed).toEqual(["w1:p1"]);
+    await waitForStatus(run.scheduler, "finished");
+  }, 5000);
 
   it("starts a new session when the dialog will not dismiss and no other pane can take the firing", async () => {
     const run = await fire([[at(1, "idle", "claude")]], undefined, { earlier: [ranIn(1, 20)], harness: "claude", env: { ...open,

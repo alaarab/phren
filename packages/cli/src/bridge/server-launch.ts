@@ -8,7 +8,7 @@ import { z } from "zod";
 import { homeDir } from "../home-paths.js";
 import { defaultPhrenPath } from "../phren-paths.js";
 import { agentNames, findPane, isConductorName, paneChatState, paneIdentity, seedStartingToken, servers, snapshot } from "./herdr.js";
-import { type AgentStart, type PanePlacement, agentNotReady, terminalKind, terminalName, terminalProvider } from "./terminal.js";
+import { type AgentStart, type PanePlacement, agentNotReady, terminalKind, terminalName, terminalProvider, withPaneCreation } from "./terminal.js";
 import { tmuxScroll } from "./terminal-tmux.js";
 import { intervalFromEnv } from "./limits.js";
 import { createLaunchWorktree, launchWorktreeSchema, type LaunchWorktree } from "./launch-worktree.js";
@@ -403,21 +403,8 @@ async function stillListed(server: string, result: Json): Promise<boolean> {
     && objects(s.panes).some(p => p.pane_id === result.paneId && p.tab_id === result.tabId && p.workspace_id === result.workspaceId);
 }
 
-// A provider can omit the new ids. Keep the baseline, create and any
-// discovery together on this server, but let agents start concurrently.
-const placements = new Map<string, Promise<void>>();
-
 async function createLaunchPane(server: string, placement: PanePlacement, onCreated: () => void): Promise<LaunchOptions["into"]> {
-  const previous = placements.get(server) ?? Promise.resolve();
-  let release!: () => void;
-  const turn = new Promise<void>(resolve => { release = resolve; });
-  const tail = previous.then(() => turn);
-  placements.set(server, tail);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    await Promise.race([previous, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new BridgeError(409, "Timed out waiting to create a pane.")), SHELL_READY_MS);
-    })]);
+  return withPaneCreation(server, async () => {
     const before = await snapshot(server);
     const knownWorkspaces = new Set(objects(before.workspaces).map(w => w.workspace_id));
     const knownTabs = new Set(objects(before.tabs).map(t => t.tab_id));
@@ -425,27 +412,25 @@ async function createLaunchPane(server: string, placement: PanePlacement, onCrea
     onCreated();
     if (created) return { workspaceId: id.parse(created.workspace), tabId: id.parse(created.tab), paneId: id.parse(created.pane) };
 
-    const { workspace, label } = placement;
+    const { workspace } = placement;
     for (let attempt = 0; attempt < 25; attempt++) {
       const s = await snapshot(server);
       const fresh = objects(s.tabs).filter(t => !knownTabs.has(t.tab_id)
         && (workspace ? t.workspace_id === workspace : !knownWorkspaces.has(t.workspace_id)));
-      const tab = fresh.find(t => t.label === label)
-        ?? fresh.find(t => objects(s.workspaces).some(w => w.workspace_id === t.workspace_id && w.label === label))
-        ?? fresh[0];
-      const pane = tab && objects(s.panes).find(p => p.tab_id === tab.tab_id && p.workspace_id === tab.workspace_id && !p.agent);
+      const tab = fresh[0];
+      const panes = tab ? objects(s.panes).filter(p => p.tab_id === tab.tab_id && p.workspace_id === tab.workspace_id && !p.agent) : [];
+      if (fresh.length > 1 || panes.length > 1) throw new BridgeError(409, "The new pane could not be identified safely.");
+      const pane = panes[0];
       if (tab && pane && id.safeParse(tab.workspace_id).success && id.safeParse(tab.tab_id).success && id.safeParse(pane.pane_id).success) {
         return { workspaceId: String(tab.workspace_id), tabId: String(tab.tab_id), paneId: String(pane.pane_id) };
       }
       await new Promise(resolve => setTimeout(resolve, 200));
     }
     return undefined;
-  } finally {
-    clearTimeout(timer);
-    release();
-    void tail.then(() => { if (placements.get(server) === tail) placements.delete(server); });
-  }
+  }, SHELL_READY_MS);
 }
+
+const startingNames = new Map<string, Set<string>>();
 
 async function startSession(server: string, data: Json, options: LaunchOptions): Promise<Json> {
   const role = z.enum(["agent", "conductor"]).default("agent").parse(data.role);
@@ -516,9 +501,16 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   const before = await snapshot(server);
   // Herdr agent names are unique per server; a scheduled run or a second
   // launch with the same label would otherwise collide with the first.
+  const pending = startingNames.get(server) ?? new Set<string>();
   const taken = agentNames(before);
+  for (const reserved of pending) taken.add(reserved);
   let name = wanted;
   for (let n = 2; taken.has(name) && n < 100; n++) name = `${wanted.slice(0, 32 - String(n).length - 1)}-${n}`;
+  if (taken.has(name)) throw new BridgeError(409, "No free agent name for this label.");
+  pending.add(name);
+  startingNames.set(server, pending);
+  let launchLock: LaunchLock | undefined;
+  try {
   // One conductor per set of linked computers.
   const unchecked: GroupConductor["unchecked"] = role === "conductor" && !options.canary ? await requireNoConductor(server, before) : [];
   // A worker opened in the conductor's workspace would be listed under the
@@ -562,9 +554,7 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   if (keyed && !worktreeRequest) throw new BridgeError(400, "A dispatch with an idempotency key requires --worktree: keyed workers run only in a Phren-managed clone.");
   const keyedDispatchId = keyed ? z.string().uuid().parse(data.dispatchId ?? brief?.id ?? randomUUID()) : undefined;
   const keyedWorkerFile = keyed ? dispatchClonePaths(keyedDispatchId!).workerFile : undefined;
-  let launchLock: LaunchLock | undefined;
   if (keyed) launchLock = await acquireLaunchLock(keyedDispatchId!);
-  try {
   let worktree: (LaunchWorktree & Partial<DispatchClonePaths>) | undefined;
   if (worktreeRequest) {
     worktree = keyed
@@ -747,6 +737,8 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
     ...(worktree?.cloneDir ? { cloneDir: worktree.cloneDir, gitConfigFile: worktree.gitConfigFile } : {}),
     ...(worktree?.workerFile ? { workerFile: worktree.workerFile } : {}) };
   } finally {
+    pending.delete(name);
+    if (!pending.size) startingNames.delete(server);
     if (launchLock) await releaseLaunchLock(launchLock);
   }
 }
@@ -767,7 +759,7 @@ export async function workspaceAction(server: string, operation: string, data: J
   if (pane && !objects(s.panes).some(p => p.pane_id === pane && (!tab || p.tab_id === tab) && (!workspace || p.workspace_id === workspace))) throw new BridgeError(409, "The pane changed.");
   const label = data.label === undefined ? undefined : z.string().min(1).max(200).refine(t => !/[\x00-\x1f\x7f]/.test(t)).parse(data.label);
   const cwd = data.cwd === undefined ? undefined : z.string().max(4096).refine(t => path.isAbsolute(t) && !/[\x00-\x1f\x7f]/.test(t)).parse(data.cwd);
-  if (operation === "create") await terminalProvider().create(server, { workspace, label, cwd });
+  if (operation === "create") await withPaneCreation(server, () => terminalProvider().create(server, { workspace, label, cwd }));
   else if (!workspace && !tab && !pane) throw new BridgeError(400, "Choose a Herdr destination.");
   else if (pane && operation === "focus") await terminalProvider().focusPane(server, pane);
   else if (pane && operation === "close") {

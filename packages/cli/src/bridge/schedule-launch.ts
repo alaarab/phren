@@ -103,7 +103,7 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
       ...(typeof item.pane.terminal_id === "string" ? { terminalId: item.pane.terminal_id } : {}), ...(sessionId ? { sessionId } : {}), reused: true });
   const newest = live[0];
   if (!finishedPane(newest.pane)) return { launch: recordOf(newest, newest.record.sessionId), skipped: busyReason(String(newest.pane.agent_status ?? "")) };
-  for (const item of live) {
+  for (const [index, item] of live.entries()) {
     if (!finishedPane(item.pane)) continue;
     const { server, workspaceId, tabId, paneId } = item.record as Required<ScheduleLaunchRecord>;
     const sessionId = item.record.sessionId ?? await identity(server, item.pane).catch(() => undefined);
@@ -126,8 +126,8 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
     // A Claude /clear in the same terminal moves the delivery to the new conversation.
     const session = typeof object(result.target).session === "string" ? String(object(result.target).session) : sessionId;
     const close = env.close ?? closeFinishedPane;
-    for (const other of live) {
-      if (other === item || !finishedPane(other.pane)) continue;
+    for (const other of live.slice(index + 1)) {
+      if (!finishedPane(other.pane)) continue;
       // Delivery can take time. Never close on coordinates alone, including
       // for older launch records that lack a terminal or conversation id.
       const { server: host, workspaceId: workspace, tabId: tab, paneId: pane, sessionId: expected, terminalId } = other.record;
