@@ -644,6 +644,11 @@ The sender gets no notice about the messages it replaced.
 A Claude session at an empty prompt takes a hand-off at once, also while its
 helpers or background commands still run. A dialog on its screen holds it back.
 
+A queued message keeps waiting as long as its session lives, up to 12 hours, and
+messages to one session arrive in the order they were sent. After ten minutes the
+sender gets one notice that names the session and counts its waiting messages.
+Do not send them again.
+
 `delivered: true` requires the harness to acknowledge the prompt, through its
 submission hook or its API. While the agent holds the text, the receipt shows `state: "typed"` and
 `submitted: false`. Poll with the same delivery ID. Acknowledgement changes
