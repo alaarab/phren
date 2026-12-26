@@ -45,7 +45,7 @@ export interface ContinueEnv {
   panes?: (server: string) => Promise<Json[]>;
   transcriptStamp?: typeof realTranscriptStamp;
   watch?: typeof watchHerdrRun;
-  /** The conversation a pane runs, for a record that never learned its id. */
+  /** The conversation a pane runs now. */
   identity?: (server: string, pane: Json) => Promise<string | undefined>;
   /** The pane's visible lines, to see a dialog that would swallow the prompt. */
   screen?: (server: string, pane: string) => Promise<string>;
@@ -88,6 +88,7 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
   env: ContinueEnv = {}): Promise<ScheduleLaunchResult | undefined> {
   const source = context.schedule.harness;
   const panes = env.panes ?? (async (name: string) => objects((await snapshot(name)).panes));
+  const identity = env.identity ?? ((name: string, pane: Json) => paneIdentity(name, pane, true));
   const looked = new Map<string, Json[]>(), live: { record: ScheduleLaunchRecord; pane: Json }[] = [];
   for (const record of previous) {
     const { server, workspaceId, tabId, paneId } = record;
@@ -104,7 +105,7 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
   for (const item of live) {
     if (!finishedPane(item.pane)) continue;
     const { server, workspaceId, tabId, paneId } = item.record as Required<ScheduleLaunchRecord>;
-    const sessionId = item.record.sessionId ?? await (env.identity ?? ((name, pane) => paneIdentity(name, pane)))(server, item.pane).catch(() => undefined);
+    const sessionId = item.record.sessionId ?? await identity(server, item.pane).catch(() => undefined);
     if (!sessionId) continue;
     if (source === "claude" && !await dismissAutoModeDialog(server, paneId, env)) continue;
     const transcript = await (env.transcriptStamp ?? realTranscriptStamp)(source, sessionId).catch(() => undefined);
@@ -124,7 +125,15 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
     // A Claude /clear in the same terminal moves the delivery to the new conversation.
     const session = typeof object(result.target).session === "string" ? String(object(result.target).session) : sessionId;
     const close = env.close ?? closeFinishedPane;
-    for (const other of live) if (other !== item && finishedPane(other.pane)) await close(String(other.record.server), other.pane).catch(() => undefined);
+    for (const other of live) {
+      if (other === item || !finishedPane(other.pane)) continue;
+      // Delivery can take long enough for another conversation to take over the same pane.
+      const { server, workspaceId, tabId, paneId, sessionId } = other.record;
+      if (!server || !workspaceId || !tabId || !paneId || !sessionId) continue;
+      const current = findPane({ panes: await panes(server).catch(() => []) }, { workspace: workspaceId, tab: tabId, pane: paneId, source });
+      if (!current || !finishedPane(current) || await identity(server, current).catch(() => undefined) !== sessionId) continue;
+      await close(server, current).catch(() => undefined);
+    }
     return { launch: recordOf(item, session),
       completion: (env.watch ?? watchHerdrRun)(server, { workspaceId, tabId, paneId }, signal,
         { source, startedAt: Date.now(), sessionId: session, continued: { transcript } }) };

@@ -174,6 +174,19 @@ it("hands off by session only to a session of the requested account, counting a 
   await expect(handOff({ session: target.session, account: "../x", text: "Go" })).rejects.toThrow();
 });
 
+it("checks the account of the exact hand-off target before sending", async () => {
+  const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "claude", session: "aaaaaaaa-1111-4111-8111-111111111111" };
+  const overview = { groups: [{ label: "Demo", children: [
+    { target: { ...target, pane: "p2" }, account: { id: "work" } }, { target },
+  ] }] };
+  vi.mocked(hookRequest).mockResolvedValueOnce(overview);
+  await expect(handOff({ target, account: "work", text: "Go" })).rejects.toMatchObject({ status: 409, details: { code: "account_mismatch" } });
+  expect(vi.mocked(hookRequest).mock.calls.map(([route]) => route)).toEqual(["/v1/workspaces?server=default"]);
+  vi.mocked(hookRequest).mockResolvedValueOnce(overview).mockResolvedValueOnce({ delivered: true, ok: true });
+  expect(await handOff({ target, account: "default", text: "Go" })).toMatchObject({ delivered: true, target, label: "Demo" });
+  expect(hookRequest).toHaveBeenLastCalledWith("/v1/hand-off", { target, text: "Go", deliveryId: expect.any(String) });
+});
+
 it("hands off to a computer named by an alias, and to this computer by its own name", async () => {
   const target = { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1", source: "codex", session: "00000001-1111-4111-8111-111111111111" };
   const devbox = { name: "Devbox", address: "devbox.example", username: "sam", port: 22, hostKey: "unused", server: "default" };

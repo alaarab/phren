@@ -418,7 +418,7 @@ export class OwnerInbox {
           if (data.recommendation !== undefined) entry.recommendation = data.recommendation;
           if (data.suggest !== undefined) entry.action = data.suggest;
           // A changed row is a new question: what a tap did to the old one says nothing here.
-          if (entry.acted?.state !== "running") delete entry.acted;
+          delete entry.acted;
           delete entry.seenAt;
           meta[row.id] = entry; metaChanged = true;
         };
@@ -535,19 +535,31 @@ export class OwnerInbox {
       return { row, action: this.actionOf(row, meta), acted };
     });
   }
-  /** Records what a tap did; one that is done takes its row off the list. */
-  async acted(id: string, acted: InboxActed): Promise<void> {
+  /** A command finishes against its running tap. Other writes replace only the tap seen at claim time. */
+  async acted(id: string, acted: InboxActed, ifUpdatedAt: string, expectedTap: string | undefined): Promise<boolean> {
     return this.withStoreLock(async () => {
       const rows = await this.read(), meta = await this.readMeta(), row = this.find(rows, id);
+      const previous = meta[row.id]?.acted;
+      if (previous?.tap !== expectedTap) return false;
+      if (row.state !== "open" || row.updatedAt !== ifUpdatedAt) {
+        // A close and reopen can leave the old command's running marker behind.
+        if (previous?.state === "running" && previous.tap === acted.tap) {
+          delete meta[row.id].acted;
+          await this.writeMeta(meta, rows);
+        }
+        return false;
+      }
       meta[row.id] = { ...meta[row.id], acted };
-      if (acted.state === "done" && row.state === "open") { this.settle(row, "done from the phone"); await atomicInPrivateDir(this.file, rows); }
+      if (acted.state === "done") { this.settle(row, "done from the phone"); await atomicInPrivateDir(this.file, rows); }
       await this.writeMeta(meta, rows);
+      return true;
     });
   }
   /** Takes a row off the list that nothing waits for any more. */
-  async withdraw(id: string, resolution: string): Promise<void> {
+  async withdraw(id: string, resolution: string, ifUpdatedAt?: string): Promise<void> {
     return this.withStoreLock(async () => {
       const rows = await this.read(), row = this.find(rows, id);
+      if (ifUpdatedAt !== undefined && row.updatedAt !== ifUpdatedAt) return;
       if (row.state === "open") { this.settle(row, resolution); await atomicInPrivateDir(this.file, rows); }
     });
   }

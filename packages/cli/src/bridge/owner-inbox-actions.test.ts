@@ -91,12 +91,12 @@ async function add(fields: Json): Promise<{ id: string; updatedAt: string; title
 }
 const stored = async () => (await inbox.run({ action: "list", includeResolved: true })).items as Json[];
 
-function newActions() {
+function newActions(quickMs = 20) {
   return new InboxActions(inbox, {
     reply: async (session, text, id) => { if (!live) return false; replies.push([session, text, id]); return true; },
     approve: async row => { if (!live) throw new BridgeError(409, "This approval is no longer pending."); approved.push(row.actionId!); },
     run: (command, folder) => { ran.push(`${folder ?? "~"} ${command}`); return new Promise(resolve => { finish = resolve; }); },
-  }, 20);
+  }, quickMs);
 }
 const reply = { kind: "reply", label: "Merge", text: "Yes, merge it.", session: SESSION };
 const waiting: InboxSource = { source: "prompt:x", kind: "blocked", title: "Run git status", actionId: "ask-1",
@@ -167,6 +167,31 @@ describe("one-tap actions", () => {
     const command = "systemctl --user restart preview";
     const suggest = { kind: "run", label: "Restart", folder: "~/app" };
     const addRun = () => add({ id: ID, title: "Restart the preview", command, recommendation: "Restart it.", suggest });
+
+    it("leaves a revised request actionable when the previous command finishes", async () => {
+      actions = newActions(4_000);
+      const frames: unknown[] = [];
+      actions.subscribe(rows => frames.push(...rows));
+      const row = await add({ key: "preview", title: "Restart the preview", command, recommendation: "Restart it.", suggest });
+      const pending = act(row);
+      await vi.waitFor(() => expect(finish).toBeDefined(), { timeout: 1_000 });
+      const next = await add({ key: "preview", title: "Check the preview", command: "git status", recommendation: "Check the changes.",
+        suggest: { ...suggest, label: "Check" } });
+      expect(next.id).toBe(row.id);
+      expect(next.updatedAt).not.toBe(row.updatedAt);
+      const finishFirst = finish!;
+      finishFirst({ ok: true, output: "Restarted." });
+      expect((await pending).data.state).toBe("done");
+      expect(frames).toMatchObject([{ actionState: "running" }]);
+      const [current] = await listed();
+      expect(current).toMatchObject({ id: row.id, state: "open", action: { command: "git status" } });
+      expect(current).not.toHaveProperty("actionState");
+      const retry = act(next);
+      await vi.waitFor(() => expect(finish).not.toBe(finishFirst), { timeout: 1_000 });
+      finish!({ ok: true, output: "" });
+      expect((await retry).data.state).toBe("done");
+      expect(ran).toEqual([`~/app ${command}`, "~/app git status"]);
+    });
 
     it("never runs on an agent's, a peer's or an unpaired phone's call", async () => {
       const row = await addRun(), body = { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), confirmed: true, action: (await listed())[0].action };

@@ -182,13 +182,14 @@ export class InboxActions {
     const startedAt = new Date().toISOString();
     const finish = async (state: "done" | "failed", result?: string): Promise<InboxActResult> => {
       const done: InboxActed = { tap, state, startedAt, ...(result ? { result: result.slice(-OUTPUT) } : {}) };
-      await this.inbox.acted(row.id, done);
-      this.busy.delete(row.id); this.announce(row.id, done);
+      const recorded = await this.inbox.acted(row.id, done, ifUpdatedAt, action.kind === "run" ? tap : acted?.tap);
+      this.busy.delete(row.id);
+      if (recorded) this.announce(row.id, done);
       return { ok: true, state, ...(done.result ? { result: done.result } : {}) };
     };
     /** Nothing waits for this any more: the row goes and nothing was sent. */
     const gone = async () => {
-      await this.inbox.withdraw(row.id, "no longer waiting");
+      await this.inbox.withdraw(row.id, "no longer waiting", ifUpdatedAt);
       return new BridgeError(409, "The agent no longer waits for this. Nothing was sent.", { code: "no-longer-waiting" });
     };
     try {
@@ -203,7 +204,10 @@ export class InboxActions {
         return await finish("done");
       }
       const running: InboxActed = { tap, state: "running", startedAt, pid: process.pid };
-      await this.inbox.acted(row.id, running); this.announce(row.id, running);
+      if (!await this.inbox.acted(row.id, running, ifUpdatedAt, acted?.tap)) {
+        throw new BridgeError(409, "This inbox item changed. Refresh it and try again.");
+      }
+      this.announce(row.id, running);
       const work = (this.deps.run ?? runCommand)(row.command!, action.folder).then(({ ok, output }) => finish(ok ? "done" : "failed", output),
         (error: unknown) => finish("failed", error instanceof Error ? error.message : "It could not be started."));
       // The answer waits a moment, so a quick command ends in one step; a longer one is followed on the row.
