@@ -132,6 +132,29 @@ class TranscriptIndex {
     return offset;
   }
 
+  /** The stream line starting at a claimed byte offset, if the row still starts there. */
+  async lineAtOffset(handle: FileHandle, offset: number): Promise<number | undefined> {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > this.complete) return undefined;
+    const head = Buffer.alloc(offset ? 2 : 1);
+    const read = await handle.read(head, 0, head.length, offset ? offset - 1 : 0);
+    if (read.bytesRead !== head.length || (offset > 0 && head[0] !== 10)) return undefined;
+    if (offset === this.complete) return this.lines;
+    let low = 0, high = this.checkpoints.length;
+    while (low + 1 < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (this.checkpoints[mid].offset <= offset) low = mid; else high = mid;
+    }
+    let { line, offset: position } = this.checkpoints[low];
+    const buffer = Buffer.alloc(Math.min(BLOCK, offset - position));
+    while (position < offset) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, offset - position), position);
+      if (!bytesRead) return undefined;
+      for (let newline = buffer.indexOf(10); newline >= 0 && newline < bytesRead; newline = buffer.indexOf(10, newline + 1)) line++;
+      position += bytesRead;
+    }
+    return line;
+  }
+
   /** Read newest first and stop as soon as the caller has a page. Large rows
    * are skipped with bounded memory while keeping absolute line and byte
    * identities. */
