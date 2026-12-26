@@ -1327,9 +1327,15 @@ export class SessionMover {
   /** An empty agent label alone does not rule out a new foreground job. */
   private async idleSourceShell(record: MoveRecord): Promise<boolean> {
     const from = record.from.target, terminal = this.sources.get(record.id)?.terminal;
-    const pane = findPane(await this.deps.snapshot(from.server), placeOf(from));
-    if (!terminal || !pane || pane.terminal_id !== terminal || pane.agent) return false;
-    return idleShell(await this.deps.terminal.processes(from.server, from.pane));
+    // The shell that takes the pane back after the agent runs its profile first, which takes seconds on a busy computer.
+    const until = this.now + Math.min(this.deps.exitMs ?? 20_000, 10_000);
+    for (;;) {
+      const pane = findPane(await this.deps.snapshot(from.server), placeOf(from));
+      if (!terminal || !pane || pane.terminal_id !== terminal || pane.agent) return false;
+      if (await idleShell(await this.deps.terminal.processes(from.server, from.pane))) return true;
+      if (this.now >= until) return false;
+      await this.sleep(Math.min(this.poll, 500));
+    }
   }
 
   /** Starts the target in the old pane when its shell has what the target needs, else in a new tab beside it. */

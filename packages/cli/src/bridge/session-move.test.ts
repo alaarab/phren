@@ -734,6 +734,18 @@ describe("moving a session to another agent", () => {
     expect(closed).toEqual([]);
   });
 
+  it("waits for the source shell to finish its profile after the agent exits", async () => {
+    const { deps, launches } = world({ reply: writes });
+    deps.exitMs = 20_000;
+    deps.afterExit = async () => {
+      const idle = deps.terminal.processes;
+      let looks = 0;
+      deps.terminal.processes = async (...args) => ++looks < 3 ? { shellPid: 10, foregroundPids: [10, 12] } : idle(...args);
+    };
+    expect(await move(deps, { harness: "codex" })).toMatchObject({ state: "moved", placement: "same-pane", exit: "clean" });
+    expect(launches).toHaveLength(1);
+  });
+
   it.each(["agent", "exec vim"])("rechecks the shell when a queued launch reaches the terminal (%s)", async replacement => {
     const { deps, pane, launches } = world({ reply: writes });
     const launch = deps.launch;

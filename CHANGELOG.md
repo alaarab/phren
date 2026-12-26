@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Moving a session to another agent waits for the pane's shell to be ready, so a slow shell profile no longer makes the move fail.
 - Moving a session never starts or closes anything in a pane that got a new terminal or a running program meanwhile.
 - Cancelling a move while its hand-off is being written stops it for good; the move could go on and start the new agent.
 - A dispatched worker without a known conversation yet is matched only by its own launch, so another agent opened in the same pane is no longer reported as that worker.
