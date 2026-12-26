@@ -55,6 +55,17 @@ function receipt(overrides: Partial<Receipt> = {}): Receipt {
 }
 
 describe("the receiving Hook's worker states", () => {
+  it("keeps the closing question when the reply is cut for transport", async () => {
+    const question = "Which branch should I use?";
+    const lastAssistant = "é".repeat(REPLY_LIMIT) + "\n\n" + question;
+    const { workers } = await workerStates({ targets: [workerTarget] }, {
+      ...readers(() => herdrSnapshot(), { completed: true, lastAssistant }), moves: async () => [],
+    });
+    const value = receipt();
+    observe(value, JSON.parse(JSON.stringify(workers[0])), 1);
+    expect(value.returned).toMatchObject({ state: "needs-you", question, truncated: true });
+    expect(Buffer.byteLength(value.returned!.reply!)).toBeLessThanOrEqual(REPLY_LIMIT);
+  });
   it("defers dirty checkout warnings while background tasks still run", async () => {
     const snapshot = herdrSnapshot();
     findPane(snapshot, workerTarget)!.cwd = "/repo";
@@ -899,6 +910,25 @@ describe("worker approvals", () => {
       await loop().poll();
       expect(answers).toHaveLength(1);
       expect((await dispatchStatus())[0].approval).toBeDefined();
+    });
+
+    it("reloads and answers large Codex questions without overflowing the receipt", async () => {
+      const target = { ...workerTarget, source: "codex" as const };
+      const value = await seed({ target, harness: "codex" });
+      const questions = ["First?", "Second?"].map(title => ({ title, options: Array.from({ length: 10 }, (_, i) => String(i).repeat(3500)) }));
+      const actionId = "request:8";
+      observed = { state: "blocked", approval: { actionId, tool: "request_user_input", requestKind: "question", questions } };
+      await loop().poll();
+      const file = await readFile(path.join(root, "dispatches", `${value.id}.json`));
+      expect(file.length).toBeLessThanOrEqual(65_536);
+      expect(JSON.parse(file.toString()).approval).not.toHaveProperty("questions");
+      const restarted = loop();
+      expect(await dispatchStatus()).toMatchObject([{ worker: { state: "blocked" }, approval: { actionId, questions } }]);
+      expect(await restarted.take(false)).toMatchObject([{ state: "needs-you", questions }]);
+      await restarted.answerApproval(value.id, ["one", "two"], actionId);
+      expect(request).toHaveBeenCalledWith(peer, "/v1/questions/answer", { target, toolUseId: actionId,
+        answers: [{ optionIndexes: [], text: "one" }, { optionIndexes: [], text: "two" }] });
+      expect((await dispatchStatus())[0].approval).toBeUndefined();
     });
 
     it("routes a parked question answer to the peer RPC without typing a prompt", async () => {

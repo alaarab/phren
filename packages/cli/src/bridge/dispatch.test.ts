@@ -101,6 +101,19 @@ describe("dispatch receipts and selection", () => {
     expect((await reading).map(row => row.origin?.pane)).toEqual([succeeds ? next.pane : old.pane, succeeds ? next.pane : old.pane]);
   });
 
+  it("passes a fleet reservation only to launch and recovers receipts that included it", async () => {
+    const fleet = { id: localID, pool: "heavy", workers: 2, heavySlots: 1, minFreeBytes: 1024, maxLoadPerCore: 2 };
+    const result = await new DispatchService().dispatch({ ...brief, fleet });
+    expect(result).toMatchObject({ state: "accepted", computer: "Devbox" });
+    expect(vi.mocked(peerRequest).mock.calls.find(call => call[1].startsWith("/v1/workspaces/launch"))?.[2]).toMatchObject({ fleet });
+    const file = path.join(root, "dispatches", `${result.id}.json`);
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    expect(saved).not.toHaveProperty("fleet");
+    expect(await dispatchStatus()).toMatchObject([{ id: result.id, state: "accepted" }]);
+    await writeFile(file, JSON.stringify({ ...saved, state: "launching", fleet }));
+    expect(await dispatchStatus()).toEqual([{ ...saved, state: "uncertain" }]);
+  });
+
   it("chooses the least busy connected peer and sends a project slug and bound first prompt", async () => {
     const result = await new DispatchService().dispatch(brief);
     expect(result).toMatchObject({ ok: true, state: "accepted", computer: "Devbox", target });

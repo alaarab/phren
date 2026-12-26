@@ -1,7 +1,8 @@
 import { setTimeout as sleepTimer } from "node:timers/promises";
 import { hookRequest } from "./client.js";
+import { workingAfterReturn } from "./dispatch.js";
 import { watched, WAIT_UNFINISHED_PREFIX } from "./dispatch-returns.js";
-import { BridgeError, type Json } from "./protocol.js";
+import type { Json } from "./protocol.js";
 
 /**
  * `phren dispatch wait`: follow one local dispatch to its end. It peeks at the
@@ -57,7 +58,7 @@ export function waitDelay(attempt: number, baseMs = 2_000, jitter = true): numbe
 }
 
 export async function waitForDispatch(id: string, options: DispatchWaitOptions = {}): Promise<number> {
-  const request = options.request ?? hookRequest;
+  const send = options.request ?? hookRequest;
   const out = options.out ?? ((line: Json) => console.log(JSON.stringify(line)));
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => sleepTimer(ms));
@@ -67,6 +68,13 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
   const unavailableLimit = options.unavailableMs ?? WAIT_UNAVAILABLE_MS;
   const timeoutMs = options.timeoutMs === undefined ? undefined : Math.min(Math.max(0, options.timeoutMs), WAIT_MAX_MS);
   const started = now();
+  const deadline = started + (timeoutMs ?? Infinity);
+  const remaining = () => Math.max(0, deadline - now());
+  const request = async (route: string, data?: Json) => {
+    const budget = remaining();
+    if (!budget) throw new Error("Dispatch wait timed out.");
+    return send(route, data, undefined, Math.min(budget, 75_000));
+  };
   let lastState: string | undefined;
   let unknownSince: number | undefined;
   let failingSince: number | undefined;
@@ -80,11 +88,7 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
   };
   const final = (state: string, extra: Json = {}) => out({ dispatch: id, state, final: true, ...extra });
 
-  for (;;) {
-    if (timeoutMs !== undefined && now() - started >= timeoutMs) {
-      final("timeout");
-      return 124;
-    }
+  while (remaining() > 0) {
     let receipt: Json | undefined, returned: Json | undefined, worker: Json | undefined, peeked: Json | undefined;
     let listError: unknown, peekError: unknown, workerError: unknown;
     try {
@@ -113,6 +117,7 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
         worker = objects(answer.workers)[0];
       } catch (error) { workerError = error; }
     }
+    if (!remaining()) break;
     if (listError || peekError || workerError) {
       if (failingSince === undefined) failingSince = now();
       else if (now() - failingSince >= unavailableLimit) {
@@ -124,33 +129,24 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
       final("failed", { error: "unknown dispatch" });
       return 1;
     }
-    const acknowledge = async () => {
-      const own = receipt?.returned ? object(receipt.returned) : undefined;
-      if (!peeked && own?.read !== false) return;
-      const at = typeof returned?.at === "string" ? { at: returned.at } : {};
-      await request("/v1/dispatch/returns/ack", { dispatch: id, ...at })
-        // A Hook older than `at` refuses the field.
-        .catch(error => error instanceof BridgeError && error.status === 400 && at.at ? request("/v1/dispatch/returns/ack", { dispatch: id }) : undefined).catch(() => undefined);
-    };
     // A placement that failed before any worker existed has no return of its own.
     if (!returned && receipt?.state === "failed") {
       final("failed", { ...(typeof receipt.error === "string" ? { error: receipt.error } : {}) });
       return 1;
     }
     const state = typeof returned?.state === "string" ? returned.state : undefined;
-    if (state === "done") {
-      final("done", { ...(typeof returned!.reply === "string" ? { final_reply: returned!.reply } : {}), ...(returned!.prs ? { prs: returned!.prs } : {}) });
-      await acknowledge();
-      return 0;
-    }
-    if (state === "failed") {
-      final("failed", { ...(typeof returned!.error === "string" ? { error: returned!.error } : {}) });
-      await acknowledge();
-      return 1;
-    }
-    if (state === "gone") {
-      final("gone");
-      await acknowledge();
+    const terminal = state === "done" || state === "failed" || state === "gone";
+    if (terminal && !workingAfterReturn(object(receipt?.worker), returned?.at)) {
+      // An older Hook may refuse the timestamp. An id-only retry could read a different turn.
+      if ((peeked || fromReceipt?.read === false) && typeof returned?.at === "string") {
+        await request("/v1/dispatch/returns/ack", { dispatch: id, at: returned.at }).catch(() => undefined);
+      }
+      if (!remaining()) break;
+      if (state === "done") {
+        final("done", { ...(typeof returned!.reply === "string" ? { final_reply: returned!.reply } : {}), ...(returned!.prs ? { prs: returned!.prs } : {}) });
+        return 0;
+      }
+      final(state, state === "failed" && typeof returned!.error === "string" ? { error: returned!.error } : {});
       return 1;
     }
     const workerState = typeof worker?.state === "string" ? worker.state : typeof object(receipt?.worker).state === "string" ? String(object(receipt?.worker).state) : undefined;
@@ -191,6 +187,9 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
       emit("running");
     }
     attempt++;
-    await sleep(waitDelay(attempt, base, jitter));
+    const delay = Math.min(waitDelay(attempt, base, jitter), remaining());
+    if (delay) await sleep(delay);
   }
+  final("timeout");
+  return 124;
 }

@@ -9,7 +9,7 @@ const at = "2026-11-08T10:00:00.000Z";
 
 function run(request: (route: string, data?: Json) => Promise<Json>): Promise<{ code: number; lines: Json[] }> {
   const lines: Json[] = [];
-  return waitForDispatch(id, { intervalMs: 1, jitter: false, out: line => lines.push(line), request })
+  return waitForDispatch(id, { timeoutMs: 2_000, intervalMs: 1, jitter: false, out: line => lines.push(line), request })
     .then(code => ({ code, lines }));
 }
 
@@ -37,18 +37,62 @@ describe("dispatch wait", () => {
     expect(acked).toEqual([{ dispatch: id, at }]);
   });
 
-  it("acknowledges by id alone on a Hook that does not know the return's time", async () => {
+  it("leaves a replacement unread when an older Hook refuses the timestamp", async () => {
     const acked: Json[] = [];
-    const { code } = await run(async (route, data) => {
+    let pending = "A";
+    const { code, lines } = await run(async (route, data) => {
       if (route === `/v1/dispatch?id=${id}`) return { dispatches: [{ id, target }] };
-      if (route.startsWith("/v1/dispatch/returns?")) return { returns: [{ id, state: "done", reply: "Done.", at }] };
+      if (route.startsWith("/v1/dispatch/returns?")) return { returns: [{ id, state: "done", reply: pending, at }] };
       if (route !== "/v1/dispatch/returns/ack") return { workers: [{ state: "idle" }] };
       acked.push(data ?? {});
-      if (data?.at) throw new BridgeError(400, "Unrecognized key: at");
+      if (data?.at) {
+        pending = "B";
+        throw new BridgeError(400, "Unrecognized key: at");
+      }
+      pending = "";
       return { ok: true };
     });
     expect(code).toBe(0);
-    expect(acked).toEqual([{ dispatch: id, at }, { dispatch: id }]);
+    expect(lines.at(-1)).toMatchObject({ final_reply: "A" });
+    expect(acked).toEqual([{ dispatch: id, at }]);
+    expect(pending).toBe("B");
+  });
+
+  it("waits for a newer working turn before accepting a terminal return", async () => {
+    const first = { state: "done", at, reply: "A", read: false };
+    const since = new Date(Date.parse(at) + 1000).toISOString();
+    const second = { state: "failed", at: new Date(Date.parse(at) + 2000).toISOString(), error: "B failed", read: false };
+    const acked: Json[] = [];
+    let reads = 0;
+    const { code, lines } = await run(async (route, data) => {
+      if (route.includes("?id=")) return { dispatches: [{ id, target, worker: { state: "working", since }, returned: ++reads === 1 ? first : second }] };
+      if (route.endsWith("/ack")) acked.push(data!);
+      if (route.includes("peek")) return { returns: [{ id, ...first }] };
+      return { workers: [{ state: "idle" }] };
+    });
+    expect(code).toBe(1);
+    expect(lines).toMatchObject([{ state: "running" }, { state: "failed", final: true, error: "B failed" }]);
+    expect(acked).toEqual([{ dispatch: id, at: second.at }]);
+  });
+
+  it.each(["list", "peek", "workers", "ack", "sleep"])("limits each step and rejects a late %s", async late => {
+    let clock = 0;
+    const budgets: number[] = [], lines: Json[] = [];
+    const code = await waitForDispatch(id, {
+      timeoutMs: 100, now: () => clock, out: line => lines.push(line),
+      sleep: async ms => { budgets.push(ms); clock += ms; },
+      request: async (route, _data, _options, timeout) => {
+        const step = route.includes("?id=") ? "list" : route.includes("peek") ? "peek" : route.endsWith("/ack") ? "ack" : "workers";
+        budgets.push(timeout!);
+        clock += late === step ? 101 : 20;
+        if (step === "list") return { dispatches: [{ id, target }] };
+        if (step === "peek") return { returns: late === "sleep" ? [] : [{ id, at, state: "done" }] };
+        return { workers: [{ state: "idle" }] };
+      },
+    });
+    expect(code).toBe(124);
+    expect(lines.filter(line => line.final)).toEqual([{ dispatch: id, state: "timeout", final: true }]);
+    expect(budgets).toEqual([100, 80, 60, 40].slice(0, late === "list" ? 1 : late === "peek" ? 2 : late === "workers" ? 3 : 4));
   });
 
   it("ends failed and gone with exit 1", async () => {

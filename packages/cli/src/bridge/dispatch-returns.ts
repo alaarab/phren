@@ -19,8 +19,9 @@ import { findGrant } from "./grants.js";
 import { findPane, paneIdentity, sharedSnapshot, snapshot } from "./herdr.js";
 import { handOff } from "./hand-off.js";
 import { hookPeers, peerRequest, type HookPeer } from "./peers.js";
+import { namedPeer } from "./peer-names.js";
 import { isLocalComputer, peerFingerprint } from "./dispatch-hosts.js";
-import { BridgeError, object, objects, startingTargetSchema, targetSchema, type ApprovalDecision, type Json, type Provider, type Target } from "./protocol.js";
+import { BridgeError, MAX_HOOK_RESPONSE_BYTES, object, objects, startingTargetSchema, targetSchema, type ApprovalDecision, type Json, type Provider, type Target } from "./protocol.js";
 import { isClaudeUsageLimit, ownerQuestion, readFinalTurn, type FinalTurn } from "./schedule-watch.js";
 import { codexScreen, recoverCodexEnd, liveWork, runningTasks, takesPrompt } from "./session-activity.js";
 import { terminalProvider } from "./terminal.js";
@@ -104,6 +105,8 @@ export interface WorkerObservation {
   completed?: boolean;
   reply?: string;
   truncated?: boolean;
+  /** A closing question beyond the part of the reply sent to the dispatcher. */
+  question?: string;
   /** The error the harness ended the turn on (Codex's usage limit). */
   error?: string;
   /** The state comes from the agent's own turn events, not from how the pane looks. */
@@ -235,10 +238,12 @@ function withClosing<T extends WorkerObservation>(seen: T, text: string | undefi
   return seen;
 }
 
-function replyFields(text: string | undefined, truncated?: boolean): Pick<WorkerObservation, "reply" | "truncated"> {
+function replyFields(text: string | undefined, truncated?: boolean, closing?: string): Pick<WorkerObservation, "reply" | "truncated" | "question"> {
   if (!text) return {};
   const reply = truncateUtf8(text);
-  return { reply: reply.text, ...(reply.truncated || truncated ? { truncated: true } : {}) };
+  if (!reply.truncated && !truncated) return { reply: reply.text };
+  const question = ownerQuestion(truncated ? closing ?? "" : text);
+  return { reply: reply.text, truncated: true, ...(question ? { question } : {}) };
 }
 
 /** A finished turn's state with nothing awaited left (`liveWork`): working
@@ -298,16 +303,18 @@ async function fromTurn(record: TurnRecord, session: string, status: string, sou
       ? { endedAt: new Date(final.completedAt).toISOString() } : {};
     return withClosing({ ...end, ...base, ...completion, completed: true, ...(final.error ? { error: final.error } : {}), ...replyFields(final.lastAssistant) }, final.lastAssistant);
   }
-  // A cut Stop reply is read by the closing part the record kept of it.
-  const text = phase.reply ? phase.truncated ? phase.closing : phase.reply : final?.lastAssistant;
+  // Older Stop records can lack the closing part. Only use a transcript that agrees with this Stop.
+  const text = phase.reply && phase.truncated
+    ? phase.closing ?? (final?.lastAssistant && truncateUtf8(final.lastAssistant).text === phase.reply ? final.lastAssistant : undefined)
+    : phase.reply || final?.lastAssistant;
   const live = liveWork(record, final, children, now);
   let end: ReturnType<typeof settled> = live ? { state: "working", background: live } : settled(text, runningTasks(record, final, now));
   // A question for the owner does not wait for the build that runs meanwhile.
-  if (end.state === "working" && !phase.truncated && text && ownerQuestion(text)) end = { ...end, state: "done" };
+  if (end.state === "working" && text && ownerQuestion(text)) end = { ...end, state: "done" };
   if (end.state === "working") return { ...end, ...base, ended: true };
   return withClosing({ ...end, ...base, completed: true, endedAt: phase.at, stopSeq: record.stop?.seq,
     ...(final?.completed && final.error ? { error: final.error } : {}),
-    ...(phase.reply ? replyFields(phase.reply, phase.truncated) : replyFields(final?.lastAssistant)) }, text);
+    ...(phase.reply ? replyFields(phase.reply, phase.truncated, text) : replyFields(final?.lastAssistant)) }, text);
 }
 
 /** What a finished turn with no Stop record still waits on: its live work, else
@@ -353,6 +360,8 @@ async function stallFields(target: Target, pane: Json, live: () => Promise<numbe
  * (`closings`); with neither, only the checkout is asked. */
 async function unfinished(seen: WorkerObservation, directory: unknown, readers: WorkerReaders, s: Json, pane: Json,
   prs?: readonly PullRequest[], startedAt?: string): Promise<Pick<WorkerObservation, "unfinished" | "waiting" | "unchecked">> {
+  // Older dispatchers know the unfinished reason but cannot see beyond the reply prefix.
+  if (seen.question) return { unfinished: seen.question };
   if ((seen.state !== "done" && seen.state !== "idle") || !seen.completed || seen.error || seen.interrupted || seen.background) return {};
   let folder = typeof directory === "string" && directory ? directory : undefined;
   const others = objects(s.panes).filter(other => other.pane_id !== pane.pane_id).flatMap(other => [other.foreground_cwd, other.cwd]);
@@ -497,7 +506,7 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
 const observationSchema = z.object({
   state: z.enum(["working", "idle", "done", "blocked", "unknown", "gone", "closed", "unavailable"]),
   session: z.string().max(200).optional(), completed: z.boolean().optional(),
-  reply: z.string().max(REPLY_LIMIT).optional(), truncated: z.boolean().optional(), error: z.string().max(500).optional(),
+  reply: z.string().max(REPLY_LIMIT).optional(), truncated: z.boolean().optional(), question: z.string().max(200).optional(), error: z.string().max(500).optional(),
   closeSelf: z.literal(true).optional(), stopSeq: z.number().int().nonnegative().optional(),
   hook: z.boolean().optional(), unidentified: z.boolean().optional(), endedAt: z.string().max(40).optional(), background: z.number().int().min(0).max(999).optional(),
   prs: prsSchema.optional(),
@@ -658,7 +667,7 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
   // needs-you with the reason, never as done. Background work still running
   // explains an unfinished turn, but never answers a question for the owner.
   const question = seen.stalled && seen.questions ? seen.questions[0].title.slice(0, 200)
-    : failed || !seen.completed ? undefined : (seen.reply ? ownerQuestion(seen.reply) : undefined) ?? (seen.background ? undefined : unfinishedReason);
+    : failed || !seen.completed ? undefined : seen.question ?? (seen.reply && !seen.truncated ? ownerQuestion(seen.reply) : undefined) ?? (seen.background ? undefined : unfinishedReason);
   // What the reply says the turn waits on: CI, background work or a queue —
   // not the owner, so it returns as waiting. An owner question beats it.
   const waitingFor = !failed && seen.completed && !question ? seen.waiting ?? compat : undefined;
@@ -935,6 +944,7 @@ function scheduleClose(receipt: Receipt): void {
 }
 
 const ARRIVAL_WAIT_MS = 2_000;
+type PeerIdentityLookup = (peer: HookPeer) => Promise<string | undefined>;
 const REPLACED_COMPUTER = "Another computer answers under this name now; what it says about this worker is not taken.";
 
 /** Dispatching side: follows open dispatches and delivers their returns. */
@@ -996,31 +1006,46 @@ export class DispatchReturns {
 
   private isSelf(receipt: Receipt): boolean { return !!this.localComputer && receipt.computerId === this.localComputer.id; }
 
+  /** Share even a failed probe for this pass. Arrival and worker reads can load separate copies of the directory. */
+  private identityPass(): PeerIdentityLookup {
+    const identities = new Map<string, Promise<string | undefined>>();
+    return peer => {
+      const key = JSON.stringify([peer.name, peerFingerprint(peer), peer.address, peer.port, peer.server]);
+      let pending = identities.get(key);
+      if (!pending) {
+        pending = this.request(peer, "/v1/health", undefined, 5_000).then(health => {
+          const id = object(health.computer).id;
+          return typeof id === "string" ? id : undefined;
+        }, () => undefined);
+        identities.set(key, pending);
+      }
+      return pending;
+    };
+  }
+
   /** Hook ids of enrolled computers, by their pinned key: asked once in ten minutes. */
   private peerIds = new Map<string, { id: string; at: number }>();
-  private async peerId(peer: HookPeer): Promise<string | undefined> {
+  private async peerId(peer: HookPeer, identity: PeerIdentityLookup): Promise<string | undefined> {
     const key = `${peer.name}\0${peerFingerprint(peer)}`, known = this.peerIds.get(key);
     if (known && this.now() - known.at < 600_000) return known.id;
-    const id = await this.request(peer, "/v1/health", undefined, 5_000).then(health => object(health.computer).id, () => undefined);
+    const id = await identity(peer);
     if (typeof id !== "string") return undefined;
     this.peerIds.set(key, { id, at: this.now() });
     return id;
   }
   /** False when another computer answers under the name a dispatch was placed on: its "gone" says nothing about the
    * worker, and an answer meant for the worker must not reach it. A computer that cannot be asked is not refused. */
-  private async placedOn(receipt: Receipt, peer: HookPeer): Promise<boolean> {
+  private async placedOn(receipt: Receipt, peer: HookPeer, identity = this.identityPass()): Promise<boolean> {
     if (!receipt.computerId || receipt.moves?.some(move => move.to.computer)) return true;
-    const id = await this.peerId(peer);
+    const id = await this.peerId(peer, identity);
     return id === undefined || id === receipt.computerId;
   }
 
-  private async verifiedMovedPeer(receipt: Receipt, peer: HookPeer, identity?: () => Promise<string | undefined>): Promise<boolean> {
+  private async verifiedMovedPeer(receipt: Receipt, peer: HookPeer, identity = this.identityPass()): Promise<boolean> {
     const move = receipt.moves?.slice().reverse().find(move => move.to.computer);
     if (!move) return true;
     if (!move.computerId || !move.computerFingerprint || peerFingerprint(peer) !== move.computerFingerprint || peer.server !== receipt.target?.server) return false;
-    const id = identity ? await identity() : await this.request(peer, "/v1/health", undefined, 5_000)
-      .then(health => String(object(health.computer).id ?? ""), () => undefined);
-    return id === move.computerId;
+    return await identity(peer) === move.computerId;
   }
 
   /** Send a decision for a worker's request to the Hook that runs it. */
@@ -1028,7 +1053,7 @@ export class DispatchReturns {
     const target = receipt.target;
     if (!target || !("session" in target)) throw new BridgeError(409, "This worker is not waiting on an approval.");
     const question = Array.isArray(decision) ? { toolUseId: actionId, answers: decision.map(text => ({ optionIndexes: [], text })) } : undefined;
-    const peer = this.isSelf(receipt) ? undefined : (await this.peers().catch(() => [] as HookPeer[])).find(candidate => candidate.name === receipt.computer);
+    const peer = this.isSelf(receipt) ? undefined : namedPeer(await this.peers().catch(() => []), receipt.computer);
     if (peer) {
       if (!await this.verifiedMovedPeer(receipt, peer)) throw new BridgeError(503, "The moved worker's destination identity is no longer verified; its approval was retained.");
       if (!await this.placedOn(receipt, peer)) throw new BridgeError(503, `${receipt.computer} is another computer now than the one this worker runs on; its approval was retained.`);
@@ -1092,25 +1117,25 @@ export class DispatchReturns {
    * was placed (a startup screen held it, the agent was slow): ask the
    * worker's computer whether its hook has confirmed it since.
    */
-  async confirmArrivals(peers: HookPeer[]): Promise<void> {
+  async confirmArrivals(peers: HookPeer[], identity = this.identityPass()): Promise<void> {
     const now = this.now();
     const unconfirmed = (await dispatchStatus()).filter(receipt => receipt.state === "uncertain" && receipt.brief === "launch"
       && now - Date.parse(receipt.createdAt) < ARRIVAL_WATCH_MS).slice(0, 64);
     // Computers side by side, and one that does not answer is not asked again in this round.
     const groups = new Map<string, Receipt[]>();
     for (const receipt of unconfirmed) {
-      const key = this.isSelf(receipt) ? "\0self" : receipt.computer;
+      const key = this.isSelf(receipt) ? "\0self" : namedPeer(peers, receipt.computer)?.name ?? receipt.computer;
       groups.set(key, [...groups.get(key) ?? [], receipt]);
     }
-    await Promise.all([...groups.values()].map(receipts => this.confirmArrivalsOn(receipts, peers)));
+    await Promise.all([...groups.values()].map(receipts => this.confirmArrivalsOn(receipts, peers, identity)));
   }
-  private async confirmArrivalsOn(receipts: Receipt[], peers: HookPeer[]): Promise<void> {
+  private async confirmArrivalsOn(receipts: Receipt[], peers: HookPeer[], identity: PeerIdentityLookup): Promise<void> {
     let silent = false;
     for (const receipt of receipts) {
       if (silent) return;
-      const peer = this.isSelf(receipt) ? undefined : peers.find(candidate => candidate.name === receipt.computer);
+      const peer = this.isSelf(receipt) ? undefined : namedPeer(peers, receipt.computer);
       if (!peer && !this.isSelf(receipt) && !this.isLocal(receipt.computer)) continue;
-      if (peer && (!await this.verifiedMovedPeer(receipt, peer) || !await this.placedOn(receipt, peer))) continue;
+      if (peer && (!await this.verifiedMovedPeer(receipt, peer, identity) || !await this.placedOn(receipt, peer, identity))) continue;
       if (!peer && !this.isSelf(receipt) && receipt.moves?.some(move => move.to.computer)) continue;
       const arrival = await (peer ? arrivalOf({ request: route => this.request(peer, route) }, receipt.id) : this.localArrival(receipt.id))
         .catch(error => { silent = !!peer && !(error instanceof BridgeError && error.status < 500); return undefined; });
@@ -1140,7 +1165,8 @@ export class DispatchReturns {
   async poll(): Promise<void> {
     // A computer that is asleep must not hold up the others' workers and approvals: what is not known in two seconds
     // is picked up by a later round.
-    this.arrivals ??= this.peers().catch(() => [] as HookPeer[]).then(peers => this.confirmArrivals(peers)).catch(() => undefined).finally(() => { this.arrivals = undefined; });
+    const identity = this.identityPass();
+    this.arrivals ??= this.peers().catch(() => [] as HookPeer[]).then(peers => this.confirmArrivals(peers, identity)).catch(() => undefined).finally(() => { this.arrivals = undefined; });
     let waited: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([this.arrivals, new Promise<void>(resolve => { waited = setTimeout(resolve, ARRIVAL_WAIT_MS); })]).finally(() => clearTimeout(waited));
     const now = this.now();
@@ -1155,29 +1181,24 @@ export class DispatchReturns {
     // Counted from the question, not its answer: a computer that is off is not asked more often.
     for (const receipt of open) if (receipt.worker?.state === "gone") this.goneAsked.set(receipt.id, now);
     const peers = await this.peers().catch(() => [] as HookPeer[]);
-    const identities = new Map<HookPeer, Promise<string | undefined>>();
-    const identity = (peer: HookPeer) => {
-      if (!identities.has(peer)) identities.set(peer, this.request(peer, "/v1/health", undefined, 5_000).then(health => typeof object(health.computer).id === "string" ? String(object(health.computer).id) : undefined, () => undefined));
-      return identities.get(peer)!;
-    };
     const byComputer = new Map<string, Receipt[]>();
     for (const receipt of open) {
-      const key = this.isSelf(receipt) ? "\0self" : receipt.computer;
+      const key = this.isSelf(receipt) ? "\0self" : namedPeer(peers, receipt.computer)?.name ?? receipt.computer;
       byComputer.set(key, [...byComputer.get(key) ?? [], receipt]);
     }
     await Promise.all([...byComputer].map(async ([computer, receipts]) => {
       // A dispatch placed on this computer is read here, without SSH.
       const home = receipts.every(receipt => this.isSelf(receipt));
-      const peer = home ? undefined : peers.find(candidate => candidate.name === computer);
+      const peer = home ? undefined : namedPeer(peers, computer);
       const local = home || (!peer && this.isLocal(computer));
       if (!peer && !local) return;
       const eligible = (await Promise.all(receipts.map(async receipt => {
         const relocated = receipt.moves?.some(move => move.to.computer);
-        if (!home && relocated && (!peer || !await this.verifiedMovedPeer(receipt, peer, () => identity(peer)))) {
+        if (!home && relocated && (!peer || !await this.verifiedMovedPeer(receipt, peer, identity))) {
           await updateReceipt(receipt.id, value => { value.error = "The moved worker's destination identity is no longer verified; receipt routing and approvals were retained."; return true; }).catch(() => undefined);
           return undefined;
         }
-        if (peer && !await this.placedOn(receipt, peer)) {
+        if (peer && !await this.placedOn(receipt, peer, identity)) {
           if (receipt.error !== REPLACED_COMPUTER) await updateReceipt(receipt.id, value => { value.error = REPLACED_COMPUTER; return true; }).catch(() => undefined);
           return undefined;
         }
@@ -1428,7 +1449,7 @@ export class DispatchReturns {
         }
       }
       if (!receipt.closePending || receipt.closedAt || receipt.returned?.at !== receipt.closePending.at || receipt.returned.state !== "done" || (!receipt.returned.read && !receipt.returned.notifiedAt)) continue;
-      const peer = this.isSelf(receipt) ? undefined : (await this.peers().catch(() => [])).find(peer => peer.name === receipt.computer);
+      const peer = this.isSelf(receipt) ? undefined : namedPeer(await this.peers().catch(() => []), receipt.computer);
       if (!this.isSelf(receipt) && receipt.moves?.some(move => move.to.computer) && (!peer || !await this.verifiedMovedPeer(receipt, peer))) continue;
       const result = await (this.close ? this.close(receipt, peer) : this.closeRemote(receipt, peer)).catch(() => undefined);
       if (result?.closed === true) await updateReceipt(receipt.id, current => {
@@ -1441,7 +1462,7 @@ export class DispatchReturns {
   private async closeRemote(receipt: Receipt, verifiedPeer?: HookPeer): Promise<Json> {
     // Keyed dispatches are local-only; never close one over a peer path.
     if (receipt.idempotencyKey) return { closed: false };
-    const peer = verifiedPeer ?? (await this.peers()).find(peer => peer.name === receipt.computer);
+    const peer = verifiedPeer ?? namedPeer(await this.peers(), receipt.computer);
     if (!peer) return { closed: false };
     return this.request(peer, "/v1/dispatch/close", { target: receipt.target, dispatch: receipt.moves?.slice().reverse().find(move => move.to.computer)?.id ?? receipt.id, turn: receipt.closePending!.turn });
   }
@@ -1486,16 +1507,27 @@ export class DispatchReturns {
       .sort((a, b) => a.returned!.at.localeCompare(b.returned!.at));
     if (!consume) return Promise.all(unread.map(issueReturnRow));
     const rows: Json[] = [];
+    let bytes = Buffer.byteLength(JSON.stringify({ returns: [] }));
     for (const receipt of unread) {
-      let marked = false;
+      const issue = await readDispatchIssue(receipt.id).catch(() => undefined);
+      let row: Json | undefined;
+      let size = 0;
       const current = await updateReceipt(receipt.id, value => {
         if (!belongs(value) || !value.returned || value.returned.read) return false;
-        value.returned.read = true; marked = true;
+        // Size the very version being marked, including the wrapper and JSON separators.
+        row = returnRow(value, issue);
+        size = Buffer.byteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);
+        if (bytes + size > MAX_HOOK_RESPONSE_BYTES) return false;
+        value.returned.read = true;
         scheduleClose(value);
         return true;
       }).catch(() => undefined);
+      if (bytes + size > MAX_HOOK_RESPONSE_BYTES) {
+        if (!rows.length) throw new BridgeError(413, "This dispatch return is too large.");
+        break;
+      }
       // A concurrent take already handed this one over.
-      if (marked && current?.returned) rows.push(await issueReturnRow(current));
+      if (row && current?.returned) { rows.push(row); bytes += size; }
     }
     await this.forwardPrs(); await this.cleanup();
     return rows;
