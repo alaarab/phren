@@ -6,7 +6,9 @@ import { promisify } from "node:util";
 import { tryFileLock } from "../../governance/locks.js";
 import { type HealthCheck, ownerFindings } from "../machine-health.js";
 import type { InboxSource } from "../owner-inbox.js";
-import { atomicInPrivateDir, bridgeRoot } from "../protocol.js";
+import { atomicInPrivateDir, bridgeRoot, targetSchema } from "../protocol.js";
+import { validateTarget } from "../herdr.js";
+import { claudeComposerState, readClaudeComposerScreen } from "../claude-suggestion.js";
 import type { ComputerResources } from "../resources.js";
 import { logger } from "../../logger.js";
 import {
@@ -16,7 +18,7 @@ import {
 import { actionId, closePaneAction, type Inventory, type InventoryOptions, type InventorySession, type InventorySpace, type InventoryWorktree, scanInventory } from "./inventory.js";
 import { endProcess, type InventoryProcess, listProcesses, type ProcessSources } from "./processes.js";
 
-import { cacheRules, type DeletionContext, type InUseSources, type PaneDispatch, plainReason, protectedRoots, removeApprovedPath, removeCacheEntry, removeWorktreeSafely } from "./safety.js";
+import { cacheRules, type DeletionContext, type InUseSources, type PaneDispatch, paneCloseBlock, plainReason, protectedRoots, removeApprovedPath, removeCacheEntry, removeWorktreeSafely } from "./safety.js";
 
 
 /**
@@ -456,16 +458,17 @@ export class Housekeeper {
 
   /** An inventory row (prefixed id) as an approvable item; it is re-checked live by its executor. */
   private async inventoryItem(id: string): Promise<StoredItem | undefined> {
-    const running = this.options.processSources ? (await this.liveProcesses())?.find(row => row.id === id) : undefined;
-    if (running) return { section: "suggestion", since: new Date(this.now()).toISOString(), id, reason: "", fingerprint: id, area: "memory", kind: "process",
-      title: running.name, target: { name: `${running.name} (pid ${running.pid})` }, action: "end-process", sizeBytes: running.memoryBytes };
     const inventory = await this.latestInventory();
-    if (!inventory) return undefined;
-    const tree = inventory.worktrees.find(row => row.action.id === id);
-    const room = inventory.space.find(row => row.action?.id === id);
-    const pane = inventory.sessions.find(row => row.action.id === id);
+    const tree = inventory?.worktrees.find(row => row.action.id === id);
+    const room = inventory?.space.find(row => row.action?.id === id);
+    const pane = inventory?.sessions.find(row => row.action.id === id);
     const found = tree ? { section: "worktrees", row: tree } : room ? { section: "space", row: room } : pane ? { section: "sessions", row: pane } : undefined;
-    if (!found) return undefined;
+    if (!inventory || !found) {
+      const running = (await this.liveProcesses())?.find(row => row.id === id);
+      if (!running) return undefined;
+      return { section: "suggestion", since: new Date(this.now()).toISOString(), id, reason: "", fingerprint: id, area: "memory", kind: "process",
+        title: running.name, target: { name: `${running.name} (pid ${running.pid})` }, action: "end-process", sizeBytes: running.memoryBytes };
+    }
     // The fingerprint holds the row's own action id, which is how a handled row leaves the inventory.
     const base = { section: "suggestion" as const, since: inventory.collectedAt, id, reason: "" };
     if (found.section === "worktrees") {
@@ -546,6 +549,16 @@ const EXECUTORS: Partial<Record<ActionKind, Executor>> = {
     const action = closePaneAction(live, dispatches);
     if (!action.allowed) return { status: "refused", reason: action.reason! };
     if (action.id !== item.fingerprint) return { status: "refused", reason: "The session changed." };
+    const target = targetSchema.safeParse({ ...live.pane.target, source: live.agent, session: live.session });
+    if (!target.success) return { status: "refused", reason: "Phren couldn't verify this session." };
+    if (target.data.source === "claude" && claudeComposerState(await readClaudeComposerScreen(target.data)) !== "verified-empty")
+      return { status: "refused", reason: "The input may contain a draft." };
+    // Both the overview and the composer read can outlive the conversation they saw.
+    const current = await validateTarget(target.data, false, true).catch(() => undefined);
+    if (!current || current.terminal_id !== live.terminal) return { status: "refused", reason: "Phren couldn't verify this session." };
+    const status = current.agent_status_verified !== false && typeof current.agent_status === "string" ? current.agent_status : undefined;
+    const block = paneCloseBlock({ server: pane.server, pane: pane.pane, status }, []);
+    if (block) return { status: "refused", reason: block };
     await deps.closePane(pane.server, pane.pane);
     return { status: "done", freedBytes: 0 };
   },

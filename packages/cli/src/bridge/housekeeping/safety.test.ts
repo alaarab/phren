@@ -207,6 +207,19 @@ describe("cache allowlist", () => {
     expect(await cacheDecision(build, { ...context, rules: context.rules.map(rule => ({ ...rule, ownClones: ["builds"] })) })).toMatchObject({ verdict: "auto" });
   });
 
+  it("keeps an old build when only a local tag reaches an unpushed commit", async () => {
+    const { base, git, root } = await pushedRepository();
+    const { derived, old, context } = await caches();
+    const run = path.join(derived, "run");
+    await git(base, "clone", "-q", "-b", "main", root, run);
+    await git(run, "switch", "--detach");
+    await git(run, "commit", "--allow-empty", "-qm", "local");
+    await git(run, "tag", "local");
+    await git(run, "switch", "main");
+    await old(run);
+    expect(await removeCacheEntry(run, context)).toMatchObject({ removed: false, decision: { verdict: "keep", blockers: [{ code: "unpushed-commits" }] } });
+  });
+
   it("keeps an orphan checkout with an unpushed sibling branch in an old build", async () => {
     const { base, git } = await pushedRepository();
     const root = path.join(base, "phren-ci-builds"), run = path.join(root, "run");

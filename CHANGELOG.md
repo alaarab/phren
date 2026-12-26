@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Housekeeping keeps a folder that holds another repository, a commit only a local tag points to, or files the project tracks. It ends only the exact programs it showed, and closes a session only when that is known to be finished and its input is empty.
 - Housekeeping no longer offers a folder for removal when a checkout inside it, also one inside `node_modules` or on a branch without commits, has work that is nowhere else.
 - Housekeeping closes a pane only while it still shows the same conversation, and ends a process only after every terminal has said which processes are its own.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.

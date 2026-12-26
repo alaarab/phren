@@ -130,7 +130,7 @@ export async function tmuxSocketsIn(folder: string, strict = false): Promise<str
   if (!strict) names = names.slice(0, 256);
   const found: { name: string; at: number }[] = [];
   for (const name of names) {
-    if (!tmuxServerName(name)) continue;
+    if (!strict && !tmuxServerName(name)) continue;
     const info = await lstat(path.join(folder, name)).catch(error => {
       if (!strict || (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw new BridgeError(503, "Could not inspect this computer's tmux servers.", { code: "tmux-discovery-failed" });
@@ -157,9 +157,9 @@ const defaultDeps: TmuxDeps = {
       (error, stdout, stderr) => { if (error) reject(tmuxError(String(stderr), error)); else resolve(String(stdout)); }));
     if (options.input !== undefined) child.stdin?.end(options.input); else child.stdin?.end();
   }),
-  processes: () => new Promise(resolve => {
+  processes: () => new Promise((resolve, reject) => {
     startProbe(() => execFile("ps", ["-A", "-o", "pid=,pgid=,tpgid=,tty=,args="], { timeout: 3_000, maxBuffer: 8_388_608, env: { ...process.env, LC_ALL: "C" } },
-      (error, stdout) => resolve(error ? "" : String(stdout))));
+      (error, stdout) => error ? reject(error) : resolve(String(stdout))));
   }),
   version: () => new Promise(resolve => {
     const binary = tmuxBinary();
@@ -283,7 +283,14 @@ export function parsePanes(text: string): Row[] {
 
 /** Both answer for every pane, so panes asked about together share them. */
 const readPanes = sharedReads(async server => parsePanes(await tmux(server, ["list-panes", "-a", "-F", FORMAT])));
-const readProcesses = sharedReads(async () => parseProcesses(await deps.processes()));
+const readProcesses = sharedReads(async mode => {
+  const pending = deps.processes();
+  const text = await (mode === "strict" ? pending : pending.catch(() => ""));
+  const processes = parseProcesses(text);
+  if (mode === "strict" && processes.length !== text.split("\n").filter(line => line.trim()).length)
+    throw new BridgeError(503, "Could not read the complete process list.");
+  return processes;
+});
 
 async function listRows(server: string): Promise<Row[]> {
   try { return await readPanes(server); }
@@ -338,6 +345,7 @@ export async function tmuxSnapshot(server: string): Promise<Json> {
     const entry: Json = { pane_id: pane, tab_id: tab, workspace_id: workspace, terminal_id: terminal, cwd: row.pane_current_path || undefined,
       foreground_cwd: row.pane_current_path || undefined, title, ...(row["@phren_label"] ? { label: row["@phren_label"] } : {}),
       ...(agent ? { agent, agent_pid: running.find(p => agentFromCommand(p.args) === agent)?.pid, agent_status: status?.status ?? (hooked ? "unknown" : "idle"), ...(status?.seq ? { state_change_seq: status.seq } : {}) } : {}),
+      ...(agent && !status ? { agent_status_verified: false } : {}),
       ...(agent && name ? { agent_name: name } : {}) };
     noteForeground(entry, running.map(p => p.pid));
     panes.push(entry);
@@ -430,10 +438,12 @@ export const tmuxTerminal: TerminalProvider = {
   },
   snapshot: tmuxSnapshot,
   async listPanes(server): Promise<TerminalPane[]> { return herdrPanes(server, await tmuxSnapshot(server)); },
-  async processes(server, pane) {
+  async processes(server, pane, strict = false) {
     const row = await paneRow(server, toTmuxId(pane, "p"));
     if (!row) throw new BridgeError(409, "This tmux pane changed. Refresh the computer.");
-    return { shellPid: Number(row.pane_pid), foregroundPids: foreground(await readProcesses(""), row.pane_tty).map(p => p.pid) };
+    const foregroundPids = foreground(await readProcesses(strict ? "strict" : ""), row.pane_tty).map(p => p.pid);
+    if (strict && !foregroundPids.length) throw new BridgeError(503, "Could not check the foreground processes.");
+    return { shellPid: Number(row.pane_pid), foregroundPids };
   },
   async readScreen(server, pane, read) {
     const lines = Math.max(1, Math.min(10_000, Math.floor(read.lines)));
@@ -593,13 +603,17 @@ function tmuxServerStopped(error: unknown): boolean {
  * instead of quietly dropping that server; a stopped one is simply absent. */
 export async function tmuxServersStrict(): Promise<Json[]> {
   if (!deps.binary()) return [];
-  const sockets = [...new Set(["default", ...await deps.sockets(true)])]
-    .filter(socket => socket !== "phren" && !isTestName(socket));
-  const names = sockets.flatMap(socket => tmuxServerName(socket) ?? []);
+  // Display filters must never hide a live pane from a safety check.
+  const sockets = [...new Set(["default", ...await deps.sockets(true)])].filter(socket => socket !== "phren");
+  const names = sockets.map(socket => {
+    const name = tmuxServerName(socket);
+    if (!name) throw new BridgeError(503, "Could not check a tmux server.");
+    return name;
+  });
   const running = await Promise.all(names.map(async name => {
     try {
-      const text = await tmux(name, ["list-sessions", "-F", "#{session_path}"], { timeoutMs: 3_000 });
-      return !isTestServer(text.split("\n").filter(Boolean));
+      await tmux(name, ["list-sessions", "-F", "#{session_id}"], { timeoutMs: 3_000 });
+      return true;
     } catch (error) {
       if (tmuxServerStopped(error)) return false;
       throw error;

@@ -71,7 +71,7 @@ export async function housekeepingGit(cwd: string, ...args: string[]): Promise<s
 export type BlockerCode =
   | "not-a-checkout" | "symlink" | "inspection-failed" | "main-checkout" | "linked-worktrees" | "locked"
   | "uncommitted-changes" | "untracked-files" | "unpushed-commits" | "stash" | "in-progress-operation"
-  | "dirty-submodule" | "unpushed-submodule" | "live-process" | "bound-pane" | "in-use";
+  | "dirty-submodule" | "unpushed-submodule" | "live-process" | "bound-pane" | "in-use" | "tracked-files";
 
 export interface Blocker { code: BlockerCode; detail: string }
 
@@ -84,6 +84,7 @@ const PLAIN: Record<BlockerCode, string> = {
   locked: "The worktree is locked.",
   "uncommitted-changes": "It has uncommitted changes.",
   "untracked-files": "It has untracked files.",
+  "tracked-files": "The parent repository tracks files here.",
   "unpushed-commits": "It has commits that aren't on any remote.",
   stash: "The repository has stashed changes.",
   "in-progress-operation": "A rebase, merge or similar is in progress.",
@@ -107,6 +108,8 @@ export interface BoundPane { pane: string; cwd: string; title?: string }
 export interface InUseSources {
   processes: () => Promise<LiveProcess[]>;
   panes: () => Promise<BoundPane[]>;
+  /** Only inventory shares a dependency walk between the worktree and space rows. */
+  dependencyChecks?: Map<string, Blocker[]>;
 }
 
 const IN_PROGRESS = ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG"];
@@ -233,7 +236,7 @@ export async function inspectCheckout(dir: string, target: CheckoutTarget, sourc
       throw error;
     });
     const refs = hasHead ? ["HEAD"] : [];
-    if (target === "repository") refs.push("--branches");
+    if (target === "repository") refs.push("--branches", "--tags");
     let unpushed = 0, lastCommitAt: string | undefined;
     if (refs.length) {
       const count = (await housekeepingGit(abs, "rev-list", "--count", ...refs, "--not", "--remotes")).trim();
@@ -290,11 +293,19 @@ export function parseWorktreeList(porcelain: string): WorktreeEntry[] {
   return out;
 }
 
+/** Git removes ignored folders along with a linked worktree. Check their contents too. */
+export async function inspectWorktree(dir: string, sources: InUseSources) {
+  const result = await inspectCheckout(dir, "worktree", sources);
+  if (result.facts && !result.blockers.length)
+    result.blockers.push(...await checkoutsInside(dir, sources, [], true));
+  return result;
+}
+
 /** Remove a linked worktree only if it has no blockers right now, re-checked
  * against fresh state, and only with plain `git worktree remove`. A failed
  * removal is never retried with force. */
 export async function removeWorktreeSafely(dir: string, sources: InUseSources): Promise<{ removed: boolean; blockers: Blocker[] }> {
-  const { facts, blockers } = await inspectCheckout(dir, "worktree", sources);
+  const { facts, blockers } = await inspectWorktree(dir, sources);
   if (!facts || blockers.length) return { removed: false, blockers };
   const abs = await canonical(dir);
   try {
@@ -354,19 +365,26 @@ export function protectedRoots(home = homedir()): string[] {
 
 const MAX_WALKED = 2_000_000;
 /** Why `dir` may not be deleted for the Git checkouts in it, at any depth: each must pass the checkout rules, and a
- * bare repository or a folder that cannot be read keeps it. Submodules are judged with their checkout. */
-export async function checkoutsInside(dir: string, sources: InUseSources, ownClones: string[] = []): Promise<Blocker[]> {
-  if (ownClones.includes("*")) return [];
+ * bare repository or a folder that cannot be read keeps it. A submodule's parent may be outside the walk. */
+export async function checkoutsInside(dir: string, sources: InUseSources, ownClones: string[] = [], skipRoot = false): Promise<Blocker[]> {
   let walked = 0;
   const visit = async (folder: string): Promise<Blocker[]> => {
+    const cache = !ownClones.length && path.basename(folder) === "node_modules" ? sources.dependencyChecks : undefined;
+    const previous = cache?.get(folder);
+    if (previous) return previous;
+    const blockers = await inspect(folder);
+    cache?.set(folder, blockers);
+    return blockers;
+  };
+  const inspect = async (folder: string): Promise<Blocker[]> => {
     const entries = await readdir(folder, { withFileTypes: true });
     if ((walked += entries.length) > MAX_WALKED) throw new Error("too many files to look through");
     const git = entries.find(entry => entry.name === ".git");
-    if (git) {
+    if (git && !(skipRoot && folder === dir)) {
       const submodule = git.isFile() && /[\\/]\.git[\\/](?:.*[\\/])?modules[\\/]/.test(await readFile(path.join(folder, ".git"), "utf8"));
-      const blockers = submodule ? [] : await checkoutBlockers(folder, git.isDirectory() ? "repository" : "worktree", sources);
+      const blockers = await checkoutBlockers(folder, git.isDirectory() || submodule ? "repository" : "worktree", sources);
       if (blockers.length) return blockers.map(blocker => ({ ...blocker, detail: `${path.relative(path.dirname(dir), folder)}: ${blocker.detail}` }));
-    } else if (["HEAD", "objects", "refs"].every(name => entries.some(entry => entry.name === name))) {
+    } else if (!git && ["HEAD", "objects", "refs"].every(name => entries.some(entry => entry.name === name))) {
       return [{ code: "inspection-failed", detail: `${path.relative(path.dirname(dir), folder)}: a bare repository` }];
     }
     for (const entry of entries) {
@@ -376,7 +394,23 @@ export async function checkoutsInside(dir: string, sources: InUseSources, ownClo
     }
     return [];
   };
-  try { return (await lstat(dir)).isDirectory() ? await visit(dir) : []; }
+  try {
+    const blockers = !ownClones.includes("*") && (await lstat(dir)).isDirectory() ? await visit(dir) : [];
+    if (blockers.length || skipRoot) return blockers;
+    // The deletion boundary can also cut through a checkout, including a cache inside a repository.
+    for (let parent = path.dirname(dir); parent !== path.dirname(parent); parent = path.dirname(parent)) {
+      const marker = await lstat(path.join(parent, ".git")).catch(error => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (!marker) continue;
+      const relative = path.relative(parent, dir).split(path.sep).join("/");
+      if (await housekeepingGit(parent, "ls-files", "-z", "--", ":(literal)" + relative))
+        return [{ code: "tracked-files", detail: PLAIN["tracked-files"] }];
+      break;
+    }
+    return [];
+  }
   catch (error) { return [{ code: "inspection-failed", detail: error instanceof Error ? error.message.slice(0, 300) : String(error) }]; }
 }
 
@@ -484,7 +518,7 @@ export async function deletionDecision(target: string, context: DeletionContext)
 
   const heldWork = async (ownClones?: string[]): Promise<PathDecision | undefined> => {
     const work = await checkoutsInside(abs, context, ownClones);
-    return work.length ? { allowed: false, reason: "It holds a git checkout with work that is nowhere else, or that could not be checked.", blockers: work } : undefined;
+    return work.length ? { allowed: false, reason: plainReason(work), blockers: work } : undefined;
   };
 
   if (path.basename(abs) === "node_modules" && info.isDirectory()) {
@@ -542,6 +576,7 @@ export function paneCloseBlock(pane: PaneState, dispatches: readonly PaneDispatc
   if (pane.role === "conductor") return "It is the conductor.";
   if (pane.status === "working") return "Its agent is working.";
   if (pane.status === "blocked" || pane.status === "waiting") return "Its agent is waiting for an answer.";
+  if (pane.status !== "idle" && pane.status !== "done") return "Phren couldn't verify that the agent is idle.";
   for (const receipt of dispatches) {
     if (receipt.closedAt || receipt.server !== pane.server || receipt.pane !== pane.pane) continue;
     if (!receipt.returned) return "Its dispatched work hasn't returned yet.";

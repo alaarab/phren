@@ -106,7 +106,7 @@ export interface TerminalProvider {
    */
   snapshot(server: string): Promise<Json>;
   listPanes(server: string): Promise<TerminalPane[]>;
-  processes(server: string, pane: string): Promise<PaneProcesses>;
+  processes(server: string, pane: string, strict?: boolean): Promise<PaneProcesses>;
   readScreen(server: string, pane: string, read: ScreenRead): Promise<string>;
   sendKeys(server: string, pane: string, keys: string[]): Promise<void>;
   /** Types `text` and sends the submit key. Success acknowledges transport,
@@ -171,7 +171,7 @@ export const routedTerminal: TerminalProvider = {
   ping: server => route(server).ping(server),
   snapshot: server => route(server).snapshot(server),
   listPanes: server => route(server).listPanes(server),
-  processes: (server, pane) => route(server).processes(server, pane),
+  processes: (server, pane, strict) => route(server).processes(server, pane, strict),
   readScreen: (server, pane, read) => route(server).readScreen(server, pane, read),
   sendKeys: (server, pane, keys) => route(server).sendKeys(server, pane, keys),
   prompt: (server, pane, text, signal, submit) => route(server).prompt(server, pane, text, signal, submit),

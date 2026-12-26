@@ -111,7 +111,7 @@ describe("the tmux snapshot", () => {
     expect(s.tabs).toEqual([{ tab_id: "w1", workspace_id: "s1", label: "claude", agent_status: "unknown" }, { tab_id: "w2", workspace_id: "s1", label: "zsh" }]);
     expect(s.panes).toEqual([
       { pane_id: "p1", tab_id: "w1", workspace_id: "s1", terminal_id: "p1:500", cwd: "/repo", foreground_cwd: "/repo", title: "Fix the tests",
-        agent: "claude", agent_pid: 510, agent_status: "unknown" },
+        agent: "claude", agent_pid: 510, agent_status: "unknown", agent_status_verified: false },
       { pane_id: "p2", tab_id: "w2", workspace_id: "s1", terminal_id: "p2:600", cwd: "/home", foreground_cwd: "/home", title: undefined },
     ]);
     expect([s.focused_workspace_id, s.focused_tab_id, s.focused_pane_id]).toEqual(["s1", "w1", "p1"]);
@@ -282,6 +282,21 @@ describe("choosing the terminal", () => {
     restore();
     restore = setTmuxDeps({ binary: () => undefined });
     expect(await servers()).toEqual([]);
+  });
+
+  it("refuses strict ownership when ps fails or omits the foreground group", async () => {
+    let failed = true;
+    restore = setTmuxDeps({ run: async () => PANES, processes: async () => {
+      if (failed) throw new Error("ps timed out");
+      return "500 500 510 ttys001 -zsh\n";
+    } });
+    await expect(tmuxTerminal.processes("tmux", "p1", true)).rejects.toThrow("ps timed out");
+    failed = false;
+    await expect(tmuxTerminal.processes("tmux", "p1", true)).rejects.toThrow(/foreground/);
+    expect(await tmuxTerminal.processes("tmux", "p1")).toEqual({ shellPid: 500, foregroundPids: [] });
+    restore();
+    ({ restore } = fakeTmux({ ps: PS + "\nmalformed" }));
+    await expect(tmuxTerminal.processes("tmux", "p1", true)).rejects.toThrow(/process/);
   });
 
   it("keeps healthy sockets when another fails and labels pane replies as tmux", async () => {

@@ -9,7 +9,7 @@ import { homeDir } from "../home-paths.js";
 import { recentServers, serversStrict, sharedSnapshot, snapshot } from "./herdr.js";
 import { JobRegistry, jobPgids, paneKey, type CleanupReport, type JobSource, type ProcessLike, type TrackedJob } from "./job-registry.js";
 import { intervalFromEnv } from "./limits.js";
-import { objects } from "./protocol.js";
+import { type Json, objects } from "./protocol.js";
 import { MachineHealth, type HealthFinding } from "./machine-health.js";
 import { PlatformProbes } from "./machine-probes.js";
 
@@ -34,7 +34,7 @@ const GB = 1024 ** 3;
 
 export type HeavyKind = "simulator" | "emulator" | "xcodebuild" | "gradle" | "java" | "codex" | "opencode" | "claude" | "busy";
 
-export interface PaneRef { server: string; workspace?: string; pane: string; agent?: string; label?: string }
+export interface PaneRef { server: string; workspace?: string; pane: string; agent?: string; label?: string; conductor?: boolean }
 
 export interface HeavyProcess {
   kind: HeavyKind;
@@ -434,7 +434,8 @@ export async function livePanes(): Promise<{ panes: Set<string>; servers: Set<st
 
 /** Job labels can use a capped, best-effort listing. Ending a process requires
  * every server and pane to answer, with fresh snapshots and no display caps. */
-export async function paneOwners(mode: "display" | "complete" = "display"): Promise<Map<number, PaneRef>> {
+export async function paneOwners(mode: "display" | "complete" = "display",
+  conductorPane?: (server: string, snapshot: Json) => Promise<Json | undefined>): Promise<Map<number, PaneRef>> {
   const owners = new Map<number, PaneRef>();
   const { terminalProvider } = await import("./terminal.js");
   const provider = terminalProvider();
@@ -444,15 +445,18 @@ export async function paneOwners(mode: "display" | "complete" = "display"): Prom
     const name = String(server.session);
     const s = complete ? await snapshot(name) : await sharedSnapshot(name, RESOURCES_MAX_AGE_MS);
     if (complete && !Array.isArray(s.panes)) throw new Error("Missing pane list.");
+    const conductor = await conductorPane?.(name, s);
     const workspaces = new Map(objects(s.workspaces).map(w => [String(w.workspace_id), typeof w.label === "string" ? w.label : undefined]));
     const panes = objects(s.panes);
     const lookup = async (pane: typeof panes[number]) => {
       if (complete && !pane.pane_id) throw new Error("Missing pane id.");
-      const pending = provider.processes(name, String(pane.pane_id));
+      const pending = provider.processes(name, String(pane.pane_id), complete);
       const processes = complete ? await pending : await pending.catch(() => undefined);
       const pids = processes ? [processes.shellPid, ...processes.foregroundPids].filter((pid): pid is number => pid !== undefined) : [];
-      if (complete && (!pids.length || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0))) throw new Error("Invalid pane processes.");
+      if (complete && (!processes?.shellPid || !processes.foregroundPids.length || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0)))
+        throw new Error("Invalid pane processes.");
       const ref: PaneRef = { server: name, pane: String(pane.pane_id),
+        ...(conductor && conductor.pane_id === pane.pane_id ? { conductor: true } : {}),
         ...(workspaces.get(String(pane.workspace_id)) ? { workspace: workspaces.get(String(pane.workspace_id)) } : {}),
         ...(typeof pane.agent === "string" ? { agent: pane.agent } : {}),
         ...(typeof pane.label === "string" && pane.label ? { label: pane.label } : {}) };
