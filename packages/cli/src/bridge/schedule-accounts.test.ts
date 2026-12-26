@@ -7,6 +7,7 @@ import { setAccountSettings, setComputerAllowedPools } from "./account-pools.js"
 import { clearAccountCaches } from "./claude-accounts.js";
 import type { HarnessInventory } from "./harnesses.js";
 import { createScheduleLauncher } from "./schedule-launch.js";
+import * as protocol from "./protocol.js";
 import { parseSchedule, type ScheduleLaunchContext, type ScheduleLauncher } from "./schedule-format.js";
 import type { AccountUsage } from "./usage.js";
 
@@ -62,6 +63,25 @@ describe.skipIf(process.platform === "win32")("scheduled Claude account choice",
     expect(result.launch.mode).toBe("headless");
     expect(JSON.parse(readFileSync(path.join(result.launch.jobDir!, "events.jsonl"), "utf8"))).toEqual({ configDir: path.join(home, ".claude-work") });
   });
+
+  it("follows the spawned worker even when the running manifest cannot be written", async () => {
+    setChoiceReaders({ inventory: async () => listing(), usage: async () => [usage("work", 10)] });
+    const save = protocol.atomicInPrivateDir;
+    let failed = false;
+    const write = vi.spyOn(protocol, "atomicInPrivateDir").mockImplementation(async (file, value, mode) => {
+      if (file.endsWith("manifest.json") && typeof value === "string" && JSON.parse(value).status === "running") {
+        failed = true;
+        throw new Error("Disk busy");
+      }
+      return save(file, value, mode);
+    });
+    try {
+      const result = await launcher(context);
+      expect(failed).toBe(true);
+      expect(await result.completion).toEqual({ status: "finished" });
+      expect(JSON.parse(readFileSync(path.join(result.launch.jobDir!, "manifest.json"), "utf8")).status).toBe("completed");
+    } finally { write.mockRestore(); }
+  }, 5000);
 
   it("uses last-resort only after the ordinary tier is exhausted", async () => {
     setChoiceReaders({ inventory: async () => listing(), usage: async () => [usage("work", 100), usage("spare", 30)] });

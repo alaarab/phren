@@ -313,7 +313,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     // A schedule starts in its project's folder, which the Hook resolved itself.
     launch: createScheduleLauncher((server, data) => launchSession(server, data, { trustFolder: true }), scheduleStore,
       // `session: reuse` continues a session through the same queue a hand-off takes.
-      (target, text, deliveryId) => handOffs ? handOffs.enqueue({ target, text, deliveryId }) : sendPrompt(target, text, deliveryId, async () => {})),
+      (target, text, deliveryId) => handOffs ? handOffs.enqueue({ target, text, deliveryId }) : sendPrompt(target, text, deliveryId, async () => {}),
+      handOffs ?? undefined, (target, id) => agentHooks.deliveries.status(id, target).state === "delivered"),
     push: { notify: value => agentHooks.push.notifySchedule(value) },
     // Schedule admission already captured the approved configured source. Only
     // local discovery can supply a fallback once it has checked that snapshot.

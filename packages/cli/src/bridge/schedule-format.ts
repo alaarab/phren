@@ -132,6 +132,8 @@ export interface ScheduleLaunchContext {
 
 export type ScheduleLauncher = ((context: ScheduleLaunchContext) => Promise<ScheduleLaunchResult>) & {
   close?: () => void;
+  /** Reconcile a delivery even if a restart lost its target or schedule. */
+  withdraw?: (runId: string, reason: string) => Promise<string | undefined>;
   /** Follows a run a previous Hook process launched and never saw finish. */
   resume?: (run: ScheduleRun, schedule: Schedule) => Promise<ScheduleRunOutcome>;
 };

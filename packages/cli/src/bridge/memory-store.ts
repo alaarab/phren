@@ -123,6 +123,7 @@ export async function storeBlob(store: string, sha: string): Promise<Json> {
 /** At most this many blobs and this much content (before base64) per batch answer. */
 const BATCH_COUNT = 256;
 const BATCH_BYTES = 9 * 1024 * 1024;
+const batchReadError = () => new BridgeError(500, "Could not read the store files. Try again.");
 
 /**
  * Many blobs in one answer (Phren desktop's store mirror): one
@@ -135,9 +136,13 @@ export async function storeBlobs(store: string, data: Json): Promise<Json> {
   const unique = [...new Set(shas)];
   // Sizes first (no content), so the budget is applied before anything is read.
   const sizes = new Map<string, { type: string; size: number }>();
-  for (const line of (await catFile(store, "--batch-check", unique)).toString("utf8").split("\n")) {
-    const [sha, type, size] = line.split(" ");
-    if (sha && type && type !== "missing") sizes.set(sha, { type, size: Number(size) });
+  const lines = (await catFile(store, "--batch-check", unique)).toString("utf8").split("\n");
+  if (lines.pop() !== "" || lines.length !== unique.length) throw batchReadError();
+  for (const [index, sha] of unique.entries()) {
+    if (lines[index] === `${sha} missing`) continue;
+    const match = /^(\S+) (blob|tree|commit|tag) (\d+)$/.exec(lines[index]);
+    if (!match || match[1] !== sha || !Number.isSafeInteger(Number(match[3]))) throw batchReadError();
+    sizes.set(sha, { type: match[2], size: Number(match[3]) });
   }
   const blobs: Json[] = [];
   const wanted: string[] = [];
@@ -155,12 +160,14 @@ export async function storeBlobs(store: string, data: Json): Promise<Json> {
     let offset = 0;
     for (const sha of wanted) {
       const newline = out.indexOf(10, offset);
-      if (newline < 0) { blobs.push({ sha, error: "later" }); continue; }
-      const size = Number(out.subarray(offset, newline).toString("utf8").split(" ")[2]);
+      const size = sizes.get(sha)!.size;
+      if (newline < 0 || out.subarray(offset, newline).toString("utf8") !== `${sha} blob ${size}`) throw batchReadError();
       offset = newline + 1;
+      if (out[offset + size] !== 10) throw batchReadError();
       blobs.push({ sha, encoding: "base64", content: out.subarray(offset, offset + size).toString("base64") });
       offset += size + 1;
     }
+    if (offset !== out.length) throw batchReadError();
   }
   return { blobs };
 }
@@ -170,14 +177,31 @@ function catFile(store: string, mode: "--batch" | "--batch-check", shas: string[
   return new Promise((resolve, reject) => {
     const child = startProbe(() => spawn("git", ["-C", store, "cat-file", mode], { stdio: ["pipe", "pipe", "ignore"] }));
     const chunks: Buffer[] = [];
-    let total = 0;
+    let total = 0, failed = false;
+    const fail = (error = batchReadError()) => {
+      if (failed) return;
+      failed = true;
+      clearTimeout(deadline);
+      child.kill("SIGKILL");
+      child.stdin.destroy();
+      child.stdout.destroy();
+      reject(error);
+    };
+    const deadline = setTimeout(() => fail(new BridgeError(500, "Reading the store files timed out.")), 60_000);
     child.stdout.on("data", (chunk: Buffer) => {
       total += chunk.length;
-      if (total > BATCH_BYTES + BATCH_COUNT * 128) { child.kill(); reject(new BridgeError(413, "The batch is too large.")); return; }
+      if (total > BATCH_BYTES + BATCH_COUNT * 128) { fail(new BridgeError(413, "The batch is too large.")); return; }
       chunks.push(chunk);
     });
-    child.on("error", reject);
-    child.on("close", () => resolve(Buffer.concat(chunks)));
+    child.stdin.on("error", () => fail());
+    child.stdout.on("error", () => fail());
+    child.on("error", () => fail());
+    child.on("close", (code, signal) => {
+      clearTimeout(deadline);
+      if (failed) return;
+      if (code !== 0 || signal) reject(batchReadError());
+      else resolve(Buffer.concat(chunks));
+    });
     child.stdin.end(shas.map(sha => `${sha}\n`).join(""));
   });
 }
@@ -224,8 +248,10 @@ const deleteSchema = z.object({ path: z.string().max(1024), sha: z.string().rege
 /** Write one file if it still has the sha the phone last saw (null: must not exist). */
 export function putStoreFile(store: string, data: Json): Promise<Json> {
   const input = putSchema.parse(data);
-  const content = Buffer.from(input.content, "base64");
+  const encoded = input.content.replace(/[\t\n\r ]/g, "");
+  const content = Buffer.from(encoded, "base64");
   if (content.length > MAX_FILE) throw new BridgeError(413, "This file is too large for the phone to write.");
+  if (content.toString("base64") !== encoded) return Promise.reject(new BridgeError(400, "Invalid base64 file content."));
   return serialized(async () => {
     const file = await storeFile(store, input.path);
     // Under the lock the CLI's writers take (`<file>.lock`), so a write of

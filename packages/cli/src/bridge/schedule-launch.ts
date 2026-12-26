@@ -15,6 +15,7 @@ import { defaultPhrenPath } from "../shared.js";
 import type { Schedule, ScheduleLauncher, ScheduleLaunchContext, ScheduleLaunchRecord, ScheduleLaunchResult, ScheduleRun, ScheduleRunOutcome } from "./schedule-format.js";
 import { realTranscriptStamp, watchHerdrRun } from "./schedule-watch.js";
 import { claudeTeachAutoModeDialog } from "./pane-status.js";
+import type { HandOffQueue } from "./hand-off-queue.js";
 
 /** Starting a scheduled run: in a Herdr pane when a server is live, otherwise
  * as a headless job under the fan-out root. */
@@ -24,12 +25,18 @@ const CLAUDE_SCHEDULE_SETTINGS = JSON.stringify({ enableAllProjectMcpServers: tr
 type HerdrLauncher = (server: string, data: Json) => Promise<Json>;
 /** Types a prompt into a live session: the Hook's hand-off queue. */
 export type ScheduleDeliver = (target: Target, text: string, deliveryId: string) => Promise<Json>;
+type ScheduleQueue = Pick<HandOffQueue, "withdraw"> & Partial<Pick<HandOffQueue, "status">>;
+const deliveryFor = (runId: string) => `schedule-${runId.replaceAll("-", "")}`;
+async function withdrawDelivery(queue: ScheduleQueue | undefined, runId: string, reason: string, target?: Target) {
+  return queue?.withdraw(deliveryFor(runId), target, reason);
+}
 
-export function createScheduleLauncher(launchHerdr: HerdrLauncher, store = defaultPhrenPath(), deliver?: ScheduleDeliver): ScheduleLauncher {
+export function createScheduleLauncher(launchHerdr: HerdrLauncher, store = defaultPhrenPath(), deliver?: ScheduleDeliver,
+  handOffs?: ScheduleQueue, delivered?: ContinueEnv["delivered"]): ScheduleLauncher {
   const abort = new AbortController(), children = new Set<ChildProcess>();
   const launcher: ScheduleLauncher = async context => {
     if (context.reuse && deliver) {
-      const continued = await continueSession(context, context.reuse, deliver, abort.signal);
+      const continued = await continueSession(context, context.reuse, deliver, abort.signal, { handOffs, delivered });
       if (continued) return continued;
     }
     const live = await servers();
@@ -37,11 +44,21 @@ export function createScheduleLauncher(launchHerdr: HerdrLauncher, store = defau
     return launchHeadless(context, store, child => { children.add(child); child.once("exit", () => children.delete(child)); });
   };
   launcher.close = () => { abort.abort(); for (const child of children) child.kill("SIGTERM"); children.clear(); };
-  launcher.resume = (run, schedule) => resumeScheduleRun(run, schedule, abort.signal);
+  if (handOffs) launcher.withdraw = (id, reason) => withdrawDelivery(handOffs, id, reason);
+  launcher.resume = async (run, schedule) => {
+    if (run.status === "launched" || run.launch.reused) {
+      const reason = "Phren Hook restarted before the scheduled prompt was delivered.";
+      const delivery = await launcher.withdraw?.(run.id, reason);
+      if (delivery && delivery !== "delivered") return { status: "failed", reason };
+    }
+    return resumeScheduleRun(run, schedule, abort.signal);
+  };
   return launcher;
 }
 
 export interface ContinueEnv {
+  handOffs?: ScheduleQueue;
+  delivered?: (target: Target, id: string) => boolean;
   panes?: (server: string) => Promise<Json[]>;
   transcriptStamp?: typeof realTranscriptStamp;
   watch?: typeof watchHerdrRun;
@@ -108,26 +125,46 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
     if (!sessionId) continue;
     if (source === "claude" && !await dismissAutoModeDialog(server, paneId, env)) continue;
     const transcript = await (env.transcriptStamp ?? realTranscriptStamp)(source, sessionId).catch(() => undefined);
+    const target: Target = { server, workspace: workspaceId, tab: tabId, pane: paneId, source, session: sessionId };
+    const deliveryId = deliveryFor(context.runId);
+    const withdraw = (reason: string) => withdrawDelivery(env.handOffs, context.runId, reason, target);
     let result: Json;
     try {
-      result = await deliver({ server, workspace: workspaceId, tab: tabId, pane: paneId, source, session: sessionId },
-        context.schedule.prompt, `schedule-${context.runId.replaceAll("-", "")}`);
+      result = await deliver(target, context.schedule.prompt, deliveryId);
     } catch (error) {
+      const state = await withdraw("The scheduled prompt could not be queued.");
       // The pane or its conversation went away between the look and the send.
-      if (error instanceof BridgeError && (error.status === 404 || error.status === 409)) continue;
+      if (!state && error instanceof BridgeError && (error.status === 404 || error.status === 409)) continue;
       throw error;
     }
-    if (result.state === "failed") continue;
+    if (result.state === "failed") { await withdraw("The scheduled delivery failed."); continue; }
     if (result.delivered !== true && result.queued !== true) {
+      await withdraw("The scheduled delivery was not confirmed.");
       throw new Error(`The prompt to the session this schedule continues was not confirmed${typeof result.error === "string" ? `: ${result.error}` : "."}`);
     }
     // A Claude /clear in the same terminal moves the delivery to the new conversation.
     const session = typeof object(result.target).session === "string" ? String(object(result.target).session) : sessionId;
     const close = env.close ?? closeFinishedPane;
     for (const other of live) if (other !== item && finishedPane(other.pane)) await close(String(other.record.server), other.pane).catch(() => undefined);
-    return { launch: recordOf(item, session),
-      completion: (env.watch ?? watchHerdrRun)(server, { workspaceId, tabId, paneId }, signal,
-        { source, startedAt: Date.now(), sessionId: session, continued: { transcript } }) };
+    let delivered = result.delivered === true;
+    const confirmed = delivered ? undefined : async () => {
+      delivered = env.handOffs?.status ? (await env.handOffs.status(deliveryId, target)).delivered === true
+        : env.delivered?.(target, deliveryId) === true;
+      return delivered;
+    };
+    const follow = async () => {
+      try {
+        const outcome = await (env.watch ?? watchHerdrRun)(server, { workspaceId, tabId, paneId }, signal,
+          { source, startedAt: Date.now(), sessionId: session, continued: { transcript, confirmed } });
+        if (outcome.status !== "failed" && !delivered) {
+          return { status: "failed" as const, reason: "The scheduled prompt was not delivered." };
+        }
+        return outcome;
+      } finally {
+        if (!delivered) await withdraw("The scheduled run ended before delivery.");
+      }
+    };
+    return { launch: recordOf(item, session), completion: follow() };
   }
   return undefined;
 }
@@ -243,9 +280,8 @@ async function launchHeadless(context: ScheduleLaunchContext, store: string, sta
     await writeManifest(jobDir, { ...manifest, status: "failed", updatedAt: new Date().toISOString(), finishedAt: new Date().toISOString() });
     throw error;
   });
-  await writeManifest(jobDir, { ...manifest, status: "running", updatedAt: new Date().toISOString() });
   const completion = closed.then(async ({ code, signal }): Promise<ScheduleRunOutcome> => {
-    await streamsFinished;
+    await Promise.all([streamsFinished, running]);
     const finishedAt = new Date().toISOString(), ok = code === 0;
     await writeManifest(jobDir, { ...manifest, status: ok ? "completed" : "failed", updatedAt: finishedAt, finishedAt,
       ...(typeof code === "number" ? { exitCode: code } : {}) }).catch(() => {});
@@ -253,6 +289,10 @@ async function launchHeadless(context: ScheduleLaunchContext, store: string, sta
     const reply = await headlessReply(path.join(jobDir, eventLog), context.schedule.harness);
     return { status: "finished", ...(reply ? { reply } : {}) };
   });
+  // The worker is live. Order the final manifest after this best-effort update.
+  const running = writeManifest(jobDir, { ...manifest, status: "running", updatedAt: new Date().toISOString() })
+    .catch(() => console.error(`[schedule] Could not record running worker ${context.runId} in its manifest.`));
+  await running;
   return { launch: { mode: "headless", jobDir }, completion };
 }
 

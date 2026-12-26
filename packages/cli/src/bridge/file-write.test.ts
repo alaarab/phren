@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,12 +6,21 @@ import { fileVersion } from "./file-range.js";
 import { writeRepoFile } from "./file-write.js";
 
 // Lets a test hold the final rename open, so two saves overlap at the swap.
-const slowRename = vi.hoisted(() => ({ ms: 0 }));
+const slowRename = vi.hoisted(() => ({ ms: 0, replacement: "", rewrite: "", omitDevice: false }));
 vi.mock("node:fs/promises", async original => {
   const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, rename: async (...args: Parameters<typeof actual.rename>) => {
+  return { ...actual, lstat: async (file: string) => {
+    const metadata = await actual.lstat(file);
+    if (slowRename.omitDevice) metadata.dev = 0;
+    return metadata;
+  }, rename: async (...args: Parameters<typeof actual.rename>) => {
     if (slowRename.ms) await new Promise(resolve => setTimeout(resolve, slowRename.ms));
-    return actual.rename(...args);
+    await actual.rename(...args);
+    if (slowRename.replacement) await actual.rename(slowRename.replacement, args[1]);
+    if (slowRename.rewrite) {
+      await actual.writeFile(args[1], slowRename.rewrite);
+      await actual.utimes(args[1], 1, 1);
+    }
   } };
 });
 
@@ -23,6 +32,33 @@ const versionOf = async (file: string) => fileVersion(await lstat(path.join(root
 const code = (promise: Promise<unknown>) => promise.then(() => "ok", error => `${error.status}:${error.details?.code ?? ""}`);
 
 describe("writeRepoFile", () => {
+  it.each(["longer edit", "edit"])("rejects an in-place rewrite after publication (%s)", async rewrite => {
+    const first = await writeRepoFile(root, "src/a.ts", "old");
+    slowRename.rewrite = rewrite;
+    try {
+      expect(await code(writeRepoFile(root, "src/a.ts", "mine", first.version))).toBe("409:file-changed");
+      expect(await readFile(path.join(root, "src/a.ts"), "utf8")).toBe(rewrite);
+    } finally { slowRename.rewrite = ""; }
+  });
+
+  it("uses the handle's volume on Windows for create and subsequent updates", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    slowRename.omitDevice = true;
+    try {
+      const created = await writeRepoFile(root, "src/a.ts", "first");
+      const handle = await open(path.join(root, "src/a.ts"), "r");
+      try { expect(created.version).toBe(fileVersion(await handle.stat())); }
+      finally { await handle.close(); }
+      const saved = await writeRepoFile(root, "src/a.ts", "next", created.version);
+      expect(saved.created).toBe(false);
+      expect(await code(writeRepoFile(root, "src/a.ts", "stale", created.version))).toBe("409:file-changed");
+    } finally {
+      slowRename.omitDevice = false;
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
   it("saves over the version the editor read, keeps the mode, and returns the new version", async () => {
     await writeFile(path.join(root, "src/a.ts"), "old\n");
     await chmod(path.join(root, "src/a.ts"), 0o755);
@@ -31,6 +67,17 @@ describe("writeRepoFile", () => {
     // Windows has no POSIX mode bits to keep.
     if (process.platform !== "win32") expect((await stat(path.join(root, "src/a.ts"))).mode & 0o777).toBe(0o755);
     expect(saved).toMatchObject({ path: "src/a.ts", size: 4, created: false, version: await versionOf("src/a.ts") });
+  });
+
+  it("rejects a replacement immediately after rename instead of returning its version", async () => {
+    const first = await writeRepoFile(root, "src/a.ts", "old");
+    const replacement = path.join(root, "other");
+    await writeFile(replacement, "external");
+    slowRename.replacement = replacement;
+    try {
+      expect(await code(writeRepoFile(root, "src/a.ts", "mine", first.version))).toBe("409:file-changed");
+      expect(await readFile(path.join(root, "src/a.ts"), "utf8")).toBe("external");
+    } finally { slowRename.replacement = ""; }
   });
 
   it("refuses a stale version and leaves the file alone", async () => {
