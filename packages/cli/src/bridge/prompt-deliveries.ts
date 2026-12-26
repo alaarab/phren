@@ -12,6 +12,20 @@ import { targetTranscriptPath, transcriptPath, unwrapPastedContent } from "./tra
 /** A delivery the agent's turn ended without: the reason the phone shows. */
 export const TURN_ENDED_WITHOUT_IT = "The agent finished its turn without taking the message.";
 
+/** Reasons that say only that the Hook could not check. The message may have arrived, so a sender hears
+ * "uncertain" for them, never "failed". */
+export const UNVERIFIED = {
+  inputBox: "The full message cannot be verified in the input box; check the terminal.",
+  notIdle: "The agent is not idle or done; observation stopped.",
+  held: "The agent has a held approval, question or terminal prompt; observation stopped.",
+  needsInput: "The agent needs input or its status is unknown; observation stopped.",
+  terminal: "The terminal or conversation could not be verified; observation stopped.",
+} as const;
+const unverifiedReasons: ReadonlySet<string> = new Set(Object.values(UNVERIFIED));
+export const unverifiedReason = (reason: string | undefined): boolean => reason !== undefined && unverifiedReasons.has(reason);
+/** A turn is taken apart into at most this many messages typed into one input box. */
+const JOINED_MAX_PARTS = 8;
+
 export type DeliveryOutcome = "delivered" | "pending";
 /** What a phone message is known to have become. `queued`: typed into the
  * pane and held by the agent until its turn ends. `failed` carries a reason
@@ -138,6 +152,8 @@ export class PromptDeliveries {
   // A locally started Claude turn has no delivery record to claim its prompt id.
   private claudeTurns = new Map<string, { id: string; hash: string }>();
   private paneKey(target: Pick<Target, "server" | "pane" | "source">) { return [target.server, target.pane, target.source].join("|"); }
+  /** How long each typed message's words are, in memory only: with its hash, enough to find it inside a turn. */
+  private readonly lengths = new WeakMap<Record, number>();
   private static open(record: Record) { return record.state === "typed" || record.state === "queued"; }
   /** Open, or failed with its own hook's claim still waiting for its row (a late delivery). */
   private claimable(record: Record) {
@@ -287,6 +303,7 @@ export class PromptDeliveries {
     const record: Record = { ...(id ? { id } : {}), hash: promptHash(text), server: target.server, pane: target.pane, source: target.source,
       session: target.session, ...(sessionBound ? { sessionBound: true } : {}), ...(typeof terminal === "string" ? { terminal } : {}), state: "typed", at: this.now() };
     this.records.push(record);
+    this.lengths.set(record, promptKey(text).length);
     this.save();
     // Started before the caller types the message (a stat, against typing, then the agent's own write), so
     // the row it makes lands past the cursor; a row stamped after registration counts too (`rowIsOwn`).
@@ -375,12 +392,51 @@ export class PromptDeliveries {
     record.state = "failed"; record.reason = reason.slice(0, 500); record.settledAt = this.now(); this.save();
   }
   /** `fail`, unless the transcript shows the agent took the message after all. True when it did. */
-  async failUnlessTaken(id: string | undefined, target: Target, reason: string): Promise<boolean> {
+  async failUnlessTaken(id: string | undefined, target: Target, reason: string, text?: string): Promise<boolean> {
     const record = id ? this.find(id, target) : undefined;
     // A transcript that cannot be read shows nothing: the message still fails with its reason.
     if (record && PromptDeliveries.open(record) && await this.taken(record, new Map()).catch(() => false)) { this.settle(record); this.save(); }
+    if (id && text !== undefined && await this.reached(id, target, text)) return true;
     this.fail(id, target, reason);
     return record?.state === "delivered";
+  }
+  /** Whether a Claude turn written since `id` was typed is its words and other messages typed into this terminal: two
+   * that met in the input box go out as one line ("…are done.approved"), which no hash of either matches. What else
+   * the turn says must be those other messages exactly, so a quote of it never counts. With `whole`, a turn of just
+   * these words counts too, whichever of several identical messages claimed it: they did arrive. */
+  async reached(id: string, target: Target, text: string, whole = false): Promise<boolean> {
+    const record = this.find(id, target), words = promptKey(text);
+    if (!record || record.state === "delivered") return !!record;
+    if (record.source !== "claude" || !words) return false;
+    await this.cursors.get(record);
+    // A message Claude gave back, unsent, is not in any later turn, whoever typed the same words there.
+    await this.refreshClaudeQueue(record);
+    const turns = await claudeTurnsSince(record).catch(() => [] as string[]);
+    const others = this.records.filter(other => other !== record && this.samePane(other, record) && other.session === record.session
+      && other.terminal === record.terminal && (other.state !== "delivered" || (other.settledAt ?? other.at) >= record.at));
+    const carries = (turn: string) => {
+      if (turn === words) return whole;
+      for (let at = turn.indexOf(words), tries = 0; at >= 0 && tries < 8; at = turn.indexOf(words, at + 1), tries++) {
+        if (this.madeOf(turn.slice(0, at), others) && this.madeOf(turn.slice(at + words.length), others)) return true;
+      }
+      return false;
+    };
+    if (!turns.some(carries) || this.find(id, target) !== record || record.queueEnd === "returned") return false;
+    // Its own hook can have settled it while the transcript was read.
+    if (PromptDeliveries.open(record) || record.state === "failed") { record.joined = "part"; this.settle(record); this.save(); }
+    return true;
+  }
+  /** Whether `rest` is nothing but these messages, one after another, each at most once. After a Hook restart only
+   * their hashes are left, which recognise a rest of one message. */
+  private madeOf(rest: string, messages: Record[], depth = 0): boolean {
+    const text = rest.trim();
+    if (!text) return true;
+    if (depth >= JOINED_MAX_PARTS) return false;
+    return messages.some(message => {
+      const length = this.lengths.get(message) ?? text.length;
+      return length <= text.length && promptHash(text.slice(0, length)) === message.hash
+        && this.madeOf(text.slice(length), messages.filter(other => other !== message), depth + 1);
+    });
   }
   /** The pane's Codex server moved to another thread (/new, /resume):
    * input still pending on the old one stays there, out of the pane's view.
@@ -1124,6 +1180,28 @@ async function claudeQueueRows(file: string, cursors: (number | undefined)[]): P
       return rows;
     });
   } finally { await handle.close(); }
+}
+
+/** The words of each user turn, or message taken mid-turn, a Claude conversation got since `record` was typed. */
+async function claudeTurnsSince(record: { source: Provider; session: string; at: number; cursor?: number }): Promise<string[]> {
+  const file = await open(await recordPath(record), "r");
+  try {
+    return (await claudeStretches(file, [record.cursor])).flatMap(({ start, buffer }) => {
+      const turns: string[] = [];
+      let offset = start;
+      for (const line of buffer.toString("utf8").split("\n")) {
+        const at = offset;
+        offset += Buffer.byteLength(line) + 1;
+        if ((!line.includes('"user"') || line.includes('"tool_use_id"')) && !line.includes('"queue-operation"')) continue;
+        let row: Json;
+        try { row = object(JSON.parse(line)); } catch { continue; }
+        const stamp = Date.parse(String(row.timestamp ?? ""));
+        if (row.isSidechain === true || (stamp < record.at - ENTRY_SLACK_MS || !(stamp >= record.at || (record.cursor !== undefined && at >= record.cursor)))) continue;
+        turns.push(...userTexts(row).map(promptKey));
+      }
+      return turns;
+    });
+  } finally { await file.close(); }
 }
 
 /** The words of a user turn: what a phone message submitted as that turn matches by. */

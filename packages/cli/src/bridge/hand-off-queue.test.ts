@@ -2,8 +2,8 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HAND_OFF_MAX_ROWS, HAND_OFF_QUEUE_TIMEOUT_MS, HAND_OFF_RETENTION_MS, HandOffQueue } from "./hand-off-queue.js";
-import { IN_FLIGHT_MS, PromptDeliveries } from "./prompt-deliveries.js";
+import { HAND_OFF_MAX_ROWS, HAND_OFF_QUEUE_TIMEOUT_MS, HAND_OFF_RETENTION_MS, HandOffQueue, UNVERIFIED_NOTICE_MS } from "./hand-off-queue.js";
+import { IN_FLIGHT_MS, PromptDeliveries, UNVERIFIED } from "./prompt-deliveries.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
 import { codexPromptReady, takesHandOff, takesPrompt } from "./session-activity.js";
 import { noteTurn } from "./turn-records.js";
@@ -321,6 +321,40 @@ describe("durable Hook hand-off queue", () => {
     expect(notify).toHaveBeenCalledTimes(1);
     expect(JSON.parse(await readFile(path.join(root, "handoff-0001.json"), "utf8"))).toMatchObject({ notified: true });
     await q.tick(); expect(notify).toHaveBeenCalledTimes(1);
+  });
+  it("says uncertain, late, for a message it only could not check, and nothing once the words turn up", async () => {
+    let now = Date.parse("2026-11-01T15:17:00.000Z"), there = false;
+    const delivery = () => ({ state: "failed" as const, reason: UNVERIFIED.inputBox });
+    const arrived = vi.fn(async () => there), origin = { ...target, pane: "sender" };
+    const q = new HandOffQueue({ root, validate, send, delivery, arrived, now: () => now });
+    pane.agent_status = "idle";
+    for (const id of ["handoff-0001", "handoff-0002"]) {
+      send.mockClear();
+      await q.enqueue({ ...message(id, `Review ${id}`), origin });
+      expect(await q.status(id, target)).toMatchObject({ state: "uncertain", deliveryUncertain: true, delivered: false, error: UNVERIFIED.inputBox });
+      await q.tick();
+      now += UNVERIFIED_NOTICE_MS - 1_000; await q.tick(); await q.tick();
+      expect(send).toHaveBeenCalledTimes(1);
+      there = id === "handoff-0001";
+      now += 1_000; await q.tick(); await q.tick();
+      expect(await q.status(id, target)).toMatchObject({ state: there ? "delivered" : "uncertain" });
+      expect(send.mock.calls.slice(1).map(call => call[1])).toEqual(there ? [] : [expect.stringMatching(/^Hand-off handoff-0002: uncertain\. /)]);
+      there = false;
+    }
+  });
+  it("still tells a sender who started another conversation while the notice waited", async () => {
+    let now = Date.parse("2026-11-01T15:17:00.000Z"), session = target.session;
+    const next = "22222222-2222-4222-8222-222222222222", origin = { ...target, pane: "sender" };
+    validate.mockImplementation(async (where: Target) => {
+      if (where.pane === "sender" && where.session !== session) throw new BridgeError(409, "This pane's conversation changed. Reopen the chat.");
+      return pane;
+    });
+    const q = new HandOffQueue({ root, validate, send, now: () => now, delivery: () => ({ state: "failed" as const, reason: UNVERIFIED.inputBox }),
+      current: async () => ({ session, terminal: "term1" }) });
+    pane.agent_status = "idle";
+    await q.enqueue({ ...message(), origin }); await q.tick();
+    session = next; now += UNVERIFIED_NOTICE_MS; await q.tick(); await q.tick();
+    expect(send.mock.calls.slice(1).map(call => [call[0].session, call[1]])).toEqual([[next, expect.stringContaining("uncertain")]]);
   });
   it("settles an uncertain hand-off by its typed message's outcome, and tells the sender only once there is one", async () => {
     // The agent's UserPromptSubmit came seconds after the send returned (2026-10-17: every hand-off read "uncertain").
