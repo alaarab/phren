@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Usage snapshots and the cost list of a Claude account no longer share a file name, so an account named `cost` cannot overwrite the other. Existing files are taken over.
+- After a new sign-in, the usage of the previous login is not shown for the new one.
+- An account's usage shows the newest reading of each window with its age, and a credit counts as used up only when no money is left.
+- A model is checked against the list of the Claude account that runs in the pane.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

@@ -10,6 +10,19 @@ function resources(platform: string, load1: number, freeGB: number, level: Compu
 }
 
 describe("computers surface", () => {
+  it("keeps current overall Claude limits beside an undated scoped-only report in either order", () => {
+    const base = { source: "claude", harness: "Claude" };
+    const complete = { ...base, updatedAt: "2026-09-26T12:00:00Z", windows: [
+      { id: "five_hour", name: "5-hour limit", usedPercent: 40 }, { id: "seven_day", name: "7-day", usedPercent: 80 }] };
+    for (const asOf of [undefined, "invalid", "2026-09-25T12:00:00Z", complete.updatedAt]) {
+      const partial = { ...base, windows: [{ id: "seven_day_fable", name: "Fable", usedPercent: 30, asOf }] };
+      expect(combineUsage([[partial], [complete]])[0]).toEqual(complete);
+      expect(combineUsage([[complete], [partial]])[0]).toEqual(complete);
+    }
+    const observed = { ...base, windows: complete.windows.map(w => ({ ...w, asOf: "2026-09-26T12:01:00Z" })) };
+    expect(combineUsage([[complete], [observed]])[0]).toEqual(observed);
+  });
+
   it("reads this computer and its peers from the Hook alone", async () => {
     const routes: string[] = [];
     const report = await readComputers({ request: async route => {

@@ -4,8 +4,7 @@
 // home. Opt-in: with no credit entered nothing is recorded or shown.
 // The estimate never reads billing; it can drift from the Console's balance.
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { promises as fs, readFileSync } from "node:fs";
 import path from "node:path";
 import { load } from "js-yaml";
 import { withFileLock } from "../governance/locks.js";
@@ -102,13 +101,26 @@ export async function removeClaudeCredit(home: string, id: string): Promise<bool
 // ── spend (Claude Code's own per-session cost) ──────────────────────────────
 
 /** Per-session costs from the status line, kept only for homes with a credit. */
-export const costLedgerFile = (home: ClaudeHome) => path.join(bridgeRoot(), "usage", home.isDefault ? "claude-cost.json" : `claude-cost-${home.id}.json`);
+export const costLedgerFile = (home: ClaudeHome) => path.join(bridgeRoot(), "usage", "costs", home.isDefault ? "claude-cost.json" : `claude-cost-${home.id}.json`);
 
-function readLedger(file: string): Record<string, SessionCost> {
+async function readLedger(file: string): Promise<Record<string, SessionCost>> {
   try {
-    const stat = statSync(file);
+    let source = file;
+    const stat = await fs.stat(file).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      source = path.join(bridgeRoot(), "usage", path.basename(file));
+      return fs.stat(source);
+    });
     if (!stat.isFile() || stat.size > 1_048_576) return {};
-    const sessions = object(object(JSON.parse(readFileSync(file, "utf8"))).sessions);
+    const saved = object(JSON.parse(await fs.readFile(source, "utf8")));
+    // The old name could instead hold the snapshot of a home named cost or cost-<id>.
+    if (!saved.sessions || typeof saved.sessions !== "object" || Array.isArray(saved.sessions) || saved.rate_limits) return {};
+    if (source !== file) {
+      // Install without replacing a newer ledger. Subsequent writes replace the file atomically.
+      await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await fs.link(source, file).catch(() => undefined);
+    }
+    const sessions = object(saved.sessions);
     return Object.fromEntries(Object.entries(sessions).flatMap(([id, raw]) => {
       const item = object(raw);
       return typeof item.costUSD === "number" && Number.isFinite(item.costUSD) && item.costUSD >= 0 && typeof item.startedAt === "string"
@@ -132,9 +144,9 @@ export async function recordSessionCost(home: ClaudeHome, payload: unknown, now 
   if (!session || typeof cost !== "number" || !Number.isFinite(cost) || cost < 0 || cost > 100_000) return;
   const file = costLedgerFile(home);
   const run = ledgerWrites.then(async () => {
-    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await withFileLock(file, async () => {
-      const sessions = readLedger(file);
+      const sessions = await readLedger(file);
       const seen = sessions[session];
       if (seen && seen.costUSD >= cost) return;
       sessions[session] = { costUSD: cost, startedAt: seen?.startedAt ?? now.toISOString() };
@@ -152,45 +164,49 @@ export async function recordSessionCost(home: ClaudeHome, payload: unknown, now 
  * (which also covers sessions with no status line), dated by the session's
  * transcript. The larger figure for one session stands.
  */
-export function homeSessionCosts(home: ClaudeHome): Record<string, SessionCost> {
-  const sessions = readLedger(costLedgerFile(home));
+export async function homeSessionCosts(home: ClaudeHome): Promise<Record<string, SessionCost>> {
+  const sessions = await readLedger(costLedgerFile(home));
   let projects: Record<string, unknown> = {};
   try {
-    const stat = statSync(home.configFile);
-    if (stat.isFile() && stat.size <= 16_777_216) projects = object(object(JSON.parse(readFileSync(home.configFile, "utf8"))).projects);
+    const stat = await fs.stat(home.configFile);
+    if (stat.isFile() && stat.size <= 16_777_216) projects = object(object(JSON.parse(await fs.readFile(home.configFile, "utf8"))).projects);
   } catch { /* No config: the ledger stands alone. */ }
   const wanted = new Map<string, number>();
   for (const raw of Object.values(projects)) {
     const project = object(raw);
     const id = project.lastSessionId, cost = project.lastCost;
-    if (typeof id === "string" && /^[A-Za-z0-9-]{1,64}$/.test(id) && typeof cost === "number" && Number.isFinite(cost) && cost > 0) wanted.set(id, cost);
+    if (typeof id !== "string" || !/^[A-Za-z0-9-]{1,64}$/.test(id) || typeof cost !== "number" || !Number.isFinite(cost) || cost <= 0) continue;
+    const known = sessions[id];
+    if (known?.startedAt) known.costUSD = Math.max(known.costUSD, cost);
+    else wanted.set(id, Math.max(wanted.get(id) ?? 0, cost));
   }
   if (wanted.size) {
-    const started = transcriptTimes(path.join(home.dir, "projects"), new Set(wanted.keys()));
-    for (const [id, cost] of wanted) {
-      const startedAt = sessions[id]?.startedAt ?? started.get(id);
-      if (!startedAt) continue;
-      if (!sessions[id] || sessions[id].costUSD < cost) sessions[id] = { costUSD: cost, startedAt };
-    }
+    const started = await transcriptTimes(path.join(home.dir, "projects"), new Set(wanted.keys()));
+    for (const [id, startedAt] of started) sessions[id] = { costUSD: wanted.get(id)!, startedAt };
   }
   return sessions;
 }
 
 /** When each wanted session's transcript was created, from `<home>/projects/<folder>/<session>.jsonl`. */
-function transcriptTimes(root: string, wanted: Set<string>): Map<string, string> {
+async function transcriptTimes(root: string, wanted: Set<string>): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   let folders: string[] = [];
-  try { folders = readdirSync(root); } catch { return found; }
+  try { folders = await fs.readdir(root); } catch { return found; }
   for (const folder of folders.slice(0, 2000)) {
-    for (const id of wanted) {
-      if (found.has(id)) continue;
+    const dir = path.join(root, folder);
+    const files = await fs.readdir(dir).catch(() => []);
+    for (const file of files) {
+      if (!file.endsWith(".jsonl")) continue;
+      const id = file.slice(0, -6);
+      if (!wanted.has(id)) continue;
       try {
-        const stat = statSync(path.join(root, folder, `${id}.jsonl`));
+        const stat = await fs.stat(path.join(dir, file));
         const time = stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs;
         found.set(id, new Date(time).toISOString());
-      } catch { /* Not in this folder. */ }
+        wanted.delete(id);
+        if (!wanted.size) return found;
+      } catch { /* The transcript went away. */ }
     }
-    if (found.size === wanted.size) break;
   }
   return found;
 }
