@@ -66,6 +66,24 @@ test("Switch account is the Claude chat's first menu item and resumes the same c
   await expect(sheet.locator(".launch-status")).toHaveText("Switched", { timeout: 10_000 });
 });
 
+test("Continue in lists a computer that is too busy to say what it can run as busy", async ({ page }) => {
+  await start(page, { moveToComputer: true });
+  h!.hook.routes["GET /v1/sessions/move/computers"] = () => ({ json: { localClaudeLogins: 1, computers: [
+    { name: "This computer", computerId: "test-computer", self: true, online: true, hasCheckout: true, harnesses: [{ source: "claude", usable: true, accounts: [{ id: "default", label: "Personal", usable: true, fiveHourLeft: 62, weekLeft: 48 }] }] },
+    { name: "Studio", computerId: "sample-studio", self: false, online: true, hasCheckout: true, harnessesPending: true, harnesses: [{ source: "claude", usable: false, accounts: [{ id: "work", label: "Work", usable: false }] }] },
+  ] } });
+  await page.locator(".sb-row", { hasText: "Codex chat" }).click();
+  await page.locator(".chat-more").click();
+  await page.locator(".chat-menu button", { hasText: "Continue in…" }).click();
+  const sheet = page.getByRole("dialog", { name: "Continue in another agent" });
+  const busy = sheet.locator(".move-destination", { hasText: "Studio" });
+  await expect(busy).toContainText("Work");
+  await page.waitForTimeout(200);
+  await sheet.screenshot({ path: test.info().outputPath("continue-busy.png") });
+  await expect(busy).toContainText("Busy, try again in a moment");
+  await expect(busy).toBeDisabled();
+});
+
 test("the out-of-usage card's Switch opens Switch account for a Claude chat", async ({ page }) => {
   await start(page, { moveResume: true });
   await page.locator(".sb-row", { hasText: "Fix login" }).click();
