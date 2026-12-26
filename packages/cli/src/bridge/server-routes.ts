@@ -373,6 +373,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       const chat = chatStates.get(agents[0]);
       tab.browserWatch = chat?.browserWatch ?? "unknown";
       if (chat?.starting === true) tab.starting = true;
+      if (typeof chat?.identityError === "string") tab.identityError = chat.identityError;
       // After the identity probe above, which is what learns a pane's transcript.
       Object.assign(tab, paneAccountField(server, agents[0]));
       if (typeof chat?.sessionId === "string" && provider.safeParse(agents[0].agent).success) {

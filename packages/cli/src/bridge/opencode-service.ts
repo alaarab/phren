@@ -59,20 +59,35 @@ export async function opencodeService(): Promise<OpencodeService | undefined> {
   } catch { return known = undefined; }
 }
 
-async function get(live: OpencodeService, route: string, timeoutMs = 2_000): Promise<Json | undefined> {
+async function get(live: OpencodeService, route: string, timeoutMs = 2_000, onFailure?: (status: number) => void): Promise<Json | undefined> {
   try {
     const response = await fetch(new URL(route, live.url), { headers: { Authorization: live.authorization }, signal: AbortSignal.timeout(timeoutMs) });
-    return response.ok ? object(await response.json()) : undefined;
+    if (!response.ok) { onFailure?.(response.status); return undefined; }
+    return object(await response.json());
   } catch { return undefined; }
 }
 
-/** The service's newest root sessions in one folder, shared for two seconds. */
-const listings = new Map<string, { at: number; sessions: Promise<Json[]> }>();
-function rootSessions(directory: string): Promise<Json[]> {
+/** Only a complete listing can establish that a title is unique. */
+const listings = new Map<string, { at: number; sessions: Promise<Json[] | undefined> }>();
+function rootSessions(directory: string): Promise<Json[] | undefined> {
   const cached = listings.get(directory);
   if (cached && Date.now() - cached.at < 2_000) return cached.sessions;
-  const sessions = opencodeService().then(async live => live
-    ? objects((await get(live, `/api/session?parentID=null&limit=100&directory=${encodeURIComponent(directory)}`))?.data) : []);
+  const sessions = opencodeService().then(async live => {
+    if (!live) return undefined;
+    const route = `/api/session?parentID=null&limit=100&directory=${encodeURIComponent(directory)}`;
+    const roots: Json[] = [];
+    let cursor = "";
+    for (let page = 0; page < 10; page++) {
+      const body = await get(live, route + cursor);
+      if (!Array.isArray(body?.data)) return undefined;
+      roots.push(...objects(body.data));
+      const next = object(body.cursor).next;
+      if (!next) return roots;
+      if (typeof next !== "string") return undefined;
+      cursor = `&cursor=${encodeURIComponent(next)}`;
+    }
+    return undefined;
+  });
   listings.delete(directory); listings.set(directory, { at: Date.now(), sessions });
   while (listings.size > 32) listings.delete(listings.keys().next().value!);
   return sessions;
@@ -87,7 +102,12 @@ export function commandSession(command: string): string | undefined {
 }
 
 /** What each OpenCode 2 pane was last seen showing, by server and pane. */
-const bound = new Map<string, { session: string; directory: string; at: number; launched?: true }>();
+interface LaunchInstance { terminal?: string; pid?: number }
+const instance = (pane: Json): LaunchInstance => ({
+  terminal: typeof pane.terminal_id === "string" ? pane.terminal_id : undefined,
+  pid: typeof pane.agent_pid === "number" ? pane.agent_pid : undefined,
+});
+const bound = new Map<string, { session: string; directory: string; at: number; launch?: LaunchInstance }>();
 const BOUND_MS = 1_800_000;
 const boundKey = (server: string, pane: string) => `${server}\u0000${pane}`;
 
@@ -100,13 +120,17 @@ const boundKey = (server: string, pane: string) => `${server}\u0000${pane}`;
  * pane stays without a conversation. */
 export async function opencodeServiceSession(server: string, pane: Json, commands: () => Promise<string[]> = async () => []): Promise<string | undefined> {
   const key = boundKey(server, String(pane.pane_id)), previous = bound.get(key);
-  // A pane the Hook started on a conversation keeps it until its title names one.
-  const session = await shownSession(pane, commands).catch(() => undefined)
-    ?? (previous?.launched && !TITLE.test(paneTitle(pane)) ? previous.session : undefined);
   const cwd = pane.foreground_cwd ?? pane.cwd;
+  const current = instance(pane), launch = previous?.launch;
+  const sameLaunch = previous && launch && previous.directory === cwd && Date.now() - previous.at <= BOUND_MS
+    && (launch.terminal === undefined || current.terminal === undefined || current.terminal === launch.terminal)
+    && (launch.pid === undefined || current.pid === undefined || current.pid === launch.pid);
+  const session = await shownSession(pane, commands).catch(() => undefined)
+    ?? (sameLaunch && !TITLE.test(paneTitle(pane)) ? previous.session : undefined);
   if (session && typeof cwd === "string" && cwd) {
     bound.delete(key);
-    bound.set(key, { session, directory: cwd, at: Date.now(), ...(previous?.launched && previous.session === session ? { launched: true as const } : {}) });
+    bound.set(key, { session, directory: cwd, at: Date.now(), ...(sameLaunch && previous.session === session
+      ? { launch: { terminal: launch.terminal ?? current.terminal, pid: launch.pid ?? current.pid } } : {}) });
     while (bound.size > 128) bound.delete(bound.keys().next().value!);
   } else bound.delete(key);
   return session;
@@ -114,6 +138,11 @@ export async function opencodeServiceSession(server: string, pane: Json, command
 
 const TITLE = /^OC \| (.+)$/;
 const paneTitle = (pane: Json) => String(pane.terminal_title_stripped ?? pane.terminal_title ?? pane.title ?? "");
+
+/** A titled service conversation that could not be identified isn't a new pane. */
+export function unresolvedServiceTitle(pane: Json): boolean {
+  return !!known && TITLE.test(paneTitle(pane));
+}
 
 async function shownSession(pane: Json, commands: () => Promise<string[]>): Promise<string | undefined> {
   const shown = TITLE.exec(paneTitle(pane))?.[1];
@@ -125,6 +154,7 @@ async function shownSession(pane: Json, commands: () => Promise<string[]>): Prom
   if (typeof cwd !== "string" || !cwd) return undefined;
   const here = (session: Json) => !session.parentID && object(session.location).directory === cwd && SESSION.test(String(session.id));
   const listing = await rootSessions(cwd);
+  if (!listing) return undefined;
   const sessions = listing.filter(here);
   const found = shown ? sessions.filter(named) : [];
   if (found.length === 1 && listing.length < 100) return String(found[0].id);
@@ -222,8 +252,8 @@ export async function createServiceSession(live: OpencodeService, directory: str
 
 /** Records that the pane the Hook just started shows `session`, before its
  * terminal title can say so. */
-export function bindServicePane(server: string, pane: string, session: string, directory: string): PaneServerEntry | undefined {
-  bound.set(boundKey(server, pane), { session, directory, at: Date.now(), launched: true });
+export function bindServicePane(server: string, pane: string, session: string, directory: string, started: Json = {}): PaneServerEntry | undefined {
+  bound.set(boundKey(server, pane), { session, directory, at: Date.now(), launch: instance(started) });
   return servicePane(server, pane);
 }
 
@@ -618,8 +648,8 @@ async function materialize(session: string): Promise<string | undefined> {
     `);
     const progress = db.prepare("SELECT * FROM progress").get();
     let cursor = typeof progress?.cursor === "string" ? progress.cursor : undefined;
-    const incremental = working && !!existing && !!known && !!progress && !cursor;
-    const initialStamp = cursor ? String(progress?.stamp) : stamp;
+    let incremental = working && !!existing && !!known && !!progress && !cursor;
+    let initialStamp = cursor ? String(progress?.stamp) : stamp;
     let preview = cursor ? String(progress?.preview ?? "") : "";
     // A stopped turn may have removed messages. Rebuild separately from
     // the published log and only resume the scan that owns the cursor.
@@ -629,11 +659,24 @@ async function materialize(session: string): Promise<string | undefined> {
       created=excluded.created, user=excluded.user, events=excluded.events
       WHERE created != excluded.created OR user != excluded.user OR events != excluded.events`);
     const checkpoint = db.prepare("INSERT OR REPLACE INTO progress VALUES (1, ?, ?, ?)");
-    let changed = !incremental;
+    let changed = !incremental, restarted = false;
     const deadline = Date.now() + 2_000;
     for (let page = 0; page < 64; page++) {
       const route = `/api/session/${session}/message?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
-      const body = await get(live, route, REQUEST_TIMEOUT_MS);
+      let invalid = false;
+      const body = await get(live, route, REQUEST_TIMEOUT_MS, status => { invalid = [400, 404, 410, 422].includes(status); });
+      if (cursor && invalid) {
+        // A rejected cursor cannot advance. Keep the published file, discard
+        // only this scan, and retry from the newest page once per refresh.
+        db.exec("BEGIN; DELETE FROM messages; DELETE FROM progress; COMMIT");
+        if (restarted || page === 63 || Date.now() >= deadline) return existing;
+        restarted = true;
+        incremental = false;
+        cursor = undefined;
+        initialStamp = stamp;
+        changed = true;
+        continue;
+      }
       if (!Array.isArray(body?.data)) {
         if (!existing && cursor) await publishEvents(db, file);
         return written();

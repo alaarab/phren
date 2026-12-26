@@ -163,7 +163,7 @@ describe("the tmux provider", () => {
       if (args[0] === "load-buffer") {
         buffers.set(name, options!.input!);
         loads++;
-        // Both prompt calls enter run synchronously before either can paste.
+        // Both panes must reach the load before either can paste.
         await Promise.resolve();
         expect(loads).toBe(2);
       } else if (args[0] === "paste-buffer") {
@@ -179,19 +179,58 @@ describe("the tmux provider", () => {
     } finally { clock.mockRestore(); }
   });
 
+  it("serializes each pane's paste through Enter, even for simultaneous sends", async () => {
+    const fake = fakeTmux(); restore = fake.restore;
+    await Promise.all([tmuxTerminal.prompt("tmux", "p1", "first"), tmuxTerminal.prompt("tmux", "p1", "second")]);
+    expect(fake.calls.filter(c => c.args[0] !== "list-buffers").map(c => c.input ?? c.args[0]))
+      .toEqual(["first", "paste-buffer", "send-keys", "second", "paste-buffer", "send-keys"]);
+  });
+
+  it("expires queued sends without pasting them later", async () => {
+    vi.useFakeTimers();
+    const loaded: string[] = [];
+    restore = setTmuxDeps({ run: async (_socket, args, options) => {
+      if (args[0] === "load-buffer") loaded.push(options!.input!);
+      return "";
+    }, sleep: async () => { await new Promise(resolve => setTimeout(resolve, 25_000)); } });
+    try {
+      const first = tmuxTerminal.prompt("tmux", "p1", "one").catch(() => {});
+      const second = expect(tmuxTerminal.prompt("tmux", "p1", "two")).rejects.toMatchObject({ status: 504 });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await Promise.all([first, second]);
+      expect(loaded).toEqual(["one"]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cleans up only stale phren buffers once per server", async () => {
+    const now = Math.floor(Date.now() / 1000), calls: string[][] = [];
+    restore = setTmuxDeps({ sleep: async () => {}, processes: async () => "", run: async (socket, args) => {
+      calls.push([socket, ...args]);
+      if (args[0] === "list-panes") return PANES;
+      return args[0] === "list-buffers" ? [`${now - 65}\tphren-old`, `${now - 55}\tphren-recent`, `${now - 90}\tother`].join("\n") : "";
+    } });
+    await tmuxSnapshot("tmux");
+    expect(calls).toContainEqual(["default", "delete-buffer", "-b", "phren-old"]);
+    for (const server of ["tmux", "tmux", "tmux-phren"]) await tmuxTerminal.prompt(server, "p1", "text");
+    expect(calls.filter(c => c[1] === "list-buffers").map(c => c[0])).toEqual(["default", "phren"]);
+    expect(calls.filter(c => c[1] === "delete-buffer")).toEqual([
+      ["default", "delete-buffer", "-b", "phren-old"], ["phren", "delete-buffer", "-b", "phren-old"],
+    ]);
+  });
+
   it("deletes a prompt buffer after a failed paste", async () => {
     const fake = fakeTmux({ fail: args => args[0] === "paste-buffer" ? new Error("pane gone") : undefined });
     restore = fake.restore;
     await expect(tmuxTerminal.prompt("tmux", "p1", "first")).rejects.toThrow("pane gone");
-    expect(fake.calls.at(-1)?.args).toEqual(["delete-buffer", "-b", fake.calls[0].args[2]]);
+    expect(fake.calls.at(-1)?.args).toEqual(["delete-buffer", "-b", fake.calls.find(c => c.args[0] === "load-buffer")!.args[2]]);
   });
 
   it("pastes a prompt through a buffer on stdin, then presses Enter", async () => {
     const fake = fakeTmux(); restore = fake.restore;
     const text = "line one\n$(rm -rf ~) `id` ; kill-server";
     await tmuxTerminal.prompt("tmux", "p1", text);
-    expect(fake.calls.map(c => c.args[0])).toEqual(["load-buffer", "paste-buffer", "send-keys"]);
-    const [load, paste, enter] = fake.calls;
+    expect(fake.calls.map(c => c.args[0])).toEqual(["list-buffers", "load-buffer", "paste-buffer", "send-keys"]);
+    const [, load, paste, enter] = fake.calls;
     expect(load.socket).toBe("default");
     expect(load.args.slice(0, 2)).toEqual(["load-buffer", "-b"]); expect(load.args.at(-1)).toBe("-"); expect(load.input).toBe(text);
     expect(paste.args).toEqual(["paste-buffer", "-d", "-p", "-r", "-b", load.args[2], "-t", "%1"]);

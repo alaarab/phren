@@ -209,8 +209,8 @@ export function assignDaemonConversation(here: DaemonRollout[], self: CodexPaneS
   const rounded = open.filter(r => r.startedAt < self.start && r.startedAt >= self.start - START_SLACK_MS);
   if (!rivals.length) {
     const held = after.filter(r => r.held);
-    const pool = (held.length ? held : after).sort((a, b) => b.activeAt - a.activeAt);
-    if (pool.length) return pool[0].activeAt === pool[1]?.activeAt ? undefined : pool[0].id;
+    const pool = (held.length ? held : after).sort((a, b) => b.activeAt - a.activeAt || b.startedAt - a.startedAt);
+    if (pool.length) return pool[0].activeAt === pool[1]?.activeAt && pool[0].startedAt === pool[1].startedAt ? undefined : pool[0].id;
     if (rounded.length === 1) return rounded[0].id;
     // An explicit resume may name a conversation older than this TUI. Only
     // use it when the daemon holds exactly one unclaimed conversation that
@@ -220,13 +220,9 @@ export function assignDaemonConversation(here: DaemonRollout[], self: CodexPaneS
     return resumed.length === 1 && resumed[0].id === self.resumed ? self.resumed : undefined;
   }
   const next = Math.min(...rivals.filter(p => p.start > self.start).map(p => p.start));
-  const candidates = after.filter(r => r.startedAt < next).sort((a, b) => a.startedAt - b.startedAt);
-  // Keep the pane-key order for launches that ps rounded to the same second.
-  const peers = rivals.filter(p => p.start === self.start);
-  if (candidates.length === peers.length + 1) {
-    if (candidates.some((r, i) => i && candidates[i - 1].startedAt === r.startedAt)) return undefined;
-    return candidates[peers.filter(p => p.key > self.key).length].id;
-  }
+  if (rivals.some(p => p.start === self.start)) return undefined;
+  const candidates = after.filter(r => r.startedAt < next);
+  if (candidates.length === 1) return candidates[0].id;
   if (candidates.length || rounded.length !== 1) return undefined;
   return rivals.some(p => rounded[0].startedAt >= p.start - START_SLACK_MS) ? undefined : rounded[0].id;
 }

@@ -475,14 +475,19 @@ interface ServedReservation { reserve(): Promise<void>; cancel(): void }
  * own menus), or nothing reached OpenCode; the caller then types it. */
 async function servedPrompt(target: { server: string; pane: string; source: string }, session: string | undefined, text: string, typing: () => void | Promise<void>, sessionBound = false,
   reservation?: ServedReservation): Promise<Json | undefined> {
-  if (target.source !== "opencode" || text.trim().startsWith("/")) return undefined;
+  if (target.source !== "opencode") return undefined;
   const entry = servedPane(target.server, target.pane);
   if (!entry) return undefined;
+  if (entry.api === 2 && (!session || entry.session !== session)) {
+    throw new BridgeError(409, "This pane's conversation is not clear. Refresh and try again.", { promptNotSent: true });
+  }
+  if (text.trim().startsWith("/")) return undefined;
   await typing();
   await reservation?.reserve();
   const sent = await sendServedPrompt(entry, session, text);
   if (!sent.sent) {
     reservation?.cancel();
+    if (sent.identityMismatch) throw new BridgeError(409, sent.reason, { promptNotSent: true });
     if (sessionBound) throw new BridgeError(409, "The OpenCode session could not accept the CI hand-off yet.", { code: "hand-off-busy" });
     return undefined;
   }
@@ -566,7 +571,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     const text = z.string().min(1).max(32768).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t)).parse(data.text);
     refuseWorkingSlash(pane, text);
     await checkPromptDialog(target, pane);
-    const served = await servedPrompt(target, undefined, text, typing);
+    const served = await servedPrompt(target, typeof pane.startingSession === "string" ? pane.startingSession : undefined, text, typing);
     if (served) return served;
     await typing();
     await promptWithStartupRetry(() => terminalProvider().prompt(target.server, target.pane, text), async () => {

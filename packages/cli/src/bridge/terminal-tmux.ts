@@ -179,8 +179,9 @@ let deps: TmuxDeps = defaultDeps;
 /** For tests: replace how tmux and ps run; the returned function restores them. */
 export function setTmuxDeps(replacement: Partial<TmuxDeps>): () => void {
   const previous = deps;
+  bufferSweeps.clear();
   deps = { ...deps, ...replacement };
-  return () => { deps = previous; };
+  return () => { deps = previous; bufferSweeps.clear(); };
 }
 
 function socketOf(server: string): string {
@@ -315,6 +316,7 @@ const STATUS_RANK = ["blocked", "waiting", "working", "done", "idle"];
  * windows, panes panes. */
 export async function tmuxSnapshot(server: string): Promise<Json> {
   const rows = await listRows(server);
+  await sweepBuffers(server);
   const processes = rows.length ? await readProcesses("") : [];
   const host = hostname(), short = host.split(".")[0];
   const workspaces = new Map<string, Json>(), tabs = new Map<string, Json>();
@@ -422,6 +424,56 @@ async function paneRow(server: string, pane: string): Promise<Row | undefined> {
   return (await readPanes(server)).find(row => row.pane_id === pane);
 }
 
+const bufferSweeps = new Map<string, Promise<void>>();
+/** Once at the first snapshot or paste, inspect names and timestamps only. A live
+ * delivery has a shorter deadline than the one-minute grace period. */
+function sweepBuffers(server: string): Promise<void> {
+  const running = bufferSweeps.get(server);
+  if (running) return running;
+  const cutoff = Math.floor(Date.now() / 1000) - 60;
+  const sweep = tmux(server, ["list-buffers", "-F", "#{buffer_created}\t#{buffer_name}"], { timeoutMs: 1000 }).then(async listing => {
+    const remove: string[] = [];
+    for (const row of listing.split("\n")) {
+      const match = /^(\d+)\t(phren-[A-Za-z0-9_-]{1,100})$/.exec(row);
+      if (!match || Number(match[1]) >= cutoff) continue;
+      if (remove.length) remove.push(";");
+      remove.push("delete-buffer", "-b", match[2]);
+      if (remove.length >= 255) break;
+    }
+    if (remove.length) await tmux(server, remove, { timeoutMs: 1000 });
+  }).catch(() => {});
+  bufferSweeps.set(server, sweep);
+  return sweep;
+}
+
+const submissions = new Map<string, Promise<void>>();
+/** Don't let another paste enter the composer before this prompt's submit.
+ * A caller that times out in the queue must never run its paste later. */
+async function submitInOrder(server: string, pane: string, signal: AbortSignal | undefined, send: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  const key = JSON.stringify([server, pane]), previous = submissions.get(key);
+  const deadline = new AbortController();
+  const cancel = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+  const work = (async () => {
+    await sweepBuffers(server);
+    if (previous) await previous;
+    if (cancel.aborted) throw new BridgeError(499, "Request cancelled.");
+    await send(cancel);
+  })();
+  // Keep the queue linked until the cancelled command actually exits.
+  const tail = work.catch(() => {});
+  submissions.set(key, tail);
+  void tail.then(() => { if (submissions.get(key) === tail) submissions.delete(key); });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new BridgeError(504, "tmux timed out. Check the pane before trying again."));
+      deadline.abort();
+    }, 20_000);
+  });
+  try { await Promise.race([work, timeout]); }
+  finally { clearTimeout(timer); }
+}
+
 export const tmuxTerminal: TerminalProvider = {
   kind: "tmux",
   async ping(server) {
@@ -450,21 +502,22 @@ export const tmuxTerminal: TerminalProvider = {
     for (const call of sendKeysCalls(target, keys)) await tmux(server, call);
   },
   async shellCommand(server, pane, command) { await tmuxTerminal.prompt(server, pane, command); },
-  async prompt(server, pane, text, signal, submit) {
+  async prompt(server, pane, text, request, submit) {
     const target = toTmuxId(pane, "p"), buffer = `phren-${randomUUID()}`;
-    // The text reaches tmux on stdin and the pane as one bracketed paste
-    // (-p), newlines kept (-r), then Enter submits it.
-    try {
-      await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
-      await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
-    } catch (error) {
-      // A cancelled paste can leave the loaded prompt on the server.
-      await tmux(server, ["delete-buffer", "-b", buffer], { timeoutMs: 1000 }).catch(() => {});
-      throw error;
-    }
-    await deps.sleep(submit === "Enter" ? 350 : 150, signal);
-    if (submit === "Enter") await pasteShown(() => tmuxTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, ms => deps.sleep(ms, signal));
-    await tmux(server, ["send-keys", "-t", target, submit ?? "Enter"], { signal });
+    return submitInOrder(server, pane, request, async signal => {
+      try {
+        await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
+        await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
+      } catch (error) {
+        // A cancelled paste can leave the loaded prompt on the server.
+        await tmux(server, ["delete-buffer", "-b", buffer], { timeoutMs: 1000 }).catch(() => {});
+        throw error;
+      }
+      await deps.sleep(submit === "Enter" ? 350 : 150, signal);
+      if (submit === "Enter") await pasteShown(() => tmuxTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, ms => deps.sleep(ms, signal));
+      if (signal.aborted) throw new BridgeError(499, "Request cancelled.");
+      await tmux(server, ["send-keys", "-t", target, submit ?? "Enter"], { signal });
+    });
   },
   async create(server, { workspace, label, cwd }) {
     const directory = cwd && path.isAbsolute(cwd) ? ["-c", tmuxLiteral(cwd)] : [];

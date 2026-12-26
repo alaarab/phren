@@ -486,7 +486,7 @@ export class AgentHooks {
     const [id, held] = found;
     // The same words can be asked again: an answer that names its question answers only that one. A phone that
     // read the conversation sends the tool call's id instead, which says nothing here.
-    if (questionId?.startsWith("que") && questionId !== id) throw new BridgeError(409, "This question is no longer pending.");
+    if (questionId && /^(?:que|frm_)/.test(questionId) && questionId !== id) throw new BridgeError(409, "This question is no longer pending.");
     const same = held.questions.length === questions.length && held.questions.every((question, index) =>
       question.question === questions[index].question.trim()
       && question.options.length === questions[index].options.length

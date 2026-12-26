@@ -6,7 +6,8 @@ const state = vi.hoisted(() => ({ exec: vi.fn() }));
 vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal<typeof import("node:child_process")>(),
   execFile: Object.assign(() => {}, { [Symbol.for("nodejs.util.promisify.custom")]: state.exec }),
 }));
-import { paneIdentity } from "./herdr.js";
+import { paneChatState, paneForCodexSession, paneIdentity, validateTarget } from "./herdr.js";
+import { setTmuxDeps } from "./terminal-tmux.js";
 import { paneRoute } from "./server-pane-routes.js";
 import { assignDaemonConversation, parseElapsed, resetCodexDaemonCache, resumedConversation, rolloutMeta, underCodexDaemon } from "./codex-daemon.js";
 import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
@@ -56,6 +57,7 @@ beforeEach(async () => {
   folder = path.join(codex, "sessions", String(today.getFullYear()), String(today.getMonth() + 1).padStart(2, "0"), String(today.getDate()).padStart(2, "0"));
   await mkdir(folder, { recursive: true });
   vi.stubEnv("CODEX_HOME", codex); vi.stubEnv("PHREN_BRIDGE_HOME", path.join(root, "bridge"));
+  vi.stubEnv("PHREN_HERDR_HOME", path.join(root, "herdr"));
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   rows = []; held = {}; panes = {};
   prompt.mockClear();
@@ -262,11 +264,55 @@ describe("codex-daemon helpers", () => {
     expect(await rolloutMeta(other)).toBeUndefined();
   });
 
-  it("orders equal start times by pane key so two panes never pick the same conversation", () => {
+  it("refuses to infer ownership from pane keys when both TUIs started in the same second", () => {
     const here = [1, 2].map(n => ({ id: id(n), cwd: "/a", startedAt: 1000 + n, activeAt: 0, held: true }));
     const a = assignDaemonConversation(here, { key: "a", start: 1000 }, new Set(), [{ key: "b", start: 1000 }], 10_000);
     const b = assignDaemonConversation(here, { key: "b", start: 1000 }, new Set(), [{ key: "a", start: 1000 }], 10_000);
-    expect(new Set([a, b])).toEqual(new Set([id(1), id(2)]));
+    expect(a).toBeUndefined();
+    expect(b).toBeUndefined();
+  });
+
+  it("checks same-named panes on both tmux servers before allowing a send", async () => {
+    proc(500, 1, 60 * MIN, DAEMON);
+    tui("old", "/work/a", 1000, 10 * MIN);
+    tui("new", "/work/a", 2000, 5 * MIN);
+    const undoTmux = setTmuxDeps({ binary: () => "tmux", sockets: async () => [], run: async () => "/work/a\n" });
+    const key = (server: string) => server === "tmux" ? "old" : "new";
+    const undo = setTerminalProvider({
+      snapshot: async (server: string) => ({ panes: [{ ...pane(key(server)), pane_id: "p1" }] }),
+      processes: async (server: string) => ({ foregroundPids: panes[key(server)].pids }),
+    } as unknown as TerminalProvider);
+    try {
+      const target = { server: "tmux", workspace: "w", tab: "w:t", pane: "p1", source: "codex", session: id(1) } as const;
+      expect(await paneForCodexSession("tmux", id(3), "/work/a")).toBeUndefined();
+      held[500] = [await rollout(1, "/work/a", 9 * MIN), await rollout(2, "/work/a", 4 * MIN)];
+      resetCodexDaemonCache();
+      await expect(validateTarget(target, true)).resolves.toMatchObject({ terminal_id: "term-old" });
+      await expect(validateTarget({ ...target, server: "tmux-phren", session: id(2) }, true)).resolves.toMatchObject({ terminal_id: "term-new" });
+      await expect(validateTarget({ ...target, session: id(2) }, true)).rejects.toMatchObject({ status: 409 });
+    } finally { undo(); undoTmux(); }
+  });
+
+  it("uses the later start for tied activity in a lone pane, and reports an exact tie as unclear", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    proc(500, 1, 60 * MIN, DAEMON);
+    tui("solo", "/work/a", 1000, 10 * MIN);
+    const first = await rollout(1, "/work/a", 9 * MIN), later = await rollout(2, "/work/a", 4 * MIN);
+    const time = new Date();
+    await utimes(first, time, time); await utimes(later, time, time);
+    held[500] = [first, later];
+    expect(await paneIdentity("default", pane("solo"), true)).toBe(id(2));
+    const tied = await rollout(3, "/work/a", 4 * MIN);
+    await utimes(tied, time, time);
+    held[500].push(tied);
+    resetCodexDaemonCache();
+    const chat = await paneChatState("default", pane("solo"), { fresh: true });
+    expect(chat.identityError).toMatch(/not clear/i);
+    expect(chat.starting).toBeUndefined();
+    expect(chat.startingToken).toBeUndefined();
+    expect(await paneForCodexSession("default", id(3), "/work/a")).toBeUndefined();
+    await expect(validateTarget({ server: "default", workspace: "w", tab: "w:t", pane: "solo", source: "codex", session: id(2) }, true))
+      .rejects.toMatchObject({ status: 409, message: expect.stringMatching(/not clear/i) });
   });
 
   it("knows a hook runs under the Codex daemon from its process ancestry", async () => {
