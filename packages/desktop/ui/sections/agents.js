@@ -166,9 +166,10 @@ export function mountAgents(root) {
     return [dir, projectOf(child)].filter(Boolean).join(" · ");
   }
 
-  function fileDoc(id, computer, child, path, options = {}) {
+  function fileDoc(computer, child, path, options = {}) {
     const diff = !!options.diff || !!options.commit;
     const commit = options.commit || null;
+    const id = (diff ? "diff:" : "file:") + JSON.stringify([computer, child.id, path, commit?.sha, options.worktree]);
     const title = basename(path) + (commit ? ` @ ${commit.short || commit.sha.slice(0, 7)}` : "");
     const subtitle = docSubtitle(path, child);
     return {
@@ -197,10 +198,7 @@ export function mountAgents(root) {
 
   /** Open or activate a file/diff as a centre-tab document; reveal `line`. */
   function openFileDoc(computer, child, path, options = {}) {
-    const diff = !!options.diff || !!options.commit;
-    const scope = (options.commit ? `@${options.commit.sha}` : "") + (options.worktree ? `#${options.worktree}` : "");
-    const id = `${diff ? "diff" : "file"}:${computer}/${child.id}/${path}${scope}`;
-    const handle = tabs.open(fileDoc(id, computer, child, path, options));
+    const handle = tabs.open(fileDoc(computer, child, path, options));
     if (options.line != null) handle?.reveal?.(options.line);
     return handle;
   }
@@ -745,8 +743,7 @@ export function mountAgents(root) {
     if (item.kind === "chat") return chatDoc(row.computer, row.child, item.mode === "console" ? "console" : "chat");
     if (item.kind === "file" || item.kind === "diff") {
       const diff = item.kind === "diff";
-      const scope = (item.commit?.sha ? `@${item.commit.sha}` : "") + (item.worktree ? `#${item.worktree}` : "");
-      return fileDoc(`${diff ? "diff" : "file"}:${row.computer}/${row.child.id}/${item.path}${scope}`, row.computer, row.child, item.path,
+      return fileDoc(row.computer, row.child, item.path,
         { diff, ...(item.commit?.sha ? { commit: item.commit } : {}), ...(item.worktree ? { worktree: item.worktree } : {}) });
     }
     return null;

@@ -26,6 +26,10 @@ let daemon = null;
 let daemonExited = false;
 let daemonStderr = "";
 let quitting = false;
+let quitRequest = null;
+let restartTimer = null;
+let quitId = 0;
+let editorWindow = null;
 let summonKey = null;
 let tray = null;
 // Shown notifications, kept until used so their handlers are not collected.
@@ -94,11 +98,26 @@ function showOnReady(win, { themed = false, maximized = false } = {}) {
     if (process.platform === "darwin" && tray && !quitting) {
       event.preventDefault();
       win.hide();
+    } else if (themed && !quitting) {
+      event.preventDefault();
+      requestQuit();
     }
   });
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
+    if (editorWindow === win) {
+      editorWindow = null;
+      clearTimeout(restartTimer);
+      clearTimeout(quitRequest?.timer);
+      quitRequest = null;
+      killDaemon();
+      daemon = null;
+    }
   });
+  win.on("unresponsive", () => {
+    if (editorWindow === win) quitRequest?.fallback();
+  });
+  if (themed) editorWindow = win;
   mainWindow = win;
   return win;
 }
@@ -145,6 +164,10 @@ function createWindow(url) {
   });
   const origin = new URL(url).origin;
   const port = new URL(url).port;
+  win.webContents.on("will-prevent-unload", (event) => {
+    // After the editor agreed, a preview's beforeunload cannot veto shutdown.
+    if (quitting) event.preventDefault();
+  });
   win.webContents.on("will-navigate", (details) => {
     if (!sameOrigin(details.url, origin)) details.preventDefault();
   });
@@ -173,9 +196,59 @@ function createErrorWindow(reason, detail) {
   return showOnReady(win);
 }
 
-function showErrorInWindow(reason, detail) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.loadURL(errorPage(reason, detail));
+// Close, Quit and Restart all need the same decision while the Hook can still
+// save. Keep startup error windows (which have no preload) out of this path.
+function requestQuit(install) {
+  if (quitting || quitRequest) return;
+  const win = editorWindow;
+  if (!win || win.isDestroyed()) { if (install) install(); else app.quit(); return; }
+  const id = ++quitId;
+  const fallback = () => {
+    if (quitRequest?.id !== id) return;
+    clearTimeout(quitRequest.timer);
+    const choice = dialog.showMessageBoxSync({
+      type: "warning", message: "Phren isn't responding. Quit anyway?",
+      detail: "Unsaved changes will be lost.",
+      buttons: ["Cancel", "Quit anyway"], defaultId: 0, cancelId: 0,
+    });
+    finishQuit(id, choice === 1);
+    if (choice === 1 && !win.isDestroyed()) win.destroy();
+  };
+  quitRequest = { id, install, fallback, timer: setTimeout(fallback, 5000) };
+  try { win.webContents.send("phren:quit-request", id, Date.now() + 5000); }
+  catch { fallback(); }
+}
+
+function finishQuit(id, answer) {
+  const request = quitRequest;
+  if (!request || request.id !== id) return;
+  clearTimeout(request.timer);
+  if (answer === "error") { request.fallback(); return; }
+  if (answer === "pending") {
+    // The renderer answered. Bring a hidden window forward for its question
+    // and allow time for the owner's decision and remote writes.
+    showWindow();
+    request.timer = setTimeout(request.fallback, 190_000);
+    return;
+  }
+  quitRequest = null;
+  if (answer !== true) return;
+  quitting = true;
+  if (!request.install) { app.quit(); return; }
+
+  // quitAndInstall can report an error without ever asking Electron to quit.
+  // Keep this authorization valid only while the approved window is frozen.
+  const win = editorWindow;
+  const failed = () => {
+    if (editorWindow !== win || quitId !== id || !quitting) return;
+    clearTimeout(restartTimer);
+    quitting = false;
+    win.setEnabled(true);
+  };
+  win.setEnabled(false);
+  restartTimer = setTimeout(failed, 30_000);
+  try { request.install(failed); }
+  catch { failed(); }
 }
 
 function findNode() {
@@ -273,8 +346,12 @@ function spawnDaemon(nodePath) {
       daemonExited = true;
       if (!settled) {
         fail(new Error(`The daemon exited before it was ready (code ${code ?? "unknown"})`));
-      } else if (!quitting) {
-        showErrorInWindow("The daemon stopped.", daemonStderr);
+      } else if (!quitting && editorWindow && !editorWindow.isDestroyed()) {
+        // Keep the live page and its editor buffers available for copying.
+        void dialog.showMessageBox(editorWindow, {
+          type: "error", message: "The daemon stopped.",
+          detail: "Copy any unsaved changes before restarting Phren.",
+        });
       }
     });
   });
@@ -304,13 +381,21 @@ function killDaemon() {
 function buildMenu() {
   const template = [];
   if (process.platform === "darwin") template.push({ role: "appMenu" });
-  template.push({ role: "editMenu" }, { role: "viewMenu" }, { role: "windowMenu" });
+  // Electron's viewMenu also installs Reload and Force Reload accelerators.
+  template.push({ role: "editMenu" }, { label: "View", submenu: [
+    { role: "toggleDevTools" }, { type: "separator" },
+    { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" },
+    { type: "separator" }, { role: "togglefullscreen" },
+  ] }, { role: "windowMenu" });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 function registerIpc() {
   const fromMainWindow = (event) =>
     mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents;
+  ipcMain.on("phren:quit-reply", (event, id, answer) => {
+    if (fromMainWindow(event)) finishQuit(id, answer);
+  });
   ipcMain.on("phren:badge", (event, n) => {
     if (!fromMainWindow(event) || !Number.isInteger(n) || n < 0 || n > 999) return;
     app.setBadgeCount(n);
@@ -487,6 +572,7 @@ async function start(starting) {
     createWindow(url);
     startUpdates({
       app, dialog, shell,
+      requestRestart: requestQuit,
       parentWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
       // The titlebar's update chip; false (no window) falls back to a dialog.
       showInUi: (state) => {
@@ -520,11 +606,18 @@ if (!app.requestSingleInstanceLock()) {
   starting.catch(() => {}); // start() reports it
   app.on("second-instance", showWindow);
   app.on("window-all-closed", () => app.quit());
-  app.on("will-quit", () => globalShortcut.unregisterAll());
+  app.on("will-quit", () => {
+    globalShortcut.unregisterAll();
+    if (!editorWindow) killDaemon(); // quit during startup, before a window existed
+  });
   app.on("activate", showWindow);
-  app.on("before-quit", () => {
+  app.on("before-quit", (event) => {
+    if (!quitting && editorWindow && !editorWindow.isDestroyed()) {
+      event.preventDefault();
+      requestQuit();
+      return;
+    }
     quitting = true;
-    killDaemon();
   });
   app.whenReady().then(() => {
     buildMenu();
