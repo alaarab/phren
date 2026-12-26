@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as scheduleFormat from "./schedule-format.js";
+import { HandOffQueue } from "./hand-off-queue.js";
 import {
   Scheduler,
   STARTUP_BLOCK_WINDOW_MS,
@@ -33,7 +35,7 @@ import {
 } from "./schedules.js";
 import type { SchedulePush } from "./push.js";
 import { continueSession, headlessEnv, type ContinueEnv, type ScheduleDeliver } from "./schedule-launch.js";
-import type { Json, Target } from "./protocol.js";
+import { BridgeError, type Json, type Target } from "./protocol.js";
 
 const originalTimezone = process.env.TZ;
 const temporary: string[] = [];
@@ -89,6 +91,30 @@ async function waitForBlockNotified(scheduler: Scheduler): Promise<void> {
   }
   throw new Error("The blocked-at-startup push result was not recorded.");
 }
+
+it("keeps a launched worker reserved and follows it after the running write fails once", async () => {
+  const item = schedule({ notify: ["failure"] }), fixture = await storeFixture(item);
+  let finish!: (result: ScheduleRunOutcome) => void;
+  const completion = new Promise<ScheduleRunOutcome>(resolve => { finish = resolve; });
+  const launch = vi.fn(async () => ({ launch: { mode: "headless" as const, jobDir: fixture.project }, completion }));
+  const scheduler = new Scheduler({ store: fixture.store, runsFile: fixture.runs, computer: "desk", now: () => new Date(), launch });
+  const persist = scheduleFormat.writeScheduleRuns;
+  const write = vi.spyOn(scheduleFormat, "writeScheduleRuns")
+    .mockImplementationOnce(persist)
+    .mockRejectedValueOnce(Object.assign(new Error("history unavailable"), { code: "EIO" }));
+  try {
+    const [run] = await scheduler.launchNow("demo", item.id);
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(run.status).toBe("running");
+    expect((await scheduler.history())[0]).toMatchObject({ status: "running", launch: { jobDir: fixture.project } });
+    await expect(scheduler.launchNow("demo", item.id)).rejects.toMatchObject({ status: 409 });
+    expect(launch).toHaveBeenCalledOnce();
+  } finally {
+    write.mockRestore();
+    finish({ status: "finished" });
+  }
+  expect(await waitForStatus(scheduler, "finished")).toMatchObject({ launch: { jobDir: fixture.project } });
+});
 
 const promptLines = [
   "\x1b[?25lAllow external CLAUDE.md file imports?",
@@ -1034,6 +1060,36 @@ describe("a schedule that continues its session", () => {
     await scheduler.tick();
     return { scheduler, deliveries, fresh, closed, looks: () => look };
   }
+
+  it("withdraws an expired reuse prompt before a later queue sweep can send it", async () => {
+    const item = schedule({ session: "reuse" }), fixture = await storeFixture(item);
+    let now = Date.now(), ready = false, delivered = 0;
+    const idle = { ...pane("idle"), terminal_id: "terminal" };
+    const queue = new HandOffQueue({ root: path.join(fixture.store, "queue"), now: () => now, validate: async () => idle,
+      send: async (_target, _text, _id, typing) => {
+        await typing();
+        if (!ready) throw new BridgeError(409, "Not ready", { herdrCode: "agent_not_ready" });
+        delivered++;
+        return { delivered: true };
+      } });
+    const panes = async () => [idle], transcriptStamp = async () => ({ size: 10, mtimeMs: 1 });
+    const result = await continueSession({ schedule: item, project: "demo", cwd: fixture.project, projectDir: fixture.project, runId: "test1234" },
+      [earlier.launch], (target, text, deliveryId) => queue.enqueue({ target, text, deliveryId }), new AbortController().signal, {
+        panes, transcriptStamp, handOffs: queue,
+        watch: (server, target, signal, startup) => watchHerdrRun(server, target, signal, startup, {
+          panes, transcriptStamp, now: () => now, pause: async () => {
+            now += 65_000;
+            if (now > startup.startedAt + 200_000) throw new Error("Watcher timed out.");
+            await queue.tick();
+          },
+        }),
+      });
+    expect(await result?.completion).toMatchObject({ status: "failed", reason: expect.stringContaining("never took") });
+    ready = true;
+    now += 3600_000;
+    await queue.tick();
+    expect(delivered).toBe(0);
+  });
 
   it("types the next firing into the live idle session and follows that turn to its end", async () => {
     // Herdr still shows the old turn's idle right after the send, then the new turn working, then idle again.

@@ -12,7 +12,7 @@ import { getProjectDirs } from "../shared.js";
 import {
   computerMatches, isQuietReply, latestScheduleBatch, nextRun, quietPrompt, replyHeadline, readScheduleDocument, readScheduleRuns, reusableLaunches, runningStatuses, scheduleNotifications, scheduleSessionRoute,
   readScheduleDocumentSync, withScheduleLock, writeScheduleDocumentSync, writeScheduleRuns,
-  type Schedule, type ScheduleLaunchRecord, type ScheduleLauncher, type ScheduleNotify, type ScheduleRun, type ScheduleRunOutcome, type SchedulePushSender, type ScheduleStatus,
+  type Schedule, type ScheduleLaunchRecord, type ScheduleLauncher, type ScheduleLaunchResult, type ScheduleNotify, type ScheduleRun, type ScheduleRunOutcome, type SchedulePushSender, type ScheduleStatus,
 } from "./schedule-format.js";
 
 export * from "./schedule-format.js";
@@ -24,7 +24,9 @@ interface PreparedSchedule {
   children: { project: string; projectDir: string; cwd: string; reuse?: ScheduleLaunchRecord[]; run: ScheduleRun }[];
   decisions?: ScheduleRun[];
 }
-type ReceivedScheduleEvent = ScheduleEvent & { duplicate: boolean; receivedAt: string };
+/** A read that can work a moment later, unlike a file with a mistake in it. */
+const RETRYABLE_READS = new Set(["EIO", "EMFILE", "ENFILE", "EBUSY", "EAGAIN", "EINTR", "ETIMEDOUT"]);
+type ReceivedScheduleEvent = ScheduleEvent & { duplicate: boolean; receivedAt: string; schedule: Schedule };
 
 export class Scheduler {
   private readonly now: () => Date;
@@ -137,7 +139,24 @@ export class Scheduler {
   ingestEvent(body: unknown): Promise<{ ok: true; duplicate: boolean; runs: ScheduleRun[] }> {
     const receivedAt = this.now().toISOString(), event = parseScheduleEvent(body);
     const work = this.eventSerial.catch(() => undefined).then(async () => {
+      // A project that cannot be read right now might contain another match. Don't
+      // consume the delivery id until it answers. One with a broken file is left out,
+      // or a single typo would keep every event from every project.
+      const read = async <T>(directory: string, load: () => T | Promise<T>): Promise<T | undefined> => {
+        try { return await load(); }
+        catch (error) {
+          if (RETRYABLE_READS.has(String((error as NodeJS.ErrnoException).code))) throw new BridgeError(503, "Could not read schedules. Try again.");
+          this.log(`[schedule] Left out ${path.basename(directory)}: ${String(error)}`);
+          return undefined;
+        }
+      };
+      const matches = (schedule: Schedule) => schedule.every === "event" && schedule.event === event.event && this.owns(schedule);
+      const directories: string[] = [];
+      for (const directory of this.projectDirectories()) {
+        if ((await read(directory, () => readScheduleDocument(directory)))?.schedules.some(matches)) directories.push(directory);
+      }
       this.approvals.initialize();
+      const definitions: { project: string; schedules: Schedule[] }[] = [];
       const duplicate = await this.exclusive(async () => {
         const file = `${this.runsFile}.deliveries.json`;
         let ids: string[];
@@ -150,18 +169,21 @@ export class Scheduler {
           ids = [];
         }
         const key = createHash("sha256").update(event.deliveryId).digest("hex");
+        // Recheck the matching projects after the scan, before recording the
+        // delivery. Preparation uses these definitions without another read.
+        for (const directory of directories) {
+          const document = await read(directory, () => readScheduleDocumentSync(directory));
+          if (document) definitions.push({ project: path.basename(directory), schedules: document.schedules.filter(matches) });
+        }
         if (ids.includes(key)) return true;
         await atomicInPrivateDir(file, JSON.stringify([...ids, key].slice(-1000)) + "\n");
         return false;
       });
       const runs: ScheduleRun[] = [], launches: PreparedSchedule[] = [];
       const failures: { run: ScheduleRun; schedule: Schedule }[] = [];
-      for (const directory of this.projectDirectories()) {
-        let schedules: Schedule[];
-        try { schedules = (await readScheduleDocument(directory)).schedules; } catch { continue; }
+      for (const { project, schedules } of definitions) {
         for (const schedule of schedules) {
-          if (schedule.every !== "event" || schedule.event !== event.event || !this.owns(schedule)) continue;
-          const project = path.basename(directory), received = { ...event, duplicate, receivedAt };
+          const received = { ...event, duplicate, receivedAt, schedule };
           let prepared: PreparedSchedule | undefined;
           try { prepared = await this.prepareRun(project, schedule.id, false, undefined, received); }
           catch (error) {
@@ -230,8 +252,7 @@ export class Scheduler {
     return this.exclusive(async () => {
       const projectDir = this.projectDirectory(projectName), project = path.basename(projectDir);
       const runs = await readScheduleRuns(this.runsFile);
-      const file = readScheduleDocumentSync(projectDir);
-      const stored = file.schedules.find(item => item.id === id);
+      const stored = event?.schedule ?? readScheduleDocumentSync(projectDir).schedules.find(item => item.id === id);
       if (!stored) throw new BridgeError(404, `Schedule "${id}" was not found in ${project}.`);
       let schedule: Schedule = stored;
       if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== schedule.updatedAt) {
@@ -241,8 +262,6 @@ export class Scheduler {
       const matching = runs.filter(run => (run.scheduleProject ?? run.project) === project && run.scheduleId === id);
       let eventFields: Record<string, string> | undefined;
       if (event) {
-        // Recheck the current definition after ingestion's snapshot.
-        if (schedule.every !== "event" || schedule.event !== event.event) return undefined;
         const rendered = scheduleEventPrompt(schedule, event);
         eventFields = rendered.fields;
         const lastAccepted = matching.filter(run => run.outcome === "accepted").at(-1);
@@ -324,29 +343,42 @@ export class Scheduler {
     if (prepared.decisions) return prepared.decisions;
     // Independent attempts: one target's startup failure never cancels siblings.
     return Promise.all(prepared.children.map(async child => {
+      let launched: ScheduleLaunchResult;
       try {
-        const launched = await this.launch({ schedule: prepared.schedule, project: child.project, projectDir: child.projectDir,
+        launched = await this.launch({ schedule: prepared.schedule, project: child.project, projectDir: child.projectDir,
           cwd: child.cwd, runId: child.run.id, ...(child.reuse ? { reuse: child.reuse } : {}),
           blockedStartup: promptText => this.recordBlockedStartup(child.run.id, prepared.schedule, promptText) });
-        // A busy reused session keeps its turn; this firing is recorded and nothing is sent.
-        if (launched.skipped) {
-          return await this.updateRun(child.run.id, { status: "skipped", finishedAt: this.now().toISOString(), reason: launched.skipped, launch: launched.launch });
-        }
-        const running = await this.updateRun(child.run.id, { status: "running", launch: launched.launch });
-        const notified = this.notifyRun(running, prepared.schedule, "scheduleStarted");
-        if (launched.completion) void launched.completion.then(async result => {
-          await this.finishRun(child.run.id, prepared.schedule, result.status, result.reason, notified, result.reply);
-        }).catch(async error => {
-          await this.finishRun(child.run.id, prepared.schedule, "failed",
-            error instanceof Error ? error.message : "The scheduled agent failed.", notified);
-        }).catch(error => this.log(`[schedule] Could not finish run ${child.run.id}: ${String(error)}`));
-        await notified;
-        return running;
       } catch (error) {
         const reason = error instanceof Error ? error.message : "The scheduled agent could not start.";
         return this.finishRun(child.run.id, prepared.schedule, "failed", reason);
       }
+      if (launched.skipped) {
+        return this.updateRun(child.run.id, { status: "skipped", finishedAt: this.now().toISOString(), reason: launched.skipped, launch: launched.launch });
+      }
+      // Observe even an immediate exit while the running record is being retried.
+      const completion = launched.completion?.catch((error): ScheduleRunOutcome => ({
+        status: "failed", reason: error instanceof Error ? error.message : "The scheduled agent failed.",
+      }));
+      const running = await this.recordRunning(child.run, launched.launch);
+      const notified = this.notifyRun(running, prepared.schedule, "scheduleStarted");
+      if (completion) void completion.then(result =>
+        this.finishRun(child.run.id, prepared.schedule, result.status, result.reason, notified, result.reply, launched.launch)
+      ).catch(error => this.log(`[schedule] Could not finish run ${child.run.id}: ${String(error)}`));
+      await notified;
+      return running;
     }));
+  }
+
+  private async recordRunning(run: ScheduleRun, launch: ScheduleLaunchRecord): Promise<ScheduleRun> {
+    const patch = { status: "running" as const, launch };
+    for (const delay of [0, 50, 200]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      try { return await this.updateRun(run.id, patch); }
+      catch (error) { this.log(`[schedule] Could not record running worker ${run.id}: ${String(error)}`); }
+    }
+    // The durable "launched" reservation still prevents overlap. Completion
+    // writes the launch details again even if every running write failed.
+    return { ...run, ...patch };
   }
 
   private async updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun> {
@@ -360,11 +392,11 @@ export class Scheduler {
   }
 
   private async finishRun(id: string, schedule: Schedule, status: ScheduleRunOutcome["status"], reason?: string,
-    previousNotification?: Promise<unknown>, reply?: string): Promise<ScheduleRun> {
+    previousNotification?: Promise<unknown>, reply?: string, launch?: ScheduleLaunchRecord): Promise<ScheduleRun> {
     // A quiet schedule that found nothing stays quiet; one that found something says what in its notification.
     const quiet = schedule.quiet && status === "finished" && isQuietReply(reply);
     const headline = schedule.quiet && status === "finished" && reply && !quiet ? replyHeadline(reply) : undefined;
-    const run = await this.updateRun(id, { status, finishedAt: this.now().toISOString(), ...(reason ? { reason } : {}), ...(quiet ? { quiet: true } : {}) });
+    const run = await this.updateRun(id, { status, ...(launch ? { launch } : {}), finishedAt: this.now().toISOString(), ...(reason ? { reason } : {}), ...(quiet ? { quiet: true } : {}) });
     await previousNotification;
     if (quiet || run.blockedStartupPrompt && run.blockNotified) return run;
     await this.notifyRun(run, schedule, status === "failed" ? "scheduleFailed" : "scheduleFinished", headline);

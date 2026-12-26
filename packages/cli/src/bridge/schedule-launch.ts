@@ -15,6 +15,7 @@ import { defaultPhrenPath } from "../shared.js";
 import type { Schedule, ScheduleLauncher, ScheduleLaunchContext, ScheduleLaunchRecord, ScheduleLaunchResult, ScheduleRun, ScheduleRunOutcome } from "./schedule-format.js";
 import { realTranscriptStamp, watchHerdrRun } from "./schedule-watch.js";
 import { claudeTeachAutoModeDialog } from "./pane-status.js";
+import type { HandOffQueue } from "./hand-off-queue.js";
 
 /** Starting a scheduled run: in a Herdr pane when a server is live, otherwise
  * as a headless job under the fan-out root. */
@@ -25,11 +26,12 @@ type HerdrLauncher = (server: string, data: Json) => Promise<Json>;
 /** Types a prompt into a live session: the Hook's hand-off queue. */
 export type ScheduleDeliver = (target: Target, text: string, deliveryId: string) => Promise<Json>;
 
-export function createScheduleLauncher(launchHerdr: HerdrLauncher, store = defaultPhrenPath(), deliver?: ScheduleDeliver): ScheduleLauncher {
+export function createScheduleLauncher(launchHerdr: HerdrLauncher, store = defaultPhrenPath(), deliver?: ScheduleDeliver,
+  handOffs?: Pick<HandOffQueue, "withdraw">): ScheduleLauncher {
   const abort = new AbortController(), children = new Set<ChildProcess>();
   const launcher: ScheduleLauncher = async context => {
     if (context.reuse && deliver) {
-      const continued = await continueSession(context, context.reuse, deliver, abort.signal);
+      const continued = await continueSession(context, context.reuse, deliver, abort.signal, { handOffs });
       if (continued) return continued;
     }
     const live = await servers();
@@ -42,6 +44,7 @@ export function createScheduleLauncher(launchHerdr: HerdrLauncher, store = defau
 }
 
 export interface ContinueEnv {
+  handOffs?: Pick<HandOffQueue, "withdraw">;
   panes?: (server: string) => Promise<Json[]>;
   transcriptStamp?: typeof realTranscriptStamp;
   watch?: typeof watchHerdrRun;
@@ -108,10 +111,11 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
     if (!sessionId) continue;
     if (source === "claude" && !await dismissAutoModeDialog(server, paneId, env)) continue;
     const transcript = await (env.transcriptStamp ?? realTranscriptStamp)(source, sessionId).catch(() => undefined);
+    const target: Target = { server, workspace: workspaceId, tab: tabId, pane: paneId, source, session: sessionId };
+    const deliveryId = `schedule-${context.runId.replaceAll("-", "")}`;
     let result: Json;
     try {
-      result = await deliver({ server, workspace: workspaceId, tab: tabId, pane: paneId, source, session: sessionId },
-        context.schedule.prompt, `schedule-${context.runId.replaceAll("-", "")}`);
+      result = await deliver(target, context.schedule.prompt, deliveryId);
     } catch (error) {
       // The pane or its conversation went away between the look and the send.
       if (error instanceof BridgeError && (error.status === 404 || error.status === 409)) continue;
@@ -125,9 +129,14 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
     const session = typeof object(result.target).session === "string" ? String(object(result.target).session) : sessionId;
     const close = env.close ?? closeFinishedPane;
     for (const other of live) if (other !== item && finishedPane(other.pane)) await close(String(other.record.server), other.pane).catch(() => undefined);
-    return { launch: recordOf(item, session),
-      completion: (env.watch ?? watchHerdrRun)(server, { workspaceId, tabId, paneId }, signal,
-        { source, startedAt: Date.now(), sessionId: session, continued: { transcript } }) };
+    const completion = (env.watch ?? watchHerdrRun)(server, { workspaceId, tabId, paneId }, signal,
+      { source, startedAt: Date.now(), sessionId: session, continued: { transcript } });
+    return { launch: recordOf(item, session), completion: completion.then(async outcome => {
+      if (result.queued === true && outcome.status === "failed") {
+        await env.handOffs?.withdraw(deliveryId, target, outcome.reason ?? "The scheduled run failed.");
+      }
+      return outcome;
+    }) };
   }
   return undefined;
 }

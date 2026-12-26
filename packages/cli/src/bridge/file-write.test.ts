@@ -6,12 +6,13 @@ import { fileVersion } from "./file-range.js";
 import { writeRepoFile } from "./file-write.js";
 
 // Lets a test hold the final rename open, so two saves overlap at the swap.
-const slowRename = vi.hoisted(() => ({ ms: 0 }));
+const slowRename = vi.hoisted(() => ({ ms: 0, replacement: "" }));
 vi.mock("node:fs/promises", async original => {
   const actual = await original<typeof import("node:fs/promises")>();
   return { ...actual, rename: async (...args: Parameters<typeof actual.rename>) => {
     if (slowRename.ms) await new Promise(resolve => setTimeout(resolve, slowRename.ms));
-    return actual.rename(...args);
+    await actual.rename(...args);
+    if (slowRename.replacement) await actual.rename(slowRename.replacement, args[1]);
   } };
 });
 
@@ -31,6 +32,17 @@ describe("writeRepoFile", () => {
     // Windows has no POSIX mode bits to keep.
     if (process.platform !== "win32") expect((await stat(path.join(root, "src/a.ts"))).mode & 0o777).toBe(0o755);
     expect(saved).toMatchObject({ path: "src/a.ts", size: 4, created: false, version: await versionOf("src/a.ts") });
+  });
+
+  it("rejects a replacement immediately after rename instead of returning its version", async () => {
+    const first = await writeRepoFile(root, "src/a.ts", "old");
+    const replacement = path.join(root, "other");
+    await writeFile(replacement, "external");
+    slowRename.replacement = replacement;
+    try {
+      expect(await code(writeRepoFile(root, "src/a.ts", "mine", first.version))).toBe("409:file-changed");
+      expect(await readFile(path.join(root, "src/a.ts"), "utf8")).toBe("external");
+    } finally { slowRename.replacement = ""; }
   });
 
   it("refuses a stale version and leaves the file alone", async () => {

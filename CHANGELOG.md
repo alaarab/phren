@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Saving a file in the editor reports a conflict when another program replaced the file at the same moment, instead of overwriting it with the next save.
+- A store file sent with damaged content is refused and the old file stays.
+- A scheduled run that is reported as failed is also taken out of the queue, so it cannot start hours later, and a worker that did start is followed even if its status could not be written.
+- An event waits for a retry when schedules cannot be read at that moment. A project with a broken schedule file no longer matters for the others.
+- Reading many store files either gives all of them or an error, never a part. A video from the phone is checked for its full size before its parts are deleted.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

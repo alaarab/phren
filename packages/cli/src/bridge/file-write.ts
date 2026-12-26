@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, open, realpath, rename, rm } from "node:fs/promises";
+import { lstat, open, realpath, rename, rm, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileVersion, MAX_FILE_RANGE } from "./file-range.js";
 import { isGitDirName } from "./git-dir-name.js";
@@ -65,6 +65,15 @@ async function writeRepoFileNow(root: string, requested: string, content: string
   if (existing?.isSymbolicLink()) throw new BridgeError(403, "Symbolic links cannot be written through.");
   if (existing && !existing.isFile()) throw new BridgeError(400, "Only regular files can be saved.");
 
+  async function savedFile(handle: FileHandle, created: boolean) {
+    const written = await handle.stat();
+    const saved = await lstat(file).catch(() => undefined);
+    if (!saved?.isFile() || fileVersion(saved) !== fileVersion(written)) {
+      throw new BridgeError(409, "The file changed while saving.", { code: "file-changed" });
+    }
+    return { path: requested, version: fileVersion(written), size: written.size, created };
+  }
+
   if (expectedVersion === undefined) {
     if (existing) throw new BridgeError(409, "A file with that name already exists.", { code: "file-exists" });
     // Exclusive create: a file that appears in between is never overwritten.
@@ -72,26 +81,28 @@ async function writeRepoFileNow(root: string, requested: string, content: string
       if (error.code === "EEXIST") throw new BridgeError(409, "A file with that name already exists.", { code: "file-exists" });
       throw error;
     });
-    try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
-    const created = await lstat(file);
-    return { path: requested, version: fileVersion(created), size: created.size, created: true };
+    try {
+      await handle.writeFile(bytes);
+      await handle.sync();
+      return await savedFile(handle, true);
+    } finally { await handle.close(); }
   }
 
   if (!existing) throw new BridgeError(409, "The file is gone. It changed since you opened it.", { code: "file-changed" });
   if (fileVersion(existing) !== expectedVersion) throw new BridgeError(409, "The file changed since you opened it.", { code: "file-changed" });
   const temporary = path.join(directory, `.${parts[parts.length - 1]}.phren-${randomBytes(6).toString("hex")}.tmp`);
+  const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, existing.mode & 0o777);
   try {
-    const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, existing.mode & 0o777);
-    try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
+    await handle.writeFile(bytes);
+    await handle.sync();
     // Recheck right before the swap so a write that landed meanwhile is not lost.
     const current = await lstat(file).catch(() => undefined);
     if (!current || current.isSymbolicLink() || fileVersion(current) !== expectedVersion) {
       throw new BridgeError(409, "The file changed since you opened it.", { code: "file-changed" });
     }
     await rename(temporary, file);
+    return await savedFile(handle, false);
   } finally {
-    await rm(temporary, { force: true });
+    try { await handle.close(); } finally { await rm(temporary, { force: true }); }
   }
-  const saved = await lstat(file);
-  return { path: requested, version: fileVersion(saved), size: saved.size, created: false };
 }

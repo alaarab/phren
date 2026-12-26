@@ -1,9 +1,14 @@
 import { mkdtemp, mkdir, open, readdir, readFile, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "./protocol.js";
 import { listUploads, PART_BYTES, saveUpload, saveUploadPart, UPLOAD_STORAGE_CAP } from "./uploads.js";
+
+vi.mock("node:fs/promises", async original => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, open: vi.fn(fs.open) };
+});
 
 const upload = "0b7c1e52-3f4a-4c2d-9e8f-1a2b3c4d5e6f";
 let home: string, previous: string | undefined;
@@ -31,6 +36,40 @@ const send = (parts: Buffer[], index: number, overrides: Partial<Parameters<type
 const status = (promise: Promise<unknown>) => promise.then(() => 200, (error: unknown) => error instanceof BridgeError ? error.status : 500);
 
 describe("video uploads in parts", () => {
+  it("finishes a short write before publishing the video and replaying its path", async () => {
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const parts = [Buffer.from("one complete video")];
+    let short = false;
+    vi.mocked(open).mockImplementationOnce(async (...args) => {
+      const handle = await fs.open(...args);
+      const write = handle.write.bind(handle);
+      return Object.assign(handle, { write: async (data: Buffer) => {
+        handle.write = write;
+        short = true;
+        return write(data.subarray(0, 3));
+      } });
+    });
+    const done = await send(parts, 0) as { path: string };
+    expect(short).toBe(true);
+    expect(await readFile(done.path)).toEqual(parts[0]);
+    expect(await send(parts, 0)).toEqual(done);
+    expect(await readFile(done.path)).toEqual(parts[0]);
+  });
+
+  it("keeps the parts for retry when the assembled size is wrong", async () => {
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const parts = [Buffer.from("one complete video")];
+    vi.mocked(open).mockImplementationOnce(async (...args) => {
+      const handle = await fs.open(...args);
+      return Object.assign(handle, { write: async (data: Buffer) => ({ bytesWritten: data.length, buffer: data }) });
+    });
+    await expect(send(parts, 0)).rejects.toThrow();
+    expect(await listUploads("session")).toEqual([]);
+    expect(await readFile(path.join(home, "uploads", "session", ".parts", upload, "0"))).toEqual(parts[0]);
+    const done = await send(parts, 0) as { path: string };
+    expect(await readFile(done.path)).toEqual(parts[0]);
+  });
+
   it("assembles parts sent out of order, in index order, and removes the parts", async () => {
     const parts = video(2 * PART_BYTES + 1234);
     expect(await send(parts, 2)).toEqual({ ok: true, received: 1 });
