@@ -5,6 +5,8 @@
  * `phren:` prefixes are used for HTML comment metadata.
  */
 
+import { FINDING_TAGS } from "../phren-core.js";
+
 // ---------------------------------------------------------------------------
 // Prefix pattern (shared across all metadata types)
 // ---------------------------------------------------------------------------
@@ -248,9 +250,16 @@ export function normalizeFindingText(raw: string): string {
     .toLowerCase();
 }
 
-/** Normalized finding text without a leading type tag ("[pattern] "). */
+const TYPE_TAG = new RegExp(`^\\[(?:${FINDING_TAGS.join("|")})\\]\\s*`, "i");
+
+/** Keep other bracketed labels, such as [prod], as part of the finding. */
 export function withoutTypeTag(text: string): string {
-  return text.replace(/^\[[a-z-]+\]\s*/i, "");
+  return text.replace(TYPE_TAG, "");
+}
+
+export function sameFindingText(left: string, right: string): boolean {
+  const expected = withoutTypeTag(normalizeFindingText(right));
+  return !!expected && withoutTypeTag(normalizeFindingText(left)) === expected;
 }
 
 // ---------------------------------------------------------------------------

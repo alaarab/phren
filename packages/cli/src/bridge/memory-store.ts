@@ -7,6 +7,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { withFileLock } from "../governance/locks.js";
+import { EXCLUDE_STORE_LOCKS } from "../sync/git-state.js";
 import { isGitDirName } from "./git-dir-name.js";
 import { BridgeError, bridgeRoot, type Json } from "./protocol.js";
 
@@ -89,7 +90,7 @@ export function storeHead(store: string, indexFile = path.join(bridgeRoot(), "st
       const head = await git(store, ["rev-parse", "--verify", "--quiet", "HEAD"]).catch(() => "");
       await git(store, head.trim() ? ["read-tree", "HEAD"] : ["read-tree", "--empty"], env);
     }
-    await git(store, ["add", "--all", "--", ".", ":(exclude,glob,icase)*/tasks.md"], env);
+    await git(store, ["add", "--all", "--", ".", EXCLUDE_STORE_LOCKS, ":(exclude,glob,icase)*/tasks.md"], env);
     const sha = (await git(store, ["write-tree"], env)).trim();
     const repositoryIdentity = await storeRepositoryIdentity(store);
     return { sha, ...(repositoryIdentity ? { repositoryIdentity } : {}) };

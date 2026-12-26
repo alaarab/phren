@@ -1,4 +1,5 @@
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
+import { EXCLUDE_STORE_LOCKS } from "../sync/git-state.js";
 import { migrateInstalledModules, } from "../modules/runtime.js";
 import { initializeModules } from "../modules/config.js";
 import { skillEnabled } from "../modules/provision.js";
@@ -247,7 +248,7 @@ function hasGitRemote(phrenPath: string): boolean {
 async function createGithubStore(phrenPath: string, username: string, repo: string): Promise<boolean> {
   const git = (args: string[]) => execFileSync("git", ["-C", phrenPath, ...args], { stdio: ["ignore", "pipe", "pipe"], env: nonInteractiveGitEnv() });
   try {
-    git(["add", "-A"]);
+    git(["add", "-A", "--", ".", EXCLUDE_STORE_LOCKS]);
     try { git(["commit", "-q", "-m", "Initial phren setup"]); } catch { /* nothing new to commit */ }
     log(`\nCreating private repo ${username}/${repo} and pushing your memory…`);
     execFileSync("gh", ["repo", "create", `${username}/${repo}`, "--private", `--source=${phrenPath}`, "--remote=origin", "--push"],

@@ -10,6 +10,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.
+- Pruning refuses an impossible retention time instead of deleting by it: `retentionDays=-1` removed every finding. It takes 30 to 3650 whole days, checked on every way to set it and again before the first deletion. A smaller number set by hand in the policy file now stops pruning until it is corrected.
+- Consolidating leaves a file alone when it holds findings written as headings, which it used to drop.
+- Moving old findings to the archive no longer removes one that only looks archived: a similar line in a reference document of yours, or a finding that mentions "consolidated:".
+- Sync no longer overwrites a note or finding saved while it was merging, and leaves a conflict open when it cannot read one side of it instead of taking that side as deleted.
+- A dream leaves a finding alone that was edited while the dream ran, and moves a truth of several lines as a whole.
+- Editing or rejecting a review entry acts on its own finding only, not on another with similar or the same words. Approving one saves the finding again if it was pruned meanwhile.
+- Two first entries of a day in a team journal, and one written while the journal is processed, are all kept.
+- Removing a note by its ID never removes another note that mentions that ID.
+- A note that says the opposite of a saved finding is saved when you promote it. A note is only marked promoted when its words are saved.
+- Changing two access settings at the same moment keeps both changes.
+- A job waiting in `phren heavy` or `phren fanout run` follows a changed `budget.yaml` at its next check. It kept the limits it started waiting with.
+- Finishing an old merge in a team store never commits other files that were staged there.
+- Pruning a team project follows that store's retention time, and the profile this computer uses.
+- Lock files that phren left behind after a crash are cleaned up and never synced to other computers.
 
 ## [0.4.12] - 2026-12-25
 

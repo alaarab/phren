@@ -75,7 +75,8 @@ maxLoadPerCore: 1.5 # one-minute load per core ceiling
 ```
 
 `PHREN_FANOUT_WORKERS`, `PHREN_HEAVY_SLOTS`, `PHREN_MIN_FREE_GB` and
-`PHREN_MAX_LOAD_PER_CORE` override the file.
+`PHREN_MAX_LOAD_PER_CORE` override the file. A waiting job reads the file again at
+every check, so a change also reaches jobs already in the queue.
 
 `phren fanout run` takes a slot in the computer-wide `workers` pool before it
 starts a worker. With every slot busy, or while another worker runs and memory

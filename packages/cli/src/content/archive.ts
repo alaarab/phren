@@ -6,12 +6,10 @@ import { debugLog, runtimeFile, phrenOk, phrenErr, PhrenError, appendAuditLog, t
 import { isValidProjectName, errorMessage } from "../utils.js";
 import { storeAwareProjectPath } from "../store-routing.js";
 import { withFileLock } from "../governance/locks.js";
-import { walkDirectory } from "../shared/data-utils.js";
 import { appendArchivedEntriesToTopicDoc, classifyTopicForText, readProjectTopics, topicReferencePath } from "../project-topics.js";
-import { isCitationLine, isArchiveStart, isArchiveEnd, stripComments } from "./metadata.js";
+import { isCitationLine, isArchiveStart, isArchiveEnd } from "./metadata.js";
 import { logger } from "../logger.js";
 import { FINDINGS_FILENAME } from "../filenames.js";
-import { isInactiveFindingLine } from "../finding/lifecycle.js";
 
 /**
  * Count active (non-archived) finding entries in FINDINGS.md content.
@@ -76,36 +74,33 @@ function parseActiveEntries(content: string): ParsedEntry[] {
   return entries;
 }
 
-/**
- * Check whether a bullet already exists in a reference file (already archived).
- */
-/** An archived copy stands in for a finding only while both are live, or both retired: a retracted copy is not recalled. */
-function archiveKey(bullet: string): string {
-  const text = stripComments(bullet).replace(/^-\s+/, "").trim().toLowerCase();
-  return text && `${isInactiveFindingLine(bullet) ? "retired" : "active"} ${text}`;
+// Only a complete copy can replace a finding, including its ID, annotations and citation.
+function archiveKey(bullet: string, citation?: string): string {
+  return `${bullet.trimEnd()}\n${citation?.trim() ?? ""}`;
 }
 
-/** Build a Set of archive keys from all .md files in referenceDir. */
+/** Only archived sections of files searched by locateFinding, including .older.md. */
 function buildArchivedBulletSet(referenceDir: string): Set<string> {
   const bulletSet = new Set<string>();
+  const topicsDir = path.join(referenceDir, "topics");
+  if (!fs.existsSync(topicsDir)) return bulletSet;
   try {
-    for (const filePath of walkDirectory(referenceDir)) {
-      const content = fs.readFileSync(filePath, "utf8");
-      for (const line of content.split("\n")) {
-        if (!line.startsWith("- ")) continue;
-        const key = archiveKey(line);
-        if (key) bulletSet.add(key);
+    for (const file of fs.readdirSync(topicsDir, { withFileTypes: true })) {
+      if (!file.isFile() || !file.name.endsWith(".md")) continue;
+      const lines = fs.readFileSync(path.join(topicsDir, file.name), "utf8").split(/\r?\n/);
+      let archived = false;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.startsWith("#")) archived = /^## Archived \d{4}-\d{2}-\d{2}$/.test(line);
+        if (!archived || !line.startsWith("- ")) continue;
+        const next = lines[i + 1] ?? "";
+        bulletSet.add(archiveKey(line, isCitationLine(next) ? next : undefined));
       }
     }
   } catch (err: unknown) {
     logger.debug("archive", `buildArchivedBulletSet: ${errorMessage(err)}`);
   }
   return bulletSet;
-}
-
-function isAlreadyArchived(archivedSet: Set<string>, bullet: string): boolean {
-  const key = archiveKey(bullet);
-  return key !== "" && archivedSet.has(key);
 }
 
 /**
@@ -172,7 +167,7 @@ export function autoArchiveToReference(
   const archivedSet = buildArchivedBulletSet(referenceDir);
   const actuallyArchived: ParsedEntry[] = [];
   for (const entry of toArchive) {
-    if (isAlreadyArchived(archivedSet, entry.bullet)) {
+    if (archivedSet.has(archiveKey(entry.bullet, entry.citation))) {
       debugLog(`auto_archive: skipping already-archived entry: "${entry.bullet.slice(0, 60)}"`);
       continue;
     }
@@ -242,7 +237,7 @@ export function autoArchiveToReference(
 
   // Write consolidation marker
   const marker = `<!-- consolidated: ${today} -->`;
-  const markerIdx = cleaned.findIndex(l => l.includes("consolidated:"));
+  const markerIdx = cleaned.findIndex(line => /^\s*<!--\s*consolidated:\s*\d{4}-\d{2}-\d{2}\s*-->\s*$/.test(line));
   if (markerIdx >= 0) {
     cleaned[markerIdx] = marker;
   } else {
