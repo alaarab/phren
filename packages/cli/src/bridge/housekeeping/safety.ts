@@ -146,11 +146,21 @@ export async function inUseBlockers(dir: string, sources: InUseSources): Promise
   return blockers;
 }
 
-async function submoduleBlockers(dir: string): Promise<Blocker[]> {
+async function submoduleBlockers(dir: string, gitDir: string): Promise<Blocker[]> {
   const blockers: Blocker[] = [];
   const output = await housekeepingGit(dir, "submodule", "status", "--recursive");
   for (const line of output.split("\n")) {
-    if (!line.trim() || line[0] === "-") continue; // uninitialized: nothing checked out to lose
+    if (!line.trim()) continue;
+    if (line[0] === "-") {
+      // Deinit leaves history in modules, possibly under a custom name. Only
+      // an absent store proves there is no retained repository to lose.
+      const stored = await lstat(path.join(gitDir, "modules")).catch(error => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (stored) throw new Error("Could not verify a deinitialized submodule.");
+      continue;
+    }
     const rest = /^[ +U]/.test(line) ? line.slice(1) : line;
     const space = rest.indexOf(" ");
     if (space < 0) throw new Error("Could not read the submodule path.");
@@ -252,7 +262,7 @@ async function inspectRepository(dir: string, target: CheckoutTarget, checkSubmo
     });
     let unpushed = 0, lastCommitAt: string | undefined;
     const refs = hasHead ? ["HEAD"] : [];
-    if (target === "repository") refs.push("--branches");
+    if (target === "repository") refs.push("--branches", "--tags");
     if (refs.length) {
       const count = (await housekeepingGit(abs, "rev-list", "--count", ...refs, "--not", "--remotes")).trim();
       if (!/^\d+$/.test(count)) throw new Error("Could not count local commits.");
@@ -274,7 +284,7 @@ async function inspectRepository(dir: string, target: CheckoutTarget, checkSubmo
         blockers.push({ code: "in-progress-operation", detail: `${marker} is present: an operation is in progress` });
       }
     }
-    if (checkSubmodules) blockers.push(...await submoduleBlockers(abs));
+    if (checkSubmodules) blockers.push(...await submoduleBlockers(abs, gitDir));
     const mainPath = worktrees[0] && !worktrees[0].bare ? await canonical(worktrees[0].path) : undefined;
     facts = { commonDir, main: isMain, ...(self?.branch ? { branch: self.branch } : {}), ...(mainPath ? { repo: mainPath } : {}),
       dirty: tracked, untracked, unpushed, stashes: stashes.length, inProgress, locked: self?.locked !== undefined, ...(lastCommitAt ? { lastCommitAt } : {}) };
@@ -371,8 +381,9 @@ export function protectedRoots(home = homedir()): string[] {
 const MAX_WALKED = 2_000_000;
 const WALK_BUDGET_MS = 60_000;
 /** Why `dir` may not be deleted for the Git checkouts in it, at any depth: each must pass the checkout rules, and a
- * bare repository or a folder that cannot be read keeps it. Submodules are judged with their checkout. */
-export async function checkoutsInside(dir: string, sources: InUseSources, ownClones: string[] = []): Promise<Blocker[]> {
+ * bare repository or a folder that cannot be read keeps it. A retired managed clone
+ * must itself be a main checkout. Its worker has already been stopped. */
+export async function checkoutsInside(dir: string, sources: InUseSources | "managed-clone", ownClones: string[] = []): Promise<Blocker[]> {
   if (ownClones.includes("*")) return [];
   let walked = 0;
   const deadline = performance.now() + WALK_BUDGET_MS;
@@ -381,9 +392,15 @@ export async function checkoutsInside(dir: string, sources: InUseSources, ownClo
     const entries = await readdir(folder, { withFileTypes: true });
     if ((walked += entries.length) > MAX_WALKED) throw new Error("too many files to look through");
     const git = entries.find(entry => entry.name === ".git");
+    const cloneRoot = sources === "managed-clone" && folder === dir;
+    if (cloneRoot && !git?.isDirectory()) throw new Error("Missing clone repository.");
     if (git) {
       const submodule = git.isFile() && /[\\/]\.git[\\/](?:.*[\\/])?modules[\\/]/.test(await readFile(path.join(folder, ".git"), "utf8"));
-      const blockers = submodule ? [] : await checkoutBlockers(folder, git.isDirectory() ? "repository" : "worktree", sources);
+      const kind = git.isDirectory() ? "repository" : "worktree";
+      const result = submodule ? undefined : sources === "managed-clone"
+        ? await inspectGitCheckout(folder, kind) : await inspectCheckout(folder, kind, sources);
+      const blockers = result?.blockers ?? [];
+      if (cloneRoot && !result?.facts?.main && !blockers.length) throw new Error("Could not verify the clone repository.");
       if (blockers.length) return blockers.map(blocker => ({ ...blocker, detail: `${path.relative(path.dirname(dir), folder)}: ${blocker.detail}` }));
     } else if (["HEAD", "objects", "refs"].every(name => entries.some(entry => entry.name === name))) {
       return [{ code: "inspection-failed", detail: `${path.relative(path.dirname(dir), folder)}: a bare repository` }];
@@ -396,7 +413,9 @@ export async function checkoutsInside(dir: string, sources: InUseSources, ownClo
     return [];
   };
   try {
-    const blockers = (await lstat(dir)).isDirectory() ? await visit(dir) : [];
+    const directory = (await lstat(dir)).isDirectory();
+    if (!directory && sources === "managed-clone") throw new Error("Missing clone folder.");
+    const blockers = directory ? await visit(dir) : [];
     if (performance.now() >= deadline) throw new Error("Checkout scan timed out.");
     return blockers;
   }
@@ -512,7 +531,16 @@ export async function deletionDecision(target: string, context: DeletionContext)
   if (path.basename(abs) === "node_modules" && info.isDirectory()) {
     if (!await exists(path.join(parent, "package.json")) || !await exists(path.join(parent, ".git")))
       return { allowed: false, reason: "Phren only clears node_modules at the top of a checkout." };
-    return await inUse(parent) ?? await heldWork() ?? { allowed: true, rule: "node-modules" };
+    const held = await inUse(parent) ?? await heldWork();
+    if (held) return held;
+    try {
+      const changes = await housekeepingGit(parent, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none", "--", "node_modules");
+      if (changes) return { allowed: false, reason: PLAIN["uncommitted-changes"],
+        blockers: [{ code: "uncommitted-changes", detail: "Tracked dependencies have changed." }] };
+    } catch {
+      return { allowed: false, reason: PLAIN["inspection-failed"] };
+    }
+    return { allowed: true, rule: "node-modules" };
   }
 
   const cache = await cacheDecision(target, context);

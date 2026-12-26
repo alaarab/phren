@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
 import { execProbe } from "./probe-processes.js";
-import { chmod, lstat, mkdir, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { countGit } from "./metrics.js";
 import { gitRoot } from "./projects.js";
-import { inspectGitCheckout } from "./housekeeping/safety.js";
+import { checkoutsInside } from "./housekeeping/safety.js";
+import { tryFileLock } from "../governance/locks.js";
+import { logger } from "../logger.js";
 import { EMPTY_TREE } from "./launch-worktree.js";
 import { credentialFreeRemote, keyedExplicitEnv, removeAgentTokenFile } from "./git-credential.js";
 import { detectHost } from "./git-hosts.js";
@@ -157,6 +159,47 @@ export async function createDispatchClone(checkout: string, request: { branch: s
   };
 }
 
+const entryAt = (file: string) => lstat(file).catch(error => {
+  if (error.code !== "ENOENT") throw error;
+  return undefined;
+});
+
+/** A stable sibling lets a later pass resume after a crash. Never inspect one
+ * path and then recursively remove whatever has since appeared at that path. */
+async function retireClone(candidate: string): Promise<void> {
+  const root = await canonicalManagedRoot();
+  if (await realpath(path.dirname(candidate)) !== root) return;
+  const clone = path.join(root, path.basename(candidate));
+  if (path.dirname(clone) !== root) return;
+  const recovery = path.join(root, `.${path.basename(clone)}.recovery`);
+  if (!await entryAt(clone) && !await entryAt(recovery)) return;
+  const release = tryFileLock(recovery);
+  if (!release) return;
+  const report = () => logger.warn("dispatch", `Clone kept at ${recovery}. Check ${clone} before restoring it.`);
+  try {
+    const previous = await entryAt(recovery);
+    if (!previous) {
+      if (!(await entryAt(clone))?.isDirectory()) return;
+      await rename(clone, recovery);
+    } else if (!previous.isDirectory()) { report(); return; }
+    try {
+      const before = await lstat(recovery);
+      if (!before.isDirectory() || !(await lstat(path.join(recovery, ".git"))).isDirectory()) return;
+      const token = path.join(recovery, ".git", "phren-agent-token");
+      await removeAgentTokenFile(token);
+      if (await entryAt(clone) || (await checkoutsInside(recovery, "managed-clone")).length) return;
+      const after = await lstat(recovery);
+      if (after.dev !== before.dev || after.ino !== before.ino || await entryAt(clone)) return;
+      await rm(recovery, { recursive: true, force: false });
+    } finally {
+      if (await entryAt(recovery)) {
+        if (await entryAt(clone)) report();
+        else await rename(recovery, clone).catch(report);
+      }
+    }
+  } finally { release(); }
+}
+
 /** Remove secrets even when a fresh inspection keeps the clone for recovery. */
 export async function removeDispatchClone(paths: Partial<DispatchClonePaths> | undefined): Promise<void> {
   if (!paths) return;
@@ -164,20 +207,9 @@ export async function removeDispatchClone(paths: Partial<DispatchClonePaths> | u
     if (!candidate) return;
     try { await removeOne(await assertManagedClonePath(candidate)); } catch { /* outside the managed root: never touch it */ }
   };
-  const clone = paths.cloneDir;
-  if (clone) await remove(clone, async canonical => {
-    // A return's cached status can predate an edit. Close, retries and startup
-    // reconciliation all come through here, including after the pane is gone.
-    const before = await lstat(clone);
-    if (!before.isDirectory()) return;
-    const { facts, blockers } = await inspectGitCheckout(canonical, "repository");
-    if (!facts?.main || blockers.length) return;
-    const current = await lstat(clone);
-    if (current.dev !== before.dev || current.ino !== before.ino) return;
-    await rm(canonical, { recursive: true, force: true });
-  });
+  if (paths.cloneDir) await retireClone(paths.cloneDir).catch(() => { /* leave it for the next pass */ });
   await remove(paths.gitConfigFile, canonical => unlink(canonical));
-  await remove(paths.agentTokenFile, canonical => removeAgentTokenFile(canonical));
+  if (!paths.cloneDir) await remove(paths.agentTokenFile, canonical => removeAgentTokenFile(canonical));
   await remove(paths.workerFile, canonical => unlink(canonical));
 }
 

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -17,10 +17,16 @@ import { handOff } from "./hand-off.js";
 import { HandOffQueue } from "./hand-off-queue.js";
 import { readFinalTurn } from "./schedule-watch.js";
 import { recentUncommitted } from "./worker-unfinished.js";
-import { dispatchClonePaths } from "./dispatch-clone.js";
+import { dispatchClonePaths, removeDispatchClone } from "./dispatch-clone.js";
+import * as safety from "./housekeeping/safety.js";
+import { freshHousekeepingSession } from "./housekeeping/session.js";
+import { paneCloseAction } from "./housekeeping/inventory.js";
+import * as processes from "./process-tree.js";
+import * as transcripts from "./transcripts.js";
+import { logger } from "../logger.js";
 import { git } from "./projects.js";
 import { setWorkerProcessScan } from "./worker-identity.js";
-import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
+import { setTerminalProvider, terminalProvider, type TerminalProvider } from "./terminal.js";
 import { stripTerminal } from "../terminal-text.js";
 import { ownerInboxSources, remoteSource } from "./owner-inbox-sources.js";
 import type { AgentHooks } from "./agent-hooks.js";
@@ -579,7 +585,7 @@ describe("finished worker lifecycle", () => {
     vi.mocked(recentUncommitted).mockResolvedValue(0);
     expect(await closeFinishedWorker({ target, dispatch, turn: value.returned!.turn })).toEqual({ ok: true, closed: true });
   });
-  it("keeps a keyed clone edited after the clean return was cached, through acknowledgment and later cleanup", async () => {
+  it.each(["tracked edit", "ignored nested repository"])("keeps a keyed clone after a cached clean return, through acknowledgment and later cleanup: %s", async change => {
     const paths = dispatchClonePaths(dispatch);
     await mkdir(paths.cloneDir, { recursive: true });
     await git(paths.cloneDir, "init", "-q", "-b", "main");
@@ -599,8 +605,22 @@ describe("finished worker lifecycle", () => {
     expect(value.returned).toMatchObject({ state: "done", read: false });
     expect(vi.mocked(recentUncommitted).mock.lastCall?.[0]).toBe(paths.cloneDir);
     await save(value);
-    await writeFile(file, "owner edit\n");
-    expect(await actual.uncommittedFiles(paths.cloneDir)).toBe(1);
+    let work = file;
+    if (change === "tracked edit") {
+      await writeFile(file, "owner edit\n");
+      expect(await actual.uncommittedFiles(paths.cloneDir)).toBe(1);
+    } else {
+      await mkdir(path.join(paths.cloneDir, ".git", "info"), { recursive: true });
+      await writeFile(path.join(paths.cloneDir, ".git", "info", "exclude"), "node_modules/\n");
+      const lib = path.join(paths.cloneDir, "node_modules", "lib");
+      await mkdir(lib, { recursive: true });
+      await git(lib, "init", "-q", "-b", "main");
+      work = path.join(lib, "work.txt");
+      await writeFile(work, "owner edit\n");
+      await git(lib, "add", "work.txt");
+      await git(lib, "-c", "user.name=Sample", "-c", "user.email=sample@example.com", "commit", "-qm", "private");
+      expect(await git(paths.cloneDir, "status", "--porcelain")).toBe("");
+    }
     expect((await observeWorker()).unfinished).toBeUndefined();
     const returns = new DispatchReturns({ peers: async () => [], isLocal: () => true,
       close: current => closeFinishedWorker({ target, dispatch, turn: current.closePending!.turn }) });
@@ -609,10 +629,48 @@ describe("finished worker lifecycle", () => {
       expect(await returns.acknowledgeOne(dispatch, value.returned!.at)).toMatchObject({ acknowledged: true });
       expect(closePane).toHaveBeenCalledExactlyOnceWith(target.server, target.pane);
       await expect(stat(paths.agentTokenFile)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(await readFile(file, "utf8")).toBe("owner edit\n");
+      expect(await readFile(work, "utf8")).toBe("owner edit\n");
       await returns.cleanup();
-      expect(await readFile(file, "utf8")).toBe("owner edit\n");
+      expect(await readFile(work, "utf8")).toBe("owner edit\n");
+      if (change === "ignored nested repository") expect(await git(path.dirname(work), "show", "HEAD:work.txt")).toBe("owner edit\n");
     } finally { setWorkerProcessScan(undefined); }
+  });
+  it("inspects a hidden sibling and keeps both folders if the original path is reused", async () => {
+    const paths = dispatchClonePaths(dispatch);
+    const recovery = path.join(path.dirname(paths.cloneDir), `.${dispatch}.recovery`);
+    await mkdir(paths.cloneDir, { recursive: true });
+    await git(paths.cloneDir, "init", "-q");
+    await writeFile(path.join(paths.cloneDir, "draft"), "original");
+    const inspect = safety.checkoutsInside;
+    const scan = vi.spyOn(safety, "checkoutsInside").mockImplementationOnce(async (...args) => {
+      await mkdir(paths.cloneDir);
+      await writeFile(path.join(paths.cloneDir, "draft"), "replacement");
+      return inspect(...args);
+    });
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {});
+    try {
+      await removeDispatchClone(paths);
+      const actual = await realpath(recovery);
+      expect(scan.mock.calls[0]?.[0]).toBe(actual);
+      expect(warn).toHaveBeenCalledWith("dispatch", expect.stringContaining(actual));
+      await removeDispatchClone(paths);
+      expect(await readFile(path.join(recovery, "draft"), "utf8")).toBe("original");
+      expect(await readFile(path.join(paths.cloneDir, "draft"), "utf8")).toBe("replacement");
+    } finally { scan.mockRestore(); warn.mockRestore(); }
+  });
+  it.each(["clean", "dirty", "unreadable"])("resumes a %s clone left between rename and inspection", async state => {
+    const paths = dispatchClonePaths(dispatch);
+    const recovery = path.join(path.dirname(paths.cloneDir), `.${dispatch}.recovery`);
+    await mkdir(paths.cloneDir, { recursive: true });
+    await git(paths.cloneDir, "init", "-q");
+    if (state === "dirty") await writeFile(path.join(paths.cloneDir, "draft"), "keep");
+    if (state === "unreadable") await writeFile(path.join(paths.cloneDir, ".git", "config"), "[broken");
+    await rename(paths.cloneDir, recovery);
+    await removeDispatchClone(paths);
+    await expect(stat(recovery)).rejects.toMatchObject({ code: "ENOENT" });
+    if (state === "clean") await expect(stat(paths.cloneDir)).rejects.toMatchObject({ code: "ENOENT" });
+    else if (state === "dirty") expect(await readFile(path.join(paths.cloneDir, "draft"), "utf8")).toBe("keep");
+    else expect(await readFile(path.join(paths.cloneDir, ".git", "config"), "utf8")).toBe("[broken");
   });
   it("removes the clone and token on the Hook that launched the worker", async () => {
     const value = receipt(); observe(value, (await workerStates({ targets: [target] })).workers[0], Date.now()); await save(value);
@@ -655,6 +713,20 @@ describe("remote Codex pane lifecycle", () => {
     readScreen.mockResolvedValue("› Ask Codex to do anything");
     vi.mocked(readFinalTurn).mockResolvedValue({ completed: true, completedAt: Date.now() + 1,
       lastAssistant: "Close requested successfully. The pane will close when this turn ends." });
+  });
+  it("approves a recovered Codex completion only while the original prompt is current", async () => {
+    const table = vi.spyOn(processes, "processTable").mockResolvedValue(new Map([[42, { parent: 1, command: "codex", start: "before" }]]));
+    const foreground = vi.spyOn(terminalProvider(), "processes").mockResolvedValue({ foregroundPids: [42] });
+    // The sample conversation has no rollout file to look for children in.
+    const children = vi.spyOn(transcripts, "childAgentTree").mockResolvedValue([]);
+    try {
+      const row = await freshHousekeepingSession(target.server, target.pane);
+      expect(row?.status).toBe("done");
+      expect(paneCloseAction(row!, []).allowed).toBe(true);
+      expect(await row!.guard!.verifyTurn()).toBe(true);
+      await noteTurn(target.server, target.pane, { event: "UserPromptSubmit", terminal: "term1", source: "codex", session: target.session, dispatch });
+      expect(await row!.guard!.verifyTurn()).toBe(false);
+    } finally { table.mockRestore(); foreground.mockRestore(); children.mockRestore(); }
   });
   it("closes a recovered task_complete over the peer link after delivery, preserving the unread return", async () => {
     await save({ ...receipt(), harness: "codex", target: codex, origin: { ...origin, agent: "claude", terminal: "lead" } });

@@ -86,8 +86,8 @@ import { copyClaudeConversation, SessionMover, transcriptTail } from "./session-
 import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import { paneAccount, paneAccountKey } from "./pane-accounts.js";
 import { readTurn } from "./turn-records.js";
-import { codexPromptReady, codexQueueReady, codexScreen, paneRecord, recordTitle, resolveEffectiveStatus, takesHandOff, takesPrompt } from "./session-activity.js";
-import { effectivePaneEvidence } from "./session-evidence.js";
+import { codexPromptReady, codexQueueReady, codexScreen, paneRecord, recordTitle, takesHandOff, takesPrompt } from "./session-activity.js";
+import { freshHousekeepingSession } from "./housekeeping/session.js";
 import { readLaunchBrief } from "./launch-brief.js";
 import { conductorPane, readRoleState } from "./conductor-role.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
@@ -296,26 +296,16 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
         const current = await sharedSnapshot(name, 4000);
         return sessionRowsFromOverview(await readWorkspaces(name, current, false, undefined, "cached"), Date.now(), objects(current.panes));
       }))).flat(),
-      freshSession: async (server, id) => {
-        const current = await snapshot(server);
-        const pane = objects(current.panes).find(p => p.pane_id === id);
-        if (!pane || typeof pane.terminal_id !== "string" || typeof pane.agent !== "string") return;
-        const session = await paneIdentity(server, pane, true);
-        const target = targetSchema.parse({ server, workspace: pane.workspace_id, tab: pane.tab_id, pane: id, source: pane.agent, session });
-        const evidence = await effectivePaneEvidence(server, pane, target.session, agentHooks, codexQuestions);
-        const conductor = await conductorPane(server, current);
-        const live = await validateTarget(target, false, true);
-        if (live.terminal_id !== pane.terminal_id || evidence.childrenPending) return;
-        const status = ["idle", "done"].includes(String(live.agent_status)) ? resolveEffectiveStatus(evidence) : String(live.agent_status);
-        return { pane: { target }, agent: target.source, session: target.session, terminal: pane.terminal_id, status,
-          role: conductor?.pane_id === id ? "conductor" : undefined };
-      },
+      freshSession: (server, id) => freshHousekeepingSession(server, id, agentHooks, codexQuestions),
       dispatches: async () => (await dispatchStatus()).flatMap(receipt => receipt.target ? [{ id: receipt.id, server: receipt.target.server, pane: receipt.target.pane,
         ...(receipt.returned ? { returned: { read: receipt.returned.read } } : {}), ...(receipt.closedAt ? { closedAt: receipt.closedAt } : {}) }] : []),
       ...(process.platform === "darwin" ? { simulators: () => listSimulators(), xcodebuildRunning } : {}),
       docker: dockerUsage,
     },
-    closePane: (server, pane) => terminalProvider().closePane(server, pane),
+    closePane: (server, pane, live) => {
+      if (!live.guard) throw new BridgeError(409, "Could not verify the session.");
+      return terminalProvider().closePane(server, pane, live.guard);
+    },
     // The Processes list: the live process table, the panes that started each process, and the conductor, which is never ended there.
     processSources: { rows: processTable, owners: paneOwners,
       conductors: async () => new Set((await Promise.all((await recentServers()).map(async server => {

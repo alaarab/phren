@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, stat, symlink, utimes, writeFile } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Housekeeper, HousekeepingStore } from "./housekeeper.js";
 import { type InventoryOptions, parseDockerSize, scanInventory, type SessionRow, sessionRowsFromOverview } from "./inventory.js";
 import { viewSchema } from "./report.js";
@@ -166,6 +166,18 @@ describe("handling inventory rows", () => {
     expect(action.allowed).toBe(true);
     expect((await housekeeper.approve([action.id], "phone")).results).toMatchObject([{ status: "refused" }]);
     expect(closed).toEqual([]);
+  });
+
+  it("passes the freshly verified session through to the terminal close", async () => {
+    const row = { pane: { target: { server: "default", pane: "p1" } }, agent: "claude", session: "s", terminal: "term", status: "idle" };
+    const closePane = vi.fn(async () => {});
+    const housekeeper = await keeper({ home: await temp(), platform: "linux", roots: [], tmpRoots: [], rules: [],
+      processes: async () => [], panes: async () => [], dispatches: async () => [], sessions: async () => [row] }, { closePane });
+    await housekeeper.run("manual");
+    await housekeeper.scan();
+    const action = (await housekeeper.view(false, true))!.inventory!.sessions[0].action;
+    expect((await housekeeper.approve([action.id], "phone")).results).toMatchObject([{ status: "done" }]);
+    expect(closePane).toHaveBeenCalledExactlyOnceWith("default", "p1", row);
   });
 
   it("approves rows by action id, re-checks each live, and drops what it handled", async () => {

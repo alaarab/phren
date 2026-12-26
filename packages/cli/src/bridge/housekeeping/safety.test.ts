@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -225,6 +225,30 @@ describe("cache allowlist", () => {
     expect(await git(job, "rev-parse", "main")).toBe(commit);
   });
 
+  it("keeps a detached commit reachable only through a local tag", async () => {
+    const { job, git, context } = await buildJob();
+    await git(job, "switch", "-q", "--detach");
+    await git(job, "commit", "--allow-empty", "-qm", "local snapshot");
+    const commit = await git(job, "rev-parse", "HEAD");
+    await git(job, "tag", "snapshot");
+    await git(job, "switch", "-q", "main");
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "unpushed-commits" }] } });
+    expect(await git(job, "rev-parse", "snapshot")).toBe(commit);
+  });
+
+  it("keeps edits to vendored files tracked by the parent of node_modules", async () => {
+    const { job, git, context } = await buildJob();
+    const modules = path.join(job, "node_modules"), file = path.join(modules, "vendored.js");
+    await mkdir(modules);
+    await writeFile(path.join(job, "package.json"), "{}");
+    await writeFile(file, "original\n");
+    await git(job, "add", "-f", "package.json", "node_modules/vendored.js");
+    await git(job, "commit", "-qm", "vendor dependency");
+    await writeFile(file, "local edit\n");
+    expect(await removeApprovedPath(modules, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "uncommitted-changes" }] } });
+    expect(await readFile(file, "utf8")).toBe("local edit\n");
+  });
+
   it.each(["branch", "stash"])("keeps a clean pinned submodule's private %s", async kind => {
     const { job, git, remote, context } = await buildJob();
     await git(job, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-b", "main", remote, "lib");
@@ -246,6 +270,10 @@ describe("cache allowlist", () => {
     expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false,
       decision: { blockers: [{ code: kind === "branch" ? "unpushed-submodule" : "stash" }] } });
     expect(await git(sub, "rev-parse", ref)).toBe(commit);
+    await git(job, "submodule", "deinit", "--", "lib");
+    expect(await git(job, "submodule", "status")).toMatch(/^-/);
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false, decision: { reason: "git-checkout" } });
+    expect(await git(job, "--git-dir=.git/modules/lib", "rev-parse", ref)).toBe(commit);
   });
 
   it("keeps a cache entry a process is using, and removes it once free", async () => {

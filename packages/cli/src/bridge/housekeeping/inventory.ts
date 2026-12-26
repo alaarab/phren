@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { execProbe as exec } from "../probe-processes.js";
 import type { ActionKind, Area, PaneLink } from "./report.js";
+import type { PaneCloseGuard } from "../terminal.js";
 import {
   type BoundPane, cacheRules, deletionDecision, housekeepingGit, inside, inspectCheckout, type InUseSources, type LiveProcess, paneCloseBlock,
   type PaneDispatch, parseWorktreeList, pathKey, plainReason, protectedRoots, tmpRoots,
@@ -53,6 +54,7 @@ export interface Inventory {
 export interface SessionRow {
   pane: PaneLink; agent?: string; title?: string; project?: string; status?: string; role?: string; idleSeconds?: number; cwd?: string; dispatch?: string;
   session?: string; terminal?: string;
+  guard?: PaneCloseGuard;
 }
 
 export interface InventoryOptions {

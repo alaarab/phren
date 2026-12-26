@@ -13,7 +13,7 @@ import {
   type ActionKind, type ApproveResult, type Area, type Badge, badgeOf, type InventoryView, buildReport, type Cleaned, healthOf, type HousekeepingView,
   type ItemDraft, type StoredItem, type StoredReport, type Trigger, viewOf,
 } from "./report.js";
-import { actionId, type Inventory, type InventoryOptions, type InventorySession, type InventorySpace, type InventoryWorktree, paneCloseAction, scanInventory } from "./inventory.js";
+import { actionId, type Inventory, type InventoryOptions, type InventorySession, type InventorySpace, type InventoryWorktree, paneCloseAction, scanInventory, type SessionRow } from "./inventory.js";
 import { endProcess, type InventoryProcess, listProcesses, type ProcessSources } from "./processes.js";
 
 import { cacheRules, type DeletionContext, type InUseSources, type PaneDispatch, plainReason, protectedRoots, removeApprovedPath, removeCacheEntry, removeWorktreeSafely } from "./safety.js";
@@ -174,7 +174,7 @@ export interface HousekeeperOptions extends InUseSources {
   /** Inventory sources beyond processes and panes (sessions, dispatches, simulators, docker, roots). */
   inventory?: Omit<InventoryOptions, "processes" | "panes">;
   /** Close a pane through the terminal provider. */
-  closePane?: (server: string, pane: string) => Promise<void>;
+  closePane?: (server: string, pane: string, live: SessionRow) => Promise<void>;
   /** Runs simctl and docker for approved actions; execFile by default. */
   command?: (file: string, args: string[]) => Promise<void>;
   /** The live process table and pane owners, for the Processes list and ending a hog (processes.ts). */
@@ -505,7 +505,7 @@ export class Housekeeper {
 interface ExecutorDeps {
   freshSession: NonNullable<InventoryOptions["freshSession"]>;
   dispatches: () => Promise<PaneDispatch[]>;
-  closePane?: (server: string, pane: string) => Promise<void>;
+  closePane?: HousekeeperOptions["closePane"];
   command: (file: string, args: string[]) => Promise<void>;
   xcodebuildRunning: () => Promise<boolean>;
   simulators?: InventoryOptions["simulators"];
@@ -545,15 +545,16 @@ const EXECUTORS: Partial<Record<ActionKind, Executor>> = {
     const check = async () => {
       const dispatches = await deps.dispatches();
       const live = await deps.freshSession(pane.server, pane.pane);
-      return live && paneCloseAction(live, dispatches);
+      return live && { live, action: paneCloseAction(live, dispatches) };
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 5_000); });
-    const action = await Promise.race([check().catch(() => undefined), timeout]).finally(() => clearTimeout(timer));
-    if (!action) return { status: "refused", reason: "Phren couldn't verify this session." };
+    const checked = await Promise.race([check().catch(() => undefined), timeout]).finally(() => clearTimeout(timer));
+    if (!checked) return { status: "refused", reason: "Phren couldn't verify this session." };
+    const { action, live } = checked;
     if (!action.allowed || action.id !== item.fingerprint)
       return { status: "refused", reason: action.reason ?? "The session changed. Scan again." };
-    await deps.closePane(pane.server, pane.pane);
+    await deps.closePane(pane.server, pane.pane, live);
     return { status: "done", freedBytes: 0 };
   },
   "end-process": async (item, _sources, deps) => {
