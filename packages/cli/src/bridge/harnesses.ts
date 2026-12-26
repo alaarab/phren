@@ -90,10 +90,10 @@ export function harnessInventoryWithin(ms: number, deps: HarnessDeps = {}): Prom
   return Promise.race([harnessInventory(deps).catch(() => undefined), late]).finally(() => clearTimeout(timer));
 }
 
-/** What the dispatch capacity answer says of an inventory that may not have been ready: a missing one is pending,
- * never an empty list, which reads as "nothing is installed here". */
-export const capacityHarnesses = (inventory: HarnessInventory | undefined): { harnesses: HarnessEntry[] } | { harnessesPending: true } =>
-  inventory ? { harnesses: inventory.harnesses } : { harnessesPending: true };
+/** What the dispatch capacity answer says of an inventory that may not have been ready: a missing one is
+ * pending. The empty list beside it is for Hooks up to 0.4.12, which would send `anywhere` work here without it. */
+export const capacityHarnesses = (inventory: HarnessInventory | undefined): { harnesses: HarnessEntry[]; harnessesPending?: true } =>
+  inventory ? { harnesses: inventory.harnesses } : { harnesses: [], harnessesPending: true };
 
 /** `PHREN_LAUNCH_CHECK=off`: no early launch refusal and no `harnesses` advertised to dispatch (tests, or a misreporting computer). */
 export function launchCheckOff(env: NodeJS.ProcessEnv = process.env): boolean {

@@ -867,7 +867,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             const caller = z.object({ name: z.string().max(253).optional(), hostKey: z.string().max(512).optional() })
               .parse({ name: url.searchParams.get("name") ?? undefined, hostKey: url.searchParams.get("hostKey") ?? undefined });
             const linksBack = caller.name || caller.hostKey ? { knowsCaller: (await listsCaller(caller)).knowsCaller } : {};
-            // Both bounded so a peer's capacity probe never waits on a cold `claude auth status` or usage read. A pending inventory says so: an empty list would read as "not installed".
+            // Both bounded so a peer's capacity probe never waits on a cold `claude auth status` or usage read. A pending inventory says so.
             // PHREN_LAUNCH_CHECK=off turns this Hook's availability checks off, including what it advertises to dispatch.
             // `usage` is the room left per Codex and Claude account, so `anywhere` can break a tie by it.
             const [inventory, limits, pressure] = await Promise.all([launchCheckOff() ? undefined : harnessInventoryWithin(2_500), within(2_500, accountUsage.limits(true)),

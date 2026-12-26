@@ -1391,11 +1391,15 @@ export class DispatchService {
         peer = toLocal ? peers.find(candidate => candidate.local) : peers.find(candidate => !candidate.local && candidate.name === peerName);
         if (!peer) throw new BridgeError(404, "Unknown computer. Add its verified connection to hooks.yaml.");
         let reported = await capacity(peer, caller);
-        // Its check keeps running after the first answer, so a second read usually has it. If not, its launch decides:
-        // that refuses only what is definitely missing.
+        // Its check keeps running after the first answer, so a second read usually has it. If not, its launch decides
+        // (it refuses only what is definitely missing), except for a named account: that computer's pools and
+        // sign-in could not be checked, and its launch takes a named account as given.
         if (reported.harnessesPending && !reported.outside) reported = await capacity(peer, caller);
         if (reported.outside) throw new BridgeError(409, `${peer.name} is not in this conductor's set. ${oneWayHint(peer.name)}`, { code: "outside_set" });
         remoteComputerID = reported.computerId;
+        if (reported.harnessesPending && data.account && (data.harness === "claude" || data.account !== "default")) {
+          throw new BridgeError(503, `${peer.name} is busy and has not said yet whether it can use ${data.harness} account ${data.account}; try again in a moment.`, { code: "harnesses_pending" });
+        }
         // A Hook that reports what it can run is believed. An older one that does not is left to answer the launch
         // itself, except for a non-default account: it would ignore `account` and launch under its default login.
         const reason = unusable(data, reported.harnesses, !reported.harnessesPending);

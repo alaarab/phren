@@ -147,7 +147,7 @@ export async function moveComputers(project: unknown, self: string, local: () =>
   localFacts.catch(() => undefined); // Still thrown below; not unhandled while the peers are listed.
   const { peers } = await optionalHookPeers();
   const publicFacts = (facts: MoveAvailability, remote = false) => ({ ...(facts.computerId ? { computerId: facts.computerId } : {}), hasCheckout: facts.hasCheckout,
-    ...(facts.usagePending ? { usagePending: true } : {}), ...(facts.usageError ? { usageError: facts.usageError } : {}),
+    ...(facts.harnessesPending ? { harnessesPending: true } : {}), ...(facts.usagePending ? { usagePending: true } : {}), ...(facts.usageError ? { usageError: facts.usageError } : {}),
     harnesses: facts.harnesses.map(listed => {
     // A peer's logins as checkMovePeer judges them, so the phone's pick is the one the move makes.
     const row = remote && name && listed.source === "claude" && listed.accounts ? { ...listed, accounts: checkedHere(listed.accounts, name, conductor) } : listed;

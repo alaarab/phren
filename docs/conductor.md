@@ -293,8 +293,9 @@ currently requires Herdr.
 
 Only computers with a usable requested harness qualify when the Hook checks
 launches. A busy computer may not have its list ready in time and answers
-`harnessesPending: true` instead of `harnesses`: `anywhere` passes it over, and a
-dispatch that names it asks once more, then lets the launch there decide. `phren heavy status --fleet` shows both pools as zero without usable
+`harnessesPending: true` with an empty `harnesses`: `anywhere` passes it over, and a
+dispatch that names it asks once more, then lets the launch there decide, or is
+refused when it names an account. `phren heavy status --fleet` shows both pools as zero without usable
 Codex, the harness used for remote fleet jobs. To disable workers on a NAS,
 set `workers: 0` in its local `$XDG_CONFIG_HOME/phren/budget.yaml`
 (default `~/.config/phren/budget.yaml`).

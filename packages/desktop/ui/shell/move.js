@@ -404,7 +404,7 @@ export async function openMoveSheet({ computer, child, to = {}, notice = "", sel
     for (const peer of state.peers) {
       const remote = !peer.self;
       const destinationComputer = remote ? peer.name : "";
-      const reason = !peer.online ? "Offline" : remote && child.role === "conductor" && !caps.moveConductorToComputer ? `Update ${computer}'s Hook to move the conductor` : !peer.hasCheckout ? "No checkout of this project" : "";
+      const reason = !peer.online ? "Offline" : remote && child.role === "conductor" && !caps.moveConductorToComputer ? `Update ${computer}'s Hook to move the conductor` : !peer.hasCheckout ? "No checkout of this project" : peer.harnessesPending ? "Busy, try again in a moment" : "";
       for (const harness of peer.harnesses ?? []) {
         if (harness.source === "claude") {
           for (const account of harness.accounts ?? []) {
