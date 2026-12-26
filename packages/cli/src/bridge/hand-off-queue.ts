@@ -113,6 +113,8 @@ export class HandOffQueue {
   private pending: Promise<unknown> = Promise.resolve();
   private root: string;
   private now: () => number;
+  /** The terminal each local sender of an unverified message had, until it is told. */
+  private readonly senderTerminals = new Map<string, string>();
   private lastPrune = -Infinity;
   private ticking?: Promise<void>;
   constructor(private options: QueueOptions) { this.root = options.root ?? path.join(bridgeRoot(), "hand-offs"); this.now = options.now ?? Date.now; }
@@ -401,7 +403,14 @@ export class HandOffQueue {
         await this.follow(row);
         if (this.stillHeld(row)) continue;
         if (row.state === "failed" && unverifiedReason(row.error)) {
-          if (this.now() - Date.parse(row.updatedAt) < UNVERIFIED_NOTICE_MS) continue;
+          if (this.now() - Date.parse(row.updatedAt) < UNVERIFIED_NOTICE_MS) {
+            // The sender may start another conversation meanwhile: its terminal is what the notice follows.
+            if (!row.originComputer && !this.senderTerminals.has(row.deliveryId)) {
+              const terminal = (await this.options.validate(row.origin).catch(() => undefined))?.terminal_id;
+              if (typeof terminal === "string") this.senderTerminals.set(row.deliveryId, terminal);
+            }
+            continue;
+          }
           await this.reached(row);
         }
         if (row.state === "delivered") { row.notified = true; await this.save(row); continue; }
@@ -415,12 +424,18 @@ export class HandOffQueue {
         // A notice is itself an idempotent queued hand-off, without an origin.
         const id = this.noticeId(row);
         if (!await this.read(id)) {
-          const pane = await this.options.validate(row.origin).catch(() => undefined);
+          let origin = row.origin, pane = await this.options.validate(origin).catch(() => undefined);
+          const terminal = this.senderTerminals.get(row.deliveryId);
+          if (!pane && terminal) {
+            const now = await this.options.current?.(origin).catch(() => undefined);
+            if (now?.terminal === terminal) { origin = { ...origin, session: now.session }; pane = await this.options.validate(origin).catch(() => undefined); }
+          }
           if (!pane || typeof pane.terminal_id !== "string") continue;
           const at = new Date(this.now()).toISOString();
-          await this.save({ deliveryId: id, target: row.origin, text, terminal: pane.terminal_id,
+          await this.save({ deliveryId: id, target: origin, text, terminal: pane.terminal_id,
             state: "queued", createdAt: at, updatedAt: at });
         }
+        this.senderTerminals.delete(row.deliveryId);
         row.notified = true; await this.save(row);
       }
       return remote;

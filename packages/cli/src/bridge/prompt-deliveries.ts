@@ -23,8 +23,8 @@ export const UNVERIFIED = {
 } as const;
 const unverifiedReasons: ReadonlySet<string> = new Set(Object.values(UNVERIFIED));
 export const unverifiedReason = (reason: string | undefined): boolean => reason !== undefined && unverifiedReasons.has(reason);
-/** Words this long are told apart from what else a turn says; shorter ones ("yes") could be anyone's. */
-const DISTINCT_WORDS = 40;
+/** A turn is taken apart into at most this many messages typed into one input box. */
+const JOINED_MAX_PARTS = 8;
 
 export type DeliveryOutcome = "delivered" | "pending";
 /** What a phone message is known to have become. `queued`: typed into the
@@ -152,6 +152,8 @@ export class PromptDeliveries {
   // A locally started Claude turn has no delivery record to claim its prompt id.
   private claudeTurns = new Map<string, { id: string; hash: string }>();
   private paneKey(target: Pick<Target, "server" | "pane" | "source">) { return [target.server, target.pane, target.source].join("|"); }
+  /** How long each typed message's words are, in memory only: with its hash, enough to find it inside a turn. */
+  private readonly lengths = new WeakMap<Record, number>();
   private static open(record: Record) { return record.state === "typed" || record.state === "queued"; }
   /** Open, or failed with its own hook's claim still waiting for its row (a late delivery). */
   private claimable(record: Record) {
@@ -301,6 +303,7 @@ export class PromptDeliveries {
     const record: Record = { ...(id ? { id } : {}), hash: promptHash(text), server: target.server, pane: target.pane, source: target.source,
       session: target.session, ...(sessionBound ? { sessionBound: true } : {}), ...(typeof terminal === "string" ? { terminal } : {}), state: "typed", at: this.now() };
     this.records.push(record);
+    this.lengths.set(record, promptKey(text).length);
     this.save();
     // Started before the caller types the message (a stat, against typing, then the agent's own write), so
     // the row it makes lands past the cursor; a row stamped after registration counts too (`rowIsOwn`).
@@ -397,24 +400,43 @@ export class PromptDeliveries {
     this.fail(id, target, reason);
     return record?.state === "delivered";
   }
-  /** Whether a Claude turn written since `id` was typed carries its words among others: two messages that met in the
-   * input box go out as one line ("…are done.approved"), which no hash of either matches. Short words count only
-   * when the rest of the turn is another message typed into this pane. With `whole`, a turn of just these words
-   * counts too, whichever of several identical messages claimed it: they did arrive. */
+  /** Whether a Claude turn written since `id` was typed is its words and other messages typed into this terminal: two
+   * that met in the input box go out as one line ("…are done.approved"), which no hash of either matches. What else
+   * the turn says must be those other messages exactly, so a quote of it never counts. With `whole`, a turn of just
+   * these words counts too, whichever of several identical messages claimed it: they did arrive. */
   async reached(id: string, target: Target, text: string, whole = false): Promise<boolean> {
     const record = this.find(id, target), words = promptKey(text);
     if (!record || record.state === "delivered") return !!record;
     if (record.source !== "claude" || !words) return false;
     await this.cursors.get(record);
-    const others = new Set(this.records.filter(other => other !== record && this.samePane(other, record)).map(other => other.hash));
-    const carries = (turn: string) => turn === words ? whole
-      : words.length >= DISTINCT_WORDS ? turn.includes(words)
-      : turn.startsWith(words) && others.has(promptHash(turn.slice(words.length))) || turn.endsWith(words) && others.has(promptHash(turn.slice(0, -words.length)));
+    // A message Claude gave back, unsent, is not in any later turn, whoever typed the same words there.
+    await this.refreshClaudeQueue(record);
     const turns = await claudeTurnsSince(record).catch(() => [] as string[]);
-    if (!turns.some(carries) || this.find(id, target) !== record) return false;
+    const others = this.records.filter(other => other !== record && this.samePane(other, record) && other.session === record.session
+      && other.terminal === record.terminal && (other.state !== "delivered" || (other.settledAt ?? other.at) >= record.at));
+    const carries = (turn: string) => {
+      if (turn === words) return whole;
+      for (let at = turn.indexOf(words), tries = 0; at >= 0 && tries < 8; at = turn.indexOf(words, at + 1), tries++) {
+        if (this.madeOf(turn.slice(0, at), others) && this.madeOf(turn.slice(at + words.length), others)) return true;
+      }
+      return false;
+    };
+    if (!turns.some(carries) || this.find(id, target) !== record || record.queueEnd === "returned") return false;
     // Its own hook can have settled it while the transcript was read.
     if (PromptDeliveries.open(record) || record.state === "failed") { record.joined = "part"; this.settle(record); this.save(); }
     return true;
+  }
+  /** Whether `rest` is nothing but these messages, one after another, each at most once. After a Hook restart only
+   * their hashes are left, which recognise a rest of one message. */
+  private madeOf(rest: string, messages: Record[], depth = 0): boolean {
+    const text = rest.trim();
+    if (!text) return true;
+    if (depth >= JOINED_MAX_PARTS) return false;
+    return messages.some(message => {
+      const length = this.lengths.get(message) ?? text.length;
+      return length <= text.length && promptHash(text.slice(0, length)) === message.hash
+        && this.madeOf(text.slice(length), messages.filter(other => other !== message), depth + 1);
+    });
   }
   /** The pane's Codex server moved to another thread (/new, /resume):
    * input still pending on the old one stays there, out of the pane's view.
@@ -1174,7 +1196,7 @@ async function claudeTurnsSince(record: { source: Provider; session: string; at:
         let row: Json;
         try { row = object(JSON.parse(line)); } catch { continue; }
         const stamp = Date.parse(String(row.timestamp ?? ""));
-        if (row.isSidechain === true || (Number.isFinite(stamp) ? stamp < record.at - ENTRY_SLACK_MS : record.cursor === undefined || at < record.cursor)) continue;
+        if (row.isSidechain === true || (stamp < record.at - ENTRY_SLACK_MS || !(stamp >= record.at || (record.cursor !== undefined && at >= record.cursor)))) continue;
         turns.push(...userTexts(row).map(promptKey));
       }
       return turns;

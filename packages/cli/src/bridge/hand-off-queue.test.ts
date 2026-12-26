@@ -342,6 +342,20 @@ describe("durable Hook hand-off queue", () => {
       there = false;
     }
   });
+  it("still tells a sender who started another conversation while the notice waited", async () => {
+    let now = Date.parse("2026-11-01T15:17:00.000Z"), session = target.session;
+    const next = "22222222-2222-4222-8222-222222222222", origin = { ...target, pane: "sender" };
+    validate.mockImplementation(async (where: Target) => {
+      if (where.pane === "sender" && where.session !== session) throw new BridgeError(409, "This pane's conversation changed. Reopen the chat.");
+      return pane;
+    });
+    const q = new HandOffQueue({ root, validate, send, now: () => now, delivery: () => ({ state: "failed" as const, reason: UNVERIFIED.inputBox }),
+      current: async () => ({ session, terminal: "term1" }) });
+    pane.agent_status = "idle";
+    await q.enqueue({ ...message(), origin }); await q.tick();
+    session = next; now += UNVERIFIED_NOTICE_MS; await q.tick(); await q.tick();
+    expect(send.mock.calls.slice(1).map(call => [call[0].session, call[1]])).toEqual([[next, expect.stringContaining("uncertain")]]);
+  });
   it("settles an uncertain hand-off by its typed message's outcome, and tells the sender only once there is one", async () => {
     // The agent's UserPromptSubmit came seconds after the send returned (2026-10-17: every hand-off read "uncertain").
     const states = new Map<string, "queued" | "delivered" | "failed">();

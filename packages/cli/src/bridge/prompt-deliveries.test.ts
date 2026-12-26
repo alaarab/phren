@@ -1473,6 +1473,36 @@ describe("messages Claude submits as one line", () => {
     expect(await deliveries.failUnlessTaken("older-0002", claudeTarget, UNVERIFIED.inputBox, first)).toBe(false);
   });
 
+  it("takes three messages in one line apart, but never a quote of one", async () => {
+    await transcript(["2026-11-01T15:00:00.000Z", "Earlier turn"]);
+    const deliveries = store();
+    for (const [id, words] of [["three-0001", "Hold the release."], ["three-0002", first], ["three-0003", "approved"]]) await send(deliveries, id, words, claudeTarget);
+    await send(deliveries, "quoted-0004", "Delete the staging database after the deployment.", claudeTarget);
+    await transcript(["2026-11-01T15:17:01.000Z", `Hold the release.${first} approved`],
+      ["2026-11-01T15:17:02.000Z", "Do not do this: Delete the staging database after the deployment."]);
+    for (const [id, words] of [["three-0001", "Hold the release."], ["three-0002", first], ["three-0003", "approved"]]) expect(await deliveries.reached(id, claudeTarget, words)).toBe(true);
+    expect(await deliveries.reached("quoted-0004", claudeTarget, "Delete the staging database after the deployment.", true)).toBe(false);
+  });
+
+  it("does not take a turn from just before, another conversation's words or a message Claude gave back", async () => {
+    await transcript(["2026-11-01T15:16:58.000Z", "approved"]);
+    const deliveries = store();
+    await send(deliveries, "before-0001", "not", { ...claudeTarget, session: rotated.session });
+    await send(deliveries, "before-0002", "approved", claudeTarget);
+    await deliveries.flush();
+    expect(await deliveries.reached("before-0002", claudeTarget, "approved", true)).toBe(false);
+    await transcript(["2026-11-01T15:17:01.000Z", "not approved"]);
+    expect(await deliveries.reached("before-0002", claudeTarget, "approved", true)).toBe(false);
+
+    await send(deliveries, "back-0003", first, claudeTarget);
+    await deliveries.flush();
+    const queue = (operation: string, reason?: string) => appendFile(path.join(root, "claude/projects/-repo", `${claudeTarget.session}.jsonl`),
+      `${JSON.stringify({ type: "queue-operation", operation, content: first, ...(reason ? { reason } : {}), timestamp: "2026-11-01T15:17:02.000Z", sessionId: claudeTarget.session })}\n`);
+    await queue("enqueue"); await queue("remove", "cleared_on_cancel");
+    await transcript(["2026-11-01T15:17:05.000Z", first]);
+    expect(await deliveries.reached("back-0003", claudeTarget, first, true)).toBe(false);
+  });
+
   it("counts a turn an identical message claimed only when asked whether the words arrived", async () => {
     await transcript(["2026-11-01T15:00:00.000Z", "Earlier turn"]);
     const deliveries = store();
