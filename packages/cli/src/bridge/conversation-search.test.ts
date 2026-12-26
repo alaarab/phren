@@ -4,17 +4,24 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { materializeCodexThread } from "./codex-threads.js";
 import { conversationSearch } from "./conversation-search.js";
+import { opencodeSessionsRoot, resetOpencodeService } from "./opencode-service.js";
 import { TranscriptReader, transcriptPath } from "./transcripts.js";
 import { noteTurn } from "./turn-records.js";
 import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
 import type { Json } from "./protocol.js";
 
-// Simulate storage pressure only; all index reads, eviction and reindexing use
-// the real SQLite engine and real transcript files.
-const storage = vi.hoisted(() => ({ pressure: false }));
+// Simulate storage pressure and interruption at a real SQLite commit.
+const storage = vi.hoisted(() => ({ pressure: false, interruptPublication: false }));
 vi.mock("node:sqlite", async importOriginal => {
   const actual = await importOriginal<typeof import("node:sqlite")>();
   return { ...actual, DatabaseSync: class extends actual.DatabaseSync {
+    exec(sql: string) {
+      super.exec(sql);
+      if (storage.interruptPublication && sql === "COMMIT" && this.prepare("SELECT 1 FROM messages WHERE published > 1 LIMIT 1").get()) {
+        storage.interruptPublication = false;
+        throw new Error("Interrupted after publication");
+      }
+    }
     prepare(sql: string) {
       const statement = super.prepare(sql);
       if (sql === "PRAGMA page_count") {
@@ -65,6 +72,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   storage.pressure = false;
+  storage.interruptPublication = false;
   restoreTerminal?.();
   restoreTerminal = undefined;
   for (const key of keys) {
@@ -156,6 +164,45 @@ describe("conversation search", () => {
     expect(cwd.get("copilot")).toBe("/work/copilot");
     expect(cwd.get("opencode")).toBeNull();
     expect(page.results.some(result => result.snippet.includes("Deploy only"))).toBe(false);
+  });
+
+  it("searches a settled OpenCode 2 service transcript at the line shown in chat", async () => {
+    usePanes([]);
+    const id = "ses_example123";
+    vi.stubEnv("XDG_STATE_HOME", root);
+    vi.stubEnv("PHREN_OPENCODE_SERVICE", "on");
+    try {
+      await mkdir(path.join(root, "opencode"));
+      await writeFile(path.join(root, "opencode", "service.json"), JSON.stringify({
+        version: "2.3.0", url: "http://127.0.0.1:9123", pid: process.pid, password: "example",
+      }));
+      vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+        const route = new URL(String(input)).pathname;
+        if (route === "/api/session/" + id) return Response.json({ data: { id, time: { created: 1, idle: 4 } } });
+        if (route === "/api/session/" + id + "/message") return Response.json({ data: [
+          { id: "msg_2", type: "assistant", time: { created: 2, completed: 3 }, finish: "stop", content: [{ type: "text", text: "cobaltstone" }] },
+          { id: "msg_1", type: "user", time: { created: 1 }, text: "Choose a word" },
+        ], cursor: {} });
+        return new Response(null, { status: 404 });
+      });
+      expect(await transcriptPath("opencode", id)).toBe(path.join(opencodeSessionsRoot(), id + ".events.jsonl"));
+      expect((await settled("cobaltstone", "20")).results).toMatchObject([
+        { conversation: id, source: "opencode", entry: "1", snippet: "cobaltstone" },
+      ]);
+    } finally {
+      resetOpencodeService();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("prefers the OpenCode plugin log over a service copy of the same session", async () => {
+    const id = "ses_example234";
+    await mkdir(opencodeSessionsRoot(), { recursive: true });
+    await writeFile(path.join(opencodeSessionsRoot(), id + ".events.jsonl"),
+      JSON.stringify(opencodeRow(0, "assistant", "duplicate marker", at(9), "end_turn")) + "\n");
+    const plugin = await writeOpencode(id, [opencodeRow(0, "assistant", "plugin marker", at(10), "end_turn")]);
+    expect(await transcriptPath("opencode", id)).toBe(await realpath(plugin));
+    expect((await settled("marker", "20")).results.map(hit => hit.snippet)).toEqual(["plugin marker"]);
   });
 
   it("orders conversations by their newest settled message, newest first", async () => {
@@ -365,6 +412,26 @@ describe("conversation search", () => {
     expect(recovered.results[0]).toMatchObject({ conversation: session(1), entry: "0" });
   });
 
+  it("adds a seal to a version 2 index without republishing its unchanged history", async () => {
+    const file = await writeClaude(session(1), [claudeRow("user", "retained marker", at(10)), claudeTurnEnd(at(10, 1))]);
+    expect((await settled("marker", "20")).results).toHaveLength(1);
+    const sqlite = await import("node:sqlite");
+    const database = path.join(root, "bridge", "conversation-search.sqlite");
+    const old = new sqlite.DatabaseSync(database);
+    try {
+      old.exec("ALTER TABLE files DROP COLUMN seal; PRAGMA user_version = 2");
+      old.exec("UPDATE messages SET id = 71; UPDATE tokens SET message_id = 71");
+    } finally { old.close(); }
+    expect((await settled("marker", "20")).results).toHaveLength(1);
+    await appendFile(file, [claudeRow("user", "appended marker", at(11)), claudeTurnEnd(at(11, 1))]
+      .map(row => JSON.stringify(row)).join("\n") + "\n");
+    expect((await settled("marker", "20")).results.map(hit => hit.entry)).toEqual(["2", "0"]);
+    const upgraded = new sqlite.DatabaseSync(database);
+    try {
+      expect(upgraded.prepare("SELECT id FROM messages WHERE entry = 0").get()).toMatchObject({ id: 71 });
+    } finally { upgraded.close(); }
+  });
+
   it("reindexes readable history after storage eviction and reports incomplete coverage", async () => {
     await writeClaude(session(1), [claudeRow("user", "evicted history marker", at(10)), claudeTurnEnd(at(10, 1))]);
     const original = await conversationSearch("evicted history marker", "1");
@@ -525,6 +592,37 @@ describe("conversation search", () => {
     expect(first.results.length).toBeLessThan(30);
     expect(second.partial).toBeUndefined();
     expect(second.results).toHaveLength(30);
+  });
+
+  it("drops old hits after an in-place rewrite grows past the indexed end", async () => {
+    const id = session(1);
+    await writeClaude(id, [claudeRow("user", "old quartz", at(10)), claudeTurnEnd(at(10, 1))]);
+    expect((await settled("quartz", "20")).results).toHaveLength(1);
+    await writeClaude(id, [claudeRow("user", "the replacement quartz message", at(11)), claudeTurnEnd(at(11, 1))]);
+    expect((await settled("quartz", "20")).results).toMatchObject([
+      { entry: "0", title: "the replacement quartz message", snippet: "the replacement quartz message" },
+    ]);
+    expect((await settled("old", "20")).results).toEqual([]);
+  });
+
+  it("publishes an appended turn only once across a restart after the publication commit", async () => {
+    const file = await writeClaude(session(1), [claudeRow("user", "before marker", at(10)), claudeTurnEnd(at(10, 1))]);
+    expect((await settled("marker", "20")).results).toHaveLength(1);
+    await appendFile(file, [claudeRow("user", "next marker", at(11)), claudeRow("assistant", "last marker", at(11, 1)), claudeTurnEnd(at(11, 2))]
+      .map(row => JSON.stringify(row)).join("\n") + "\n");
+    storage.interruptPublication = true;
+    expect((await conversationSearch("marker", "1")).partial).toBe(true);
+    expect(storage.interruptPublication).toBe(false);
+
+    // Each request reopens the database. Walk every page of the new snapshot.
+    let page = await settled("marker", "1");
+    const entries = page.results.map(hit => hit.entry);
+    for (let pass = 0; pass < 8 && page.cursor; pass++) {
+      page = await conversationSearch("marker", "1", page.cursor);
+      entries.push(...page.results.map(hit => hit.entry));
+    }
+    expect(page.cursor).toBeNull();
+    expect(entries).toEqual(["3", "2", "0"]);
   });
 
   it("indexes only the new tail after a transcript grows", async () => {

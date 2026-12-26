@@ -1,10 +1,11 @@
-import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DELIVERY_GIVE_UP_MS, DELIVERY_RETENTION_MS, IN_FLIGHT_MS, matchingOffsets, promptHash, PromptDeliveries, transcriptLine, transcriptSize, userTexts } from "./prompt-deliveries.js";
 import type { Json, Target } from "./protocol.js";
 import { clearAccountCaches } from "./claude-accounts.js";
+import { withTranscriptIndex } from "./transcript-index.js";
 import { TranscriptReader } from "./transcripts.js";
 
 const target: Target = { server: "default", workspace: "w6", tab: "w6:t1", pane: "w6:p1", source: "codex", session: "01a10831-4b62-7000-8000-000000000001" };
@@ -779,6 +780,12 @@ describe("a message that will never settle", () => {
     clock += 1; store.stopped(target);
     clock += 60_000; await store.submitted(target, "go");
     expect(store.status("lost-0001", target).state).toBe("failed");
+    await store.flush();
+    const restarted = deliveries();
+    await send(restarted, "next-0002", "go");
+    await restarted.submitted(target, "go");
+    expect(restarted.status("lost-0001", target).state).toBe("failed");
+    expect(restarted.status("next-0002", target).state).toBe("delivered");
   });
 });
 
@@ -978,6 +985,47 @@ describe("the row a phone message landed as", () => {
       // An offset past the end (the file was replaced) is not a line.
       expect(await transcriptLine(claudeTarget, text.length + 10)).toBeUndefined();
     } finally { vi.unstubAllEnvs(); clearAccountCaches(); }
+  });
+
+  it("counts each phone receipt from a warm checkpoint and rejects a replaced row", async () => {
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(root, "claude"));
+    clearAccountCaches();
+    const projects = path.join(root, "claude", "projects", "-repo");
+    await mkdir(projects, { recursive: true });
+    const log = path.join(projects, claudeTarget.session + ".jsonl");
+    const prefix = (JSON.stringify({ type: "system", text: "x".repeat(1024) }) + "\n").repeat(4096);
+    const row = (uuid: string) => JSON.stringify({ type: "user", message: { role: "user", content: uuid }, uuid }) + "\n";
+    await writeFile(log, prefix + row("first") + row("second"));
+    const canonical = await realpath(log);
+    await withTranscriptIndex(canonical, async (_handle, index) => expect(index.lines).toBe(4098));
+    const handle = await open(canonical, "r");
+    const prototype: typeof handle = Object.getPrototypeOf(handle);
+    await handle.close();
+    const bytes: number[] = [];
+    const store = new PromptDeliveries(undefined, () => clock, async record => {
+      const first = record.hash === promptHash("first");
+      return [{ offset: prefix.length + (first ? 0 : row("first").length), hook: true, uuid: first ? "first" : "second" }];
+    }, async () => prefix.length, async (record, offset, uuid) => {
+      const reads = vi.spyOn(prototype, "read");
+      try {
+        const line = await transcriptLine(record, offset, uuid);
+        let total = 0;
+        for (const result of reads.mock.results) if (result.type === "return") total += (await result.value).bytesRead;
+        bytes.push(total);
+        return line;
+      } finally { reads.mockRestore(); }
+    });
+    for (const [index, word] of ["first", "second"].entries()) {
+      const id = "phone-" + word;
+      await send(store, id, word, claudeTarget);
+      await store.submitted(claudeTarget, word);
+      await vi.waitFor(() => expect(store.status(id, claudeTarget).landed).toEqual({ line: 4096 + index, uuid: word }), 5_000);
+      expect(bytes[index]).toBeGreaterThan(0);
+      expect(bytes[index]).toBeLessThan(524_288 + 65_536);
+    }
+    await writeFile(log, prefix + row("other") + row("second"));
+    expect(await transcriptLine(claudeTarget, prefix.length, "first")).toBeUndefined();
   });
 
   it("names the Codex rollout row the conversation stream shows, not the event that is the turn", async () => {

@@ -7,6 +7,7 @@ import { logger } from "../logger.js";
 import { normalizedPromptEntryId } from "./prompt-identity.js";
 import { atomicInPrivateDir, BridgeError, object, objects, provider, sessionId, type Json, type Provider, type Target } from "./protocol.js";
 import { claudePromptIdentity } from "./transcript-claude.js";
+import { withTranscriptIndex } from "./transcript-index.js";
 import { targetTranscriptPath, transcriptPath, unwrapPastedContent } from "./transcripts.js";
 
 /** A delivery the agent's turn ended without: the reason the phone shows. */
@@ -133,8 +134,6 @@ export class PromptDeliveries {
   private hookPanes = new Set<string>();
   /** Panes whose agent took messages before the Hook restarted. Apart from `hookPanes`: a hook missed during the restart still leaves the transcript to settle by. */
   private waitingPanes = new Set<string>();
-  /** When each pane (server, pane, agent) last sent a Stop since the Hook started. */
-  private lastStop = new Map<string, number>();
   // A locally started Claude turn has no delivery record to claim its prompt id.
   private claudeTurns = new Map<string, { id: string; hash: string }>();
   private paneKey(target: Pick<Target, "server" | "pane" | "source">) { return [target.server, target.pane, target.source].join("|"); }
@@ -144,7 +143,7 @@ export class PromptDeliveries {
     return record.queueEnd !== "returned" && (PromptDeliveries.open(record) || (record.state === "failed" && !!record.hookClaim && !this.expiredFailure(record)));
   }
   private expiredFailure(record: Record) {
-    return record.state === "failed" && (record.settledAt ?? record.at) < (this.lastStop.get(this.paneKey(record)) ?? -Infinity);
+    return record.state === "failed" && (record.settledAt ?? record.at) < (record.stoppedAt ?? -Infinity);
   }
 
   /** The queue bindings last read from each Claude conversation, and the transcript revision they describe. */
@@ -717,8 +716,7 @@ export class PromptDeliveries {
   }
   /** Phone messages whose row's line is being counted. */
   private locating = new Set<Record>();
-  /** Counts the line of the row the stream shows for a phone message's claimed entry, once, and keeps it.
-   * In the background: a long transcript is read from its start. */
+  /** Looks up the stream line of a claimed entry in the background and keeps it. */
   private async locate(record: Record): Promise<void> {
     const entry = record.entry, session = record.session;
     if (entry === undefined || record.entryLine !== undefined || this.locating.has(record)) return;
@@ -909,9 +907,14 @@ export class PromptDeliveries {
   stopped(target: Target): void {
     const at = this.now();
     this.hookPanes.add(this.paneKey(target));
-    this.lastStop.set(this.paneKey(target), at);
     let marked = false;
-    for (const record of this.records) if (this.sameDestination(record, target) && (record.state === "typed" || record.state === "queued") && record.at < at) { record.stoppedAt = at; marked = true; }
+    for (const record of this.records) {
+      // The next pane Stop ends a failed message's chance of a late take, even across a restart.
+      if (record.state === "failed") {
+        if (!this.samePane(record, target) || this.expiredFailure(record) || (record.settledAt ?? record.at) >= at) continue;
+      } else if (!PromptDeliveries.open(record) || !this.sameDestination(record, target) || record.at >= at) continue;
+      record.stoppedAt = at; marked = true;
+    }
     // Persisted: after a restart an idle pane's message is still failed or settled by its Stop.
     if (marked) this.save();
   }
@@ -1057,30 +1060,25 @@ export async function transcriptSize(record: { source: Provider; session: string
 /** The 0-based line of the row starting at byte `offset`: the newlines before it, as the transcript index counts
  * rows (transcript-index.ts), so it is the `line` the conversation stream gives that row. */
 export async function transcriptLine(record: { source: Provider; session: string; server?: string; pane?: string }, offset: number, uuid?: string): Promise<number | undefined> {
-  const file = await open(await recordPath(record), "r");
-  try {
-    if ((await file.stat()).size <= offset) return undefined;
-    // The file may have been replaced since the row was claimed (a copy made again): a row must still start at the
-    // offset, and be the claimed one when its id is known, or the count would name some other row.
-    const head = Buffer.alloc(Math.min(4_096, offset + 1));
-    const { bytesRead } = await file.read(head, 0, head.length, offset + 1 - head.length);
-    if (offset > 0 && head[bytesRead - 2] !== 10) return undefined;
-    if (uuid) {
-      // Claude writes `uuid` after `message`, so the row is read whole, within a bound no typed message reaches.
-      const row = Buffer.alloc(2 * 1024 * 1024), read = (await file.read(row, 0, row.length, offset)).bytesRead;
-      const text = row.subarray(0, read).toString("utf8"), end = text.indexOf("\n");
-      if (!(end < 0 ? text : text.slice(0, end)).includes(`"uuid":"${uuid}"`)) return undefined;
-    }
-    const buffer = Buffer.alloc(65_536);
-    let line = 0, position = 0;
-    while (position < offset) {
-      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, offset - position), position);
-      if (!bytesRead) return undefined;
-      for (let index = buffer.indexOf(10); index >= 0 && index < bytesRead; index = buffer.indexOf(10, index + 1)) line++;
+  return withTranscriptIndex(await recordPath(record), async (file, index) => {
+    const line = await index.lineAtOffset(file, offset);
+    if (line === undefined || !uuid) return line;
+    // Claude writes the uuid after the message. Stop at this row's newline even if a later row matches.
+    const needle = Buffer.from(`"uuid":"${uuid}"`), buffer = Buffer.alloc(65_536 + needle.length);
+    const limit = offset < index.size ? index.size : (await file.stat()).size;
+    let overlap = 0;
+    for (let position = offset; position < limit;) {
+      const { bytesRead } = await file.read(buffer, overlap, Math.min(65_536, limit - position), position);
+      if (!bytesRead) break;
+      const chunk = buffer.subarray(0, overlap + bytesRead), end = chunk.indexOf(10);
+      if ((end < 0 ? chunk : chunk.subarray(0, end)).includes(needle)) return line;
+      if (end >= 0) break;
+      overlap = Math.min(chunk.length, needle.length - 1);
+      chunk.copy(buffer, 0, chunk.length - overlap);
       position += bytesRead;
     }
-    return line;
-  } finally { await file.close(); }
+    return undefined;
+  });
 }
 
 /** The stretches of a Claude transcript a scan reads, in file order: its tail, and `CLAUDE_SCAN_BYTES` from each of
