@@ -425,7 +425,7 @@ describe("dispatch receipts and selection", () => {
     });
 
     // Hooks up to 0.4.12 send an empty list when they are too busy to answer in time.
-    describe.each([["says so", { harnesses: [], harnessesPending: true }], ["sends an empty list", { harnesses: [] }]])("a busy computer that %s", (_how, late) => {
+    describe.each([["says so", { harnesses: [], harnessesPending: true }], ["says only so", { harnessesPending: true }], ["sends an empty list", { harnesses: [] }]])("a busy computer that %s", (_how, late) => {
       const answer = (...answers: object[]) => vi.mocked(peerRequest).mockImplementation(async (peer, route) => route !== "/v1/dispatch/capacity"
         ? route.startsWith("/v1/workspaces/launch") ? { ok: true, target: { ...target, source: "claude" } } : { ok: true }
         : peer.name === "Desk" ? { ...capacityFor(undefined, 0), ...(answers.length > 1 ? answers.shift() : answers[0]) } : capacityFor(inventory([{ id: "default", usable: true }]), 3));

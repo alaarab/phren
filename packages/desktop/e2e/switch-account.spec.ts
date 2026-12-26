@@ -72,9 +72,10 @@ test("Continue in lists a computer that is too busy to say what it can run as bu
     { name: "This computer", computerId: "test-computer", self: true, online: true, hasCheckout: true, harnesses: [{ source: "claude", usable: true, accounts: [{ id: "default", label: "Personal", usable: true, fiveHourLeft: 62, weekLeft: 48 }] }] },
     { name: "Studio", computerId: "sample-studio", self: false, online: true, hasCheckout: true, harnessesPending: true, harnesses: [{ source: "claude", usable: false, accounts: [{ id: "work", label: "Work", usable: false }] }] },
   ] } }) });
-  await page.locator(".sb-row", { hasText: "Codex chat" }).click();
-  await page.locator(".chat-more").click();
-  await page.locator(".chat-menu button", { hasText: "Continue in…" }).click();
+  const row = page.locator(".sb-row", { hasText: "Codex chat" });
+  await row.hover();
+  await row.locator(".sb-more").click();
+  await row.locator(".sb-menu button", { hasText: "Continue in…" }).click();
   const sheet = page.getByRole("dialog", { name: "Continue in another agent" });
   const busy = sheet.locator(".move-destination", { hasText: "Studio" });
   await expect(busy).toContainText("Work");
