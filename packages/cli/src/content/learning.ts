@@ -24,7 +24,7 @@ import { runGitOrThrow } from "../utils.js";
 import { iterateProjectFindings } from "../finding/locate.js";
 import { isDuplicateFinding, scanForSecrets, normalizeObservationTags, resolveCoref } from "./dedup.js";
 import { validateFindingsFormat, validateFinding } from "./validate.js";
-import { countActiveFindings, autoArchiveToReference } from "./archive.js";
+import { countActiveFindings, autoArchiveToReference, type FindingFileCheck } from "./archive.js";
 import {
   buildLifecycleComments,
   extractFindingType,
@@ -68,6 +68,7 @@ function defaultFindingIdSource(): string {
 }
 
 interface AddFindingOptions {
+  beforeWrite?: FindingFileCheck;
   expectedFindings?: Record<string, string>;
   extraAnnotations?: string[];
   sessionId?: string;
@@ -422,9 +423,11 @@ export function addFindingToFile(
         return phrenErr(`Rejected: finding appears to contain a secret (${preparedForNewFile.reason.replace(/^Contains /, "")}). Strip credentials before saving.`, PhrenError.VALIDATION_ERROR);
       }
       if (preparedForNewFile.status === "duplicate") {
+        opts?.beforeWrite?.(preparedForNewFile.duplicate?.file ?? learningsPath, "read");
         return phrenOk(duplicateMessage(project, preparedForNewFile.duplicate));
       }
       const newContent = `# ${project} Findings\n\n## ${today}\n\n${preparedForNewFile.finding.bullet}\n${preparedForNewFile.finding.citationComment}\n`;
+      opts?.beforeWrite?.(learningsPath);
       const tmpPath = learningsPath + `.tmp-${crypto.randomUUID()}`;
       fs.writeFileSync(tmpPath, newContent);
       renameOverSync(tmpPath, learningsPath);
@@ -456,6 +459,7 @@ export function addFindingToFile(
       return phrenErr(`Rejected: finding appears to contain a secret (${prepared.reason.replace(/^Contains /, "")}). Strip credentials before saving.`, PhrenError.VALIDATION_ERROR);
     }
     if (prepared.status === "duplicate") {
+      opts?.beforeWrite?.(prepared.duplicate?.file ?? learningsPath, "read");
       debugLog(`add_finding: skipped duplicate for "${project}": ${learning.slice(0, 80)}`);
       return phrenOk(duplicateMessage(project, prepared.duplicate));
     }
@@ -500,6 +504,7 @@ export function addFindingToFile(
       }
     }
 
+    opts?.beforeWrite?.(learningsPath);
     const tmpPath = learningsPath + `.tmp-${crypto.randomUUID()}`;
     fs.writeFileSync(tmpPath, updated);
     renameOverSync(tmpPath, learningsPath);
@@ -546,7 +551,7 @@ export function addFindingToFile(
   const cap = Number.parseInt((process.env.PHREN_FINDINGS_CAP) || "", 10) || DEFAULT_FINDINGS_CAP;
   const activeCount = countActiveFindings(result.data.content);
   if (activeCount > cap) {
-    const archiveResult = autoArchiveToReference(phrenPath, project, cap);
+    const archiveResult = autoArchiveToReference(phrenPath, project, cap, opts?.beforeWrite);
     if (archiveResult.ok && archiveResult.data > 0) {
       debugLog(`Size cap: archived ${archiveResult.data} oldest entries for "${project}" (cap=${cap})`);
     }

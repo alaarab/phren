@@ -252,7 +252,7 @@ export function readScheduleDocumentSync(projectDir: string): ScheduleDocument {
   return parseScheduleDocument(text);
 }
 
-function parseScheduleDocument(text: string): ScheduleDocument {
+export function parseScheduleDocument(text: string): ScheduleDocument {
   const document = object(yaml.load(text, { schema: yaml.CORE_SCHEMA }));
   if (document.version !== 1 && document.version !== 2) throw new Error("schedules.yaml must have version: 1 or 2.");
   if (!Array.isArray(document.schedules)) throw new Error("schedules.yaml must contain a schedules list.");
@@ -306,7 +306,7 @@ export function writeScheduleDocumentSync(projectDir: string, schedules: Schedul
   }
 }
 
-function serializeScheduleDocument(schedules: Schedule[], original: Record<string, unknown>): string {
+export function serializeScheduleDocument(schedules: Schedule[], original: Record<string, unknown>): string {
   if (schedules.length > MAX_SCHEDULES) throw new Error(`A project can have at most ${MAX_SCHEDULES} schedules.`);
   schedules.forEach(parseSchedule);
   return yaml.dump({ ...original, version: schedules.some(item => item.every === "event") || original.version === 2 ? 2 : 1, schedules }, { lineWidth: 1000, noRefs: true, sortKeys: false });

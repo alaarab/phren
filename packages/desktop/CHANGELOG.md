@@ -8,10 +8,15 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
+- Approving, rejecting or deleting in the memory view checks the finding it rests on, writes in an order that never loses the only copy, and refuses a note that somebody changed meanwhile.
+- A delete that was open when you switched computers can no longer hit the other computer. Schedules whose folder is missing can be deleted again.
+- A WSL computer stays in the list when a check takes too long.
 - **File tree by keyboard**: arrow keys, Home, End and Enter move through the files and open them. Closing Quick Open returns to where you were.
 
 ### Fixed
 
+- **Memory** sends only what you changed. A file whose name Windows cannot hold, a download cut off halfway or an undo that failed could delete or overwrite a file on the other computer.
+- **A slow WSL distribution** no longer keeps the app from starting.
 - **Memory** no longer sends a change that failed to reach a computer along with your next, unrelated one. A note whose removal failed comes back in the list.
 - **Two computers with similar names**, such as "WSL: Ubuntu" and "WSL_Ubuntu", no longer share one copy of the store. The copy is downloaded once more after this update.
 - **Open file** and **side-by-side diff** in another worktree open that worktree's file, and saving writes there. Before, they opened and changed your own checkout.
