@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Links you made between findings** survive a search in a profile that hides one side.
+- **Feedback on injected findings** is not lost when two sessions save at once or the score file cannot be read.
+- **Search and recall** no longer show a finding after its store is switched off, or skip its visibility when a file imports others. A file that changes during indexing cannot leave a half-built index.
+- **A prompt never waits** for another process to finish its bookkeeping.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

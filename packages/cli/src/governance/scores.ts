@@ -1,11 +1,11 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { appendAuditLog, debugLog, isRecord, memoryScoresFile, memoryUsageLogFile, runtimeFile } from "../shared.js";
+import { appendAuditLog, atomicWriteText, debugLog, isRecord, memoryScoresFile, memoryUsageLogFile, runtimeFile } from "../shared.js";
+import { withBestEffortFileLock } from "./locks.js";
 import { withFileLock, isFiniteNumber, hasValidSchemaVersion } from "../shared/governance.js";
 import { errorMessage } from "../utils.js";
 import { logger } from "../logger.js";
-import { renameOverSync } from "../phren-paths.js";
 
 const MAX_LOG_LINES = 1000;
 
@@ -84,46 +84,37 @@ function normalizeVersionedEntries<T>(data: Record<string, unknown>, guard: (val
   };
 }
 
-function readScoresFile(phrenPath: string): Record<string, EntryScore> {
-  const file = memoryScoresFile(phrenPath);
+function readScoresFile(file: string): Record<string, EntryScore> {
+  let raw: string;
   try {
-    if (!fs.existsSync(file)) return { ...DEFAULT_MEMORY_SCORES_FILE.entries };
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-    if (!validateScoresData(parsed)) {
-      debugLog(`readScoresFile: ${file} failed validation, using defaults`);
-      return { ...DEFAULT_MEMORY_SCORES_FILE.entries };
-    }
-    return normalizeVersionedEntries(parsed, isEntryScore).entries;
+    raw = fs.readFileSync(file, "utf8");
   } catch (err: unknown) {
-    debugLog(`readScoresFile failed for ${file}: ${errorMessage(err)}`);
-    return { ...DEFAULT_MEMORY_SCORES_FILE.entries };
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { ...DEFAULT_MEMORY_SCORES_FILE.entries };
+    throw err;
   }
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  if (!validateScoresData(parsed)) throw new Error("Invalid memory scores");
+  return normalizeVersionedEntries(parsed, isEntryScore).entries;
 }
 
-function writeScoresFile(phrenPath: string, scores: Record<string, EntryScore>): void {
-  const file = memoryScoresFile(phrenPath);
-  withFileLock(file, () => {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const tmpPath = path.join(path.dirname(file), `.tmp-${crypto.randomUUID()}`);
-    fs.writeFileSync(tmpPath, JSON.stringify({
-      schemaVersion: GOVERNANCE_SCHEMA_VERSION,
-      entries: scores,
-    } satisfies VersionedEntriesFile<EntryScore>, null, 2) + "\n");
-    renameOverSync(tmpPath, file);
-  });
+function writeScoresFileUnlocked(file: string, scores: Record<string, EntryScore>): void {
+  atomicWriteText(file, JSON.stringify({
+    schemaVersion: GOVERNANCE_SCHEMA_VERSION,
+    entries: scores,
+  } satisfies VersionedEntriesFile<EntryScore>, null, 2) + "\n");
 }
 
 let scoresCache: Record<string, EntryScore> | null = null;
 let scoresCachePath: string | null = null;
-let scoresDirty = false;
 
-function appendScoreJournal(phrenPath: string, key: string, delta: ScoreJournalEntry["delta"]): void {
+function appendScoreJournal(phrenPath: string, key: string, delta: ScoreJournalEntry["delta"], bestEffort = false): void {
   const file = scoresJournalFile(phrenPath);
   const entry: ScoreJournalEntry = { key, delta, at: new Date().toISOString() };
-  withFileLock(file, () => {
+  const lock = bestEffort ? withBestEffortFileLock : withFileLock;
+  lock(file, () => {
     fs.appendFileSync(file, JSON.stringify(entry) + "\n");
+    journalCache = null;
   });
-  journalCache = null;
 }
 
 function parseScoreJournal(raw: string, context: string): ScoreJournalEntry[] {
@@ -151,30 +142,6 @@ function readScoreJournal(phrenPath: string): ScoreJournalEntry[] {
   } catch (err: unknown) {
     debugLog(`readScoreJournal failed: ${errorMessage(err)}`);
     return [];
-  }
-}
-
-function claimScoreJournal(phrenPath: string): ScoreJournalEntry[] {
-  const file = scoresJournalFile(phrenPath);
-  let claimedFile: string | null = null;
-  withFileLock(file, () => {
-    if (!fs.existsSync(file)) return;
-    claimedFile = `${file}.${crypto.randomUUID()}.claim`;
-    fs.renameSync(file, claimedFile);
-    fs.writeFileSync(file, "");
-  });
-  if (!claimedFile) return [];
-  try {
-    return parseScoreJournal(fs.readFileSync(claimedFile, "utf8"), "claimScoreJournal");
-  } catch (err: unknown) {
-    debugLog(`claimScoreJournal failed: ${errorMessage(err)}`);
-    return [];
-  } finally {
-    try {
-      fs.unlinkSync(claimedFile);
-    } catch (err: unknown) {
-      logger.debug("scores", `claimScoreJournal unlinkClaim: ${errorMessage(err)}`);
-    }
   }
 }
 
@@ -217,25 +184,27 @@ function ensureScoreEntry(scores: Record<string, EntryScore>, key: string): Entr
 function loadEntryScores(phrenPath: string): Record<string, EntryScore> {
   const file = memoryScoresFile(phrenPath);
   if (scoresCache && scoresCachePath === file) return scoresCache;
-  scoresCache = readScoresFile(phrenPath);
+  try {
+    scoresCache = readScoresFile(file);
+  } catch (err: unknown) {
+    debugLog(`readScoresFile failed for ${file}: ${errorMessage(err)}`);
+    scoresCache = {};
+  }
   scoresCachePath = file;
-  scoresDirty = false;
   return scoresCache;
 }
 
-function saveEntryScores(phrenPath: string, scores: Record<string, EntryScore>): void {
-  scoresCache = scores;
-  scoresCachePath = memoryScoresFile(phrenPath);
-  scoresDirty = true;
-}
-
-export function flushEntryScores(phrenPath: string): void {
-  // Invalidate journal cache since claimScoreJournal will clear the file
-  journalCache = null;
-  journalCachePath = null;
-  const journalEntries = claimScoreJournal(phrenPath);
-  if (journalEntries.length > 0) {
-    const scores = loadEntryScores(phrenPath);
+export function flushEntryScores(phrenPath: string, bestEffort = false): void {
+  const file = memoryScoresFile(phrenPath);
+  const journal = scoresJournalFile(phrenPath);
+  const lock = bestEffort ? withBestEffortFileLock : withFileLock;
+  // Serialize the read/merge/write, including acknowledgement. The ranking
+  // cache may predate another writer or contain a read-error fallback.
+  lock(file, () => lock(journal, () => {
+    if (!fs.existsSync(journal)) return;
+    const journalEntries = parseScoreJournal(fs.readFileSync(journal, "utf8"), "flushEntryScores");
+    if (!journalEntries.length) return;
+    const scores = readScoresFile(file);
     const aggregated = aggregateJournalScores(journalEntries);
     for (const [key, deltas] of Object.entries(aggregated)) {
       const entry = ensureScoreEntry(scores, key);
@@ -251,15 +220,14 @@ export function flushEntryScores(phrenPath: string): void {
         entry.lastUsedAt = deltas.lastUsedAt;
       }
     }
-    saveEntryScores(phrenPath, scores);
-  }
-
-  if (scoresDirty && scoresCache && scoresCachePath === memoryScoresFile(phrenPath)) {
-    writeScoresFile(phrenPath, scoresCache);
-    scoresDirty = false;
-  }
+    writeScoresFileUnlocked(file, scores);
+    fs.writeFileSync(journal, "");
+    scoresCache = scores;
+    scoresCachePath = file;
+    journalCache = null;
+    journalCachePath = null;
+  }));
 }
-
 
 export function entryScoreKey(project: string, filename: string, snippet: string): string {
   const short = snippet.replace(/\s+/g, " ").slice(0, 200);
@@ -268,12 +236,12 @@ export function entryScoreKey(project: string, filename: string, snippet: string
 }
 
 export function recordInjection(phrenPath: string, key: string, sessionId?: string): void {
-  appendScoreJournal(phrenPath, key, { impressions: 1 });
-  const session = sessionId || "none";
-  const logFile = usageLogFile(phrenPath);
-  fs.mkdirSync(path.dirname(logFile), { recursive: true });
-  fs.appendFileSync(logFile, `${new Date().toISOString()}\tinject\t${session}\t${key}\n`);
   try {
+    appendScoreJournal(phrenPath, key, { impressions: 1 }, true);
+    const session = sessionId || "none";
+    const logFile = usageLogFile(phrenPath);
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    fs.appendFileSync(logFile, `${new Date().toISOString()}\tinject\t${session}\t${key}\n`);
     const stat = fs.statSync(logFile);
     if (stat.size > 1_000_000) {
       const content = fs.readFileSync(logFile, "utf8");
@@ -281,7 +249,7 @@ export function recordInjection(phrenPath: string, key: string, sessionId?: stri
       fs.writeFileSync(logFile, lines.slice(-MAX_LOG_LINES).join("\n"));
     }
   } catch (err: unknown) {
-    debugLog(`Usage log rotation failed: ${errorMessage(err)}`);
+    debugLog(`Injection bookkeeping failed: ${errorMessage(err)}`);
   }
 }
 

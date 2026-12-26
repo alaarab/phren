@@ -34,7 +34,7 @@ import { logger } from "../logger.js";
 import { isToolHookEnabled, runPrePromptHooks } from "../hooks.js";
 import { handleExtractMemories } from "./extract.js";
 import { appendAuditLog } from "../shared.js";
-import { updateRuntimeHealth } from "../shared/governance.js";
+import { recordPromptHealth } from "../shared/governance.js";
 import { getProactivityLevel, getProactivityLevelForFindings } from "../proactivity.js";
 import { FINDING_SENSITIVITY_CONFIG } from "./config-policy.js";
 import * as fs from "fs";
@@ -163,7 +163,7 @@ export async function handleHookPrompt() {
     process.exit(0);
   }
 
-  updateRuntimeHealth(getPhrenPath(), { lastPromptAt: new Date().toISOString() });
+  recordPromptHealth(getPhrenPath());
 
   const detectedProject = cwd ? detectProject(getPhrenPath(), cwd, profile) : null;
   if (detectedProject) debugLog(`Detected project: ${detectedProject}`);

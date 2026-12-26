@@ -134,6 +134,17 @@ export function tryFileLock(filePath: string): (() => void) | null {
   return null;
 }
 
+/** Synchronous prompt bookkeeping must never wait on a writer or interrupt recall. */
+export function withBestEffortFileLock(file: string, write: () => void): void {
+  try {
+    const release = tryFileLock(file);
+    if (!release) return;
+    try { write(); } finally { release(); }
+  } catch (err: unknown) {
+    logger.debug("prompt bookkeeping", errorMessage(err));
+  }
+}
+
 // Q10: withFileLock now accepts both sync and async callbacks.
 // When the callback returns a Promise, the lock file is held until the
 // Promise settles — preventing concurrent processes from seeing partial state.
