@@ -69,3 +69,40 @@ test("Hook-held messages survive re-opening, edit, cancel and send now through t
   await expect(queue).toBeHidden();
   expect(harness.hook.calls.filter(call => call.path === "/v1/prompt")).toHaveLength(1);
 });
+
+test("Send now completes once when cancellation returns after closing the chat", async ({ page }) => {
+  const overview = overviewFrame([chatRow("queue", "Queued chat", "working")]);
+  overview.phren.capabilities = { ...overview.phren.capabilities, ...{ afterTurnQueue: true } };
+  const item = { id: "held", state: "queued", text: "Check the result" };
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  harness = await startHarness("send-now", {
+    overviewFrames: [overview],
+    transcriptFrames: [{ raw: { type: "user", uuid: "start", message: { role: "user", content: "Start here" } } }],
+    routes: {
+      "POST /v1/prompt/after-turn/list": () => ({ json: { items: [item] } }),
+      "POST /v1/prompt/after-turn/cancel": async () => {
+        await gate;
+        item.state = "cancelled";
+        return { json: { item } };
+      },
+      "POST /v1/prompt": () => ({ json: { delivered: true } }),
+    },
+  });
+  const sends = () => harness!.hook.calls.filter(c => c.path === "/v1/prompt");
+  try {
+    await openChat(page, harness.url, "Queued chat", "Start here");
+    await page.locator(".pc-input").fill("A different draft");
+    await page.locator(".pc-held-queue").getByRole("button", { name: "Send now" }).click();
+    await expect.poll(() => harness!.hook.calls.some(c => c.path.endsWith("/after-turn/cancel"))).toBe(true);
+    await page.locator(".doc-tab.selected .doc-tab-close").click();
+    await expect(page.locator(".pc-input")).toHaveCount(0);
+    expect(sends()).toHaveLength(0);
+  } finally { release(); }
+  await expect.poll(sends).toHaveLength(1);
+  await page.locator(".sb-row", { hasText: "Queued chat" }).first().click();
+  await expect(page.locator(".pc-input")).toHaveValue("A different draft");
+  await expect(page.locator(".pc-held-queue")).toBeHidden();
+  expect(sends()).toHaveLength(1);
+  expect(sends()[0].body).toMatchObject({ target: { session: "queue" }, text: item.text, deliveryId: expect.any(String) });
+});

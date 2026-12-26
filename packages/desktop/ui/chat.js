@@ -186,6 +186,10 @@ export function openChat(el, computerName, child, opts = {}) {
   const interactions = node("div", "chat-interactions");
   interactions.append(sideArea, cardsArea, sudoArea);
 
+  // Draft delivery can consult the transcript cursor as the composer mounts.
+  let history = new AgentChatHistory();
+  let backlogLoaded = false;
+
   // ---- composer ----
   const composer = createComposer({
     computer: computerName, target, provider: source, branch: child && child.branch, project: projectOf(child),
@@ -245,6 +249,14 @@ export function openChat(el, computerName, child, opts = {}) {
     insert: (text) => composer.insert(text),
     hasOlder: () => !!history.hasMore && backlogLoaded,
     loadOlder: () => loadOlder(),
+    hasNewer: () => history.hasNewer,
+    loadLatest() {
+      if (!history.hasNewer || !backlogLoaded) return;
+      // Replace the socket without a resume cursor. Messages that arrived
+      // during historical browsing were outside the retained window.
+      backlogLoaded = false;
+      transcriptSocket.retry();
+    },
   });
 
   // ---- the "Phren knows" drawer and "Remember this" selection ----
@@ -273,8 +285,6 @@ export function openChat(el, computerName, child, opts = {}) {
   });
 
   // ---- state ----
-  const history = new AgentChatHistory();
-  let backlogLoaded = false;
   const preparation = new ChatTranscriptPreparation();
   let preview = null;
   let agentStatus = {};
@@ -405,6 +415,7 @@ export function openChat(el, computerName, child, opts = {}) {
     if (read.activityVerb) harnessVerb = read.activityVerb;
     if (read.updatesPreview) preview = read.preview;
     if (read.kind === "preview") { render(); return; }
+    if (read.kind === "backlog" && !backlogLoaded && history.hasNewer) history = new AgentChatHistory();
     history.receive(read);
     if (read.kind === "backlog") backlogLoaded = true;
     composer.reconcileTranscript(history.messages, (id) => history.acknowledgementID(id));
@@ -937,37 +948,30 @@ export function openChat(el, computerName, child, opts = {}) {
   }
 
   // ---- copy or save as Markdown ----
-  // Older history is loaded first (through the same history route the scroll-up uses) until
-  // none is left or EXPORT_MAX rows are held; if rows are still missing the file says so.
-  // Closing the pane, or Cancel, aborts the requests and nothing is written afterwards.
-  const EXPORT_MAX = 2000;
+  // An export owns its pages. Reading it never scrolls or evicts live rows.
   const paneAbort = new AbortController();
   let exportRun = null;
   let olderLoad = null;
   const plural = (n) => countOf(n, "message");
   async function loadAllHistory(signal, progress) {
-    // A scroll-up page already in flight: wait for it rather than exporting partial history.
-    if (olderLoad) await olderLoad;
-    if (!backlogLoaded) return { complete: !history.hasMore, failed: false };
-    let failed = false;
-    loadingOlder = true;
-    // "↑ earlier" during an export waits for these loads instead of doing nothing.
-    let release = () => {};
-    olderLoad = new Promise((resolve) => { release = resolve; });
-    try {
-      while (history.hasMore && history.startLine !== null && history.messages.length < EXPORT_MAX) {
-        if (signal.aborted) break;
-        progress(history.messages.length);
-        const before = history.startLine;
-        let read = null;
-        try { read = readFrame(await hookGet(computerName, "/v1/transcripts/history", { ...target, beforeLine: String(before) }, { signal })); }
-        catch { if (signal.aborted) break; }
-        if (!read) { failed = true; break; }
-        history.receive(read);
-        if (history.startLine === before) { failed = true; break; }
+    const snapshot = (backlogLoaded ? history : new AgentChatHistory()).forExport();
+    const fresh = history.hasNewer || !backlogLoaded;
+    // The history route clamps a large cursor to the newest page, as in prefetch.
+    let before = fresh ? Number.MAX_SAFE_INTEGER : snapshot.startLine;
+    for (let more = fresh || snapshot.hasMore; more && !signal.aborted; more = snapshot.hasMore) {
+      progress(snapshot.messages.length);
+      let read = null;
+      try {
+        read = readFrame(await hookGet(computerName, "/v1/transcripts/history", { ...target, beforeLine: String(before) }, { signal }));
+      } catch { /* preserve the existing partial-export handling for failed reads */ }
+      if (!read || (read.hasMore && (!Number.isSafeInteger(read.startLine) || read.startLine < 0 || read.startLine >= before))) {
+        if (fresh && before === Number.MAX_SAFE_INTEGER) throw new Error("Missing latest page");
+        return { rows: snapshot.messages, failed: true };
       }
-    } finally { loadingOlder = false; olderLoad = null; release(); if (!closed) render(); }
-    return { complete: !history.hasMore, failed };
+      snapshot.receive(read);
+      before = read.startLine;
+    }
+    return { rows: snapshot.messages, failed: false };
   }
   async function exportMarkdown() {
     if (exportRun) { toast("Already exporting\u2026"); return null; }
@@ -977,7 +981,7 @@ export function openChat(el, computerName, child, opts = {}) {
     exportRun = run;
     let progress = null;
     try {
-      const wait = history.hasMore || olderLoad;
+      const wait = history.hasMore || history.hasNewer || !backlogLoaded;
       if (wait) {
         progress = toast("Loading earlier messages\u2026", { ms: 10 * 60_000 });
         const cancel = node("button", "pt-toast-action", "Cancel");
@@ -985,10 +989,9 @@ export function openChat(el, computerName, child, opts = {}) {
         cancel.addEventListener("click", stopRun);
         progress.el.append(cancel);
       }
-      const { failed } = await loadAllHistory(run.signal, (n) => progress?.update(`Loading earlier messages\u2026 ${n}`));
+      const { rows, failed } = await loadAllHistory(run.signal, (n) => progress?.update(`Loading earlier messages\u2026 ${n}`));
       if (run.signal.aborted || closed) return null;
-      const rows = history.messages.slice(-EXPORT_MAX);
-      const earlierMissing = history.hasMore || rows.length < history.messages.length;
+      const earlierMissing = failed;
       const out = chatToMarkdown(rows, {
         title: title.textContent, project: projectOf(child) || basename(child && child.cwd),
         computer: computerName, harness: provider, agent: provider, earlierMissing,
@@ -1027,13 +1030,14 @@ export function openChat(el, computerName, child, opts = {}) {
   /** Load the page before the oldest one; resolves once it is drawn (or at once when there is nothing to load). */
   function loadOlder() {
     // The snapshot's cursor is not usable until the live backlog replaces it.
-    if (loadingOlder && olderLoad) return olderLoad;   // a page or an export's loads in flight: wait for them
+    if (loadingOlder && olderLoad) return olderLoad;
     if (!backlogLoaded || loadingOlder || !history.hasMore || history.startLine === null) return Promise.resolve();
     loadingOlder = true;
+    const windowAtStart = history;
     olderLoad = hookGet(computerName, "/v1/transcripts/history", { ...target, beforeLine: String(history.startLine) }, { signal: paneAbort.signal })
       .then((frame) => {
         const read = readFrame(frame);
-        if (read) { history.receive(read); render(); }
+        if (read && backlogLoaded && history === windowAtStart) { history.receive(read); render(); }
       })
       .catch(() => {})
       .finally(() => { loadingOlder = false; olderLoad = null; });

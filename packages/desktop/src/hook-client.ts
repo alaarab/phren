@@ -8,7 +8,7 @@ import path from "node:path";
 import { Duplex } from "node:stream";
 import { WebSocket } from "ws";
 import type { Computer, HookRequest, HookResponse, HookWebSocket, OpenHookPipe } from "./contract.js";
-import { channelPool } from "./channel-pool.js";
+import { channelPool, persistentChannelPool } from "./channel-pool.js";
 import { bridgeRoot, gatewayCommand, masterKey } from "./hosts.js";
 import { recordHttp, recordWebSocket } from "./trace.js";
 
@@ -18,8 +18,8 @@ const HANDSHAKE_TIMEOUT = 20_000;
 
 export const openHookPipe: OpenHookPipe = c => openPipe(c);
 
-function openPipe(c: Computer, signal?: AbortSignal): Promise<Duplex> {
-  return c.local ? localPipe(signal) : remotePipe(c, signal);
+function openPipe(c: Computer, signal?: AbortSignal, persistent = true): Promise<Duplex> {
+  return c.local ? localPipe(signal) : remotePipe(c, persistent, signal);
 }
 
 function localPipe(signal?: AbortSignal): Promise<Duplex> {
@@ -34,11 +34,12 @@ function localPipe(signal?: AbortSignal): Promise<Duplex> {
   });
 }
 
-async function remotePipe(c: Computer, signal?: AbortSignal): Promise<Duplex> {
+async function remotePipe(c: Computer, persistent: boolean, signal?: AbortSignal): Promise<Duplex> {
   // One master slot per pipe: the pool spreads the desktop's concurrent
   // channels over up to 4 connections so sshd's per-connection MaxSessions
   // (10) is never exceeded.
-  const channel = await channelPool.acquire(masterKey(c), { signal });
+  const pool = persistent ? persistentChannelPool : channelPool;
+  const channel = await pool.acquire(masterKey(c), { signal });
   let released = false;
   const release = (): void => { if (released) return; released = true; channel.release(); };
   return new Promise((resolve, reject) => {
@@ -109,7 +110,7 @@ async function requestOnce(c: Computer, method: string, requestPath: string, bod
     pipe?.destroy(controller.signal.reason);
   }, REQUEST_TIMEOUT);
   try {
-    pipe = await openPipe(c, controller.signal);
+    pipe = await openPipe(c, controller.signal, false);
     controller.signal.throwIfAborted();
     const connection = pipe;
     return await new Promise<HookResponse>((resolve, reject) => {

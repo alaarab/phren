@@ -54,3 +54,65 @@ test("an unsent draft marks its sidebar row once you leave the chat, and sending
   await expect(page.locator(".sidebar.compact")).toBeVisible();
   await expect(page.locator(".sidebar.compact .sb-draft")).toBeHidden();
 });
+
+test("a reused terminal tab switches transcript, send target and draft together", async ({ page }) => {
+  const chat = chatRow("tab", "First chat", "idle");
+  const frame = (session: string, title: string) => overviewFrame([{
+    ...chat, title, sessionId: session, target: { ...chat.target, session },
+  }]);
+  h = await startHarness("reuse", { overviewFrames: [frame("first", "First chat")], transcriptFrames: reply });
+  await page.routeWebSocket("**/v1/status?**", socket => {
+    socket.send(JSON.stringify({ agentStatus: { status: "idle" } }));
+  });
+  await openChat(page, h.url, "First chat", "Patched the login form");
+  const input = page.locator(".pc-input");
+  await input.fill("First draft");
+  h.hook.pushOverview(frame("second", "Second chat"));
+  await row(page, "Second chat").first().click();
+  await expect(page.locator(".doc-tab")).toHaveCount(1);
+  await expect(page.locator(".chat-title")).toHaveText("Second chat");
+  await expect(input).toHaveValue("");
+  await expect(page.locator(".ct-column")).toContainText("Patched the login form");
+  h.hook.pushTranscript("second", { type: "append", source: "claude", startLine: 2, totalLines: 3,
+    entries: [{ line: 2, raw: { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Second reply" }] } } }] });
+  await expect(page.locator(".ct-column")).toContainText("Second reply");
+  await input.fill("Send to second");
+  await input.press("Enter");
+  await expect.poll(() => h!.hook.calls.find(c => c.path === "/v1/prompt")?.body).toMatchObject({ target: { session: "second" } });
+  await input.fill("Second draft");
+  h.hook.pushOverview(frame("first", "First chat"));
+  await row(page, "First chat").first().click();
+  await expect(input).toHaveValue("First draft");
+  await expect(page.locator(".ct-column")).not.toContainText("Second reply");
+  h.hook.pushOverview(frame("second", "Second chat"));
+  await row(page, "Second chat").first().click();
+  await expect(input).toHaveValue("Second draft");
+});
+
+for (const size of [32767, 32768]) {
+  test(`a ${size}-byte paste survives closing and reopening its chat`, async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    h = await startHarness("paste", { overviewFrames: [overviewFrame([chatRow("paste", "Paste here", "idle")])], transcriptFrames: reply });
+    await openChat(page, h.url, "Paste here", "Patched the login form");
+    const input = page.locator(".pc-input");
+    const text = "x".repeat(size);
+    await page.evaluate(value => navigator.clipboard.writeText(value), text);
+    await input.press("ControlOrMeta+v");
+    const chip = page.locator(".pc-attach-document");
+    if (size === 32768) await expect(chip).toContainText("pasted-text.txt");
+    else await expect(input).toHaveValue(text);
+    const reopen = async () => {
+      await page.locator(".doc-tab.selected .doc-tab-close").click();
+      await expect(input).toHaveCount(0);
+      await row(page, "Paste here").first().click();
+    };
+    await reopen();
+    if (size === 32768) {
+      await expect(input).toHaveValue("");
+      await chip.getByRole("button", { name: /Keep .* inline/ }).click();
+      await reopen();
+    }
+    await expect(chip).toHaveCount(0);
+    await expect(input).toHaveValue(text);
+  });
+}

@@ -131,6 +131,7 @@ export class AgentChatHistory {
   totalLines = 0;
   hasMore = false;
   hasNewer = false;
+  private exporting = false;
   private consumedQueueEvents = new Map<string, QueueConsumption>();
   private assignedQueueEvents = new Set<string>();
   private consumedQueueMessages = new Set<string>();
@@ -156,6 +157,14 @@ export class AgentChatHistory {
     clone.progressMarks = this.progressMarks.map(mark => ({ ...mark }));
     clone.scheduledQueueMessages = new Set(this.scheduledQueueMessages);
     return clone;
+  }
+
+  /** A one-shot export can grow past the display window. An older window
+   * lacks the tail, so its caller must begin at the newest page instead. */
+  forExport(): AgentChatHistory {
+    const snapshot = this.hasNewer ? new AgentChatHistory() : this.copy();
+    snapshot.exporting = true;
+    return snapshot;
   }
 
   equals(other: AgentChatHistory): boolean {
@@ -287,6 +296,10 @@ export class AgentChatHistory {
       this.assignedQueueEvents = new Set([...this.assignedQueueEvents].filter(k => keys.has(k)));
       const ids = new Set([...list.map(m => m.id), ...this.retiredQueue.map(r => r.id)]);
       this.consumedQueueMessages = new Set([...this.consumedQueueMessages].filter(id => ids.has(id)));
+    }
+    if (this.exporting) {
+      this.messages = list;
+      return;
     }
     let bytes = 0, keep = 0;
     const retainOlder = frame.kind === "older" || this.hasNewer;

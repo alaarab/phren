@@ -214,6 +214,14 @@ export function permissionModeLabel(mode) {
   return MODE_LABELS[mode] || String(mode || "Mode");
 }
 
+// Large pastes can exceed localStorage's quota. Keep those drafts across tab
+// closes in this window too, and show the normal save error for persistence.
+const unsavedPastes = new Map();
+
+// A confirmed withdrawal belongs to the conversation, even if its initiating
+// tab closed. Keep the replacement request and its delivery id across remounts.
+const replacements = new Map();
+const replacementListeners = new Set();
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
 function ensureStyles() {
@@ -341,12 +349,23 @@ export function createComposer({ computer, target, provider, branch, project, on
   let slashIndex = -1;
   let destroyed = false;
 
+  const conversation = draftKey(target, computer);
+  function trackReplacement(id, replacement) {
+    if (replacement.key !== conversation || pendings.has(id)) return;
+    setPending(id, replacement.text, "pending");
+    void deliver(id, replacement.text, [], 1, [], 0, replacement.request);
+  }
   const heldQueue = createPendingQueue({ computer, target,
     sendNow: async (text) => {
       const id = crypto.randomUUID();
-      setPending(id, text, "pending");
+      const request = hookPost(computer, "/v1/prompt", promptBody(target, text, id));
+      const replacement = { key: conversation, text, request };
+      replacements.set(id, replacement);
+      for (const listen of replacementListeners) listen(id, replacement);
       followSent();
-      await deliver(id, text, [], 1);
+      // Even with no view attached, a final receipt retires this request.
+      const reply = await request.catch(() => null);
+      if (reply?.delivered || reply?.state === "delivered") replacements.delete(id);
     },
     onItems: (items) => {
       const attempt = enqueueAttempt;
@@ -360,6 +379,19 @@ export function createComposer({ computer, target, provider, branch, project, on
   }
 
   // ---- draft persistence ----
+  // Keep the original plain-text draft readable by older versions.
+  const pasteKey = `phren.composer.pastes.${draftKey(target, computer)}`;
+  function savePastes() {
+    const texts = attachments.filter(a => a.pastedText).map(a => a.text);
+    try {
+      if (texts.length) localStorage.setItem(pasteKey, JSON.stringify(texts));
+      else localStorage.removeItem(pasteKey);
+      unsavedPastes.delete(pasteKey);
+    } catch {
+      unsavedPastes.set(pasteKey, texts);
+      draftError.textContent = "Couldn't save this draft on this computer.";
+    }
+  }
   try {
     const key = draftKey(target, computer);
     let saved = localStorage.getItem(key);
@@ -386,7 +418,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     try {
       const key = draftKey(target, computer);
       localStorage.setItem(key, input.value);
-      draftError.textContent = "";
+      if (!unsavedPastes.has(pasteKey)) draftError.textContent = "";
       window.dispatchEvent(new CustomEvent("phren:draft", { detail: { key, value: input.value } }));
     } catch { draftError.textContent = "Couldn't save this draft on this computer."; }
   }
@@ -447,6 +479,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     if (!entry) return;
     // Removing the UI does not cancel delivery. Keep its FIFO reservation
     // and receipt polling so its row cannot settle a later identical send.
+    replacements.delete(id);
     entry.hidden = true;
     renderPending();
     updateGhost();
@@ -490,7 +523,7 @@ export function createComposer({ computer, target, provider, branch, project, on
         inline.setAttribute("aria-label", `Keep ${att.name} inline`);
         inline.addEventListener("click", () => {
           input.value = [input.value, att.text].filter(Boolean).join("\n\n");
-          attachments = attachments.filter(a => a !== att); renderAttachments(); onInput(); input.focus();
+          attachments = attachments.filter(a => a !== att); savePastes(); renderAttachments(); onInput(); input.focus();
         }); chip.append(inline);
       }
       const x = node("button", "pc-attach-x", "\u00d7");
@@ -498,6 +531,7 @@ export function createComposer({ computer, target, provider, branch, project, on
       x.setAttribute("aria-label", x.title);
       x.addEventListener("click", () => {
         attachments = attachments.filter((a) => a.id !== att.id);
+        if (att.pastedText) savePastes();
         renderAttachments();
         updateFooter();
       });
@@ -529,6 +563,15 @@ export function createComposer({ computer, target, provider, branch, project, on
   }
 
   input.addEventListener("input", onInput);
+  function addPaste(text) {
+    const token = { id: crypto.randomUUID(), name: PASTE_ATTACHMENT_NAME, pastedText: true, text, base64: null };
+    attachments.push(token);
+    // FileReader preserves the exact UTF-8 bytes, including non-ASCII text.
+    readBase64(new File([text], PASTE_ATTACHMENT_NAME, { type: "text/plain" }))
+      .then(base64 => { if (!destroyed) { token.base64 = base64; updateFooter(); } })
+      .catch(error => { if (!destroyed && attachments.includes(token)) draftError.textContent = error.message; });
+  }
+
   input.addEventListener("paste", (event) => {
     const pasted = event.clipboardData?.getData?.("text/plain") || "";
     if (pasteBecomesAttachment(pasted)) {
@@ -536,12 +579,8 @@ export function createComposer({ computer, target, provider, branch, project, on
       if (new TextEncoder().encode(pasted).length > MAX_IMAGE_BYTES) {
         draftError.textContent = "Choose a file under 8 MB."; return;
       }
-      // FileReader preserves the exact UTF-8 bytes, including non-ASCII text.
-      const file = new File([pasted], PASTE_ATTACHMENT_NAME, { type: "text/plain" });
-      const token = { id: crypto.randomUUID(), name: PASTE_ATTACHMENT_NAME, pastedText: true, text: pasted, base64: null };
-      attachments.push(token); renderAttachments(); updateFooter();
-      readBase64(file).then(base64 => { if (!destroyed) { token.base64 = base64; updateFooter(); } })
-        .catch(error => { if (!destroyed) { attachments = attachments.filter(a => a !== token); draftError.textContent = error.message; renderAttachments(); updateFooter(); } });
+      addPaste(pasted);
+      savePastes(); renderAttachments(); updateFooter();
       return;
     }
     const items = event.clipboardData ? event.clipboardData.items : null;
@@ -657,6 +696,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     try { localStorage.setItem(historyStore, JSON.stringify(promptHistory.list)); } catch { /* storage unavailable */ }
     input.value = "";
     attachments = [];
+    if (sending.some(a => a.pastedText)) savePastes();
     slashEl.hidden = true;
     renderAttachments();
     grow(); saveDraft(); updateSlash(); updateFooter(); updateGhost(); recall.update();
@@ -668,6 +708,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     if (destroyed || enqueueAttempt !== attempt) return;
     if (input.value === attempt.text) input.value = "";
     attachments = attachments.filter(a => !attempt.sending.includes(a));
+    if (attempt.sending.some(a => a.pastedText)) savePastes();
     enqueueAttempt = null; notice.textContent = ""; followSent(); renderAttachments(); onInput();
   }
 
@@ -691,12 +732,12 @@ export function createComposer({ computer, target, provider, branch, project, on
 
   // Attachments upload once; every retry sends the same paths under the same
   // id, so the Hook (which types one id once) can recognize it.
-  async function deliver(id, text, sending, refusals, uploaded = null, uncertain = 0) {
+  async function deliver(id, text, sending, refusals, uploaded = null, uncertain = 0, request = null) {
     if (destroyed || !pendings.has(id)) return;
     let paths = uploaded;
     try {
       if (!paths) paths = await uploadAll(sending);
-      const res = await hookPost(computer, "/v1/prompt", promptBody(target, withAttachments(text, paths) + (paths.length ? "\n" : ""), id));
+      const res = await (request ?? hookPost(computer, "/v1/prompt", promptBody(target, withAttachments(text, paths) + (paths.length ? "\n" : ""), id)));
       applyPromptReply(id, res);
     } catch (error) {
       if (!pendings.has(id) || deliveryIsFinal(pendings.get(id).state)) return;
@@ -732,7 +773,7 @@ export function createComposer({ computer, target, provider, branch, project, on
         return;
       }
       setPending(id, text || "[image]", "failed", reason || "Send failed");
-      if (sending.length) { attachments.push(...sending.filter(att => !attachments.includes(att))); renderAttachments(); updateFooter(); }
+      if (sending.length) { attachments.push(...sending.filter(att => !attachments.includes(att))); savePastes(); renderAttachments(); updateFooter(); }
       if (!input.value && text) { input.value = text; onInput(); }
     }
   }
@@ -752,6 +793,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     entry.timer = null;
     setPending(deliveryId, entry.text, state, reason);
     if (state === "delivered") {
+      replacements.delete(deliveryId);
       entry.timer = setTimeout(() => removePending(deliveryId), 1200);
     } else if (!deliveryIsFinal(state)) pollStatus(deliveryId);
   }
@@ -781,7 +823,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     entry.timer = null;
     // Keep a delivered receipt as a reservation until its user row lands,
     // so that row cannot settle another identical submission.
-    if (matched) pendings.delete(id);
+    if (matched) { replacements.delete(id); pendings.delete(id); }
     else entry.hidden = true;
     renderPending();
     updateGhost();
@@ -1167,8 +1209,16 @@ export function createComposer({ computer, target, provider, branch, project, on
   }
 
   // ---- public API ----
+  try {
+    const texts = unsavedPastes.get(pasteKey) ?? JSON.parse(localStorage.getItem(pasteKey) ?? "[]");
+    if (Array.isArray(texts)) for (const text of texts) if (typeof text === "string" && text) addPaste(text);
+    if (attachments.length) renderAttachments();
+    if (unsavedPastes.has(pasteKey)) savePastes();
+  } catch { /* storage unavailable */ }
   onInput();
   renderBackground();
+  replacementListeners.add(trackReplacement);
+  for (const [id, replacement] of replacements) trackReplacement(id, replacement);
 
   return {
     el: wrap,
@@ -1211,6 +1261,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     },
     destroy() {
       destroyed = true;
+      replacementListeners.delete(trackReplacement);
       recall.destroy();
       heldQueue.destroy();
       for (const entry of pendings.values()) if (entry.timer) clearTimeout(entry.timer);

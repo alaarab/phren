@@ -12,6 +12,14 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- **Send now** on a waiting message delivers it even when you close the tab right away, and reopening the chat shows its state.
+- **A tab whose session was replaced** shows the new conversation with its own draft. It kept the old chat and could send your text to the new one.
+- **Large pasted text** stays in the draft when you close and reopen a chat.
+- **Jump to latest** after reading far back loads the newest messages. Before, newer ones could be missing.
+- **Markdown export** contains the whole chat, however long, and no longer moves what you are reading.
+- **Home by keyboard**: Enter on a button presses that button, and a key held down answers one request only.
+- **Stage and unstage** wait until the side you switched to is shown.
+- **Many open chats and terminals** no longer keep ordinary requests waiting.
 - **Memory** no longer sends a change that failed to reach a computer along with your next, unrelated one. A note whose removal failed comes back in the list.
 - **Two computers with similar names**, such as "WSL: Ubuntu" and "WSL_Ubuntu", no longer share one copy of the store. The copy is downloaded once more after this update.
 - **Open file** and **side-by-side diff** in another worktree open that worktree's file, and saving writes there. Before, they opened and changed your own checkout.

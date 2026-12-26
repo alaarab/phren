@@ -147,6 +147,48 @@ test("the diff tab compares whole files in Monaco, steps through changes and sta
   expect(errors).toEqual([]);
 });
 
+test("switching diff sides cannot stage or unstage while the new side loads", async ({ page }) => {
+  await openSession(page);
+  await page.locator(".chg-row", { hasText: "app.ts" }).first().locator(".chg-name").click();
+  const doc = page.locator(".dd-doc");
+  await expect(doc.locator(".dd-pos")).toHaveText("1/2", { timeout: 20_000 });
+  const hunk = doc.locator('[data-act="hunk"]');
+  const file = doc.locator('[data-act="file"]');
+  await hunk.click();
+  await expect.poll(() => git.staged()).toBe(1);
+  await expect(doc.locator('[data-mode="staged"]')).toBeVisible();
+  for (const mode of ["staged", "unstaged"]) {
+    await expect(file).toBeEnabled();
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const held: Promise<void>[] = [];
+    await page.route("**/v1/git/file", route => {
+      const sent = gate.then(() => route.continue());
+      held.push(sent);
+      return sent;
+    });
+    try {
+      await Promise.all([
+        page.waitForRequest("**/v1/git/file", { timeout: 5000 }),
+        doc.locator(`[data-mode="${mode}"]`).click(),
+      ]);
+      await file.evaluate(button => (button as HTMLButtonElement).click());
+      await expect(file).toBeDisabled();
+      await expect(hunk).toBeDisabled();
+      await doc.locator(".modified .monaco-editor").click();
+      await page.keyboard.press("ControlOrMeta+Alt+s");
+    } finally {
+      release();
+      await Promise.all(held);
+      await page.unroute("**/v1/git/file");
+    }
+    await expect(file).toHaveText(mode === "staged" ? "Unstage file" : "Stage file");
+    await expect(file).toBeEnabled();
+    expect(git.staged()).toBe(1);
+    expect(git.calls.filter(c => ["apply", "stage", "unstage"].includes(c.route))).toHaveLength(1);
+  }
+});
+
 test("the branch bar fetches, then pulls what arrived", async ({ page }) => {
   const errors = await openSession(page);
   const bar = page.locator(".chg-branchbar");

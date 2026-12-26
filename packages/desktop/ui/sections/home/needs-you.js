@@ -189,11 +189,9 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
     // control (a section pill, a sidebar row) must do that control's job, never approve.
     const active = document.activeElement;
     const free = !active || active === document.body || active === document.documentElement;
-    if (!free && !root.contains(active)) return;
-    const tag = (active?.tagName || "").toUpperCase();
-    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || active?.isContentEditable) return;
-    // A focused button or link inside Home keeps Enter for itself.
-    if (event.key === "Enter" && !free && (tag === "BUTTON" || tag === "A")) return;
+    if (!free && (!root.contains(active) || active.isContentEditable ||
+      ["INPUT", "SELECT", "TEXTAREA", "BUTTON", "A", "SUMMARY"].includes(active.tagName) ||
+      active.closest?.('[role="button"], [role="link"], [role="menuitem"], [role="textbox"]'))) return;
     const rows = needsYou(state.merged);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (!rows.length) return;
@@ -203,6 +201,7 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
       event.preventDefault();
       return;
     }
+    if (event.repeat || event.defaultPrevented || event.isComposing) return;
     const row = rows[selected];
     if (!row) return;
     const has = !!approvals.approval(row.key);

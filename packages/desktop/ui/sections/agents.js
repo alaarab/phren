@@ -13,6 +13,7 @@ import { openSearch } from "../search.js";
 import { setActiveSession } from "../keys.js";
 import { store, projectOf } from "../shell/store.js";
 import { noteActiveSession } from "../shell/recent.js";
+import { sessionBinding, sameBinding } from "../shell/session-binding.js";
 import { createTiles } from "../shell/tiles.js";
 import { createClosedStack } from "../shell/closed-tabs.js";
 import { openLaunchSheet } from "../shell/launch.js";
@@ -519,10 +520,31 @@ export function mountAgents(root) {
       kind: "chat",
       computer,
       child,
+      binding: sessionBinding(child),
       title: child.title || child.label || projectOf(child),
       subtitle: `${projectOf(child)} \u00b7 ${computer}`,
       persist: { computer, id: child.id, mode },
-      mount: (el) => mountSession(el, doc, mode),
+      mount(el) {
+        const handle = mountSession(el, doc, mode);
+        doc.rebind = (next) => {
+          const binding = sessionBinding(next);
+          if (sameBinding(doc.binding, binding)) return;
+          handle.close();
+          el.replaceChildren();
+          doc.child = next;
+          doc.binding = binding;
+          tabs.setTitle(doc.id, next.title || next.label || projectOf(next), `${projectOf(next)} \u00b7 ${computer}`);
+          Object.assign(handle, mountSession(el, doc, doc.persist.mode));
+          if (activeDoc === doc) {
+            session = { computer, child: next };
+            setActiveSession(computer, next);
+            resetBench();
+            if (!sideEl.hidden) showPane(bench.pane ?? "changes");
+            syncTerminal();
+          }
+        };
+        return handle;
+      },
     };
     return doc;
   }
@@ -550,6 +572,7 @@ export function mountAgents(root) {
     doc.quotaHost = chat.quotaHost;
     doc.updateOverview = chat.updateOverview;
     let consoleHandle = null;
+    let closed = false;
     let mode = "chat";
     doc.chatVisible = true;
 
@@ -580,6 +603,7 @@ export function mountAgents(root) {
       if (next === "console") {
         if (!child.target?.pane || !child.target?.server) return;
         const blocked = await consoleBlocked();
+        if (closed) return;
         if (blocked) {
           consoleEl.textContent = blocked;
         } else if (!consoleHandle) {
@@ -608,7 +632,7 @@ export function mountAgents(root) {
     if (initialMode === "console") setMode("console");
 
     return {
-      close() { chat.close(); consoleHandle?.close(); },
+      close() { closed = true; chat.close(); consoleHandle?.close(); },
       focus() { if (mode === "console") consoleHandle?.focus?.(); else chat.focus?.(); },
       insert(text) { setMode("chat"); chat.insert?.(text); },
       attach(files) { setMode("chat"); chat.attach?.(files); },
@@ -725,7 +749,9 @@ export function mountAgents(root) {
   }
 
   function openSession(computer, child, options) {
-    return tabs.open(chatDoc(computer, child), options);
+    const doc = chatDoc(computer, child);
+    tabs.list().find(open => open.id === doc.id)?.rebind?.(child);
+    return tabs.open(doc, options);
   }
 
   const handlers = {
@@ -769,7 +795,10 @@ export function mountAgents(root) {
     for (const doc of tabs.list()) {
       if (doc.kind !== "chat") continue;
       const row = store.find(doc.computer, doc.child.id);
-      if (row) doc.updateOverview?.(row.child);
+      if (row) {
+        doc.rebind?.(row.child);
+        doc.updateOverview?.(row.child);
+      }
       const title = row && (row.child.title || row.child.label || projectOf(row.child));
       if (title && title !== doc.title) { doc.title = title; tabs.setTitle(doc.id, title, doc.subtitle); }
     }
