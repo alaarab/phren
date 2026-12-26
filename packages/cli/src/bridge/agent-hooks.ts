@@ -479,11 +479,14 @@ export class AgentHooks {
   }
   /** The phone's answers to a served pane's question: the labels it chose
    * (and a typed answer) per question, for exactly the questions it shows. */
-  async answerServedQuestion(target: Target, questions: DialogQuestion[], answers: DialogAnswer[]): Promise<void> {
+  async answerServedQuestion(target: Target, questions: DialogQuestion[], answers: DialogAnswer[], questionId?: string): Promise<void> {
     const key = targetKey(target);
     const found = [...this.servedQuestions.entries()].find(([, value]) => value.target && targetKey(value.target) === key);
     if (!found) throw new BridgeError(409, "This question is no longer pending.");
     const [id, held] = found;
+    // The same words can be asked again: an answer that names its question answers only that one. A phone that
+    // read the conversation sends the tool call's id instead, which says nothing here.
+    if (questionId?.startsWith("que") && questionId !== id) throw new BridgeError(409, "This question is no longer pending.");
     const same = held.questions.length === questions.length && held.questions.every((question, index) =>
       question.question === questions[index].question.trim()
       && question.options.length === questions[index].options.length
@@ -909,6 +912,28 @@ export class AgentHooks {
     }
     throw new BridgeError(409, "Could not move and verify the terminal selection. Open terminal to choose this option.");
   }
+  /** The AskUserQuestion this pane waits on as the Hook saw it asked: held, or left to the terminal. */
+  askedQuestion(target: Target): { toolUseId?: string; input: unknown } | undefined {
+    const key = targetKey(target);
+    const held = [...this.pending.values()].find(entry => entry.tool === "AskUserQuestion" && targetKey(entry.target) === key) ?? this.terminalPrompts.get(key);
+    return held?.tool === "AskUserQuestion" ? { ...(held.toolUseId ? { toolUseId: held.toolUseId } : {}), input: held.input } : undefined;
+  }
+  /** Answers a question the Hook still holds, which the pane does not draw yet. False when it holds none. */
+  private async answerHeldQuestion(target: Target, questions: DialogQuestion[], answers: DialogAnswer[]): Promise<boolean> {
+    const found = [...this.pending.entries()].find(([, entry]) => entry.tool === "AskUserQuestion" && targetKey(entry.target) === targetKey(target));
+    if (!found) return false;
+    const [id, entry] = found, asked = objects(object(entry.input).questions), shown = terminalQuestions(entry.input) ?? [];
+    const same = shown.length === asked.length && shown.length === questions.length && shown.every((question, index) =>
+      question.question === questions[index].question.trim() && question.options.length === questions[index].options.length
+      && question.options.every((option, position) => option.label === questions[index].options[position].label.trim()));
+    if (!same) throw new BridgeError(409, "That question has changed. Nothing was sent; check what it asks now.", { code: "question-not-shown" });
+    const values = answers.map((answer, index) => {
+      const chosen = [...answer.options.map(option => shown[index].options[option].label), ...(answer.text ? [answer.text] : [])];
+      return [String(asked[index].question), shown[index].multiSelect ? chosen : chosen[0]];
+    });
+    await this.answer(target, id, "approve", { ...object(entry.input), answers: Object.fromEntries(values) });
+    return true;
+  }
   /** Answer Claude's AskUserQuestion dialog in the pane: every question in
    * `answers` from `from` on, then the set's submission when `submit`. The
    * walk reads the pane before and after each key, so a dialog on another
@@ -916,6 +941,7 @@ export class AgentHooks {
    * typed. A finished set clears the remembered question. */
   async answerClaudeQuestions(target: Target, questions: DialogQuestion[], answers: DialogAnswer[], options: { from?: number; submit?: boolean } = {}): Promise<void> {
     const key = targetKey(target);
+    if (options.from === undefined && await this.answerHeldQuestion(target, questions, answers)) return;
     await answerClaudeQuestionDialog({
       // A tall question (long text, many options) pushes its tab bar out of 40 lines.
       read: () => this.paneLines(target, true, QUESTION_READ_LINES),

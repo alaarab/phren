@@ -2,7 +2,7 @@ import { object, objects, type Json } from "./protocol.js";
 import { withTranscriptIndex } from "./transcript-index.js";
 import { visibleClaudeEvent } from "./transcript-claude.js";
 
-interface Ask { id: string; assistant: string; at: number }
+interface Ask { id: string; assistant: string; at: number; line: number }
 interface State { revision: string; lines: number; floor: number; pending: Map<string, Ask>; resolved: Set<string> }
 /** Questions the conversation has left: `resolved` names those in the rows
  * scanned, and every question on a line below `floor` is resolved too. */
@@ -12,7 +12,7 @@ const states = new Map<string, State>();
 
 /** Reconcile synchronous Claude questions from the conversation's own records.
  * Async Codex questions have a different lifetime and never enter this path. */
-export async function claudeQuestionResolutions(file: string, boundary?: number, signal?: AbortSignal): Promise<QuestionResolutions & Pick<State, "pending">> {
+export async function claudeQuestionResolutions(file: string, boundary?: number, signal?: AbortSignal): Promise<QuestionResolutions & Pick<State, "pending" | "revision">> {
   return withTranscriptIndex(file, async (handle, index) => {
     const cached = states.get(file);
     const current = cached?.revision === index.revision && cached.lines <= index.lines ? cached : undefined;
@@ -38,7 +38,7 @@ export async function claudeQuestionResolutions(file: string, boundary?: number,
         if (visible.type === "assistant") {
           const assistant = String(message.id ?? raw.uuid ?? row.line);
           for (const block of blocks) if (block.type === "tool_use" && block.name === "AskUserQuestion" && typeof block.id === "string") {
-            const ask = { id: block.id, assistant, at: Date.parse(String(raw.timestamp)) };
+            const ask = { id: block.id, assistant, at: Date.parse(String(raw.timestamp)), line: row.line };
             if (movedOn(ask)) resolve(ask.id);
             else if (!state.resolved.has(ask.id)) added.set(ask.id, ask);
           }
@@ -72,6 +72,22 @@ export async function claudeQuestionResolutions(file: string, boundary?: number,
 export async function claudeQuestionLeft(file: string, id: string): Promise<boolean> {
   const { resolved, pending } = await claudeQuestionResolutions(file);
   return resolved.has(id) || (pending.size > 0 && !pending.has(id));
+}
+
+/** The question the conversation still waits on, newest first, with the input Claude asked it with. */
+export async function claudePendingQuestion(file: string): Promise<{ id: string; input: Json } | undefined> {
+  const { pending, revision } = await claudeQuestionResolutions(file);
+  const ask = [...pending.values()].sort((a, b) => b.line - a.line)[0];
+  if (!ask) return undefined;
+  return withTranscriptIndex(file, async (handle, index) => {
+    if (index.revision !== revision) return undefined;
+    for await (const row of index.rows(handle, ask.line + 1, ask.line)) {
+      if (!row.bytes) return undefined;
+      const block = objects(object(object(JSON.parse(row.bytes.toString())).message).content).find(value => value.type === "tool_use" && value.id === ask.id);
+      return block ? { id: ask.id, input: object(block.input) } : undefined;
+    }
+    return undefined;
+  });
 }
 
 /** An explicit resolution, never an invented answer. Keep it with the original

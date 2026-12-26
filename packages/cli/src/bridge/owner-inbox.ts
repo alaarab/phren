@@ -5,6 +5,7 @@ import { z } from "zod";
 import { parseForgeUrl } from "../forge/links.js";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, targetSchema, startingTargetSchema, computerName } from "./protocol.js";
 import { actedSchema, actionWire, approveAction, deceptive, inboxActionSchema, recommendationSchema, type InboxActed, type RowAction } from "./owner-inbox-actions.js";
+import type { InboxQuestion } from "./inbox-question.js";
 import { tryFileLock } from "../governance/locks.js";
 const title = z.string().trim().min(1).max(500).refine(s => !/[\x00-\x1f\x7f]/.test(s));
 /** A paste-able shell command for the owner; phren runs it only on their signed tap (owner-inbox-actions.ts). \n and \t
@@ -96,7 +97,7 @@ export const ownerInboxSchema = z.object({
 }).strict();
 /** How long the store remembers what a tap did, so the same tap never acts twice. */
 const TAP_HISTORY_MS = 24 * 60 * 60 * 1000;
-export interface InboxSource { source: string; kind: "needs-you" | "blocked"; title: string; project?: string; computer?: string; target?: z.infer<typeof inboxTargetSchema>; dispatch?: string; actionId?: string }
+export interface InboxSource { source: string; kind: "needs-you" | "blocked"; title: string; project?: string; computer?: string; target?: z.infer<typeof inboxTargetSchema>; dispatch?: string; actionId?: string; question?: InboxQuestion }
 export interface InboxSnapshot { sources: InboxSource[]; unavailableDispatches?: string[] }
 
 /** Use a separate shell for multiline commands so `&&` cannot suppress their errexit. */
@@ -195,6 +196,9 @@ export class OwnerInbox {
   /** Set by the Hook: the computer a `run` action names, and whether an automatic row's approval still waits. */
   computer?: Json;
   approvable?: (row: InboxItem) => boolean;
+  /** What each open row's agent asks, as of the last reconciliation. Never stored: only the live pane can be answered,
+   * and a Hook from before this field reads the same file. */
+  private asked = new Map<string, InboxQuestion>();
   private get reopenedFile(): string { return `${this.file}.reopened`; }
   private get metaFile(): string { return `${this.file}.meta`; }
 
@@ -223,7 +227,8 @@ export class OwnerInbox {
   private actionFields(row: InboxItem, meta: InboxMeta): Json {
     const action = this.actionOf(row, meta), acted = this.settledTap(meta[row.id]?.acted);
     const recommendation = meta[row.id]?.recommendation ?? (action?.kind === "approve" ? "The agent waits for this permission. Allow it to go on." : undefined);
-    return { ...(recommendation ? { recommendation } : {}), ...(action ? { action: actionWire(row, action, this.computer) } : {}),
+    const question = this.asked.get(row.id);
+    return { ...(recommendation ? { recommendation } : {}), ...(question ? { question } : {}), ...(action ? { action: actionWire(row, action, this.computer) } : {}),
       category: /^(housekeeping|store-sync|store-sync-auth):/.test(row.source ?? "") ? "machine" : "owner",
       blocking: row.kind !== "manual" || meta[row.id]?.blocks ? 1 : 0,
       ...(acted ? { actionState: acted.state, actionStartedAt: acted.startedAt, ...(acted.result ? { actionResult: acted.result } : {}) } : {}) };
@@ -311,7 +316,8 @@ export class OwnerInbox {
       if (data.action === "list") {
         const observed = await this.sources();
         const { sources, unavailableDispatches = [] } = Array.isArray(observed) ? { sources: observed } : observed;
-        const active = new Map(sources.map(source => [sourceKey(source)!, source]));
+        const questions = new Map(sources.flatMap(source => source.question ? [[sourceKey(source)!, source.question] as const] : []));
+        const active = new Map(sources.map(({ question: _, ...source }) => [sourceKey(source)!, source]));
         const retained = new Set<string>();
         const resolve = (row: InboxItem, reason: string) => {
           row.state = "resolved"; row.live = false; row.resolvedAt = at; row.updatedAt = at; row.resolution = reason; changed = true;
@@ -346,6 +352,10 @@ export class OwnerInbox {
           if (rows.length >= MAX_ITEMS) throw new BridgeError(409, "The owner inbox is full.");
           rows.push(itemSchema.parse({ ...source, id: randomUUID(), state: "open", live: true, createdAt: at, updatedAt: at })); changed = true;
         }
+        this.asked = new Map(rows.flatMap(row => {
+          const question = row.kind !== "manual" && row.state === "open" ? questions.get(sourceKey(row) ?? "") : undefined;
+          return question ? [[row.id, question] as const] : [];
+        }));
         // Once the automatic rows are settled, ask whether each open manual
         // item's linked action happened; a failing probe never blocks a read.
         if (this.done) {
