@@ -2327,6 +2327,51 @@ Use `phren browser ask "Log in" [--browser <id>] [--timeout <seconds>]` to reque
 
 The phone explicitly takes control, can take over from another device, and releases with Done; disconnect or 120 seconds without input also releases it. Hook browser rows include `control: {held, since}` and `help: {reason, t} | null`. Recordings retain take, release, and help handoffs in `meta.handoffs`. Input applies to the streamed page, is limited to 60 messages per second and 1000 characters per text message, and uses normalized frame coordinates. Only Chromium supports input. A new help request for the same browser supersedes the previous request with a timeout outcome.
 
+### Commands, paste and recording in the live view
+
+`WS /v1/browsers/stream` says in its `start` message what the browser can do:
+`can: ["nav", "paste"]` and `pasteMax: 32768`. Both are missing when the program
+started with an older preload, and from an older Hook. Only the connection that
+holds control may use them, and they count as input for the 120 seconds.
+
+- `{"type":"nav","id","action","url"?}` with `open`, `back`, `forward`, `reload`
+  or `stop`. `url` is a complete http or https address of at most 8192
+  characters without a name or password; the Hook does not guess a scheme.
+- `{"type":"paste","id","page","text"}`: at most 32,768 bytes as UTF-8, whole or
+  refused. `page` is the page the person saw. Enter is never pressed.
+- Each is answered once with `{"type":"result","id","ok":true}` or
+  `{"ok":false,"code"}`: `take-control`, `bad-address`, `no-history`,
+  `load-failed`, `stopped`, `no-page`, `page-changed`, `too-long`, `busy` or
+  `unknown` (it may have arrived). A command that still waits when control is lost is
+  dropped and answered with `take-control`.
+- `start` and `page` carry `loading`, `canGoBack` and `canGoForward`.
+
+`control` messages carry `recording: {state, reason}`: `on`, `paused`
+(`password`, `paste` or `unknown`) or `off`. After each picture the preload
+looks where the focus is, through frames of other sites too, and a picture is
+kept only when the looks before and after it found the same document without a
+password field in focus. A password field whose text the page shows, and fields marked
+`current-password`, `new-password` or `one-time-code`, count as well. When the
+look fails, or the preload is older, nothing is kept.
+
+A paste pauses the recording of that browser before the text leaves the Hook.
+It goes on once control is handed back and every page has left the document that
+got the text; going back to it, or reloading it, pauses again. From then on the
+recording and the browser agent's audit keep only the site of an address. The
+text itself is written nowhere. Phren cannot keep it from the program that
+owns the page, or from the picture when a later page shows it again.
+
+### The owner's own browser
+
+`GET /v1/browser/owner` answers with the browser module off too, so the phone can
+say what is missing: `{ready, missing: [{code, fix}], state, startedAt, closesAt,
+idleMinutes, lastError}`. `code` is `module-off`, `restart-needed`,
+`playwright-missing` or `browser-missing`. `POST /v1/browser/owner` with
+`{"action":"start"}` or `"stop"`, and `WS /v1/browser/owner/stream`, need the
+phone's signature from the first request; the stream's is checked before the
+upgrade. It is the same live view with no `browser` parameter. The capability is
+`ownerBrowser: 1`. See [browser-agent.md](browser-agent.md#the-owners-own-browser).
+
 ## Lists and chats open from memory
 
 Finding out what a computer's panes show takes several questions to the

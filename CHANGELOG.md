@@ -8,6 +8,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - The live view of a browser opens addresses, goes back and forward, reloads and stops, for the one in control. Only http and https addresses open. Programs that started before the update show no address bar until they start again.
+- A browser only for you, apart from the agents' one: started, watched and closed from the phone with its signature, with its own profile. Agents' tools, tasks and lists do not contain it, nothing of it is recorded, and it closes after ten minutes without a viewer.
+- Pasting into a watched browser is its own message: it arrives whole or is refused, and its text is in no log, error, audit line or recording.
+
+### Changed
+
+- Browser recordings pause while a password field has the focus, also in a frame of another site, after a paste from the phone, and when Phren cannot tell. Programs that started before the update are not recorded until they start again.
 
 ### Fixed
 

@@ -134,6 +134,26 @@ agent to it:
   browser's help request on the phone, and the call returns `done` once they
   take over and hand it back (or `timeout`). It needs a paired phone.
 
+### The owner's own browser
+
+A second browser, for you alone, that you start from the phone. It uses the same
+host code and shares nothing with the agents' browser:
+
+- Its profile is `<bridge>/browser/owner-profile`, beside `profiles/`, so no
+  `profile` setting names it.
+- It is in no list, tool, route or task of the agents. Its pictures reach the
+  Hook over the child's private channel, not over the shared browser socket,
+  where another program could pose as it.
+- Start, stop and the live view need the phone's signature.
+- It runs without a window, one per computer, and closes ten minutes after the
+  last viewer left. Downloads are off.
+- Nothing is recorded, and no opened address is written to a log. The audit has
+  one line for the start and one for the end.
+
+Agents run as the same user as the Hook, so a hostile program under that account
+could still read the profile's files or add a phone key of its own. This keeps out agents that
+follow the rules; it is no lock against such a program.
+
 ### Proactive checks
 
 A browser check is a [quiet schedule](schedules.md#quiet-schedules) on the

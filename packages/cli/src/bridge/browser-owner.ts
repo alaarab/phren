@@ -40,7 +40,7 @@ export interface OwnerBrowserOptions {
 }
 
 function forkOwner(): HostChild {
-  return fork(hookEntry(), ["browser-host"], { env: { ...process.env, ...browserEnv("owner"), PHREN_BROWSER_SOCKET: "ipc" }, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "json" }) as ChildProcess & HostChild;
+  return fork(hookEntry(), ["browser-host"], { env: { ...process.env, ...browserEnv("owner"), PHREN_BROWSER_SOCKET: "ipc", DEBUG: "" }, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "json" }) as ChildProcess & HostChild;
 }
 
 /** Playwright is loaded in a short-lived child, so asking costs the Hook no memory. */
@@ -92,7 +92,7 @@ export class OwnerBrowser {
       if (message?.type !== "watch" || typeof message.data !== "string" || producer.destroyed) return;
       try {
         for (const entry of reader.push(Buffer.from(message.data, "base64"))) {
-          if (entry.type === 1 || entry.type === 2 || entry.type === 3 || entry.type === 4 || entry.type === 21) this.registry.accept(producer, entry);
+          if (entry.type === 1 || entry.type === 2 || entry.type === 3 || entry.type === 4 || entry.type === 21 || entry.type === 23) this.registry.accept(producer, entry);
           else throw new Error("Invalid producer message");
         }
       } catch { producer.destroyed = true; this.registry.disconnect(producer); void this.host.stop(); }

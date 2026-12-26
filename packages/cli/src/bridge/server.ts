@@ -1,7 +1,7 @@
 import { BrowserRegistry } from "./browser-registry.js";
 import { BrowserHost } from "./browser-host.js";
 import { OwnerBrowser } from "./browser-owner.js";
-import { streamBrowser } from "./browser-stream.js";
+import { MAX_BROWSER_SOCKET_MESSAGE, streamBrowser } from "./browser-stream.js";
 import { continuationPlacement } from "./continuation-launch.js";
 import { ConductorSuccessionService, preflightConductorWorkers } from "./conductor-succession.js";
 import { StorePulls } from "./store-pull.js";
@@ -409,6 +409,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser }));
   http.requestTimeout = 20_000; http.headersTimeout = 10_000; http.maxHeadersCount = 32;
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65_536, perMessageDeflate: false });
+  // A paste into a watched browser arrives as one message.
+  const browserWs = new WebSocketServer({ noServer: true, maxPayload: MAX_BROWSER_SOCKET_MESSAGE, perMessageDeflate: false });
   const socketPools = new SocketBudget<WebSocket>();
   const streamProof = new OwnerProof();
   let stopping = false;
@@ -438,7 +440,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       // Sockets are budgeted per authenticated identity (socket-budget.ts); the
       // x-phren-client header only picks a sub-pool inside that budget.
       const identity = socketIdentity(request), kind = socketKind(request);
-      ws.handleUpgrade(request, socket, head, client => {
+      const sockets = ownBrowser || url.pathname === "/v1/browsers/stream" ? browserWs : ws;
+      sockets.handleUpgrade(request, socket, head, client => {
         client.on("error", () => { /* ws handles protocol closes; a route may add its own cleanup. */ });
         if (unsupportedMacWindow) {
           void logMacWindowStreamRefusal("unsupported-platform");
@@ -448,7 +451,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
         client.once("close", () => socketPools.remove(client));
         for (const oldest of socketPools.add(client, identity, kind)) {
           // The close frame goes first so the phone learns it was evicted, not that SSH died.
-          closeGracefully(oldest, 1008, "Too many connections; reconnect"); ws.clients.delete(oldest);
+          closeGracefully(oldest, 1008, "Too many connections; reconnect"); ws.clients.delete(oldest); browserWs.clients.delete(oldest);
         }
         if (overviewServer !== undefined) { overview(client, overviewServer, url.searchParams.get("watchApprovals") === "1", url.searchParams.get("resources") === "1", typedMuxRequest(url), url.searchParams.get("sudo") === "1", url.searchParams.get("secrets") === "1", url.searchParams.get("confirms") === "1", url.searchParams.get("inboxActions") === "1"); return; }
         if (url.pathname === "/v1/git/watch") { void gitWatch.stream(client, url); return; }
@@ -568,7 +571,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       browsers.close(); void browserHost?.stop(); void ownerBrowser.stop(); gitboyWebhooks.stop(); storePulls.stop(); storeSync.stop(); fanoutMessages.close(); stopRetention();
       for (const timer of [linkTimer, scheduleTimer, dreamTimer, canaryTimer, healthTimer, housekeepingTimer, inventoryTimer, codexAuthTimer, activityTimer]) clearInterval(timer);
       scheduler?.close(); codeReindexer?.close(); codexServers.close(); gitWatch.close(); agentHooks.close();
-      ws.clients.forEach(c => c.terminate()); terminateClosing(); ws.close(); http.close(() => resolve(macWindowsStopped)); http.closeAllConnections();
+      for (const server of [ws, browserWs]) server.clients.forEach(c => c.terminate());
+      terminateClosing(); ws.close(); browserWs.close(); http.close(() => resolve(macWindowsStopped)); http.closeAllConnections();
       stopProbes();
     };
     process.once("SIGTERM", stop); process.once("SIGINT", stop);

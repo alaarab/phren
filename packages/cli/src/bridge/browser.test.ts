@@ -22,6 +22,9 @@ vi.mock("node:fs", async original => {
 const hello: Hello = { v: 1, browserId: "browser_123", pid: 123, session: "pane1", cwd: "/project", engine: "chromium", headless: true, playwright: "fake" };
 const page = { browserId: hello.browserId, pageId: "page_1234", url: "https://example.test", title: "Example", width: 800, height: 600 };
 const jpeg = Buffer.from([0xff, 0xd8, 1, 0xff, 0xd9]);
+/** A preload that looks at the page after each picture, and its answer that nothing private has the focus. */
+const looking: Hello = { ...hello, can: ["nav", "paste", "focus"] };
+const clear = (pageId: string, n = 1) => ({ type: 23, data: { browserId: hello.browserId, pageId, n, state: "clear", mark: { doc: "doc", entry: 1 }, record: true } }) as const;
 function wire(type: number, data: unknown, bytes?: Buffer): Buffer {
   const json = Buffer.from(JSON.stringify(data));
   const payload = bytes ? Buffer.concat([Buffer.alloc(4), json, bytes]) : json;
@@ -93,12 +96,12 @@ it("keeps each navigation as it was and completes an entry when its title arrive
 
 it("a page that opens and closes popups in a loop does not grow the browser's page list", () => {
   const r = registry(), owner = {};
-  r.accept(owner, { type: 1, data: hello }); r.accept(owner, { type: 2, data: page });
-  r.accept(owner, { type: 3, data: { ...page, t: 0 }, jpeg });
+  r.accept(owner, { type: 1, data: looking }); r.accept(owner, { type: 2, data: page });
+  r.accept(owner, { type: 3, data: { ...page, t: 0, n: 1 }, jpeg }); r.accept(owner, clear(page.pageId));
   for (let n = 0; n < 1000; n++) {
     const pageId = `popup_page_${n}`;
     r.accept(owner, { type: 2, data: { ...page, pageId } });
-    r.accept(owner, { type: 3, data: { ...page, pageId, t: n }, jpeg: Buffer.from(String(n)) });
+    r.accept(owner, { type: 3, data: { ...page, pageId, t: n, n: 1 }, jpeg: Buffer.from(String(n)) }); r.accept(owner, clear(pageId));
     r.accept(owner, { type: 4, data: { browserId: hello.browserId, pageId } });
   }
   expect([...r.recordings["active"].get(hello.browserId)!.last.keys()]).toEqual([page.pageId]);
@@ -192,8 +195,8 @@ async function request(r: BrowserRegistry, method: string, url: string): Promise
 }
 it("validates replay ids and frame numbers through authenticated Hook routing, returns exact JPEGs and deletes", async () => {
   const r = registry(), owner = {};
-  r.accept(owner, { type: 1, data: hello }); r.accept(owner, { type: 2, data: page });
-  r.accept(owner, { type: 3, data: { browserId: hello.browserId, pageId: page.pageId, t: 1000, width: 800, height: 600 }, jpeg });
+  r.accept(owner, { type: 1, data: looking }); r.accept(owner, { type: 2, data: page });
+  r.accept(owner, { type: 3, data: { browserId: hello.browserId, pageId: page.pageId, t: 1000, width: 800, height: 600, n: 1 }, jpeg }); r.accept(owner, clear(page.pageId));
   for (const url of ["/v1/browsers/recordings/index?id=..", "/v1/browsers/recordings/frame?id=browser_123&n=-1", "/v1/browsers/recordings/frame?id=browser_123&n=1.5", "/v1/browsers/recordings/frame?id=browser_123"]) expect((await request(r, "GET", url)).status).toBe(400);
   expect((await request(r, "DELETE", "/v1/browsers/recordings?id=browser_123")).status).toBe(409);
   expect(JSON.parse((await request(r, "GET", "/v1/browsers")).body.toString())).toMatchObject({ browsers: [{ id: hello.browserId, live: true }] });
@@ -247,7 +250,7 @@ function livePhones(r: BrowserRegistry): { owner: object; a: Phone; b: Phone } {
 it("announces control, takes, steals, ignores a non-holder release, and releases on close and idle", async () => {
   vi.useFakeTimers(); vi.setSystemTime(1000);
   const r = registry(), { a, b } = livePhones(r);
-  expect(controlMessages(a).at(-1)).toEqual({ type: "control", holder: null, help: null });
+  expect(controlMessages(a).at(-1)).toEqual({ type: "control", holder: null, help: null, recording: { state: "paused", reason: "unknown" } });
   sendPhone(a, { type: "control", action: "take" });
   expect(controlMessages(a).at(-1)).toMatchObject({ holder: "you" });
   expect(controlMessages(b).at(-1)).toMatchObject({ holder: "other" });

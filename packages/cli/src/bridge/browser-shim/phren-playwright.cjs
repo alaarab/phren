@@ -64,7 +64,7 @@ try {
             if (length < 1 || length > 4 * 1024 * 1024) { stop(); return; }
             if (incoming.length < length + 4) continue;
             const body = incoming.subarray(4); incoming = Buffer.alloc(0);
-            if (![0x10, 0x11, 0x16].includes(body[0])) continue;
+            if (![0x10, 0x11, 0x14, 0x16].includes(body[0])) continue;
             try {
               const input = JSON.parse(body.subarray(1).toString('utf8'));
               if (input.browserId !== state.browserId) continue;
@@ -79,7 +79,7 @@ try {
         socket.on('connect', safe(async () => {
           if (state.ended) return;
           state.ready = true;
-          state.send(1, { v: 1, pid: process.pid, session: process.env.PHREN_BROWSER_SESSION || '', cwd: process.cwd(), engine: 'chromium', headless: !!headless, playwright, can: ['nav'] });
+          state.send(1, { v: 1, pid: process.pid, session: process.env.PHREN_BROWSER_SESSION || '', cwd: process.cwd(), engine: 'chromium', headless: !!headless, playwright, can: ['nav', 'paste', 'focus'] });
           const queued = state.queued; state.queued = [];
           for (const [type, data] of queued) state.send(type, data);
         }));
@@ -100,6 +100,25 @@ try {
         state.cleanup.add(() => { try { context.off('page', onPage); } catch {} });
         for (const page of context.pages()) onPage(page);
       }
+      // Runs in each frame on the way to the focus: 'clear', 'password', 'unknown', or the frame that has it.
+      // A password field stays one when the page shows its text, for as long as that text is there.
+      const FOCUS = `(() => {
+        const seen = globalThis.phrenPasswords ??= new Set();
+        const collect = root => { for (const field of root.querySelectorAll('input[type=password]')) seen.add(field); };
+        collect(document);
+        let at = document.activeElement;
+        while (at?.shadowRoot) { collect(at.shadowRoot); if (!at.shadowRoot.activeElement) break; at = at.shadowRoot.activeElement; }
+        for (const field of seen) { if (!field.isConnected) seen.delete(field); else if (field.type !== 'password' && field.value) return 'password'; }
+        if (!at || at === document.body || at === document.documentElement) return 'clear';
+        const name = at.localName;
+        if (seen.has(at)) return 'password';
+        if (['input', 'textarea'].includes(name) && /\\b(current-password|new-password|one-time-code)\\b/i.test(at.getAttribute('autocomplete') || '')) return 'password';
+        if (name === 'iframe' || name === 'frame') return at;
+        if (['object', 'embed', 'fencedframe'].includes(name)) return 'unknown';
+        // A closed shadow root hides what has the focus inside it.
+        if (!at.shadowRoot && (name.includes('-') || !at.hasAttribute('tabindex') && !at.isContentEditable && /^(article|aside|blockquote|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(name))) return 'unknown';
+        return 'clear';
+      })()`;
       async function watchPage(page, context, state) {
         if (pages.has(page) || state.ended || typeof context.newCDPSession !== 'function') return;
         pages.add(page);
@@ -162,15 +181,37 @@ try {
         const setLoading = loading => { if (history.loading === loading) return; history = { ...history, loading }; info(); };
         // Phone commands. `open` waits until the page is there; the others only until the browser took them.
         const running = new Map();
+        // Text the person pasted: whole or not at all, in turn with their taps, and never named in an answer.
+        const paste = async command => {
+          const { cmd } = command;
+          let answered = false, started = false;
+          const answer = (ok, code, marks) => { if (answered) return; answered = true; running.delete(cmd); state.send(0x15, { pageId, cmd, ok, ...(ok ? {} : { code }), ...(marks ? { marks } : {}) }); };
+          running.set(cmd, code => { if (!started) answer(false, code); });
+          return async () => {
+            const marks = [];
+            try {
+              await ready; if (answered) return;
+              if (closed || !cdp) { answer(false, 'no-page'); return; }
+              if (typeof command.text !== 'string' || !command.text || Buffer.byteLength(command.text) > 32768) { answer(false, 'too-long'); return; }
+              const at = await where(); if (at) marks.push(at);
+              if (answered) return;
+              if (opening) { answer(false, 'page-changed'); return; }
+              started = true; await cdp.send('Input.insertText', { text: command.text });
+              const then = await where(); if (then) marks.push(then);
+              answer(true, undefined, marks);
+            } catch { answer(false, started ? 'unknown' : 'no-page', marks); }
+          };
+        };
+        let opening = 0;
         const navigate = async command => {
           const { cmd, action } = command;
           let answered = false, limit;
           const answer = (ok, code) => {
-            if (answered) return; answered = true; clearTimeout(limit); running.delete(cmd);
+            if (answered) return; answered = true; if (action === 'open') opening--; clearTimeout(limit); running.delete(cmd);
             state.send(0x15, { pageId, cmd, ok, ...(ok ? {} : { code }) });
           };
           const abandon = code => { answer(false, code); void send('Page.stopLoading'); };
-          running.set(cmd, abandon);
+          running.set(cmd, abandon); if (action === 'open') opening++;
           try {
             await ready; if (answered) return;
             if (closed || !cdp) { answer(false, 'no-page'); return; }
@@ -194,11 +235,68 @@ try {
           if (typeof command.cmd !== 'string') return;
           if (type === 0x16) { running.get(command.cmd)?.('take-control'); return; }
           if (type === 0x11) return navigate(command);
+          if (type !== 0x14) return;
+          if (queuedInputs >= 120) { state.send(0x15, { pageId, cmd: command.cmd, ok: false, code: 'busy' }); return; }
+          queuedInputs++;
+          const run = paste(command);
+          inputQueue = inputQueue.then(async () => (await run)()).catch(() => {}).finally(() => { queuedInputs--; });
         }));
         const nav = safe(frame => { if (frame === page.mainFrame()) announce(); });
-        const flush = () => { timer = undefined; if (closed || state.ended || !pending) return; const event = pending; pending = undefined; last = Date.now(); state.send(3, { pageId, t: last, width: Math.round(event.metadata?.deviceWidth || dimensions().width), height: Math.round(event.metadata?.deviceHeight || dimensions().height) }, Buffer.from(event.data, 'base64')); };
+        // Recording needs a look at the page after each picture: does a password field have the focus?
+        // A picture counts only when the look before and the one after found the same document clear.
+        let frameNo = 0, lookedAt = 0, looking = false, lookTimer, lastLook = 0, before;
+        const lookSoon = () => {
+          if (closed || looking || lookTimer || lookedAt === frameNo) return;
+          lookTimer = setTimeout(safe(look), Math.max(0, 250 - (Date.now() - lastLook))); lookTimer.unref?.();
+        };
+        const look = async () => {
+          lookTimer = undefined; looking = true; lastLook = Date.now();
+          const n = frameNo; let limit;
+          const found = await Promise.race([
+            Promise.all([focusState(cdp, mainFrameId, 0), where()]).then(([focus, mark]) => ({ state: mark ? focus : 'unknown', mark })).catch(() => ({ state: 'unknown' })),
+            new Promise(resolve => { limit = setTimeout(() => resolve({ state: 'unknown' }), 2000); limit.unref?.(); }),
+          ]);
+          clearTimeout(limit); looking = false; if (closed) return;
+          const record = found.state === 'clear' && before?.state === 'clear' && found.mark.doc === before.mark.doc && found.mark.entry === before.mark.entry;
+          before = found; if (record || found.state !== 'clear') lookedAt = n;
+          state.send(0x17, { pageId, n, state: found.state, ...(found.mark ? { mark: found.mark } : {}), record });
+          lookSoon();
+        };
+        const where = async () => {
+          const [tree, past] = await Promise.all([cdp.send('Page.getFrameTree'), entries()]);
+          const doc = tree?.frameTree?.frame?.loaderId, entry = past.entries[past.currentIndex]?.id;
+          return typeof doc === 'string' && Number.isInteger(entry) ? { doc, entry } : undefined;
+        };
+        // Follows the focus from the page into its frames, in a world the page cannot see.
+        const otherSites = new Map();
+        const focusState = async (session, frameId, depth) => {
+          if (depth > 10 || !frameId) return 'unknown';
+          const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId, worldName: 'phren-focus' });
+          const { result, exceptionDetails } = await session.send('Runtime.evaluate', { expression: FOCUS, contextId: executionContextId });
+          if (exceptionDetails || !result) return 'unknown';
+          if (result.type === 'string') return ['clear', 'password'].includes(result.value) ? result.value : 'unknown';
+          if (!result.objectId) return 'unknown';
+          const { node } = await session.send('DOM.describeNode', { objectId: result.objectId });
+          Promise.resolve(session.send('Runtime.releaseObject', { objectId: result.objectId })).catch(() => {});
+          const inner = node?.frameId; if (!inner) return 'unknown';
+          try { return await focusState(session, inner, depth + 1); } catch {}
+          const known = otherSites.get(inner);
+          if (known) try { return await focusState(known, inner, depth + 1); } catch { otherSites.delete(inner); awaitStop(known); }
+          for (const frame of page.frames()) {
+            if (frame === page.mainFrame() || frame.parentFrame() === null) continue;
+            let other;
+            // Only a frame that runs in its own process has a session of its own.
+            try { other = await context.newCDPSession(frame); } catch { continue; }
+            const id = (await other.send('Page.getFrameTree').catch(() => undefined))?.frameTree?.frame?.id;
+            if (id !== inner) { awaitStop(other); continue; }
+            otherSites.set(inner, other); return focusState(other, inner, depth + 1);
+          }
+          return 'unknown';
+        };
+        const flush = () => { timer = undefined; if (closed || state.ended || !pending) return; const event = pending; pending = undefined; last = Date.now(); state.send(3, { pageId, n: ++frameNo, t: last, width: Math.round(event.metadata?.deviceWidth || dimensions().width), height: Math.round(event.metadata?.deviceHeight || dimensions().height) }, Buffer.from(event.data, 'base64')); lookSoon(); };
         const close = safe(() => {
-          if (closed) return; closed = true; attached(); state.inputs.delete(pageId); state.commands.delete(pageId); clearTimeout(timer); pending = undefined;
+          if (closed) return; closed = true; attached(); state.inputs.delete(pageId); state.commands.delete(pageId); clearTimeout(timer); clearTimeout(lookTimer); pending = undefined;
+          for (const other of otherSites.values()) awaitStop(other); otherSites.clear();
           state.cleanup.delete(cleanup); state.send(4, { pageId }); page.off('framenavigated', nav); page.off('close', close); context.off('close', close);
           if (cdp) { awaitStop(cdp); }
         });

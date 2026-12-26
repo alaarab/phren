@@ -1,8 +1,10 @@
-import { NAV_ACTIONS, type BrowserInput, type CommandResult, type NavAction } from "./browser-protocol.js";
+import { MAX_PASTE_BYTES, NAV_ACTIONS, type BrowserInput, type CommandResult, type NavAction } from "./browser-protocol.js";
 import { browserId } from "./browser-recordings.js";
 import type { BrowserPage, BrowserRegistry } from "./browser-registry.js";
 import { ACK_WINDOW, LatestFrame, type StreamClient } from "./simulator-stream.js";
 
+/** Room for the longest paste with every character escaped in JSON. */
+export const MAX_BROWSER_SOCKET_MESSAGE = 262_144;
 const COMMAND_ID = /^[A-Za-z0-9_-]{1,64}$/;
 /** A complete web address without a name or password, or nothing. The Hook never guesses a scheme or a search. */
 export function webAddress(value: unknown): string | undefined {
@@ -33,7 +35,7 @@ export function streamBrowser(client: StreamClient, query: URLSearchParams, regi
   }, { window: ack ? ACK_WINDOW : 1, acked: ack });
   const connection = {};
   let inputWindow = 0, inputCount = 0, commandWindow = 0, commandCount = 0;
-  let closed = false;
+  let closed = false, recording = "";
   const text = (value: object) => { if (client.readyState === 1) client.send(JSON.stringify(value), { binary: false }); };
   const end = () => { if (closed) return; closed = true; latest.close(); registry.off("change", change); registry.off("frame", frame); registry.off("control", control); registry.release(id, connection, "disconnected"); };
   const change = (changed: string) => {
@@ -45,14 +47,16 @@ export function streamBrowser(client: StreamClient, query: URLSearchParams, regi
       // Keep the acknowledgement window across page switches; an ack may be for the old page.
       latest.discardWaiting(); page = next;
       text({ type: "page", page: next.id, url: next.url, title: next.title, ...pageState(next) });
+      // What is recorded is said for the page on screen.
+      if (JSON.stringify(registry.recordingState(id, next.id)) !== recording) control(id);
       const last = registry.last(id, next.id); if (last) latest.offer(last);
     } else text({ type: "page", page: next.id, url: next.url, title: next.title, ...pageState(next) });
   };
-  const control = (changed: string) => { if (changed === id && !closed) text(registry.controlState(id, connection)); };
+  const control = (changed: string) => { if (changed !== id || closed) return; const state = registry.controlState(id, connection, page?.id); recording = JSON.stringify(state.recording); text(state); };
   const frame = (browserId: string, pageId: string, jpeg: Buffer) => { if (browserId === id && pageId === page?.id) latest.offer(jpeg); };
   registry.on("change", change); registry.on("frame", frame); registry.on("control", control);
   client.once("close", end); client.once("error", end);
-  /** `nav` from the phone: always answered, with a code and never with text from the page. */
+  /** `nav` and `paste` from the phone: always answered, with a code and never with text from the page. */
   const command = (message: Record<string, unknown>) => {
     const commandId = message.id;
     if (typeof commandId !== "string" || !COMMAND_ID.test(commandId)) return;
@@ -61,16 +65,23 @@ export function streamBrowser(client: StreamClient, query: URLSearchParams, regi
     const now = Date.now(); if (now - commandWindow >= 1000) { commandWindow = now; commandCount = 0; }
     if (++commandCount > 10) { reply({ ok: false, code: "busy" }); return; }
     if (!page) { reply({ ok: false, code: "no-page" }); return; }
+    if (message.type === "paste") {
+      if (typeof message.text !== "string" || !message.text) { reply({ ok: false, code: "unknown" }); return; }
+      if (Buffer.byteLength(message.text) > MAX_PASTE_BYTES) { reply({ ok: false, code: "too-long" }); return; }
+      // The person chose the page they saw; another one may have come up meanwhile.
+      if (message.page !== page.id) { reply({ ok: false, code: "page-changed" }); return; }
+      registry.command(id, connection, { kind: "paste", pageId: page.id, text: message.text }, reply); return;
+    }
     if (!NAV_ACTIONS.includes(message.action as NavAction)) { reply({ ok: false, code: "unknown" }); return; }
     const action = message.action as NavAction, url = action === "open" ? webAddress(message.url) : undefined;
     if (action === "open" && !url) { reply({ ok: false, code: "bad-address" }); return; }
     registry.command(id, connection, { kind: "nav", pageId: page.id, action, ...(url ? { url } : {}) }, reply);
   };
   client.on("message", (data, binary) => {
-    if (closed || binary || data.length > 65_536) return;
+    if (closed || binary || data.length > MAX_BROWSER_SOCKET_MESSAGE) return;
     try {
       const message = JSON.parse(data.toString());
-      if (message.type === "nav") { command(message); return; }
+      if (message.type === "nav" || message.type === "paste") { command(message); return; }
       if (data.length > 16_384) return;
       if (message.type === "ack") { latest.ack(); return; }
       if (message.type === "control") {
@@ -95,8 +106,9 @@ export function streamBrowser(client: StreamClient, query: URLSearchParams, regi
       registry.input(id, connection, { ...event, browserId: id, pageId: page.id } as BrowserInput);
     } catch { /* Ignore malformed phone messages. */ }
   });
+  const can = ["nav", "paste"].filter(feature => registry.can(id, feature));
   text({ type: "start", format: "jpeg", browser: id, page: page?.id ?? null, url: page?.url ?? "", title: page?.title ?? "", width: page?.width ?? 0, height: page?.height ?? 0, ack,
-    ...pageState(page), ...(registry.can(id, "nav") ? { can: ["nav"] } : {}) });
+    ...pageState(page), ...(can.length ? { can } : {}), ...(can.includes("paste") ? { pasteMax: MAX_PASTE_BYTES } : {}) });
   control(id);
   if (page) { const last = registry.last(id, page.id); if (last) latest.offer(last); }
 }

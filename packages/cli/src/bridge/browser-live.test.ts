@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -51,9 +51,11 @@ describe.skipIf(!chromiumInstalled)("live view with Chromium", () => {
     server = createServer((request, response) => {
       if (request.url === "/slow") return; // never answers
       response.setHeader("Content-Type", "text/html");
+      if (request.url === "/login") { response.end(`<title>Login</title><input id=name style="position:absolute;left:0;top:0;width:200px;height:40px"><input id=word type=password style="position:absolute;left:0;top:100px;width:200px;height:40px"><button style="position:absolute;left:0;top:200px;width:200px;height:40px" onclick="word.type='text'">Show</button>`); return; }
+      if (request.url === "/framed") { response.end(`<title>Framed</title><iframe src="http://localhost:${(server.address() as AddressInfo).port}/login" style="position:absolute;left:0;top:0;width:400px;height:300px;border:0"></iframe>`); return; }
       response.end(`<title>${request.url}</title><h1>${request.url}</h1>`);
     });
-    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+    await new Promise<void>(done => server.listen(0, done));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     registry = new BrowserRegistry(root); await registry.start();
     const script = path.join(root, "program.cjs");
@@ -72,7 +74,7 @@ describe.skipIf(!chromiumInstalled)("live view with Chromium", () => {
   });
 
   it("opens addresses, goes back and forward, reloads and stops, only for the one in control", async () => {
-    expect(phone.messages[0]).toMatchObject({ type: "start", can: ["nav"] });
+    expect(phone.messages[0]).toMatchObject({ type: "start", can: ["nav", "paste"], pasteMax: 32_768 });
     expect(await phone.run({ type: "nav", action: "open", url: `${base}/refused` })).toEqual({ type: "result", id: "c1", ok: false, code: "take-control" });
     phone.tell({ type: "control", action: "take" });
     expect(await phone.run({ type: "nav", action: "open", url: `${base}/second` })).toMatchObject({ ok: true });
@@ -101,5 +103,57 @@ describe.skipIf(!chromiumInstalled)("live view with Chromium", () => {
     phone.tell({ type: "control", action: "release" });
     expect(await lost).toMatchObject({ ok: false, code: "take-control" });
     await phone.until(() => phone.last("page")?.loading === false, "the end of loading");
+  }, 60_000);
+
+  const recording = (state: string, reason: string | null) => phone.until(() => { const now = phone.last("control")?.recording as { state: string; reason: string | null } | undefined; return now?.state === state && now.reason === reason; }, `recording ${state} ${reason}`);
+  // The page is 1280 by 720.
+  const click = (x: number, y: number) => phone.tell({ type: "input", event: "click", x: x / 1280, y: y / 720 });
+  const kept = () => registry.recordings!.list()[0].frames;
+
+  it.each(["/login", "/framed"])("pauses the recording while a password field has the focus, or its text is shown: %s", async route => {
+    phone.tell({ type: "control", action: "take" });
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}${route}` })).toMatchObject({ ok: true });
+    await phone.at(`${base}${route}`);
+    click(20, 20); await recording("on", null);
+    click(20, 120); await recording("paused", "password");
+    const before = kept();
+    phone.tell({ type: "input", event: "text", text: "hidden" });
+    const seen = phone.frames; await phone.until(() => phone.frames > seen, "a live picture");
+    await new Promise(done => setTimeout(done, 700));
+    expect(kept()).toBe(before);
+    click(20, 220); await new Promise(done => setTimeout(done, 700));
+    expect(phone.last("control")).toMatchObject({ recording: { state: "paused", reason: "password" } });
+    expect(kept()).toBe(before);
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}/after${route}` })).toMatchObject({ ok: true });
+    await recording("on", null); await phone.until(() => kept() > before, "a recorded picture");
+  }, 60_000);
+
+  it("pastes whole or not at all, and records nothing until control is back and the page has moved on", async () => {
+    const secret = `Zq7-${"\n\u0001é".repeat(40)}-end`;
+    phone.tell({ type: "control", action: "take" });
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}/login` })).toMatchObject({ ok: true });
+    const { page } = await phone.at(`${base}/login`);
+    click(20, 20); await recording("on", null);
+    expect(await phone.run({ type: "paste", page, text: "x".repeat(32_769) })).toMatchObject({ ok: false, code: "too-long" });
+    expect(await phone.run({ type: "paste", page: "another_page", text: secret })).toMatchObject({ ok: false, code: "page-changed" });
+    await recording("on", null);
+    expect(await phone.run({ type: "paste", page, text: secret })).toMatchObject({ ok: true });
+    await recording("paused", "paste");
+    await new Promise(done => setTimeout(done, 300));
+    const before = kept();
+    click(20, 120); click(20, 20);
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}/result?q=Zq7-in-the-address` })).toMatchObject({ ok: true });
+    await phone.at(`${base}/result?q=Zq7-in-the-address`);
+    await new Promise(done => setTimeout(done, 700));
+    expect(phone.last("control")).toMatchObject({ recording: { state: "paused", reason: "paste" } });
+    phone.tell({ type: "control", action: "release" });
+    await recording("on", null); await phone.until(() => kept() > before, "a recorded picture");
+    phone.tell({ type: "control", action: "take" });
+    expect(await phone.run({ type: "nav", action: "back" })).toMatchObject({ ok: true });
+    await recording("paused", "paste");
+    phone.tell({ type: "control", action: "release" });
+    await new Promise(done => setTimeout(done, 700));
+    expect(phone.last("control")).toMatchObject({ recording: { state: "paused", reason: "paste" } });
+    for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) if (file.isFile()) expect(readFileSync(path.join(file.parentPath, file.name)).includes("Zq7-")).toBe(false);
   }, 60_000);
 });

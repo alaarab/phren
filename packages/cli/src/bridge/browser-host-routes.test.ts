@@ -75,8 +75,17 @@ describe("browser act route", () => {
       .rejects.toMatchObject({ status: 400, details: { code: "browser-no-credentials" } });
   });
 
+  it("keeps only the site in the audit once the owner has pasted from the phone", async () => {
+    const view = (pasted: boolean): LiveView => ({ controlled: () => false, pasted: () => pasted, ask: async () => "done" });
+    for (const [pasted, url] of [[false, "https://shop.example/done"], [true, "https://shop.example"]] as const) {
+      const t = setup({ view: view(pasted) });
+      await t.run({ op: "click", args: { ref: "e3" } });
+      expect(t.audit.at(-1)).toMatchObject({ decision: "approved", url });
+    }
+  });
+
   it("does nothing for the agent while the owner has taken over the browser", async () => {
-    const t = setup({ view: { controlled: () => true, ask: async () => "done" } });
+    const t = setup({ view: { controlled: () => true, pasted: () => false, ask: async () => "done" } });
     await expect(t.run({ op: "click", args: { ref: "e3" } })).rejects.toMatchObject({ status: 409, details: { code: "browser-owner-control" } });
     expect(t.requests).toEqual([]);
     expect(t.audit).toEqual([expect.objectContaining({ op: "click", decision: "refused", reason: "owner-control" })]);
@@ -84,7 +93,7 @@ describe("browser act route", () => {
 
   it("hands the browser to the owner and reports how it came back", async () => {
     const reasons: string[] = [];
-    const view: LiveView = { controlled: () => false, ask: async (reason, timeout) => { reasons.push(`${reason} (${timeout})`); return "done"; } };
+    const view: LiveView = { controlled: () => false, pasted: () => false, ask: async (reason, timeout) => { reasons.push(`${reason} (${timeout})`); return "done"; } };
     const t = setup({ view });
     expect(await t.run({ op: "ask", args: { reason: "Type the code sent to your phone" } })).toEqual({ ok: true, op: "ask", result: { outcome: "done", message: expect.stringContaining("handed the browser back") } });
     expect(reasons).toEqual(["Type the code sent to your phone (600)"]);
