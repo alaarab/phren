@@ -1617,6 +1617,8 @@ Each computer's own Claude usage read gets at most 5 s, and this computer's read
 runs beside its peers' (each peer has 10 s), so one slow computer never holds the
 list. A computer whose read had not answered carries `usagePending: true`, and one
 whose read failed carries `usageError`; its accounts are listed without room.
+A computer too busy to say in time what it can run carries `harnessesPending: true`
+and cannot be picked yet.
 A Claude move to a peer whose usage is still pending is refused with 409 (try
 again): without its room an exhausted login would look usable.
 

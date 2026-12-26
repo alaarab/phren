@@ -76,7 +76,7 @@ it("answers within its bound while a cold sign-in check is still running", async
   const started = Date.now();
   const late = await harnessInventoryWithin(50, { toolVersion: async t => versions[t], authRunner: () => slow });
   expect(late).toBeUndefined();
-  expect(capacityHarnesses(late)).toEqual({ harnessesPending: true });
+  expect(capacityHarnesses(late)).toEqual({ harnesses: [], harnessesPending: true });
   expect(Date.now() - started).toBeLessThan(1_000);
   release('{"loggedIn":true}');
   // The probe kept running and cached its answer for the next request.

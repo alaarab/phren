@@ -49,6 +49,13 @@ it("says that a peer is busy when it could not list its agents in time", async (
   await expect(checkMovePeer(peer, "repo", { harness: "claude" } as Parameters<typeof checkMovePeer>[2])).rejects.toMatchObject({ status: 409, message: expect.stringContaining("buildbox is busy") });
 });
 
+it("lists a peer that is busy as busy", async () => {
+  vi.spyOn(peers, "optionalHookPeers").mockResolvedValue({ peers: [{ name: "buildbox" }] } as Awaited<ReturnType<typeof peers.optionalHookPeers>>);
+  vi.spyOn(dispatchHosts, "peerHost").mockImplementation(peer => ({ name: peer.name, request: async () => ({ hasCheckout: true, harnessesPending: true, harnesses: [] }) }) as unknown as ReturnType<typeof dispatchHosts.peerHost>);
+  const answer = await moveComputers(null, "self", async () => ({ hasCheckout: true, harnesses: [] })) as { computers: Record<string, unknown>[] };
+  expect(answer.computers.map(row => row.harnessesPending)).toEqual([undefined, true]);
+});
+
 it("lists every computer while this one's usage is still pending", async () => {
   vi.spyOn(peers, "optionalHookPeers").mockResolvedValue({ peers: [{ name: "buildbox" }] } as Awaited<ReturnType<typeof peers.optionalHookPeers>>);
   let peerAsked = 0;
