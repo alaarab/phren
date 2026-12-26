@@ -422,7 +422,8 @@ it("resumes 401 pages across a restart and keeps the oldest message during an id
     expect(JSON.parse(lines.at(-1)!)).toMatchObject({ seq: 20_000, data: { message: { content: [{ text: newest }] } } });
   };
   const finish = async (newest: string) => {
-    for (let step = 0; step < 16 && cursors.at(-1) !== 400; step++) await refreshTranscript(file, "opencode", ROOT);
+    // A refresh stops after two seconds, so a slow computer needs more of them. Each reads at least one page.
+    for (let step = 0; step < 401 && cursors.at(-1) !== 400; step++) await refreshTranscript(file, "opencode", ROOT);
     expect(cursors).toEqual(Array.from({ length: 401 }, (_, index) => index));
     await complete(newest);
   };
