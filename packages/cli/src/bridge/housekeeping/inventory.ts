@@ -4,8 +4,9 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { execProbe as exec } from "../probe-processes.js";
 import type { ActionKind, Area, PaneLink } from "./report.js";
+import type { PaneCloseGuard } from "../terminal.js";
 import {
-  type BoundPane, cacheRules, deletionDecision, housekeepingGit, inside, inspectCheckout, type InUseSources, type LiveProcess, paneCloseBlock,
+  type BoundPane, cacheRules, deletionDecision, housekeepingGit, inside, inspectCheckout, inspectWorktree, type InUseSources, type LiveProcess, paneCloseBlock,
   type PaneDispatch, parseWorktreeList, pathKey, plainReason, protectedRoots, tmpRoots,
 } from "./safety.js";
 
@@ -52,6 +53,8 @@ export interface Inventory {
 /** An agent pane as the Hook's overview shows it. */
 export interface SessionRow {
   pane: PaneLink; agent?: string; title?: string; project?: string; status?: string; role?: string; idleSeconds?: number; cwd?: string; dispatch?: string;
+  session?: string; terminal?: string;
+  guard?: PaneCloseGuard;
 }
 
 export interface InventoryOptions {
@@ -64,6 +67,8 @@ export interface InventoryOptions {
   processes: () => Promise<LiveProcess[]>;
   panes: () => Promise<BoundPane[]>;
   sessions?: () => Promise<SessionRow[]>;
+  /** A direct read of the selected pane immediately before closing it. */
+  freshSession?: (server: string, pane: string) => Promise<SessionRow | undefined>;
   dispatches?: () => Promise<PaneDispatch[]>;
   /** Bytes under a path; `du` by default. Undefined when it could not be measured. */
   sizeOf?: (target: string) => Promise<number | undefined>;
@@ -87,6 +92,17 @@ export function actionId(kind: ActionKind, target: string, state: unknown): stri
 
 function action(kind: ActionKind, target: string, state: unknown, block?: string, label = LABELS[kind], confirm?: string): InventoryAction {
   return { id: actionId(kind, target, state), kind, label, allowed: !block, ...(block ? { reason: block } : confirm ? { confirm } : {}) };
+}
+
+/** Bind approval to the scanned conversation and terminal without exposing either in the inventory. */
+export function paneCloseAction(row: SessionRow, dispatches: PaneDispatch[] | undefined): InventoryAction {
+  const { server, workspace, tab, pane } = row.pane.target;
+  let block = dispatches ? paneCloseBlock({ server, pane, status: row.status, role: row.role }, dispatches)
+    : "Phren couldn't check its dispatches, so it stays open.";
+  if (!row.agent || !row.session || !row.terminal) block ??= "Phren couldn't verify this session.";
+  if (row.status !== "idle" && row.status !== "done") block ??= "Phren couldn't verify that the agent is idle.";
+  return action("close-pane", `${server}/${pane}`, [workspace, tab, row.agent, row.session, row.terminal, row.status, block],
+    block, LABELS["close-pane"], "Closes the pane and stops its agent.");
 }
 
 /** What the owner is told before a destructive approve. */
@@ -177,7 +193,7 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
     paneList.catch(error => { errors.push({ check: "panes", message: String(error) }); }),
   ]);
   // Preserve inspection failures for the safety decisions while still showing inventory.
-  const sources: InUseSources = { processes: () => processList, panes: () => paneList };
+  const sources: InUseSources = { processes: () => processList, panes: () => paneList, dependencyChecks: new Map() };
   const sessionRows = await (options.sessions?.() ?? Promise.resolve([] as SessionRow[])).catch(error => { errors.push({ check: "sessions", message: String(error) }); return [] as SessionRow[]; });
   const context = { ...sources, rules: options.rules ?? cacheRules(home, platform), tmpRoots: options.tmpRoots ?? tmpRoots(platform), now,
     protected: protectedRoots(home) };
@@ -187,7 +203,7 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
   const checkouts = await findCheckouts(options.roots ?? defaultRoots(home, platform)).catch(error => { errors.push({ check: "worktrees", message: String(error) }); return [] as string[]; });
   for (const dir of checkouts) {
     const linked = !await isDir(path.join(dir, ".git"));
-    const { facts, blockers } = await inspectCheckout(dir, linked ? "worktree" : "repository", sources);
+    const { facts, blockers } = linked ? await inspectWorktree(dir, sources) : await inspectCheckout(dir, "repository", sources);
     const inPanes = sessionRows.filter(row => row.cwd && inside(row.cwd, dir));
     const procs = processes.filter(proc => inside(proc.cwd, dir) && proc.pid !== process.pid).slice(0, 10);
     const main = facts?.main ?? !linked;
@@ -272,16 +288,14 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
   space.splice(options.spaceLimit ?? 500);
 
   // Sessions.
-  const dispatches = await (options.dispatches?.() ?? Promise.resolve([] as PaneDispatch[])).catch(() => undefined);
+  const dispatches = sessionRows.length ? await options.dispatches?.().catch(() => undefined) : undefined;
   const sessions: InventorySession[] = sessionRows.map(row => {
-    const block = dispatches ? paneCloseBlock({ server: row.pane.target.server, pane: row.pane.target.pane, status: row.status, role: row.role }, dispatches)
-      : "Phren couldn't check its dispatches, so it stays open.";
     const target = `${row.pane.target.server}/${row.pane.target.pane}`;
     return { id: actionId("close-pane", target, "row"), pane: row.pane, ...(row.agent ? { agent: row.agent } : {}), ...(row.title ? { title: row.title } : {}),
       ...(row.project ? { project: row.project } : {}), ...(row.status ? { status: row.status } : {}), ...(row.idleSeconds !== undefined ? { idleSeconds: row.idleSeconds } : {}),
       ...(row.cwd ? { cwd: row.cwd } : {}), ...(row.dispatch ? { dispatch: row.dispatch } : {}), ...(row.role ? { role: row.role } : {}),
       ...receiptOf(row, dispatches),
-      action: action("close-pane", target, [row.status, block], block, LABELS["close-pane"], "Closes the pane and stops its agent.") };
+      action: paneCloseAction(row, dispatches) };
   }).sort((a, b) => (b.idleSeconds ?? 0) - (a.idleSeconds ?? 0));
 
   return { collectedAt: new Date(now).toISOString(), durationMs: Date.now() - started, worktrees, space, sessions, ...(errors.length ? { errors } : {}) };
@@ -326,7 +340,7 @@ export async function xcodebuildRunning(): Promise<boolean> {
 }
 
 /** Agent panes from one server's workspace overview (the Hook's `/v1/workspaces` shape). */
-export function sessionRowsFromOverview(overview: Record<string, unknown>, now = Date.now()): SessionRow[] {
+export function sessionRowsFromOverview(overview: Record<string, unknown>, now = Date.now(), panes?: Record<string, unknown>[]): SessionRow[] {
   const rows: SessionRow[] = [];
   const list = (value: unknown) => Array.isArray(value) ? value.filter((v): v is Record<string, unknown> => !!v && typeof v === "object") : [];
   const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
@@ -334,11 +348,19 @@ export function sessionRowsFromOverview(overview: Record<string, unknown>, now =
     const target = tab.target as PaneLink["target"] | undefined;
     if (typeof tab.agent !== "string" || !target || typeof target.server !== "string" || typeof target.pane !== "string") continue;
     const changedAt = typeof tab.lastChangedAt === "string" ? Date.parse(tab.lastChangedAt) : NaN;
+    const pane = panes?.find(p => p.pane_id === target.pane && p.workspace_id === target.workspace && p.tab_id === target.tab && p.agent === tab.agent);
+    let status = text(tab.agentStatus);
+    if (panes && (status === "idle" || status === "done")) {
+      const shown = pane?.agent_status_verified === false ? undefined : text(pane?.agent_status);
+      // A finished Codex turn can outlive its terminal's "working". The check before closing decides about it.
+      if (shown !== "idle" && shown !== "done" && !(shown === "working" && status === "done" && tab.agent === "codex")) status = shown ?? "unknown";
+    }
     const label = text(tab.label) && !/^\d+$/.test(String(tab.label)) ? text(tab.label) : text(group.label);
     rows.push({
       pane: { target: { server: target.server, ...(target.workspace ? { workspace: target.workspace } : {}), ...(target.tab ? { tab: target.tab } : {}), pane: target.pane },
         ...(label ? { label } : {}) },
-      agent: tab.agent, ...(text(tab.title) ? { title: text(tab.title) } : {}), ...(text(tab.agentStatus) ? { status: text(tab.agentStatus) } : {}),
+      agent: tab.agent, session: text(target.session), terminal: text(pane?.terminal_id),
+      ...(text(tab.title) ? { title: text(tab.title) } : {}), ...(status ? { status } : {}),
       ...(text(tab.role) ? { role: text(tab.role) } : {}), ...(text(tab.cwd) ? { cwd: text(tab.cwd) } : {}),
       ...(Number.isFinite(changedAt) ? { idleSeconds: Math.max(0, Math.floor((now - changedAt) / 1000)) } : {}),
       ...(text(tab.dispatch) ? { dispatch: text(tab.dispatch) } : {}),

@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { atomicWriteText, debugLog } from "./shared.js";
+import { debugLog } from "./shared.js";
 import { errorMessage } from "./utils.js";
 
 export const AGENT_INSTRUCTIONS_FILENAME = "AGENTS.md";
@@ -23,9 +23,10 @@ export function resolveAgentInstructionsPath(scopeDir: string): string | null {
 export function migrateLegacyAgentInstructions(scopeDir: string): boolean {
   const canonical = path.join(scopeDir, AGENT_INSTRUCTIONS_FILENAME);
   const legacy = path.join(scopeDir, LEGACY_AGENT_INSTRUCTIONS_FILENAME);
-  if (fs.existsSync(canonical) || !fs.existsSync(legacy)) return false;
   try {
-    atomicWriteText(canonical, fs.readFileSync(legacy, "utf8"));
+    if (fs.lstatSync(canonical, { throwIfNoEntry: false }) ||
+      !fs.lstatSync(legacy, { throwIfNoEntry: false })?.isFile()) return false;
+    fs.copyFileSync(legacy, canonical, fs.constants.COPYFILE_EXCL);
     return true;
   } catch (err: unknown) {
     debugLog(`agent instructions migration failed for ${scopeDir}: ${errorMessage(err)}`);

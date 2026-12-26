@@ -4,8 +4,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessInventory } from "./harnesses.js";
 import { BridgeError, type Json } from "./protocol.js";
-import { launchSession, makeConductor, resetLaunchIds, setLaunchInventory } from "./server-launch.js";
-import { type AgentStart, type PanePlacement, setTerminalProvider, type TerminalProvider } from "./terminal.js";
+import { launchSession, makeConductor, resetLaunchIds, setLaunchInventory, workspaceAction } from "./server-launch.js";
+import { type AgentStart, type PanePlacement, setTerminalProvider, terminalProvider, type TerminalProvider } from "./terminal.js";
 
 const inventory = (sources = ["claude", "codex", "opencode", "copilot", "phren"]): HarnessInventory =>
   ({ harnesses: sources.map(source => ({ source, installed: true, usable: true })) }) as HarnessInventory;
@@ -32,6 +32,86 @@ describe("launching phren's own agent", () => {
     } as unknown as TerminalProvider);
   });
   afterEach(() => { restore(); setLaunchInventory(undefined); resetLaunchIds(); vi.unstubAllEnvs(); rmSync(home, { recursive: true, force: true }); });
+
+  it.each(["coordinates", "snapshot"])("places overlapping same-label launches in their own roots using %s", async mode => {
+    const other = path.join(home, "other"); mkdirSync(other);
+    const roots = new Map<string, string>(), started: string[] = [];
+    const restoreOverlap = setTerminalProvider({
+      kind: "fake",
+      snapshot: async () => ({
+        workspaces: [...roots.keys()].map(key => ({ workspace_id: key, label: "Sweep" })),
+        tabs: [...roots.keys()].map(key => ({ workspace_id: key, tab_id: `${key}:t1`, label: "Sweep" })),
+        panes: [...roots.keys()].map(key => ({ workspace_id: key, tab_id: `${key}:t1`, pane_id: `${key}:p1` })),
+      }),
+      create: async (_server: string, placement: PanePlacement) => {
+        // Another same-label shell can appear first even when create tells us exactly which pane it opened.
+        if (mode === "coordinates" && !roots.size) roots.set("w0", home);
+        const workspace = `w${roots.size + 1}`;
+        roots.set(workspace, placement.cwd!);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        return mode === "coordinates" ? { workspace, tab: `${workspace}:t1`, pane: `${workspace}:p1` } : undefined;
+      },
+      startAgent: async (_server: string, pane: string, agent: AgentStart) => {
+        if (starts.some(start => start.name === agent.name)) throw new Error("Duplicate agent name");
+        starts.push(agent);
+        started.push(pane);
+      },
+    } as unknown as TerminalProvider);
+    try {
+      const results = await Promise.all([cwd, other].map(root => launchSession("tmux", { cwd: root, label: "Sweep", kind: "phren" })));
+      expect(results.map(row => roots.get(String(row.workspaceId)))).toEqual([cwd, other]);
+      expect(started.sort()).toEqual(results.map(row => row.paneId).sort());
+      expect(new Set(started).size).toBe(2);
+      expect(starts.map(start => start.name).sort()).toEqual(["sweep", "sweep-2"]);
+    } finally { restoreOverlap(); }
+  }, 5000);
+
+  it("queues a workspace create behind a launch still discovering its pane", async () => {
+    const base = terminalProvider();
+    let other: Promise<Json> | undefined;
+    const undo = setTerminalProvider({ ...base, create: async (server, placement) => {
+      if (placement.cwd === cwd) {
+        other = workspaceAction(server, "create", { label: "Sweep", cwd: home });
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      return base.create(server, placement);
+    } });
+    try {
+      const launched = await launchSession("default", { cwd, label: "Sweep", kind: "phren" });
+      await other;
+      expect(placements.map(item => item.cwd)).toEqual([cwd, home]);
+      expect(launched.paneId).toBe("w1:p1");
+    } finally { undo(); }
+  }, 5000);
+
+  it("refuses ambiguous new tabs even when one has the requested label", async () => {
+    const base = terminalProvider();
+    const undo = setTerminalProvider({ ...base, create: async (server, placement) => {
+      await base.create(server, { label: "Other", cwd: home });
+      await base.create(server, placement);
+    } });
+    try {
+      await expect(launchSession("default", { cwd, label: "Sweep", kind: "phren" })).rejects.toMatchObject({ status: 409 });
+      expect(starts).toEqual([]);
+    } finally { undo(); }
+  });
+
+  it("reserves a starting agent's name per server and releases it after failure", async () => {
+    const request = { cwd, label: "Sweep", kind: "phren" };
+    const undo = setTerminalProvider({ ...terminalProvider(), startAgent: async (_server, _pane, agent) => {
+      starts.push(agent);
+      if (starts.length === 1) {
+        await launchSession("default", request);
+        await launchSession("other", request);
+        throw new Error("Start failed");
+      }
+    } });
+    try {
+      await expect(launchSession("default", request)).rejects.toMatchObject({ status: 409 });
+      await launchSession("default", request);
+      expect(starts.map(agent => agent.name)).toEqual(["sweep", "sweep-2", "sweep", "sweep"]);
+    } finally { undo(); }
+  }, 5000);
 
   it("starts a quick chat without cwd in the configured Phren directory", async () => {
     // A nonstandard store: never derive its location from the SSH username or home.

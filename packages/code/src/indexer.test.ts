@@ -20,7 +20,7 @@ function git(...args: string[]): void {
   execFileSync(
     "git",
     ["-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.name=Fixture Author", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", ...args],
-    { cwd: repo, stdio: ["ignore", "pipe", "pipe"] },
+    { cwd: repo, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 },
   );
 }
 
@@ -72,6 +72,31 @@ describe("code indexer", () => {
     const bytes = fs.readFileSync(codeDatabasePath(store, "fixture"));
     expect(bytes.includes(Buffer.from("Fixture Author"))).toBe(false);
     expect(bytes.includes(Buffer.from("fixture@example.com"))).toBe(false);
+  });
+
+  it("skips history for untracked files and never retries missing batch results", async () => {
+    await indexProject(store, "fixture", { repoRoot: repo });
+    const files = Array.from({ length: 25 }, (_, i) => `new-${i}.ts`);
+    for (const file of files) fs.writeFileSync(path.join(repo, file), "// new file\n");
+    const trace = path.join(tmp.path, "git.trace");
+    vi.stubEnv("GIT_TRACE", trace);
+    try {
+      const history = async () => {
+        fs.writeFileSync(trace, "");
+        expect((await indexProject(store, "fixture", { repoRoot: repo })).parsed).toBe(25);
+        const calls = fs.readFileSync(trace, "utf8");
+        expect(calls).toContain("git ls-files");
+        return calls.split("\n").filter(line => line.includes("git log "));
+      };
+      expect(await history()).toEqual([]);
+      git("add", ...files);
+      for (const file of files) fs.appendFileSync(path.join(repo, file), "export function added() {}\n");
+      const logs = await history();
+      expect(logs).toHaveLength(1);
+      expect(logs[0]).not.toContain(" -1 ");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("re-parses only the file whose hash changed", async () => {

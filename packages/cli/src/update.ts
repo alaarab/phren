@@ -42,21 +42,13 @@ interface RunPhrenUpdateOptions {
   refreshStarter?: boolean;
 }
 
-function cleanupStarterRefreshArtifacts(phrenPath: string): number {
-  const runtimeRoot = path.join(phrenPath, ".runtime", "starter-updates");
-  if (!fs.existsSync(runtimeRoot)) return 0;
-  let removed = 0;
-  for (const entry of fs.readdirSync(runtimeRoot, { recursive: true })) {
-    const fullPath = path.join(runtimeRoot, String(entry));
-    if (!fs.existsSync(fullPath)) continue;
-    const stat = fs.statSync(fullPath);
-    if (!stat.isFile()) continue;
-    if (fullPath.endsWith(".new") || fullPath.endsWith(".current")) {
-      fs.unlinkSync(fullPath);
-      removed++;
-    }
-  }
-  return removed;
+function pendingStarterComparisons(phrenPath: string): string[] {
+  const dir = path.join(phrenPath, ".runtime", "starter-updates");
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { recursive: true })
+    .map(name => path.join(dir, String(name)))
+    .filter(file => /\.(new|current)$/.test(file) && fs.lstatSync(file).isFile())
+    .sort();
 }
 
 function maybeRefreshStarter(root: string, builtEntry: string, refreshStarter: boolean): string {
@@ -66,9 +58,9 @@ function maybeRefreshStarter(root: string, builtEntry: string, refreshStarter: b
   run(process.execPath, [builtEntry, "init", "--apply-starter-update", "-y"], root);
   // The staged starter files live in the store, not the package.
   const phrenPath = findPhrenPath();
-  const cleaned = phrenPath ? cleanupStarterRefreshArtifacts(phrenPath) : 0;
-  return cleaned > 0
-    ? ` Refreshed starter assets and cleaned ${cleaned} staged starter artifact(s).`
+  const pending = phrenPath ? pendingStarterComparisons(phrenPath) : [];
+  return pending.length
+    ? ` Review pending starter comparisons in these files\n${pending.join("\n")}\n`
     : " Refreshed starter assets.";
 }
 

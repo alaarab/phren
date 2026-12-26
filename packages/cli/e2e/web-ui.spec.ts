@@ -1,6 +1,21 @@
 import { test, expect, type Page } from "@playwright/test";
 import { createWebUiHarness, type WebUiHarness } from "./web-ui-harness";
 
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Route } from "@playwright/test";
+
+async function holdToken(page: Page) {
+  let pending: Route | undefined;
+  await page.route("**/api/csrf-token*", (route) => { pending = route; }, { times: 1 });
+  return async (endpoint: string) => {
+    await expect.poll(() => !!pending, { timeout: 5000 }).toBe(true);
+    const response = page.waitForResponse((r) => new URL(r.url()).pathname === endpoint, { timeout: 5000 });
+    await pending!.continue();
+    await (await response).finished();
+  };
+}
+
 let harness: WebUiHarness;
 
 async function stubExternalAssets(page: Page): Promise<void> {
@@ -43,6 +58,81 @@ test.describe.serial("web-ui browser e2e", () => {
 
   test.afterAll(async () => {
     await harness.cleanup();
+  });
+
+  for (const kind of ["skill", "hook"] as const) {
+    test(`a delayed ${kind} save stays with the original file and reader`, async ({ page }) => {
+      const files = new Map([["a", "First file"], ["b", "Second file"]]);
+      await page.route("**/api/skill-content?*", (route) => {
+        const key = new URL(route.request().url()).searchParams.get("path")!;
+        return route.fulfill({ json: { ok: true, content: files.get(key) } });
+      });
+      await page.route("**/api/skill-save", (route) => {
+        const form = new URLSearchParams(route.request().postData()!);
+        files.set(form.get("path")!, form.get("content")!);
+        return route.fulfill({ json: { ok: true } });
+      });
+      await openWebUi(page);
+      await page.locator("button.nav-item").filter({ hasText: kind === "hook" ? "Hooks" : "Skills" }).click();
+      const select = (key: string) => page.evaluate(({ kind, key }) => {
+        const ui = window as any;
+        if (kind === "hook") ui.selectHook(key, null, key, true);
+        else ui.phrenSelectSkill(key, key, "global", true);
+      }, { kind, key });
+      await select("a");
+      const reader = page.locator(`#${kind}s-reader`);
+      await expect(reader.locator("pre")).toHaveText("First file");
+      await reader.getByRole("button", { name: "Edit" }).click();
+      await reader.locator("textarea").fill("Changed first file");
+      const release = await holdToken(page);
+      await reader.getByRole("button", { name: "Save" }).click();
+      page.once("dialog", (dialog) => dialog.accept());
+      await select("b");
+      await expect(reader.locator("pre")).toHaveText("Second file");
+      await release("/api/skill-save");
+      expect([...files.values()]).toEqual(["Changed first file", "Second file"]);
+      await expect(reader.locator("pre")).toHaveText("Second file");
+    });
+  }
+
+  test("a live poll preserves an unsaved note and the active Notes tab", async ({ page }) => {
+    let token = "initial";
+    await page.route("**/api/change-token*", (route) => route.fulfill({ json: { token } }));
+    const first = page.waitForResponse("**/api/change-token*", { timeout: 5000 });
+    await openWebUi(page);
+    await (await first).finished();
+    await page.locator('[data-project="repo-a"].project-card').click();
+    await expect(page.locator(".finding-detail-card").first()).toBeVisible();
+    await page.locator('[data-file="notes:daily"]').click();
+    await page.locator("#note-add-text").fill("Keep this draft");
+    const refresh = page.waitForResponse("**/api/runtime-health*", { timeout: 6000 });
+    token = "changed";
+    await refresh;
+    await expect(page.locator(".project-detail-tab.active")).toHaveText("Notes");
+    await expect(page.locator("#note-add-text")).toHaveValue("Keep this draft");
+    await expect(page.locator(".finding-detail-card")).toHaveCount(0);
+  });
+
+  test("500 finding summaries settle after metadata cleanup", async ({ page }) => {
+    await openWebUi(page);
+    await page.locator('[data-project="repo-a"].project-card').click();
+    await expect(page.locator(".finding-detail-card").first()).toBeVisible();
+    const counts = await page.evaluate(async () => {
+      const pane = document.getElementById("project-content")!;
+      pane.innerHTML = '<details class="finding-detail-card"><summary>Example &lt;!-- fid:abcd1234 --&gt;</summary></details>'.repeat(500);
+      let count = 0;
+      const observer = new MutationObserver((changes) => { count += changes.length; });
+      observer.observe(pane, { childList: true, subtree: true });
+      const samples = [];
+      for (let i = 0; i < 6; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        samples.push(count);
+      }
+      observer.disconnect();
+      return samples;
+    });
+    await expect(page.locator(".finding-detail-card summary").last()).toHaveText("Example");
+    expect(counts[5]).toBe(counts[3]);
   });
 
   test("navigates the major web-ui surfaces from an isolated temp store", async ({ page }) => {
@@ -158,5 +248,38 @@ test.describe.serial("web-ui browser e2e", () => {
     await page.locator(".project-card").filter({ hasText: "repo-a" }).click();
     await page.locator(".project-detail-tab").filter({ hasText: "Findings" }).click();
     await expect(page.locator("#project-content")).toContainText("Updated browser review item");
+  });
+
+  test("delayed topic save only writes the submitting project's config and documents", async ({ page }) => {
+    const config = (project: string) => join(harness.phrenDir, project, "topic-config.json");
+    const doc = (project: string) => join(harness.phrenDir, project, "reference/topics/rendering.md");
+    for (const [project, slug] of [["repo-a", "first"], ["repo-b", "second"]]) {
+      writeFileSync(config(project), JSON.stringify({
+        version: 1, topics: [{ slug, label: slug, description: "Sample topic", keywords: [slug] }],
+      }));
+    }
+    const before = readFileSync(config("repo-b"), "utf8");
+    await openWebUi(page);
+    const open = async (project: string, slug: string) => {
+      await page.locator(`.project-card[data-project="${project}"]`).click();
+      await expect(page.locator(".finding-detail-card").first()).toBeVisible();
+      await page.locator('[data-file="reference:browser"]').click();
+      await expect(page.locator(`[data-ref-action="selectTopic"][data-slug="${slug}"]`)).toBeVisible();
+    };
+    await open("repo-a", "first");
+    await page.locator('[data-ref-action="addTopic"]').first().click();
+    await page.locator("#topic-label-input").fill("Rendering");
+    await page.locator("#topic-slug-input").fill("rendering");
+    await page.locator("#topic-description-input").fill("Rendering notes");
+    await page.locator("#topic-keywords-input").fill("shader");
+    const release = await holdToken(page);
+    await page.locator("#topic-editor-form button[type=submit]").click();
+    await open("repo-b", "second");
+    await release("/api/project-topics/save");
+    expect(readFileSync(config("repo-a"), "utf8")).toContain("rendering");
+    expect(existsSync(doc("repo-a"))).toBe(true);
+    expect(readFileSync(config("repo-b"), "utf8")).toBe(before);
+    expect(existsSync(doc("repo-b"))).toBe(false);
+    await expect(page.locator('[data-ref-action="selectTopic"][data-slug="second"]')).toBeVisible();
   });
 });

@@ -621,7 +621,7 @@ export function filterTrustedFindingsDetailed(content: string, opts: number | Tr
     }
 
     // The cited line drifted, or the cited file changed after the finding was written: it may be stale.
-    if (citationState === "drifted" || (citation && effectiveDate && citation.file && wasFileModifiedAfter(citation.file, effectiveDate))) {
+    if (citationState === "drifted" || (!options.citationState && citation && effectiveDate && citation.file && wasFileModifiedAfter(citation.file, effectiveDate))) {
       confidence *= 0.7;
     }
 

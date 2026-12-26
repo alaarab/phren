@@ -3,7 +3,7 @@ import * as path from "path";
 import * as yaml from "js-yaml";
 import { loadYamlDocument } from "../phren-core.js";
 import { isValidProjectName } from "../utils.js";
-import { homeDir, homePath } from "../shared.js";
+import { atomicWriteText, homeDir, homePath } from "../shared.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
 import { log } from "../init/shared.js";
 
@@ -36,20 +36,20 @@ function allKnownProjects(phrenPath: string): string[] {
 
 function writeContextFile(managedContent: string) {
   const contextFile = contextFilePath();
-  const wrapped = `<!-- phren-managed -->\n${managedContent}\n<!-- phren-managed -->`;
-  if (fs.existsSync(contextFile)) {
-    const existing = fs.readFileSync(contextFile, "utf8");
-    if (existing.includes("<!-- phren-managed -->")) {
-      const startIdx = existing.indexOf("<!-- phren-managed -->");
-      const endIdx = existing.indexOf("<!-- phren-managed -->", startIdx + "<!-- phren-managed -->".length);
-      const before = startIdx > 0 ? existing.slice(0, startIdx).trimEnd() : "";
-      const after = endIdx !== -1 ? existing.slice(endIdx + "<!-- phren-managed -->".length).trimStart() : "";
-      const parts = [before, wrapped, after].filter(Boolean);
-      fs.writeFileSync(contextFile, parts.join("\n") + "\n");
+  const marker = "<!-- phren-managed -->";
+  const wrapped = `${marker}\n${managedContent}\n${marker}`;
+  const stat = fs.lstatSync(contextFile, { throwIfNoEntry: false });
+  if (!stat) {
+    fs.writeFileSync(contextFile, wrapped + "\n", { flag: "wx" });
+  } else {
+    const parts = stat.isFile() ? fs.readFileSync(contextFile, "utf8").split(marker) : [];
+    if (parts.length !== 3) {
+      log(`  Kept ${contextFile}. Cannot identify one complete managed block.`);
       return;
     }
+    atomicWriteText(contextFile, parts[0] + wrapped + parts[2], { mode: stat.mode & 0o777 });
   }
-  fs.writeFileSync(contextFile, wrapped + "\n");
+  log(`  wrote ${contextFile}`);
 }
 
 function formatMcpStatus(status: string): string {
@@ -77,7 +77,6 @@ export function writeContextDefault(machine: string, profile: string, mcpStatus:
     `Last synced: ${new Date().toISOString().slice(0, 10)}`,
   ];
   writeContextFile(lines.join("\n"));
-  log(`  wrote ${contextFilePath()}`);
 }
 
 export function writeContextDebugging(machine: string, profile: string, mcpStatus: string, projects: string[], phrenPath: string) {
@@ -106,7 +105,6 @@ export function writeContextDebugging(machine: string, profile: string, mcpStatu
     }
   }
   writeContextFile(content);
-  log(`  wrote ${contextFilePath()} (debugging mode)`);
 }
 
 export function writeContextPlanning(machine: string, profile: string, mcpStatus: string, projects: string[], phrenPath: string) {
@@ -132,7 +130,6 @@ export function writeContextPlanning(machine: string, profile: string, mcpStatus
     if (fs.existsSync(summaryFile)) content += fs.readFileSync(summaryFile, "utf8") + "\n";
   }
   writeContextFile(content);
-  log(`  wrote ${contextFilePath()} (planning mode)`);
 }
 
 export function writeContextClean(machine: string, profile: string, mcpStatus: string, projects: string[]) {
@@ -140,7 +137,6 @@ export function writeContextClean(machine: string, profile: string, mcpStatus: s
   let content = `# phren context (clean)\nMachine: ${machine} | Profile: ${profile} | Projects: ${projects.join(", ")}\n`;
   if (mcpLine) content += mcpLine + "\n";
   writeContextFile(content);
-  log(`  wrote ${contextFilePath()} (clean mode)`);
 }
 
 // ── Memory management ───────────────────────────────────────────────────────

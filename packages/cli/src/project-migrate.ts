@@ -86,11 +86,18 @@ export function migrateInvalidProjectNames(phrenPath: string): MigrationResult {
 
     try {
       if (sameInode) {
-        // Two-step rename forces the case change on case-insensitive filesystems
-        // without letting an observer see a missing directory.
+        // Force a case change even when both names resolve to the same directory.
         const tmp = path.join(phrenPath, `${from}.phren-case-tmp-${process.pid}`);
         fs.renameSync(oldDir, tmp);
-        fs.renameSync(tmp, newDir);
+        try {
+          fs.renameSync(tmp, newDir);
+        } catch (error) {
+          try { fs.renameSync(tmp, oldDir); }
+          catch (rollback) {
+            throw new Error(`${errorMessage(error)}. Project left at ${tmp}. Restore failed: ${errorMessage(rollback)}`);
+          }
+          throw error;
+        }
       } else {
         fs.renameSync(oldDir, newDir);
       }

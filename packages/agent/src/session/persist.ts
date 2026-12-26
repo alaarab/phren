@@ -8,11 +8,16 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { sessionsDir } from "@phren/cli/session/utils";
+import { isDeepStrictEqual } from "node:util";
+import { atomicWriteText } from "@phren/cli/paths";
+import { sessionFileForId, sessionsDir } from "@phren/cli/session/utils";
+import type { SessionResumeSnapshot } from "../memory/session.js";
+import type { LlmMessage } from "../providers/types.js";
 import {
   SessionLog,
   SessionLogError,
   forkSessionEvents,
+  seedFromMessages,
   validateEvents,
   type SessionEvent,
   type SessionLogHeader,
@@ -30,18 +35,19 @@ export function eventLogPath(phrenPath: string, sessionId: string): string {
  */
 export function fileSink(phrenPath: string, sessionId: string): SessionLogSink {
   const file = eventLogPath(phrenPath, sessionId);
-  let warned = false;
+  let failed = false;
   return (line) => {
+    // The live log keeps advancing. Appending after a failed write would
+    // leave a sequence gap, or join the next record to a partial line.
+    if (failed) return;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.appendFileSync(file, line + "\n", "utf8");
     } catch (err: unknown) {
-      if (!warned) {
-        warned = true;
-        process.stderr.write(
-          `[session] event log write failed (${err instanceof Error ? err.message : String(err)}); continuing without persistence\n`,
-        );
-      }
+      failed = true;
+      process.stderr.write(
+        `[session] event log write failed (${err instanceof Error ? err.message : String(err)}); continuing without persistence\n`,
+      );
     }
   };
 }
@@ -49,13 +55,13 @@ export function fileSink(phrenPath: string, sessionId: string): SessionLogSink {
 export interface LoadedSessionLog {
   header: SessionLogHeader;
   events: SessionEvent[];
-  /** True when a truncated final line (crash artifact) was dropped. */
+  /** True when a truncated line or a sequence gap ended replay early. */
   repairedTail: boolean;
 }
 
 /**
- * Load and validate a persisted event log. Exactly one truncated final line
- * is tolerated (a crash mid-append); anything else malformed fails closed.
+ * Replay the contiguous prefix. Older writers could resume appending after
+ * a failed write. Never apply events beyond the first missing record.
  */
 export function loadEventLog(file: string): LoadedSessionLog {
   const raw = fs.readFileSync(file, "utf8");
@@ -65,8 +71,9 @@ export function loadEventLog(file: string): LoadedSessionLog {
   let repairedTail = false;
   const parsed: unknown[] = [];
   for (let i = 0; i < lines.length; i++) {
+    let record: SessionLogHeader | SessionEvent;
     try {
-      parsed.push(JSON.parse(lines[i]));
+      record = JSON.parse(lines[i]);
     } catch {
       if (i === lines.length - 1) {
         repairedTail = true;
@@ -75,6 +82,12 @@ export function loadEventLog(file: string): LoadedSessionLog {
       }
       throw new SessionLogError(`malformed event log line ${i + 1} in ${file}`);
     }
+    if (i > 0 && record && "seq" in record && Number.isSafeInteger(record.seq) && record.seq > i - 1) {
+      repairedTail = true;
+      process.stderr.write(`[session] stopped at missing event ${i - 1} in ${path.basename(file)}\n`);
+      break;
+    }
+    parsed.push(record);
   }
 
   const header = parsed[0] as SessionLogHeader;
@@ -86,22 +99,63 @@ export function loadEventLog(file: string): LoadedSessionLog {
   return { header, events, repairedTail };
 }
 
-/** Restore a live SessionLog from disk, re-attaching an append sink. */
+/** A stopped writer can leave a clean EOF as well as a visible sequence gap.
+ * Only the same session's newer snapshot can supply the missing suffix. */
+function snapshotSuffix(root: string, file: string, log: SessionLog): LlmMessage[] | undefined {
+  try {
+    const { sessionId, project } = log.header;
+    const snapshotFile = sessionFileForId(root, sessionId, "-messages");
+    const modified = Math.trunc(fs.statSync(file).mtimeMs);
+    if (fs.statSync(snapshotFile).mtimeMs < modified) return;
+    const snapshot: SessionResumeSnapshot = JSON.parse(fs.readFileSync(snapshotFile, "utf8"));
+    if (snapshot.sessionId !== sessionId || snapshot.project !== project || !(Date.parse(snapshot.savedAt) >= modified)) return;
+    const prefix = log.getMessages();
+    if (!Array.isArray(snapshot.messages) || snapshot.messages.length <= prefix.length ||
+        !isDeepStrictEqual(snapshot.messages.slice(0, prefix.length), prefix)) return;
+    const suffix = snapshot.messages.slice(prefix.length);
+    for (const { role, content } of suffix) {
+      if (role !== "user" && role !== "assistant") return;
+      if (typeof content !== "string" && (!Array.isArray(content) || content.some(b => typeof b?.type !== "string"))) return;
+    }
+    return suffix as LlmMessage[];
+  } catch {
+    // No usable snapshot. The validated prefix is still resumable.
+  }
+}
+
+/** Only intact logs can be appended to. Resume forks recovered history. */
 export function restoreSessionLog(phrenPath: string, file: string): SessionLog {
-  const { header, events } = loadEventLog(file);
-  return SessionLog.restore(header, events, fileSink(phrenPath, header.sessionId));
+  const { header, events, repairedTail } = loadEventLog(file);
+  const log = SessionLog.restore(header, events, repairedTail ? undefined : fileSink(phrenPath, header.sessionId));
+  const suffix = snapshotSuffix(phrenPath, file, log);
+  if (!suffix) return log;
+  const recovered = SessionLog.restore(header, events);
+  seedFromMessages(recovered, suffix);
+  return recovered;
 }
 
 /**
  * Fork a parent log into a new persisted session: the child file starts with
  * the parent's full event history as its seed and appends from there.
  */
-export function persistFork(phrenPath: string, parent: SessionLog, childSessionId: string): SessionLog {
+export function persistFork(phrenPath: string, parent: SessionLog, childSessionId: string, deferUntilAppend = false): SessionLog {
   const { header, events } = forkSessionEvents(parent, parent.length - 1, childSessionId);
-  const sink = fileSink(phrenPath, childSessionId);
-  sink(JSON.stringify(header));
-  for (const event of events) sink(JSON.stringify(event));
-  return SessionLog.restore(header, events, sink);
+  // Seeding must succeed before the child can accept any new events.
+  const writeSeed = (firstLine = "") => {
+    const seed = [header, ...events].map(record => JSON.stringify(record)).join("\n") + "\n";
+    atomicWriteText(eventLogPath(phrenPath, childSessionId), seed + firstLine, { mode: 0o600 });
+  };
+  const append = fileSink(phrenPath, childSessionId);
+  if (!deferUntilAppend) {
+    writeSeed();
+    return SessionLog.restore(header, events, append);
+  }
+  // An idle input stream must not displace the latest conversation.
+  return SessionLog.restore(header, events, line => {
+    if (!deferUntilAppend) return append(line);
+    writeSeed(line + "\n");
+    deferUntilAppend = false;
+  });
 }
 
 export interface SessionListing {
@@ -114,6 +168,23 @@ export interface SessionListing {
   messages: number;
   /** First user prompt, trimmed to one line. */
   title: string;
+}
+
+/** Check scope without loading the conversation. Headers occupy one JSONL line. */
+function readHeader(file: string, buffer: Buffer): SessionLogHeader {
+  const fd = fs.openSync(file, "r");
+  try {
+    for (let offset = 0; offset < buffer.length;) {
+      const size = fs.readSync(fd, buffer, offset, Math.min(1024, buffer.length - offset), offset);
+      if (!size) break;
+      const end = buffer.subarray(offset, offset + size).indexOf(10);
+      if (end >= 0) return JSON.parse(buffer.toString("utf8", 0, offset + end));
+      offset += size;
+    }
+    throw new SessionLogError("Missing or oversized session header");
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /** Recent sessions, newest first; unreadable logs are skipped. */
@@ -137,12 +208,15 @@ export function listEventLogs(phrenPath: string, opts: { project?: string; cwd?:
     .filter((e): e is { file: string; mtimeMs: number } => e !== null)
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
   const out: SessionListing[] = [];
+  const buffer = opts.project || opts.cwd ? Buffer.allocUnsafe(64 * 1024) : undefined;
+  const inScope = (header: SessionLogHeader) =>
+    (!opts.project || header.project === opts.project) && (!opts.cwd || header.cwd === opts.cwd);
   for (const { file, mtimeMs } of stats) {
     if (out.length >= (opts.limit ?? 20)) break;
     try {
+      if (buffer && !inScope(readHeader(file, buffer))) continue;
       const { header, events } = loadEventLog(file);
-      if (opts.project && header.project !== opts.project) continue;
-      if (opts.cwd && header.cwd !== opts.cwd) continue;
+      if (!inScope(header)) continue;
       const log = SessionLog.restore(header, events, () => {});
       const msgs = log.getMessages();
       if (msgs.length === 0) continue;
@@ -191,27 +265,5 @@ export function findEventLogById(phrenPath: string, idPrefix: string): string {
  * @returns the file path, or null when none exist.
  */
 export function findLatestEventLog(phrenPath: string, project?: string, cwd?: string): string | null {
-  const dir = sessionsDir(phrenPath);
-  let entries: string[];
-  try {
-    entries = fs.readdirSync(dir).filter((f) => f.endsWith(".events.jsonl"));
-  } catch {
-    return null;
-  }
-  const candidates: Array<{ file: string; mtimeMs: number }> = [];
-  for (const entry of entries) {
-    const file = path.join(dir, entry);
-    try {
-      if (project || cwd) {
-        const { header } = loadEventLog(file);
-        if (project && header.project !== project) continue;
-        if (cwd && header.cwd !== cwd) continue;
-      }
-      candidates.push({ file, mtimeMs: fs.statSync(file).mtimeMs });
-    } catch {
-      // unreadable/corrupt log is skipped for resume selection, not fatal
-    }
-  }
-  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return candidates[0]?.file ?? null;
+  return listEventLogs(phrenPath, { project, cwd, limit: 1 })[0]?.file ?? null;
 }

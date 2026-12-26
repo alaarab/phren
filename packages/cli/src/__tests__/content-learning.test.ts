@@ -4,6 +4,18 @@ import * as path from "path";
 import { execFileSync } from "child_process";
 import { makeTempDir, grantAdmin, writeFile } from "../test-helpers.js";
 import { addFindingToFile, addFindingsToFile } from "../shared/content.js";
+import { readFindings } from "../data/access.js";
+import { iterateProjectFindings } from "../finding/locate.js";
+
+const topicReads = vi.hoisted(() => new Map<string, number>());
+vi.mock("fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("fs")>();
+  return { ...actual, readFileSync(...args: Parameters<typeof actual.readFileSync>) {
+    const file = String(args[0]);
+    if (topicReads.has(file)) topicReads.set(file, topicReads.get(file)! + 1);
+    return actual.readFileSync(...args);
+  } };
+});
 
 const PROJECT = "testapp";
 
@@ -40,6 +52,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  topicReads.clear();
+  vi.unstubAllEnvs();
   delete process.env.PHREN_ACTOR;
   delete process.env.OPENAI_MODEL;
   tmp.cleanup();
@@ -48,6 +62,22 @@ afterEach(() => {
 // ── Q13: content-learning.ts tests ──────────────────────────────────────────
 
 describe("addFinding happy path", () => {
+  it.each([
+    ["<details>", "</details>"],
+    ["<!-- phren:archive:start -->", "<!-- phren:archive:end -->"],
+  ])("keeps single and bulk writes outside a file's only date section in %s", (start, end) => {
+    const archive = `${start}\r\n## 2020-01-01\r\n\r\n- Old guidance <!-- fid:abc12345 -->\r\n${end}\r\n`;
+    for (const bulk of [false, true]) {
+      writeFile(findingsPath(), "# Findings\n\n" + archive);
+      const entries = ["Cache static assets at the edge", "Queue database migrations separately"];
+      const result = bulk ? addFindingsToFile(tmp.path, PROJECT, entries) : addFindingToFile(tmp.path, PROJECT, entries[0]);
+      expect(result.ok).toBe(true);
+      const current = readFindings(tmp.path, PROJECT);
+      expect(current.ok && current.data.map(row => row.text).sort()).toEqual(bulk ? entries : [entries[0]]);
+      expect(fs.readFileSync(findingsPath(), "utf8")).toContain(archive);
+    }
+  });
+
   it("adds finding to FINDINGS.md with correct format", () => {
     const r = addFindingToFile(tmp.path, PROJECT, "Always use parameterized queries to prevent SQL injection");
     expect(r.ok).toBe(true);
@@ -106,6 +136,22 @@ describe("archived finding dedup", () => {
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.data.status).toBe("created");
     expect(fs.readFileSync(findingsPath(), "utf8")).toContain("Use Redis for session storage");
+  });
+
+  it.each([true, false])("reads each topic once per mixed batch (existing file: %s)", (existing) => {
+    if (existing) writeFile(findingsPath(), "# Findings\n");
+    const duplicate = "Use Redis for session storage";
+    const retired = "Queue database migrations separately";
+    const fresh = "Cache static assets at the edge";
+    const rules = archive(`- ${retired} <!-- fid:aaaa0001 --> <!-- phren:status "retracted" -->`);
+    const older = archive(`- [pattern] ${duplicate} <!-- fid:aaaa0002 -->`, "rules.older.md");
+    for (const file of [rules, older]) topicReads.set(file, 0);
+    const result = addFindingsToFile(tmp.path, PROJECT, [fresh, duplicate, retired, fresh]);
+    expect(result).toMatchObject({ ok: true, data: {
+      added: [fresh, retired], skipped: [duplicate, fresh], rejected: [],
+      duplicates: [{ text: duplicate, fid: "aaaa0002", file: older }],
+    } });
+    expect([...topicReads.values()]).toEqual([1, 1]);
   });
 
   it("finds an exact duplicate among 2,000 archived bullets", () => {
@@ -352,6 +398,23 @@ describe("supersession: failed add does not mutate original finding", () => {
 });
 
 describe("consolidation semantics", () => {
+  it("keeps the new bullet, ID and citation when its text mentions consolidation at the cap", () => {
+    vi.stubEnv("PHREN_FINDINGS_CAP", "1");
+    const old = "Route incoming requests through the gateway.";
+    const latest = "Logs consolidated: retain seven days.";
+    const cite = { file: "src/logs.ts", line: 7 };
+    expect(addFindingToFile(tmp.path, PROJECT, old, undefined, { idSource: () => "aaaa0001" }).ok).toBe(true);
+    const result = addFindingToFile(tmp.path, PROJECT, latest, cite, { idSource: () => "aaaa0002" });
+    expect(result).toMatchObject({ ok: true, data: { status: "added" } });
+    const findings = [...iterateProjectFindings(tmp.path, PROJECT)];
+    expect(findings).toHaveLength(2);
+    expect(findings).toContainEqual(expect.objectContaining({ text: old, fid: "aaaa0001", tier: "topic" }));
+    expect(findings).toContainEqual(expect.objectContaining({
+      text: latest, fid: "aaaa0002", tier: "active", citation: expect.objectContaining(cite),
+    }));
+    expect(fs.readFileSync(findingsPath(), "utf8")).toMatch(/^<!-- consolidated: \d{4}-\d{2}-\d{2} -->$/m);
+  });
+
   it("does not write implicit consolidation markers during addFinding", () => {
     const manyFindings = Array.from({ length: 160 }, (_, i) => `- Existing finding ${i + 1}`).join("\n");
     writeFile(
@@ -362,9 +425,9 @@ describe("consolidation semantics", () => {
     const r = addFindingToFile(tmp.path, PROJECT, "Newest finding after a large task");
     expect(r.ok).toBe(true);
     expect(fs.existsSync(path.join(tmp.path, ".runtime", "consolidation-needed.txt"))).toBe(false);
-    if (r.ok && typeof r.data === "string") {
-      expect(r.data.toLowerCase()).not.toContain("consolidation cap");
-      expect(r.data.toLowerCase()).not.toContain("consider running consolidation");
+    if (r.ok) {
+      expect(r.data.message.toLowerCase()).not.toContain("consolidation cap");
+      expect(r.data.message.toLowerCase()).not.toContain("consider running consolidation");
     }
   });
 });

@@ -94,6 +94,8 @@ export function openDiffDoc(el, opts, env) {
   let sections = [];
   let fileStatus = "";
   let mode = "unstaged";
+  let displayedMode = null;
+  let switching = false;
   let modes = [];
   let changes = [];
   let current = -1;
@@ -109,7 +111,7 @@ export function openDiffDoc(el, opts, env) {
   let pendingLine = opts.line != null ? opts.line : null;
   const subs = [];
   const ledger = createLedger();
-  const notes = noteDraft(computer,target);
+  let notes = noteDraft(computer,target,opts.worktree);
   let item = null, diffTruncated = false, loading = false, reload = false, readFailed = false, stale = false;
   const checkout = () => (store.merged?.computers?.find(c => c.computer === computer)?.overview?.phren?.computer?.id || computer) + '\x01' + (repository || opts.worktree || JSON.stringify(target));
 
@@ -124,7 +126,7 @@ export function openDiffDoc(el, opts, env) {
   el.appendChild(root);
   const tray = node('div'); root.appendChild(tray);
   const drawNotes = () => tray.replaceChildren(notesTray(notes));
-  const stopNotes = notes.subscribe(drawNotes); drawNotes();
+  let stopNotes = notes.subscribe(drawNotes); drawNotes();
 
   function showBanner(kind, text) {
     banner.className = "ed-banner " + kind;
@@ -134,6 +136,7 @@ export function openDiffDoc(el, opts, env) {
   function clearBanner() { banner.style.display = "none"; banner.textContent = ""; }
 
   const canStage = () => !commit && !opts.readOnly && review && (mode === "unstaged" || mode === "staged");
+  const stageDisabled = () => busy || switching || disposed || mode !== displayedMode || !canStage();
   const patchFor = (kind) => (sections.find((s) => s.kind === kind) || {}).patch || "";
 
   // ---------------------------------------------------------------- toolbar
@@ -141,7 +144,7 @@ export function openDiffDoc(el, opts, env) {
   // of it leaves the bar alone, with the focus and hover on it.
   let barDrawn = "";
   function renderBar() {
-    const now = JSON.stringify([mode, modes, item, ledger.reviewed(item), lineChangeTotals(changes), changes.length, current, canStage(), busy,
+    const now = JSON.stringify([mode, displayedMode, switching, modes, item, ledger.reviewed(item), lineChangeTotals(changes), changes.length, current, canStage(), busy,
       canStage() && splitHunks(patchFor(mode)).hunks.length > 0, sideBySide, fold, ignoreWhitespace]);
     if (now === barDrawn) return;
     barDrawn = now;
@@ -163,7 +166,13 @@ export function openDiffDoc(el, opts, env) {
       const segs = node("span", "dd-segs");
       segs.setAttribute("role", "tablist");
       for (const m of modes) {
-        const b = button("dd-seg" + (m === mode ? " sel" : ""), MODE_LABEL[m], `Show ${MODE_LABEL[m].toLowerCase()} changes`, () => { if (m !== mode) { mode = m; load(); } });
+        const b = button("dd-seg" + (m === mode ? " sel" : ""), MODE_LABEL[m], `Show ${MODE_LABEL[m].toLowerCase()} changes`, () => {
+          if (m === mode) return;
+          mode = m;
+          switching = true;
+          renderBar();
+          load();
+        });
         b.dataset.mode = m;
         segs.appendChild(b);
       }
@@ -189,14 +198,15 @@ export function openDiffDoc(el, opts, env) {
     bar.append(prev, pos, next);
 
     if (canStage()) {
-      const staged = mode === "staged";
+      const side = displayedMode;
+      const staged = side === "staged";
       const hunks = splitHunks(patchFor(mode)).hunks;
       const hunkBtn = button("dd-btn", staged ? "Unstage hunk" : "Stage hunk",
-        staged ? "Unstage the change under the cursor" : "Stage the change under the cursor", () => stageHunk());
-      hunkBtn.disabled = busy || !hunks.length;
+        staged ? "Unstage the change under the cursor" : "Stage the change under the cursor", () => stageHunk(side));
+      hunkBtn.disabled = stageDisabled() || !hunks.length;
       hunkBtn.dataset.act = "hunk";
-      const fileBtn = button("dd-btn primary", staged ? "Unstage file" : "Stage file", null, () => stageFile());
-      fileBtn.disabled = busy;
+      const fileBtn = button("dd-btn primary", staged ? "Unstage file" : "Stage file", null, () => stageFile(side));
+      fileBtn.disabled = stageDisabled();
       fileBtn.dataset.act = "file";
       bar.append(hunkBtn, fileBtn);
     }
@@ -242,17 +252,19 @@ export function openDiffDoc(el, opts, env) {
   }
 
   // ---------------------------------------------------------------- staging
-  async function stageHunk() {
+  async function stageHunk(side = displayedMode) {
+    if (stageDisabled() || side !== displayedMode) return;
     const ed = modifiedEditor();
-    const { header, hunks } = splitHunks(patchFor(mode));
+    const { header, hunks } = splitHunks(patchFor(side));
     if (!ed || !hunks.length) return;
     const line = ed.getPosition()?.lineNumber ?? 1;
     const i = hunkAt(hunks, line, "new");
-    await write(() => hookPost(computer, "/v1/git/apply", scope({ patch: hunkPatch(header, hunks[i]), reverse: mode === "staged", ...(repository ? { expectedRepository: repository } : {}) })));
+    await write(() => hookPost(computer, "/v1/git/apply", scope({ patch: hunkPatch(header, hunks[i]), reverse: side === "staged", ...(repository ? { expectedRepository: repository } : {}) })));
   }
 
-  async function stageFile() {
-    const route = mode === "staged" ? "/v1/git/unstage" : "/v1/git/stage";
+  async function stageFile(side) {
+    if (stageDisabled() || side !== displayedMode) return;
+    const route = side === "staged" ? "/v1/git/unstage" : "/v1/git/stage";
     await write(() => hookPost(computer, route, scope({ paths: [opts.path], ...(repository ? { expectedRepository: repository } : {}) })));
   }
 
@@ -291,9 +303,26 @@ export function openDiffDoc(el, opts, env) {
     const res = await hookPost(computer, "/v1/diff", scope(opts.worktree ? {} : { paths: [opts.path] }));
     const file = (res.files || []).find((f) => f.path === opts.path);
     diffTruncated = res.truncated === true;
-    sections = (file && file.sections) || [];
-    fileStatus = (file && file.status) || "";
-    repository = res.repository || res.root || repository;
+    if (disposed) return;
+    const nextSections = file?.sections || [];
+    const nextRepository = res.repository || res.root || repository;
+    // A refresh can replace the patch before Monaco has both file versions.
+    // Keep an unchanged poll from rebuilding the toolbar or moving focus.
+    const nextPatch = nextSections.find(s => s.kind === mode)?.patch || "";
+    if (displayedMode && (nextPatch !== patchFor(mode) || nextRepository !== repository)) {
+      switching = true;
+      renderBar();
+    }
+    sections = nextSections;
+    fileStatus = file?.status || "";
+    repository = nextRepository;
+    const next = noteDraft(computer, target, opts.worktree, repository);
+    if (next !== notes) {
+      stopNotes();
+      notes = next;
+      stopNotes = notes.subscribe(drawNotes);
+      drawNotes();
+    }
   }
 
   async function sides() {
@@ -341,14 +370,16 @@ export function openDiffDoc(el, opts, env) {
       if (!commit) {
         const plan = diffModes(sections);
         modes = plan.modes;
-        if (!modes.includes(mode)) mode = plan.initial;
+        if (!modes.includes(mode)) { mode = plan.initial; renderBar(); }
         if (fileStatus === "?" && !modes.length) modes = ["unstaged"];
       }
       const readingMode = mode;
       const pair = await sides();
       if (readingMode !== mode) { reload = true; return; }
-      item = await reviewItem(checkout(),{path:opts.path,staged:mode === 'staged'},sections.find(s => s.kind === mode),diffTruncated);
+      const nextItem = await reviewItem(checkout(),{path:opts.path,staged:mode === 'staged'},sections.find(s => s.kind === mode),diffTruncated);
       if (disposed) return;
+      if (readingMode !== mode) { reload = true; return; }
+      item = nextItem;
       const unreadable = [pair.original, pair.modified].find((v) => v.binary || v.tooLarge);
       if (unreadable) showBanner("muted", unreadable.binary ? "Binary file: there is no text to compare." : "This file is over 2 MB, too large to compare here.");
       // An error from a poll goes once a read works again; a refused write's stays.
@@ -414,6 +445,8 @@ export function openDiffDoc(el, opts, env) {
         if (viewState) diffEditor.restoreViewState(viewState);
         else if (position) modifiedEditor().setPosition(position);
       }
+      displayedMode = readingMode;
+      switching = false;
       renderBar();
       if (!changes.length && !commit && !sections.length && fileStatus !== "?") host.dataset.empty = "1";
     } catch (err) {

@@ -26,7 +26,7 @@ import { sessionStalls } from "./stalls.js";
 import { TurnQueue } from "./turn-queue.js";
 import { turnQueuePaneReader } from "./turn-queue-pane.js";
 import { HandOffQueue } from "./hand-off-queue.js";
-import { allPaneSessions, interruptTurn, paneRouteOnce, promptGuards } from "./server-pane-routes.js";
+import { allPaneSessions, deliveryReply, interruptTurn, paneRouteOnce, promptGuards } from "./server-pane-routes.js";
 import { FanoutMessages } from "./fanout-messages.js";
 import { activateModules as moduleSnapshot } from "../modules/runtime.js";
 import { disabledHint } from "../modules/registry.js";
@@ -51,7 +51,7 @@ import { approvalPushCapability } from "./push.js";
 import { startChangeRetention } from "./changes.js";
 import { CodeReindexer, CodeRoutes } from "./code-routes.js";
 import { WorkspaceContextUsage } from "./context.js";
-import { DispatchService, dispatchStatus, reconcileInterruptedDispatches } from "./dispatch.js";
+import { DispatchService, dispatchStatusStrict, reconcileInterruptedDispatches } from "./dispatch.js";
 import { DispatchReturns, hookWorkers } from "./dispatch-returns.js";
 import { findPane, paneChatState, paneIdentity, recentServers, sharedSnapshot, snapshot, validateTarget } from "./herdr.js";
 import { LaunchLimiter } from "./limits.js";
@@ -87,6 +87,7 @@ import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import { paneAccount, paneAccountKey } from "./pane-accounts.js";
 import { readTurn } from "./turn-records.js";
 import { codexPromptReady, codexQueueReady, codexScreen, paneRecord, recordTitle, takesHandOff, takesPrompt } from "./session-activity.js";
+import { freshHousekeepingSession } from "./housekeeping/session.js";
 import { readLaunchBrief } from "./launch-brief.js";
 import { conductorPane, readRoleState } from "./conductor-role.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
@@ -183,12 +184,20 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     new URL("http://phren.local/v1/prompt"), { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, sessionTerminal, handOff) as Record<string, unknown>;
   // A tap on a row's action (owner-inbox-actions.ts): an answer goes in as the owner's own message from the phone would.
   const inboxActions = inbox ? new InboxActions(inbox, {
-    reply: async (session, text, deliveryId) => {
-      const target = await liveSession(session);
+    replyTarget: liveSession,
+    delivery: (id, target, text) => deliveryReply(agentHooks, id, target, text)
+      ?? (agentHooks.deliveries.pending(target, text, id) ? { state: "queued" } : undefined),
+    reply: async (_session, text, deliveryId, target) => {
       if (!target) return false;
-      const sent = await sendPrompt(target, text, deliveryId, async () => {});
-      if ((sent as { state?: string } | undefined)?.state === "failed") throw new BridgeError(502, "The answer did not reach the agent. Try again.");
-      return true;
+      const known = deliveryReply(agentHooks, deliveryId, target, text);
+      if (known) return known;
+      const sent = await sendPrompt(target, text, deliveryId, async () => {}).catch(error => {
+        if (!agentHooks.deliveries.pending(target, text, deliveryId)) throw error;
+        agentHooks.deliveries.queue(deliveryId, target);
+        return { deliveryUncertain: true };
+      });
+      await agentHooks.deliveries.flush();
+      return sent;
     },
     approve: async row => {
       const schedule = /^schedule-approval:(.+):([a-f0-9]{8})$/.exec(row.source ?? "");
@@ -225,6 +234,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     notify: (target, text, deliveryId, computer) => handOff({ computer, target, text, deliveryId }, { notifySender: false, bypassConductor: true }),
     send: (target, text, id, typing, terminal) => sendPrompt(target, text, id, typing, terminal, !terminal),
     delivery: (target, deliveryId) => agentHooks.deliveries.status(deliveryId, target),
+    arrived: (target, deliveryId, text) => agentHooks.deliveries.reached(deliveryId, target, text, true),
     confirmCodex: (target, id, terminal) => agentHooks.deliveries.confirmCodexHandOff(target, id, terminal),
     inFlight: target => agentHooks.deliveries.holding(target),
     held: (target, deliveryId) => agentHooks.deliveries.held(deliveryId, target),
@@ -292,20 +302,21 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     inventory: {
       sessions: async () => (await Promise.all((await recentServers()).map(async server => {
         const name = String(server.session);
-        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false, undefined, "cached"));
+        const current = await sharedSnapshot(name, 4000);
+        return sessionRowsFromOverview(await readWorkspaces(name, current, false, undefined, "cached"), Date.now(), objects(current.panes));
       }))).flat(),
-      dispatches: async () => (await dispatchStatus()).flatMap(receipt => receipt.target ? [{ id: receipt.id, server: receipt.target.server, pane: receipt.target.pane,
+      freshSession: (server, id) => freshHousekeepingSession(server, id, agentHooks, codexQuestions),
+      dispatches: async () => (await dispatchStatusStrict()).flatMap(receipt => receipt.target ? [{ id: receipt.id, server: receipt.target.server, pane: receipt.target.pane,
         ...(receipt.returned ? { returned: { read: receipt.returned.read } } : {}), ...(receipt.closedAt ? { closedAt: receipt.closedAt } : {}) }] : []),
       ...(process.platform === "darwin" ? { simulators: () => listSimulators(), xcodebuildRunning } : {}),
       docker: dockerUsage,
     },
-    closePane: (server, pane) => terminalProvider().closePane(server, pane),
+    closePane: (server, pane, live) => {
+      if (!live.guard) throw new BridgeError(409, "Could not verify the session.");
+      return terminalProvider().closePane(server, pane, live.guard);
+    },
     // The Processes list: the live process table, the panes that started each process, and the conductor, which is never ended there.
-    processSources: { rows: processTable, owners: paneOwners,
-      conductors: async () => new Set((await Promise.all((await recentServers()).map(async server => {
-        const name = String(server.session);
-        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false, undefined, "cached"));
-      }))).flat().filter(row => row.role === "conductor").map(row => `${row.pane.target.server}/${row.pane.target.pane}`)) } });
+    processSources: { rows: processTable, owners: () => paneOwners("complete", conductorPane) } });
   const tabActivity = new TabActivityStore();
   const codexQuestions = new CodexQuestions(undefined, codexServers);
   const scheduler = modules.has("schedules") ? new Scheduler({ now: () => new Date(), store: scheduleStore, runsFile: scheduleRunsFile(),
@@ -313,7 +324,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     // A schedule starts in its project's folder, which the Hook resolved itself.
     launch: createScheduleLauncher((server, data) => launchSession(server, data, { trustFolder: true }), scheduleStore,
       // `session: reuse` continues a session through the same queue a hand-off takes.
-      (target, text, deliveryId) => handOffs ? handOffs.enqueue({ target, text, deliveryId }) : sendPrompt(target, text, deliveryId, async () => {})),
+      (target, text, deliveryId) => handOffs ? handOffs.enqueue({ target, text, deliveryId }) : sendPrompt(target, text, deliveryId, async () => {}),
+      handOffs ?? undefined, (target, id) => agentHooks.deliveries.status(id, target).state === "delivered"),
     push: { notify: value => agentHooks.push.notifySchedule(value) },
     // Schedule admission already captured the approved configured source. Only
     // local discovery can supply a fallback once it has checked that snapshot.

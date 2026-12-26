@@ -50,3 +50,24 @@ it("does not remember a failed lookup", async () => {
   fail = false;
   expect((await resolve("Desk", {}, "/work/app")).project).toBe("app");
 });
+
+it("bounds retained project lookups and file results, including positive hits", async () => {
+  // @ts-expect-error plain browser module without types
+  const { makeIndex, resolveProject } = await import("../ui/codeindex.js");
+  const index = makeIndex("Desk", "app");
+  for (let i = 0; i < 256; i++) {
+    await resolveProject("Desk" + i, {}, "/work/app");
+    await index.fileReferences(i + ".ts");
+  }
+  await resolveProject("Desk255", {}, "/work/app");
+  await index.fileReferences("255.ts");
+  expect(count("/v1/projects/repos")).toBe(256);
+  expect(count("/v1/code/file-references")).toBe(256);
+  await resolveProject("Desk0", {}, "/work/app");
+  await index.fileReferences("0.ts");
+  expect(count("/v1/projects/repos")).toBe(257);
+  expect(count("/v1/code/file-references")).toBe(257);
+  vi.advanceTimersByTime(31_000);
+  await index.fileReferences("255.ts");
+  expect(count("/v1/code/file-references")).toBe(258);
+});

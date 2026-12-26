@@ -1,7 +1,7 @@
-import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeError } from "./protocol.js";
 import type { ChangeLookup } from "./changes.js";
 import { type Entry, TranscriptReader } from "./transcripts.js";
@@ -53,8 +53,13 @@ class Phone {
 
 describe("a phone resuming the conductor's chat", () => {
   let root: string, file: string;
-  beforeEach(async () => { calls = 0; root = await mkdtemp(path.join(tmpdir(), "phren-resume-")); file = path.join(root, "t.jsonl"); });
-  afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+  beforeEach(async () => {
+    calls = 0;
+    root = await mkdtemp(path.join(tmpdir(), "phren-resume-"));
+    file = path.join(root, "t.jsonl");
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(root, "bridge"));
+  });
+  afterEach(async () => { vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 
   async function visibleLines(): Promise<number[]> {
     const lines: number[] = [];
@@ -66,6 +71,107 @@ describe("a phone resuming the conductor's chat", () => {
       before = page.startLine;
     }
   }
+
+  it.each([100, 101])("replaces the retained chat after an offline rewrite to %i lines", async count => {
+    const history = (length: number, start: number) =>
+      Array.from({ length }, (_, at) => row("reply", start + at)).join("\n") + "\n";
+    await writeFile(file, history(100, 0));
+    const first = await new TranscriptReader(file, "claude").read();
+    expect(first.revision).toEqual(expect.any(String));
+    await writeFile(file + ".new", history(count, 500));
+    await rename(file + ".new", file);
+    for (const revision of [null, first.revision]) {
+      const phone = new Phone();
+      phone.receive(first);
+      const page = await new TranscriptReader(file, "claude").readAfter(phone.afterLine, undefined, revision);
+      expect(page.reset).toBe(true);
+      expect(page.revision).not.toBe(first.revision);
+      phone.receive(page);
+      expect([...phone.rows.values()]).toEqual((await new TranscriptReader(file, "claude").read()).entries);
+      expect(JSON.stringify([...phone.rows.values()])).toContain("redacted reply 599");
+      expect(JSON.stringify([...phone.rows.values()])).not.toContain("redacted reply 99");
+    }
+  });
+
+  it.each([true, false])("checks the old phone's cursor across restart and another opening (rewrite %s)", async rewrite => {
+    const history = (start: number, count: number) =>
+      Array.from({ length: count }, (_, i) => row("reply", start + i)).join("\n") + "\n";
+    await writeFile(file, history(0, 100));
+    const phone = new Phone();
+    phone.receive(await new TranscriptReader(file, "claude").read());
+    if (rewrite) {
+      await writeFile(file + ".new", history(500, 101));
+      await rename(file + ".new", file);
+    } else await appendFile(file, history(100, 1));
+    try {
+      vi.resetModules();
+      const { TranscriptReader: Restarted } = await import("./transcripts.js");
+      const other = await new Restarted(file, "claude").read();
+      const resumed = await new Restarted(file, "claude").readAfter(phone.afterLine, undefined, null);
+      expect(resumed.reset).toBe(rewrite);
+      phone.receive(resumed);
+      if (rewrite) expect([...phone.rows.values()]).toEqual(other.entries);
+      else expect(resumed.entries.map(entry => entry.line)).toEqual([100]);
+      vi.resetModules();
+      const { TranscriptReader: Again } = await import("./transcripts.js");
+      expect((await new Again(file, "claude").readAfter(99, undefined, null)).reset).toBe(rewrite);
+    } finally { vi.resetModules(); }
+  });
+
+  it("resumes an unchanged legacy cursor immediately after a restart", async () => {
+    await writeFile(file, row("reply", 0) + "\n");
+    await new TranscriptReader(file, "claude").read();
+    await appendFile(file, row("reply", 1) + "\n");
+    try {
+      vi.resetModules();
+      const { TranscriptReader: Restarted } = await import("./transcripts.js");
+      expect(await new Restarted(file, "claude").readAfter(0, undefined, null)).toMatchObject({ reset: false, startLine: 1 });
+    } finally { vi.resetModules(); }
+  });
+
+  it("replaces retained rows on the first nonempty page after truncation", async () => {
+    await writeFile(file, row("reply", 1) + "\n" + row("reply", 2) + "\n");
+    const phone = new Phone(), live = new TranscriptReader(file, "claude");
+    phone.receive(await live.read());
+    await writeFile(file, "");
+    const empty = await live.read();
+    expect(empty).toMatchObject({ reset: true, totalLines: 0 });
+    phone.receive(empty);
+    expect((await live.read()).reset).toBe(false);
+    await appendFile(file, row("reply", 3) + "\n");
+    const replacement = await live.read();
+    expect(replacement).toMatchObject({ reset: true, totalLines: 1 });
+    phone.receive(replacement);
+    expect([...phone.rows.values()]).toEqual(replacement.entries);
+    await appendFile(file, row("reply", 4) + "\n");
+    expect(await live.read()).toMatchObject({ reset: false, startLine: 1 });
+  });
+
+  it("does not let a different reader certify an earlier cursor with no saved boundary", async () => {
+    await writeFile(file, row("reply", 10) + "\n" + row("reply", 11) + "\n");
+    await new TranscriptReader(file, "claude").read();
+    expect(await new TranscriptReader(file, "claude").readAfter(0, undefined, null)).toMatchObject({ reset: true, startLine: 0 });
+    expect(await new TranscriptReader(file, "claude").readAfter(1, undefined, null)).toMatchObject({ reset: false, startLine: 2 });
+  });
+
+  it("replaces an unverifiable line-only socket cursor after a cold start", async () => {
+    await writeFile(file, row("reply", 10) + "\n" + row("reply", 11) + "\n");
+    const first = await new TranscriptReader(file, "claude").readAfter(0, undefined, null);
+    expect(first).toMatchObject({ reset: true, startLine: 0, totalLines: 2 });
+    await appendFile(file, row("reply", 12) + "\n");
+    const next = await new TranscriptReader(file, "claude").readAfter(1, undefined, null);
+    expect(next).toMatchObject({ reset: false, startLine: 2, totalLines: 3 });
+  });
+
+  it("merges only a matching revision after a normal append", async () => {
+    await writeFile(file, row("reply", 0) + "\n");
+    const first = await new TranscriptReader(file, "claude").read();
+    await appendFile(file, row("reply", 1) + "\n");
+    const resume = (revision: string | null) => new TranscriptReader(file, "claude").readAfter(0, undefined, revision);
+    expect(await resume(null)).toMatchObject({ reset: false, revision: first.revision, startLine: 1 });
+    expect(await resume(first.revision!)).toMatchObject({ reset: false, revision: first.revision, startLine: 1 });
+    expect(await resume("previous-hook")).toMatchObject({ reset: true, startLine: 0 });
+  });
 
   it("keeps its recent turns when it scrolls up, and a reconnect after that skips nothing", async () => {
     const earlier = Array.from({ length: 12 }, () => EARLIER).flat();
@@ -86,7 +192,7 @@ describe("a phone resuming the conductor's chat", () => {
     // More turns land while the socket is down; the phone reconnects from its cursor.
     const more = ["voice", "hidden", "think", "reply"];
     await appendFile(file, more.map((kind, at) => row(kind, earlier.length + WINDOW.length + at)).join("\n") + "\n");
-    phone.receive(await new TranscriptReader(file, "claude").readAfter(phone.afterLine));
+    phone.receive(await new TranscriptReader(file, "claude").readAfter(phone.afterLine, undefined, null));
     // Everything from the older page to the newest reply is in the chat.
     const expected = (await visibleLines()).filter(line => line >= Math.min(...phone.lines()));
     expect([...phone.lines()].sort((a, b) => a - b)).toEqual(expected);
@@ -109,7 +215,7 @@ describe("a phone resuming the conductor's chat", () => {
     phone.receive(page);
     // The socket drops before the next poll; PostToolUse has run meanwhile.
     pending = false;
-    phone.receive(await new TranscriptReader(file, "claude", undefined, changes).readAfter(phone.afterLine));
+    phone.receive(await new TranscriptReader(file, "claude", undefined, changes).readAfter(phone.afterLine, undefined, null));
     expect(phone.lines()).toEqual(new Set(await visibleLines()));
   });
 
@@ -136,13 +242,13 @@ describe("a phone resuming the conductor's chat", () => {
     const total = start.length + outputs.length * 2;
 
     let reader = new TranscriptReader(file, "claude");
-    const frames = [await reader.readAfter(phone.afterLine)];
+    const frames = [await reader.readAfter(phone.afterLine, undefined, null)];
     phone.receive(frames[0]);
     expect(frames[0].entries[0].line).toBe(start.length);
     expect(phone.totalLines).toBeLessThan(total);
     // The socket drops after the first page; the phone reconnects from its cursor.
     reader = new TranscriptReader(file, "claude");
-    frames.push(await reader.readAfter(phone.afterLine));
+    frames.push(await reader.readAfter(phone.afterLine, undefined, null));
     phone.receive(frames[1]);
     // Each later poll of the same stream sends the next page.
     while (phone.totalLines < total) { frames.push(await reader.read()); phone.receive(frames.at(-1)!); }
@@ -162,7 +268,7 @@ describe("a phone resuming the conductor's chat", () => {
     const outputs = Array.from({ length: 30 }, (_, turn) => start.length + turn * 2 + 1);
     await appendFile(file, outputs.flatMap(line => callWithOutput(line - 1, 100_000)).join("\n") + "\n");
 
-    const newest = await new TranscriptReader(file, "claude").readAfter(phone.afterLine);
+    const newest = await new TranscriptReader(file, "claude").readAfter(phone.afterLine, undefined, null);
     expect(frameBytes(newest)).toBeLessThan(FRAME_LIMIT);
     // It stops short of the phone's cursor, so it says it replaces the chat.
     expect(newest.startLine).toBeGreaterThan(start.length);

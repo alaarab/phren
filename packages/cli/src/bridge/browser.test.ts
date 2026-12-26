@@ -14,6 +14,11 @@ import { streamBrowser } from "./browser-stream.js";
 import { BUILTIN_MODULES } from "../modules/registry.js";
 import { createRouteHandler } from "./server-routes.js";
 
+vi.mock("node:fs", async original => {
+  const actual = await original<typeof import("node:fs")>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
+
 const hello: Hello = { v: 1, browserId: "browser_123", pid: 123, session: "pane1", cwd: "/project", engine: "chromium", headless: true, playwright: "fake" };
 const page = { browserId: hello.browserId, pageId: "page_1234", url: "https://example.test", title: "Example", width: 800, height: 600 };
 const jpeg = Buffer.from([0xff, 0xd8, 1, 0xff, 0xd9]);
@@ -89,15 +94,40 @@ it("keeps each navigation as it was and completes an entry when its title arrive
 it("a page that opens and closes popups in a loop does not grow the browser's page list", () => {
   const r = registry(), owner = {};
   r.accept(owner, { type: 1, data: hello }); r.accept(owner, { type: 2, data: page });
+  r.accept(owner, { type: 3, data: { ...page, t: 0 }, jpeg });
   for (let n = 0; n < 1000; n++) {
     const pageId = `popup_page_${n}`;
     r.accept(owner, { type: 2, data: { ...page, pageId } });
+    r.accept(owner, { type: 3, data: { ...page, pageId, t: n }, jpeg: Buffer.from(String(n)) });
     r.accept(owner, { type: 4, data: { browserId: hello.browserId, pageId } });
   }
+  expect([...r.recordings["active"].get(hello.browserId)!.last.keys()]).toEqual([page.pageId]);
+  expect(r.recordings.index(hello.browserId).frames).toHaveLength(1001);
   const pages = r.list()[0].pages;
   expect(pages).toHaveLength(200);
   // The page still open is kept, however many closed ones went.
   expect(pages.filter(p => p.live).map(p => p.id)).toEqual([page.pageId]);
+});
+
+it("reads the replay index once, including when more live frames arrive", () => {
+  const recordings = new BrowserRecordings(root()), id = hello.browserId;
+  const file = path.join(recordings.root, id, "index.jsonl");
+  const reads = () => vi.mocked(fs.readFileSync).mock.calls.filter(([name]) => name === file).length;
+  recordings.start(hello);
+  for (let n = 0; n < 20; n++) {
+    recordings.frame({ ...page, t: n * 300 }, Buffer.from([n]));
+    expect(recordings.frameAt(id, n)).toEqual(Buffer.from([n]));
+  }
+  expect(reads()).toBe(1);
+  recordings.end(id);
+  const replay = new BrowserRecordings(recordings.root);
+  expect(replay.index(id).frames).toHaveLength(20);
+  for (let n = 0; n < 20; n++) expect(replay.frameAt(id, n)).toEqual(Buffer.from([n]));
+  expect(reads()).toBe(2);
+  replay.remove(id);
+  replay.start(hello);
+  expect(() => replay.frameAt(id, 0)).toThrow("Frame not found");
+  replay.end(id);
 });
 
 it("a page that navigates in a loop cannot grow the recording's metadata past its limits", () => {

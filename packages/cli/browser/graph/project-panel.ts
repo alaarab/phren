@@ -271,12 +271,40 @@ let panelWidth: number | null = null; // user-resized width (px), null = default
 let panelHeight: number | null = null; // user-resized height (px), null = default
 let panelLeft: number | null = null;
 let panelTop: number | null = null;
-const picked = new Set<string>();
+// Graph IDs can be reassigned on remount. Keep the records the user picked.
+const picked = new Map<string, RuntimeNode>();
+
+function inActiveStore(node: RuntimeNode): boolean {
+  return state.filterStore === "all" || (node.store || "primary") === state.filterStore;
+}
+
+function pick(id: string): void {
+  const node = state.nodeById.get(id);
+  if (node?.kind === "finding" && inActiveStore(node)) picked.set(id, node);
+}
+
+function reconcilePicks(): void {
+  if (!picked.size) return;
+  const key = (n: RuntimeNode) => JSON.stringify([n.store || "primary", n.project, n.stableId]);
+  const byIdentity = new Map<string, RuntimeNode | null>();
+  for (const node of state.rawNodes) {
+    if (node.kind !== "finding" || !node.stableId || !inActiveStore(node)) continue;
+    const identity = key(node);
+    byIdentity.set(identity, byIdentity.has(identity) ? null : node);
+  }
+  const previous = [...picked.values()];
+  picked.clear();
+  for (const old of previous) {
+    // Legacy records are safe only while they are the very same mounted objects.
+    const current = old.stableId ? byIdentity.get(key(old)) : state.nodeById.get(old.id) === old ? old : null;
+    if (current && inActiveStore(current)) picked.set(current.id, current);
+  }
+}
 
 /** Count of aging (decaying/stale) findings across every project. */
 export function countAgingFindings(): number {
   return state.rawNodes.reduce(
-    (n, node) => n + (node.kind === "finding" && node.health !== "healthy" ? 1 : 0),
+    (n, node) => n + (node.kind === "finding" && inActiveStore(node) && node.health !== "healthy" ? 1 : 0),
     0,
   );
 }
@@ -546,7 +574,7 @@ function contextNode(): PaneContext | null {
 /** All findings belonging to a project (payload order preserved). */
 function projectItems(projectName: string): RuntimeNode[] {
   return state.rawNodes.filter(
-    (node) => (node.kind === "finding") && node.project === projectName,
+    (node) => node.kind === "finding" && node.project === projectName && inActiveStore(node),
   );
 }
 
@@ -666,14 +694,15 @@ function renderBulkBar(): void {
 /** True when the current picks are exactly two findings in the same project of the same store. */
 function mergeEligible(): boolean {
   if (picked.size !== 2) return false;
-  const nodes = [...picked].map((id) => state.nodeById.get(id));
+  const nodes = [...picked.values()];
   return nodes.every((n) => n?.kind === "finding") && nodes[0]?.project === nodes[1]?.project && nodes[0]?.store === nodes[1]?.store;
 }
 
 /** Hand the two picked findings to the host to merge into one. */
 function commitMerge(): void {
+  reconcilePicks();
   if (!mergeEligible()) return;
-  const details = [...picked]
+  const details = [...picked.keys()]
     .map((id) => nodeDetail(id))
     .filter((detail): detail is NodeDetail => Boolean(detail));
   if (details.length !== 2) return;
@@ -684,8 +713,9 @@ function commitMerge(): void {
 
 /** Hand the picked items to the host as a batch delete, then leave select mode. */
 function commitBulkDelete(): void {
+  reconcilePicks();
   if (!picked.size) return;
-  const details = [...picked]
+  const details = [...picked.keys()]
     .map((id) => nodeDetail(id))
     .filter((detail): detail is NodeDetail => Boolean(detail));
   if (!details.length) return;
@@ -729,7 +759,7 @@ function ensurePanelEl(): void {
       if (target?.closest("[data-pp-bulk-all]")) {
         const visibleIds = rowIdsInOrder();
         const allVisiblePicked = visibleIds.length > 0 && visibleIds.every((rid) => picked.has(rid));
-        visibleIds.forEach((rid) => allVisiblePicked ? picked.delete(rid) : picked.add(rid));
+        visibleIds.forEach((rid) => allVisiblePicked ? picked.delete(rid) : pick(rid));
         renderCurrentList();
         renderBulkBar();
         return;
@@ -775,16 +805,20 @@ function ensurePanelEl(): void {
         detail.editedText = text;
         detail.editedSection = row.querySelector<HTMLSelectElement>("[data-pp-section]")?.value;
         detail.editedPriority = row.querySelector<HTMLSelectElement>("[data-pp-priority]")?.value;
-        editingId = null;
-        state.itemActionCallbacks.forEach((cb) => cb(detail, "save-inline"));
-        renderCurrentList();
+        // Web hosts return false asynchronously to keep a rejected draft open.
+        const saves = state.itemActionCallbacks.map((cb) => cb(detail, "save-inline"));
+        void Promise.all(saves).then((results) => {
+          if (results.includes(false) || editingId !== id) return;
+          editingId = null;
+          renderCurrentList();
+        });
         return;
       }
       if (target?.closest("[data-pp-editor]")) return;
       // Select mode: clicking a row toggles its pick instead of flying to it.
       if (selectMode) {
         if (picked.has(id)) picked.delete(id);
-        else picked.add(id);
+        else pick(id);
         row.classList.toggle("picked", picked.has(id));
         const check = row.querySelector(".phren-pp-check");
         if (check) check.textContent = picked.has(id) ? "✓" : "";
@@ -1020,7 +1054,7 @@ function agingByProject(): Array<{ project: string; items: RuntimeNode[] }> {
   const q = filters.query.trim().toLowerCase();
   const groups = new Map<string, RuntimeNode[]>();
   for (const node of state.rawNodes) {
-    if (node.kind !== "finding" || node.health === "healthy") continue;
+    if (node.kind !== "finding" || node.health === "healthy" || !inActiveStore(node)) continue;
     if (q && !node.searchText.includes(q)) continue;
     const key = node.project || "—";
     const list = groups.get(key) ?? (groups.set(key, []).get(key) as RuntimeNode[]);
@@ -1162,6 +1196,10 @@ export function refreshProjectPanel(opts?: { data?: boolean; transitioning?: boo
   if (!state.container) return;
   loadPrefs();
 
+  if (opts?.data) {
+    reconcilePicks();
+    cursorId = null;
+  }
   if (opts?.transitioning) {
     panelEl?.setAttribute("hidden", "");
     hideReopenTab();

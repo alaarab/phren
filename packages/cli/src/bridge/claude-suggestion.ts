@@ -95,6 +95,11 @@ export function claudeComposerState(screen: string | undefined): Composer["state
   return screen === undefined ? "unreadable" : composer(screen).state;
 }
 
+/** A close must leave an unreadable composer alone, just like a draft. */
+export async function claudeComposerEmpty(target: Target): Promise<boolean> {
+  return claudeComposerState(await readClaudeComposerScreen(target)) === "verified-empty";
+}
+
 function composer(screen: string): Composer {
   const line = singleLineComposer(screen);
   if (line === undefined || screenDialog("claude", screen)) return { state: "unreadable" };

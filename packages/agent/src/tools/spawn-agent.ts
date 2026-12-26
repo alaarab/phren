@@ -191,19 +191,24 @@ export function createSpawnAgentTool(
       );
       const isolation = input.isolation === "worktree" ? "worktree" as const : undefined;
 
-      const agentId = spawner.spawn({
-        task: agentTask,
-        displayName: name,
-        cwd: perms?.projectRoot ?? process.cwd(),
-        verbose: false,
-        isolation,
-        agentType: input.agent_type as string | undefined,
-        provider: input.provider as string | undefined,
-        model: input.model as string | undefined,
-        permissions,
-        sandboxMode: perms?.sandboxMode,
-        allowedPaths: perms?.allowedPaths,
-      });
+      let agentId: string;
+      try {
+        agentId = spawner.spawn({
+          task: agentTask,
+          displayName: name,
+          cwd: perms?.projectRoot ?? process.cwd(),
+          verbose: false,
+          isolation,
+          agentType: input.agent_type as string | undefined,
+          provider: input.provider as string | undefined,
+          model: input.model as string | undefined,
+          permissions,
+          sandboxMode: perms?.sandboxMode,
+          allowedPaths: perms?.allowedPaths,
+        });
+      } catch (err) {
+        return { output: `Could not spawn agent. ${err}`, is_error: true };
+      }
 
       // TeamAgent (background): return immediately, agent lives in tab bar
       if (background) {

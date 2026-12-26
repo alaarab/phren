@@ -16,6 +16,7 @@ import {
   DEFAULT_INDEX_POLICY,
 } from "../governance/policy.js";
 import { DEFAULT_DREAMING_CONFIG, DREAMING_RANGES } from "./dreaming.js";
+import { RETENTION_DAYS_RANGE } from "../governance/policy-constants.js";
 
 /** The nine configurable domains, named to match the `get_config`/`set_config` MCP tools. */
 export type ConfigDomainId =
@@ -220,7 +221,7 @@ export const CONFIG_DOMAINS: ConfigDomainDescriptor[] = [
           "The maximum age a finding can reach before `phren maintain prune` removes it. "
           + "Shrinking this can permanently drop old memory.",
         control: "number",
-        range: { min: 30, max: 3650, step: 1 },
+        range: RETENTION_DAYS_RANGE,
         default: DEFAULT_POLICY.retentionDays,
         scope: "global+project",
         impact: "Lowering this deletes findings older than the new cutoff on the next prune.",

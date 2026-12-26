@@ -1,6 +1,60 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { LlmMessage, AgentToolDef } from "../providers/types.js";
-import { toResponsesInput, toResponsesTools, parseResponsesOutput } from "../providers/codex.js";
+import { CodexProvider, toResponsesInput, toResponsesTools, parseResponsesOutput } from "../providers/codex.js";
+import { createSession, runTurn } from "../agent-loop.js";
+import { ToolRegistry } from "../tools/registry.js";
+
+vi.mock("../providers/codex-auth.js", () => ({ getAccessToken: async () => ({ accessToken: "test" }) }));
+vi.mock("../checkpoint.js", () => ({ createCheckpoint: () => null }));
+
+it("discards a completed edit when the socket drops before response.completed", async () => {
+  let sockets = 0;
+  class Socket extends EventTarget {
+    constructor() {
+      super();
+      const first = ++sockets === 1;
+      queueMicrotask(() => {
+        const send = (event: unknown) => this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
+        if (first) {
+          send({ type: "response.output_item.added", item: { type: "function_call", call_id: "a", name: "edit_file" } });
+          send({ type: "response.function_call_arguments.delta", delta: '{"path":"a.txt"}' });
+          send({ type: "response.function_call_arguments.done" });
+        }
+        // A subsequent model request can still try WebSocket first.
+        this.dispatchEvent(new Event("close"));
+      });
+    }
+    close() {}
+  }
+  vi.stubGlobal("WebSocket", Socket);
+  const response = (output: unknown[]) => new Response(`data: ${JSON.stringify({ type: "response.completed", response: { output } })}\n\n`);
+  const socketsAtFallback: number[] = [];
+  vi.stubGlobal("fetch", vi.fn()
+    .mockImplementationOnce(async () => {
+      socketsAtFallback.push(sockets);
+      return response([{ type: "function_call", call_id: "b", name: "edit_file", arguments: '{"path":"b.txt"}' }]);
+    })
+    .mockResolvedValueOnce(response([{ type: "message", content: "done" }])));
+  try {
+    const edits: unknown[] = [];
+    const registry = new ToolRegistry();
+    registry.setPermissions({ mode: "full-auto", projectRoot: process.cwd(), allowedPaths: [] });
+    registry.register({
+      name: "edit_file", description: "record edit", input_schema: {},
+      async execute(input) { edits.push(input.path); return { output: "ok" }; },
+    });
+    const retry = vi.fn();
+    await runTurn("edit", createSession(), {
+      provider: new CodexProvider(), registry, systemPrompt: "test", maxTurns: 2, verbose: false,
+    }, { onStreamRetry: retry, onTextDelta: () => {}, onStatus: () => {}, signal: AbortSignal.timeout(5_000) });
+    expect(edits).toEqual(["b.txt"]);
+    expect(retry).toHaveBeenCalledOnce();
+    expect(socketsAtFallback).toEqual([1]);
+    expect(sockets).toBe(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}, 8_000);
 
 describe("toResponsesTools", () => {
   it("produces Responses API tool format", () => {

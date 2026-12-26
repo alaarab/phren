@@ -33,6 +33,7 @@ let bareRemote: string;
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
     cwd,
+    timeout: 15_000,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     env: {
@@ -71,6 +72,7 @@ function makeMockServer() {
 
 let server: ReturnType<typeof makeMockServer>;
 let indexed: string[];
+let context: McpContext;
 
 beforeEach(() => {
   ({ path: tmpDir, cleanup } = makeTempDir("phren-team-sync-"));
@@ -83,6 +85,7 @@ beforeEach(() => {
   storePath = path.join(tmpDir, "team-store");
   fs.mkdirSync(path.join(storePath, PROJECT, "journal"), { recursive: true });
   initRepo(storePath);
+  fs.writeFileSync(path.join(storePath, ".phren-team.yaml"), "name: acme\ndefault_role: team\n");
   fs.writeFileSync(path.join(storePath, "README.md"), "# team store\n");
   git(storePath, ["add", "-A"]);
   git(storePath, ["commit", "-m", "init"]);
@@ -107,7 +110,7 @@ beforeEach(() => {
 
   server = makeMockServer();
   indexed = [];
-  const ctx: McpContext = {
+  context = {
     phrenPath: tmpDir,
     profile: "test",
     db: () => { throw new Error("unused"); },
@@ -115,7 +118,7 @@ beforeEach(() => {
     updateFileInIndex: (file: string) => { indexed.push(file); },
     withWriteQueue: async <T>(fn: () => Promise<T>) => fn(),
   };
-  register(server as never, ctx);
+  register(server as never, context);
 });
 
 afterEach(() => {
@@ -196,6 +199,32 @@ describe("push_changes syncs team stores", () => {
     expect(git(storePath, ["status", "--porcelain"])).toContain("A  staged-notes.txt");
   });
 
+  it("repairs registered team stores with their bootstrap and restricted staging", async () => {
+    fs.writeFileSync(path.join(storePath, PROJECT, "FINDINGS.md"), "# Findings\n");
+    fs.writeFileSync(path.join(storePath, "personal.txt"), "private");
+    const { managesStoreGit } = await import("../init/setup.js");
+    expect(managesStoreGit(storePath, true)).toBe(true);
+    expect(managesStoreGit(storePath)).toBe(false);
+    const home = path.join(tmpDir, "home");
+    fs.mkdirSync(home);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("PHREN_PATH", tmpDir);
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(home, "bridge"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(home, ".claude"));
+    vi.stubEnv("CODEX_HOME", path.join(home, ".codex"));
+    vi.stubEnv("COPILOT_HOME", path.join(home, ".copilot"));
+    try {
+      const { runDoctor } = await import("../link/doctor.js");
+      await runDoctor(tmpDir, true, false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    const files = git(bareRemote, ["ls-tree", "-r", "--name-only", "main"]);
+    expect(files).toContain(PROJECT + "/FINDINGS.md");
+    expect(files).not.toContain("personal.txt");
+  }, 60_000);
+
   it("never pushes a pull-only team store", async () => {
     removeStoreFromRegistry(tmpDir, "acme");
     addStoreToRegistry(tmpDir, { id: "aabbccdd", name: "acme", path: storePath, role: "team", sync: "pull-only", projects: [PROJECT] });
@@ -244,6 +273,19 @@ describe("push_changes syncs team stores", () => {
 });
 
 describe("push_changes in the primary store", () => {
+  it("leaves the application index alone when push_changes runs in a nested store", async () => {
+    const nested = path.join(tmpDir, "nested");
+    grantAdmin(nested);
+    fs.writeFileSync(path.join(tmpDir, "app.ts"), "export {};\n");
+    git(tmpDir, ["add", "app.ts"]);
+    const head = git(tmpDir, ["rev-parse", "HEAD"]);
+    const index = fs.readFileSync(path.join(tmpDir, ".git/index"));
+    register(server as never, { ...context, phrenPath: nested });
+    expect((await server.call("push_changes", {})).data.pushed).toBe(false);
+    expect(git(tmpDir, ["rev-parse", "HEAD"])).toBe(head);
+    expect(fs.readFileSync(path.join(tmpDir, ".git/index"))).toEqual(index);
+  });
+
   it("retries a push that failed after its commit, instead of saying all is up to date", async () => {
     const remote = path.join(tmpDir, "remote.git", "primary.git");
     fs.mkdirSync(remote);

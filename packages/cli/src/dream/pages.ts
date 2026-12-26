@@ -11,6 +11,7 @@
  * on the next index build.
  */
 
+import { trackStoreWrites } from "../init/store-ownership.js";
 import * as fs from "fs";
 import * as path from "path";
 import { atomicWriteText } from "../phren-paths.js";
@@ -210,6 +211,7 @@ export async function writePage(
     throw new PageError(`Page "${clean}" is over ${MAX_PAGE_BYTES / 1024} KB; split it into smaller subjects.`);
   }
   const file = path.join(dir, `${clean}.md`);
+  const record = trackStoreWrites(store, file);
   fs.mkdirSync(dir, { recursive: true });
   withFileLock(file, () => {
     try {
@@ -218,6 +220,7 @@ export async function writePage(
       if (err instanceof PageError) throw err;
     }
     atomicWriteText(file, content);
+    record();
   });
   appendAuditLog(store, "write_page", `project=${project} page=${clean}`);
   const existing = new Set(listPages(store, project).map((p) => p.slug));

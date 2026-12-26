@@ -6,6 +6,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
+import { managesStoreGit } from "../sync/store-git.js";
 import {
   buildHookContext,
   handleGuardSkip,
@@ -175,7 +176,8 @@ export async function handleHookSessionStart() {
     return;
   }
 
-  if (manifest?.installMode === "project-local") {
+  const local = manifest?.installMode === "project-local";
+  if (local) {
     updateRuntimeHealth(phrenPath, {
       lastSessionStartAt: startedAt,
       lastSync: {
@@ -188,8 +190,10 @@ export async function handleHookSessionStart() {
     return;
   }
 
-  const gitRepo = ensureLocalGitRepo(phrenPath);
-  const remotes = gitRepo.ok ? await runBestEffortGit(["remote"], phrenPath) : { ok: false, error: gitRepo.detail };
+  const gitRepo = manifest?.syncMode === "workspace-git" || (!manifest && !managesStoreGit(phrenPath))
+    ? { ok: true, fileOnly: true, initialized: false, detail: "Workspace manages Git. Saved files only." }
+    : ensureLocalGitRepo(phrenPath);
+  const remotes = gitRepo.ok && !gitRepo.fileOnly ? await runBestEffortGit(["remote"], phrenPath) : { ok: false, error: gitRepo.detail };
   const hasRemote = Boolean(remotes.ok && remotes.output && remotes.output.trim());
   const pull = !gitRepo.ok
     ? { ok: false, error: gitRepo.detail }
@@ -197,7 +201,7 @@ export async function handleHookSessionStart() {
       ? await pullAtSessionStart(phrenPath)
       : {
           ok: true,
-          output: gitRepo.initialized
+          output: gitRepo.fileOnly ? gitRepo.detail : gitRepo.initialized
             ? "initialized local git repo; no remote configured"
             : "local-only repo; no remote configured",
         };
@@ -248,9 +252,12 @@ export async function handleHookSessionStart() {
     const otherStores = getNonPrimaryStores(phrenPath);
     let teamStoreAhead = false;
     for (const store of otherStores) {
-      if (!fs.existsSync(store.path) || !fs.existsSync(path.join(store.path, ".git"))) continue;
+      if (!managesStoreGit(store.path, store.role === "team")) continue;
       try {
-        const storePull = await pullAtSessionStart(store.path, undefined, undefined, store.role === "team");
+        const storePull = await pullAtSessionStart(store.path, undefined, undefined, {
+          team: store.role === "team" ? true : undefined,
+          commitLocalWrites: store.role !== "readonly",
+        });
         if (store.role === "team" && canPushStore(store) && (storePull.counts?.ahead ?? 0) > 0) teamStoreAhead = true;
       } catch (err: unknown) {
         debugLog(`session-start store-pull ${store.name}: ${errorMessage(err)}`);
@@ -266,7 +273,7 @@ export async function handleHookSessionStart() {
   // start (the one hook whose output the agent reads), at most once a day.
   try {
     const syncPrefs = readInstallPreferences(phrenPath);
-    const noRemote = syncPrefs.syncIntent === "sync" && !hasRemote;
+    const noRemote = !gitRepo.fileOnly && syncPrefs.syncIntent === "sync" && !hasRemote;
     if (noRemote || (hasRemote && !pull.ok)) {
       const syncWarnPath = sessionMarker(phrenPath, SYNC_WARN_MARKER);
       let warnedAt = Number.NaN;

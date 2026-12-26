@@ -1,15 +1,38 @@
 import { dump, load } from "js-yaml";
-import { existsSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { existsSync, statSync, writeFileSync } from "node:fs";
+import { approveQueueItem } from "@phren/cli/data/access";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Computer, HookRequest, HookResponse } from "./contract.js";
 import { blobSha, createMemoryService, safeFolderName, safeStorePath } from "./memory.js";
 
+const afterRead = vi.hoisted(() => vi.fn());
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, readFileSync(...args: Parameters<typeof fs.readFileSync>) {
+    const bytes = fs.readFileSync(...args);
+    afterRead(args[0]);
+    return bytes;
+  } };
+});
+
+vi.mock("node:fs/promises", async original => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, copyFile: vi.fn(fs.copyFile), readFile: vi.fn(fs.readFile) };
+});
+vi.mock("@phren/cli/data/access", async original => {
+  const access = await original<typeof import("@phren/cli/data/access")>();
+  return { ...access, approveQueueItem: vi.fn(access.approveQueueItem) };
+});
+
 const B: Computer = { name: "B", local: false, address: "b", username: "me", port: 22, hostKey: "k", server: "default", keyFile: "/k" };
 
 const REVIEW_TEXT = "# proj-a Review\n\n## Review\n\n- pending item\n";
+const DAY = "proj-a/notes/2026-10-10.md";
+const FIRST = "# proj-a Notes — 2026-10-10\n\n## 10:00 <!-- nid:abcdef12 -->\n\nFirst note\n";
+const SECOND = "\n## 11:00 <!-- nid:12345678 -->\n\nSecond note\n";
 
 function json(body: unknown): HookResponse {
   return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(body)) };
@@ -24,9 +47,9 @@ interface FakeStore {
 }
 
 /** A Hook serving head/tree/blob/file over a mutable in-memory store. */
-function fakeStore(initial: Record<string, string>, { batch = false, extraTree = [] as Array<Record<string, unknown>> } = {}): FakeStore {
+function fakeStore(initial: Record<string, string | Buffer>, { batch = false, extraTree = [] as Array<Record<string, unknown>> } = {}): FakeStore {
   const files = new Map<string, Buffer>();
-  for (const [p, text] of Object.entries(initial)) files.set(p, Buffer.from(text));
+  for (const [p, text] of Object.entries(initial)) files.set(p, typeof text === "string" ? Buffer.from(text) : text);
   const posts: FakeStore["posts"] = [];
   const deletes: FakeStore["deletes"] = [];
   const calls = { head: 0, tree: 0, blob: 0, file: 0, blobs: 0 };
@@ -132,6 +155,263 @@ describe("a store path from another computer", () => {
 });
 
 describe("remote mirror", () => {
+  it("stops a stale rejection at the queue before removing an approved finding", async () => {
+    const store = fakeStore({ "proj-a/review.md": REVIEW_TEXT, "proj-a/FINDINGS.md": "# Findings\n\n## 2026-10-10\n\n- pending item\n" });
+    const svc = createMemoryService({ computers: [B], hookRequest: store.request, home, cacheDir: path.join(dir, "cache"), now: () => 1000 });
+    await svc.review(B, "proj-a");
+    store.change({ "proj-a/review.md": "# proj-a Review\n\n## Review\n" });
+    await expect(svc.reviewAction(B, { project: "proj-a", action: "reject", line: "- pending item" })).rejects.toMatchObject({ status: 409 });
+    expect(store.posts.map(post => post.path)).toEqual(["proj-a/review.md"]);
+    expect((await svc.findings(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it.each(["approve", "reject"])("keeps the finding if the second %s upload fails", async action => {
+    const store = fakeStore({ "proj-a/review.md": REVIEW_TEXT, "proj-a/FINDINGS.md":
+      action === "reject" ? "# Findings\n\n## 2026-10-10\n\n- pending item\n" : "# Findings\n" });
+    const request = store.request;
+    store.request = async (computer, method, route, body) => route === "/v1/store/file" && store.posts.length === 1
+      ? { status: 503, headers: {}, body: Buffer.from("{}") } : request(computer, method, route, body);
+    const svc = service(store);
+    await expect(svc.reviewAction(B, { project: "proj-a", action, line: "- pending item" })).rejects.toThrow("503");
+    expect(store.posts[0].path).toBe(action === "reject" ? "proj-a/review.md" : "proj-a/FINDINGS.md");
+    expect((await svc.findings(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it("checks the reference behind an archive duplicate before dropping the source", async () => {
+    const ref = "proj-a/reference/topics/general.md";
+    const findings = "# Findings\n\n## 2020-01-01\n\n- The oldest bullet is still active\n";
+    const store = fakeStore({ "proj-a/FINDINGS.md": findings, [ref]: "# Guide\n" });
+    const svc = service(store);
+    await svc.projects(B);
+    await writeFile(path.join(dir, "cache", safeFolderName(B.name), ref), findings.replace("## 2020-01-01", "## Archived 2020-02-01"));
+    vi.stubEnv("PHREN_FINDINGS_CAP", "1");
+    try {
+      await expect(svc.addFinding(B, { project: "proj-a", text: "Cache refreshes use the latest snapshot" })).rejects.toMatchObject({ status: 409 });
+      expect(store.posts).toEqual([]);
+      expect(await readFile(path.join(dir, "cache", safeFolderName(B.name), ref), "utf8")).toBe("# Guide\n");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each([["FINDINGS.md", "2026-10-10"], ["reference/topics/general.md", "Archived 2026-10-10"]])("checks an apparent match in %s before dequeuing the only copy", async (file, heading) => {
+    const match = "proj-a/" + file;
+    const store = fakeStore({ "proj-a/review.md": REVIEW_TEXT, [match]: "# Empty\n" });
+    const svc = service(store);
+    await svc.review(B, "proj-a");
+    await writeFile(path.join(dir, "cache", safeFolderName(B.name), match), `# Findings\n\n## ${heading}\n\n- pending item\n`);
+    await expect(svc.reviewAction(B, { project: "proj-a", action: "approve", line: "- pending item" })).rejects.toMatchObject({ status: 409 });
+    expect(store.posts).toEqual([]);
+    expect((await svc.review(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it("rejects a deletion after the displayed note was revised under the same id", async () => {
+    const store = fakeStore({ [DAY]: FIRST });
+    const svc = service(store);
+    const [note] = (await svc.notes(B, "proj-a")).items as Array<{ stableId: string; text: string }>;
+    store.change({ [DAY]: FIRST.replace("First note", "Revised note") });
+    await expect(svc.removeNote(B, { project: "proj-a", id: note.stableId, original: note.text })).rejects.toMatchObject({ status: 409 });
+    expect(store.deletes).toEqual([]);
+    expect((await svc.notes(B, "proj-a")).items).toMatchObject([{ text: "Revised note" }]);
+  });
+
+  it("deletes from exactly the verified schedule bytes if the mirror is replaced after validation", async () => {
+    const first = { id: "a1b2c3d4", name: "Daily", enabled: true, computer: "Devbox", harness: "claude", every: "daily", at: "02:00",
+      prompt: "Check files", createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z" };
+    const second = { ...first, id: "e5f6a7b8", name: "Other" };
+    const store = fakeStore({ "proj-a/schedules.yaml": dump({ version: 1, schedules: [first, second] }) });
+    const svc = service(store);
+    const file = path.join(dir, "cache", safeFolderName(B.name), "proj-a/schedules.yaml");
+    let replaced = false;
+    afterRead.mockImplementation(name => {
+      if (name !== file || replaced) return;
+      replaced = true;
+      writeFileSync(file, dump({ version: 1, schedules: [first] }));
+    });
+    try {
+      await svc.saveSchedule(B, { project: "proj-a", id: first.id, original: first, schedule: null });
+      expect(replaced).toBe(true);
+      expect(load(Buffer.from(store.posts[0].content, "base64").toString())).toEqual({ version: 1, schedules: [second] });
+    } finally { afterRead.mockReset(); }
+  });
+
+  it.each(["short", "omitted"])("retries a %s first download without waiting for a head change", async failure => {
+    const store = fakeStore({ [DAY]: FIRST, "proj-a/FINDINGS.md": "# Findings\n" }, { batch: true });
+    const request = store.request;
+    const id = blobSha(Buffer.from(FIRST));
+    let first = true;
+    store.request = async (computer, method, route, body) => {
+      const res = await request(computer, method, route, body);
+      if (!first || route !== "/v1/store/blobs") return res;
+      first = false;
+      const { blobs } = JSON.parse(res.body.toString()) as { blobs: Array<{ sha: string; content: string }> };
+      const other = blobs.filter(blob => blob.sha !== id);
+      if (failure === "short") other.push({ sha: id, content: Buffer.from("partial").toString("base64") });
+      return json({ blobs: other });
+    };
+    const svc = service(store);
+    expect((await svc.notes(B, "proj-a")).items).toEqual([]);
+    expect((await svc.notes(B, "proj-a")).items).toHaveLength(1);
+    expect(store.calls.blobs).toBe(2);
+  });
+
+  it("leaves explicitly oversized blobs out without retrying the same head", async () => {
+    const store = fakeStore({ [DAY]: FIRST, "proj-a/FINDINGS.md": "# Findings\n" });
+    const request = store.request;
+    store.request = async (computer, method, route, body) => route === "/v1/store/blob?sha=" + blobSha(Buffer.from(FIRST))
+      ? { status: 413, headers: {}, body: Buffer.from("{}") } : request(computer, method, route, body);
+    const svc = service(store);
+    expect((await svc.notes(B, "proj-a")).items).toEqual([]);
+    await svc.projects(B);
+    expect(store.calls.tree).toBe(1);
+  });
+
+  it.each([false, true])("never parses or rewrites a correctly hashed invalid UTF-8 day (cached: %s)", async cached => {
+    const content = Buffer.concat([Buffer.from(FIRST + SECOND), Buffer.from([0xc3, 0x28])]);
+    const store = fakeStore({ [DAY]: content, "proj-a/FINDINGS.md": "# Findings\n" });
+    if (cached) {
+      const blobs = path.join(dir, "cache", "blobs");
+      await mkdir(blobs, { recursive: true });
+      await writeFile(path.join(blobs, blobSha(content)), content);
+    }
+    const svc = service(store);
+    expect((await svc.notes(B, "proj-a")).items).toEqual([]);
+    await expect(svc.removeNote(B, { project: "proj-a", id: "abcdef12" })).rejects.toMatchObject({ status: 404 });
+    expect(store.posts).toEqual([]);
+    expect(store.deletes).toEqual([]);
+  });
+
+  it("does not read unrelated files or their cached blobs to remove a note and refresh", async () => {
+    const refs = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`proj-a/reference/doc-${i}.md`, `Document ${i}`]));
+    const store = fakeStore({ ...refs, [DAY]: FIRST + SECOND }, { batch: true });
+    const svc = service(store);
+    await svc.notes(B, "proj-a");
+    const unrelated = new Set(Object.values(refs).map(text => blobSha(Buffer.from(text))));
+    vi.mocked(readFile).mockClear();
+    await svc.removeNote(B, { project: "proj-a", id: "nid:abcdef12" });
+    expect((await svc.notes(B, "proj-a")).items).toHaveLength(1);
+    const reads = vi.mocked(readFile).mock.calls.map(([file]) => path.basename(String(file)));
+    expect(reads.filter(name => name.startsWith("doc-") || unrelated.has(name))).toEqual([]);
+  });
+
+  it("refuses to delete a day when a damaged mirror hides its second note", async () => {
+    const store = fakeStore({ [DAY]: FIRST + SECOND });
+    const svc = service(store);
+    expect((await svc.notes(B, "proj-a")).items).toHaveLength(2);
+    await writeFile(path.join(dir, "cache", safeFolderName(B.name), DAY), FIRST);
+    await expect(svc.removeNote(B, { project: "proj-a", id: "abcdef12" })).rejects.toMatchObject({ status: 409 });
+    expect(store.deletes).toEqual([]);
+    expect(store.posts).toEqual([]);
+    expect((await svc.notes(B, "proj-a")).items).toHaveLength(2);
+  });
+
+  it("keeps the original findings when the archive destination rejects the upload", async () => {
+    const bullets = Array.from({ length: 20 }, (_, i) => `- Existing observation number ${i}`);
+    const original = "# proj-a Findings\n\n## 2020-01-01\n\n" + bullets.join("\n") + "\n";
+    const store = fakeStore({ "proj-a/FINDINGS.md": original });
+    const request = store.request;
+    const attempts: string[] = [];
+    store.request = async (computer, method, route, body) => {
+      if (route === "/v1/store/file") {
+        const file = (body as { path: string }).path;
+        attempts.push(file);
+        if (file.includes("/reference/topics/")) return { status: 503, headers: {}, body: Buffer.from("{}") };
+      }
+      return request(computer, method, route, body);
+    };
+    vi.stubEnv("PHREN_FINDINGS_CAP", "20");
+    try {
+      const svc = service(store);
+      await expect(svc.addFinding(B, { project: "proj-a", text: "The index refreshes after restoring a snapshot" })).rejects.toThrow("503");
+      expect(attempts).toEqual([expect.stringContaining("/reference/topics/")]);
+      expect(store.posts).toEqual([]);
+      expect((await svc.findings(B, "proj-a")).items).toHaveLength(20);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("never resolves a stale or malformed note id through the text of a surviving note", async () => {
+    const surviving = SECOND.replace("Second note", "See abcdef12 for details");
+    const store = fakeStore({ [DAY]: FIRST + surviving });
+    const svc = service(store);
+    await svc.notes(B, "proj-a");
+    store.change({ [DAY]: surviving });
+    await expect(svc.removeNote(B, { project: "proj-a", id: "abcdef12" })).rejects.toMatchObject({ status: 404 });
+    await expect(svc.removeNote(B, { project: "proj-a", id: "details" })).rejects.toMatchObject({ status: 400 });
+    expect(store.posts).toEqual([]);
+    expect(store.deletes).toEqual([]);
+  });
+
+  it("uploads only the review writer's bytes even when mirror files change during the save", async () => {
+    const store = fakeStore({ "proj-a/FINDINGS.md": "# Findings\n", "proj-a/review.md": REVIEW_TEXT, "proj-a/truths.md": "- intact\n" });
+    const folder = path.join(dir, "cache", safeFolderName(B.name), "proj-a");
+    const access = await vi.importActual<typeof import("@phren/cli/data/access")>("@phren/cli/data/access");
+    vi.mocked(approveQueueItem).mockImplementationOnce((...args) => {
+      const result = access.approveQueueItem(...args);
+      writeFileSync(path.join(folder, "truths.md"), "truncated");
+      return result;
+    });
+    const request = store.request;
+    store.request = async (computer, method, route, body) => {
+      if (route === "/v1/store/file" && store.posts.length === 0) await writeFile(path.join(folder, "review.md"), "damaged");
+      return request(computer, method, route, body);
+    };
+    await service(store).reviewAction(B, { project: "proj-a", action: "approve", line: "- pending item" });
+    expect(store.posts.map(post => post.path)).toEqual(["proj-a/FINDINGS.md", "proj-a/review.md"]);
+    expect(Buffer.from(store.posts[1].content, "base64").toString()).toContain("# proj-a Review");
+  });
+
+  it("only dequeues an already promoted finding even if its file changes during approval", async () => {
+    const store = fakeStore({ "proj-a/FINDINGS.md": "# Findings\n\n## 2026-10-10\n\n- pending item\n", "proj-a/review.md": REVIEW_TEXT });
+    const access = await vi.importActual<typeof import("@phren/cli/data/access")>("@phren/cli/data/access");
+    vi.mocked(approveQueueItem).mockImplementationOnce((...args) => {
+      const result = access.approveQueueItem(...args);
+      writeFileSync(path.join(args[0], args[1], "FINDINGS.md"), "unrelated");
+      return result;
+    });
+    await service(store).reviewAction(B, { project: "proj-a", action: "approve", line: "- pending item" });
+    expect(store.posts.map(post => post.path)).toEqual(["proj-a/review.md"]);
+  });
+
+  it("keeps Windows path aliases and missing mirror files out of an unrelated save", async () => {
+    const store = fakeStore({
+      "demo/FINDINGS.md": "# Findings\n",
+      "demo/reference/a\\b.md": "literal backslash",
+      "demo/reference/Guide.md": "first",
+      "demo/reference/guide.md": "second",
+      "demo/reference/Old.md": "renamed",
+      "demo/reference/missing.md": "still on the computer",
+      "demo/truths.md": "- intact\n",
+    });
+    const cache = path.join(dir, "cache");
+    const reference = path.join(cache, safeFolderName(B.name), "demo/reference");
+    let svc;
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try { svc = service(store, cache); } finally { vi.unstubAllGlobals(); }
+    await svc.projects(B);
+    store.change({ "demo/reference/Old.md": null, "demo/reference/old.md": "renamed" });
+    await svc.projects(B);
+    await rm(path.join(reference, "missing.md"));
+    await writeFile(path.join(reference, "../truths.md"), "- unrelated mirror change\n");
+    await svc.addFinding(B, { project: "demo", text: "The local index uses a separate cache for each project" });
+    expect(store.deletes).toEqual([]);
+    expect(store.posts.map(post => post.path)).toEqual(["demo/FINDINGS.md"]);
+    expect(await readdir(reference)).toEqual(["old.md"]);
+  });
+
+  it("replaces a half-written cached blob before saving a different file", async () => {
+    const content = Buffer.from("The entire reference must survive a restart.\n");
+    const rel = "demo/reference/guide.md";
+    const store = fakeStore({ [rel]: content.toString(), "demo/FINDINGS.md": "# Findings\n" });
+    const cache = path.join(dir, "cache");
+    const blob = path.join(cache, "blobs", blobSha(content));
+    await mkdir(path.dirname(blob), { recursive: true });
+    await writeFile(blob, content.subarray(0, content.length / 2));
+
+    await service(store, cache).addFinding(B, { project: "demo", text: "A refresh fetches missing reference files" });
+
+    expect(store.posts.map(post => post.path)).toEqual(["demo/FINDINGS.md"]);
+    expect(await readFile(blob)).toEqual(content);
+    expect(await readFile(path.join(cache, safeFolderName(B.name), rel))).toEqual(content);
+  });
+
   it("lays out the memory files and counts the projects", async () => {
     const store = fakeStore({
       "proj-a/FINDINGS.md": "# Findings\n\n- alpha\n",
@@ -212,6 +492,9 @@ describe("remote mirror", () => {
     // The editor still holds the old copy: the file's entry changed, so the save is refused.
     await expect(svc.saveSchedule(B, { project: "proj-a", id: sched.id, original: listed, schedule: { ...listed, name: "Stale" } }))
       .rejects.toMatchObject({ status: 409 });
+    const diagnosed = { ...listed, name: "Nightly audit", problems: ["Source directory unavailable"] };
+    await svc.saveSchedule(B, { project: "proj-a", id: sched.id, original: diagnosed, schedule: null });
+    expect(load(Buffer.from(store.posts[1].content, "base64").toString())).toMatchObject({ schedules: [{ name: "Other" }] });
   });
 
   it("fetches blobs in one batch when the Hook offers it", async () => {
@@ -372,6 +655,34 @@ describe("store writes", () => {
     expect(saved.uploaded).toEqual(["proj-a/FINDINGS.md"]);
     expect(remote.deletes).toEqual([]);
     expect((await svc.notes(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it("requires a successful refresh after EBUSY prevents rolling back a rejected save", async () => {
+    const remote = fakeStore({ "proj-a/FINDINGS.md": "# Findings\n", "proj-b/FINDINGS.md": "# Findings\n" });
+    const cache = path.join(dir, "cache");
+    const file = path.join(cache, safeFolderName(B.name), "proj-a/FINDINGS.md");
+    const busy = Object.assign(new Error("File is busy"), { code: "EBUSY" });
+    let down = true;
+    const svc = createMemoryService({ computers: [B], cacheDir: cache, home,
+      hookRequest: async (computer, method, route, ...rest) => {
+        if (down && route === "/v1/store/file") {
+          vi.mocked(copyFile).mockRejectedValueOnce(busy);
+          return { status: 503, headers: {}, body: Buffer.from("{}") };
+        }
+        return remote.request(computer, method, route, ...rest);
+      } });
+    const other = { project: "proj-b", text: "A different project uses a separate index" };
+    try {
+      await expect(svc.addFinding(B, { project: "proj-a", text: "The rejected change must stay local" })).rejects.toThrow("503");
+      expect(await readFile(file, "utf8")).toContain("rejected change");
+      down = false;
+      vi.mocked(copyFile).mockRejectedValueOnce(busy);
+      await expect(svc.addFinding(B, other)).rejects.toMatchObject({ code: "EBUSY" });
+      expect(remote.posts).toEqual([]);
+      await svc.addFinding(B, other);
+      expect(remote.posts.map(post => post.path)).toEqual(["proj-b/FINDINGS.md"]);
+      expect(await readFile(file, "utf8")).toBe("# Findings\n");
+    } finally { vi.mocked(copyFile).mockClear(); }
   });
 
   it("keeps both findings when one of two saves at once fails", async () => {

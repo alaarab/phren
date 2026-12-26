@@ -8,6 +8,7 @@ import { hookPost, readRepoFile } from "./api.js";
 import { reverseApply } from "./patch.js";
 import { resolveProject, makeIndex } from "./codeindex.js";
 import { store } from "./shell/store.js";
+import { sameBinding } from "./shell/session-binding.js";
 import { openDiffDoc } from "./diff-doc.js";
 import { createPathMatcher } from "./quick-paths.js";
 
@@ -16,10 +17,10 @@ const THEME = "phren";
 
 let monacoPromise = null;
 
-// Provider setup is process-wide. modelOwners lets a provider find the
+// Provider setup is process-wide. Each model's open views identify the
 // workspace (and its index) that owns the model it was invoked on.
 let providersRegistered = false;
-const modelOwners = new Map(); // model uri string -> { path, index, uriFor, pathFromUri }
+const models = new Map(); // URI -> shared buffer, its open views and any placeholder owners
 let activeOpenFile = null; // the doc handling editor-opened files right now
 let activeDoc = null; // the shown doc, for the save command and key handler
 
@@ -65,6 +66,8 @@ function injectStyle() {
 .ed-editors>div{position:absolute;inset:0;}
 .ed-close-ask{position:absolute;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.4);}
 .ed-close-ask.open{display:flex;}
+dialog.ed-close-ask{width:100%;height:100%;max-width:none;max-height:none;padding:0;border:0;}
+dialog.ed-close-ask::backdrop{background:transparent;}
 .ed-close-card{background:var(--raised);border:1px solid var(--border-strong);border-radius:12px;padding:16px 18px;min-width:280px;max-width:380px;box-shadow:0 16px 40px rgba(0,0,0,.5);}
 .ed-close-msg{color:var(--text);font-size:13px;margin-bottom:14px;}
 .ed-close-actions{display:flex;gap:8px;justify-content:flex-end;}
@@ -168,14 +171,31 @@ function languageFor(monaco, path) {
   return "plaintext";
 }
 
-/** A Monaco location in another file. Monaco only navigates to a URI that has
- * a model, so leave an empty placeholder; the editor opener then loads the
- * real file into it. The owning workspace's uriFor chooses the URI. */
-function location(monaco, owner, file, line) {
-  const uri = owner.uriFor(file);
-  if (uri.scheme === "phren") window.PhrenEditorHost?.registerPhrenFile?.(uri.path.replace(/^\//, ""));
-  if (!monaco.editor.getModel(uri)) monaco.editor.createModel("", languageFor(monaco, file), uri);
-  return { uri, range: new monaco.Range(line, 1, line, 1) };
+// The host parses the registered name as a URI, then passes that same name
+// back to the reader. Escape it once here and unescape it once in the reader.
+function registerFile(uri) {
+  if (uri.scheme === "phren") window.PhrenEditorHost?.registerPhrenFile?.(uri.toString().slice("phren:/".length));
+}
+
+function ownerOf(model) {
+  return models.get(model.uri.toString())?.views.values().next().value;
+}
+
+// A definition or peek result needs a model even before the user opens it.
+// Share it until it becomes a real buffer or its last referring tab closes.
+function referenceUri(monaco, owner, file) {
+  const uri = owner.ws.uriFor(file);
+  const key = uri.toString();
+  let entry = models.get(key);
+  if (!entry && !monaco.editor.getModel(uri)) {
+    entry = { model: monaco.editor.createModel("", languageFor(monaco, file), uri), views: new Set(), referrers: new Set() };
+    models.set(key, entry);
+  }
+  if (entry && !entry.file) {
+    entry.referrers.add(owner);
+    owner.placeholders.add(entry);
+  }
+  return uri;
 }
 
 function findingText(f) {
@@ -202,7 +222,7 @@ function toSymbol(monaco, entry) {
 }
 
 /** Register the phren: / vscode-remote language providers once; they resolve
- * the owning workspace through modelOwners, so they keep working across docs. */
+ * the owning workspace through the model's open views, so they keep working across docs. */
 function ensureProviders(monaco) {
   if (providersRegistered) return;
   providersRegistered = true;
@@ -223,7 +243,7 @@ function ensureProviders(monaco) {
 
   monaco.languages.registerDefinitionProvider(PHREN_SELECTOR, {
     async provideDefinition(model, position) {
-      const owner = modelOwners.get(model.uri.toString());
+      const owner = ownerOf(model);
       const word = model.getWordAtPosition(position);
       if (!owner || !word) return null;
       try {
@@ -235,25 +255,27 @@ function ensureProviders(monaco) {
           const sym = def.definition && def.definition.symbol;
           if (sym) target = { file: sym.file, line: sym.line };
         }
-        return target && target.file ? location(monaco, owner, target.file, target.line) : null;
+        if (!target?.file || ownerOf(model) !== owner) return null;
+        const uri = referenceUri(monaco, owner, target.file);
+        registerFile(uri);
+        return { uri, range: new monaco.Range(target.line, 1, target.line, 1) };
       } catch { return null; }
     },
   });
 
   monaco.languages.registerReferenceProvider(PHREN_SELECTOR, {
     async provideReferences(model, position) {
-      const owner = modelOwners.get(model.uri.toString());
+      const owner = ownerOf(model);
       const word = model.getWordAtPosition(position);
       if (!owner || !word) return null;
       try {
         const refs = await owner.index.fileReferences(owner.path);
         const row = (refs.references || []).find((r) => r.line === position.lineNumber && r.name === word.word);
         const data = await owner.index.references(row && row.symbol ? row.symbol : word.word);
+        if (ownerOf(model) !== owner) return null;
         const locations = [];
         for (const group of (data.references && data.references.groups) || []) {
-          const uri = owner.uriFor(group.file);
-          // Empty model gives the peek list a label without loading the file.
-          if (!monaco.editor.getModel(uri)) monaco.editor.createModel("", languageFor(monaco, group.file), uri);
+          const uri = referenceUri(monaco, owner, group.file);
           for (const ref of group.references || []) {
             locations.push({ uri, range: new monaco.Range(ref.line, 1, ref.line, 1) });
           }
@@ -265,7 +287,7 @@ function ensureProviders(monaco) {
 
   monaco.languages.registerHoverProvider(PHREN_SELECTOR, {
     async provideHover(model, position) {
-      const owner = modelOwners.get(model.uri.toString());
+      const owner = ownerOf(model);
       const word = model.getWordAtPosition(position);
       if (!owner || !word) return null;
       try {
@@ -293,7 +315,7 @@ function ensureProviders(monaco) {
 
   monaco.languages.registerDocumentSymbolProvider(PHREN_SELECTOR, {
     async provideDocumentSymbols(model) {
-      const owner = modelOwners.get(model.uri.toString());
+      const owner = ownerOf(model);
       if (!owner) return [];
       try {
         const data = await owner.index.outline(owner.path);
@@ -307,7 +329,7 @@ function ensureProviders(monaco) {
 // One workspace per session checkout, resolved once and shared by every file/diff doc
 // and the tree. It owns the URI mapping, the code index and the capabilities.
 
-const workspaces = new Map(); // session key -> Promise<workspace>
+const workspaces = new Map(); // session key -> shared workspace load and tab count
 let wsSeq = 0;
 let treeGroupId = 0;
 let saveOverrideInstalled = false;
@@ -316,19 +338,27 @@ let saveOverrideInstalled = false;
 const checkoutOf = (target, worktree) => (worktree ? { ...target, worktree } : target);
 
 function workspaceFor(computer, child, worktree) {
-  const key = `${computer}/${child?.id ?? ""}${worktree ? `#${worktree}` : ""}`;
-  let ws = workspaces.get(key);
-  // Each checkout gets its own phren: root token, so two checkouts' files at the
-  // same relative path stay distinct models.
-  if (!ws) {
-    ws = createWorkspace(computer, child, `w${++wsSeq}`, worktree);
-    workspaces.set(key, ws);
-    ws.catch(() => { if (workspaces.get(key) === ws) workspaces.delete(key); }); // retried by the next tab
+  const key = JSON.stringify([computer, child?.id, worktree]);
+  let slot = workspaces.get(key);
+  if (!slot) {
+    const root = `w${++wsSeq}`;
+    slot = { root, refs: 0, ready: createWorkspace(computer, child, root, worktree) };
+    workspaces.set(key, slot);
+    phrenRoots.set(root, { computer, target: checkoutOf(child?.target, worktree) });
+    slot.ready.catch(() => { if (workspaces.get(key) === slot) workspaces.delete(key); });
   } else {
     // The project may have been registered or indexed since the last tab.
-    ws.then((w) => { if (!w.index) w.findIndex(); }, () => {});
+    slot.ready.then((w) => { if (!w.index) w.findIndex(); }, () => {});
   }
-  return ws;
+  slot.refs++;
+  return {
+    ready: slot.ready,
+    release() {
+      if (--slot.refs) return;
+      if (workspaces.get(key) === slot) workspaces.delete(key);
+      phrenRoots.delete(slot.root);
+    },
+  };
 }
 
 // The Hook's phren: reader is process-wide; route each virtual path back to the
@@ -341,7 +371,7 @@ function installPhrenReader() {
   window.PhrenEditorHost?.setPhrenReader?.((virtualPath) => {
     const cut = virtualPath.indexOf("/");
     const root = cut < 0 ? virtualPath : virtualPath.slice(0, cut);
-    const path = cut < 0 ? "" : virtualPath.slice(cut + 1);
+    const path = cut < 0 ? "" : decodeURIComponent(virtualPath.slice(cut + 1));
     const owner = phrenRoots.get(root);
     if (!owner) throw new Error("No session is open for this file.");
     return readRepoFile(owner.computer, owner.target, path).then((file) => file.text);
@@ -352,7 +382,6 @@ async function createWorkspace(computer, child, root, worktree) {
   const target = child && child.target;
   const monaco = await loadMonaco();
   installPhrenReader();
-  phrenRoots.set(root, { computer, target: checkoutOf(target, worktree) });
 
   // The Hook's own flags decide save and quick-open, not a 404.
   // Asked again until it says yes: a workspace opened while the computer was unreachable had none.
@@ -377,11 +406,10 @@ async function createWorkspace(computer, child, root, worktree) {
   const useRemote = !!(window.PhrenEditorHost?.remote) && computer === "This computer" && !!repoRoot;
 
   function uriFor(path) {
-    if (useRemote) {
-      const remote = window.PhrenEditorHost.remoteUri(repoRoot + "/" + path);
-      if (remote) return monaco.Uri.parse(remote);
+    if (useRemote && repoRoot.startsWith("/")) {
+      return monaco.Uri.from({ scheme: "vscode-remote", authority: window.PhrenEditorHost.remote.authority, path: repoRoot + "/" + path });
     }
-    return monaco.Uri.parse(`phren:/${root}/${path}`);
+    return monaco.Uri.from({ scheme: "phren", path: `/${root}/${path}` });
   }
 
   function pathFromUri(uri) {
@@ -415,41 +443,42 @@ async function createWorkspace(computer, child, root, worktree) {
   return ws;
 }
 
-function ownerFor(ws, path) {
-  return { path, get index() { return ws.index; }, uriFor: ws.uriFor, pathFromUri: ws.pathFromUri };
+// Two local sessions can name the same vscode-remote URI. The saved text,
+// byte order mark and compare-and-swap version belong to that model together.
+function setBaseline(entry, file) {
+  entry.file = file;
+  if (entry.model.getValue() !== file.text) entry.model.setValue(file.text);
+  // Monaco normalizes line endings when it creates or replaces a model.
+  entry.file.text = entry.model.getValue();
+  for (const view of entry.views) view.refresh();
 }
 
-// One model per workspace+path, reference-counted so a file tab and its diff
-// tab share edits and neither disposes the other's model.
-const models = new Map(); // uri string -> { model, refs }
-
-function acquireModel(ws, path, text, language) {
-  const uri = ws.uriFor(path);
-  if (uri.scheme === "phren") window.PhrenEditorHost?.registerPhrenFile?.(uri.path.replace(/^\//, ""));
+function acquireModel(ws, uri, path, file, previous) {
+  registerFile(uri);
   const key = uri.toString();
   let entry = models.get(key);
   if (!entry) {
+    const language = languageFor(ws.monaco, path);
     let model = ws.monaco.editor.getModel(uri);
-    if (model) {
-      ws.monaco.editor.setModelLanguage(model, language);
-      if (!model.getValue() && text) model.setValue(text);
-    } else {
-      model = ws.monaco.editor.createModel(text, language, uri);
-    }
-    entry = { model, refs: 0 };
+    if (model) ws.monaco.editor.setModelLanguage(model, language);
+    else model = ws.monaco.editor.createModel(file.text, language, uri);
+    entry = { model, views: new Set(), referrers: new Set() };
     models.set(key, entry);
   }
-  entry.refs++;
-  modelOwners.set(key, ownerFor(ws, path));
-  return entry.model;
+  if (!entry.file) {
+    for (const owner of entry.referrers) owner.placeholders.delete(entry);
+    entry.referrers.clear();
+    setBaseline(entry, file);
+  } else if (entry.file === previous && !entry.saving && entry.model.getValue() === entry.file.text) {
+    setBaseline(entry, file);
+  }
+  return entry;
 }
 
-function releaseModel(model) {
-  const key = model.uri.toString();
-  const entry = models.get(key);
-  if (!entry) return;
-  entry.refs--;
-  if (entry.refs <= 0) { models.delete(key); modelOwners.delete(key); model.dispose(); }
+function disposeUnused(entry) {
+  if (entry.views.size || entry.referrers.size) return;
+  models.delete(entry.model.uri.toString());
+  entry.model.dispose();
 }
 
 // ------------------------------------------------------------- file tree
@@ -709,6 +738,107 @@ function diffEnv(opts) {
   };
 }
 
+// Tab close and app quit use the same question. A quit may concern hidden
+// tabs in other tiles or sections, so its single question covers the window.
+function closeQuestion(parent, modal, failure = false) {
+  const ask = document.createElement(modal ? "dialog" : "div");
+  ask.className = "ed-close-ask";
+  const card = document.createElement("div");
+  card.className = "ed-close-card";
+  const message = document.createElement("div");
+  message.className = "ed-close-msg";
+  const actions = document.createElement("div");
+  actions.className = "ed-close-actions";
+  let answer, timer;
+  function hide() {
+    clearTimeout(timer);
+    ask.classList.remove("open");
+    if (modal) { ask.close(); ask.remove(); }
+  }
+  function choose(choice) {
+    hide();
+    answer?.(choice);
+    answer = null;
+  }
+  const save = mkButton("Save", () => choose("save"));
+  save.classList.add("ed-save");
+  if (!failure) actions.append(save, mkButton("Don't save", () => choose("discard")));
+  actions.append(mkButton("Cancel", () => choose("cancel")));
+  ask.addEventListener("cancel", () => choose("cancel"));
+  card.append(message, actions);
+  ask.appendChild(card);
+  parent.appendChild(ask);
+  return {
+    hide,
+    show(text, callback) {
+      message.textContent = text;
+      answer = callback;
+      ask.classList.add("open");
+      if (modal) {
+        ask.setAttribute("aria-label", text);
+        ask.showModal();
+        // An unanswered question cancels the quit before the shell's watchdog.
+        timer = setTimeout(() => choose("cancel"), 120_000);
+      }
+    },
+  };
+}
+
+function dirtyBuffers() {
+  return [...models.values()].filter(entry => entry.file && (entry.saving || entry.model.getValue() !== entry.file.text));
+}
+
+function saveView(entry) {
+  const views = [...entry.views];
+  const live = views.filter(view => {
+    const { computer, child } = view.ws;
+    const current = store.find(computer, child?.id)?.child;
+    return current && sameBinding(child, current);
+  });
+  // The overview may still be loading. A missing row alone cannot rule out a save.
+  const candidates = live.length ? live : views;
+  return candidates.find(view => view.active) ?? candidates[0];
+}
+
+let quitDecision = null;
+let quitError = null;
+export function confirmEditorQuit() {
+  if (quitDecision) return quitDecision;
+  quitError?.hide();
+  quitError = null;
+  const dirty = dirtyBuffers();
+  if (!dirty.length) return true;
+  quitDecision = askToQuit(dirty).finally(() => { quitDecision = null; });
+  return quitDecision;
+}
+
+async function askToQuit(dirty) {
+  // An undo can match the old baseline until the outstanding write commits.
+  const writes = dirty.map(entry => entry.saving).filter(Boolean);
+  if (writes.length) {
+    await Promise.all(writes);
+    dirty = dirtyBuffers();
+    if (!dirty.length) return true;
+    if (dirty.some(entry => entry.saving)) return false;
+  }
+  for (const entry of dirty) for (const view of entry.views) view.closeAsk.hide();
+  const message = dirty.length === 1
+    ? `Save changes to ${baseName(ownerOf(dirty[0].model).path)}?`
+    : `Save changes to ${dirty.length} files?`;
+  const choice = await new Promise(resolve => closeQuestion(document.body, true).show(message, resolve));
+  if (choice === "cancel") return false;
+  if (choice === "discard") return true;
+  const views = dirty.map(saveView).filter(Boolean);
+  const saved = await Promise.all(views.map(view => view.save()));
+  const failed = views.find((_, i) => !saved[i]);
+  if (failed) {
+    quitError = closeQuestion(document.body, true, true);
+    quitError.show(`Could not save ${failed.path}. ${failed.error}`, () => { quitError = null; });
+    return false;
+  }
+  return dirtyBuffers().length === 0;
+}
+
 // ------------------------------------------------------------- editor document
 /** One centre-tab document: a Monaco / VS Code editor for one file or diff.
  * Returns { close, focus, show, hide, reveal(line), isDirty, tryClose, save }. */
@@ -731,13 +861,8 @@ export function openEditorDoc(el, opts) {
   let model = null;
   let changeSub = null;
   const actions = []; // registered page-wide by Monaco, so released with the tab
-  let version = null;
-  let savedText = "";
+  let buffer = null;
   let dirty = false;
-  let binary = false;
-  let tooLarge = false;
-  let bom = false;
-  let saving = false;
   let ready = false;
   let closed = false;
   let sideBySide = true;
@@ -758,24 +883,7 @@ export function openEditorDoc(el, opts) {
   editors.append(editorHost, diffHost);
   root.append(crumbs, banner, editors);
 
-  const closeAsk = document.createElement("div");
-  closeAsk.className = "ed-close-ask";
-  const closeCard = document.createElement("div");
-  closeCard.className = "ed-close-card";
-  const closeMsg = document.createElement("div");
-  closeMsg.className = "ed-close-msg";
-  const closeActions = document.createElement("div");
-  closeActions.className = "ed-close-actions";
-  const saveBtn = mkButton("Save", () => {});
-  saveBtn.classList.add("ed-save");
-  closeActions.append(
-    saveBtn,
-    mkButton("Don't save", () => { hideCloseAsk(); opts.onCloseRequest?.(); }),
-    mkButton("Cancel", () => { hideCloseAsk(); const cb = cancelCb; cancelCb = null; cb?.(); }),
-  );
-  closeCard.append(closeMsg, closeActions);
-  closeAsk.appendChild(closeCard);
-  root.appendChild(closeAsk);
+  const closeAsk = closeQuestion(root, false);
   el.appendChild(root);
 
   // ------------------------------------------------------------- helpers
@@ -871,24 +979,23 @@ export function openEditorDoc(el, opts) {
   // ------------------------------------------------------------- load
   function onModelChange() {
     if (!model) return;
-    const nowDirty = model.getValue() !== savedText;
+    const nowDirty = !!buffer.saving || model.getValue() !== buffer.file.text;
     if (nowDirty !== dirty) { dirty = nowDirty; opts.onDirty?.(dirty); }
   }
 
   async function load() {
+    const uri = ws.uriFor(opts.path);
+    const previous = models.get(uri.toString())?.file;
     let file;
     try { file = await readRepoFile(computer, source, opts.path, { preview: true }); }
     catch (err) { ready = true; showBanner("danger", err.message || "Could not open the file."); return; }
     if (closed) return; // nothing would ever dispose the model and editor made below
-    binary = file.binary;
-    tooLarge = !!file.tooLarge;
-    bom = file.bom;
-    version = file.version;
-    const text = file.binary ? "" : file.text;
-    savedText = text;
-    model = acquireModel(ws, opts.path, text, languageFor(monaco, opts.path));
+    buffer = acquireModel(ws, uri, opts.path, file, previous);
+    model = buffer.model;
+    buffer.views.add(view);
     if (isDiff) await setUpDiff();
     else setUpEditor();
+    if (dirty && file.version !== buffer.file.version) showChanged(file.version);
     ready = true;
     renderCrumb();
     applyPendingLine();
@@ -901,9 +1008,16 @@ export function openEditorDoc(el, opts) {
     diffHost.style.display = "none";
     editor = monaco.editor.create(editorHost, options());
     actions.push(editor.addAction(askAction(editor)));
-    editor.updateOptions({ readOnly: binary || tooLarge || !ws.canWrite });
     editor.setModel(model);
     changeSub = model.onDidChangeContent(onModelChange);
+    refresh();
+  }
+
+  function refresh() {
+    const { binary, tooLarge } = buffer.file;
+    editor?.updateOptions({ readOnly: binary || !!tooLarge || !ws.canWrite });
+    onModelChange();
+    clearBanner();
     if (binary) showBanner("waiting", "This file is not UTF-8 text, so it opens read-only.");
     else if (tooLarge) showBanner("waiting", "This file is over 4 MB, too large to edit here. This is its first part, read-only.");
     else if (!ws.canWrite) showGate();
@@ -935,71 +1049,86 @@ export function openEditorDoc(el, opts) {
     actions.push(modified.addAction(askAction(modified)));
   }
 
-  workspaceFor(computer, child, worktree)
+  const workspace = workspaceFor(computer, child, worktree);
+  const view = {
+    path: opts.path, get index() { return ws.index; }, get ws() { return ws; },
+    get active() { return activeDoc === handle; },
+    get error() { return banner.firstElementChild?.textContent || ""; },
+    placeholders: new Set(), refresh, save, closeAsk, onModelChange,
+  };
+  workspace.ready
     .then((w) => { if (closed) return; ws = w; monaco = w.monaco; return load(); })
     .catch(() => { ready = true; showBanner("danger", "Could not open the editor."); });
 
   // ------------------------------------------------------------- save
-  async function save() {
-    if (!model || binary || tooLarge || saving) return;
-    if (!ws?.canWrite) { showGate(); return; }
-    saving = true;
-    const path = ws.pathFromUri(model.uri) || opts.path;
+  async function save(overwriteVersion) {
+    if (!model || buffer.file.binary || buffer.file.tooLarge) return false;
+    if (buffer.saving) return buffer.saving;
+    if (!ws?.canWrite) { showGate(); return false; }
+    const path = opts.path;
     const submitted = model.getValue();
-    const content = (bom ? "\uFEFF" : "") + submitted;
-    try {
-      const res = await hookPost(computer, "/v1/files/write", { target, ...(worktree ? { worktree } : {}), path, content, version });
-      version = res.version;
-      // The baseline is what was sent: edits typed while the save was in flight stay dirty.
-      savedText = submitted;
-      onModelChange();
-      if (ws.index) ws.index.invalidate(path);
-      clearBanner();
-    } catch (err) {
-      if (err.status === 409) showChanged();
-      else showBanner("danger", err.message || "Save failed.");
-    } finally {
-      saving = false;
-    }
+    const content = (buffer.file.bom ? "\uFEFF" : "") + submitted;
+    const version = overwriteVersion ?? buffer.file.version;
+    buffer.saving = hookPost(computer, "/v1/files/write", { target, ...(worktree ? { worktree } : {}), path, content, version })
+      .then((res) => {
+        // Edits typed during this write stay dirty in every view.
+        buffer.file = { ...buffer.file, text: submitted, version: res.version };
+        for (const tab of buffer.views) {
+          tab.index?.invalidate(tab.path);
+          tab.refresh();
+        }
+        return true;
+      })
+      .catch(async (err) => {
+        if (closed) return false;
+        if (err.status === 409) {
+          // Bind Overwrite to the conflict the user is about to see. A later
+          // replacement must fail the Hook's compare-and-swap again.
+          try {
+            const file = await readRepoFile(computer, source, path, { preview: true });
+            if (!closed) showChanged(file.version, overwriteVersion != null);
+          } catch (readError) {
+            if (!closed) showBanner("danger", readError.message || "Could not read the file.");
+          }
+        } else showBanner("danger", err.message || "Save failed.");
+        return false;
+      })
+      .finally(() => {
+        buffer.saving = null;
+        for (const tab of buffer.views) tab.onModelChange();
+      });
+    for (const tab of buffer.views) tab.onModelChange();
+    return buffer.saving;
   }
 
-  function showChanged() {
-    showBanner("waiting", `${baseName(opts.path)} changed on ${computer} since you opened it.`, [
+  function showChanged(conflictVersion, again = false) {
+    const previous = buffer.file;
+    showBanner("waiting", `${baseName(opts.path)} changed${again ? " again" : ""} on ${computer} since you opened it.`, [
       ["Reload", async () => {
+        const edit = model.getVersionId();
         let file;
         try { file = await readRepoFile(computer, source, opts.path); }
         catch (err) { showBanner("danger", err.message || "Could not read the file."); return; }
-        const text = file.binary ? "" : file.text;
-        version = file.version; bom = file.bom; binary = file.binary; savedText = text;
-        model.setValue(text);
-        if (dirty) { dirty = false; opts.onDirty?.(false); }
-        clearBanner();
+        if (closed || model.getVersionId() !== edit || buffer.file !== previous || buffer.saving) return;
+        setBaseline(buffer, file);
       }],
       ["Overwrite", async () => {
-        try { version = (await readRepoFile(computer, source, opts.path)).version; }
-        catch (err) { showBanner("danger", err.message || "Could not read the file."); return; }
-        await save();
+        if (!closed && buffer.file === previous) await save(conflictVersion);
       }],
       ["Open diff", () => opts.openFile?.(opts.path, { diff: true })],
     ]);
   }
 
   // ------------------------------------------------------------- close prompt
-  function showCloseAsk() {
-    closeMsg.textContent = `Save changes to ${baseName(opts.path)}?`;
-    closeAsk.classList.add("open");
-  }
-  function hideCloseAsk() { closeAsk.classList.remove("open"); }
-  saveBtn.addEventListener("click", async () => {
-    await save();
-    hideCloseAsk();
-    if (!dirty) opts.onCloseRequest?.();
-  });
-
-  let cancelCb = null; // called when the user cancels the save prompt a bulk close raised
-  function tryClose(o) {
-    if (dirty) { cancelCb = o?.onCancel ?? null; showCloseAsk(); return; }
-    opts.onCloseRequest?.();
+  async function tryClose(o) {
+    if (buffer?.saving) await buffer.saving;
+    if (closed || buffer?.saving) return;
+    if (!dirty) { opts.onCloseRequest?.(); return; }
+    closeAsk.show(`Save changes to ${baseName(opts.path)}?`, async (choice) => {
+      if (choice === "cancel") { o?.onCancel?.(); return; }
+      if (choice === "save") await save();
+      if (!closed && (choice === "discard" || !dirty)) opts.onCloseRequest?.();
+    });
   }
 
   // Capture phase so the VS Code host never writes a vscode-remote file to disk
@@ -1020,7 +1149,7 @@ export function openEditorDoc(el, opts) {
   };
 
   const handle = {
-    save,
+    save: () => save(),
     isDirty: () => dirty,
     tryClose,
     reveal(line) {
@@ -1037,8 +1166,9 @@ export function openEditorDoc(el, opts) {
       if (editor) editor.layout();
       if (diffEditor) diffEditor.layout();
     },
-    hide() { hideCloseAsk(); },
+    hide() { closeAsk.hide(); },
     close() {
+      if (closed) return;
       closed = true;
       el.removeEventListener("keydown", onKey, true);
       if (changeSub) { changeSub.dispose(); changeSub = null; }
@@ -1046,7 +1176,13 @@ export function openEditorDoc(el, opts) {
       if (editor) { editor.dispose(); editor = null; }
       if (diffEditor) { diffEditor.setModel(null); diffEditor.dispose(); diffEditor = null; }
       if (originalModel) { originalModel.dispose(); originalModel = null; }
-      if (model) { releaseModel(model); model = null; }
+      if (buffer) { buffer.views.delete(view); disposeUnused(buffer); model = null; }
+      for (const entry of view.placeholders) {
+        entry.referrers.delete(view);
+        disposeUnused(entry);
+      }
+      view.placeholders.clear();
+      workspace.release();
       if (activeDoc === handle) activeDoc = null;
       if (activeOpenFile === pane) activeOpenFile = null;
       el.replaceChildren();

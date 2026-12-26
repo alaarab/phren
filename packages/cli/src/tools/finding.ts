@@ -48,6 +48,7 @@ import { iterateProjectFindings, type FindingTier } from "../finding/locate.js";
 import { permissionDeniedError } from "../governance/rbac.js";
 import { withFileLock } from "../governance/locks.js";
 import { runtimeFile } from "../phren-paths.js";
+import { managesStoreGit } from "../sync/store-git.js";
 import { commitLocalStoreWrites, mergeStoreUpstream, type RunStoreGit } from "../sync/store-merge.js";
 
 
@@ -643,7 +644,7 @@ export async function syncTeamStores(phrenPath: string): Promise<TeamStoreSyncRe
     const teamStores = getNonPrimaryStores(phrenPath).filter((s) => s.role === "team" && canPushStore(s));
 
     for (const store of teamStores) {
-      if (!fs.existsSync(store.path) || !fs.existsSync(path.join(store.path, ".git"))) continue;
+      if (!managesStoreGit(store.path, true)) continue;
       const runStoreGit = (args: string[], opts: { timeout?: number; env?: NodeJS.ProcessEnv } = {}): string =>
         execFileSync("git", args, {
           cwd: store.path,
@@ -727,6 +728,9 @@ async function handlePushChanges(
     const teamResults = await syncTeamStores(phrenPath);
     const teamSuffix = describeTeamSync(teamResults);
     const teamData = teamResults.length > 0 ? { teamStores: teamResults } : {};
+    if (!managesStoreGit(phrenPath)) {
+      return mcpResponse({ ok: true, message: `Skipped Git for workspace or unverified store.${teamSuffix}`, data: { files: 0, pushed: false, ...teamData } });
+    }
 
     try {
       const status = runGit(["status", "--porcelain"]);

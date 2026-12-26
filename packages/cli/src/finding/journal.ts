@@ -1,3 +1,4 @@
+import { trackStoreWrites } from "../init/store-ownership.js";
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
@@ -122,7 +123,9 @@ export function compactFindingJournals(phrenPath: string, project?: string): Fin
     const filePath = found.replace(CLAIM_SUFFIX, ".jsonl");
     const claimed = `${filePath}.${process.pid}.${crypto.randomUUID()}.claim`;
     try {
-      fs.renameSync(found, claimed);
+      // Finish any open append before taking the file. Release the journal
+      // lock before writing findings or returning retries to the journal.
+      withFileLock(filePath, () => fs.renameSync(found, claimed));
     } catch {
       continue;
     }
@@ -195,15 +198,16 @@ export function appendTeamJournal(
   const journalPath = path.join(journalDir, journalFile);
 
   try {
+    const record = trackStoreWrites(storePath, journalPath);
     fs.mkdirSync(journalDir, { recursive: true });
     const sourceComment = buildSourceComment({ source: "human", machine, actor: resolvedActor });
     const metadata = [`<!-- fid:${crypto.randomBytes(4).toString("hex")} -->`, `<!-- created: ${date} -->`, scope ? buildScopeComment(scope) : "", sourceComment];
     const entry = `- ${singleLineFinding(finding)} ${metadata.filter(Boolean).join(" ")}\n`;
-    if (fs.existsSync(journalPath)) {
-      fs.appendFileSync(journalPath, entry);
-    } else {
-      fs.writeFileSync(journalPath, `## ${date} (${resolvedActor})\n\n${entry}`);
-    }
+    withFileLock(journalPath, () => {
+      const header = fs.existsSync(journalPath) ? "" : `## ${date} (${resolvedActor})\n\n`;
+      fs.appendFileSync(journalPath, header + entry);
+    });
+    record();
     return phrenOk(journalFile);
   } catch (err: unknown) {
     return phrenErr(`Team journal append failed: ${errorMessage(err)}`, PhrenError.PERMISSION_DENIED);

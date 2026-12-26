@@ -12,7 +12,7 @@ import { addProjectFromPath } from "../core/project.js";
 import { getProjectOwnershipDefault, readProjectConfig } from "../project-config.js";
 import { projectSlugFromPath } from "../phren-paths.js";
 import { runBestEffortGit } from "../cli/session-git.js";
-import { mergeStoreUpstream, type RunStoreGit } from "../sync/store-merge.js";
+import { mergeStoreUpstream, stageStoreWrites, type RunStoreGit } from "../sync/store-merge.js";
 import { countGit } from "./metrics.js";
 import { resolveCodeStore } from "./code-routes.js";
 import { isValidProjectName } from "../utils-paths.js";
@@ -150,9 +150,7 @@ async function publishStore(store: string, project: string): Promise<Pick<Enroll
   const status = await runBestEffortGit(["status", "--porcelain"], store);
   if (!status.ok) return { store: "error", storeDetail: status.error };
   if (!status.output) return { store: "unchanged" };
-  const add = await runBestEffortGit(["add", "--sparse", "-A"], store);
-  // The same belt-and-suspenders unstage as the Stop hook's auto-save.
-  if (add.ok) await runBestEffortGit(["reset", "HEAD", "--", ".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"], store);
+  const add = await stageStoreWrites(store, runEnrollStoreGit);
   const commit = add.ok ? await runBestEffortGit(["commit", "-m", storeCommitMessage(`Add project ${project} from iPhone`)], store) : add;
   if (!commit.ok) return { store: "error", storeDetail: commit.error };
   const remotes = await runBestEffortGit(["remote"], store);

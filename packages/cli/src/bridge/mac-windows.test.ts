@@ -576,7 +576,9 @@ describe("mac windows: live stream admission", () => {
     await expect(listing).resolves.toMatchObject({ details: { code: "mac-windows-indicator" } });
     await expect(pending).resolves.toMatchObject({ status: 409, details: { code: "mac-windows-badge" } });
     expect(badge.kills).toEqual(["SIGTERM"]);
-    expect((await logRows()).at(-1)).toMatchObject({ action: "stream-start", windowId: 7, ok: false, error: "mac-windows-badge" });
+    // Both refusals write their row at once, so either one can be last.
+    expect((await logRows()).filter(row => row.action === "stream-start"))
+      .toEqual([expect.objectContaining({ windowId: 7, ok: false, error: "mac-windows-badge" })]);
   });
 
   it("fails immediately when badge stdout ends before ready while the process is still alive", async () => {

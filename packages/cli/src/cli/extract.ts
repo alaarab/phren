@@ -615,7 +615,7 @@ export async function handleExtractMemories(
   }
 
   writeProcessedMemory(getPhrenPath(), project, processed);
-  flushEntryScores(getPhrenPath());
+  flushEntryScores(getPhrenPath(), source === "hook");
   appendAuditLog(
     getPhrenPath(),
     "extract_memories",

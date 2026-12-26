@@ -16,9 +16,9 @@ import { panesByTab, tabActivityKey, type TabActivityStamp } from "./tab-activit
 import { intervalFromEnv } from "./limits.js";
 import { countHerdr, countIdentity } from "./metrics.js";
 import { phrenStoreRoot } from "./transcripts.js";
-import { assignDaemonConversation, daemonRollouts, processTable, resumedConversation, sameDirectory, startedAt, type CodexPaneStart } from "./codex-daemon.js";
+import { assignDaemonConversation, daemonRollouts, processTable, resumedConversation, sameDirectory, startedAt, START_SLACK_MS, type CodexPaneStart } from "./codex-daemon.js";
 import { codexServers } from "./codex-servers.js";
-import { opencodeServiceSession } from "./opencode-service.js";
+import { opencodeServiceSession, unresolvedServiceTitle } from "./opencode-service.js";
 
 // terminal.ts and terminal-tmux.ts import this module, so it reaches them at
 // call time; a static import back would be an import cycle.
@@ -366,11 +366,12 @@ async function processLogs(pids: number[]): Promise<string[]> {
   return [...new Set(paths)].filter(p => p.endsWith(".jsonl") || p.endsWith(".lock"));
 }
 
-interface PaneIdentity { sessionId?: string; noTranscriptLogs: boolean }
+interface PaneIdentity { sessionId?: string; noTranscriptLogs: boolean; unclear?: boolean }
+const unclearConversation = "This pane's conversation is not clear. Refresh and try again.";
 /** How long a pane's process-based identity probe is reused. */
 const IDENTITY_CACHE_MS = intervalFromEnv("PHREN_IDENTITY_CACHE_MS", 2_000);
 const identities = new Map<string, { at: number; result: Promise<PaneIdentity> }>();
-const identityKey = (server: string, pane: Json, pids: number[]) => JSON.stringify([server, pane.pane_id, pane.terminal_id, pids, pane.agent]);
+const identityKey = (server: string, pane: Json, pids: number[]) => JSON.stringify([server, pane.pane_id, pane.terminal_id, pids, pane.agent, pane.agent_pid]);
 /** The pane's identity and, when it had to look, the foreground PIDs it read,
  * so a caller that also needs them does not ask Herdr a second time. */
 async function resolveIdentity(server: string, pane: Json, fresh: boolean): Promise<PaneIdentity & { pids?: number[] }> {
@@ -503,12 +504,20 @@ export async function opencodePidSession(pids: number[], root = phrenStoreRoot()
   }
   return current;
 }
+function usesCodexSocket(rows: Awaited<ReturnType<typeof processTable>>, pids: number[], socket: string): boolean {
+  const address = `unix://${socket}`;
+  return rows.some(row => pids.includes(row.pid) && row.command.split(/\s+/).some((arg, i, args) =>
+    (arg === address && args[i - 1] === "--remote") || arg === `--remote=${address}`));
+}
+
 async function identityFromProcesses(server: string, pane: Json, pids: number[]): Promise<PaneIdentity> {
   if (pane.agent === "opencode") {
     // 1.x: the plugin in the pane's own process. 2.x: the shared service.
     const bound = await opencodePidSession(pids).catch(() => undefined)
-      ?? await opencodeServiceSession(server, pane, async () => (await processTable()).filter(row => pids.includes(row.pid)).map(row => row.command)).catch(() => undefined);
+      ?? await opencodeServiceSession(server, { ...pane, agent_pid: pane.agent_pid ?? pids[0] },
+        async () => (await processTable()).filter(row => pids.includes(row.pid)).map(row => row.command)).catch(() => undefined);
     if (bound) return { sessionId: bound, noTranscriptLogs: false };
+    if (unresolvedServiceTitle(pane)) return { noTranscriptLogs: false, unclear: true };
   }
   if (pane.agent === "copilot") {
     const current = await copilotForegroundSession(pids).catch(() => undefined);
@@ -525,7 +534,7 @@ async function identityFromProcesses(server: string, pane: Json, pids: number[])
     const owned = codexServers.forPane(server, String(pane.pane_id));
     if (owned?.threadId) {
       const rows = await processTable();
-      if (rows.some(row => pids.includes(row.pid) && row.command.includes(`unix://${owned.socket}`))) return { sessionId: owned.threadId, noTranscriptLogs: false };
+      if (usesCodexSocket(rows, pids, owned.socket)) return { sessionId: owned.threadId, noTranscriptLogs: false };
     }
   }
   const files = await processLogs(pids);
@@ -547,11 +556,12 @@ async function identityFromProcesses(server: string, pane: Json, pids: number[])
   }
   if (pane.agent === "codex" && candidates.length === 0) {
     const daemon = await codexDaemonIdentity(server, pane, pids).catch(() => undefined);
-    if (daemon?.sessionId) return { sessionId: daemon.sessionId, noTranscriptLogs: false };
+    if (!daemon || daemon.unclear) return { noTranscriptLogs: false, unclear: true };
+    if (daemon.sessionId) return { sessionId: daemon.sessionId, noTranscriptLogs: false };
     const recorded = await recordedSession(server, pane, pids);
     // A binding naming a conversation the daemon runs came from a hook inside
     // the daemon, which carries the pane that started the daemon, not this one.
-    return { sessionId: recorded && !daemon?.known.has(recorded) ? recorded : undefined, noTranscriptLogs: true };
+    return { sessionId: recorded && !daemon.known.has(recorded) ? recorded : undefined, noTranscriptLogs: true };
   }
   // A lifecycle callback is bound to the process and terminal, never just cwd.
   // Codex can hold its parent and subagent transcripts in the same process.
@@ -567,7 +577,7 @@ const paneCwd = (pane: Json) => pane.foreground_cwd || pane.cwd;
  * app-server daemon runs for it, matched by the pane's folder and its TUI's
  * start time (codex-daemon.ts). `known` names every conversation the daemon
  * holds, so a binding written from inside the daemon can be refused. */
-async function codexDaemonIdentity(server: string, pane: Json, pids: number[]): Promise<{ sessionId?: string; known: Set<string> }> {
+async function codexDaemonIdentity(server: string, pane: Json, pids: number[]): Promise<{ sessionId?: string; known: Set<string>; unclear?: boolean }> {
   const all = await daemonRollouts(processLogs);
   const known = new Set(all.map(r => r.id));
   const cwd = paneCwd(pane);
@@ -575,39 +585,69 @@ async function codexDaemonIdentity(server: string, pane: Json, pids: number[]): 
   for (const r of all) if (await sameDirectory(r.cwd, cwd)) here.push(r);
   if (!here.length) return { known };
   const rows = await processTable(), start = startedAt(rows, pids);
-  if (start === undefined) return { known };
+  if (start === undefined) return { known, unclear: true };
   // Other Codex panes in the same folder: a conversation their own processes
   // hold is theirs; otherwise they compete for daemon conversations by start
   // time. Their bindings are not trusted here: before this fix the daemon's
   // hooks wrote them for the pane that started the daemon.
-  const s = await (await terminal()).terminalProvider().snapshot(server).catch(() => ({} as Json));
+  // The daemon is shared by every terminal server. A missing snapshot could
+  // hide a rival even if this server has only one pane.
+  const names = new Set([server, ...(await serversStrict()).map(row => String(row.session))]);
   // Threads the Hook's own app-servers run belong to their own panes.
   const claimed = new Set<string>(codexServers.entries().flatMap(entry => entry.threadId ? [entry.threadId] : [])), rivals: CodexPaneStart[] = [];
-  for (const peer of objects(s.panes).filter(p => p.agent === "codex" && p.pane_id !== pane.pane_id).slice(0, 16)) {
-    if (!await sameDirectory(paneCwd(peer), cwd)) continue;
-    const peerPids = await foregroundPids(server, peer).catch(() => [] as number[]);
-    if (!peerPids.length) continue;
-    const own = rolloutIds(await processLogs(peerPids));
-    if (own.length) { for (const id of own) claimed.add(id); continue; }
-    const peerStart = startedAt(rows, peerPids);
-    if (peerStart !== undefined) rivals.push({ key: String(peer.pane_id), start: peerStart });
+  let checked = 0;
+  for (const name of names) {
+    const s = await (await terminal()).terminalProvider().snapshot(name);
+    if (!Array.isArray(s.panes)) return { known, unclear: true };
+    for (const peer of objects(s.panes)) {
+      if (peer.agent !== "codex" || (name === server && peer.pane_id === pane.pane_id)) continue;
+      if (!await sameDirectory(paneCwd(peer), cwd)) continue;
+      if (++checked > 16) return { known, unclear: true };
+      const peerPids = await foregroundPids(name, peer);
+      const owned = codexServers.forPane(name, String(peer.pane_id));
+      if (owned && usesCodexSocket(rows, peerPids, owned.socket)) continue;
+      const own = rolloutIds(await processLogs(peerPids));
+      if (own.length) { for (const id of own) claimed.add(id); continue; }
+      const peerStart = startedAt(rows, peerPids);
+      if (peerStart === undefined) return { known, unclear: true };
+      rivals.push({ key: JSON.stringify([name, peer.pane_id]), start: peerStart });
+    }
   }
-  return { sessionId: assignDaemonConversation(here, { key: String(pane.pane_id), start, resumed: resumedConversation(rows, pids) }, claimed, rivals), known };
+  const self = { key: JSON.stringify([server, pane.pane_id]), start, resumed: resumedConversation(rows, pids) };
+  const sessionId = assignDaemonConversation(here, self, claimed, rivals);
+  if (sessionId) return { sessionId, known };
+  // A conversation already placed on a rival is no evidence against a
+  // genuinely fresh pane. Leave an unplaced candidate unclear on both.
+  const placed = new Set(rivals.map(peer => assignDaemonConversation(here, peer, claimed, [self, ...rivals.filter(other => other !== peer)])));
+  return { known, unclear: here.some(r => !claimed.has(r.id) && !placed.has(r.id) && r.startedAt >= start - START_SLACK_MS) };
 }
 
 /** The Codex pane that shows `session`, for a lifecycle callback that ran
  * inside a Codex daemon and so cannot name its pane. Falls back to the only
  * Codex pane in the callback's folder while that pane shows no conversation. */
 export async function paneForCodexSession(server: string, session: string, cwd?: string): Promise<Json | undefined> {
-  const s = await snapshot(server);
-  const codex = objects(s.panes).filter(p => p.agent === "codex").slice(0, 32);
-  const identities = await Promise.all(codex.map(p => paneIdentity(server, p).catch(() => undefined)));
-  const index = identities.indexOf(session);
-  if (index >= 0) return codex[index];
-  if (!cwd) return undefined;
-  const same: number[] = [];
-  for (const [i, p] of codex.entries()) if (await sameDirectory(paneCwd(p), cwd)) same.push(i);
-  return same.length === 1 && !identities[same[0]] ? codex[same[0]] : undefined;
+  // The inherited server may already have exited.
+  const names = new Set((await serversStrict()).map(row => String(row.session)));
+  if (!names.size) names.add(server);
+  let match: Json | undefined, fallback: Json | undefined, inFolder = 0;
+  for (const name of names) {
+    const s = await snapshot(name);
+    if (!Array.isArray(s.panes)) return undefined;
+    const codex = objects(s.panes).filter(p => p.agent === "codex");
+    const identities = await Promise.all(codex.map(p => resolveIdentity(name, p, true)));
+    for (const [i, pane] of codex.entries()) {
+      const identity = identities[i];
+      if (identity.sessionId === session) {
+        if (match) return undefined;
+        match = { ...pane, server: name };
+      }
+      if (cwd && await sameDirectory(paneCwd(pane), cwd)) {
+        inFolder++;
+        if (identity.noTranscriptLogs && !identity.sessionId) fallback = { ...pane, server: name };
+      }
+    }
+  }
+  return match ?? (inFolder === 1 ? fallback : undefined);
 }
 
 const startingKey = randomBytes(32);
@@ -650,6 +690,10 @@ export async function paneChatState(server: string, pane: Json, options: { token
   const sessionId = identity.sessionId;
   const watch = paneBrowserWatch(server, pane, sessionId, identity.pids?.[0] ?? (typeof pane.agent_pid === "number" ? pane.agent_pid : undefined));
   const key = startingPaneKey(server, pane);
+  if (identity.unclear) {
+    startingBindings.delete(key);
+    return { browserWatch: watch, identityError: unclearConversation };
+  }
   if (sessionId) identifyStartingBinding(key, sessionId);
   // A pane whose conversation is known is not starting, so a caller that
   // reads only `sessionId` and `starting` (the overview) needs no PIDs.
@@ -717,7 +761,8 @@ export async function startingPane(target: StartingTarget): Promise<Json> {
   const s = await snapshot(target.server);
   const pane = findPane(s, target);
   if (!pane) throw new BridgeError(409, "This agent pane changed. Reopen the chat.");
-  const state = await paneChatState(target.server, pane);
+  const state = await paneChatState(target.server, pane, { fresh: true });
+  if (state.identityError) throw new BridgeError(409, unclearConversation);
   if (state.sessionId || state.startingToken !== target.startingToken) throw new BridgeError(409, "This starting agent changed. Reopen the chat.");
   return pane;
 }
@@ -729,6 +774,7 @@ export async function validateStartingTarget(target: StartingTarget): Promise<Js
   // Force fresh process/log evidence before a mutation.
   const state = await paneChatState(target.server, pane, { fresh: true });
   const binding = startingBindings.get(startingPaneKey(target.server, pane));
+  if (state.identityError) throw new BridgeError(409, unclearConversation);
   // Only a token issued while proven new may follow its first identified
   // conversation, for one minute. Tokens read from mature/ambiguous panes
   // grant nothing; a process/terminal/conversation change retires the token.
@@ -759,7 +805,11 @@ export async function validateTarget(target: Target, sending = false, refreshIde
       sharedIdentities.set(pane, identity);
       identity.catch(() => sharedIdentities.delete(pane));
     }
-  } else if (pane) identity = paneIdentity(target.server, pane, refreshIdentity);
+  } else if (pane) {
+    const current = await resolveIdentity(target.server, pane, refreshIdentity);
+    if (current.unclear) throw new BridgeError(409, unclearConversation, { promptNotSent: true });
+    identity = Promise.resolve(current.sessionId);
+  }
   if (!pane || await identity !== target.session) throw new BridgeError(409, "This pane's conversation changed. Reopen the chat.");
   if (sending && ["blocked", "waiting", "unknown"].includes(String(pane.agent_status))) throw new BridgeError(409, "This agent needs input in the terminal first.");
   return pane;

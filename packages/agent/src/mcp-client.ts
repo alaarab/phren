@@ -8,6 +8,7 @@ import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
 import { type ChildProcess, spawn } from "child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
@@ -25,13 +26,15 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-interface JsonRpcNotification {
+interface JsonRpcRequest {
   jsonrpc: "2.0";
+  /** Notifications omit the id. Server request ids are independent of ours. */
+  id?: string | number;
   method: string;
   params?: Record<string, unknown>;
 }
 
-type JsonRpcIncoming = JsonRpcResponse | JsonRpcNotification;
+type JsonRpcIncoming = JsonRpcResponse | JsonRpcRequest;
 
 interface McpToolDef {
   name: string;
@@ -201,6 +204,9 @@ class StdioTransport implements McpTransport {
 }
 
 class RemoteTransport implements McpTransport {
+  // The SDK reports a failed send through both onerror and the send promise.
+  // Scope suppression to the reply itself, even with concurrent tool calls.
+  private readonly sendingReply = new AsyncLocalStorage<boolean>();
   private transport: StreamableHTTPClientTransport | SSEClientTransport;
   private oauth?: McpOAuthProvider;
   private ready: Promise<void>;
@@ -219,13 +225,15 @@ class RemoteTransport implements McpTransport {
         const response = await fetch(input, { ...init, redirect: "error" });
         if (response.status === 202 && init?.method === "POST" && typeof init.body === "string") {
           const message = JSON.parse(init.body);
-          if (typeof message.id === "number") this.accepted.add(message.id);
+          if (typeof message.id === "number" && message.method === "initialize") this.accepted.add(message.id);
         }
         return response;
       } };
     this.transport = config.type === "sse" ? new SSEClientTransport(url, options) : new StreamableHTTPClientTransport(url, options);
     this.transport.onmessage = message => onMessage(message as JsonRpcIncoming);
-    this.transport.onerror = error => { if (!(error instanceof UnauthorizedError) && !this.closed) onError(error); };
+    this.transport.onerror = error => {
+      if (!this.sendingReply.getStore() && !(error instanceof UnauthorizedError) && !this.closed) onError(error);
+    };
     this.transport.onclose = () => { if (!this.closed) onError(new Error("MCP stream closed")); };
     this.ready = this.withAuth(() => this.transport.start());
     this.ready.catch(() => {});
@@ -245,8 +253,10 @@ class RemoteTransport implements McpTransport {
   async post(message: Record<string, unknown>, signal?: AbortSignal): Promise<void> {
     await this.ready;
     if (this.closed || signal?.aborted) throw new Error("MCP call aborted");
-    await this.withAuth(() => this.transport.send(message as JSONRPCMessage));
-    if (typeof message.id === "number" && this.accepted.delete(message.id) && message.method === "initialize"
+    const send = () => this.withAuth(() => this.transport.send(message as JSONRPCMessage));
+    if (!("method" in message)) return this.sendingReply.run(true, send);
+    await send();
+    if (typeof message.id === "number" && message.method === "initialize" && this.accepted.delete(message.id)
         && this.transport instanceof StreamableHTTPClientTransport) {
       // Some older servers accept initialization itself and answer on GET SSE.
       await this.transport.resumeStream("");
@@ -256,6 +266,7 @@ class RemoteTransport implements McpTransport {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.sendingReply.disable();
     this.oauth?.close();
     void this.transport.close().catch(() => {});
   }
@@ -290,23 +301,26 @@ class McpConnection {
   }
 
   private handleMessage(msg: JsonRpcIncoming): void {
-    if ("id" in msg && msg.id !== undefined && msg.id !== null) {
-      const pending = this.pending.get(msg.id);
-      if (!pending) return;
-      clearTimeout(pending.timer);
-      this.pending.delete(msg.id);
-      if ("error" in msg && msg.error) pending.reject(new Error(`MCP error: ${msg.error.message}`));
-      else pending.resolve((msg as JsonRpcResponse).result);
+    if ("method" in msg) {
+      if (msg.id != null) {
+        const reply = msg.method === "ping"
+          ? { result: {} }
+          : { error: { code: -32601, message: "Method not found" } };
+        void this.transport.post({ jsonrpc: "2.0", id: msg.id, ...reply })
+          .catch(() => { /* A failed reply does not settle outgoing requests. */ });
+        return;
+      }
+      if (msg.method === "notifications/tools/list_changed") void this.refreshTools();
+      for (const handler of this.notificationHandlers) handler(msg.method, msg.params);
       return;
     }
-    const method = (msg as JsonRpcNotification).method;
-    if (!method) return;
-    if (method === "notifications/tools/list_changed") {
-      void this.refreshTools();
-    }
-    for (const handler of this.notificationHandlers) {
-      handler(method, (msg as JsonRpcNotification).params);
-    }
+    if (!("result" in msg) && !msg.error) return;
+    const pending = this.pending.get(msg.id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pending.delete(msg.id);
+    if (msg.error) pending.reject(new Error(`MCP error: ${msg.error.message}`));
+    else pending.resolve(msg.result);
   }
 
   private failAll(err: Error): void {

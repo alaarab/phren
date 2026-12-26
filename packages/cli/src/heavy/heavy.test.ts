@@ -61,6 +61,43 @@ describe("heavy-job slots", () => {
     (await alone).release();
   });
 
+  it("a waiting job follows a limit that is raised or lowered while it waits", async () => {
+    const { take, messages } = pool();
+    let slots = 1;
+    const limits = () => ({ slots, budget: { ...budget, heavySlots: slots } });
+    const poll = () => new Promise(resolve => setTimeout(resolve, 30));
+    const first = await take("first");
+    const second = take("second", { limits });
+    await poll();
+    expect(messages.at(-1)).toMatch(/^second: queued: all 1 slot busy/);
+    slots = 2;
+    const running = await second;
+
+    slots = 3;
+    const third = await take("third", { limits });
+    const fourth = take("fourth", { limits });
+    await poll();
+    slots = 1;
+    await poll();
+    expect(poolStatus("heavy", temp!.path).find(t => t.label === "fourth")?.slots).toBe(1);
+    first.release();
+    running.release();
+    await poll();
+    expect(poolStatus("heavy", temp!.path).find(t => t.label === "fourth")?.state).toBe("waiting");
+    third.release();
+    (await fourth).release();
+  });
+
+  it("waits while the budget is set to none", async () => {
+    const { take, messages } = pool();
+    let slots = 0;
+    const held = take("paused", { limits: () => ({ slots, budget }) });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(messages).toEqual(["paused: queued: this computer's budget allows no jobs in this pool now"]);
+    slots = 1;
+    (await held).release();
+  });
+
   it("frees the slot of a job whose process is gone", async () => {
     const { take } = pool();
     await take("killed", { pid: 999_999 });
@@ -99,6 +136,60 @@ it("phren heavy runs the command, returns its exit code and frees the slot", asy
   expect(poolStatus("heavy", temp.path)).toEqual([]);
   await expect(runHeavy(["--slots", "0", "--", "true"])).rejects.toThrow("--slots");
 });
+
+it("a zero budget immediately declines a local job without blaming --slots", async () => {
+  temp = makeTempDir("heavy-disabled-");
+  vi.stubEnv("PHREN_SLOTS_DIR", temp.path);
+  vi.stubEnv("PHREN_HEAVY_SLOTS", undefined);
+  vi.stubEnv("XDG_CONFIG_HOME", temp.path);
+  fs.mkdirSync(path.join(temp.path, "phren"));
+  fs.writeFileSync(path.join(temp.path, "phren", "budget.yaml"), "heavySlots: 0\n");
+  const said = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    expect(await runHeavy(["--timeout", "1", "--", process.execPath, "-e", ""])).toBe(75);
+    const output = said.mock.calls.flat().join("");
+    expect(output).toMatch(/this computer takes no heavy jobs/i);
+    expect(output).not.toMatch(/--slots|queued/);
+    expect(poolStatus("heavy", temp.path)).toEqual([]);
+  } finally { said.mockRestore(); }
+}, 10_000);
+
+it("rechecks the 64-slot limit when a waiting job reloads its budget", async () => {
+  temp = makeTempDir("heavy-limit-");
+  vi.stubEnv("PHREN_SLOTS_DIR", temp.path);
+  vi.stubEnv("PHREN_HEAVY_SLOTS", "1");
+  const first = await acquire({ pool: "heavy", slots: 1, priority: PRIORITIES.normal, label: "first", budget,
+    pressure: async () => calm, report: () => {}, root: temp.path, timeoutMs: 1000 });
+  const said = vi.spyOn(process.stderr, "write").mockImplementation(message => {
+    if (String(message).includes("all 1 slot busy")) vi.stubEnv("PHREN_HEAVY_SLOTS", "65");
+    return true;
+  });
+  try {
+    await expect(runHeavy(["--timeout", "0.2", "--", process.execPath, "-e", ""])).rejects.toThrow(/64/);
+    expect(poolStatus("heavy", temp.path).map(t => t.label)).toEqual(["first"]);
+  } finally { first.release(); said.mockRestore(); }
+}, 20_000);
+
+it("a waiting phren heavy starts once budget.yaml allows it", async () => {
+  temp = makeTempDir("heavy-reread-");
+  vi.stubEnv("PHREN_SLOTS_DIR", path.join(temp.path, "slots"));
+  vi.stubEnv("XDG_CONFIG_HOME", temp.path);
+  vi.stubEnv("PHREN_HEAVY_SLOTS", undefined);
+  const config = path.join(temp.path, "phren", "budget.yaml");
+  const allow = (heavySlots: number) => fs.writeFileSync(config, `heavySlots: ${heavySlots}\nminFreeGB: 0.001\nmaxLoadPerCore: 100000\n`);
+  fs.mkdirSync(path.dirname(config));
+  allow(1);
+  const said = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const first = await acquire({ pool: "heavy", slots: 1, priority: PRIORITIES.normal, label: "first", budget,
+    pressure: async () => calm, report: () => {}, root: path.join(temp.path, "slots") });
+  try {
+    const waiting = runHeavy(["--timeout", "0.3", "--", process.execPath, "-e", ""]);
+    await vi.waitFor(() => expect(said.mock.calls.flat().join("")).toContain("all 1 slot busy"), 10_000);
+    allow(2);
+    expect(await waiting).toBe(0);
+    expect(said.mock.calls.flat().join("")).toMatch(/started.*\[heavy: 2 slots/);
+  } finally { first.release(); said.mockRestore(); }
+}, 30_000);
 
 it("names the least pressed other computer that is not stressed for a job held back here", () => {
   const computer = (name: string, local: boolean, overall: number, level = "ok") => ({ name, local, online: true,

@@ -38,6 +38,46 @@ async function openMemory(page: Page, url: string) {
 const overview = () => overviewFrame([chatRow("login", "Fix login", "idle", { label: "phren" })]);
 const pullCalls = (hook: Harness["hook"]) => hook.calls.filter((c) => c.method === "POST" && c.path === "/v1/store/pull-now");
 
+test("switching computers clears a pending note deletion and submits only the newly displayed note", async ({ page }) => {
+  test.setTimeout(20_000);
+  h = await startHarness("note-switch", { overviewFrames: [overview()], peer: { name: "Peer", options: { overviewFrames: [overview()] } } });
+  const deletes: Array<{ computer: string; body: unknown }> = [];
+  await page.route("**/api/memory/**", route => {
+    const request = route.request();
+    const [, , , name, action] = new URL(request.url()).pathname.split("/");
+    const computer = decodeURIComponent(name);
+    if (request.method() === "POST") {
+      deletes.push({ computer, body: request.postDataJSON() });
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (action === "projects") return route.fulfill({ json: { projects: [{ name: "demo", notes: 1 }] } });
+    const items = action === "notes" ? [{ project: "demo", stableId: "abcdef12", text: "Note on " + computer }] : [];
+    return route.fulfill({ json: { items } });
+  });
+  await page.goto(`${h.url}#/memory`, { waitUntil: "domcontentloaded" });
+  const picker = page.locator(".mem-computer-select");
+  if (await picker.inputValue() !== "This computer") await picker.selectOption("This computer");
+  await expect(page.locator(".mem-project")).toHaveCount(1);
+  await page.locator('.mem [data-segment="notes"]').click();
+  await expect(page.locator(".mem-row-text")).toHaveText("Note on This computer");
+  await page.locator(".mem-row-actions .danger").click();
+  // Confirm on the old DOM node in the same turn, before Peer can answer.
+  const cleared = await page.locator(".mem-del-confirm .danger").evaluate(button => {
+    const select = document.querySelector<HTMLSelectElement>(".mem-computer-select")!;
+    select.value = "Peer";
+    select.dispatchEvent(new Event("change"));
+    (button as HTMLButtonElement).click();
+    return !button.isConnected;
+  });
+  expect(cleared).toBe(true);
+  await expect(page.locator(".mem-row-text")).toHaveText("Note on Peer");
+  await page.locator(".mem-row-actions .danger").click();
+  await page.locator(".mem-del-confirm .danger").click();
+  await expect.poll(() => deletes, { timeout: 3000 }).toEqual([
+    { computer: "Peer", body: { project: "demo", id: "abcdef12", original: "Note on Peer" } },
+  ]);
+});
+
 test("Sync now requests the pull, then says Memory updated when the head moves and reads Memory again", async ({ page }) => {
   const state = { pulled: false };
   let release!: () => void;

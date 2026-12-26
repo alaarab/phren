@@ -7,8 +7,11 @@ import { openChat } from "../ui/chat.js";
 import { createComposer } from "../ui/chat/composer.js";
 
 vi.mock("/vendor/kit/index.js", async () => import("../../desktop-kit/src/index.js"));
-const timeline = vi.hoisted(() => ({ render: vi.fn(), isAtBottom: () => true, scrollToBottom() {}, destroy() {} }));
-vi.mock("../ui/chat/timeline-view.js", () => ({ createTimelineView: () => timeline }));
+const timeline = vi.hoisted(() => ({ loadOlder: async () => {}, render: vi.fn(), isAtBottom: () => true, scrollToBottom() {}, destroy() {} }));
+vi.mock("../ui/chat/timeline-view.js", () => ({ createTimelineView: (_el: Element, options: { loadOlder(): Promise<void> }) => {
+  timeline.loadOlder = options.loadOlder;
+  return timeline;
+} }));
 vi.mock("../ui/chat/recall.js", () => ({ createRecall: () => ({ el: new Element(), update() {}, destroy() {} }) }));
 vi.mock("../ui/chat/knows.js", () => ({ installRememberSelection: () => ({ destroy() {} }), openKnowsDrawer: vi.fn() }));
 
@@ -74,8 +77,21 @@ function chat(backlogLoaded = true) {
   if (backlogLoaded) socket.frame({ type: "backlog", totalLines: 0, entries: [] });
   const echoes = () => update.mock.calls.at(-1)![1]!.pendingEchoes;
   const send = async (text: string) => { el.find("pc-input")!.value = text; el.find("pc-input")!.fire("keydown"); await vi.advanceTimersByTimeAsync(0); };
-  return { el, socket, echoes, send, handle: views.at(-1)! };
+  return { el, socket, echoes, send, messages: () => update.mock.calls.at(-1)![0], handle: views.at(-1)! };
 }
+
+it("drops a scroll response that arrives after an older Hook resets the chat", async () => {
+  const c = chat(false);
+  c.socket.frame({ type: "backlog", reset: true, hasMore: true, startLine: 5, totalLines: 6, entries: [user(5, "Before")] });
+  fetchMock.mockImplementationOnce(async () => {
+    c.socket.frame({ type: "backlog", reset: true, startLine: 3, totalLines: 4, entries: [user(3, "Replacement")] });
+    return { ok: true, status: 200, text: async () => JSON.stringify({ type: "older", startLine: 1, totalLines: 6, entries: [user(1, "Removed")] }) };
+  });
+  void timeline.loadOlder();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetchMock.mock.calls.some(([url]) => url.includes("/v1/transcripts/history?"))).toBe(true);
+  expect(c.messages().map(message => message.text)).toEqual(["Replacement"]);
+});
 
 it("matches the Hook overview's numeric anchor to its transcript block", () => {
   const { overview, transcript } = JSON.parse(readFileSync(new URL(
@@ -432,4 +448,27 @@ describe("computer-scoped drafts", () => {
     expect(composer("book").find("pc-input")!.value).toBe("");
     expect(composer("mini").find("pc-input")!.value).toBe("saved draft");
   });
+});
+
+it.each([true, false])("rejects an older page from before a replacement backlog (reset=%s)", async reset => {
+  const c = chat(false);
+  c.socket.frame({ type: "backlog", startLine: 20, totalLines: 21, hasMore: true, entries: [user(20, "First window")] });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const cursors: string[] = [];
+  fetchMock.mockImplementation(async (url: string) => {
+    const before = new URL(url, "http://localhost").searchParams.get("beforeLine");
+    if (before) cursors.push(before);
+    if (before === "20") await held;
+    const line = Number(before) - 1;
+    return { ok: true, status: 200, text: async () => JSON.stringify({
+      type: "older", startLine: line, hasMore: true, entries: [user(line, "Previous")],
+    }) };
+  });
+  const older = timeline.loadOlder();
+  c.socket.frame({ type: "backlog", reset, startLine: 50, totalLines: 51, hasMore: true, entries: [user(50, "New window")] });
+  release();
+  await older;
+  await timeline.loadOlder();
+  expect(cursors).toEqual(["20", "50"]);
 });

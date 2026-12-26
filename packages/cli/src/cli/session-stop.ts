@@ -28,6 +28,7 @@ import {
   bootstrapPhrenDotEnv,
   appendFindingJournal,
 } from "./hooks-context.js";
+import { managesStoreGit } from "../init/setup.js";
 import { logger } from "../logger.js";
 import {
   runBestEffortGit,
@@ -51,7 +52,7 @@ import { readLastLines } from "../shared/tail-lines.js";
 import { resolveManagementCapabilities } from "../init/management-preset.js";
 import { aheadBehind, logSyncOutcome } from "../sync/outcome.js";
 import { storeAutoCommitBlocker } from "../sync/git-state.js";
-import { STAGED_DIFF } from "../sync/store-merge.js";
+import { stageStoreWrites, STAGED_DIFF } from "../sync/store-merge.js";
 import { storeCommitMessage } from "../machine-identity.js";
 import { hasUnmanagedJob } from "./claude-hook-payload.js";
 
@@ -344,18 +345,19 @@ export async function handleHookStop() {
   const gitOpLockPath = path.join(phrenPath, ".runtime", "git-op");
   await withFileLock(gitOpLockPath, async () => {
 
-  if (manifest?.installMode === "project-local") {
+  const localOnly = (detail: string, pushDetail = detail) => {
     updateRuntimeHealth(phrenPath, {
       lastStopAt: now,
-      lastAutoSave: { at: now, status: "saved-local", detail: "project-local mode writes files only" },
-      lastSync: {
-        lastPushAt: now,
-        lastPushStatus: "saved-local",
-        lastPushDetail: "project-local mode does not manage git sync",
-      },
+      lastAutoSave: { at: now, status: "saved-local", detail },
+      lastSync: { lastPushAt: now, lastPushStatus: "saved-local", lastPushDetail: pushDetail },
     });
     appendAuditLog(phrenPath, "hook_stop", "status=skipped-local");
-    return;
+  };
+  if (manifest?.installMode === "project-local") {
+    return localOnly("project-local mode writes files only", "project-local mode does not manage git sync");
+  }
+  if (manifest?.syncMode === "workspace-git" || (!manifest && !managesStoreGit(phrenPath))) {
+    return localOnly("Workspace or unverified store. Saved files only.");
   }
 
   // Under the manual preset lifecycle automations are off: never auto commit or
@@ -375,6 +377,7 @@ export async function handleHookStop() {
   }
 
   const gitRepo = ensureLocalGitRepo(phrenPath);
+  if (gitRepo.fileOnly) return localOnly(gitRepo.detail);
   if (!gitRepo.ok) {
     updateRuntimeHealth(phrenPath, {
       lastStopAt: now,
@@ -433,21 +436,14 @@ export async function handleHookStop() {
     return;
   }
 
-  // Stage all changes first, then unstage any sensitive files that slipped
-  // through. Using pathspec exclusions with `git add -A` can fail when
-  // excluded paths are also gitignored (git treats the pathspec as an error).
   // Staging during an unfinished merge would mark its conflicts resolved and
   // this commit would conclude it, markers and all.
   const busy = await storeAutoCommitBlocker(phrenPath);
-  let add = busy ? { ok: false, error: busy } : await runBestEffortGit(["add", "--sparse", "-A"], phrenPath);
+  let add = busy ? { ok: false, error: busy } : await stageStoreWrites(phrenPath, async (cwd, args) => {
+    const result = await runBestEffortGit(args, cwd);
+    return { ...result, output: result.output ?? "" };
+  });
   if (add.ok) {
-    // Belt-and-suspenders: unstage sensitive files that .gitignore should
-    // already block. Failures here are non-fatal (files may not exist).
-    // .config/auth-profiles.json is the legacy path for auth/profiles.ts's
-    // credential store (API keys, OpenAI Codex OAuth tokens) — it now lives
-    // in .runtime/ (never staged by `-A`, since that directory is
-    // gitignored), but this still protects a store from before that move.
-    await runBestEffortGit(["reset", "HEAD", "--", ".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"], phrenPath);
     const markers = await storeAutoCommitBlocker(phrenPath, () => runBestEffortGit(STAGED_DIFF, phrenPath));
     if (markers) add = { ok: false, error: markers };
   }
@@ -549,6 +545,10 @@ export async function handleBackgroundSync() {
 
   try {
     await withFileLock(runtimeFile(phrenPathLocal, "git-op"), async () => {
+      if (!managesStoreGit(phrenPathLocal)) {
+        appendAuditLog(phrenPathLocal, "background_sync", "Skipped Git sync. Saved files only.");
+        return;
+      }
       const previousSync = getRuntimeHealth(phrenPathLocal).lastSync;
       const record = async (
         autoSaveStatus: AutoSaveStatus,

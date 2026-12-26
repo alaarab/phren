@@ -1,9 +1,11 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { issueInTitle, type InboxItem, type OwnerInbox } from "./owner-inbox.js";
-import { BridgeError, type Json } from "./protocol.js";
+import { BridgeError, targetSchema, type Json, type Target } from "./protocol.js";
 
 /**
  * The suggested action on an owner-inbox row: one tap on the phone does it and
@@ -43,7 +45,9 @@ const RISKY = /\b(rm|rmdir|delete|drop|truncate|destroy|erase|format|wipe|purge|
 export type InboxActionState = "running" | "done" | "failed";
 /** What the last tap on a row did. `pid` is the Hook that ran it: a command still "running" for another Hook was cut off. */
 export const actedSchema = z.object({ tap: z.string().uuid(), state: z.enum(["running", "done", "failed"]), startedAt: z.string().datetime(),
-  result: z.string().max(2_000).optional(), pid: z.number().int().optional() });
+  result: z.string().max(2_000).optional(), pid: z.number().int().optional(),
+  deliveryId: z.string().optional(), target: targetSchema.optional(), ifUpdatedAt: z.string().datetime().optional(),
+  reservedBy: z.string().uuid().optional() });
 export type InboxActed = z.infer<typeof actedSchema>;
 
 /** Commands read as harmless: one of these, alone, with plain arguments. Everything else asks once more. */
@@ -101,40 +105,92 @@ export const inboxActSchema = z.object({ id: z.string().uuid(), ifUpdatedAt: z.s
 
 export interface InboxActionDeps {
   /** Types the owner's answer into the conversation, once per `deliveryId`; false when it has no pane here any more. */
-  reply: (session: string, text: string, deliveryId: string) => Promise<boolean>;
-  /** Allows what this row waits on, or throws 409 when it no longer does. */
+  reply: (session: string, text: string, deliveryId: string, target?: Target) => Promise<boolean | Json>;
+  replyTarget?: (session: string) => Promise<Target | undefined>;
+  delivery?: (id: string, target: Target, text: string) => Json | undefined;
+  /** Only an explicit approval-expired error confirms the wait has ended. */
   approve: (row: InboxItem) => Promise<void>;
   run?: (command: string, folder: string | undefined) => Promise<{ ok: boolean; output: string }>;
+}
+
+export const replyText = (row: InboxItem, text: string) => `Re: ${issueInTitle(row.title).title}\n${text}`;
+export function replyState(sent: Json | undefined): InboxActionState {
+  if (sent?.state === "failed" || sent?.unsubmitted) return "failed";
+  return sent?.state === "delivered" || sent?.delivered === true ? "done" : "running";
 }
 
 const RUN_MS = 10 * 60_000, OUTPUT = 2_000;
 /** The end of what a command printed, without terminal codes. */
 const tidy = (text: string) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[^\S\n]+\n/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim().slice(-OUTPUT);
 
+/** A positive result covers the original process group only. A descendant
+ * that started another session can outlive the group. */
+async function stopCommand(child: ChildProcess): Promise<boolean> {
+  const pid = child.pid;
+  if (!pid) return false;
+  if (process.platform === "win32") {
+    const root = process.env.SystemRoot || process.env.SYSTEMROOT || process.env.windir || "C:\\Windows";
+    const taskkill = path.win32.join(root, "System32", "taskkill.exe");
+    return new Promise(resolve => {
+      execFile(taskkill, ["/pid", String(pid), "/T", "/F"], { windowsHide: true, timeout: 2_000 }, error => resolve(!error));
+    });
+  }
+  const gone = (signal: NodeJS.Signals | 0) => {
+    try { process.kill(-pid, signal); return false; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  };
+  if (gone("SIGTERM")) return true;
+  await delay(400);
+  if (gone("SIGKILL")) return true;
+  for (let check = 0; check < 10; check++) {
+    await delay(50);
+    if (gone(0)) return true;
+  }
+  return false;
+}
+
 /** Runs a row's command as the owner would in a terminal: their login shell, their folder. */
 export async function runCommand(command: string, folder: string | undefined, timeoutMs = RUN_MS): Promise<{ ok: boolean; output: string }> {
   const cwd = folder ? folder.replace(/^~(?=\/|$)/, homedir()) : homedir();
   if (!(await stat(cwd).catch(() => undefined))?.isDirectory()) return { ok: false, output: `The folder ${folder} is not there.` };
   return new Promise(resolve => {
-    let output = "", settled = false;
+    let output = "", settled = false, stopping = false;
     const windows = process.platform === "win32";
-    const child = spawn(windows ? "cmd.exe" : process.env.SHELL || "/bin/sh", windows ? ["/d", "/s", "/c", command] : ["-lc", command],
-      { cwd, stdio: ["ignore", "pipe", "pipe"], detached: !windows, windowsHide: true });
+    const child = spawn(windows ? "cmd.exe" : process.env.SHELL || "/bin/sh", windows ? ["/d", "/s", "/c", `"${command}"`] : ["-lc", command],
+      // cmd.exe drops the outer quotes itself; Node would escape the ones inside.
+      { windowsVerbatimArguments: windows, cwd, stdio: ["ignore", "pipe", "pipe"], detached: !windows, windowsHide: true });
     const settle = (ok: boolean, note = "") => {
       if (settled) return;
       settled = true; clearTimeout(timer);
       resolve({ ok, output: tidy(`${output}${note && output && !output.endsWith("\n") ? "\n" : ""}${note}`) });
     };
-    const timer = setTimeout(() => {
-      // Its whole group: the shell's own children too.
-      try { if (!windows && child.pid) process.kill(-child.pid, "SIGTERM"); else child.kill(); } catch { /* already gone */ }
-      settle(false, `Stopped after ${Math.round(timeoutMs / 60_000)} minutes.`);
+    const timer = setTimeout(async () => {
+      stopping = true;
+      const stopped = await stopCommand(child).catch(() => false);
+      child.stdout.destroy(); child.stderr.destroy();
+      child.unref();
+      settle(false, stopped ? "Stopped after the time limit. Could not confirm that all child processes stopped."
+        : "Timed out. Could not confirm the command stopped.");
     }, timeoutMs);
     timer.unref();
     const take = (bytes: Buffer) => { output = (output + bytes.toString("utf8")).slice(-4 * OUTPUT); };
     child.stdout.on("data", take); child.stderr.on("data", take);
-    child.once("error", error => settle(false, error.message));
-    child.once("close", (code, signal) => settle(code === 0, code === 0 ? "" : signal ? `Ended by ${signal}.` : `Exit code ${code}.`));
+    child.once("error", error => { if (!stopping) settle(false, error.message); });
+    // A successful launch may intentionally leave a server running. Its
+    // inherited pipes can keep 'close' pending long after the shell exits.
+    child.once("exit", code => {
+      if (code !== 0 || stopping || windows || !child.pid) return;
+      try { process.kill(-child.pid, 0); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+        settle(true, "Could not check for background processes.");
+        return;
+      }
+      settle(true, "A process it started is still running.");
+    });
+    child.once("close", (code, signal) => {
+      if (!stopping) settle(code === 0, code === 0 ? "" : signal ? `Ended by ${signal}.` : `Exit code ${code}.`);
+    });
   });
 }
 
@@ -146,7 +202,10 @@ export class InboxActions {
   private readonly taps = new Map<string, Promise<InboxActResult>>();
   private readonly busy = new Set<string>();
   private readonly listeners = new Set<(rows: unknown[]) => void>();
-  constructor(private readonly inbox: OwnerInbox, private readonly deps: InboxActionDeps, private readonly quickMs = 2_000) {}
+  constructor(private readonly inbox: OwnerInbox, private readonly deps: InboxActionDeps, private readonly quickMs = 2_000) {
+    inbox.delivery = deps.delivery;
+    inbox.replySettled = (id, acted) => this.announce(id, acted);
+  }
 
   subscribe(listener: (rows: unknown[]) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   /** Rows a tap changed, for the overview stream. */
@@ -160,8 +219,9 @@ export class InboxActions {
     const result = this.perform(input);
     this.taps.set(input.tap, result);
     while (this.taps.size > KEEP_TAPS) this.taps.delete(this.taps.keys().next().value!);
-    // A refusal did nothing, so the same tap may be sent again.
-    result.catch(() => { if (this.taps.get(input.tap) === result) this.taps.delete(input.tap); });
+    // A running reply can settle between requests. A retry reads its durable receipt.
+    const forget = () => { if (this.taps.get(input.tap) === result) this.taps.delete(input.tap); };
+    void result.then(value => { if (value.state !== "done") forget(); }, forget);
     return result;
   }
 
@@ -182,28 +242,61 @@ export class InboxActions {
     const startedAt = new Date().toISOString();
     const finish = async (state: "done" | "failed", result?: string): Promise<InboxActResult> => {
       const done: InboxActed = { tap, state, startedAt, ...(result ? { result: result.slice(-OUTPUT) } : {}) };
-      await this.inbox.acted(row.id, done);
-      this.busy.delete(row.id); this.announce(row.id, done);
+      const recorded = await this.inbox.acted(row.id, done, ifUpdatedAt, action.kind === "run" || action.kind === "reply" ? tap : acted?.tap);
+      this.busy.delete(row.id);
+      if (recorded) this.announce(row.id, done);
       return { ok: true, state, ...(done.result ? { result: done.result } : {}) };
     };
     /** Nothing waits for this any more: the row goes and nothing was sent. */
     const gone = async () => {
-      await this.inbox.withdraw(row.id, "no longer waiting");
+      await this.inbox.withdraw(row.id, "no longer waiting", ifUpdatedAt);
       return new BridgeError(409, "The agent no longer waits for this. Nothing was sent.", { code: "no-longer-waiting" });
     };
     try {
       if (action.kind === "open") return await finish("done");
       if (action.kind === "approve") {
         try { await this.deps.approve(row); }
-        catch (error) { throw error instanceof BridgeError && error.status === 409 ? await gone() : error; }
+        catch (error) { throw error instanceof BridgeError && error.details?.code === "approval-expired" ? await gone() : error; }
         return await finish("done");
       }
+      if (action.kind === "reply" && !action.session) throw new BridgeError(409, "This answer needs a conversation.");
+      const target = action.kind === "reply" ? await this.deps.replyTarget?.(action.session!) : undefined;
+      if (action.kind === "reply" && this.deps.replyTarget && !target) throw await gone();
+      const deliveryId = `inbox-${tap}`;
+      const running: InboxActed = { tap, state: "running", startedAt, pid: process.pid,
+        ...(action.kind === "reply" ? { deliveryId, target, ifUpdatedAt, reservedBy: this.inbox.instance } : {}) };
+      if (!await this.inbox.acted(row.id, running, ifUpdatedAt, acted?.tap)) {
+        throw new BridgeError(409, "This inbox item changed. Refresh it and try again.");
+      }
+      this.announce(row.id, running);
       if (action.kind === "reply") {
-        if (!action.session || !await this.deps.reply(action.session, `Re: ${issueInTitle(row.title).title}\n${action.text}`, `inbox-${tap}`)) throw await gone();
-        return await finish("done");
+        const text = replyText(row, action.text);
+        let sent: boolean | Json;
+        try {
+          sent = await this.deps.reply(action.session!, text, deliveryId, target);
+        } catch (error) {
+          const known = target && this.deps.delivery?.(deliveryId, target, text);
+          if (!known) {
+            await finish("failed", "The answer could not be confirmed. Check the conversation.");
+            throw error;
+          }
+          sent = known;
+        }
+        if (!sent) throw await gone();
+        const state = sent === true ? "done" : replyState(sent);
+        if (state === "done") return await finish("done");
+        if (state === "failed") {
+          const reason = "The answer did not reach the agent. Try again.";
+          await finish("failed", reason);
+          throw new BridgeError(502, reason);
+        }
+        // The sender accepted the message. A missing tracker record after this
+        // point is uncertain, unlike an abandoned pre-send reservation.
+        delete running.reservedBy;
+        await this.inbox.acted(row.id, running, ifUpdatedAt, tap);
+        this.busy.delete(row.id);
+        return { ok: true, state };
       }
-      const running: InboxActed = { tap, state: "running", startedAt, pid: process.pid };
-      await this.inbox.acted(row.id, running); this.announce(row.id, running);
       const work = (this.deps.run ?? runCommand)(row.command!, action.folder).then(({ ok, output }) => finish(ok ? "done" : "failed", output),
         (error: unknown) => finish("failed", error instanceof Error ? error.message : "It could not be started."));
       // The answer waits a moment, so a quick command ends in one step; a longer one is followed on the row.

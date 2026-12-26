@@ -55,7 +55,7 @@ import type { AgentHooks } from "./agent-hooks.js";
 import { homeDir } from "../home-paths.js";
 import { resolveCodeStore, CodeRoutes } from "./code-routes.js";
 import type { WorkspaceContextUsage } from "./context.js";
-import { type DispatchService, dispatchPhase, dispatchProjectDirectory, dispatchStatus, originPaneSchema, recentDispatches, reconcileInterruptedDispatches } from "./dispatch.js";
+import { type DispatchService, dispatchPhase, dispatchProjectDirectory, dispatchStatus, originPaneSchema, recentDispatches, reconcileSettledDispatches } from "./dispatch.js";
 import { type DispatchReturns, hookWorkers } from "./dispatch-returns.js";
 import { remoteChildren } from "./dispatch-tree.js";
 import { briefArrival, briefId, briefRoot, launchesWithBrief, readLaunchBrief } from "./launch-brief.js";
@@ -76,7 +76,7 @@ import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
-import { availablePaneEvidence, childActivity, childFields, effectivePaneEvidence, overviewDialog } from "./session-evidence.js";
+import { availablePaneEvidence, childActivity, childFields, effectivePaneEvidence, overviewDialog, OVERVIEW_CODEX_RECOVERY_MS } from "./session-evidence.js";
 import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
 import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
 import { readTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
@@ -191,9 +191,6 @@ export interface RouteContext {
 /** How long the overview waits for per-tab git and transcript reads; the phone gives up at 20 s. */
 export const OVERVIEW_ENRICH_BUDGET_MS = 5_000;
 const OVERVIEW_CHILD_STOP_WAIT_MS = 100;
-// An overview can wait for a missed Stop beyond the stream budget. The
-// visible pane read alone can take 500 ms before the rollout is consulted.
-const OVERVIEW_CODEX_RECOVERY_MS = 1_500;
 
 type StatusRow = { workspace: unknown; tab: unknown; status: unknown };
 /** How long activity sampling may spend resolving background work before it
@@ -373,6 +370,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       const chat = chatStates.get(agents[0]);
       tab.browserWatch = chat?.browserWatch ?? "unknown";
       if (chat?.starting === true) tab.starting = true;
+      if (typeof chat?.identityError === "string") tab.identityError = chat.identityError;
       // After the identity probe above, which is what learns a pane's transcript.
       Object.assign(tab, paneAccountField(server, agents[0]));
       if (typeof chat?.sessionId === "string" && provider.safeParse(agents[0].agent).success) {
@@ -746,7 +744,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             { computer: info.computer, from: url.searchParams.get("from"), fromCore: url.searchParams.get("fromCore"), owner: ownerRequest(request, {}) }); break;
           case "/v1/conductor/integrator": result = { integrator: await readIntegrator() ?? null }; break;
           case "/v1/dispatch": {
-            await reconcileInterruptedDispatches();
+            await reconcileSettledDispatches();
             // A bounded list: the phone reads this on a timer for one line.
             // `id` names one receipt, wherever it sits in the ledger.
             const limit = z.coerce.number().int().min(1).max(1024).optional().parse(url.searchParams.get("limit") ?? undefined);
@@ -1357,8 +1355,10 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = await scheduler!.ingestEvent(data);
         } else if (url.pathname === "/v1/schedules/update" || url.pathname === "/v1/schedules/create") {
           if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can save a schedule.");
-          const save = url.pathname === "/v1/schedules/create" ? createScheduleRoute : updateScheduleRoute;
-          result = await save(scheduleStore, data, (project, schedule) => scheduler!.approveLocalEdit(project, schedule));
+          const approve = scheduler!.approveLocalEdit.bind(scheduler!);
+          result = url.pathname === "/v1/schedules/create"
+            ? await createScheduleRoute(scheduleStore, data, approve)
+            : await updateScheduleRoute(scheduleStore, data, approve, (project, schedule) => scheduler!.rememberOnce(project, schedule));
         } else if (url.pathname === "/v1/schedules/history") {
           const input = z.object({ project: z.string().min(1).max(200).optional(), id: z.string().regex(/^[a-f0-9]{8}$/).optional(),
             limit: z.number().int().min(1).max(500).optional() }).parse(data);

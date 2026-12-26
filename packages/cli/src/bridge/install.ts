@@ -3,9 +3,11 @@ declare const BROWSER_SHIM_SOURCE: string | undefined;
 import { activateModules as moduleSnapshot, type ModuleSnapshot } from "../modules/runtime.js";
 import { defaultPhrenPath } from "../shared.js";
 import { disabledHint } from "../modules/registry.js";
+import { tryFileLock } from "../governance/locks.js";
+import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { usageStatusLine } from "./usage.js";
-import { access, chmod, copyFile, mkdir, open, readFile, rename, symlink, unlink, lstat, stat, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, link, mkdir, open, readFile, readlink, realpath, rename, symlink, unlink, lstat, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { codexHome, claudeConfigDir } from "../home-paths.js";
 import { claudeHomes } from "./claude-accounts.js";
@@ -18,7 +20,7 @@ import { herdrRoot } from "./herdr.js";
 import { health } from "./transport.js";
 import { FAST_HOOK_SOURCE, fastHookPath } from "./hook-fast.js";
 import { FAST_STATUS_LINE_SOURCE, fastStatusLinePath } from "./status-line-fast.js";
-import { installAskpass, removeAskpass } from "./sudo.js";
+import { askpassPath, installAskpass, removeAskpass } from "./sudo.js";
 import { readStoredVoice, SPEECH_VOICE_ENV, writeSpeechVoice } from "./speech-voice.js";
 import { carryCodexHookTrust } from "./codex-hook-trust.js";
 import type { GatewayScope } from "./scoped-gateway.js";
@@ -182,7 +184,8 @@ async function activate(version: string) {
   const root = bridgeRoot();
   const next = path.join(root, `current-${process.pid}`);
   await symlink(path.join("versions", version), next);
-  await rename(next, path.join(root, "current"));
+  try { await rename(next, path.join(root, "current")); }
+  catch (error) { await missingFile(unlink(next)); throw error; }
 }
 
 /** The launchd domain for the LaunchAgent: the GUI session when someone is
@@ -223,7 +226,7 @@ async function startService(): Promise<string | undefined> {
     const uid = process.getuid!(), gui = await guiSession(uid), domain = launchDomain(uid, gui);
     // bootout returns before launchd finishes releasing the old job. A valid
     // immediate bootstrap can transiently fail with EIO during an update.
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0; attempt <= 5; attempt++) {
       try {
         await exec("launchctl", ["bootstrap", domain, launchAgentPlist()]);
         break;
@@ -281,9 +284,111 @@ async function serviceReady(version: string): Promise<boolean> {
   return false;
 }
 
+async function startAndVerify(version: string) {
+  const serviceLog = path.join(bridgeRoot(), "service.log");
+  let kickstartError = await startService();
+  let ready = await serviceReady(version);
+  if (!ready && process.platform === "darwin") {
+    // launchd may accept bootstrap but leave a throttled or old job behind.
+    // Reload the plist and give the new job a second bounded start window.
+    await stopService();
+    kickstartError = await startService();
+    ready = await serviceReady(version);
+  }
+  if (!ready) {
+    const uid = process.getuid!(), domain = process.platform === "darwin" ? launchDomain(uid, await guiSession(uid)) : undefined;
+    throw new Error(`The new Phren Hook ${version} did not become ready after ${domain ? "two launchd starts" : "starting the service"}.${kickstartError ? ` Last launchctl kickstart error: ${kickstartError}.` : ""} See ${serviceLog}. ` + (domain
+      ? `To start it by hand:\n  ${launchCommands(domain, launchAgentPlist()).join("\n  ")}`
+      : `Check systemctl --user status ${unit}.`));
+  }
+}
+
+async function withInstallLock(work: () => Promise<void>) {
+  const release = tryFileLock(path.join(bridgeRoot(), "installed.json"));
+  if (!release) throw new Error("A Hook installation change is already in progress.");
+  try { await work(); } finally { release(); }
+}
+
+const helperVersion = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/;
+
+/** The live link takes precedence over a missing, damaged or stale receipt. */
+async function currentVersion(root: string): Promise<string | undefined> {
+  const current = path.join(root, "current"), info = await missingFile(lstat(current));
+  if (!info) return undefined;
+  if (!info.isSymbolicLink()) throw new Error(`${info.isDirectory() ? "EISDIR: " : ""}Expected a Hook version link at ${current}.`);
+  const target = await realpath(current), version = path.basename(target);
+  const bundle = await lstat(path.join(target, "bridge-hook.mjs"));
+  if (path.dirname(target) !== await realpath(path.join(root, "versions")) || !helperVersion.test(version) || !bundle.isFile() || !bundle.size) {
+    throw new Error("Cannot identify the current Hook version.");
+  }
+  return version;
+}
+
+async function switchVersion(version: string, previous: string | undefined, edits: SettingsEdit[], options: {
+  noService?: boolean;
+  files?: string[];
+  prepare?: () => Promise<void>;
+  finish: () => Promise<void>;
+}) {
+  const current = path.join(bridgeRoot(), "current");
+  const saved: { file: string; backup?: string; keep?: boolean }[] = [];
+  let prepared = false, stopped = false, activated = false, editing = false;
+  try {
+    // These files are replaced by rename. A hard link preserves bytes and mode
+    // without requiring free space for another copy during recovery.
+    for (const file of [...(options.files ?? []), current]) {
+      const info = await missingFile(lstat(file));
+      if (!info) { saved.push({ file }); continue; }
+      const backup = file + `.restore-${randomUUID()}`;
+      if (file === current) await symlink(await readlink(file), backup);
+      else if (info.isFile()) await link(file, backup);
+      else throw new Error(`Cannot replace Hook file: ${file}`);
+      saved.push({ file, backup });
+    }
+    prepared = true;
+    await options.prepare?.();
+    if (!options.noService) {
+      stopped = true;
+      await stopService();
+    }
+    await activate(version);
+    activated = true;
+    if (!options.noService) await startAndVerify(version);
+    editing = true;
+    await applyAgentHooks(edits);
+    await options.finish();
+  } catch (error) {
+    if (!prepared) throw error;
+    const failures: string[] = [];
+    async function attempt(action: () => Promise<unknown>) {
+      try { await action(); } catch (failure) { failures.push(String(failure)); }
+    }
+    if (activated && stopped) await attempt(stopService);
+    for (const entry of saved) {
+      if (entry.file === current && !activated) continue;
+      if (!entry.backup) await attempt(() => missingFile(unlink(entry.file)));
+      else {
+        try { await rename(entry.backup, entry.file); }
+        catch (failure) {
+          entry.keep = true;
+          failures.push(`${failure} (backup: ${entry.backup})`);
+        }
+      }
+    }
+    if (stopped && previous) await attempt(() => startAndVerify(previous));
+    if (editing) for (const edit of edits) await attempt(() => restoreAgentEdit(edit));
+    if (failures.length) throw new Error(`${error}\nHook recovery failed: ${failures.join("\n")}`, { cause: error });
+    throw error;
+  } finally {
+    for (const { backup, keep } of saved) {
+      if (backup && !keep) await missingFile(unlink(backup)).catch(error => console.warn(`Could not remove ${backup}: ${error}`));
+    }
+  }
+}
+
 export async function install(version: string, noService = false, force = false): Promise<void> {
   if (!["darwin", "linux"].includes(process.platform)) throw new Error("Phren Hook supports macOS and Linux.");
-  if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version)) throw new Error("Invalid helper version.");
+  if (!helperVersion.test(version)) throw new Error("Invalid helper version.");
   const modules = moduleSnapshot(defaultPhrenPath(), undefined, true);
   if (!modules.has("hook")) throw new Error(disabledHint("hook"));
   // Check the service manager before staging a bundle or replacing any files.
@@ -293,78 +398,71 @@ export async function install(version: string, noService = false, force = false)
       throw new Error("Phren Hook needs a running systemd user manager. Check systemctl --user status or use phren bridge install --no-service to install without starting it.");
     }
   }
+  await withInstallLock(() => installLocked(version, noService, force, modules));
+}
+
+async function installLocked(version: string, noService: boolean, force: boolean, modules: ModuleSnapshot) {
   const root = bridgeRoot(), herdr = herdrRoot(), versions = path.join(root, "versions");
   await mkdir(versions, { recursive: true, mode: 0o700 }); await chmod(root, 0o700);
   const serviceLog = path.join(root, "service.log");
   const log = await open(serviceLog, "a", 0o600);
   try { await log.chmod(0o600); } finally { await log.close(); }
-  const hookEdits = await planAgentHooks(path.join(root, "current/bridge-hook.mjs"), false, modules);
+  const program = path.join(root, "current/bridge-hook.mjs");
+  const hookEdits = await planAgentHooks(program, false, modules);
   const own = fileURLToPath(import.meta.url);
   const bundle = own.endsWith("bridge-hook.mjs") ? own : path.join(path.dirname(own), "..", "bridge-hook.mjs");
   const destination = path.join(versions, version);
   await mkdir(destination, { recursive: true, mode: 0o700 });
   const installedBundle = path.join(destination, "bridge-hook.mjs");
-  const previousBundle = await missingFile(readFile(installedBundle));
-  const stagedBundle = installedBundle + `.phren-${process.pid}`;
-  await copyFile(bundle, stagedBundle); await rename(stagedBundle, installedBundle);
-  const shimDirectory = path.join(destination, "bridge/browser-shim");
-  await mkdir(shimDirectory, { recursive: true, mode: 0o700 });
-  await atomic(path.join(shimDirectory, "phren-playwright.cjs"), typeof BROWSER_SHIM_SOURCE !== "undefined" ? BROWSER_SHIM_SOURCE : await readFile(browserShimPath(), "utf8"), 0o600);
-  await atomic(fastHookPath(destination), FAST_HOOK_SOURCE);
-  await atomic(fastStatusLinePath(destination), FAST_STATUS_LINE_SOURCE);
-  const previous = await readFile(path.join(root, "installed.json"), "utf8").then(v => JSON.parse(v) as { version: string; previous?: string }).catch(() => null);
-  const gateway = await detectGateway();
-  await atomic(path.join(root, "dispatch"), gatewayScript(gateway, {
-    root, herdr, store: modules.store, profile: modules.profile, node: process.execPath,
-    bundle: path.join(root, "current/bridge-hook.mjs"), socket: socketPath(), timing: path.join(root, "gateway.json"),
-  }), 0o700);
-  await atomic(path.join(root, "enroll"), enrollScript({
-    root, herdr, store: modules.store, profile: modules.profile, node: process.execPath, bundle: path.join(root, "current/bridge-hook.mjs"),
-  }), 0o700);
-  await atomic(scopedGatewayPath(root), scopedGatewayScript({
-    root, herdr, store: modules.store, profile: modules.profile, node: process.execPath, bundle: path.join(root, "current/bridge-hook.mjs"),
-  }), 0o700);
-  await installAskpass(process.execPath, path.join(root, "current/bridge-hook.mjs"));
-  const environmentPath = [path.dirname(process.execPath), path.join(homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin"].join(":");
-  const program = path.join(root, "current/bridge-hook.mjs");
-  if (!noService) {
-    if (process.platform === "darwin") {
-      const folder = path.join(homedir(), "Library/LaunchAgents"); await mkdir(folder, { recursive: true });
-      const plist = path.join(folder, `${label}.plist`);
-      const extra = await extraLaunchAgentEnvironment(plist);
-      // The talk-mode voice used to live only here; it moves to the Hook's own setting.
-      if (extra[SPEECH_VOICE_ENV] && !(await readStoredVoice())) await writeSpeechVoice(extra[SPEECH_VOICE_ENV]).catch(() => {});
-      await atomic(plist, launchAgentXml({ label, node: process.execPath, program, path: environmentPath, root, herdr, store: modules.store, profile: modules.profile }, extra));
-    } else {
-      const folder = path.join(homedir(), ".config/systemd/user"); await mkdir(folder, { recursive: true });
-      await atomic(path.join(folder, unit), `[Unit]\nDescription=Phren Hook\n[Service]\nExecStart=${systemdQuote(process.execPath)} ${systemdQuote(program)} serve\nNice=-5\nEnvironment=${systemdQuote("PATH=" + environmentPath)} ${systemdQuote("PHREN_BRIDGE_HOME=" + root)} ${systemdQuote("PHREN_HERDR_HOME=" + herdr)} ${systemdQuote("PHREN_PATH=" + modules.store)} ${systemdQuote("PHREN_PROFILE=" + modules.profile)}\nRestart=always\nRestartSec=3\nUMask=0077\n[Install]\nWantedBy=default.target\n`);
-    }
-    if (!force) await waitForCodexWorkers();
-    await stopService();
+  const previous = await currentVersion(root);
+  const receipt = await missingFile(readFile(path.join(root, "installed.json"), "utf8"));
+  if (!previous && receipt !== undefined) throw new Error("Cannot identify the current Hook version.");
+  let priorVersion: string | undefined;
+  if (previous === version && receipt) {
+    try {
+      const parsed = object(JSON.parse(receipt));
+      if (parsed.version === version && typeof parsed.previous === "string" && helperVersion.test(parsed.previous)) priorVersion = parsed.previous;
+    } catch { /* A damaged receipt has no reliable rollback history. */ }
   }
-  await activate(version);
-  try {
+  const gateway = await detectGateway();
+  const shimDirectory = path.join(destination, "bridge/browser-shim");
+  const shim = path.join(shimDirectory, "phren-playwright.cjs");
+  const serviceFile = process.platform === "darwin" ? launchAgentPlist() : path.join(homedir(), ".config/systemd/user", unit);
+  if (!noService && !force) await waitForCodexWorkers();
+  const files = [
+    path.join(root, "dispatch"), path.join(root, "enroll"), scopedGatewayPath(root), askpassPath(), path.join(root, "installed.json"),
+    ...(noService ? [] : [serviceFile]),
+    ...(previous === version ? [installedBundle, shim, fastHookPath(destination), fastStatusLinePath(destination)] : []),
+  ];
+  async function prepare() {
+    const stagedBundle = installedBundle + `.phren-${process.pid}`;
+    await copyFile(bundle, stagedBundle); await rename(stagedBundle, installedBundle);
+    await mkdir(shimDirectory, { recursive: true, mode: 0o700 });
+    await atomic(shim, typeof BROWSER_SHIM_SOURCE !== "undefined" ? BROWSER_SHIM_SOURCE : await readFile(browserShimPath(), "utf8"), 0o600);
+    await atomic(fastHookPath(destination), FAST_HOOK_SOURCE);
+    await atomic(fastStatusLinePath(destination), FAST_STATUS_LINE_SOURCE);
+    const environment = { root, herdr, store: modules.store, profile: modules.profile, node: process.execPath, bundle: program };
+    await atomic(path.join(root, "dispatch"), gatewayScript(gateway, {
+      ...environment, socket: socketPath(), timing: path.join(root, "gateway.json"),
+    }), 0o700);
+    await atomic(path.join(root, "enroll"), enrollScript(environment), 0o700);
+    await atomic(scopedGatewayPath(root), scopedGatewayScript(environment), 0o700);
+    await installAskpass(process.execPath, program);
+    const environmentPath = [path.dirname(process.execPath), path.join(homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin"].join(":");
     if (!noService) {
-      let kickstartError = await startService();
-      let ready = await serviceReady(version);
-      if (!ready && process.platform === "darwin") {
-        // launchd may accept bootstrap but leave a throttled or old job behind.
-        // Reload the plist and give the new job a second bounded start window.
-        await stopService();
-        kickstartError = await startService();
-        ready = await serviceReady(version);
-      }
-      if (!ready) {
-        const uid = process.getuid!(), domain = process.platform === "darwin" ? launchDomain(uid, await guiSession(uid)) : undefined;
-        throw new Error(`The new Phren Hook ${version} did not become ready after ${domain ? "two launchd starts" : "starting the service"}.${kickstartError ? ` Last launchctl kickstart error: ${kickstartError}.` : ""} See ${serviceLog}. ` + (domain
-          ? `To start it by hand:\n  ${launchCommands(domain, launchAgentPlist()).join("\n  ")}`
-          : `Check systemctl --user status ${unit}.`));
+      await mkdir(path.dirname(serviceFile), { recursive: true });
+      if (process.platform === "darwin") {
+        const extra = await extraLaunchAgentEnvironment(serviceFile);
+        // The talk-mode voice used to live only here; it moves to the Hook's own setting.
+        if (extra[SPEECH_VOICE_ENV] && !(await readStoredVoice())) await writeSpeechVoice(extra[SPEECH_VOICE_ENV]).catch(() => {});
+        await atomic(serviceFile, launchAgentXml({ label, node: process.execPath, program, path: environmentPath, root, herdr, store: modules.store, profile: modules.profile }, extra));
+      } else {
+        await atomic(serviceFile, `[Unit]\nDescription=Phren Hook\n[Service]\nExecStart=${systemdQuote(process.execPath)} ${systemdQuote(program)} serve\nNice=-5\nEnvironment=${systemdQuote("PATH=" + environmentPath)} ${systemdQuote("PHREN_BRIDGE_HOME=" + root)} ${systemdQuote("PHREN_HERDR_HOME=" + herdr)} ${systemdQuote("PHREN_PATH=" + modules.store)} ${systemdQuote("PHREN_PROFILE=" + modules.profile)}\nRestart=always\nRestartSec=3\nUMask=0077\n[Install]\nWantedBy=default.target\n`);
       }
     }
-    await applyAgentHooks(hookEdits);
-    const synced = await syncAccountMcpServers().catch(() => []);
-    if (synced.length) console.log(`Claude accounts: refreshed MCP servers in ${synced.join(", ")}.`);
-    if (await applyOpencodePlugin()) {
+  }
+  async function finish() {
+    if (await applyOpencodePlugin(false, hookEdits)) {
       console.log("opencode chat: restart any opencode session started before now so it loads the transcript plugin.");
     }
     // phren-agent calls the installed bundle itself, so it has no settings to edit.
@@ -382,31 +480,72 @@ export async function install(version: string, noService = false, force = false)
       }
       console.log(`Updated ${after.changed} Phren iPhone key(s); other keys were preserved.`);
     }
-    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, previous: previous?.version === version ? previous.previous : previous?.version, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
+    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, previous: previous === version ? priorVersion : previous, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
     // Last, so a failed install restores hooks.json without leaving trust for entries it no longer has.
     await carryCodexHookTrust(program, codexHooksBefore(hookEdits));
     console.log("Agent hooks installed. In Codex, review the new Phren entries in /hooks. Existing agents may need to resume before new hooks load.");
     console.log(`SSH gateway: ${gateway}${gateway === "node" ? " (no socat or nc -U found)" : ""}.`);
     console.log(`Phren Hook ${version} installed${noService ? " (service not started)" : " and running"}. Run phren bridge doctor.`);
-  } catch (error) {
-    await restoreAgentHooks(hookEdits);
-    if (!noService) await stopService();
-    if (previous?.version) {
-      if (previous.version === version && previousBundle) {
-        await writeFile(stagedBundle, previousBundle); await rename(stagedBundle, installedBundle);
-      }
-      await activate(previous.version);
-      if (!noService) await startService();
-    }
-    throw error;
   }
+  await switchVersion(version, previous, hookEdits, { noService, prepare, files, finish });
+  // Refresh other accounts only after the installation has succeeded.
+  const synced = await syncAccountMcpServers().catch(() => []);
+  if (synced.length) console.log(`Claude accounts: refreshed MCP servers in ${synced.join(", ")}.`);
   await pruneHookVersions();
 }
 
+async function removeService() {
+  if (process.platform === "darwin") {
+    const launchctl = async (command: "bootout" | "print", job: string) => {
+      try { await exec("launchctl", [command, job], { timeout: 5000 }); return true; }
+      catch (error) {
+        const stderr = String((error as { stderr?: string }).stderr ?? "");
+        if (/Could not find (?:specified )?(service|domain)|Boot-out failed: 3: No such process/i.test(stderr)) return false;
+        throw error;
+      }
+    };
+    for (const gui of [true, false]) {
+      const job = `${launchDomain(process.getuid!(), gui)}/${label}`;
+      if (!await launchctl("print", job)) continue;
+      await launchctl("bootout", job);
+      // launchd can return before the job disappears from the domain.
+      for (let attempt = 0; attempt < 10; attempt++) {
+        if (!await launchctl("print", job)) break;
+        if (attempt === 9) throw new Error(`Timed out stopping the Phren Hook. ${job} is still loaded.`);
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+    await missingFile(unlink(launchAgentPlist()));
+    return;
+  }
+  const systemctl = (...args: string[]) => exec("systemctl", ["--user", ...args], { timeout: 30_000 });
+  let absent = false;
+  try { await systemctl("stop", unit); }
+  catch (error) {
+    if (!/Unit phren-hook\.service (?:not loaded|not found|does not exist)/i.test(String((error as { stderr?: string }).stderr))) throw error;
+    absent = true;
+  }
+  const status = await systemctl("show", "--property=LoadState", "--property=ActiveState", unit)
+    .then(result => result.stdout, error => {
+      if (error.code === 4 && /^LoadState=not-found$/m.test(error.stdout)) return String(error.stdout);
+      throw error;
+    });
+  const missing = /^LoadState=not-found$/m.test(status);
+  if (!/^ActiveState=inactive$/m.test(status) || (absent && !missing)) {
+    throw new Error("Could not confirm that the Phren Hook is inactive.");
+  }
+  const file = path.join(homedir(), ".config/systemd/user", unit);
+  if (!missing || await missingFile(lstat(file))) await systemctl("disable", unit);
+  await missingFile(unlink(file));
+  await systemctl("daemon-reload");
+}
+
 export async function uninstall() {
-  await stopService();
-  if (process.platform === "darwin") await unlink(launchAgentPlist()).catch(() => {});
-  else { await exec("systemctl", ["--user", "disable", unit]).catch(() => {}); await unlink(path.join(homedir(), ".config/systemd/user", unit)).catch(() => {}); await exec("systemctl", ["--user", "daemon-reload"]).catch(() => {}); }
+  await withInstallLock(uninstallLocked);
+}
+
+async function uninstallLocked() {
+  await removeService();
   await applyAgentHooks(await planAgentHooks(path.join(bridgeRoot(), "current/bridge-hook.mjs"), true));
   await applyOpencodePlugin(true);
   await removeAskpass();
@@ -414,7 +553,7 @@ export async function uninstall() {
   console.log("Phren Hook stopped and its background service removed. Remove phren-iphone, phren-android, phren-computer, phren-gitboy, phren-gitboy-write and phren-gitboy-ci keys from authorized_keys to revoke device access. Local data remains in " + bridgeRoot());
 }
 
-interface SettingsEdit { file: string; before?: string; after: string }
+interface SettingsEdit { file: string; before?: string; after: string; mode?: number }
 
 async function missingFile<T>(operation: Promise<T>): Promise<T | undefined> {
   try { return await operation; } catch (error) {
@@ -423,11 +562,10 @@ async function missingFile<T>(operation: Promise<T>): Promise<T | undefined> {
   }
 }
 
-/** Whether the version `current/` points at ships the Claude forwarder; one
- * from before it does not, and its Claude callbacks run the bundle. */
-const currentHasFastHook = (root: string) => access(fastHookPath(path.join(root, "current"))).then(() => true, () => false);
+/** Versions from before the Claude forwarder run callbacks through the bundle. */
+const hasFastHook = (root: string) => access(fastHookPath(root)).then(() => true, () => false);
 /** Whether that version ships the status line forwarder; before it, the status line runs the bundle. */
-const currentHasFastStatusLine = (root: string) => access(fastStatusLinePath(path.join(root, "current"))).then(() => true, () => false);
+const hasFastStatusLine = (root: string) => access(fastStatusLinePath(root)).then(() => true, () => false);
 
 export async function planAgentHooks(program: string, remove = false, modules?: ModuleSnapshot, fastClaude = true, fastStatusLine = fastClaude): Promise<SettingsEdit[]> {
   const edits: SettingsEdit[] = [];
@@ -518,7 +656,7 @@ async function opencodePluginSource(): Promise<string | undefined> {
   }
   return undefined;
 }
-async function applyOpencodePlugin(remove = false): Promise<boolean> {
+async function applyOpencodePlugin(remove = false, edits?: SettingsEdit[]): Promise<boolean> {
   const dir = opencodePluginsDir(), file = path.join(dir, "phren-transcript.js");
   const source = await opencodePluginSource();
   const existing = await missingFile(readFile(file, "utf8"));
@@ -529,7 +667,10 @@ async function applyOpencodePlugin(remove = false): Promise<boolean> {
   if (source === undefined || !opencodePluginNeedsWrite(existing, source)) return false;
   if (!(await lstat(path.dirname(dir)).catch(() => null))?.isDirectory()) return false;
   await mkdir(dir, { recursive: true });
+  const mode = existing === undefined ? undefined : (await lstat(file)).mode & 0o777;
+  if (await missingFile(readFile(file, "utf8")) !== existing) throw new Error("OpenCode plugin changed during installation.");
   await atomic(file, source, 0o644);
+  edits?.push({ file, before: existing, after: source, mode });
   return true;
 }
 
@@ -545,31 +686,37 @@ async function applyAgentHooks(edits: SettingsEdit[]) {
 /** Codex's hooks.json as it stood before `edits` rewrote it, when they did. */
 const codexHooksBefore = (edits: SettingsEdit[]) => edits.find(edit => edit.file === path.join(codexHome(), "hooks.json"))?.before;
 
-async function restoreAgentHooks(edits: SettingsEdit[]) {
-  for (const { file, before, after } of edits) {
-    // A concurrent user edit always wins over rollback.
-    if (await missingFile(readFile(file, "utf8")) !== after) continue;
-    if (before === undefined) await unlink(file); else await atomic(file, before);
-  }
+async function restoreAgentEdit({ file, before, after, mode }: SettingsEdit) {
+  // A concurrent user edit always wins over rollback.
+  if (await missingFile(readFile(file, "utf8")) !== after) return;
+  if (before === undefined) await unlink(file); else await atomic(file, before, mode);
 }
 
 export async function rollback() {
+  await withInstallLock(rollbackLocked);
+}
+
+async function rollbackLocked() {
   const installed = await missingFile(readFile(path.join(bridgeRoot(), "installed.json"), "utf8"));
   if (installed === undefined) throw new Error("No Phren Hook installation to roll back. Run phren bridge install first.");
   const config = JSON.parse(installed) as { version: string; previous?: string; store?: string };
-  if (!config.previous || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(config.previous)) throw new Error("No previous helper version is available.");
+  if (!config.previous || !helperVersion.test(config.previous)) throw new Error("No previous helper version is available.");
   // Looked for while the running Hook still serves: a rollback to a version that is gone would leave none.
   const bundle = path.join(bridgeRoot(), "versions", config.previous, "bridge-hook.mjs");
   if (!await stat(bundle).then(info => info.isFile() && info.size > 0, () => false)) throw new Error(`Phren Hook ${config.previous} is no longer on this computer; the running version was left as it is.`);
-  await stopService(); await activate(config.previous); await startService();
-  // The version now in `current/` decides whether Claude's callbacks run its
-  // forwarder or, from before the forwarder, its bundle.
-  const root = bridgeRoot();
-  const program = path.join(root, "current/bridge-hook.mjs");
-  const edits = await planAgentHooks(program, false, moduleSnapshot(defaultPhrenPath(), undefined, true), await currentHasFastHook(root), await currentHasFastStatusLine(root));
-  await applyAgentHooks(edits);
-  await carryCodexHookTrust(program, codexHooksBefore(edits));
-  await atomic(path.join(bridgeRoot(), "installed.json"), JSON.stringify({ version: config.previous, previous: config.version, ...(config.store ? { store: config.store } : {}) }) + "\n");
+  const current = await currentVersion(bridgeRoot());
+  if (!current || current !== config.version) throw new Error("The Hook receipt does not match the current version.");
+  // Plan against the target before stopping the working service. Older versions
+  // run Claude callbacks through the bundle instead of a forwarder.
+  const target = path.dirname(bundle);
+  const program = path.join(bridgeRoot(), "current/bridge-hook.mjs");
+  const edits = await planAgentHooks(program, false, moduleSnapshot(config.store ?? defaultPhrenPath(), undefined, true), await hasFastHook(target), await hasFastStatusLine(target));
+  await switchVersion(config.previous, config.version, edits, {
+    async finish() {
+      await atomic(path.join(bridgeRoot(), "installed.json"), JSON.stringify({ ...config, version: config.previous, previous: config.version }) + "\n");
+      await carryCodexHookTrust(program, codexHooksBefore(edits));
+    },
+  });
 }
 
 export async function reconcileModuleHooks(store: string, profile?: string): Promise<void> {
@@ -584,7 +731,7 @@ export async function reconcileModuleHooks(store: string, profile?: string): Pro
   const served = (() => { try { return object(JSON.parse(installed)).store; } catch { return undefined; } })();
   if (typeof served === "string" && path.resolve(served) !== path.resolve(store)) return;
   const program = path.join(root, "current/bridge-hook.mjs");
-  const edits = await planAgentHooks(program, false, modules, await currentHasFastHook(root), await currentHasFastStatusLine(root));
+  const edits = await planAgentHooks(program, false, modules, await hasFastHook(path.dirname(program)), await hasFastStatusLine(path.dirname(program)));
   await applyAgentHooks(edits);
   await carryCodexHookTrust(program, codexHooksBefore(edits));
   await applyOpencodePlugin(!modules.has("hook"));
