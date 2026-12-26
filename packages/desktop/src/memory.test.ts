@@ -178,12 +178,12 @@ describe("remote mirror", () => {
   });
 
   it("checks the reference behind an archive duplicate before dropping the source", async () => {
-    const ref = "proj-a/reference/guide.md";
+    const ref = "proj-a/reference/topics/general.md";
     const findings = "# Findings\n\n## 2020-01-01\n\n- The oldest bullet is still active\n";
     const store = fakeStore({ "proj-a/FINDINGS.md": findings, [ref]: "# Guide\n" });
     const svc = service(store);
     await svc.projects(B);
-    await writeFile(path.join(dir, "cache", safeFolderName(B.name), ref), findings);
+    await writeFile(path.join(dir, "cache", safeFolderName(B.name), ref), findings.replace("## 2020-01-01", "## Archived 2020-02-01"));
     vi.stubEnv("PHREN_FINDINGS_CAP", "1");
     try {
       await expect(svc.addFinding(B, { project: "proj-a", text: "Cache refreshes use the latest snapshot" })).rejects.toMatchObject({ status: 409 });
@@ -192,12 +192,12 @@ describe("remote mirror", () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
-  it.each(["FINDINGS.md", "reference/guide.md"])("checks an apparent match in %s before dequeuing the only copy", async file => {
+  it.each([["FINDINGS.md", "2026-10-10"], ["reference/topics/general.md", "Archived 2026-10-10"]])("checks an apparent match in %s before dequeuing the only copy", async (file, heading) => {
     const match = "proj-a/" + file;
     const store = fakeStore({ "proj-a/review.md": REVIEW_TEXT, [match]: "# Empty\n" });
     const svc = service(store);
     await svc.review(B, "proj-a");
-    await writeFile(path.join(dir, "cache", safeFolderName(B.name), match), "# Findings\n\n## 2026-10-10\n\n- pending item\n");
+    await writeFile(path.join(dir, "cache", safeFolderName(B.name), match), `# Findings\n\n## ${heading}\n\n- pending item\n`);
     await expect(svc.reviewAction(B, { project: "proj-a", action: "approve", line: "- pending item" })).rejects.toMatchObject({ status: 409 });
     expect(store.posts).toEqual([]);
     expect((await svc.review(B, "proj-a")).items).toHaveLength(1);
