@@ -109,7 +109,7 @@ export function openDiffDoc(el, opts, env) {
   let pendingLine = opts.line != null ? opts.line : null;
   const subs = [];
   const ledger = createLedger();
-  const notes = noteDraft(computer,target);
+  let notes = noteDraft(computer,target,opts.worktree);
   let item = null, diffTruncated = false, loading = false, reload = false, readFailed = false, stale = false;
   const checkout = () => (store.merged?.computers?.find(c => c.computer === computer)?.overview?.phren?.computer?.id || computer) + '\x01' + (repository || opts.worktree || JSON.stringify(target));
 
@@ -124,7 +124,7 @@ export function openDiffDoc(el, opts, env) {
   el.appendChild(root);
   const tray = node('div'); root.appendChild(tray);
   const drawNotes = () => tray.replaceChildren(notesTray(notes));
-  const stopNotes = notes.subscribe(drawNotes); drawNotes();
+  let stopNotes = notes.subscribe(drawNotes); drawNotes();
 
   function showBanner(kind, text) {
     banner.className = "ed-banner " + kind;
@@ -294,6 +294,14 @@ export function openDiffDoc(el, opts, env) {
     sections = (file && file.sections) || [];
     fileStatus = (file && file.status) || "";
     repository = res.repository || res.root || repository;
+    if (disposed) return;
+    const next = noteDraft(computer, target, opts.worktree, repository);
+    if (next !== notes) {
+      stopNotes();
+      notes = next;
+      stopNotes = notes.subscribe(drawNotes);
+      drawNotes();
+    }
   }
 
   async function sides() {

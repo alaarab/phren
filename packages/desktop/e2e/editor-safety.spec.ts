@@ -225,3 +225,103 @@ test("opening a reference keeps that model alive when its referring tab closes",
     return [w.model("two").getValue(), w.m.editor.getModels().length, ...w.module.counts()];
   })).toEqual(["opened", 1, 1, 1]);
 });
+
+for (const action of ["close", "quit"]) {
+  test(action + " waits for an in-flight save and protects an undo to the original text", async ({ page }) => {
+    await open(page, "one");
+    await edit(page, "one", "submitted");
+    await page.evaluate(() => {
+      const w = window as any;
+      const fetch = window.fetch;
+      window.fetch = (...args) => {
+        if (!String(args[0]).includes("files/write")) return fetch(...args);
+        window.fetch = fetch;
+        return new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error("Write timed out")), 5000);
+          w.finishWrite = () => { clearTimeout(timer); resolve(fetch(...args)); };
+        });
+      };
+      w.writing = w.docs.one.save();
+      w.model("one").setValue("first");
+    });
+    expect(await page.evaluate(action => {
+      const w = window as any;
+      w.result = action === "close" ? w.docs.one.tryClose() : w.beforeQuit();
+      return w.docs.one.isDirty();
+    }, action)).toBe(true);
+    await expect(page.locator(".ed-close-ask.open")).toHaveCount(0);
+    await page.evaluate(() => { const w = window as any; w.finishWrite(); return w.writing; });
+    const ask = page.locator(".ed-close-ask.open");
+    await expect(ask).toBeVisible();
+    await ask.getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => files.get("sample.txt")?.text).toBe("first");
+    if (action === "quit") expect(await page.evaluate(() => (window as any).result)).toBe(true);
+  });
+}
+
+test("overwrite requires a new decision when the conflicting file is replaced", async ({ page }) => {
+  await open(page, "one");
+  await edit(page, "one", "mine");
+  files.set("sample.txt", { text: "external", version: "v2" });
+  await save(page, "one");
+  const overwrite = page.locator("#one").getByRole("button", { name: "Overwrite" });
+  await expect(overwrite).toBeVisible();
+  files.set("sample.txt", { text: "replacement", version: "v3" });
+  await overwrite.click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(writes[1]?.version).toBe("v2");
+  expect(files.get("sample.txt")?.text).toBe("replacement");
+  await expect(page.locator("#one .ed-banner")).toContainText("changed again");
+  await overwrite.click();
+  await expect.poll(() => files.get("sample.txt")?.text).toBe("mine");
+  expect(writes[2]?.version).toBe("v3");
+});
+
+test("quit saves through the active live session sharing the model", async ({ page }) => {
+  await remote(page);
+  await open(page, "one");
+  await open(page, "two");
+  await page.evaluate(async () => {
+    const { store } = await import("/shell/store.js" as string);
+    store.find = (_: string, id: string) => id === "two" ? { child: { id, target: { session: id } } } : null;
+    (window as any).docs.two.show();
+  });
+  await page.route(/files\/write$/, route => route.request().postDataJSON().target.session === "one"
+    ? route.fulfill({ status: 404, json: { error: "Session ended" } }) : route.fallback());
+  await edit(page, "two", "from two");
+  await page.evaluate(() => { const w = window as any; w.result = w.beforeQuit(); });
+  await page.locator(".ed-close-ask.open .ed-save").click();
+  expect(await page.evaluate(() => (window as any).result)).toBe(true);
+  expect(files.get("sample.txt")?.text).toBe("from two");
+});
+
+test("a hidden file's save failure is visible in the quit dialog", async ({ page }) => {
+  await open(page, "one");
+  await edit(page, "one", "unsaved");
+  await page.locator("#one").evaluate(el => { el.style.display = "none"; });
+  await page.route(/files\/write$/, route => route.fulfill({ status: 404, json: { error: "Session ended" } }));
+  await page.evaluate(() => { const w = window as any; w.result = w.beforeQuit(); });
+  await page.locator(".ed-close-ask.open .ed-save").click();
+  expect(await page.evaluate(() => (window as any).result)).toBe(false);
+  await expect(page.getByRole("dialog")).toContainText("sample.txt");
+  await expect(page.getByRole("dialog")).toContainText("Session ended");
+});
+
+test("a worktree suffix in a filename stays distinct on open and layout restore", async ({ page }) => {
+  files.set("report#wt1", { text: "main", version: "main" });
+  files.set("report", { text: "worker", version: "worker" });
+  await page.locator('.section-pill[data-section="agents"]').click();
+  await page.locator(".sb-row", { hasText: "Fix login" }).click();
+  await page.evaluate(async () => {
+    const { store } = await import("/shell/store.js" as string);
+    const { sectionHandle } = await import("/shell/sections.js" as string);
+    const { computer, child } = store.sessions().find((row: any) => row.child.target?.session === "sess-fix-login");
+    const agents = sectionHandle("agents");
+    agents.openFileFor(computer, child, "report#wt1");
+    agents.openFileFor(computer, child, "report", { worktree: "wt1" });
+  });
+  const titles = page.locator(".doc-tab-file .doc-tab-title");
+  await expect(titles).toHaveText(["report#wt1", "report"]);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(titles).toHaveText(["report#wt1", "report"]);
+});

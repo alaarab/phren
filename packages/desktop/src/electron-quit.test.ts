@@ -9,7 +9,7 @@ const child = Object.assign(new EventEmitter(), {
 const win = Object.assign(new EventEmitter(), {
   webContents: Object.assign(new EventEmitter(), { send: vi.fn(), setWindowOpenHandler() {} }),
   loadURL: vi.fn(), isDestroyed: () => false, isMinimized: () => false,
-  show() {}, focus() {}, restore() {}, destroy: vi.fn(),
+  show() {}, focus() {}, restore() {}, destroy: vi.fn(), setEnabled: vi.fn(),
 });
 const app = Object.assign(new EventEmitter(), {
   requestSingleInstanceLock: () => true, isPackaged: true, getPath: () => ".", getVersion: () => "1",
@@ -20,6 +20,7 @@ const event = () => ({ sender: win.webContents, preventDefault: vi.fn() });
 const requests = () => win.webContents.send.mock.calls.filter(([name]) => name === "phren:quit-request");
 const reply = (answer: boolean | "pending") => ipc.emit("phren:quit-reply", event(), requests().at(-1)?.[1], answer);
 const install = vi.fn();
+const buildMenu = vi.fn();
 
 beforeEach(async () => {
   vi.resetModules();
@@ -29,7 +30,7 @@ beforeEach(async () => {
   vi.doMock("electron", () => ({
     app, dialog, ipcMain: Object.assign(ipc, { handle() {} }),
     BrowserWindow: class { constructor() { return win; } },
-    Menu: { buildFromTemplate() {}, setApplicationMenu() {} },
+    Menu: { buildFromTemplate: buildMenu, setApplicationMenu() {} },
     screen: { getAllDisplays: () => [] },
     session: { defaultSession: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } },
     shell: {}, globalShortcut: {}, nativeImage: {}, Notification: class {}, Tray: class {},
@@ -66,6 +67,8 @@ it("keeps the daemon alive through cancellation and coalesces quit with close", 
   expect(requests()).toHaveLength(2);
   reply(true);
   expect(app.quit).toHaveBeenCalledOnce();
+  expect(child.kill).not.toHaveBeenCalled();
+  win.emit("closed");
   expect(child.kill).toHaveBeenCalledWith("SIGTERM");
 });
 
@@ -120,4 +123,51 @@ it("reports a daemon exit without navigating away from unsaved documents", () =>
   expect(requests()).toHaveLength(1);
   reply(false);
   expect(app.quit).not.toHaveBeenCalled();
+});
+
+it("locks the window only while the approved restart is pending and guards the next quit on failure", () => {
+  ipc.emit("phren:update-action", event(), "restart");
+  reply(true);
+  expect(win.setEnabled).toHaveBeenCalledWith(false);
+  install.mock.calls[0]![0](new Error("Read-only directory"));
+  expect(win.setEnabled).toHaveBeenLastCalledWith(true);
+  expect(child.kill).not.toHaveBeenCalled();
+  app.emit("before-quit", event());
+  expect(requests()).toHaveLength(2);
+  reply(false);
+  expect(app.quit).not.toHaveBeenCalled();
+});
+
+it("restores the guard when an installer never starts closing the window", () => {
+  ipc.emit("phren:update-action", event(), "restart");
+  reply(true);
+  vi.advanceTimersByTime(31_000);
+  expect(win.setEnabled).toHaveBeenLastCalledWith(true);
+  win.emit("close", event());
+  expect(requests()).toHaveLength(2);
+});
+
+it("keeps zoom and fullscreen without exposing Electron's reload accelerators", () => {
+  const menu = buildMenu.mock.calls[0]![0];
+  const view = menu.find((item: { label?: string }) => item.label === "View");
+  const roles = view.submenu.map((item: { role?: string }) => item.role);
+  expect(roles).toContain("zoomIn");
+  expect(roles).toContain("togglefullscreen");
+  expect(roles).not.toContain("reload");
+  expect(roles).not.toContain("forceReload");
+  expect(menu.some((item: { role?: string }) => item.role === "viewMenu")).toBe(false);
+});
+
+it("overrides a page's unload veto only on approved quit and stops the daemon after closure", () => {
+  app.emit("before-quit", event());
+  const pending = event();
+  win.webContents.emit("will-prevent-unload", pending);
+  expect(pending.preventDefault).not.toHaveBeenCalled();
+  reply(true);
+  const approved = event();
+  win.webContents.emit("will-prevent-unload", approved);
+  expect(approved.preventDefault).toHaveBeenCalledOnce();
+  expect(child.kill).not.toHaveBeenCalled();
+  win.emit("closed");
+  expect(child.kill).toHaveBeenCalledWith("SIGTERM");
 });

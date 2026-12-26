@@ -55,7 +55,10 @@ export async function startUpdates({ app, dialog, shell, parentWindow, showInUi 
   autoUpdater.autoInstallOnAppQuit = install;
   let offered = null;
   applyUpdate = (kind) => {
-    if (kind === "restart" && install) requestRestart(() => autoUpdater.quitAndInstall());
+    if (kind === "restart" && install) requestRestart((failed) => {
+      if (failed) autoUpdater.once("error", failed);
+      autoUpdater.quitAndInstall();
+    });
     else if (kind === "download") shell.openExternal(RELEASES);
   };
 

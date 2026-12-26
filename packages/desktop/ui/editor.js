@@ -8,6 +8,7 @@ import { hookPost, readRepoFile } from "./api.js";
 import { reverseApply } from "./patch.js";
 import { resolveProject, makeIndex } from "./codeindex.js";
 import { store } from "./shell/store.js";
+import { sameBinding } from "./shell/session-binding.js";
 import { openDiffDoc } from "./diff-doc.js";
 import { createPathMatcher } from "./quick-paths.js";
 
@@ -337,7 +338,7 @@ let saveOverrideInstalled = false;
 const checkoutOf = (target, worktree) => (worktree ? { ...target, worktree } : target);
 
 function workspaceFor(computer, child, worktree) {
-  const key = `${computer}/${child?.id ?? ""}${worktree ? `#${worktree}` : ""}`;
+  const key = JSON.stringify([computer, child?.id, worktree]);
   let slot = workspaces.get(key);
   if (!slot) {
     const root = `w${++wsSeq}`;
@@ -739,7 +740,7 @@ function diffEnv(opts) {
 
 // Tab close and app quit use the same question. A quit may concern hidden
 // tabs in other tiles or sections, so its single question covers the window.
-function closeQuestion(parent, modal) {
+function closeQuestion(parent, modal, failure = false) {
   const ask = document.createElement(modal ? "dialog" : "div");
   ask.className = "ed-close-ask";
   const card = document.createElement("div");
@@ -761,7 +762,8 @@ function closeQuestion(parent, modal) {
   }
   const save = mkButton("Save", () => choose("save"));
   save.classList.add("ed-save");
-  actions.append(save, mkButton("Don't save", () => choose("discard")), mkButton("Cancel", () => choose("cancel")));
+  if (!failure) actions.append(save, mkButton("Don't save", () => choose("discard")));
+  actions.append(mkButton("Cancel", () => choose("cancel")));
   ask.addEventListener("cancel", () => choose("cancel"));
   card.append(message, actions);
   ask.appendChild(card);
@@ -783,12 +785,27 @@ function closeQuestion(parent, modal) {
 }
 
 function dirtyBuffers() {
-  return [...models.values()].filter(entry => entry.file && entry.model.getValue() !== entry.file.text);
+  return [...models.values()].filter(entry => entry.file && (entry.saving || entry.model.getValue() !== entry.file.text));
+}
+
+function saveView(entry) {
+  const views = [...entry.views];
+  const live = views.filter(view => {
+    const { computer, child } = view.ws;
+    const current = store.find(computer, child?.id)?.child;
+    return current && sameBinding(child, current);
+  });
+  // The overview may still be loading. A missing row alone cannot rule out a save.
+  const candidates = live.length ? live : views;
+  return candidates.find(view => view.active) ?? candidates[0];
 }
 
 let quitDecision = null;
+let quitError = null;
 export function confirmEditorQuit() {
   if (quitDecision) return quitDecision;
+  quitError?.hide();
+  quitError = null;
   const dirty = dirtyBuffers();
   if (!dirty.length) return true;
   quitDecision = askToQuit(dirty).finally(() => { quitDecision = null; });
@@ -796,6 +813,14 @@ export function confirmEditorQuit() {
 }
 
 async function askToQuit(dirty) {
+  // An undo can match the old baseline until the outstanding write commits.
+  const writes = dirty.map(entry => entry.saving).filter(Boolean);
+  if (writes.length) {
+    await Promise.all(writes);
+    dirty = dirtyBuffers();
+    if (!dirty.length) return true;
+    if (dirty.some(entry => entry.saving)) return false;
+  }
   for (const entry of dirty) for (const view of entry.views) view.closeAsk.hide();
   const message = dirty.length === 1
     ? `Save changes to ${baseName(ownerOf(dirty[0].model).path)}?`
@@ -803,8 +828,15 @@ async function askToQuit(dirty) {
   const choice = await new Promise(resolve => closeQuestion(document.body, true).show(message, resolve));
   if (choice === "cancel") return false;
   if (choice === "discard") return true;
-  const saved = await Promise.all(dirty.map(entry => ownerOf(entry.model)?.save()));
-  return saved.every(Boolean) && dirtyBuffers().length === 0;
+  const views = dirty.map(saveView).filter(Boolean);
+  const saved = await Promise.all(views.map(view => view.save()));
+  const failed = views.find((_, i) => !saved[i]);
+  if (failed) {
+    quitError = closeQuestion(document.body, true, true);
+    quitError.show(`Could not save ${failed.path}. ${failed.error}`, () => { quitError = null; });
+    return false;
+  }
+  return dirtyBuffers().length === 0;
 }
 
 // ------------------------------------------------------------- editor document
@@ -947,7 +979,7 @@ export function openEditorDoc(el, opts) {
   // ------------------------------------------------------------- load
   function onModelChange() {
     if (!model) return;
-    const nowDirty = model.getValue() !== buffer.file.text;
+    const nowDirty = !!buffer.saving || model.getValue() !== buffer.file.text;
     if (nowDirty !== dirty) { dirty = nowDirty; opts.onDirty?.(dirty); }
   }
 
@@ -963,7 +995,7 @@ export function openEditorDoc(el, opts) {
     buffer.views.add(view);
     if (isDiff) await setUpDiff();
     else setUpEditor();
-    if (dirty && file.version !== buffer.file.version) showChanged();
+    if (dirty && file.version !== buffer.file.version) showChanged(file.version);
     ready = true;
     renderCrumb();
     applyPendingLine();
@@ -1020,7 +1052,9 @@ export function openEditorDoc(el, opts) {
   const workspace = workspaceFor(computer, child, worktree);
   const view = {
     path: opts.path, get index() { return ws.index; }, get ws() { return ws; },
-    placeholders: new Set(), refresh, save, closeAsk,
+    get active() { return activeDoc === handle; },
+    get error() { return banner.firstElementChild?.textContent || ""; },
+    placeholders: new Set(), refresh, save, closeAsk, onModelChange,
   };
   workspace.ready
     .then((w) => { if (closed) return; ws = w; monaco = w.monaco; return load(); })
@@ -1045,21 +1079,33 @@ export function openEditorDoc(el, opts) {
         }
         return true;
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (closed) return false;
-        if (err.status === 409) showChanged();
-        else showBanner("danger", err.message || "Save failed.");
+        if (err.status === 409) {
+          // Bind Overwrite to the conflict the user is about to see. A later
+          // replacement must fail the Hook's compare-and-swap again.
+          try {
+            const file = await readRepoFile(computer, source, path, { preview: true });
+            if (!closed) showChanged(file.version, overwriteVersion != null);
+          } catch (readError) {
+            if (!closed) showBanner("danger", readError.message || "Could not read the file.");
+          }
+        } else showBanner("danger", err.message || "Save failed.");
         return false;
       })
-      .finally(() => { buffer.saving = null; });
+      .finally(() => {
+        buffer.saving = null;
+        for (const tab of buffer.views) tab.onModelChange();
+      });
+    for (const tab of buffer.views) tab.onModelChange();
     return buffer.saving;
   }
 
-  function showChanged() {
-    showBanner("waiting", `${baseName(opts.path)} changed on ${computer} since you opened it.`, [
+  function showChanged(conflictVersion, again = false) {
+    const previous = buffer.file;
+    showBanner("waiting", `${baseName(opts.path)} changed${again ? " again" : ""} on ${computer} since you opened it.`, [
       ["Reload", async () => {
         const edit = model.getVersionId();
-        const previous = buffer.file;
         let file;
         try { file = await readRepoFile(computer, source, opts.path); }
         catch (err) { showBanner("danger", err.message || "Could not read the file."); return; }
@@ -1067,18 +1113,16 @@ export function openEditorDoc(el, opts) {
         setBaseline(buffer, file);
       }],
       ["Overwrite", async () => {
-        const previous = buffer.file;
-        let version;
-        try { version = (await readRepoFile(computer, source, opts.path)).version; }
-        catch (err) { showBanner("danger", err.message || "Could not read the file."); return; }
-        if (!closed && buffer.file === previous) await save(version);
+        if (!closed && buffer.file === previous) await save(conflictVersion);
       }],
       ["Open diff", () => opts.openFile?.(opts.path, { diff: true })],
     ]);
   }
 
   // ------------------------------------------------------------- close prompt
-  function tryClose(o) {
+  async function tryClose(o) {
+    if (buffer?.saving) await buffer.saving;
+    if (closed || buffer?.saving) return;
     if (!dirty) { opts.onCloseRequest?.(); return; }
     closeAsk.show(`Save changes to ${baseName(opts.path)}?`, async (choice) => {
       if (choice === "cancel") { o?.onCancel?.(); return; }
