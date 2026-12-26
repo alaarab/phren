@@ -222,7 +222,16 @@ export function assignDaemonConversation(here: DaemonRollout[], self: CodexPaneS
   const next = Math.min(...rivals.filter(p => p.start > self.start).map(p => p.start));
   if (rivals.some(p => p.start === self.start)) return undefined;
   const candidates = after.filter(r => r.startedAt < next);
-  if (candidates.length === 1) return candidates[0].id;
+  if (candidates.length === 1) {
+    // A nearby launch without a rollout of its own may still be starting.
+    // Its first rollout can land just after the next TUI starts.
+    for (const earlier of rivals) {
+      if (earlier.start >= self.start || self.start - earlier.start > START_SLACK_MS) continue;
+      const end = Math.min(self.start, ...rivals.filter(p => p.start > earlier.start).map(p => p.start));
+      if (open.filter(r => r.startedAt >= earlier.start && r.startedAt < end).length !== 1) return undefined;
+    }
+    return candidates[0].id;
+  }
   if (candidates.length || rounded.length !== 1) return undefined;
   return rivals.some(p => rounded[0].startedAt >= p.start - START_SLACK_MS) ? undefined : rounded[0].id;
 }

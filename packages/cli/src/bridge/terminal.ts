@@ -109,9 +109,9 @@ export interface TerminalProvider {
   processes(server: string, pane: string): Promise<PaneProcesses>;
   readScreen(server: string, pane: string, read: ScreenRead): Promise<string>;
   sendKeys(server: string, pane: string, keys: string[]): Promise<void>;
-  /** Types `text` and sends the submit key. Success acknowledges transport,
-   * not a submitted turn; the harness must confirm that separately. */
-  prompt(server: string, pane: string, text: string, signal?: AbortSignal, submit?: "Tab" | "Enter"): Promise<void>;
+  /** Types `text` and sends the submit key. A provider that queues pastes
+   * runs beforePaste at the front of the queue. The harness confirms delivery. */
+  prompt(server: string, pane: string, text: string, signal?: AbortSignal, submit?: "Tab" | "Enter", beforePaste?: () => Promise<void>): Promise<void>;
   /** Run an owner-selected command at an empty pane's shell prompt. */
   shellCommand?(server: string, pane: string, command: string): Promise<void>;
   /** Opens a pane, answering which one when the multiplexer says (Herdr's `root_pane`, tmux's `-P`); else the
@@ -174,7 +174,7 @@ export const routedTerminal: TerminalProvider = {
   processes: (server, pane) => route(server).processes(server, pane),
   readScreen: (server, pane, read) => route(server).readScreen(server, pane, read),
   sendKeys: (server, pane, keys) => route(server).sendKeys(server, pane, keys),
-  prompt: (server, pane, text, signal, submit) => route(server).prompt(server, pane, text, signal, submit),
+  prompt: (server, pane, text, signal, submit, beforePaste) => route(server).prompt(server, pane, text, signal, submit, beforePaste),
   shellCommand: async (server, pane, command) => {
     const provider = route(server);
     if (!provider.shellCommand) throw new BridgeError(503, "This terminal cannot open an interactive account login.");

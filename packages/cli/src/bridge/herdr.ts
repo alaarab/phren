@@ -504,6 +504,12 @@ export async function opencodePidSession(pids: number[], root = phrenStoreRoot()
   }
   return current;
 }
+function usesCodexSocket(rows: Awaited<ReturnType<typeof processTable>>, pids: number[], socket: string): boolean {
+  const address = `unix://${socket}`;
+  return rows.some(row => pids.includes(row.pid) && row.command.split(/\s+/).some((arg, i, args) =>
+    (arg === address && args[i - 1] === "--remote") || arg === `--remote=${address}`));
+}
+
 async function identityFromProcesses(server: string, pane: Json, pids: number[]): Promise<PaneIdentity> {
   if (pane.agent === "opencode") {
     // 1.x: the plugin in the pane's own process. 2.x: the shared service.
@@ -528,7 +534,7 @@ async function identityFromProcesses(server: string, pane: Json, pids: number[])
     const owned = codexServers.forPane(server, String(pane.pane_id));
     if (owned?.threadId) {
       const rows = await processTable();
-      if (rows.some(row => pids.includes(row.pid) && row.command.includes(`unix://${owned.socket}`))) return { sessionId: owned.threadId, noTranscriptLogs: false };
+      if (usesCodexSocket(rows, pids, owned.socket)) return { sessionId: owned.threadId, noTranscriptLogs: false };
     }
   }
   const files = await processLogs(pids);
@@ -598,6 +604,8 @@ async function codexDaemonIdentity(server: string, pane: Json, pids: number[]): 
       if (!await sameDirectory(paneCwd(peer), cwd)) continue;
       if (++checked > 16) return { known, unclear: true };
       const peerPids = await foregroundPids(name, peer);
+      const owned = codexServers.forPane(name, String(peer.pane_id));
+      if (owned && usesCodexSocket(rows, peerPids, owned.socket)) continue;
       const own = rolloutIds(await processLogs(peerPids));
       if (own.length) { for (const id of own) claimed.add(id); continue; }
       const peerStart = startedAt(rows, peerPids);
@@ -605,34 +613,41 @@ async function codexDaemonIdentity(server: string, pane: Json, pids: number[]): 
       rivals.push({ key: JSON.stringify([name, peer.pane_id]), start: peerStart });
     }
   }
-  const sessionId = assignDaemonConversation(here, { key: JSON.stringify([server, pane.pane_id]), start, resumed: resumedConversation(rows, pids) }, claimed, rivals);
-  return { sessionId, known, unclear: !sessionId && here.some(r => !claimed.has(r.id) && r.startedAt >= start - START_SLACK_MS) };
+  const self = { key: JSON.stringify([server, pane.pane_id]), start, resumed: resumedConversation(rows, pids) };
+  const sessionId = assignDaemonConversation(here, self, claimed, rivals);
+  if (sessionId) return { sessionId, known };
+  // A conversation already placed on a rival is no evidence against a
+  // genuinely fresh pane. Leave an unplaced candidate unclear on both.
+  const placed = new Set(rivals.map(peer => assignDaemonConversation(here, peer, claimed, [self, ...rivals.filter(other => other !== peer)])));
+  return { known, unclear: here.some(r => !claimed.has(r.id) && !placed.has(r.id) && r.startedAt >= start - START_SLACK_MS) };
 }
 
 /** The Codex pane that shows `session`, for a lifecycle callback that ran
  * inside a Codex daemon and so cannot name its pane. Falls back to the only
  * Codex pane in the callback's folder while that pane shows no conversation. */
 export async function paneForCodexSession(server: string, session: string, cwd?: string): Promise<Json | undefined> {
-  const s = await snapshot(server);
-  const codex = objects(s.panes).filter(p => p.agent === "codex").slice(0, 32);
-  const identities = await Promise.all(codex.map(p => resolveIdentity(server, p, false).catch(() => undefined)));
-  const index = identities.findIndex(identity => identity?.sessionId === session);
-  if (index >= 0) return codex[index];
-  if (!cwd) return undefined;
-  const same: number[] = [];
-  for (const [i, p] of codex.entries()) if (await sameDirectory(paneCwd(p), cwd)) same.push(i);
-  if (same.length !== 1) return undefined;
-  const identity = identities[same[0]];
-  if (!identity?.noTranscriptLogs || identity.sessionId) return undefined;
-  // The callback inherits the server that started the daemon. Its folder
-  // alone can place it only when no other server has a pane there.
-  for (const remote of await serversStrict()) {
-    if (remote.session === server) continue;
-    const peers = await snapshot(String(remote.session));
-    if (!Array.isArray(peers.panes)) return undefined;
-    for (const peer of objects(peers.panes)) if (peer.agent === "codex" && await sameDirectory(paneCwd(peer), cwd)) return undefined;
+  // The inherited server may already have exited.
+  const names = new Set((await serversStrict()).map(row => String(row.session)));
+  if (!names.size) names.add(server);
+  let match: Json | undefined, fallback: Json | undefined, inFolder = 0;
+  for (const name of names) {
+    const s = await snapshot(name);
+    if (!Array.isArray(s.panes)) return undefined;
+    const codex = objects(s.panes).filter(p => p.agent === "codex");
+    const identities = await Promise.all(codex.map(p => resolveIdentity(name, p, true)));
+    for (const [i, pane] of codex.entries()) {
+      const identity = identities[i];
+      if (identity.sessionId === session) {
+        if (match) return undefined;
+        match = { ...pane, server: name };
+      }
+      if (cwd && await sameDirectory(paneCwd(pane), cwd)) {
+        inFolder++;
+        if (identity.noTranscriptLogs && !identity.sessionId) fallback = { ...pane, server: name };
+      }
+    }
   }
-  return codex[same[0]];
+  return match ?? (inFolder === 1 ? fallback : undefined);
 }
 
 const startingKey = randomBytes(32);

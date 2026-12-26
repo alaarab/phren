@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A message waiting for a tmux pane checks once more, right before it is typed, that the same conversation is still there.
+- Keys pressed for an OpenCode question that has been replaced meanwhile are refused instead of answering the new one.
 - A message from the phone reaches the agent it was written for. Two Codex or OpenCode sessions started close together, or with the same title in two projects, could be mixed up, and two messages sent at the same moment to tmux panes could be swapped. When Phren cannot tell, it asks you to try again.
 - Permission requests and questions of OpenCode 2 can be answered from the phone again.
 - OpenCode conversations of more than 20,000 messages are shown completely, and opening one shows the newest part at once.

@@ -125,8 +125,7 @@ export async function opencodeServiceSession(server: string, pane: Json, command
   const sameLaunch = previous && launch && previous.directory === cwd && Date.now() - previous.at <= BOUND_MS
     && (launch.terminal === undefined || current.terminal === undefined || current.terminal === launch.terminal)
     && (launch.pid === undefined || current.pid === undefined || current.pid === launch.pid);
-  const session = await shownSession(pane, commands).catch(() => undefined)
-    ?? (sameLaunch && !TITLE.test(paneTitle(pane)) ? previous.session : undefined);
+  const session = await shownSession(pane, commands, sameLaunch ? previous.session : undefined).catch(() => undefined);
   if (session && typeof cwd === "string" && cwd) {
     bound.delete(key);
     bound.set(key, { session, directory: cwd, at: Date.now(), ...(sameLaunch && previous.session === session
@@ -144,7 +143,7 @@ export function unresolvedServiceTitle(pane: Json): boolean {
   return !!known && TITLE.test(paneTitle(pane));
 }
 
-async function shownSession(pane: Json, commands: () => Promise<string[]>): Promise<string | undefined> {
+async function shownSession(pane: Json, commands: () => Promise<string[]>, launched?: string): Promise<string | undefined> {
   const shown = TITLE.exec(paneTitle(pane))?.[1];
   const named = (session: Json) => {
     const title = String(session.title ?? "");
@@ -153,21 +152,23 @@ async function shownSession(pane: Json, commands: () => Promise<string[]>): Prom
   const cwd = pane.foreground_cwd ?? pane.cwd;
   if (typeof cwd !== "string" || !cwd) return undefined;
   const here = (session: Json) => !session.parentID && object(session.location).directory === cwd && SESSION.test(String(session.id));
-  const listing = await rootSessions(cwd);
-  if (!listing) return undefined;
-  const sessions = listing.filter(here);
-  const found = shown ? sessions.filter(named) : [];
-  if (found.length === 1 && listing.length < 100) return String(found[0].id);
-  const started = (await commands().catch(() => [] as string[])).map(commandSession).find(Boolean);
+  const launches = new Set((await commands().catch(() => [] as string[])).map(commandSession).filter(Boolean));
+  if (launches.size > 1) return undefined;
+  const [started] = launches;
   if (started) {
-    let launch = sessions.find(session => session.id === started);
-    // The launch may be older than the newest 100 sessions, even in this folder.
-    if (!launch) {
-      const live = await opencodeService();
-      if (live) launch = object((await get(live, `/api/session/${started}`))?.data);
-    }
-    if (launch?.id === started && here(launch) && (!shown || named(launch))) return started;
+    // A new launch may share a cached title, or be beyond the listing limit.
+    // Check it directly. If the TUI has since switched, use a fresh listing.
+    const live = await opencodeService();
+    if (!live) return undefined;
+    const launch = object((await get(live, `/api/session/${started}`))?.data);
+    listings.delete(cwd);
+    if (launch.id !== started || !here(launch)) return undefined;
+    if (!shown || named(launch)) return started;
   }
+  if (!shown && launched) return launched;
+  const listing = await rootSessions(cwd);
+  if (!listing || !shown) return undefined;
+  const found = listing.filter(session => here(session) && named(session));
   return found.length === 1 ? String(found[0].id) : undefined;
 }
 

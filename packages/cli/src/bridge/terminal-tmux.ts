@@ -90,7 +90,7 @@ function tmuxEnvironment(): NodeJS.ProcessEnv {
 function tmuxError(stderr: string, error: { name: string; code?: string | number | null; killed?: boolean; signal?: string | null }): BridgeError {
   const said = stderr.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 200);
   if (error.name === "AbortError") return new BridgeError(499, "Request cancelled.");
-  if (error.killed || error.signal === "SIGTERM") return new BridgeError(504, "tmux did not answer. Refresh before trying again.");
+  if (error.killed || error.signal === "SIGTERM" || error.signal === "SIGKILL") return new BridgeError(504, "tmux did not answer. Refresh before trying again.");
   if (error.code === "ENOENT") return new BridgeError(503, "tmux is not installed on this computer.");
   if (/no server running/i.test(said)
     || /error connecting to .*\((?:no such file or directory|connection refused)\)/i.test(said)) {
@@ -154,7 +154,7 @@ const defaultDeps: TmuxDeps = {
     if (!binary) { reject(new BridgeError(503, "tmux is not installed on this computer.")); return; }
     // -u: without a UTF-8 locale (launchd and systemd services often have
     // none) tmux 3.7 prints a format's tabs as "_" and no pane parses.
-    const child = startProbe(() => execFile(binary, ["-u", ...socketFlags(socket), ...args], { timeout: options.timeoutMs ?? 5_000, maxBuffer: 4_194_304, env: tmuxEnvironment(), signal: options.signal },
+    const child = startProbe(() => execFile(binary, ["-u", ...socketFlags(socket), ...args], { timeout: options.timeoutMs ?? 5_000, killSignal: "SIGKILL", maxBuffer: 4_194_304, env: tmuxEnvironment(), signal: options.signal },
       (error, stdout, stderr) => { if (error) reject(tmuxError(String(stderr), error)); else resolve(String(stdout)); }));
     if (options.input !== undefined) child.stdin?.end(options.input); else child.stdin?.end();
   }),
@@ -425,23 +425,37 @@ async function paneRow(server: string, pane: string): Promise<Row | undefined> {
 }
 
 const bufferSweeps = new Map<string, Promise<void>>();
+function promptBuffer(name: string, created: number): boolean {
+  if (/^phren-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(name)) return true;
+  // Old names encoded the PID and Date.now() just before the five-second
+  // load-buffer call. Ordinary words can also look like base-36 numbers.
+  const legacy = /^phren-[1-9]\d{0,6}-([1-9a-z][0-9a-z]{7})$/.exec(name);
+  if (!legacy) return false;
+  const age = created - Math.floor(Number.parseInt(legacy[1], 36) / 1000);
+  return age >= 0 && age <= 5;
+}
 /** Once at the first snapshot or paste, inspect names and timestamps only. A live
  * delivery has a shorter deadline than the one-minute grace period. */
 function sweepBuffers(server: string): Promise<void> {
   const running = bufferSweeps.get(server);
   if (running) return running;
   const cutoff = Math.floor(Date.now() / 1000) - 60;
-  const sweep = tmux(server, ["list-buffers", "-F", "#{buffer_created}\t#{buffer_name}"], { timeoutMs: 1000 }).then(async listing => {
+  const controller = new AbortController();
+  const options = { timeoutMs: 1000, signal: controller.signal };
+  const work = tmux(server, ["list-buffers", "-F", "#{buffer_created}\t#{buffer_name}"], options).then(async listing => {
     const remove: string[] = [];
     for (const row of listing.split("\n")) {
-      const match = /^(\d+)\t(phren-[A-Za-z0-9_-]{1,100})$/.exec(row);
-      if (!match || Number(match[1]) >= cutoff) continue;
+      const match = /^(\d+)\t(.+)$/.exec(row);
+      if (!match || Number(match[1]) >= cutoff || !promptBuffer(match[2], Number(match[1]))) continue;
       if (remove.length) remove.push(";");
       remove.push("delete-buffer", "-b", match[2]);
       if (remove.length >= 255) break;
     }
-    if (remove.length) await tmux(server, remove, { timeoutMs: 1000 });
+    if (remove.length && !controller.signal.aborted) await tmux(server, remove, options);
   }).catch(() => {});
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<void>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(); }, 2_000); });
+  const sweep = Promise.race([work, timeout]).finally(() => clearTimeout(timer));
   bufferSweeps.set(server, sweep);
   return sweep;
 }
@@ -449,29 +463,45 @@ function sweepBuffers(server: string): Promise<void> {
 const submissions = new Map<string, Promise<void>>();
 /** Don't let another paste enter the composer before this prompt's submit.
  * A caller that times out in the queue must never run its paste later. */
-async function submitInOrder(server: string, pane: string, signal: AbortSignal | undefined, send: (signal: AbortSignal) => Promise<void>): Promise<void> {
+async function submitInOrder(server: string, pane: string, signal: AbortSignal | undefined, send: (signal: AbortSignal, pasting: () => void) => Promise<void>): Promise<void> {
   const key = JSON.stringify([server, pane]), previous = submissions.get(key);
   const deadline = new AbortController();
   const cancel = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+  const expires = Date.now() + 20_000;
+  let started = false;
+  const expired = () => started ? new BridgeError(504, "tmux timed out. Check the pane before trying again.")
+    : new BridgeError(504, "The message timed out before pasting. Try again.", { promptNotSent: true });
+  const check = () => {
+    if (deadline.signal.aborted || Date.now() >= expires) throw expired();
+    if (cancel.aborted) throw new BridgeError(499, "Request cancelled.", { promptNotSent: true });
+  };
   const work = (async () => {
     await sweepBuffers(server);
     if (previous) await previous;
-    if (cancel.aborted) throw new BridgeError(499, "Request cancelled.");
-    await send(cancel);
+    check();
+    await send(cancel, () => { check(); started = true; });
   })();
-  // Keep the queue linked until the cancelled command actually exits.
-  const tail = work.catch(() => {});
-  submissions.set(key, tail);
-  void tail.then(() => { if (submissions.get(key) === tail) submissions.delete(key); });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      reject(new BridgeError(504, "tmux timed out. Check the pane before trying again."));
+      reject(expired());
       deadline.abort();
     }, 20_000);
   });
-  try { await Promise.race([work, timeout]); }
-  finally { clearTimeout(timer); }
+  // Bound the tail too. A stalled child cannot keep every later send waiting,
+  // and a late completion must pass check() again before it can paste.
+  const result = Promise.race([work, timeout]);
+  const tail = result.catch(() => {});
+  submissions.set(key, tail);
+  try { await result; }
+  catch (error) {
+    if (started) throw error;
+    if (error instanceof BridgeError) throw new BridgeError(error.status, error.message, { ...error.details, promptNotSent: true });
+    throw new BridgeError(409, "Could not confirm this pane. Refresh and try again.", { promptNotSent: true });
+  } finally {
+    clearTimeout(timer);
+    if (submissions.get(key) === tail) submissions.delete(key);
+  }
 }
 
 export const tmuxTerminal: TerminalProvider = {
@@ -502,17 +532,20 @@ export const tmuxTerminal: TerminalProvider = {
     for (const call of sendKeysCalls(target, keys)) await tmux(server, call);
   },
   async shellCommand(server, pane, command) { await tmuxTerminal.prompt(server, pane, command); },
-  async prompt(server, pane, text, request, submit) {
+  async prompt(server, pane, text, request, submit, beforePaste) {
     const target = toTmuxId(pane, "p"), buffer = `phren-${randomUUID()}`;
-    return submitInOrder(server, pane, request, async signal => {
+    return submitInOrder(server, pane, request, async (signal, pasting) => {
       try {
         await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
+        if (!signal.aborted) await beforePaste?.();
+        pasting();
         await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
       } catch (error) {
         // A cancelled paste can leave the loaded prompt on the server.
         await tmux(server, ["delete-buffer", "-b", buffer], { timeoutMs: 1000 }).catch(() => {});
         throw error;
       }
+      if (signal.aborted) throw new BridgeError(499, "Request cancelled.");
       await deps.sleep(submit === "Enter" ? 350 : 150, signal);
       if (submit === "Enter") await pasteShown(() => tmuxTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, ms => deps.sleep(ms, signal));
       if (signal.aborted) throw new BridgeError(499, "Request cancelled.");

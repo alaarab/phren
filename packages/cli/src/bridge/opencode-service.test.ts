@@ -165,8 +165,42 @@ it("never types a phone prompt after the served binding switches away from the v
   } finally { hooks.close(); restore(); }
 });
 
+it("checks the explicit launch before accepting a cached matching title", async () => {
+  fake.sessions.push(session(ROOT, "Fix"));
+  expect(await opencodeServiceSession("default", pane("OC | Fix"))).toBe(ROOT);
+  fake.sessions.push(session(OTHER, "Fix"));
+  const launch = async () => [`opencode --session ${OTHER}`];
+  expect(await opencodeServiceSession("default", pane("OC | Fix", "p2"), launch)).toBe(OTHER);
+  expect(servedPane("default", "p2")?.session).toBe(OTHER);
+  expect(await opencodeServiceSession("default", pane("OC | Fix", "p3"))).toBeUndefined();
+  bindServicePane("default", "p4", ROOT, DIRECTORY);
+  fake.sessions.pop();
+  expect(await opencodeServiceSession("default", pane("OpenCode", "p4"), launch)).toBeUndefined();
+});
+
+it("lets the phone retry an unsent service prompt under the original delivery id", async () => {
+  await boundClient();
+  const target = { server: "default", workspace: "w", tab: "w:t", pane: "p1", source: "opencode", session: ROOT } as const;
+  const prompt = vi.fn();
+  const restore = setTerminalProvider({ prompt, snapshot: async () => ({ panes: [{ ...pane("OC | Fix the login page"),
+    workspace_id: "w", tab_id: "w:t", agent: "opencode", agent_session: { kind: "id", agent: "opencode", value: ROOT } }] }) } as unknown as TerminalProvider);
+  const available = { assertAvailable() {} }, hooks = new AgentHooks();
+  const ctx = { agentHooks: hooks, modelSwitcher: available, settingsSwitcher: available, permissionModeSwitcher: available, sideQuestions: available } as never;
+  const send = () => paneRoute(ctx, new URL("http://phren.local/v1/prompt"), { target, text: "continue", deliveryId: "service-retry-01" }, {} as never);
+  try {
+    fake.sessions = [];
+    await expect(send()).rejects.toMatchObject({ status: 409, details: { promptNotSent: true } });
+    expect(hooks.deliveries.holding(target)).toBe(false);
+    fake.sessions.push(session(ROOT, "Fix the login page"));
+    expect(await send()).toMatchObject({ delivered: true });
+    expect(fake.calls.filter(call => call.path.endsWith("/prompt"))).toHaveLength(1);
+    expect(prompt).not.toHaveBeenCalled();
+  } finally { hooks.close(); restore(); }
+});
+
 it("requires a complete directory listing before trusting a unique title", async () => {
   const first = session(ROOT, "Fix"), older = session(OTHER, "Fix");
+  fake.sessions.push(first, older);
   fake.listing = cursor => cursor ? { data: [older], cursor: {} } : { data: [first], cursor: { next: "older + 1" } };
   expect(await opencodeServiceSession("default", pane("OC | Fix"))).toBeUndefined();
   expect(new URLSearchParams(fake.calls.at(-1)?.query).get("cursor")).toBe("older + 1");
@@ -178,6 +212,9 @@ it("requires a complete directory listing before trusting a unique title", async
   let pages = 0;
   fake.listing = cursor => ({ data: cursor ? [] : [first], cursor: { next: String(++pages) } });
   expect(await opencodeServiceSession("default", pane("OC | Fix"))).toBeUndefined();
+  expect(pages).toBe(10);
+  expect(await opencodeServiceSession("default", pane("OC | Fix"), async () => [`opencode --session ${OTHER}`])).toBe(OTHER);
+  expect(fake.calls.at(-1)?.path).toBe(`/api/session/${OTHER}`);
   expect(pages).toBe(10);
 });
 

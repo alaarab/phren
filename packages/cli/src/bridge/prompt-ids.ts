@@ -4,7 +4,7 @@ import type { TerminalChoice } from "./terminal-choice.js";
 /** What makes the prompt a pane shows itself: a `call` has an identity of its
  * own (a tool call, a served question), a `dialog` or a `password` only what
  * its screen says. Never a password, only the words asking for it. */
-export interface PromptIdentity { kind: "call" | "dialog" | "password"; signature: string }
+export interface PromptIdentity { kind: "call" | "dialog" | "password"; signature: string; servedQuestionId?: string }
 
 const bare = (text: string) => text.replace(/\s+/g, "");
 const hash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);

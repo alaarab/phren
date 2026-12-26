@@ -8,6 +8,7 @@ vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal
 }));
 import { paneChatState, paneForCodexSession, paneIdentity, validateTarget } from "./herdr.js";
 import { setTmuxDeps } from "./terminal-tmux.js";
+import { codexServers } from "./codex-servers.js";
 import { paneRoute } from "./server-pane-routes.js";
 import { assignDaemonConversation, parseElapsed, resetCodexDaemonCache, resumedConversation, rolloutMeta, underCodexDaemon } from "./codex-daemon.js";
 import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
@@ -183,6 +184,47 @@ describe("Codex 0.157 daemon conversations", () => {
     expect(assignDaemonConversation([first, { ...first, id: id(2) }], b, new Set(), [])).toBeUndefined();
   });
 
+  it("leaves a delayed rollout unclear when the preceding launch is still unmatched", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    proc(500, 1, 60 * MIN, DAEMON);
+    tui("first", "/work/a", 1000, 10_000);
+    tui("second", "/work/a", 2000, 6_000);
+    held[500] = [await rollout(1, "/work/a", 5_000)];
+    for (const key of ["first", "second"]) {
+      const state = await paneChatState("default", pane(key), { fresh: true });
+      expect(state.identityError).toMatch(/not clear/i);
+      expect(state.sessionId).toBeUndefined();
+      expect(state.startingToken).toBeUndefined();
+    }
+  });
+
+  it("keeps a fresh pane's starting token when another pane launches much later", async () => {
+    proc(500, 1, 60 * MIN, DAEMON);
+    tui("fresh", "/work/a", 1000, 20 * MIN);
+    const first = await paneChatState("default", pane("fresh"), { fresh: true });
+    expect(first.starting).toBe(true);
+    tui("later", "/work/a", 2000, 5 * MIN);
+    held[500] = [await rollout(2, "/work/a", 4 * MIN)];
+    resetCodexDaemonCache();
+    expect(await paneChatState("default", pane("fresh"), { fresh: true })).toMatchObject({ starting: true, startingToken: first.startingToken });
+    expect(await paneIdentity("default", pane("later"), true)).toBe(id(2));
+  });
+
+  it("excludes a private TUI from /new matching only while it uses its registered socket", async () => {
+    proc(500, 1, 60 * MIN, DAEMON);
+    tui("normal", "/work/a", 1000, 20 * MIN);
+    tui("private", "/work/a", 2000, 10 * MIN);
+    const socket = "/work/server.sock";
+    rows = rows.map(row => row.startsWith("2002 ") ? `${row} --remote unix://${socket}` : row);
+    const entry = { server: "default", pane: "private", threadId: id(3), socket } as ReturnType<typeof codexServers.entries>[number];
+    vi.spyOn(codexServers, "forPane").mockImplementation((_server, key) => key === "private" ? entry : undefined);
+    vi.spyOn(codexServers, "entries").mockReturnValue([entry]);
+    held[500] = [await rollout(1, "/work/a", 19 * MIN), await rollout(2, "/work/a", 4 * MIN)];
+    expect(await paneIdentity("default", pane("normal"), true)).toBe(id(2));
+    entry.socket = "/work/server";
+    expect(await paneIdentity("default", pane("normal"), true)).toBe(id(1));
+  });
+
   it("follows a /new in the only Codex pane of its folder to the most recently active conversation", async () => {
     proc(500, 1, 60 * MIN, DAEMON);
     tui("p", "/work/a", 1000, 20 * MIN);
@@ -290,6 +332,10 @@ describe("codex-daemon helpers", () => {
       await expect(validateTarget(target, true)).resolves.toMatchObject({ terminal_id: "term-old" });
       await expect(validateTarget({ ...target, server: "tmux-phren", session: id(2) }, true)).resolves.toMatchObject({ terminal_id: "term-new" });
       await expect(validateTarget({ ...target, session: id(2) }, true)).rejects.toMatchObject({ status: 409 });
+      expect(await paneForCodexSession("tmux", id(2), "/work/a")).toMatchObject({ server: "tmux-phren", pane_id: "p1", terminal_id: "term-new" });
+      held[1002] = [held[500][1]];
+      held[2002] = [held[500][1]];
+      expect(await paneForCodexSession("tmux", id(2), "/work/a")).toBeUndefined();
     } finally { undo(); undoTmux(); }
   });
 
