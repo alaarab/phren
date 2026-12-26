@@ -940,13 +940,15 @@ async function readDispatchStatus(): Promise<Receipt[]> {
  * `outside` is a peer in another set, which a conductor does not dispatch to. */
 type Room = { source: string; account?: string; leftPercent?: number; exhausted?: boolean; until?: string; fiveHour?: WindowRoom; week?: WindowRoom };
 const windowRoom = z.object({ leftPercent: z.number().min(0).max(100).optional(), resetsAt: z.string().max(40).optional() }).passthrough().optional();
-async function capacity(host: DispatchHost, caller?: string): Promise<{ working: number; freeWorkers?: number; computerId: string; harnesses?: HarnessInventory["harnesses"]; usage?: Room[]; outside?: true; overBudget?: string }> {
+async function capacity(host: DispatchHost, caller?: string): Promise<{ working: number; freeWorkers?: number; computerId: string; harnesses?: HarnessInventory["harnesses"]; harnessesPending?: true; usage?: Room[]; outside?: true; overBudget?: string }> {
   const value = await host.request(caller && !host.local ? `/v1/dispatch/capacity?${caller}` : "/v1/dispatch/capacity");
   const result = z.object({ product: z.literal("phren-hook"), protocol: z.literal(PROTOCOL), working: z.number().int().nonnegative(),
     servers: z.array(z.string()), computer: z.object({ id: z.string().uuid() }).passthrough(),
     // Missing from an older Hook, or when its inventory was not ready in time: unknown, not unavailable.
     harnesses: z.array(z.object({ source: z.string(), installed: z.boolean(), usable: z.boolean(), reason: z.string().optional(),
       accounts: z.array(z.object({ id: z.string(), usable: z.boolean(), reason: z.string().optional() }).passthrough()).optional() }).passthrough()).optional(),
+    /** Its list was not ready in time (a busy computer). A Hook up to 0.4.12 sent an empty list for the same. */
+    harnessesPending: z.boolean().optional(),
     // Missing from an older Hook or a slow read: that computer's quota is unknown, so it is never ruled out by it.
     usage: z.array(z.object({ source: z.string(), account: z.string().optional(), leftPercent: z.number().min(0).max(100).optional(),
       exhausted: z.boolean().optional(), until: z.string().max(40).optional(), fiveHour: windowRoom, week: windowRoom }).passthrough()).max(64).optional(),
@@ -962,7 +964,8 @@ async function capacity(host: DispatchHost, caller?: string): Promise<{ working:
   // A running ticket may also appear as a working pane. Count that load once.
   const freeWorkers = result.workerSlots === undefined ? undefined
     : result.workerSlots - Math.max(result.working, result.running ?? 0) - (result.waiting ?? 0);
-  return { working: result.working, freeWorkers, computerId: result.computer.id, ...(result.harnesses ? { harnesses: result.harnesses as HarnessInventory["harnesses"] } : {}),
+  return { working: result.working, freeWorkers, computerId: result.computer.id, ...(result.harnesses?.length ? { harnesses: result.harnesses as HarnessInventory["harnesses"] } : {}),
+    ...(result.harnessesPending || result.harnesses?.length === 0 ? { harnessesPending: true as const } : {}),
     ...(result.usage ? { usage: result.usage } : {}), ...(result.overBudget ? { overBudget: result.overBudget } : {}),
     ...(caller && result.knowsCaller === false ? { outside: true as const } : {}) };
 }
@@ -1345,6 +1348,8 @@ export class DispatchService {
         skipped.sort((a, b) => a.computer.localeCompare(b.computer));
         const capable = available.filter((item): item is NonNullable<typeof item> => !!item).filter(item => {
           if (item.outside) { skipped.push({ computer: item.peer.name, reason: oneWayHint(item.peer.name) }); return false; }
+          // Too busy to answer in time is no place for a worker, but it is not "not installed" either.
+          if (item.harnessesPending) { capacityBlocked = true; skipped.push({ computer: item.peer.name, reason: "too busy to report what it can run" }); return false; }
           const reason = unusable(data, item.harnesses, true);
           if (reason) incapable = true;
           if (reason) skipped.push({ computer: item.peer.name, reason: reason.slice(0, 200) });
@@ -1385,12 +1390,15 @@ export class DispatchService {
       } else {
         peer = toLocal ? peers.find(candidate => candidate.local) : peers.find(candidate => !candidate.local && candidate.name === peerName);
         if (!peer) throw new BridgeError(404, "Unknown computer. Add its verified connection to hooks.yaml.");
-        const reported = await capacity(peer, caller);
+        let reported = await capacity(peer, caller);
+        // Its check keeps running after the first answer, so a second read usually has it. If not, its launch decides:
+        // that refuses only what is definitely missing.
+        if (reported.harnessesPending && !reported.outside) reported = await capacity(peer, caller);
         if (reported.outside) throw new BridgeError(409, `${peer.name} is not in this conductor's set. ${oneWayHint(peer.name)}`, { code: "outside_set" });
         remoteComputerID = reported.computerId;
         // A Hook that reports what it can run is believed. An older one that does not is left to answer the launch
         // itself, except for a non-default account: it would ignore `account` and launch under its default login.
-        const reason = unusable(data, reported.harnesses, true);
+        const reason = unusable(data, reported.harnesses, !reported.harnessesPending);
         if (reason) throw new BridgeError(409, `${peer.name} cannot run ${data.harness}${data.account ? ` account ${data.account}` : ""}: ${reason}`);
         const refused = poolCheck(peer, reported);
         if (refused) throw new BridgeError(409, `${peer.name}: ${refused}`, { code: "account_pool" });

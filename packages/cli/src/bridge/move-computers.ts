@@ -18,6 +18,8 @@ const account = z.object({ id: z.string().max(64), label: z.string().max(200), u
 const availability = z.object({ computerId: z.string().uuid().optional(), hasCheckout: z.boolean(), harnesses: z.array(z.object({
   source: z.enum(["claude", "codex", "opencode", "copilot"]), usable: z.boolean(), reason: z.string().optional(), accounts: z.array(account).optional(),
 })),
+  /** What this computer can run was not known in time: `harnesses` lists none as usable yet. */
+  harnessesPending: z.literal(true).optional(),
   /** The Claude usage read had not answered in time: accounts carry no room yet. */
   usagePending: z.literal(true).optional(),
   /** The Claude usage read failed: accounts carry no room. */
@@ -61,7 +63,7 @@ export async function localMoveAvailability(project: unknown, usage: () => Promi
   const rules = [...(name && !conductor ? [projectRule(phrenStoreRoot(), name)] : []), computerRule("this computer", claude?.allowedPools, claude?.poolsUnreadable === true)];
   const refusal = (login: { id: string; pool?: string }) => poolRefusal({ account: login.id, pool: login.pool }, rules);
   const inventory = claude ? discovered.map(row => row.source === "claude" ? { ...row, accounts } : row) : [...discovered, { source: "claude" as const, installed: false, usable: false, accounts }];
-  return availability.parse({ hasCheckout: checkout, ...(read.usagePending ? { usagePending: true } : {}), ...(read.usageError ? { usageError: read.usageError } : {}),
+  return availability.parse({ hasCheckout: checkout, ...(found ? {} : { harnessesPending: true }), ...(read.usagePending ? { usagePending: true } : {}), ...(read.usageError ? { usageError: read.usageError } : {}),
     harnesses: inventory.filter(row => row.source !== "phren").map(row => ({
     source: row.source, usable: row.usable, ...(row.accounts ? { accounts: row.accounts.map(login => {
       const room = row.source === "claude" ? rooms.find(item => item.id === login.id) : undefined;
@@ -119,6 +121,7 @@ export async function checkMovePeer(peer: DispatchHost, project: string, to: Mov
   if (!facts.hasCheckout) throw new BridgeError(409, `Computer ${peer.name} has no checkout of ${project}.`);
   // Without its room an exhausted login looks usable: wait for the read, which goes on and fills the peer's cache.
   if (to.harness === "claude" && facts.usagePending) throw new BridgeError(409, `Claude usage on ${peer.name} is still being read; try again in a moment.`);
+  if (facts.harnessesPending) throw new BridgeError(409, `${peer.name} is busy and has not said yet what it can run; try again in a moment.`);
   const found = facts.harnesses.find(row => row.source === to.harness);
   const harness = found?.source === "claude" && found.accounts ? { ...found, accounts: checkedHere(found.accounts, project, conductor) } : found;
   const picked = to.harness === "claude" && !to.account && harness?.accounts ? chosenLogin(harness.accounts) : undefined;

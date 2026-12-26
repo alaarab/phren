@@ -424,6 +424,31 @@ describe("dispatch receipts and selection", () => {
       expect(vi.mocked(peerRequest).mock.calls.some(call => call[1].startsWith("/v1/workspaces/launch"))).toBe(false);
     });
 
+    // Hooks up to 0.4.12 send an empty list when they are too busy to answer in time.
+    describe.each([["says so", { harnessesPending: true }], ["sends an empty list", { harnesses: [] }]])("a busy computer that %s", (_how, late) => {
+      const answer = (...answers: object[]) => vi.mocked(peerRequest).mockImplementation(async (peer, route) => route !== "/v1/dispatch/capacity"
+        ? route.startsWith("/v1/workspaces/launch") ? { ok: true, target: { ...target, source: "claude" } } : { ok: true }
+        : peer.name === "Desk" ? { ...capacityFor(undefined, 0), ...(answers.length > 1 ? answers.shift() : answers[0]) } : capacityFor(inventory([{ id: "default", usable: true }]), 3));
+      const launches = () => vi.mocked(peerRequest).mock.calls.filter(call => call[1].startsWith("/v1/workspaces/launch")).map(call => call[0].name);
+
+      it("is asked once more, and believed then", async () => {
+        answer(late, { harnesses: inventory([{ id: "work", usable: false, reason: "Not signed in" }]) });
+        await expect(new DispatchService().dispatch({ ...claude, computer: "Desk" })).rejects.toThrow("Desk cannot run claude account work: Not signed in");
+        expect(launches()).toEqual([]);
+      });
+      it("still gets a worker sent to it by name", async () => {
+        answer(late);
+        expect(await new DispatchService().dispatch({ ...brief, harness: "claude", computer: "Desk" })).toMatchObject({ computer: "Desk", state: "accepted" });
+        expect(await new DispatchService().dispatch({ ...claude, computer: "Desk" })).toMatchObject({ computer: "Desk", state: "accepted" });
+      });
+      it("is passed over by anywhere, with the true reason", async () => {
+        answer(late);
+        expect(await new DispatchService().dispatch({ ...brief, harness: "claude" })).toMatchObject({ computer: "Devbox",
+          skipped: expect.arrayContaining([{ computer: "Desk", reason: "too busy to report what it can run" }]) });
+        expect(launches()).toEqual(["Devbox"]);
+      });
+    });
+
     it("rejects a malformed account", async () => {
       await expect(new DispatchService().dispatch({ ...claude, account: "../x" })).rejects.toThrow();
     });
