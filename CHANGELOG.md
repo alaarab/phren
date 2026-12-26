@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **A failed Hook update or rollback** puts the working version back completely, with its service file, launchers and store, starts it and checks that it answers. Before, the computer could be left without a Hook.
+- **Presets without launchers** (`assisted`, `manual`) no longer point agents at a launcher that is removed, or at a temporary npx folder.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

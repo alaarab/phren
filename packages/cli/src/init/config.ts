@@ -22,6 +22,7 @@ import {
 
 import { getMcpEnabledPreference, getHooksEnabledPreference, readInstallPreferences, updateInstallPreferences } from "./preferences.js";
 import { resolveEntryScript, log } from "./shared.js";
+import { resolveManagementCapabilities } from "./management-preset.js";
 import { readCustomHooks } from "../hooks.js";
 
 export type McpConfigStatus = "installed" | "already_configured" | "disabled" | "already_disabled";
@@ -82,31 +83,31 @@ export interface McpServerConfig { command: string; args: string[] }
  * evicts it the MCP server stops starting with no error anyone sees — which
  * is exactly how `npx @phren/cli init` ends up "not working" a week later.
  * That case goes through the CLI wrapper init writes to `~/.local/bin`, which
- * knows how to find or fetch phren. Windows has no shell wrapper to lean on,
- * so it falls back to `npx.cmd` with the real package name.
+ * knows how to find or fetch phren. Wrapper-free presets and Windows use npx.
  */
 export function buildMcpServerConfig(
   phrenPath: string,
-  opts: { entryScript?: string; platform?: NodeJS.Platform; wrapperPath?: string } = {},
+  opts: { entryScript?: string; platform?: NodeJS.Platform; wrapperPath?: string; installWrappers?: boolean } = {},
 ): McpServerConfig {
   const entryScript = opts.entryScript ?? resolveEntryScript();
   const platform = opts.platform ?? process.platform;
   if (entryScript && !isEphemeralInstall(entryScript) && fs.existsSync(entryScript)) {
     return { command: "node", args: [entryScript, phrenPath] };
   }
-  if (platform !== "win32") {
+  if (platform !== "win32" && (opts.installWrappers ?? resolveManagementCapabilities(phrenPath).installWrappers)) {
     return { command: opts.wrapperPath ?? homePath(".local", "bin", "phren"), args: [phrenPath] };
   }
   // MCP clients spawn servers with { shell: false } on Windows, so the bare
   // `npx` name can't resolve the `npx.cmd` shim and the server fails to start.
-  return { command: "npx.cmd", args: ["-y", phrenPackageSpec(), phrenPath] };
+  return { command: platform === "win32" ? "npx.cmd" : "npx", args: ["-y", phrenPackageSpec(), phrenPath] };
 }
 
 function upsertMcpServer(
   data: JsonObject,
   mcpEnabled: boolean,
   preferredRoot: McpRootKey,
-  phrenPath: string
+  phrenPath: string,
+  installWrappers?: boolean,
 ): McpConfigStatus {
   const knownRoots = ["mcpServers", "servers"] as const;
   const hadMcp = knownRoots.some((key) => Boolean(getObjectProp(data, key)?.phren));
@@ -116,7 +117,7 @@ function upsertMcpServer(
       preferredRootValue = {};
       data[preferredRoot] = preferredRootValue;
     }
-    preferredRootValue.phren = buildMcpServerConfig(phrenPath);
+    preferredRootValue.phren = buildMcpServerConfig(phrenPath, { installWrappers });
     return hadMcp ? "already_configured" : "installed";
   }
 
@@ -320,17 +321,19 @@ export function configureClaude(phrenPath: string, opts: { mcpEnabled?: boolean;
   const entryScript = resolveEntryScript();
   const mcpEnabled = opts.mcpEnabled ?? getMcpEnabledPreference(phrenPath);
   const hooksEnabled = opts.hooksEnabled ?? getHooksEnabledPreference(phrenPath);
-  const lifecycle = buildLifecycleCommands(phrenPath);
+  // During a downgrade the old wrapper still exists until teardown.
+  const { installWrappers } = resolveManagementCapabilities(phrenPath);
+  const lifecycle = buildLifecycleCommands(phrenPath, { installWrappers });
   let status: McpConfigStatus = "already_disabled";
 
   if (fs.existsSync(claudeJsonPath)) {
     patchJsonFile(claudeJsonPath, (data) => {
-      status = upsertMcpServer(data, mcpEnabled, "mcpServers", phrenPath);
+      status = upsertMcpServer(data, mcpEnabled, "mcpServers", phrenPath, installWrappers);
     });
   }
 
   patchJsonFile(settingsPath, (data) => {
-    const settingsStatus = upsertMcpServer(data, mcpEnabled, "mcpServers", phrenPath);
+    const settingsStatus = upsertMcpServer(data, mcpEnabled, "mcpServers", phrenPath, installWrappers);
     if (status === "already_disabled") status = settingsStatus;
 
     const hooksMap = isRecord(data.hooks) ? data.hooks as HookMap : (data.hooks = {} as HookMap);

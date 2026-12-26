@@ -1,8 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { makeTempDir, suppressOutput } from "../test-helpers.js";
 import * as fs from "fs";
 import * as path from "path";
 import { runInit } from "./init.js";
+import * as shared from "./shared.js";
+import { phrenPackageSpec } from "../hooks.js";
 import { repairPreexistingInstall } from "./setup.js";
 import {
   readInstallPreferences,
@@ -58,6 +60,43 @@ describe("management preset init integration", () => {
     expect(fs.readFileSync(ownerSkill, "utf8")).toBe("# Owner skill\n");
     setSkillEnabledAndSync(phrenPath, "global", "phren-discover", true);
     expect(fs.existsSync(path.join(nativeSkill, "SKILL.md"))).toBe(true);
+  });
+
+  it.each(["assisted", "manual", "downgrade"] as const)("keeps commands usable without a wrapper after %s", async scenario => {
+    const phrenPath = path.join(tmpRoot, "store");
+    process.env.PHREN_PATH = phrenPath;
+    const cached = path.join(tmpRoot, "_npx", "sample", "node_modules", "@phren", "cli", "dist", "index.js");
+    fs.mkdirSync(path.dirname(cached), { recursive: true });
+    fs.writeFileSync(cached, "");
+    const entry = vi.spyOn(shared, "resolveEntryScript").mockReturnValue(cached);
+    const wrapper = path.join(homeDir, ".local", "bin", process.platform === "win32" ? "phren.cmd" : "phren");
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(tmpRoot, "bridge"));
+    try {
+      if (scenario === "downgrade") {
+        await suppressOutput(() => runInit({ yes: true, managementPreset: "managed" }));
+        fs.mkdirSync(path.dirname(wrapper), { recursive: true });
+        fs.writeFileSync(wrapper, "#!/bin/sh\n# PHREN_PATH wrapper for phren\n# PHREN_CLI_WRAPPER\n", { mode: 0o755 });
+        const { runPreset } = await import("./init-preset.js");
+        await suppressOutput(() => runPreset("assisted", { yes: true }));
+      } else {
+        await suppressOutput(() => runInit({ yes: true, managementPreset: scenario }));
+      }
+    } finally {
+      entry.mockRestore();
+      vi.unstubAllEnvs();
+    }
+    fs.unlinkSync(cached);
+    expect(fs.existsSync(wrapper)).toBe(false);
+    const settings = JSON.parse(fs.readFileSync(path.join(homeDir, ".claude", "settings.json"), "utf8"));
+    expect(settings.mcpServers.phren).toEqual({
+      command: process.platform === "win32" ? "npx.cmd" : "npx", args: ["-y", phrenPackageSpec(), phrenPath],
+    });
+    if (scenario !== "manual") {
+      const command = settings.hooks.Stop[0].hooks[0].command;
+      expect(command).not.toContain("_npx");
+      expect(command).not.toContain(wrapper);
+      expect(command).toMatch(/ (?:node .+|npx -y @phren\/cli@\S+) hook-stop$/);
+    }
   });
 
   it("assisted init does not write into ~/.claude but keeps hooks", async () => {

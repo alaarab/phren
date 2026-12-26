@@ -166,6 +166,92 @@ function liveVersion(version: { value: string }) {
   state.health.mockImplementation(async () => ({ version: version.value }));
 }
 
+it.skipIf(process.platform === "win32").each(["activation", "rollback"])("restarts and verifies the original Hook after failed %s", async failure => {
+  vi.stubEnv("PHREN_PATH", path.join(state.home, "store"));
+  vi.stubEnv("XDG_CONFIG_HOME", path.join(state.home, ".config"));
+  const root = process.env.PHREN_BRIDGE_HOME!;
+  const current = path.join(root, "current"), receipt = path.join(root, "installed.json");
+  const live = { value: "" };
+  liveVersion(live);
+  state.exec.mockImplementation(async (file: string, args: string[]) => {
+    if (file === "launchctl" && args[0] === "bootout") live.value = "";
+    if (file === "launchctl" && args[0] === "bootstrap") {
+      if (await readFile(path.join(current, "bridge-hook.mjs"), "utf8") !== "process.exit(1)") {
+        live.value = path.basename(await readlink(current));
+      }
+    }
+    return { stdout: "", stderr: "" };
+  });
+  await install("0.2.13");
+  await install("0.2.14");
+  const before = await readFile(receipt, "utf8");
+  state.health.mockClear();
+  if (failure === "activation") {
+    const rename = fsPromises.rename;
+    vi.spyOn(fsPromises, "rename").mockImplementation(async (from, to) => {
+      if (to === current && (await readlink(from)).endsWith("0.2.15")) throw new Error("activation failed");
+      await rename(from, to);
+    });
+    await expect(install("0.2.15")).rejects.toThrow("activation failed");
+    expect(await readdir(root)).not.toContain(`current-${process.pid}`);
+  } else {
+    await writeFile(path.join(root, "versions/0.2.13/bridge-hook.mjs"), "process.exit(1)");
+    await expect(rollback()).rejects.toThrow("did not become ready");
+  }
+  expect(live.value).toBe("0.2.14");
+  expect(await state.health.mock.results.at(-1)?.value).toEqual({ version: "0.2.14" });
+  expect(await readlink(current)).toBe(path.join("versions", "0.2.14"));
+  expect(await readFile(receipt, "utf8")).toBe(before);
+});
+
+it.skipIf(process.platform === "win32").each([
+  { platform: "darwin", version: "0.2.14" },
+  { platform: "linux", version: "0.2.14" },
+  { platform: "linux", version: "0.2.13" },
+] as const)("restores the serving store and launchers before restarting on $platform after installing $version", async ({ platform, version }) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  vi.stubEnv("XDG_CONFIG_HOME", path.join(state.home, ".config"));
+  const { initializeModules, setModuleEnabled } = await import("../modules/config.js");
+  const root = process.env.PHREN_BRIDGE_HOME!;
+  const a = path.join(state.home, "store-a"), b = path.join(state.home, "store-b");
+  for (const store of [a, b]) {
+    initializeModules(store);
+    setModuleEnabled(store, "hook", true);
+  }
+  const service = path.join(state.home, platform === "darwin" ? "Library/LaunchAgents/com.phren.hook.plist" : ".config/systemd/user/phren-hook.service");
+  const files = [service, ...["dispatch", "dispatch-scoped", "enroll", "askpass", "installed.json"].map(name => path.join(root, name))];
+  const snapshot = () => Promise.all(files.map(async file => [await readFile(file, "utf8"), (await stat(file)).mode]));
+  const live = { value: "" };
+  liveVersion(live);
+  const starts: string[] = [];
+  state.exec.mockImplementation(async (file: string, args: string[]) => {
+    if ((file === "launchctl" && args[0] === "bootstrap") || (file === "systemctl" && args.includes("enable"))) {
+      const definition = await readFile(service, "utf8");
+      const store = [a, b].find(candidate => definition.includes(candidate))!;
+      starts.push(store);
+      live.value = store === a ? "0.2.13" : "";
+    }
+    return { stdout: "", stderr: "" };
+  });
+  vi.stubEnv("PHREN_PATH", a);
+  await install("0.2.13", false, true);
+  await writeFile(path.join(root, "askpass"), "#!/bin/sh\n# previous launcher\n");
+  if (version === "0.2.13") {
+    for (const name of ["bridge-hook.mjs", "claude-hook.mjs", "claude-statusline.mjs", "bridge/browser-shim/phren-playwright.cjs"]) {
+      const file = path.join(root, "versions", version, name);
+      await writeFile(file, "// previous copy\n");
+      files.push(file);
+    }
+  }
+  const before = await snapshot();
+  vi.stubEnv("PHREN_PATH", b);
+  await expect(install(version, false, true)).rejects.toThrow("did not become ready");
+  expect(starts).toContain(b);
+  expect(starts.at(-1)).toBe(a);
+  expect(live.value).toBe("0.2.13");
+  expect(await snapshot()).toEqual(before);
+});
+
 it.skipIf(process.platform === "win32")("moves Claude callbacks an older install wrote onto the forwarder with 15 s limits", async () => {
   const root = process.env.PHREN_BRIDGE_HOME!;
   const settings = claudeSettings();
@@ -226,11 +312,13 @@ it.skipIf(process.platform === "win32")("points Claude back at the bundle when r
   await install("0.2.14");
   expect(JSON.stringify(JSON.parse(await readFile(claudeSettings(), "utf8")).hooks.Stop)).toContain("claude-hook.mjs");
   const { rollback } = await import("./install.js");
+  live.value = "0.2.13";
   await rollback();
   const bundle = `${quoted(process.execPath)} ${quoted(path.join(root, "current/bridge-hook.mjs"))} hook claude`;
   let hooks = JSON.parse(await readFile(claudeSettings(), "utf8")).hooks;
   expect(hooks.Stop).toEqual([{ hooks: [{ type: "command", command: bundle, timeout: 15 }] }]);
   expect(JSON.stringify(hooks)).not.toContain("claude-hook.mjs");
+  live.value = "0.2.14";
   await rollback();
   hooks = JSON.parse(await readFile(claudeSettings(), "utf8")).hooks;
   expect(hooks.Stop).toEqual([{ hooks: [{ type: "command", command: forwarder(), timeout: 15 }] }]);
@@ -420,7 +508,9 @@ it.skipIf(process.platform === "win32").each(["activation", "service start", "ag
   if (failure === "activation") {
     await unlink(path.join(root, "current"));
     await mkdir(path.join(root, "current"));
+    state.health.mockImplementation(async () => ({ version: "0.2.13" }));
   } else {
+    state.health.mockImplementation(async () => ({ version: path.basename(await readlink(path.join(root, "current"))) }));
     if (failure === "agent settings") await writeFile(claudeSettings(), '{"hooks":{}}');
     let starts = 0;
     state.exec.mockImplementation(async (file: string, args: string[]) => {

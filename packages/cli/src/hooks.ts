@@ -245,6 +245,7 @@ function buildPackageLifecycleCommands(): LifecycleCommands {
 }
 
 export interface BuildLifecycleOptions {
+  installWrappers?: boolean;
   /**
    * Force POSIX shell syntax even on Windows. Used for tools that execute
    * hook commands via Git Bash (e.g. GitHub Copilot CLI's `bash:` key).
@@ -271,7 +272,8 @@ export function buildLifecycleCommands(
   const localBinDir = homePath(".local", "bin");
   const wrapperBaseName = process.platform === "win32" ? "phren.cmd" : "phren";
   const wrapperPath = path.join(localBinDir, wrapperBaseName);
-  const wrapperExists = fs.existsSync(wrapperPath) && (() => {
+  const allowWrapper = options.installWrappers ?? resolveManagementCapabilities(phrenPath).installWrappers;
+  const wrapperExists = allowWrapper && fs.existsSync(wrapperPath) && (() => {
     try { return fs.readFileSync(wrapperPath, "utf8").includes("PHREN_CLI_WRAPPER"); } catch { return false; }
   })();
 
@@ -1207,14 +1209,14 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
   const installWrappers = options.installWrappers
     ?? resolveManagementCapabilities(phrenPath).installWrappers;
 
-  const lifecycle = buildLifecycleCommands(phrenPath);
+  const lifecycle = buildLifecycleCommands(phrenPath, { installWrappers });
 
   // ── GitHub Copilot CLI (user-level: ~/.github/hooks/phren.json) ──────────
   if (detected.has("copilot")) {
     // Copilot CLI invokes the `bash` key through Git Bash on Windows, so the
     // lifecycle commands must use POSIX shell syntax (not cmd's `set "VAR="`).
     const copilotLifecycleBase = process.platform === "win32"
-      ? buildLifecycleCommands(phrenPath, { forcePosix: true })
+      ? buildLifecycleCommands(phrenPath, { forcePosix: true, installWrappers })
       : lifecycle;
     const copilotLifecycle = withHookToolLifecycleCommands(copilotLifecycleBase, "copilot", true);
     const copilotFile = hookConfigPath("copilot", phrenPath);
