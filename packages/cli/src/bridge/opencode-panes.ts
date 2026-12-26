@@ -161,6 +161,7 @@ export async function showSession(entry: PaneServerEntry, client: PaneClient, se
  */
 export async function sendServedPrompt(entry: PaneServerEntry, session: string | undefined, text: string,
   options: PromptOptions = {}): Promise<ServedPrompt> {
+  if (entry.api === 2 && session && session !== entry.session) return { sent: false, reason: "This pane's conversation changed." };
   const client = paneClient(entry);
   const shownKey = `${paneKey(entry)}\u0000${entry.pid}`;
   // A pane whose conversation the terminal cannot name yet (no Herdr
@@ -173,7 +174,7 @@ export async function sendServedPrompt(entry: PaneServerEntry, session: string |
   try {
     if (id) {
       const known = await client.session(id);
-      if (!known || known.parentID) {
+      if (!known || known.parentID || (entry.api === 2 && (known.id !== id || known.directory !== entry.directory))) {
         if (!shown) return { sent: false, reason: "This conversation is not a root session of the pane's OpenCode." };
         shownSessions.delete(shownKey);
         id = (await client.createSession()).id;

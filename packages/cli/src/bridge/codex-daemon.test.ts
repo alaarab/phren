@@ -7,6 +7,7 @@ vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal
   execFile: Object.assign(() => {}, { [Symbol.for("nodejs.util.promisify.custom")]: state.exec }),
 }));
 import { paneIdentity } from "./herdr.js";
+import { paneRoute } from "./server-pane-routes.js";
 import { assignDaemonConversation, parseElapsed, resetCodexDaemonCache, resumedConversation, rolloutMeta, underCodexDaemon } from "./codex-daemon.js";
 import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
 import { bindingPath } from "./agent-hook-stores.js";
@@ -16,6 +17,7 @@ import { bindingPath } from "./agent-hook-stores.js";
 const DAEMON = "/Users/me/.codex/packages/app-server-daemon/releases/0.157.1-aarch64-apple-darwin/bin/codex app-server --listen unix:// --managed-daemon";
 const id = (n: number) => `01a0dea${n}-2df6-7202-aef7-264f5484fbdb`;
 const MIN = 60_000;
+const prompt = vi.fn(async (_server: string, _pane: string, _text: string) => {});
 const etime = (ms: number) => {
   const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
   return `${h ? `${h}:` : ""}${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
@@ -56,6 +58,7 @@ beforeEach(async () => {
   vi.stubEnv("CODEX_HOME", codex); vi.stubEnv("PHREN_BRIDGE_HOME", path.join(root, "bridge"));
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   rows = []; held = {}; panes = {};
+  prompt.mockClear();
   resetCodexDaemonCache();
   state.exec.mockReset().mockImplementation(async (file: string, args: string[]) => {
     if (file === "ps") return { stdout: rows.join("\n") + "\n" };
@@ -70,6 +73,7 @@ beforeEach(async () => {
   });
   restore = setTerminalProvider({
     kind: "fake",
+    prompt,
     snapshot: async () => ({ panes: Object.keys(panes).map(pane) }),
     processes: async (_server: string, key: string) => ({ foregroundPids: panes[key]?.pids ?? [] }),
   } as unknown as TerminalProvider);
@@ -146,6 +150,35 @@ describe("Codex 0.157 daemon conversations", () => {
     held[500] = [await rollout(1, "/work/a", 29 * MIN), await rollout(2, "/work/a", 9 * MIN)];
     expect(await paneIdentity("default", pane("x"), true)).toBe(id(1));
     expect(await paneIdentity("default", pane("y"), true)).toBe(id(2));
+  });
+
+  it("keeps prompts in their own panes when the second TUI starts within the first rollout's rounding allowance", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    proc(500, 1, 60 * MIN, DAEMON);
+    tui("a", "/work/a", 1000, MIN);
+    tui("b", "/work/a", 2000, MIN - 4000);
+    held[500] = [await rollout(1, "/work/a", MIN - 1000), await rollout(2, "/work/a", MIN - 5000)];
+    const available = { assertAvailable() {} };
+    const context = { agentHooks: { deliveries: { expect: async () => "delivered" } }, modelSwitcher: available,
+      settingsSwitcher: available, permissionModeSwitcher: available, sideQuestions: available } as never;
+    const send = (key: string, n: number) => paneRoute(context, new URL("http://phren.local/v1/prompt"), {
+      target: { server: "default", workspace: "w", tab: "w:t", pane: key, source: "codex", session: id(n) }, text: `reply ${n}`,
+    }, {} as never);
+    expect(await paneIdentity("default", pane("a"), true)).toBe(id(1));
+    expect(await paneIdentity("default", pane("b"), true)).toBe(id(2));
+    await send("a", 1);
+    await send("b", 2);
+    await expect(send("b", 1)).rejects.toMatchObject({ status: 409 });
+    expect(prompt.mock.calls).toEqual([["default", "a", "reply 1"], ["default", "b", "reply 2"]]);
+  });
+
+  it("does not take a rival's rollout while waiting for a new pane or guess between rounded starts", () => {
+    const a = { key: "a", start: 10_000 }, b = { key: "b", start: 14_000 };
+    const first = { id: id(1), cwd: "/a", startedAt: 11_000, activeAt: 15_000, held: true };
+    expect(assignDaemonConversation([first], b, new Set(), [a])).toBeUndefined();
+    expect(assignDaemonConversation([first], a, new Set(), [b])).toBe(id(1));
+    expect(assignDaemonConversation([first], b, new Set(), [])).toBe(id(1));
+    expect(assignDaemonConversation([first, { ...first, id: id(2) }], b, new Set(), [])).toBeUndefined();
   });
 
   it("follows a /new in the only Codex pane of its folder to the most recently active conversation", async () => {

@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A message from the phone reaches the agent it was written for. Two Codex or OpenCode sessions started close together, or with the same title in two projects, could be mixed up, and two messages sent at the same moment to tmux panes could be swapped. When Phren cannot tell, it asks you to try again.
+- Permission requests and questions of OpenCode 2 can be answered from the phone again.
+- OpenCode conversations of more than 20,000 messages are shown completely, and opening one shows the newest part at once.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

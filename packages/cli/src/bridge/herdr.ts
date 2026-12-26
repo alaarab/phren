@@ -580,17 +580,21 @@ async function codexDaemonIdentity(server: string, pane: Json, pids: number[]): 
   // hold is theirs; otherwise they compete for daemon conversations by start
   // time. Their bindings are not trusted here: before this fix the daemon's
   // hooks wrote them for the pane that started the daemon.
-  const s = await (await terminal()).terminalProvider().snapshot(server).catch(() => ({} as Json));
+  const s = await (await terminal()).terminalProvider().snapshot(server).catch(() => undefined);
+  if (!s || !Array.isArray(s.panes)) return { known };
   // Threads the Hook's own app-servers run belong to their own panes.
   const claimed = new Set<string>(codexServers.entries().flatMap(entry => entry.threadId ? [entry.threadId] : [])), rivals: CodexPaneStart[] = [];
-  for (const peer of objects(s.panes).filter(p => p.agent === "codex" && p.pane_id !== pane.pane_id).slice(0, 16)) {
+  let checked = 0;
+  for (const peer of objects(s.panes).filter(p => p.agent === "codex" && p.pane_id !== pane.pane_id)) {
     if (!await sameDirectory(paneCwd(peer), cwd)) continue;
+    if (++checked > 16) return { known };
     const peerPids = await foregroundPids(server, peer).catch(() => [] as number[]);
-    if (!peerPids.length) continue;
+    if (!peerPids.length) return { known };
     const own = rolloutIds(await processLogs(peerPids));
     if (own.length) { for (const id of own) claimed.add(id); continue; }
     const peerStart = startedAt(rows, peerPids);
-    if (peerStart !== undefined) rivals.push({ key: String(peer.pane_id), start: peerStart });
+    if (peerStart === undefined) return { known };
+    rivals.push({ key: String(peer.pane_id), start: peerStart });
   }
   return { sessionId: assignDaemonConversation(here, { key: String(pane.pane_id), start, resumed: resumedConversation(rows, pids) }, claimed, rivals), known };
 }

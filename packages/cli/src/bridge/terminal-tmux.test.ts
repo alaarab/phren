@@ -154,6 +154,38 @@ describe("the tmux provider", () => {
     expect(fake.calls.filter(c => c.args[0] === "send-keys").map(c => c.args.at(-1))).toEqual(["Tab"]);
   });
 
+  it("keeps same-millisecond prompts separate when both buffers load before either paste", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const buffers = new Map<string, string>(), pasted: [string, string][] = [];
+    let loads = 0;
+    restore = setTmuxDeps({ sleep: async () => {}, run: async (_socket, args, options) => {
+      const name = args[args.indexOf("-b") + 1];
+      if (args[0] === "load-buffer") {
+        buffers.set(name, options!.input!);
+        loads++;
+        // Both prompt calls enter run synchronously before either can paste.
+        await Promise.resolve();
+        expect(loads).toBe(2);
+      } else if (args[0] === "paste-buffer") {
+        pasted.push([args.at(-1)!, buffers.get(name)!]);
+        buffers.delete(name);
+      }
+      return "";
+    } });
+    try {
+      await Promise.all([tmuxTerminal.prompt("tmux", "p1", "first"), tmuxTerminal.prompt("tmux", "p2", "second")]);
+      expect(pasted.sort()).toEqual([["%1", "first"], ["%2", "second"]]);
+      expect(buffers.size).toBe(0);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("deletes a prompt buffer after a failed paste", async () => {
+    const fake = fakeTmux({ fail: args => args[0] === "paste-buffer" ? new Error("pane gone") : undefined });
+    restore = fake.restore;
+    await expect(tmuxTerminal.prompt("tmux", "p1", "first")).rejects.toThrow("pane gone");
+    expect(fake.calls.at(-1)?.args).toEqual(["delete-buffer", "-b", fake.calls[0].args[2]]);
+  });
+
   it("pastes a prompt through a buffer on stdin, then presses Enter", async () => {
     const fake = fakeTmux(); restore = fake.restore;
     const text = "line one\n$(rm -rf ~) `id` ; kill-server";

@@ -13,6 +13,7 @@ import { browserEnv } from "./browser-env.js";
 // argument array: text from the phone reaches tmux as an argument or on
 // stdin, never through a shell.
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { startProbe } from "./probe-processes.js";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
@@ -450,11 +451,17 @@ export const tmuxTerminal: TerminalProvider = {
   },
   async shellCommand(server, pane, command) { await tmuxTerminal.prompt(server, pane, command); },
   async prompt(server, pane, text, signal, submit) {
-    const target = toTmuxId(pane, "p"), buffer = `phren-${process.pid}-${Date.now().toString(36)}`;
+    const target = toTmuxId(pane, "p"), buffer = `phren-${randomUUID()}`;
     // The text reaches tmux on stdin and the pane as one bracketed paste
     // (-p), newlines kept (-r), then Enter submits it.
-    await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
-    await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
+    try {
+      await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
+      await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
+    } catch (error) {
+      // A cancelled paste can leave the loaded prompt on the server.
+      await tmux(server, ["delete-buffer", "-b", buffer], { timeoutMs: 1000 }).catch(() => {});
+      throw error;
+    }
     await deps.sleep(submit === "Enter" ? 350 : 150, signal);
     if (submit === "Enter") await pasteShown(() => tmuxTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, ms => deps.sleep(ms, signal));
     await tmux(server, ["send-keys", "-t", target, submit ?? "Enter"], { signal });
