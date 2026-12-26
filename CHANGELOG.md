@@ -12,6 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Cancelling a move while its hand-off is being written stops it for good; the move could go on and start the new agent.
 - A dispatched worker without a known conversation yet is matched only by its own launch, so another agent opened in the same pane is no longer reported as that worker.
 - A dispatch interrupted by a Hook restart is followed again, and so is a worker whose pane was missing during the restart, without reporting old work twice.
+- An agent started in tmux always starts in the folder it was given. When tmux was still opening the pane, it could start in the folder the tmux server runs in.
 - A fleet job sent to another computer starts. It used to stop before the launch and vanish from the dispatch list.
 - Two launches at the same moment with the same label each get their own pane.
 - A schedule that continues an old session only closes older panes it can prove are its own and finished.

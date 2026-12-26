@@ -681,7 +681,7 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
     ...(kind === "codex" ? ["-c", "check_for_update_on_startup=false"] : [])];
   if (keyedDispatchId) await markSubmitted(keyedDispatchId);
   try {
-    await (kind === "codex" && !appServer?.threadId ? startCodex : startWhenShellReady)(server, created.paneId, { name, kind, args: agentArgs, timeoutMs: timeout, ...(launchEnv ? { env: launchEnv } : {}), ...(keyedEnv ? { envExact: true, freshPane: !options.into } : {}) }, options.beforeStart);
+    await (kind === "codex" && !appServer?.threadId ? startCodex : startWhenShellReady)(server, created.paneId, { name, kind, args: agentArgs, timeoutMs: timeout, ...(options.into ? {} : { cwd }), ...(launchEnv ? { env: launchEnv } : {}), ...(keyedEnv ? { envExact: true, freshPane: !options.into } : {}) }, options.beforeStart);
   } catch (error) {
     // The brief may already be running. A terminal error must not kill
     // the server or cause the caller to send the same work twice.
