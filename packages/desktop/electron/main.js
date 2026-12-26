@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runUpdateAction, startUpdates } from "./updates.js";
-import { pageStateFor, savePageState } from "./page-state.js";
+import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
@@ -49,7 +49,7 @@ function errorPage(reason, detail) {
 }
 
 const shellStateFile = () => path.join(app.getPath("userData"), "shell-state.json");
-const pageStateFile = () => path.join(app.getPath("userData"), "page-state.json");
+let pageState = null;
 
 function baseWindowOptions() {
   return {
@@ -319,6 +319,7 @@ function registerIpc() {
     if (!fromMainWindow(event) || !Number.isInteger(n) || n < 0 || n > 999) return;
     app.setBadgeCount(n);
   });
+  pageState = createPageState(path.join(app.getPath("userData"), "page-state.json"));
   /** The origin of the app's own page when it is the one asking. */
   const pageOrigin = (event) => {
     if (!fromMainWindow(event) || event.senderFrame !== event.sender.mainFrame || !appOrigin) return null;
@@ -327,12 +328,12 @@ function registerIpc() {
   // Answered before the page's first script runs, so it starts with its settings.
   ipcMain.on("phren:page-state", (event) => {
     const origin = pageOrigin(event);
-    event.returnValue = origin ? pageStateFor(pageStateFile(), origin) : null;
+    event.returnValue = origin ? pageState.entriesFor(origin) : null;
   });
   ipcMain.on("phren:save-page-state", (event, entries) => {
     const origin = pageOrigin(event);
     const valid = entries && typeof entries === "object" && Object.values(entries).every((value) => typeof value === "string");
-    event.returnValue = !!origin && !!valid && savePageState(pageStateFile(), origin, entries, {
+    event.returnValue = !!origin && !!valid && pageState.save(origin, entries, {
       usual: new URL(origin).port === String(readShellState(shellStateFile()).port),
     });
   });
@@ -542,7 +543,10 @@ if (!app.requestSingleInstanceLock()) {
   starting.catch(() => {}); // start() reports it
   app.on("second-instance", showWindow);
   app.on("window-all-closed", () => app.quit());
-  app.on("will-quit", () => globalShortcut.unregisterAll());
+  app.on("will-quit", () => {
+    globalShortcut.unregisterAll();
+    pageState?.flush();
+  });
   app.on("activate", showWindow);
   app.on("before-quit", () => {
     quitting = true;
