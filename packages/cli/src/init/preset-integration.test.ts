@@ -90,9 +90,9 @@ describe("management preset init integration", () => {
     fs.unlinkSync(cached);
     expect(fs.existsSync(wrapper)).toBe(false);
     const settings = JSON.parse(fs.readFileSync(path.join(homeDir, ".claude", "settings.json"), "utf8"));
-    expect(settings.mcpServers.phren).toEqual({
-      command: process.platform === "win32" ? "npx.cmd" : "npx", args: ["-y", phrenPackageSpec(), phrenPath],
-    });
+    expect(settings.mcpServers.phren).toEqual(process.platform === "win32"
+      ? { command: process.execPath, args: [expect.stringMatching(/npx-cli\.js$/), "-y", phrenPackageSpec(), phrenPath] }
+      : { command: "npx", args: ["-y", phrenPackageSpec(), phrenPath] });
     if (scenario !== "manual") {
       const command = settings.hooks.Stop[0].hooks[0].command;
       expect(command).not.toContain("_npx");

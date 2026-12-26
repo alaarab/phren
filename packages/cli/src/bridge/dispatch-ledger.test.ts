@@ -55,7 +55,8 @@ it("reads v0.3.101 task-bound receipts and briefs and transfers an unrelated con
   await expect(dispatchReceipt(base.id)).rejects.toThrow();
 });
 
-it("follows arrival, approval, completion and close through a migrated computer alias", async () => {
+// hooks.yaml must be mode 0600, and Windows files carry no POSIX mode bits.
+it.skipIf(process.platform === "win32")("follows arrival, approval, completion and close through a migrated computer alias", async () => {
   const store = path.join(root, "store"), first = path.join(root, "first");
   await mkdir(store);
   await mkdir(first);

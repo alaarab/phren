@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- On Windows, an Inbox command with quotes in it runs instead of failing at once.
 - A hand-off is no longer reported as failed when its text is in the conversation: two messages that went out as one line, or the same message sent twice, are found there. When Phren only could not check, it says "uncertain", and only after three minutes, as a compacting agent takes messages late.
 - Moving a session to another agent waits for the pane's shell to be ready, so a slow shell profile no longer makes the move fail.
 - Moving a session never starts or closes anything in a pane that got a new terminal or a running program meanwhile.

@@ -3,12 +3,14 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, utimes, writeFil
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assertHousekeepingGit, cacheDecision, checkoutBlockers, parseLsofCwds, removeApprovedPath, removeCacheEntry, removeWorktreeSafely,
   SafetyViolation, type CacheRule, type InUseSources,
 } from "./safety.js";
 
+// Real git processes start slowly on Windows.
+vi.setConfig({ testTimeout: process.platform === "win32" ? 60_000 : 15_000 });
 const execFileAsync = promisify(execFile);
 const idle: InUseSources = { processes: async () => [], panes: async () => [] };
 const created: string[] = [];

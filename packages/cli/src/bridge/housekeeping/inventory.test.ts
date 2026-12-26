@@ -9,6 +9,8 @@ import { type InventoryOptions, parseDockerSize, scanInventory, type SessionRow,
 import { viewSchema } from "./report.js";
 import { type PaneDispatch, removeCacheEntry } from "./safety.js";
 
+// Real git processes start slowly on Windows.
+vi.setConfig({ testTimeout: process.platform === "win32" ? 60_000 : 15_000 });
 const created: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const dir of created.splice(0)) await rm(dir, { recursive: true, force: true }); });
 async function temp(prefix = "phren-hk-inv-") { const dir = await realpath(await mkdtemp(path.join(tmpdir(), prefix))); created.push(dir); return dir; }

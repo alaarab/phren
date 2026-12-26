@@ -180,9 +180,10 @@ describe("teardown helpers", () => {
   it("removePhrenWrappers removes only phren-marked wrappers", () => {
     const binDir = path.join(homeDir, ".local", "bin");
     fs.mkdirSync(binDir, { recursive: true });
-    const phrenWrapper = path.join(binDir, "phren");
+    const suffix = process.platform === "win32" ? ".cmd" : "";
+    const phrenWrapper = path.join(binDir, `phren${suffix}`);
     fs.writeFileSync(phrenWrapper, "#!/bin/sh\n# PHREN_PATH wrapper for phren\nexec node phren\n");
-    const otherBin = path.join(binDir, "codex");
+    const otherBin = path.join(binDir, `codex${suffix}`);
     fs.writeFileSync(otherBin, "#!/bin/sh\necho not phren\n");
 
     suppressOutput(() => removePhrenWrappers());

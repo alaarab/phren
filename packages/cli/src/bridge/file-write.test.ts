@@ -87,8 +87,10 @@ describe("writeRepoFile", () => {
     await writeFile(replacement, "external");
     slowRename.replacement = replacement;
     try {
-      expect(await code(writeRepoFile(root, "src/a.ts", "mine", first.version))).toBe("409:file-changed");
-      expect(await readFile(path.join(root, "src/a.ts"), "utf8")).toBe("external");
+      const result = await code(writeRepoFile(root, "src/a.ts", "mine", first.version));
+      // Windows refuses to replace the file while the save still holds it open.
+      expect(result).toBe(process.platform === "win32" ? "undefined:" : "409:file-changed");
+      expect(await readFile(path.join(root, "src/a.ts"), "utf8")).toBe(process.platform === "win32" ? "mine" : "external");
     } finally { slowRename.replacement = ""; }
   });
 

@@ -156,8 +156,9 @@ export async function runCommand(command: string, folder: string | undefined, ti
   return new Promise(resolve => {
     let output = "", settled = false, stopping = false;
     const windows = process.platform === "win32";
-    const child = spawn(windows ? "cmd.exe" : process.env.SHELL || "/bin/sh", windows ? ["/d", "/s", "/c", command] : ["-lc", command],
-      { cwd, stdio: ["ignore", "pipe", "pipe"], detached: !windows, windowsHide: true });
+    const child = spawn(windows ? "cmd.exe" : process.env.SHELL || "/bin/sh", windows ? ["/d", "/s", "/c", `"${command}"`] : ["-lc", command],
+      // cmd.exe drops the outer quotes itself; Node would escape the ones inside.
+      { windowsVerbatimArguments: windows, cwd, stdio: ["ignore", "pipe", "pipe"], detached: !windows, windowsHide: true });
     const settle = (ok: boolean, note = "") => {
       if (settled) return;
       settled = true; clearTimeout(timer);

@@ -441,7 +441,7 @@ it("resumes 401 pages across a restart and keeps the oldest message during an id
   await refreshTranscript(file, "opencode", ROOT);
   expect(cursors[0]).toBeGreaterThan(0);
   await complete("revised newest");
-}, 30_000);
+}, process.platform === "win32" ? 120_000 : 30_000);
 
 it("moves a 1.x launch's model, agent and variant flags off the command line", () => {
   expect(serviceLaunchArgs(["--model", "opencode-go/glm-5.3", "--agent", "conductor", "--variant", "high", "--auto"]))
