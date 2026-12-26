@@ -459,7 +459,7 @@ peeks at `/v1/dispatch/returns?peek=1`, and reads `/v1/dispatch/workers` to tell
 a gone pane from one still working. It survives transient Hook errors, but
 failures of any polled route count toward one 5-minute continuous-unavailability
 deadline, then it ends `failed`. A targetless or pending receipt keeps
-`running` until the Hook records a terminal outcome. If the 24-hour receipt
+`running` until the Hook records a terminal outcome. If the receipt
 watch expires with a parked return still on record, `wait` ends `failed` with
 an expiry message and leaves the worker open. An id the Hook does not know
 after a 30 s grace period ends `failed` with `error: "unknown dispatch"`. The
@@ -898,11 +898,14 @@ tasks running, a wait bounded at two hours as well: the dispatching Hook counts 
 worker waiting, and then returns `done` with `background` set), and idle
 after being seen working is `done`. There is no time-based guess: a worker
 never seen working with no finished turn stays `working` until the receipt's
-24-hour watch ends.
+watch ends.
 
 The dispatching Hook asks each enrolled computer about all of its open
 dispatches in one request, at most every 15 seconds, and follows a dispatch
-for 24 hours or until the worker is gone. A computer that does not answer
+until nothing has changed on it for 7 days, however long ago it started, so a
+worker that takes hand-offs for days keeps reporting. A gone worker is asked
+about again every five minutes: when its pane is back with the same
+conversation (its terminal restarted), it is followed as before. A computer that does not answer
 records nothing; silence is never a transition. When a turn parks, the worker
 Hook sends both `waiting` and the legacy `unfinished` reason. A 0.3.96
 conductor records `needs-you`, and a 0.3.97 conductor interprets either field
@@ -1548,7 +1551,7 @@ answered. This is checked on inbox reads and on the Hook's five-second tick.
 A dispatch on this computer is checked live, without SSH. A dispatch on another
 computer is not asked about on each tick:
 
-- While the returns loop watches it (24 hours), its item comes from what that
+- While the returns loop watches it (7 days from its last change), its item comes from what that
   loop last observed and stored on the receipt, refreshed every 15 seconds. It
   shows while the worker waits on an approval, is blocked, or stopped with a
   question, and goes once the loop sees the worker back at work or gone. If

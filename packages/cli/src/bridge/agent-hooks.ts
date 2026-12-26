@@ -1331,20 +1331,21 @@ export class AgentHooks {
   /** Keeps the held asks of these dispatched panes for the dispatching Hook's
    * next polls: without a phone, a watcher or push here, a worker's request
    * would go straight to its terminal and only its `blocked` state would
-   * reach the conductor. Keyed by pane, since a worker that has not yet
-   * reported a conversation has no session. */
-  leaseDispatch(targets: readonly { server: string; pane: string; source: string }[]): void {
+   * reach the conductor. For the worker's own conversation, so another one in
+   * its old pane is not held; by pane alone while it has not reported one. */
+  leaseDispatch(targets: readonly { server: string; pane: string; source: string; session?: string }[]): void {
     const now = Date.now();
     for (const [key, expiry] of this.dispatchLeases) if (expiry <= now) this.dispatchLeases.delete(key);
     for (const target of targets) {
-      const key = `${target.server}\n${target.pane}\n${target.source}`;
+      const key = `${target.server}\n${target.pane}\n${target.source}\n${target.session ?? ""}`;
       this.dispatchLeases.delete(key);
       while (this.dispatchLeases.size >= 256) this.dispatchLeases.delete(this.dispatchLeases.keys().next().value!);
       this.dispatchLeases.set(key, now + DISPATCH_LEASE_MS);
     }
   }
   private dispatchLeased(target: Target): boolean {
-    return (this.dispatchLeases.get(`${target.server}\n${target.pane}\n${target.source}`) ?? 0) > Date.now();
+    const pane = `${target.server}\n${target.pane}\n${target.source}`;
+    return [target.session, ""].some(session => (this.dispatchLeases.get(`${pane}\n${session}`) ?? 0) > Date.now());
   }
   private dropForwardedDialog(key: string) {
     const forwarded = this.forwardedDialogs.get(key);

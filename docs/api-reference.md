@@ -141,7 +141,7 @@ with `POST /v1/dispatch/returns/ack { "dispatch": "<uuid>" }`. Exit codes: 0
 `done`, 1 `failed` or `gone`, 124 `timeout` (no timeout by default, capped at 7
 days). Failures of any polled route count toward one 5-minute
 continuous-unavailability deadline. A targetless or pending receipt keeps
-`running` until the Hook records a terminal outcome. If the 24-hour receipt
+`running` until the Hook records a terminal outcome. If the receipt
 watch expires with a parked return still on record, `wait` ends `failed` with
 an expiry message and leaves the worker open. An unknown id after a 30 s
 grace period ends `failed`. Live worker state is polled even when a return
@@ -248,7 +248,8 @@ A worker
 that takes more work after `done` and finishes again produces a new return.
 The dispatching Hook asks each enrolled computer about its open dispatches at
 most every 15 seconds, in one request per computer. Dispatches are followed
-for 24 hours or until the worker is gone. When the dispatching agent is idle,
+until nothing has changed on them for 7 days, and a gone worker is followed
+again when its pane is back with the same conversation. When the dispatching agent is idle,
 the Hook also types one line into it, at most once every two minutes, for
 example `Return: Devbox parser checks done, tests passed (dispatch <id>).
 Call dispatch_returns.` It never types into a working agent; a return waiting

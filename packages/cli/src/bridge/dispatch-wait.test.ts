@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { waitForDispatch } from "./dispatch-wait.js";
-import type { Json } from "./protocol.js";
+import { BridgeError, type Json } from "./protocol.js";
 
 const id = "40000000-0000-4000-8000-000000000001";
 const other = "40000000-0000-4000-8000-000000000002";
@@ -34,7 +34,21 @@ describe("dispatch wait", () => {
     expect(lines[1]).toMatchObject({ dispatch: id, state: "needs_you", question: "Which branch?" });
     expect(lines.at(-1)).toMatchObject({ dispatch: id, state: "done", final: true, final_reply: "All checks passed",
       prs: [{ url: "https://gitboy.example.com/a/b/pulls/1", repo: "a/b", branch: "agent/42", tests: "passing" }] });
-    expect(acked).toEqual([{ dispatch: id }]);
+    expect(acked).toEqual([{ dispatch: id, at }]);
+  });
+
+  it("acknowledges by id alone on a Hook that does not know the return's time", async () => {
+    const acked: Json[] = [];
+    const { code } = await run(async (route, data) => {
+      if (route === `/v1/dispatch?id=${id}`) return { dispatches: [{ id, target }] };
+      if (route.startsWith("/v1/dispatch/returns?")) return { returns: [{ id, state: "done", reply: "Done.", at }] };
+      if (route !== "/v1/dispatch/returns/ack") return { workers: [{ state: "idle" }] };
+      acked.push(data ?? {});
+      if (data?.at) throw new BridgeError(400, "Unrecognized key: at");
+      return { ok: true };
+    });
+    expect(code).toBe(0);
+    expect(acked).toEqual([{ dispatch: id, at }, { dispatch: id }]);
   });
 
   it("ends failed and gone with exit 1", async () => {
