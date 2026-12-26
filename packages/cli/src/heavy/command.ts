@@ -30,9 +30,15 @@ export async function runHeavy(args: string[]): Promise<number> {
   }
   const priority = (flags.priority ?? process.env.PHREN_HEAVY_PRIORITY ?? "normal") as PriorityName;
   if (!(priority in PRIORITIES)) throw new Error("Choose priority release, normal or low.");
-  const pressure = await readPressure(), budget = anywhere || process.env.PHREN_FLEET_TICKET ? readWorkerBudget(pressure.totalBytes) : readBudget(pressure.totalBytes);
+  const { totalBytes } = await readPressure(), fleet = anywhere || Boolean(process.env.PHREN_FLEET_TICKET);
   const pool = flags.pool ?? "heavy";
-  const slots = flags.slots ? Number(flags.slots) : pool === "workers" ? budget.workers : budget.heavySlots;
+  let slots = 0;
+  const limits = () => {
+    const budget = fleet ? readWorkerBudget(totalBytes) : readBudget(totalBytes);
+    slots = flags.slots ? Number(flags.slots) : pool === "workers" ? budget.workers : budget.heavySlots;
+    return { budget, slots };
+  };
+  const { budget } = limits();
   if (!Number.isInteger(slots) || slots < (anywhere && !flags.slots ? 0 : 1) || slots > 64) throw new Error("--slots takes a whole number from 1 to 64.");
   const timeout = flags.timeout === undefined ? undefined : Number(flags.timeout);
   if (timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)) throw new Error("--timeout takes minutes.");
@@ -55,7 +61,7 @@ export async function runHeavy(args: string[]): Promise<number> {
   try {
     const redeem = process.env.PHREN_FLEET_TICKET;
     if (redeem) delete process.env.PHREN_FLEET_TICKET;
-    const admission: AcquireOptions = { redeem, pool, slots, priority: PRIORITIES[priority], label, budget, pressure: () => readPressure(), report,
+    const admission: AcquireOptions = { redeem, pool, slots, priority: PRIORITIES[priority], label, budget, limits, pressure: () => readPressure(), report,
       ...(timeout !== undefined ? { timeoutMs: timeout * 60_000 } : {}), ...(worker ? { worker } : {}) };
     const remote = Object.entries(flags).filter(([key]) => key !== "slots").flatMap(([key, value]) => ["--" + key, value]);
     held = anywhere ? await (await import("./fleet.js")).place(admission, process.cwd(),
