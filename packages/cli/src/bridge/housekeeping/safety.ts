@@ -1,8 +1,9 @@
-import { lstat, readdir, readFile, readlink, realpath, rm, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, realpath, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { execProbe as exec } from "../probe-processes.js";
-import { git as runGit } from "../projects.js";
+import { git as runGit, withGitReadDeadline } from "../projects.js";
+import { BridgeError } from "../protocol.js";
 
 /**
  * The housekeeping safety rules. Every housekeeping check and action goes
@@ -130,43 +131,105 @@ const exists = (p: string) => lstat(p).then(() => true, () => false);
 async function canonical(p: string): Promise<string> { return realpath(p).catch(() => path.resolve(p)); }
 
 /** Processes and panes whose folder is `dir` or inside it. */
-export async function inUseBlockers(dir: string, sources: InUseSources): Promise<Blocker[]> {
+export async function inUseBlockers(dir: string, sources: InUseSources, previousPaths: string[] = []): Promise<Blocker[]> {
   const blockers: Blocker[] = [];
-  if (process.platform === "win32" && inside(await canonical(process.cwd()), dir))
+  // A terminal can still report the original path after a checkout was renamed.
+  const uses = (cwd: string) => inside(cwd, dir) || previousPaths.some(previous => inside(cwd, previous));
+  if (process.platform === "win32" && uses(await canonical(process.cwd())))
     blockers.push({ code: "in-use", detail: "The Hook is running inside this folder." });
   const [processes, panes] = await Promise.all([sources.processes(), sources.panes()]);
   for (const proc of processes) {
     if (proc.pid === process.pid) continue;
-    if (inside(await canonical(proc.cwd), dir)) blockers.push({ code: "live-process", detail: `pid ${proc.pid}${proc.command ? ` (${proc.command})` : ""} runs in ${proc.cwd}` });
+    if (uses(await canonical(proc.cwd))) blockers.push({ code: "live-process", detail: `pid ${proc.pid}${proc.command ? ` (${proc.command})` : ""} runs in ${proc.cwd}` });
   }
   for (const pane of panes) {
-    if (inside(await canonical(pane.cwd), dir)) blockers.push({ code: "bound-pane", detail: `pane ${pane.pane}${pane.title ? ` (${pane.title})` : ""} runs in ${pane.cwd}` });
+    if (uses(await canonical(pane.cwd))) blockers.push({ code: "bound-pane", detail: `pane ${pane.pane}${pane.title ? ` (${pane.title})` : ""} runs in ${pane.cwd}` });
   }
   return blockers;
 }
 
-async function submoduleBlockers(dir: string): Promise<Blocker[]> {
+/** No worktree is needed to check refs, including a detached or unborn HEAD. */
+async function localHistory(dir: string, target: CheckoutTarget) {
+  const hasHead = await housekeepingGit(dir, "rev-parse", "--verify", "--quiet", "HEAD").then(() => true, error => {
+    if (error instanceof BridgeError && error.details?.exitCode === "1") return false;
+    throw error;
+  });
+  const refs = hasHead ? ["HEAD"] : [];
+  if (target === "repository") refs.push("--branches", "--tags");
+  const count = refs.length ? (await housekeepingGit(dir, "rev-list", "--count", ...refs, "--not", "--remotes")).trim() : "0";
+  if (!/^\d+$/.test(count)) throw new Error("Could not count local commits.");
+  return { hasHead, unpushed: Number(count) };
+}
+
+/** Removed gitlinks no longer appear in submodule status. Names can contain
+ * slashes and a retained repository can have modules of its own. */
+async function retainedModules(gitDir: string, covered: Set<string>): Promise<Blocker[]> {
+  const blockers: Blocker[] = [];
+  const pending = [path.join(gitDir, "modules")];
+  const deadline = performance.now() + 10_000;
+  for (let i = 0; i < pending.length; i++) {
+    if (pending.length > 4096 || performance.now() >= deadline) throw new Error("Submodule scan exceeded its limit.");
+    const dir = pending[i];
+    const info = await lstat(dir).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (!info) continue;
+    if (!info.isDirectory()) throw new Error("Invalid submodule storage.");
+    const entries = await readdir(dir, { withFileTypes: true });
+    if (!entries.some(e => e.name === "HEAD" && e.isFile())) {
+      for (const entry of entries) {
+        if (!entry.isDirectory()) throw new Error("Could not verify submodule storage.");
+        pending.push(path.join(dir, entry.name));
+      }
+      continue;
+    }
+    pending.push(path.join(dir, "modules"));
+    if (covered.has(pathKey(dir))) continue;
+    const actual = (await housekeepingGit(dir, "rev-parse", "--absolute-git-dir")).trim();
+    if (pathKey(actual) !== pathKey(dir)) throw new Error("Could not verify the retained submodule.");
+    const { unpushed } = await localHistory(dir, "repository");
+    const name = path.relative(gitDir, dir);
+    if (unpushed) blockers.push({ code: "unpushed-submodule", detail: `${name} has ${unpushed} commit(s) on no remote branch` });
+    if ((await housekeepingGit(dir, "for-each-ref", "--format=%(refname)", "refs/stash")).trim())
+      blockers.push({ code: "stash", detail: `${name} has stashed changes` });
+    const worktrees = parseWorktreeList(await housekeepingGit(dir, "worktree", "list", "--porcelain"));
+    if (worktrees.slice(1).some(w => !w.prunable)) blockers.push({ code: "linked-worktrees", detail: `Other worktrees depend on ${name}` });
+  }
+  return blockers;
+}
+
+async function submoduleBlockers(dir: string, gitDir: string, checked: Map<string, string>): Promise<Blocker[]> {
   const blockers: Blocker[] = [];
   const output = await housekeepingGit(dir, "submodule", "status", "--recursive");
   for (const line of output.split("\n")) {
-    if (!line.trim() || line[0] === "-") continue; // uninitialized: nothing checked out to lose
+    if (!line.trim() || line[0] === "-") continue;
     const rest = /^[ +U]/.test(line) ? line.slice(1) : line;
     const space = rest.indexOf(" ");
-    if (space < 0) continue;
+    if (space < 0) throw new Error("Could not read the submodule path.");
     let sub = rest.slice(space + 1);
     const describe = sub.lastIndexOf(" (");
     if (describe > 0 && sub.endsWith(")")) sub = sub.slice(0, describe);
     const checkout = path.join(dir, sub);
-    if (!(await stat(checkout).catch(() => undefined))?.isDirectory()) continue;
-    if ((await housekeepingGit(checkout, "status", "--porcelain=v1", "--untracked-files=normal")).trim())
-      blockers.push({ code: "dirty-submodule", detail: `submodule ${sub} has uncommitted changes` });
-    const unpushed = Number((await housekeepingGit(checkout, "rev-list", "--count", "HEAD", "--not", "--remotes")).trim()) || 0;
-    if (unpushed > 0) blockers.push({ code: "unpushed-submodule", detail: `submodule ${sub} has ${unpushed} commit(s) on no remote` });
+    if (!inside(checkout, dir) || pathKey(checkout) === pathKey(dir)) throw new Error("Invalid submodule path.");
+    // The recursive listing already includes descendants. Check each repository once.
+    const result = await inspectRepository(checkout, "repository", false);
+    if (result.facts) checked.set(pathKey(checkout), pathKey(result.facts.commonDir));
+    for (const { code, detail } of result.blockers) {
+      const reason = code === "unpushed-commits" ? "unpushed-submodule"
+        : code === "uncommitted-changes" || code === "untracked-files" ? "dirty-submodule" : code;
+      blockers.push({ code: reason, detail: `submodule ${sub}: ${detail}` });
+    }
   }
+  if (!blockers.length) blockers.push(...await retainedModules(gitDir, new Set(checked.values())));
   return blockers;
 }
 
 export type CheckoutTarget = "worktree" | "repository";
+
+export function checkoutStatus(dir: string): Promise<string> {
+  return housekeepingGit(dir, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=none");
+}
 
 /** What a checkout holds, as the inventory shows it. */
 export interface CheckoutFacts {
@@ -192,13 +255,35 @@ export interface CheckoutFacts {
  * linked worktrees block. Stashes block either way: the owner's rule names
  * them without exception.
  */
-export async function inspectCheckout(dir: string, target: CheckoutTarget, sources: InUseSources): Promise<{ facts?: CheckoutFacts; blockers: Blocker[] }> {
+export async function inspectCheckout(dir: string, target: CheckoutTarget, sources: InUseSources): Promise<CheckoutInspection> {
+  const result = await inspectGitCheckout(dir, target);
+  if (result.blockers.some(b => b.code === "symlink" || b.code === "not-a-checkout")) return result;
+  try { result.blockers.push(...await inUseBlockers(await canonical(dir), sources)); }
+  catch (error) { result.blockers.push({ code: "inspection-failed", detail: `could not list processes or panes: ${error instanceof Error ? error.message : error}` }); }
+  return result;
+}
+
+interface CheckoutInspection {
+  facts?: CheckoutFacts;
+  blockers: Blocker[];
+  /** Initialized submodule checkout paths and their verified Git directories. */
+  submodules?: Map<string, string>;
+}
+
+/** Uncached Git checks, including submodules, under one deadline. */
+export function inspectGitCheckout(dir: string, target: CheckoutTarget): Promise<CheckoutInspection> {
+  return withGitReadDeadline(() => inspectRepository(dir, target, true))
+    .catch(error => ({ blockers: [{ code: "inspection-failed" as const, detail: String(error) }] }));
+}
+
+async function inspectRepository(dir: string, target: CheckoutTarget, checkSubmodules: boolean): Promise<CheckoutInspection> {
   const info = await lstat(dir).catch(() => undefined);
   if (!info) return { blockers: [{ code: "not-a-checkout", detail: `${dir} does not exist` }] };
   if (info.isSymbolicLink()) return { blockers: [{ code: "symlink", detail: `${dir} is a symbolic link; housekeeping never follows one` }] };
   if (!info.isDirectory()) return { blockers: [{ code: "not-a-checkout", detail: `${dir} is not a folder` }] };
   const abs = await canonical(dir);
   const blockers: Blocker[] = [];
+  const submodules = new Map<string, string>();
   let facts: CheckoutFacts | undefined;
   try {
     const top = await canonical((await housekeepingGit(abs, "rev-parse", "--show-toplevel")).trim());
@@ -210,13 +295,15 @@ export async function inspectCheckout(dir: string, target: CheckoutTarget, sourc
     const worktrees = parseWorktreeList(await housekeepingGit(abs, "worktree", "list", "--porcelain"));
     if (target === "worktree" && isMain) blockers.push({ code: "main-checkout", detail: "this is the repository's main checkout, not a linked worktree" });
     if (target === "repository") {
-      const linked = worktrees.filter(w => pathKey(w.path) !== pathKey(abs) && !w.prunable);
+      // Git lists the main worktree first. For a submodule that row can
+      // name its separate .git/modules directory instead of the checkout.
+      const linked = worktrees.filter((w, index) => !(isMain && index === 0) && pathKey(w.path) !== pathKey(abs) && !w.prunable);
       if (linked.length) blockers.push({ code: "linked-worktrees", detail: `${linked.length} linked worktree(s) depend on it: ${linked.map(w => w.path).slice(0, 5).join(", ")}` });
     }
     const self = worktrees.find(w => pathKey(w.path) === pathKey(abs));
     if (self?.locked !== undefined) blockers.push({ code: "locked", detail: `worktree is locked${self.locked ? `: ${self.locked}` : ""}` });
 
-    const status = (await housekeepingGit(abs, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--ignore-submodules=none")).split("\0").filter(Boolean);
+    const status = (await checkoutStatus(abs)).split("\0").filter(Boolean);
     let tracked = 0, untracked = 0;
     for (let i = 0; i < status.length; i++) {
       const code = status[i].slice(0, 2);
@@ -226,12 +313,10 @@ export async function inspectCheckout(dir: string, target: CheckoutTarget, sourc
     if (tracked) blockers.push({ code: "uncommitted-changes", detail: `${tracked} changed tracked path(s)` });
     if (untracked) blockers.push({ code: "untracked-files", detail: `${untracked} untracked path(s) not ignored` });
 
-    const hasHead = await housekeepingGit(abs, "rev-parse", "--verify", "--quiet", "HEAD").then(() => true, () => false);
-    let unpushed = 0, lastCommitAt: string | undefined;
+    const { hasHead, unpushed } = await localHistory(abs, target);
+    if (unpushed > 0) blockers.push({ code: "unpushed-commits", detail: `${unpushed} commit(s) on no remote branch` });
+    let lastCommitAt: string | undefined;
     if (hasHead) {
-      const refs = target === "repository" ? ["HEAD", "--branches"] : ["HEAD"];
-      unpushed = Number((await housekeepingGit(abs, "rev-list", "--count", ...refs, "--not", "--remotes")).trim()) || 0;
-      if (unpushed > 0) blockers.push({ code: "unpushed-commits", detail: `${unpushed} commit(s) on no remote branch` });
       const stamp = (await housekeepingGit(abs, "log", "-1", "--format=%cI", "HEAD")).trim();
       if (stamp) lastCommitAt = new Date(stamp).toISOString();
     }
@@ -246,7 +331,7 @@ export async function inspectCheckout(dir: string, target: CheckoutTarget, sourc
         blockers.push({ code: "in-progress-operation", detail: `${marker} is present: an operation is in progress` });
       }
     }
-    blockers.push(...await submoduleBlockers(abs));
+    if (checkSubmodules) blockers.push(...await submoduleBlockers(abs, gitDir, submodules));
     const mainPath = worktrees[0] && !worktrees[0].bare ? await canonical(worktrees[0].path) : undefined;
     facts = { commonDir, main: isMain, ...(self?.branch ? { branch: self.branch } : {}), ...(mainPath ? { repo: mainPath } : {}),
       dirty: tracked, untracked, unpushed, stashes: stashes.length, inProgress, locked: self?.locked !== undefined, ...(lastCommitAt ? { lastCommitAt } : {}) };
@@ -254,9 +339,7 @@ export async function inspectCheckout(dir: string, target: CheckoutTarget, sourc
     // Fail closed: what could not be inspected is kept.
     blockers.push({ code: "inspection-failed", detail: error instanceof Error ? error.message.slice(0, 300) : String(error) });
   }
-  try { blockers.push(...await inUseBlockers(abs, sources)); }
-  catch (error) { blockers.push({ code: "inspection-failed", detail: `could not list processes or panes: ${error instanceof Error ? error.message : error}` }); }
-  return { ...(facts ? { facts } : {}), blockers };
+  return { ...(facts ? { facts } : {}), blockers, ...(submodules.size ? { submodules } : {}) };
 }
 
 /** Every reason `dir` must not be deleted; see `inspectCheckout`. */
@@ -343,18 +426,32 @@ export function protectedRoots(home = homedir()): string[] {
 }
 
 const MAX_WALKED = 2_000_000;
+const WALK_BUDGET_MS = 60_000;
 /** Why `dir` may not be deleted for the Git checkouts in it, at any depth: each must pass the checkout rules, and a
- * bare repository or a folder that cannot be read keeps it. Submodules are judged with their checkout. */
-export async function checkoutsInside(dir: string, sources: InUseSources, ownClones: string[] = []): Promise<Blocker[]> {
+ * bare repository or a folder that cannot be read keeps it. A retired managed clone
+ * must itself be a main checkout. Its worker has already been stopped. */
+export async function checkoutsInside(dir: string, sources: InUseSources | "managed-clone", ownClones: string[] = []): Promise<Blocker[]> {
   if (ownClones.includes("*")) return [];
   let walked = 0;
+  const deadline = performance.now() + WALK_BUDGET_MS;
+  const checked = new Map<string, string>();
   const visit = async (folder: string): Promise<Blocker[]> => {
+    if (performance.now() >= deadline) throw new Error("Checkout scan timed out.");
     const entries = await readdir(folder, { withFileTypes: true });
     if ((walked += entries.length) > MAX_WALKED) throw new Error("too many files to look through");
     const git = entries.find(entry => entry.name === ".git");
+    const cloneRoot = sources === "managed-clone" && folder === dir;
+    if (cloneRoot && !git?.isDirectory()) throw new Error("Missing clone repository.");
     if (git) {
-      const submodule = git.isFile() && /[\\/]\.git[\\/](?:.*[\\/])?modules[\\/]/.test(await readFile(path.join(folder, ".git"), "utf8"));
-      const blockers = submodule ? [] : await checkoutBlockers(folder, git.isDirectory() ? "repository" : "worktree", sources);
+      const expected = git.isFile() && checked.get(pathKey(folder));
+      const ref = expected && /^gitdir: (.+)$/.exec((await readFile(path.join(folder, ".git"), "utf8")).trimEnd());
+      const submodule = ref && pathKey(path.resolve(folder, ref[1])) === expected;
+      const kind = git.isDirectory() ? "repository" : "worktree";
+      const result = submodule ? undefined : sources === "managed-clone"
+        ? await inspectGitCheckout(folder, kind) : await inspectCheckout(folder, kind, sources);
+      const blockers = result?.blockers ?? [];
+      if (cloneRoot && !result?.facts?.main && !blockers.length) throw new Error("Could not verify the clone repository.");
+      if (result?.submodules) for (const [dir, gitDir] of result.submodules) checked.set(dir, gitDir);
       if (blockers.length) return blockers.map(blocker => ({ ...blocker, detail: `${path.relative(path.dirname(dir), folder)}: ${blocker.detail}` }));
     } else if (["HEAD", "objects", "refs"].every(name => entries.some(entry => entry.name === name))) {
       return [{ code: "inspection-failed", detail: `${path.relative(path.dirname(dir), folder)}: a bare repository` }];
@@ -366,7 +463,13 @@ export async function checkoutsInside(dir: string, sources: InUseSources, ownClo
     }
     return [];
   };
-  try { return (await lstat(dir)).isDirectory() ? await visit(dir) : []; }
+  try {
+    const directory = (await lstat(dir)).isDirectory();
+    if (!directory && sources === "managed-clone") throw new Error("Missing clone folder.");
+    const blockers = directory ? await visit(dir) : [];
+    if (performance.now() >= deadline) throw new Error("Checkout scan timed out.");
+    return blockers;
+  }
   catch (error) { return [{ code: "inspection-failed", detail: error instanceof Error ? error.message.slice(0, 300) : String(error) }]; }
 }
 
@@ -472,18 +575,31 @@ export async function deletionDecision(target: string, context: DeletionContext)
     return blockers.length ? { allowed: false, reason: plainReason(blockers), blockers } : undefined;
   };
 
-  if (path.basename(abs) === "node_modules" && info.isDirectory()) {
-    if (!await exists(path.join(parent, "package.json")) || !await exists(path.join(parent, ".git")))
-      return { allowed: false, reason: "Phren only clears node_modules at the top of a checkout." };
-    return await inUse(parent) ?? { allowed: true, rule: "node-modules" };
-  }
-
-  const cache = await cacheDecision(target, context);
-  if (cache.verdict === "auto") return { allowed: true, rule: cache.rule };
   const heldWork = async (ownClones?: string[]): Promise<PathDecision | undefined> => {
     const work = await checkoutsInside(abs, context, ownClones);
     return work.length ? { allowed: false, reason: "It holds a git checkout with work that is nowhere else, or that could not be checked.", blockers: work } : undefined;
   };
+  if (path.basename(abs) === "node_modules" && info.isDirectory()) {
+    if (!await exists(path.join(parent, "package.json")) || !await exists(path.join(parent, ".git")))
+      return { allowed: false, reason: "Phren only clears node_modules at the top of a checkout." };
+    const held = await inUse(parent) ?? await heldWork();
+    if (held) return held;
+    try {
+      // With -v, assume-unchanged entries are lowercase and skip-worktree is S or s.
+      const entries = await housekeepingGit(parent, "ls-files", "-v", "-z", "--", "node_modules");
+      if (entries.split("\0").some(entry => /^[a-zS] /.test(entry))) return { allowed: false,
+        reason: "Git may be hiding dependency edits.", blockers: [{ code: "uncommitted-changes", detail: "Git skips checks on tracked dependencies." }] };
+      const changes = await housekeepingGit(parent, "status", "--porcelain=v1", "-z", "--untracked-files=no", "--ignore-submodules=none", "--", "node_modules");
+      if (changes) return { allowed: false, reason: PLAIN["uncommitted-changes"],
+        blockers: [{ code: "uncommitted-changes", detail: "Tracked dependencies have changed." }] };
+    } catch {
+      return { allowed: false, reason: PLAIN["inspection-failed"] };
+    }
+    return { allowed: true, rule: "node-modules" };
+  }
+
+  const cache = await cacheDecision(target, context);
+  if (cache.verdict === "auto") return { allowed: true, rule: cache.rule };
   if (cache.verdict === "suggest" && cache.rule) // only too recent; the owner asked
     return await heldWork((context.rules ?? cacheRules()).find(rule => rule.id === cache.rule)?.ownClones) ?? { allowed: true, rule: cache.rule };
   if (cache.verdict === "keep" && cache.reason !== "protected-path")

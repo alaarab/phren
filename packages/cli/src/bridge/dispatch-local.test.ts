@@ -9,6 +9,7 @@ import { DispatchService, dispatchStatus, reconcileInterruptedDispatches, update
 import { cleanupIdempotencyLocks, findIdempotencyKey, idempotencyKeyFile, markHookServerProcess, requestIdempotencyCancel, reserveIdempotencyKey, updateIdempotencyPhase, withIdempotencyKeyLock } from "./dispatch-idempotency.js";
 import { DispatchReturns } from "./dispatch-returns.js";
 import { dispatchClonePaths } from "./dispatch-clone.js";
+import { git } from "./projects.js";
 import { recordBriefArrival, writeLaunchBrief } from "./launch-brief.js";
 import { closeRequestFromArgs, dispatchInputFromArgs } from "./dispatch-command.js";
 import { waitForDispatch } from "./dispatch-wait.js";
@@ -29,6 +30,8 @@ vi.mock("./peers.js", () => {
 });
 vi.mock("./computer-names.js", () => ({ localNames: () => ["Laptop.example.net", "Laptop"] }));
 vi.mock("./client.js", () => ({ hookRequest: vi.fn() }));
+vi.mock("./housekeeping/safety.js", async original => ({ ...await original<object>(), liveProcessCwds: async () => [] }));
+vi.mock("./server-pane-routes.js", async original => ({ ...await original<object>(), allPaneSessions: async () => [] }));
 
 const localID = "30000000-0000-4000-8000-000000000009";
 const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "codex", starting: true, startingToken: "a".repeat(64) };
@@ -272,7 +275,8 @@ describe("local dispatch", () => {
     const key = "gitboy:host:retain";
     const placed = await service().dispatch({ ...brief, idempotencyKey: key, worktree: true });
     const paths = dispatchClonePaths(placed.id);
-    await mkdir(path.join(paths.cloneDir, ".git"), { recursive: true });
+    await mkdir(paths.cloneDir, { recursive: true });
+    await git(paths.cloneDir, "init", "-q");
     await writeFile(paths.gitConfigFile, "managed config\n");
     await writeFile(paths.agentTokenFile, "token\n");
     await updateReceipt(placed.id, value => {
@@ -322,7 +326,8 @@ describe("local dispatch", () => {
   it("deletes a failed clone after retention once its pane is confirmed gone", async () => {
     const placed = await service().dispatch({ ...brief, idempotencyKey: "gitboy:host:failed-gone", worktree: true });
     const paths = dispatchClonePaths(placed.id);
-    await mkdir(path.join(paths.cloneDir, ".git"), { recursive: true });
+    await mkdir(paths.cloneDir, { recursive: true });
+    await git(paths.cloneDir, "init", "-q");
     await writeFile(paths.gitConfigFile, "managed config\n");
     await writeFile(paths.agentTokenFile, "token\n");
     await updateReceipt(placed.id, value => {
