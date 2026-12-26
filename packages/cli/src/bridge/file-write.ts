@@ -33,9 +33,12 @@ export async function writeRepoFile(root: string, requested: string, content: st
     throw new BridgeError(400, "Invalid file path.");
   }
   const base = await realpath(root);
-  // Use the volume's spelling for existing files, including case aliases.
-  // Only the lock uses this path. Validate the requested path inside the lock.
-  const key = await realpath(path.join(base, requested)).catch(() => `${base}\u0000${path.posix.normalize(requested)}`);
+  // Some case-insensitive volumes preserve the caller's spelling in realpath.
+  // Use file identity when available and revalidate the path inside the lock.
+  const file = path.join(base, requested);
+  const info = await lstat(file).catch(() => undefined);
+  const key = info?.ino ? `${info.dev}:${info.ino}`
+    : await realpath(file).catch(() => `${base}\u0000${path.posix.normalize(requested)}`);
   return serialized(key, () => writeRepoFileNow(base, requested, content, expectedVersion));
 }
 

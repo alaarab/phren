@@ -126,18 +126,22 @@ export async function saveUploadPart(session: string, part: UploadPart): Promise
     if (received < count) return { ok: true as const, received };
     // Assembled beside the parts, then moved into place in one rename.
     const assembling = path.join(parts, "assembled");
-    const handle = await open(assembling, "w", 0o600);
     try {
-      for (let i = 0; i < count; i++) {
-        const piece = await readFile(path.join(parts, String(i)));
-        await handle.writeFile(piece);
+      const handle = await open(assembling, "w", 0o600);
+      try {
+        for (let i = 0; i < count; i++) {
+          const piece = await readFile(path.join(parts, String(i)));
+          await handle.writeFile(piece);
+        }
+      } finally { await handle.close(); }
+      if ((await stat(assembling)).size !== size) {
+        throw new BridgeError(400, "The parts do not add up to the video's size. Send it again.");
       }
-    } finally { await handle.close(); }
-    if ((await stat(assembling)).size !== size) {
+      await rename(assembling, finished);
+    } catch (error) {
       await rm(assembling, { force: true });
-      throw new BridgeError(400, "The parts do not add up to the video's size. Send it again.");
+      throw error;
     }
-    await rename(assembling, finished);
     await rm(parts, { recursive: true, force: true });
     return { ok: true as const, path: finished };
   });

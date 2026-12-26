@@ -6,7 +6,7 @@ import { fileVersion } from "./file-range.js";
 import { writeRepoFile } from "./file-write.js";
 
 // Lets a test hold the final rename open, so two saves overlap at the swap.
-const slowRename = vi.hoisted(() => ({ ms: 0, foldCase: false }));
+const slowRename = vi.hoisted(() => ({ ms: 0, foldCase: false, preserveSpelling: false }));
 vi.mock("node:fs/promises", async original => {
   const actual = await original<typeof import("node:fs/promises")>();
   // Emulate a case-insensitive volume when the test host has distinct paths.
@@ -14,7 +14,8 @@ vi.mock("node:fs/promises", async original => {
     ? path.join(path.dirname(file), "App.ts") : file;
   return {
     ...actual,
-    realpath: (file: string) => actual.realpath(resolve(file)),
+    realpath: (file: string) => slowRename.preserveSpelling && path.basename(file) === "app.ts"
+      ? Promise.resolve(file) : actual.realpath(resolve(file)),
     lstat: (file: string) => actual.lstat(resolve(file)),
     rename: async (from: string, to: string) => {
       if (slowRename.ms) await new Promise(resolve => setTimeout(resolve, slowRename.ms));
@@ -89,16 +90,22 @@ it("lets only one of two concurrent saves of the same version succeed", async ()
 });
 
 it.each([
-  ["src/alias.ts", "./src/alias.ts"],
-  ["src/App.ts", "src/app.ts"],
-])("serializes saves that name one file through %s and %s", async (file, alias) => {
+  { file: "src/alias.ts", alias: "./src/alias.ts", preserveSpelling: false },
+  { file: "src/App.ts", alias: "src/app.ts", preserveSpelling: false },
+  { file: "src/App.ts", alias: "src/app.ts", preserveSpelling: true },
+])("serializes saves through $file and $alias (realpath preserves spelling: $preserveSpelling)", async ({ file, alias, preserveSpelling }) => {
   const first = await writeRepoFile(root, file, "a\n");
   slowRename.foldCase = await lstat(path.join(root, alias)).then(() => false, () => true);
+  slowRename.preserveSpelling = preserveSpelling;
   slowRename.ms = 50;
   const results = await Promise.allSettled([
     writeRepoFile(root, file, "b\n", first.version),
     writeRepoFile(root, alias, "c\n", first.version),
-  ]).finally(() => { slowRename.ms = 0; slowRename.foldCase = false; });
+  ]).finally(() => {
+    slowRename.ms = 0;
+    slowRename.foldCase = false;
+    slowRename.preserveSpelling = false;
+  });
   expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
   expect(results.filter(r => r.status === "rejected")).toHaveLength(1);
   expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ status: 409, details: { code: "file-changed" } }) });

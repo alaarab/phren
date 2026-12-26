@@ -76,6 +76,28 @@ describe("video uploads in parts", () => {
     expect((await readFile(done.path)).equals(Buffer.concat(parts))).toBe(true);
   });
 
+  it("discards a failed assembly so the same parts can be retried near the storage cap", async () => {
+    const parts = video(PART_BYTES + 10);
+    await send(parts, 0);
+    const folder = path.join(home, "uploads", "session");
+    const held = path.join(folder, ".parts", upload);
+    const filler = await open(path.join(folder, "filler"), "w");
+    try { await filler.truncate(UPLOAD_STORAGE_CAP - PART_BYTES - 1024); }
+    finally { await filler.close(); }
+    const handle = await open(path.join(held, "assembled"), "w", 0o600);
+    const write = handle.writeFile.bind(handle);
+    vi.mocked(open).mockResolvedValueOnce(Object.assign(handle, {
+      writeFile: async (piece: Buffer) => {
+        await write(piece.subarray(0, 4096));
+        throw Object.assign(new Error("Disk full"), { code: "ENOSPC" });
+      },
+    }));
+    await expect(send(parts, 1)).rejects.toMatchObject({ code: "ENOSPC" });
+    expect((await readdir(held)).sort()).toEqual(["0", "1", "meta.json"]);
+    const done = await send(parts, 1) as { path: string };
+    expect((await readFile(done.path)).equals(Buffer.concat(parts))).toBe(true);
+  });
+
   it("assembles once when the last parts arrive together", async () => {
     const parts = video(3 * PART_BYTES);
     await send(parts, 0);

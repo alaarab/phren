@@ -4,6 +4,7 @@ import { store } from "./shell/store.js";
 import { needsNewer } from "./editor.js";
 
 const STYLE_ID = "search-style";
+const PREVIEW_LENGTH = 300; // MAX_TEXT in the Hook's file-search.ts
 
 // Inject the stylesheet once; every colour is a Phren variable from theme.css.
 function injectStyle() {
@@ -133,15 +134,23 @@ export function openSearch(el, ctx) {
     replaceAllBtn.hidden = false;
   }
 
-  function canReplace() {
+  function canReplace(snapshot) {
+    return !!snapshot && snapshot === lastResults && !snapshot.truncated && !!searched?.expression
+      && replaceOpen && replaceInput.value.trim() !== "";
+  }
+
+  function updateReplaceControls() {
     closeConfirmation();
-    root.classList.toggle("can-replace", !!lastResults && !lastResults.truncated && replaceOpen && replaceInput.value.trim() !== "");
+    root.classList.toggle("can-replace", canReplace(lastResults));
   }
 
   /** Give up the search on its way; its answer, if one still comes, is ignored. */
   function supersede() {
+    if (lastResults) {
+      for (const button of results.querySelectorAll(".search-replace-file")) button.disabled = true;
+    }
     lastResults = null;
-    canReplace();
+    updateReplaceControls();
     running?.abort();
     running = null;
     return ++seq;
@@ -202,7 +211,7 @@ export function openSearch(el, ctx) {
     return row;
   }
 
-  function replaceButton(group) {
+  function replaceButton(group, snapshot) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "search-replace-file";
@@ -210,7 +219,7 @@ export function openSearch(el, ctx) {
     btn.textContent = "⇄";
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      replaceFile(group, btn);
+      if (!btn.disabled && canReplace(snapshot)) replaceFile(group, btn, snapshot);
     });
     return btn;
   }
@@ -226,7 +235,7 @@ export function openSearch(el, ctx) {
       const caret = span("search-caret", "▾");
       const { name, dir } = splitPath(group.file);
       head.append(caret, span("search-file-name", name), span("search-file-dir", dir));
-      head.append(replaceButton(group), span("search-count", String((group.lines || []).length)));
+      head.append(replaceButton(group, res), span("search-count", String((group.lines || []).length)));
       const body = document.createElement("div");
       body.className = "search-file-body";
       for (const entry of group.lines || []) body.append(lineRow(group.file, entry));
@@ -237,7 +246,7 @@ export function openSearch(el, ctx) {
       g.append(head, body);
       results.append(g);
     }
-    canReplace();
+    updateReplaceControls();
     renderSummary(res);
   }
 
@@ -258,9 +267,9 @@ export function openSearch(el, ctx) {
       return;
     }
     const files = res.files ?? (res.matches || []).length;
-    summary.textContent = res.truncated
-      ? `Showing ${total} results. Narrow the search to replace matches.`
-      : `${total} results in ${files} files`;
+    if (res.truncated) summary.textContent = `Showing ${total} results. Narrow the search to replace matches.`;
+    else if (!searched.expression) summary.textContent = `${total} results. Replace is unavailable for this expression.`;
+    else summary.textContent = `${total} results in ${files} files`;
   }
 
   async function runSearch() {
@@ -287,7 +296,7 @@ export function openSearch(el, ctx) {
     try {
       const res = await hookPost(ctx.computer, "/v1/files/search", body, { signal });
       if (mine !== seq) return; // a newer query already answered
-      searched = body;
+      searched = { ...body, expression: replacementExpression(body) };
       renderResults(res);
     } catch (error) {
       if (mine !== seq) return;
@@ -301,84 +310,75 @@ export function openSearch(el, ctx) {
     timer = setTimeout(runSearch, 250);
   }
 
-  // Replace on one line. Literal replacements are literal; regex uses JS semantics.
-  function replaceOnLine(line, replacement, search) {
-    const query = search?.query;
-    if (!query) return { line, count: 0 };
-    if (search.regex) {
-      let re;
-      try {
-        // Match the Hook's Unicode word boundaries without adding a capture.
-        const word = String.raw`[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]`;
-        const pattern = search.wholeWord ? `(?<!${word})(?:${query})(?!${word})` : query;
-        const flags = search.caseSensitive ? "g" : "gi";
-        re = new RegExp(pattern, search.wholeWord ? flags + "u" : flags);
-      } catch {
-        return { line, count: 0 };
-      }
-      return { line: line.replace(re, replacement), count: (line.match(re) || []).length };
+  function replacementExpression(search) {
+    // Git's POSIX classes, collating elements, equivalence classes and word
+    // anchors can match different characters even on the same line in JS.
+    if (search.regex && (/\[(?::\w+:|\.[^\]]+\.|=[^\]]+=)\]/.test(search.query) || /\\[<>]/.test(search.query))) return null;
+    const pattern = search.regex ? search.query : escapeRegExp(search.query);
+    const flags = search.caseSensitive ? "g" : "gi";
+    try {
+      if (!search.wholeWord) return new RegExp(pattern, flags);
+      const word = String.raw`[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\p{Join_Control}]`;
+      return new RegExp("(?<!" + word + ")(?:" + pattern + ")(?!" + word + ")", flags + "u");
+    } catch {
+      return null;
     }
-    const base = escapeRegExp(query);
-    const re = new RegExp(search.wholeWord ? `\\b${base}\\b` : base, search.caseSensitive ? "g" : "gi");
-    let count = 0;
-    const out = line.replace(re, () => {
-      count++;
-      return replacement;
-    });
-    return { line: out, count };
   }
 
-  function applyReplacements(text, lineMatches, replacement, search) {
+  // Check every matching line, including those an older Hook may have omitted.
+  // Use the same expression for verification and replacement.
+  function applyReplacements(text, bom, listed, replacement, search) {
     const lines = text.split("\n");
-    const seen = new Set();
-    let count = 0;
-    for (const m of lineMatches || []) {
-      const idx = m.line - 1;
-      if (seen.has(idx) || idx < 0 || idx >= lines.length) continue;
-      seen.add(idx);
-      const applied = replaceOnLine(lines[idx], replacement, search);
-      lines[idx] = applied.line;
-      count += applied.count;
+    const re = search.expression;
+    const substitute = search.regex ? replacement : () => replacement;
+    let next = 0, count = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (i === lines.length - 1 && !line) break; // No extra line after the final newline.
+      if (line.search(re) < 0) continue;
+      const entry = listed[next++];
+      if (entry?.line !== i + 1) return null;
+      const at = entry.offset || 0;
+      const mark = bom && i === 0 && (at || entry.text.startsWith("\uFEFF")) ? "\uFEFF" : "";
+      if ((mark + line).slice(at, at + PREVIEW_LENGTH) !== entry.text) return null;
+      for (const hit of line.matchAll(re)) {
+        const start = mark.length + hit.index - at;
+        if (start < 0 || start + hit[0].length > entry.text.length) return null;
+        count++;
+      }
+      lines[i] = line.replace(re, substitute);
     }
+    if (next !== listed.length) return null;
     return { content: lines.join("\n"), count };
   }
 
-  /** Whether every matched line still reads as the results showed it (a long line shows the part from `offset`). */
-  function sameLines(text, lineMatches) {
-    const lines = text.split("\n");
-    return (lineMatches || []).every((m) => {
-      const at = m.offset || 0, line = lines[m.line - 1];
-      // The file's first line may be listed with its byte order mark.
-      return line !== undefined && [line, "\uFEFF" + line].some((l) => l.slice(at, at + m.text.length) === m.text);
-    });
-  }
-
-  async function replaceMatches(group, replacement, search) {
+  async function replaceMatches(group, replacement, snapshot) {
     const { text, version, binary, bom } = await readRepoFile(ctx.computer, target, group.file);
+    if (lastResults !== snapshot) return;
     if (binary) throw new Error("Cannot replace in a binary file.");
-    const { content, count } = applyReplacements(text, group.lines, replacement, search);
-    // The version covers the parts of a long line the results did not show; older Hooks send none.
-    const changed = group.version !== undefined && group.version !== version;
-    if (count && (changed || !sameLines(text, group.lines))) throw Object.assign(new Error(`${group.file} changed.`), { status: 409 });
-    if (count) await hookPost(ctx.computer, "/v1/files/write", {
-      target, path: group.file, content: (bom ? "\uFEFF" : "") + content, version,
+    // Older Hooks send no version. A null version means the Hook could not verify the file.
+    const changed = group.version === null || (group.version !== undefined && group.version !== version);
+    const applied = changed ? null : applyReplacements(text, bom, group.lines, replacement, searched);
+    if (!applied) throw Object.assign(new Error(group.file + " changed."), { status: 409 });
+    if (applied.count) await hookPost(ctx.computer, "/v1/files/write", {
+      target, path: group.file, content: (bom ? "\uFEFF" : "") + applied.content, version,
     });
-    return count;
+    return applied.count;
   }
 
-  async function replaceFile(group, btn) {
+  async function replaceFile(group, btn, snapshot) {
     btn.disabled = true;
-    // Taken before the read: both boxes can be edited while it runs.
-    const search = searched, replacement = replaceInput.value;
     try {
-      const count = await replaceMatches(group, replacement, search);
+      const count = await replaceMatches(group, replaceInput.value, snapshot);
+      if (lastResults !== snapshot) return;
       if (!count) return runSearch();
       pendingSummary = `Replaced ${count} matches in 1 file.`;
     } catch (error) {
+      if (lastResults !== snapshot) return;
       btn.disabled = false;
       summary.classList.add("error");
       summary.textContent = error.status === 409
-        ? `${group.file} changed; search again.`
+        ? `${group.file} changed. Search again.`
         : errorText(error);
       return;
     }
@@ -386,8 +386,8 @@ export function openSearch(el, ctx) {
   }
 
   function askReplaceAll() {
-    if (!lastResults?.total || lastResults.truncated) return;
-    const snapshot = lastResults, search = searched, replacement = replaceInput.value;
+    if (!lastResults?.total || !canReplace(lastResults)) return;
+    const snapshot = lastResults, replacement = replaceInput.value;
     const files = snapshot.files ?? (snapshot.matches || []).length;
     replaceAllBtn.hidden = true;
     const yes = document.createElement("button");
@@ -397,31 +397,33 @@ export function openSearch(el, ctx) {
     no.type = "button";
     no.textContent = "Cancel";
     yes.addEventListener("click", () => {
-      if (!confirmHost.contains(yes) || lastResults !== snapshot) return;
+      if (!confirmHost.contains(yes) || !canReplace(snapshot)) return;
       closeConfirmation();
-      doReplaceAll(snapshot.matches || [], search, replacement);
+      doReplaceAll(snapshot, replacement);
     });
     no.addEventListener("click", closeConfirmation);
     confirmHost.append(
-      span("", `Replace ${snapshot.total} matches in ${files} files?`),
+      span("", `Replace all matches in ${snapshot.total} ${snapshot.total === 1 ? "line" : "lines"} in ${files} ${files === 1 ? "file" : "files"}?`),
       yes,
       no,
     );
   }
 
-  async function doReplaceAll(groups, search, replacement) {
+  async function doReplaceAll(snapshot, replacement) {
     let replaced = 0;
     let files = 0;
     const skipped = [];
-    for (const group of groups) {
+    for (const group of snapshot.matches || []) {
       try {
-        const count = await replaceMatches(group, replacement, search);
-        if (!count) continue;
-        replaced += count;
-        files++;
+        const count = await replaceMatches(group, replacement, snapshot);
+        if (count) {
+          replaced += count;
+          files++;
+        }
       } catch {
         skipped.push(group.file);
       }
+      if (lastResults !== snapshot) return;
     }
     pendingSummary = skipped.length
       ? `Skipped ${skipped.join(", ")}. Search again.`
@@ -440,7 +442,7 @@ export function openSearch(el, ctx) {
     schedule();
   });
   includeInput.addEventListener("input", schedule);
-  replaceInput.addEventListener("input", canReplace);
+  replaceInput.addEventListener("input", updateReplaceControls);
   queryInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -486,7 +488,7 @@ export function openSearch(el, ctx) {
     root.classList.toggle("replace-open", replaceOpen);
     disc.textContent = replaceOpen ? "▾" : "▸";
     if (replaceOpen) replaceInput.focus();
-    canReplace();
+    updateReplaceControls();
   });
   replaceAllBtn.addEventListener("click", askReplaceAll);
 

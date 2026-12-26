@@ -1,3 +1,6 @@
+import { execFileSync } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { linkUi, startHarness, type Harness } from "./helpers.js";
 
@@ -289,25 +292,64 @@ test("a search replaced by the next one stops being asked for", async ({ page })
   g.open();
 });
 
-test("replace uses the search its results came from, not what is typed since", async ({ page }) => {
-  git["files/search"] = () => hits("a.ts", "foo bar");
-  const text = Buffer.from("foo bar\n");
-  git["files/range"] = () => ({ data: text.toString("base64"), length: text.length, total: text.length, eof: true, version: "v1" });
+test("replace cancels an obsolete read and uses the fresh search for the next save", async ({ page }) => {
+  git["files/search"] = ({ query }) => {
+    const result = hits("a.ts", "foo bar");
+    result.matches[0].lines[0].column = query === "bar" ? 5 : 1;
+    return result;
+  };
   const reads = gate();
-  let written: any;
-  git["files/range"] = async () => { await reads.wait; return { data: text.toString("base64"), length: text.length, total: text.length, eof: true, version: "v1" }; };
-  git["files/write"] = (b) => { written = b; return { version: "v2" }; };
+  const writes: string[] = [];
+  git["files/range"] = async () => { await reads.wait; return fileText("foo bar\n"); };
+  git["files/write"] = (b) => { writes.push(b.content); return { version: "v2" }; };
   await mount(page, "/search.js", "openSearch");
   const query = page.locator("#pane .search-query-input");
   await query.fill("foo");
   await expect(page.locator("#pane .search-row")).toHaveCount(1);
   await page.locator("#pane .search-disc").click();
   await page.locator("#pane .search-replace-input").fill("baz");
-  await page.locator("#pane .search-replace-file").click();
-  await query.fill("bar");
-  reads.open();
-  await expect.poll(() => written?.content).toBe("baz bar\n");
+  const file = page.locator("#pane .search-replace-file");
+  try {
+    await file.click();
+    await expect.poll(() => asked).toContain("files/range");
+    await query.fill("bar");
+  } finally { reads.open(); }
+  await expect(page.locator("#pane .search-hit")).toHaveText("bar");
+  expect(writes).toEqual([]);
+  await query.fill("foo");
+  await expect(page.locator("#pane .search-hit")).toHaveText("foo");
+  await file.click();
+  await expect.poll(() => writes).toEqual(["baz bar\n"]);
 });
+
+for (const edit of ["query", "include", "case", "word", "regex"]) {
+  test(`replace ignores an old file button while a new ${edit} search is pending`, async ({ page }) => {
+    const pending = gate();
+    git["files/search"] = () => hits("a.ts", "AAA");
+    git["files/range"] = () => fileText("AAA");
+    git["files/write"] = () => ({ version: "v2" });
+    await mount(page, "/search.js", "openSearch");
+    await page.locator("#pane .search-query-input").fill("AAA");
+    await page.locator("#pane .search-disc").click();
+    await page.locator("#pane .search-replace-input").fill("X");
+    const old = page.locator("#pane .search-replace-file");
+    await expect(old).toBeVisible();
+    git["files/search"] = async () => { await pending.wait; return hits("b.ts", "BBB"); };
+    try {
+      if (edit === "query" || edit === "include") {
+        await page.locator(`#pane .search-${edit}-input`).fill(edit === "query" ? "BBB" : "*.ts");
+      } else await page.locator(`#pane .search-toggle.${edit}`).click();
+      await expect(old).toBeHidden();
+      await expect.poll(() => asked.filter(name => name === "files/search").length).toBe(2);
+      await old.dispatchEvent("click");
+      await expect(old).toBeDisabled();
+      await expect(page.locator("#pane .search-replace-all")).toBeHidden();
+    } finally { pending.open(); }
+    await expect(page.locator("#pane .search-file-name")).toHaveText("b.ts");
+    expect(asked).not.toContain("files/range");
+    expect(asked).not.toContain("files/write");
+  });
+}
 
 test("a cut-off result list offers no replace, a complete one does", async ({ page }) => {
   git["files/search"] = () => ({ ...hits("a.ts", "foo bar"), total: 500, files: 143, truncated: true });
@@ -469,7 +511,7 @@ test("replacement skips binary and missing matches and keeps the BOM on both pat
   await expect(page.locator("#pane .search-summary")).toContainText("binary");
   bytes = Buffer.from("gone");
   await file.click();
-  await expect(page.locator("#pane .search-summary")).toContainText("1 results");
+  await expect(page.locator("#pane .search-summary")).toContainText("a.ts changed");
   expect(writes).toEqual([]);
   bytes = Buffer.from("\uFEFFfoo");
   await file.click();
@@ -479,13 +521,13 @@ test("replacement skips binary and missing matches and keeps the BOM on both pat
   await expect.poll(() => writes).toEqual(["\uFEFFbar", "\uFEFFbar"]);
 });
 
-test("Replace all refuses a newer revision even when the same line still matches", async ({ page }) => {
+test("Replace all refuses a newer revision with identical matching text", async ({ page }) => {
   const writes: unknown[] = [];
   git["files/search"] = () => {
     const result = hits("a.ts", "old foo");
     return { ...result, matches: result.matches.map(group => ({ ...group, version: "searched" })) };
   };
-  git["files/range"] = () => fileText("new foo");
+  git["files/range"] = () => fileText("old foo");
   git["files/write"] = body => { writes.push(body); return {}; };
   await mount(page, "/search.js", "openSearch");
   await page.locator("#pane .search-query-input").fill("foo");
@@ -510,10 +552,115 @@ test("Replace all drops confirmation on replacement and search edits", async ({ 
   for (const input of [replacement, query]) {
     await page.locator("#pane .search-replace-all").click();
     const confirm = page.locator("#pane .search-confirm");
-    await expect(confirm).toContainText("Replace 1");
+    await expect(confirm).toContainText("Replace all matches in 1 line in 1 file?");
     await input.fill("baz");
     await expect(confirm).toBeEmpty();
   }
+});
+
+test("Git's POSIX digit class stays searchable without a JavaScript replacement", async ({ page }) => {
+  const { searchRepository } = await import("../../cli/src/bridge/file-search.js");
+  const root = path.join(path.dirname(h.hook.socketPath), "repo"), file = path.join(root, "a.ts");
+  execFileSync("git", ["init", "-q", root], { timeout: 5000 });
+  const original = Buffer.from("foo 7 d]\n");
+  await writeFile(file, original);
+  const query = "foo|[[:digit:]]";
+  const result = await searchRepository(root, { query, regex: true, caseSensitive: true, versions: true });
+  expect(result.matches).toMatchObject([{ file: "a.ts", lines: [{ text: "foo 7 d]" }], version: expect.any(String) }]);
+  git["files/search"] = () => result;
+  git["files/range"] = () => ({ ...fileText(original.toString()), version: result.matches[0].version });
+  git["files/write"] = async body => { await writeFile(file, body.content); return { version: "v2" }; };
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .case").click();
+  await page.locator("#pane .regex").click();
+  await page.locator("#pane .search-query-input").fill(query);
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("X");
+  await expect(page.locator("#pane .search-row")).toContainText("foo 7 d]");
+  for (const selector of [".search-replace-file", ".search-replace-all"]) {
+    const button = page.locator("#pane " + selector);
+    await expect(button).toBeHidden();
+    await button.dispatchEvent("click");
+  }
+  await expect(page.locator("#pane .search-confirm")).toBeEmpty();
+  expect(asked).not.toContain("files/write");
+  expect(await readFile(file)).toEqual(original);
+});
+
+test("collating symbols, equivalence classes and Git word anchors have no replace controls", async ({ page }) => {
+  git["files/search"] = () => hits("a.ts", "foo");
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .regex").click();
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("X");
+  const query = page.locator("#pane .search-query-input");
+  for (const pattern of ["foo|[[.x.]]", "foo|[[=x=]]", "\\<foo", "foo\\>"]) {
+    await query.fill(pattern);
+    await query.press("Enter");
+    await expect(page.locator("#pane .search-summary")).toContainText("Replace is unavailable");
+    await expect(page.locator("#pane .search-replace-file")).toBeHidden();
+    await expect(page.locator("#pane .search-replace-all")).toBeHidden();
+    await query.press("Escape");
+  }
+});
+
+test("an older Hook's complete 50 lines still replace every visible occurrence", async ({ page }) => {
+  const lines = Array.from({ length: 50 }, (_, i) => ({ line: i + 1, column: 1, text: "foo foo" }));
+  git["files/search"] = () => ({ total: 50, files: 1, truncated: false, matches: [{ file: "a.ts", lines }] });
+  git["files/range"] = () => fileText("foo foo\n".repeat(50));
+  const writes: string[] = [];
+  git["files/write"] = body => { writes.push(body.content); return { version: "v2" }; };
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .search-query-input").fill("foo");
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("X");
+  await page.locator("#pane .search-replace-all").click();
+  await expect(page.locator("#pane .search-confirm")).toContainText("Replace all matches in 50 lines in 1 file?");
+  await page.locator("#pane .search-confirm button").first().click();
+  await expect(page.locator("#pane .search-summary")).toContainText("Replaced 100 matches");
+  expect(writes).toEqual(["X X\n".repeat(50)]);
+});
+
+for (const { name, listed, text, legacy } of [
+  { name: "an appended matching line with the same revision as the read", listed: [1], text: "foo\nfoo\n" },
+  { name: "an older Hook's silent 50-line cap", listed: Array.from({ length: 50 }, (_, i) => i + 1), text: "foo\n".repeat(51), legacy: true },
+  { name: "a missing matching line", listed: [1, 2], text: "foo\ngone\n" },
+  { name: "a match moved to another line", listed: [1, 2], text: "foo\ngone\nfoo\n" },
+  { name: "another occurrence after an older Hook's short preview", listed: [1], text: "foo foo\n", legacy: true },
+]) {
+  test("replacement skips " + name, async ({ page }) => {
+    const lines = listed.map(line => ({ line, column: 1, text: "foo" }));
+    git["files/search"] = () => ({ total: lines.length, files: 1, truncated: false,
+      matches: [{ file: "a.ts", lines, ...(legacy ? {} : { version: "v1" }) }] });
+    git["files/range"] = () => fileText(text);
+    git["files/write"] = () => ({ version: "v2" });
+    await mount(page, "/search.js", "openSearch");
+    await page.locator("#pane .search-query-input").fill("foo");
+    await page.locator("#pane .search-disc").click();
+    await page.locator("#pane .search-replace-input").fill("X");
+    await page.locator("#pane .search-replace-file").click();
+    await expect(page.locator("#pane .search-summary")).toContainText("a.ts changed");
+    await page.locator("#pane .search-replace-all").click();
+    await page.locator("#pane .search-confirm button").first().click();
+    await expect(page.locator("#pane .search-summary")).toContainText("Skipped a.ts");
+    expect(asked).not.toContain("files/write");
+  });
+}
+
+test("confirmation counts lines and replacement refuses an occurrence outside the preview", async ({ page }) => {
+  const text = "foo" + " ".repeat(400) + "foo";
+  git["files/search"] = () => hits("a.ts", text.slice(0, 300));
+  git["files/range"] = () => fileText(text);
+  git["files/write"] = () => ({ version: "v2" });
+  await mount(page, "/search.js", "openSearch");
+  await page.locator("#pane .search-query-input").fill("foo");
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("X");
+  await page.locator("#pane .search-replace-all").click();
+  await expect(page.locator("#pane .search-confirm")).toContainText("Replace all matches in 1 line in 1 file?");
+  await page.locator("#pane .search-confirm button").first().click();
+  await expect(page.locator("#pane .search-summary")).toContainText("Skipped a.ts");
+  expect(asked).not.toContain("files/write");
 });
 
 test("whole-word regex replacement leaves embedded matches alone", async ({ page }) => {
