@@ -62,7 +62,7 @@ it("owns browsers per connection, retains ended rows for an hour, and clears pag
   expect(r.last(hello.browserId, page.pageId)).toBeUndefined();
   r.disconnect(owner);
   const ended = r.list()[0]; expect(ended).toMatchObject({ live: false, pages: [{ live: false }] });
-  expect(r.recordings.list()[0].endedAt).not.toBeNull();
+  expect(r.recordings!.list()[0].endedAt).not.toBeNull();
   expect(r.list(ended.endedAt! + 3_600_001)).toEqual([]);
 });
 
@@ -102,7 +102,7 @@ it("a page that opens and closes popups in a loop does not grow the browser's pa
     r.accept(owner, { type: 4, data: { browserId: hello.browserId, pageId } });
   }
   expect([...r.recordings["active"].get(hello.browserId)!.last.keys()]).toEqual([page.pageId]);
-  expect(r.recordings.index(hello.browserId).frames).toHaveLength(1001);
+  expect(r.recordings!.index(hello.browserId).frames).toHaveLength(1001);
   const pages = r.list()[0].pages;
   expect(pages).toHaveLength(200);
   // The page still open is kept, however many closed ones went.
@@ -233,7 +233,7 @@ it("listens on a private socket and ends a producer on malformed input or discon
   const ended = once(r, "change"), closed = once(socket, "close");
   socket.write(wire(99, {})); await closed; await ended;
   expect(r.list()[0].live).toBe(false);
-  expect(r.recordings.list()[0].endedAt).not.toBeNull();
+  expect(r.recordings!.list()[0].endedAt).not.toBeNull();
 });
 
 function sendPhone(phone: Phone, message: object): void { phone.emit("message", Buffer.from(JSON.stringify(message)), false); }
@@ -268,7 +268,7 @@ it("announces control, takes, steals, ignores a non-holder release, and releases
   expect(controlMessages(b).at(-1)).toMatchObject({ holder: "you" });
   await vi.advanceTimersByTimeAsync(1);
   expect(controlMessages(b).at(-1)).toMatchObject({ holder: null });
-  expect(r.recordings.index(hello.browserId).meta.handoffs).toMatchObject([
+  expect(r.recordings!.index(hello.browserId).meta.handoffs).toMatchObject([
     { kind: "take", t: 1000 }, { kind: "release", reason: "stolen" }, { kind: "take" }, { kind: "release" },
     { kind: "take" }, { kind: "release", reason: "disconnected" }, { kind: "take" }, { kind: "release", reason: "idle" },
   ]);
@@ -330,7 +330,7 @@ it.each(["done", "timeout", "ended", "cancelled"] as const)("settles an ask conn
   }
   if (outcome !== "cancelled") expect(await cli.next()).toEqual({ type: 19, data: { outcome } });
   expect(r.get(hello.browserId)?.help).toBeNull();
-  expect(r.recordings.index(hello.browserId).meta.handoffs[0]).toMatchObject({ kind: "help", reason: "Log in", t: expect.any(Number) });
+  expect(r.recordings!.index(hello.browserId).meta.handoffs[0]).toMatchObject({ kind: "help", reason: "Log in", t: expect.any(Number) });
   expect(r.get(hello.browserId)?.live).toBe(outcome !== "ended");
 });
 it("asks the owner from inside the Hook: settles when they hand the browser back, withdraws on abort", async () => {
@@ -359,7 +359,7 @@ it("returns no-browser without registering an ask as a producer", async () => {
   const r = registry(); await r.start(); const cli = await peer(r);
   cli.socket.write(wire(5, { reason: "Captcha" }));
   expect(await cli.next()).toEqual({ type: 19, data: { outcome: "no-browser" } });
-  expect(r.list()).toEqual([]); expect(r.recordings.list()).toEqual([]);
+  expect(r.list()).toEqual([]); expect(r.recordings!.list()).toEqual([]);
 });
 it("selects an explicit browser, otherwise newest in session, otherwise newest live browser", async () => {
   const r = registry(), owner = {}; vi.spyOn(Date, "now").mockReturnValue(1000);

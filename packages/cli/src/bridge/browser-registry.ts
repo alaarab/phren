@@ -32,8 +32,9 @@ export class BrowserRegistry extends EventEmitter {
   private server?: Server;
   private sockets = new Set<Socket>();
   private timer?: ReturnType<typeof setInterval>;
-  readonly recordings: BrowserRecordings;
-  constructor(readonly root: string) { super(); this.recordings = new BrowserRecordings(path.join(root, "browser-recordings")); }
+  readonly recordings: BrowserRecordings | null;
+  /** `recordings` null: nothing of these browsers is ever kept (the owner's own browser). */
+  constructor(readonly root: string, recordings?: BrowserRecordings | null) { super(); this.recordings = recordings === undefined ? new BrowserRecordings(path.join(root, "browser-recordings")) : recordings; }
   list(now = Date.now()): BrowserSession[] {
     for (const [id, b] of this.browsers) if (b.endedAt !== null && now - b.endedAt > 3_600_000) this.browsers.delete(id);
     return [...this.browsers.values()].reverse().sort((a, b) => Number(b.live) - Number(a.live) || b.startedAt - a.startedAt);
@@ -44,7 +45,7 @@ export class BrowserRegistry extends EventEmitter {
     const { data } = message, id = data.browserId;
     if (message.type === 1) {
       if (this.browsers.has(id)) throw new Error("Duplicate browser");
-      this.recordings.start(message.data);
+      this.recordings?.start(message.data);
       this.owners.set(id, owner);
       this.features.set(id, new Set(message.data.can ?? []));
       this.browsers.set(id, { id, session: message.data.session, cwd: message.data.cwd, engine: "chromium", headless: message.data.headless, startedAt: Date.now(), endedAt: null, live: true, pages: [], control: { held: false, since: null }, help: null });
@@ -65,13 +66,13 @@ export class BrowserRegistry extends EventEmitter {
           page = { id: p.pageId, url: p.url, title: p.title, width: p.width, height: p.height, live: true }; browser.pages.push(page);
         }
         Object.assign(page, { url: p.url, title: p.title, width: p.width, height: p.height, loading: p.loading ?? false, back: p.back ?? false, forward: p.forward ?? false });
-        this.recordings.page(p);
+        this.recordings?.page(p);
       } else if (message.type === 3) {
         const p = browser.pages.find(p => p.id === message.data.pageId && p.live);
         if (!p) throw new Error("Unknown page");
         p.width = message.data.width; p.height = message.data.height;
         this.frames.set(`${id}/${p.id}`, message.jpeg);
-        this.recordings.frame(message.data, message.jpeg);
+        this.recordings?.frame(message.data, message.jpeg);
         this.emit("frame", id, p.id, message.jpeg); return;
       } else if (message.type === 21) {
         const pending = this.commands.get(message.data.cmd);
@@ -81,7 +82,7 @@ export class BrowserRegistry extends EventEmitter {
         const p = browser.pages.find(p => p.id === message.data.pageId);
         if (!p) throw new Error("Unknown page");
         p.live = false; this.frames.delete(`${id}/${p.id}`);
-        this.recordings.closePage(id, p.id);
+        this.recordings?.closePage(id, p.id);
         for (const [cmd, pending] of this.commands) if (pending.browserId === id && pending.pageId === p.id) this.settle(cmd, { ok: false, code: "no-page" });
       } else { this.end(id); return; }
     }
@@ -161,7 +162,7 @@ export class BrowserRegistry extends EventEmitter {
     }
   }
   private handoff(id: string, kind: "take" | "release" | "help", reason?: string): void {
-    try { this.recordings.handoff(id, kind, reason); } catch { /* Control survives recording failures. */ }
+    try { this.recordings?.handoff(id, kind, reason); } catch { /* Control survives recording failures. */ }
   }
   private controlChanged(id: string): void { this.emit("control", id); this.emit("change", id); }
   private finishAsk(id: string, outcome?: BrowserOutcome): void {
@@ -213,11 +214,11 @@ export class BrowserRegistry extends EventEmitter {
     for (const [cmd, pending] of this.commands) if (pending.browserId === id) this.settle(cmd, { ok: false, code: "no-page" });
     b.live = false; b.endedAt = Date.now(); this.owners.delete(id); this.features.delete(id);
     for (const p of b.pages) { p.live = false; this.frames.delete(`${id}/${p.id}`); }
-    try { this.recordings.end(id); } catch { /* Preserve live lifecycle even if the disk failed. */ }
+    try { this.recordings?.end(id); } catch { /* Preserve live lifecycle even if the disk failed. */ }
     this.emit("change", id);
   }
   async start(): Promise<void> {
-    this.recordings.recover(); this.recordings.retain();
+    this.recordings?.recover(); this.recordings?.retain();
     const socketPath = browserSocketPath(this.root);
     const old = process.platform === "win32" ? undefined : await fs.lstat(socketPath).catch(() => undefined);
     if (old) {
@@ -243,7 +244,7 @@ export class BrowserRegistry extends EventEmitter {
     });
     await new Promise<void>((resolve, reject) => { this.server!.once("error", reject); this.server!.listen(socketPath, resolve); });
     if (process.platform !== "win32") await fs.chmod(socketPath, 0o600);
-    this.timer = setInterval(() => { try { this.recordings.retain(); this.list(); } catch { /* disk unavailable */ } }, 3_600_000); this.timer.unref();
+    this.timer = setInterval(() => { try { this.recordings?.retain(); this.list(); } catch { /* disk unavailable */ } }, 3_600_000); this.timer.unref();
   }
   close(): void { clearInterval(this.timer); for (const s of this.sockets) s.destroy(); for (const id of this.owners.keys()) this.end(id); this.server?.close(); }
 }

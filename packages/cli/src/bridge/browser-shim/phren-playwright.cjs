@@ -5,7 +5,7 @@ module.exports.initPage = noop;
 try {
   const fs = require('node:fs');
   const socketPath = process.env.PHREN_BROWSER_SOCKET;
-  if (process.env.PHREN_BROWSER_WATCH !== '0' && socketPath && (socketPath.startsWith('\\\\.\\pipe\\') || fs.existsSync(socketPath))) {
+  if (process.env.PHREN_BROWSER_WATCH !== '0' && socketPath && ((socketPath === 'ipc' && typeof process.send === 'function') || socketPath.startsWith('\\\\.\\pipe\\') || fs.existsSync(socketPath))) {
     const Module = require('node:module');
     const net = require('node:net');
     const { randomUUID } = require('node:crypto');
@@ -14,11 +14,28 @@ try {
       const browsers = new WeakMap(), contexts = new WeakSet(), pages = new WeakSet(), wrapped = new WeakSet();
       const safe = (fn) => (...args) => { try { Promise.resolve(fn(...args)).catch(() => {}); } catch {} };
       const id = () => randomUUID();
+      // The owner's own browser talks to the Hook over the fork's private channel: on the shared
+      // socket another program could pose as it. Same messages, carried as base64.
+      function parentChannel() {
+        const { EventEmitter } = require('node:events');
+        const channel = new EventEmitter();
+        const receive = message => { if (message?.type === 'watch' && typeof message.data === 'string') channel.emit('data', Buffer.from(message.data, 'base64')); };
+        process.on('message', receive);
+        Object.assign(channel, { destroyed: false, writableLength: 0, unref() {},
+          destroy() { if (channel.destroyed) return; channel.destroyed = true; process.off('message', receive); channel.emit('close'); },
+          write(bytes) {
+            if (channel.destroyed) return;
+            channel.writableLength += bytes.length;
+            process.send({ type: 'watch', data: bytes.toString('base64') }, error => { channel.writableLength -= bytes.length; if (error) channel.destroy(); });
+          } });
+        setImmediate(() => channel.emit('connect'));
+        return channel;
+      }
       function watchBrowser(browser, headless = false, playwright = '') {
         if (!browser || browsers.has(browser)) return browsers.get(browser);
         const state = { browserId: id(), socket: null, ended: false, ready: false, queued: [], inputs: new Map(), commands: new Map(), cleanup: new Set() };
         browsers.set(browser, state);
-        const socket = net.createConnection(socketPath); state.socket = socket; socket.unref();
+        const socket = socketPath === 'ipc' ? parentChannel() : net.createConnection(socketPath); state.socket = socket; socket.unref();
         const stop = () => { if (state.ended) return; state.ended = true; for (const cleanup of state.cleanup) cleanup(); state.cleanup.clear(); socket.destroy(); };
         state.stop = stop;
         state.send = (type, data, jpeg) => {
@@ -87,6 +104,8 @@ try {
         if (pages.has(page) || state.ended || typeof context.newCDPSession !== 'function') return;
         pages.add(page);
         const pageId = id(); let closed = false, timer, pending, title = '', mainFrameId, history = { loading: false, back: false, forward: false }, errorUrl, last = 0, cdp, metadata, inputQueue = Promise.resolve(), queuedInputs = 0;
+        // A command can arrive before this page's session is there; it waits for it.
+        let attached; const ready = new Promise(resolve => { attached = resolve; });
         const send = async (method, params) => { try { if (!closed && !state.ended && cdp) await cdp.send(method, params); } catch {} };
         const dimensions = () => { const v = page.viewportSize && page.viewportSize(); return { width: v?.width || 0, height: v?.height || 0 }; };
         const keys = { Enter: ['Enter', 13], Backspace: ['Backspace', 8], Tab: ['Tab', 9], Escape: ['Escape', 27], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39] };
@@ -153,6 +172,7 @@ try {
           const abandon = code => { answer(false, code); void send('Page.stopLoading'); };
           running.set(cmd, abandon);
           try {
+            await ready; if (answered) return;
             if (closed || !cdp) { answer(false, 'no-page'); return; }
             if (action === 'open') {
               if (typeof command.url !== 'string' || !/^https?:\/\//i.test(command.url)) { answer(false, 'bad-address'); return; }
@@ -178,7 +198,7 @@ try {
         const nav = safe(frame => { if (frame === page.mainFrame()) announce(); });
         const flush = () => { timer = undefined; if (closed || state.ended || !pending) return; const event = pending; pending = undefined; last = Date.now(); state.send(3, { pageId, t: last, width: Math.round(event.metadata?.deviceWidth || dimensions().width), height: Math.round(event.metadata?.deviceHeight || dimensions().height) }, Buffer.from(event.data, 'base64')); };
         const close = safe(() => {
-          if (closed) return; closed = true; state.inputs.delete(pageId); state.commands.delete(pageId); clearTimeout(timer); pending = undefined;
+          if (closed) return; closed = true; attached(); state.inputs.delete(pageId); state.commands.delete(pageId); clearTimeout(timer); pending = undefined;
           state.cleanup.delete(cleanup); state.send(4, { pageId }); page.off('framenavigated', nav); page.off('close', close); context.off('close', close);
           if (cdp) { awaitStop(cdp); }
         });
@@ -205,7 +225,7 @@ try {
             await cdp.send('Page.enable');
             mainFrameId = (await cdp.send('Page.getFrameTree'))?.frameTree?.frame?.id;
             await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1280 });
-            readHistory();
+            attached(); readHistory();
             return;
           } catch { if (cdp) awaitStop(cdp); cdp = undefined; }
         }

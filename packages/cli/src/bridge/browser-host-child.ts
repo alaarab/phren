@@ -1,10 +1,10 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { BrowserContext } from "@playwright/test";
 import { BrowserActions } from "./browser-actions.js";
 import { bridgeRoot } from "./protocol.js";
-import { launchSchema, type HostCommand, type HostEvent, type LaunchMessage } from "./browser-host-protocol.js";
+import { launchSchema, readBrowserConfig, type HostCommand, type HostEvent, type LaunchMessage } from "./browser-host-protocol.js";
 
 /** The parts of Playwright the host uses; kept structural so tests and the bundle need no Playwright types. */
 export interface PwPage { url(): string; title(): Promise<string>; isClosed(): boolean }
@@ -43,17 +43,36 @@ export function loadPlaywright(): { chromium: PwChromium; version: string } {
 
 export async function launchContext(chromium: PwChromium, message: LaunchMessage): Promise<PwContext> {
   mkdirSync(message.profileDir, { recursive: true, mode: 0o700 });
-  const options: Record<string, unknown> = { headless: message.headless, viewport: null, acceptDownloads: true,
+  const options: Record<string, unknown> = { headless: message.headless, viewport: null, acceptDownloads: message.acceptDownloads ?? true,
     // Playwright's automation flags would mark every page; a person's own profile should look like a person's browser.
-    ignoreDefaultArgs: ["--enable-automation"], args: ["--no-first-run", "--no-default-browser-check"] };
+    ignoreDefaultArgs: ["--enable-automation"], args: ["--no-first-run", "--no-default-browser-check", ...(message.size ? [`--window-size=${message.size.width},${message.size.height}`] : [])] };
   if (message.executablePath) return chromium.launchPersistentContext(message.profileDir, { ...options, executablePath: message.executablePath });
-  if (message.channel) return chromium.launchPersistentContext(message.profileDir, { ...options, channel: message.channel });
-  try { return await chromium.launchPersistentContext(message.profileDir, options); }
+  if (message.channel && message.channel !== "chromium") return chromium.launchPersistentContext(message.profileDir, { ...options, channel: message.channel });
+  try { return await chromium.launchPersistentContext(message.profileDir, message.channel ? { ...options, channel: message.channel } : options); }
   catch (error) {
     // No Playwright Chromium downloaded: an installed Chrome works the same way.
-    if (!/Executable doesn't exist|browserType\.launchPersistentContext: .*not found/i.test(String((error as Error).message))) throw error;
+    if (!/Executable doesn't exist|is not found at|browserType\.launchPersistentContext: .*not found/i.test(String((error as Error).message))) throw error;
     return chromium.launchPersistentContext(message.profileDir, { ...options, channel: "chrome" });
   }
+}
+
+/** Where Playwright looks for an installed Chrome, the fallback of launchContext. */
+export function installedChrome(platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
+  if (platform === "darwin") return ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"];
+  if (platform === "win32") return [env.LOCALAPPDATA, env.PROGRAMFILES, env["PROGRAMFILES(X86)"]].flatMap(dir => dir ? [path.win32.join(dir, "Google", "Chrome", "Application", "chrome.exe")] : []);
+  return ["/opt/google/chrome/chrome"];
+}
+
+/** Whether a browser could start here, without starting one. A configured channel or program is only checked by a start. */
+export function probeBrowser(load = loadPlaywright, config = readBrowserConfig, exists = existsSync): { playwright: boolean; browser: boolean } {
+  let chromium: PwChromium;
+  try { ({ chromium } = load()); } catch { return { playwright: false, browser: false }; }
+  try {
+    const { executablePath, channel } = config();
+    if (executablePath) return { playwright: true, browser: exists(executablePath) };
+    if (channel && channel !== "chromium" && channel !== "chrome") return { playwright: true, browser: true };
+    return { playwright: true, browser: channel !== "chrome" && exists(chromium.executablePath()) || channel !== "chromium" && installedChrome().some(exists) };
+  } catch { return { playwright: true, browser: false }; }
 }
 
 const actions = new WeakMap<PwContext, BrowserActions>();
@@ -86,6 +105,7 @@ export async function runBrowserHost(channel: Channel = process as unknown as Ch
   channel.on("message", raw => {
     const command = raw as HostCommand;
     if (command?.type === "close") { void shutdown(0); return; }
+    if (command?.type === "probe") { send({ type: "probed", ...probeBrowser(load) }); void shutdown(0); return; }
     if (command?.type === "launch") {
       if (context) return;
       void (async () => {

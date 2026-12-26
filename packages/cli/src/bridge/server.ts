@@ -1,5 +1,6 @@
 import { BrowserRegistry } from "./browser-registry.js";
 import { BrowserHost } from "./browser-host.js";
+import { OwnerBrowser } from "./browser-owner.js";
 import { streamBrowser } from "./browser-stream.js";
 import { continuationPlacement } from "./continuation-launch.js";
 import { ConductorSuccessionService, preflightConductorWorkers } from "./conductor-succession.js";
@@ -378,6 +379,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   await browsers.start();
   // The Hook's own browser (docs/browser-agent.md), started on first use.
   const browserHost = modules.has("browser") ? new BrowserHost() : undefined;
+  const ownerBrowser = new OwnerBrowser({ module: () => ({ active: modules.has("browser"), enabled: moduleSnapshot(modules.store, modules.profile, true).has("browser") }) });
   const stopRetention = modules.has("git") ? await startChangeRetention() : () => {};
   if (modules.has("git")) await rm(path.join(root, "changes-scratch"), { recursive: true, force: true });
   const streams = transcriptStreams({ modules, agentHooks, codexQuestions, sideQuestions, settingsSwitcher, info, activeCapabilities });
@@ -404,26 +406,27 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // 256 KiB: gitboy's /memory/files asks about up to 500 paths in one query string.
   const http = createServer({ maxHeaderSize: 256 * 1024 }, createRouteHandler({ version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks,
     journal, tabActivity, contextUsage, modelCatalog, modelSwitcher, settingsSwitcher, permissionModeSwitcher, sideQuestions, accountUsage, overviewMemory, resources, housekeeper, codexQuestions, launches, locatedDirectories,
-    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost }));
+    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser }));
   http.requestTimeout = 20_000; http.headersTimeout = 10_000; http.maxHeadersCount = 32;
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65_536, perMessageDeflate: false });
   const socketPools = new SocketBudget<WebSocket>();
-  const macWindowProof = new OwnerProof();
+  const streamProof = new OwnerProof();
   let stopping = false;
   http.on("upgrade", async (request, socket, head) => {
     socket.on("error", () => socket.destroy());
     try {
       const url = new URL(request.url || "/", "http://phren.local");
-      if (!["/v1/transcripts", "/v1/status", "/v1/overview", "/v1/git/watch", "/v1/speech/transcribe", "/v1/speech/live", "/v1/simulators/stream", "/v1/browsers/stream", "/v1/mac/windows/stream"].includes(url.pathname) || url.origin !== "http://phren.local") { socket.destroy(); return; }
+      if (!["/v1/transcripts", "/v1/status", "/v1/overview", "/v1/git/watch", "/v1/speech/transcribe", "/v1/speech/live", "/v1/simulators/stream", "/v1/browsers/stream", "/v1/browser/owner/stream", "/v1/mac/windows/stream"].includes(url.pathname) || url.origin !== "http://phren.local") { socket.destroy(); return; }
       requireRoute(modules, "WS", url.pathname);
       const macWindow = url.pathname === "/v1/mac/windows/stream";
-      if (macWindow) {
+      const ownBrowser = url.pathname === "/v1/browser/owner/stream";
+      if (macWindow || ownBrowser) {
         // Verify the actual GET before sending 101 or admitting it to the socket budget.
         try {
           if (request.method !== "GET" || !ownerRequest(request, {})) throw new Error("Owner upgrade required");
-          await macWindowProof.check(request, url.pathname, {}, bodyDigest(Buffer.alloc(0)));
+          await streamProof.check(request, url.pathname, {}, bodyDigest(Buffer.alloc(0)));
         } catch {
-          await logMacWindowStreamRefusal("mac-windows-owner-only");
+          if (macWindow) await logMacWindowStreamRefusal("mac-windows-owner-only");
           if (!socket.destroyed) socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
           return;
         }
@@ -451,6 +454,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
         if (url.pathname === "/v1/git/watch") { void gitWatch.stream(client, url); return; }
         if (url.pathname === "/v1/speech/transcribe") { void relayTranscription(client, url.searchParams).catch(() => failRelay(client)); return; }
         if (url.pathname === "/v1/browsers/stream") { streamBrowser(client, url.searchParams, browsers); return; }
+        if (ownBrowser) { ownerBrowser.stream(client, url.searchParams); return; }
         if (url.pathname === "/v1/simulators/stream") { void streamSimulator(client, url.searchParams).catch(() => client.close(1011, "Simulator stream unavailable")); return; }
         if (macWindow) { void streamMacWindow(client, url.searchParams, true).catch(() => client.close(1011, "capture-failed")); return; }
         if (url.pathname === "/v1/speech/live") { void relayLiveSpeech(client, url.searchParams).catch(() => client.close(1011, "Spoken replies unavailable")); return; }
@@ -561,7 +565,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       // Also close streams whose admission has not reached the lease yet.
       const macWindowsStopped = stopMacWindows();
       closeMacWindowStreams();
-      browsers.close(); void browserHost?.stop(); gitboyWebhooks.stop(); storePulls.stop(); storeSync.stop(); fanoutMessages.close(); stopRetention();
+      browsers.close(); void browserHost?.stop(); void ownerBrowser.stop(); gitboyWebhooks.stop(); storePulls.stop(); storeSync.stop(); fanoutMessages.close(); stopRetention();
       for (const timer of [linkTimer, scheduleTimer, dreamTimer, canaryTimer, healthTimer, housekeepingTimer, inventoryTimer, codexAuthTimer, activityTimer]) clearInterval(timer);
       scheduler?.close(); codeReindexer?.close(); codexServers.close(); gitWatch.close(); agentHooks.close();
       ws.clients.forEach(c => c.terminate()); terminateClosing(); ws.close(); http.close(() => resolve(macWindowsStopped)); http.closeAllConnections();

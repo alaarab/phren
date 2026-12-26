@@ -15,6 +15,12 @@ export const PROFILE_NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export function browserDir(): string { return path.join(bridgeRoot(), "browser"); }
 export function profileDir(name: string): string { return path.join(browserDir(), "profiles", name); }
 
+/**
+ * The owner's own browser keeps its profile beside `profiles/`, not in it, so
+ * no `profile` name in config.json can open it for the agents' browser.
+ */
+export function ownerProfileDir(): string { return path.join(browserDir(), "owner-profile"); }
+
 export const browserConfigSchema = z.object({
   profile: z.string().regex(PROFILE_NAME).default("default"),
   /** A Playwright channel: chrome, chromium, msedge… Omit for Playwright's own Chromium, then installed Chrome. */
@@ -51,18 +57,22 @@ export const launchSchema = z.object({
   headless: z.boolean(),
   channel: z.string().optional(),
   executablePath: z.string().optional(),
+  acceptDownloads: z.boolean().optional(),
+  /** Size of a browser without a window, in pixels. */
+  size: z.object({ width: z.number().int().min(200).max(4000), height: z.number().int().min(200).max(4000) }).strict().optional(),
 }).strict();
 export type LaunchMessage = z.infer<typeof launchSchema>;
 
 /** Hook → child. */
-export type HostCommand = LaunchMessage | { type: "request"; id: number; op: string; args: unknown } | { type: "close" };
+export type HostCommand = LaunchMessage | { type: "request"; id: number; op: string; args: unknown } | { type: "close" } | { type: "probe" } | { type: "watch"; data: string };
 /** Child → Hook. */
 export type HostEvent =
   | { type: "ready"; version: string; engine: string }
   | { type: "failed"; error: string }
   | { type: "response"; id: number; ok: true; result: unknown }
   | { type: "response"; id: number; ok: false; error: string }
-  | { type: "closed"; reason: string };
+  | { type: "closed"; reason: string }
+  | { type: "probed"; playwright: boolean; browser: boolean };
 
 export const hostEventSchema: z.ZodType<HostEvent> = z.union([
   z.object({ type: z.literal("ready"), version: z.string().max(64), engine: z.string().max(64) }),
@@ -70,4 +80,5 @@ export const hostEventSchema: z.ZodType<HostEvent> = z.union([
   z.object({ type: z.literal("response"), id: z.number().int(), ok: z.literal(true), result: z.unknown() }),
   z.object({ type: z.literal("response"), id: z.number().int(), ok: z.literal(false), error: z.string().max(4000) }),
   z.object({ type: z.literal("closed"), reason: z.string().max(200) }),
+  z.object({ type: z.literal("probed"), playwright: z.boolean(), browser: z.boolean() }),
 ]) as z.ZodType<HostEvent>;

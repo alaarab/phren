@@ -12,8 +12,8 @@ import { ownerRequest } from "./request-origin.js";
  * Owner proof for the actions an agent must not take for itself: release
  * authority, raising a pane's permission mode, making or stopping the
  * conductor, registering for this computer's alerts, linking computers,
- * controlling the Mac's windows (GET and POST), and closing an owner inbox
- * row.
+ * controlling the Mac's windows (GET and POST), the owner's own browser
+ * (start, stop and its live view), and closing an owner inbox row.
  *
  * Agents run as the same Unix user as the Hook, so no header or local file can
  * tell the owner's phone from an agent's `nc -U hook.sock`. The phone holds its
@@ -42,6 +42,7 @@ const ROUTES = new Set([
   "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen",
   "GET /v1/mac/windows", "GET /v1/mac/windows/snapshot", "GET /v1/mac/windows/stream",
   "POST /v1/mac/windows/action", "POST /v1/mac/windows/permissions",
+  "POST /v1/browser/owner", "GET /v1/browser/owner/stream",
 ]);
 /** New owner routes no older phone depends on: they require proof from the first request. */
 const STRICT_ROUTES = new Set([
@@ -49,9 +50,10 @@ const STRICT_ROUTES = new Set([
   "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen",
   "GET /v1/mac/windows", "GET /v1/mac/windows/snapshot", "GET /v1/mac/windows/stream",
   "POST /v1/mac/windows/action", "POST /v1/mac/windows/permissions",
+  "POST /v1/browser/owner", "GET /v1/browser/owner/stream",
 ]);
 /** Phone routes that require proof on the action itself. */
-const NO_CONFIRM_ROUTES = new Set([...ISSUE_WRITES, "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen"]);
+const NO_CONFIRM_ROUTES = new Set([...ISSUE_WRITES, "POST /v1/browser/owner", "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen"]);
 
 const payloadSchema = z.object({
   domain: z.literal(DOMAIN), nonce: z.string().uuid(), at: z.string().datetime({ offset: true }),

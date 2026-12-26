@@ -15,11 +15,12 @@ export function webAddress(value: unknown): string | undefined {
 }
 const pageState = (page?: BrowserPage) => ({ loading: page?.loading ?? false, canGoBack: page?.back ?? false, canGoForward: page?.forward ?? false });
 
-export function streamBrowser(client: StreamClient, query: URLSearchParams, registry: BrowserRegistry): void {
+/** `own`: the one browser of a registry that holds the owner's; its route names no browser. */
+export function streamBrowser(client: StreamClient, query: URLSearchParams, registry: BrowserRegistry, own?: string): void {
   let id: string, explicit: string | null;
   const ack = query.get("ack") === "1";
   try {
-    id = browserId(query.get("browser")); explicit = query.get("page");
+    id = own ?? browserId(query.get("browser")); explicit = query.get("page");
     if (explicit !== null) browserId(explicit);
     if (query.has("ack") && !["0", "1"].includes(query.get("ack")!)) throw new Error("Invalid ack");
   } catch { client.close(1008, "Invalid browser stream request"); return; }

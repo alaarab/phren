@@ -30,6 +30,12 @@ export interface BrowserHostOptions {
   now?: () => number;
   startTimeoutMs?: number;
   stopTimeoutMs?: number;
+  /** Another profile folder and launch settings than the configured ones (the owner's browser). */
+  launch?: { profileDir: string; headless: boolean; acceptDownloads: boolean; size?: { width: number; height: number } };
+  /** False when someone else decides when the browser closes. */
+  closeWhenIdle?: boolean;
+  /** Called when the browser is gone, for whatever reason. */
+  onExit?: () => void;
 }
 
 /** Crashes this close together stop restarts until the window passes. */
@@ -38,7 +44,7 @@ export const MAX_CRASHES = 3;
 const REQUEST_TIMEOUT_MS = 60_000;
 
 /** The Hook's entry point, in the bundle or in the tsc output. */
-function hookEntry(): string {
+export function hookEntry(): string {
   const here = fileURLToPath(import.meta.url);
   const sibling = path.join(path.dirname(here), "hook-main.js");
   return path.basename(here) === "browser-host.js" && existsSync(sibling) ? sibling : here;
@@ -138,6 +144,7 @@ export class BrowserHost {
   private touch(): void {
     this.info.lastUsedAt = this.now();
     clearTimeout(this.idleTimer);
+    if (this.options.closeWhenIdle === false) return;
     const minutes = this.info.config?.idleMinutes ?? 10;
     this.idleTimer = setTimeout(() => { if (this.pending.size === 0) void this.stop(); else this.touch(); }, minutes * 60_000);
     this.idleTimer.unref?.();
@@ -192,8 +199,9 @@ export class BrowserHost {
         if (this.child === child) { this.child = undefined; this.state = "stopped"; this.info.startedAt = null; clearTimeout(this.idleTimer); }
         for (const [id, waiter] of this.pending) { clearTimeout(waiter.timer); waiter.reject(new BridgeError(503, "The browser closed before it answered.")); this.pending.delete(id); }
         settle(new BridgeError(503, `The browser could not start: ${this.info.lastError ?? "it exited"}`));
+        this.options.onExit?.();
       });
-      child.send({ type: "launch", profileDir: profileDir(config.profile), headless: config.headless ?? defaultHeadless(),
+      child.send({ type: "launch", profileDir: profileDir(config.profile), headless: config.headless ?? defaultHeadless(), ...this.options.launch,
         ...(config.channel ? { channel: config.channel } : {}), ...(config.executablePath ? { executablePath: config.executablePath } : {}) });
     }).catch(error => { if (this.child === child && this.state === "starting") { this.state = "stopped"; this.child = undefined; } throw error; });
   }
