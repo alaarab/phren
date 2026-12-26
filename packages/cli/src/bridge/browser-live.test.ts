@@ -53,6 +53,20 @@ describe.skipIf(!chromiumInstalled)("live view with Chromium", () => {
       response.setHeader("Content-Type", "text/html");
       if (request.url === "/login") { response.end(`<title>Login</title><input id=name style="position:absolute;left:0;top:0;width:200px;height:40px"><input id=word type=password style="position:absolute;left:0;top:100px;width:200px;height:40px"><button style="position:absolute;left:0;top:200px;width:200px;height:40px" onclick="word.type='text'">Show</button>`); return; }
       if (request.url === "/framed") { response.end(`<title>Framed</title><iframe src="http://localhost:${(server.address() as AddressInfo).port}/login" style="position:absolute;left:0;top:0;width:400px;height:300px;border:0"></iframe>`); return; }
+      const at = (top: number) => `style="position:absolute;left:0;top:${top}px;width:200px;height:40px"`;
+      const pages: Record<string, string> = {
+        // Everything the person does here: field at 100, a button that shows it at 200, a plain field at 300.
+        "/code": `<input autocomplete=one-time-code ${at(100)}><input ${at(300)}>`,
+        "/marked": `<input type=text autocomplete=new-password ${at(100)}><input ${at(300)}>`,
+        "/replaced": `<input id=word type=password ${at(100)}><button ${at(200)} onclick="const shown = document.createElement('input'); shown.style.cssText = word.style.cssText; shown.value = word.value; word.replaceWith(shown)">Show</button><input ${at(300)}>`,
+        "/shadow": `<div id=host></div><input ${at(300)}><script>const root = host.attachShadow({ mode: 'closed' }); root.innerHTML = '<input type=password ${at(100)}><button ${at(200)}>Show</button>'; root.querySelector('button').onclick = () => { root.querySelector('input').type = 'text'; };</script>`,
+        "/beside": `<iframe src="http://localhost:${(server.address() as AddressInfo).port}/login" style="position:absolute;left:0;top:0;width:400px;height:250px;border:0"></iframe><input ${at(300)}>`,
+        "/form": `<form action=/done><input name=word type=password ${at(100)}></form>`,
+        "/busy": `<button ${at(100)} onclick="const end = Date.now() + 14000; while (Date.now() < end); location.href = '/auto'">Work</button>`,
+        "/auto": `<title>auto</title><input autofocus ${at(100)}>`,
+        "/long": `<title>${"t".repeat(17_000)}</title><script>location.hash = "h".repeat(17_000)</script>`,
+      };
+      if (pages[request.url!]) { response.end(pages[request.url!]); return; }
       response.end(`<title>${request.url}</title><h1>${request.url}</h1>`);
     });
     await new Promise<void>(done => server.listen(0, done));
@@ -60,7 +74,8 @@ describe.skipIf(!chromiumInstalled)("live view with Chromium", () => {
     registry = new BrowserRegistry(root); await registry.start();
     const script = path.join(root, "program.cjs");
     writeFileSync(script, `const { chromium } = require(${JSON.stringify(load.resolve("@playwright/test"))});
-      chromium.launch({ headless: true }).then(async browser => { const page = await browser.newPage(); await page.goto(${JSON.stringify(`${base}/first`)}); });
+      let page; chromium.launch({ headless: true }).then(async browser => { page = await browser.newPage(); await page.goto(${JSON.stringify(`${base}/first`)}); });
+      process.on("message", async code => process.send({ value: await page.evaluate(code) }));
       process.on("disconnect", () => process.exit());`);
     const shim = fileURLToPath(new URL("./browser-shim/phren-playwright.cjs", import.meta.url));
     child = spawn(process.execPath, ["--require", shim, script], { stdio: ["ignore", "ignore", "inherit", "ipc"], env: { ...process.env, NODE_OPTIONS: "", PHREN_BROWSER_SOCKET: browserSocketPath(root), PHREN_BROWSER_SESSION: "live" } });
@@ -108,6 +123,7 @@ describe.skipIf(!chromiumInstalled)("live view with Chromium", () => {
   const recording = (state: string, reason: string | null) => phone.until(() => { const now = phone.last("control")?.recording as { state: string; reason: string | null } | undefined; return now?.state === state && now.reason === reason; }, `recording ${state} ${reason}`);
   // The page is 1280 by 720.
   const click = (x: number, y: number) => phone.tell({ type: "input", event: "click", x: x / 1280, y: y / 720 });
+  const inspect = (code: string) => new Promise<unknown>(done => { child.once("message", answer => done((answer as { value: unknown }).value)); child.send(code); });
   const kept = () => registry.recordings!.list()[0].frames;
 
   it.each(["/login", "/framed"])("pauses the recording while a password field has the focus, or its text is shown: %s", async route => {
@@ -126,6 +142,57 @@ describe.skipIf(!chromiumInstalled)("live view with Chromium", () => {
     expect(kept()).toBe(before);
     expect(await phone.run({ type: "nav", action: "open", url: `${base}/after${route}` })).toMatchObject({ ok: true });
     await recording("on", null); await phone.until(() => kept() > before, "a recorded picture");
+  }, 60_000);
+
+  it.each(["/code", "/marked", "/replaced", "/shadow", "/beside"])("keeps nothing of a page after a secret was entered there, also once the focus is elsewhere: %s", async route => {
+    phone.tell({ type: "control", action: "take" });
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}${route}` })).toMatchObject({ ok: true });
+    await phone.at(`${base}${route}`);
+    click(20, 320); await recording("on", null);
+    click(20, 120); await phone.until(() => (phone.last("control")?.recording as { state: string }).state === "paused", "the pause");
+    const before = kept();
+    phone.tell({ type: "input", event: "text", text: "S3cret" }); await new Promise(done => setTimeout(done, 400));
+    click(20, 220); await new Promise(done => setTimeout(done, 400));
+    click(20, 320); phone.tell({ type: "input", event: "text", text: "plain" });
+    await new Promise(done => setTimeout(done, 900));
+    expect(phone.last("control")).toMatchObject({ recording: { state: "paused", reason: "password" } });
+    expect(kept()).toBe(before);
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}/after${route}` })).toMatchObject({ ok: true });
+    await recording("on", null); await phone.until(() => kept() > before, "a recorded picture");
+  }, 60_000);
+
+  it("keeps only the site of an address after the person typed", async () => {
+    phone.tell({ type: "control", action: "take" });
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}/form` })).toMatchObject({ ok: true });
+    await phone.at(`${base}/form`);
+    click(20, 120); phone.tell({ type: "input", event: "text", text: "Typed7Secret" }); phone.tell({ type: "input", event: "key", key: "Enter" });
+    await phone.at(`${base}/done?word=Typed7Secret`);
+    await recording("on", null);
+    for (const file of readdirSync(root, { recursive: true, withFileTypes: true })) if (file.isFile()) expect(readFileSync(path.join(file.parentPath, file.name)).includes("Typed7Secret")).toBe(false);
+  }, 60_000);
+
+  it("survives a page with an endless title and address", async () => {
+    phone.tell({ type: "control", action: "take" });
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}/long` })).toMatchObject({ ok: true });
+    await phone.until(() => String(phone.last("page")?.url).startsWith(`${base}/long#hhh`), "the long address");
+    expect(String(phone.last("page")?.title).length).toBeLessThanOrEqual(1000);
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}/fine` })).toMatchObject({ ok: true });
+    await phone.at(`${base}/fine`);
+  }, 60_000);
+
+  it("never carries out what a busy page had not taken when control ended", async () => {
+    phone.tell({ type: "control", action: "take" });
+    expect(await phone.run({ type: "nav", action: "open", url: `${base}/busy` })).toMatchObject({ ok: true });
+    const { page } = await phone.at(`${base}/busy`);
+    click(20, 120);
+    phone.tell({ type: "input", event: "key", key: "ArrowDown" }); phone.tell({ type: "input", event: "text", text: "late-typed" });
+    expect(await phone.run({ type: "paste", page, text: "late-paste" })).toMatchObject({ ok: false, code: "unknown" });
+    phone.tell({ type: "control", action: "release" });
+    await phone.at(`${base}/auto`); await new Promise(done => setTimeout(done, 1_000));
+    phone.tell({ type: "control", action: "take" });
+    expect(registry.siteOnly(registry.list()[0].id)).toBe(true);
+    const value = await inspect("document.querySelector('input').value");
+    expect(value).toBe("");
   }, 60_000);
 
   it("pastes whole or not at all, and records nothing until control is back and the page has moved on", async () => {

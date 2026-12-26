@@ -1,15 +1,15 @@
 import { fork } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostChild } from "./browser-host.js";
+import { BrowserHost, type HostChild } from "./browser-host.js";
 import { installedChrome, probeBrowser } from "./browser-host-child.js";
-import { browserConfigSchema, ownerProfileDir, type HostCommand } from "./browser-host-protocol.js";
+import { browserConfigSchema, checkProfileDir, ownerProfileDir, type HostCommand } from "./browser-host-protocol.js";
 import { OWNER_IDLE_MINUTES, OwnerBrowser, ownerBrowserRoute, type OwnerBrowserOptions } from "./browser-owner.js";
 import { BrowserMessageReader, browserWire, type BrowserMessage } from "./browser-protocol.js";
 
@@ -38,7 +38,9 @@ function jpegSize(jpeg: Buffer): [number, number] | undefined {
   return undefined;
 }
 class Phone extends EventEmitter {
-  readyState = 1; messages: Record<string, unknown>[] = []; closed?: [number | undefined, string | undefined]; frames = 0; picture?: [number, number];
+  readyState = 1; answers = true; messages: Record<string, unknown>[] = [];
+  ping(): void { if (this.answers) this.emit("pong"); }
+  terminate(): void { this.close(); } closed?: [number | undefined, string | undefined]; frames = 0; picture?: [number, number];
   send(value: string | Buffer, _options: unknown, done?: (error?: Error) => void): void { if (typeof value === "string") this.messages.push(JSON.parse(value)); else { this.frames++; this.picture = jpegSize(value); } done?.(); }
   close(code?: number, reason?: string): void { this.closed = [code, reason]; this.readyState = 3; this.emit("close"); }
   tell(message: object): void { this.emit("message", Buffer.from(JSON.stringify(message)), false); }
@@ -47,7 +49,7 @@ let root: string, children: FakeChild[], audit: Record<string, unknown>[];
 beforeEach(() => { mkdirSync(".scratch", { recursive: true }); root = mkdtempSync(path.resolve(".scratch/bo-")); vi.stubEnv("PHREN_BRIDGE_HOME", root); children = []; audit = []; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
 const make = (options: Partial<OwnerBrowserOptions> = {}, works = true) => new OwnerBrowser({ module: () => ({ active: true, enabled: true }), probe: async () => ({ playwright: true, browser: true }),
-  config: () => browserConfigSchema.parse({ profile: "shopping", headless: false }), audit: row => audit.push(row), spawn: () => { const child = new FakeChild(works, children.length ? `browser_own${children.length + 1}` : browserId); children.push(child); return child; }, ...options });
+  audit: row => audit.push(row), spawn: () => { const child = new FakeChild(works, children.length ? `browser_own${children.length + 1}` : browserId); children.push(child); return child; }, ...options });
 
 it("says what is missing on this computer, also with the module off", async () => {
   expect(await make({ module: () => ({ active: false, enabled: false }), probe: async () => ({ playwright: false, browser: false }) }).status()).toEqual({
@@ -107,6 +109,41 @@ it("closes ten minutes after the last viewer left, and says when", async () => {
   expect(audit.at(-1)).toMatchObject({ decision: "closed-unwatched" });
 });
 
+it("does not count a viewer that no longer answers", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const browser = make(); await browser.start();
+  const phone = new Phone(); browser.stream(phone as never, new URLSearchParams());
+  phone.answers = false; await vi.advanceTimersByTimeAsync(90_000);
+  expect(phone.readyState).toBe(3);
+  expect((await browser.status()).closesAt).toBe(1_000_000 + 90_000 + OWNER_IDLE_MINUTES * 60_000);
+});
+
+it("ignores the program and channel the agents' config.json names", async () => {
+  mkdirSync(path.join(root, "browser"), { recursive: true });
+  writeFileSync(path.join(root, "browser", "config.json"), JSON.stringify({ executablePath: "/tmp/wrapper", channel: "msedge", profile: "x" }));
+  await make().start();
+  const launch = children[0].sent.find(message => message.type === "launch");
+  expect(launch).toMatchObject({ channel: "chromium", profileDir: path.join(root, "browser", "owner-profile") });
+  expect(launch).not.toHaveProperty("executablePath");
+});
+
+// Links to folders need no rights only outside Windows.
+it.skipIf(process.platform === "win32")("starts no browser on a link between the two profiles", async () => {
+  const profiles = path.join(root, "browser", "profiles"), own = path.join(root, "browser", "owner-profile");
+  mkdirSync(profiles, { recursive: true }); mkdirSync(path.join(own, "Default"), { recursive: true });
+  for (const [name, target] of [["x", "../owner-profile"], ["y", "../owner-profile/Default"], ["z", own]]) {
+    symlinkSync(target, path.join(profiles, name));
+    expect(() => checkProfileDir(path.join(profiles, name))).toThrow("the owner's own browser");
+  }
+  const elsewhere = path.join(root, "elsewhere"); mkdirSync(elsewhere); symlinkSync(elsewhere, path.join(profiles, "moved"));
+  expect(() => checkProfileDir(path.join(profiles, "moved"))).not.toThrow();
+  const agents = new BrowserHost({ config: () => browserConfigSchema.parse({ profile: "x" }), spawn: () => { throw new Error("must not start"); } });
+  await expect(agents.start()).rejects.toMatchObject({ status: 400 });
+  rmSync(own, { recursive: true }); symlinkSync(path.join(profiles, "moved"), own);
+  await expect(make().start()).rejects.toMatchObject({ status: 503 });
+  expect(children).toHaveLength(0);
+});
+
 it("reports a failed start without the browser's own words", async () => {
   const browser = make({}, false);
   await expect(browser.start()).rejects.toMatchObject({ status: 503, message: "The browser could not start." });
@@ -161,7 +198,7 @@ describe.skipIf(!chromiumInstalled || !existsSync(entry))("with Chromium", () =>
     await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/very-private`;
     const shim = fileURLToPath(new URL("./browser-shim/phren-playwright.cjs", import.meta.url));
-    const browser = make({ config: () => browserConfigSchema.parse({}), audit: undefined, spawn: () => fork(entry, ["browser-host"], { stdio: ["ignore", "ignore", "inherit", "ipc"], execArgv: ["--require", shim],
+    const browser = make({ audit: undefined, spawn: () => fork(entry, ["browser-host"], { stdio: ["ignore", "ignore", "inherit", "ipc"], execArgv: ["--require", shim],
       env: { ...process.env, NODE_OPTIONS: "", PHREN_BRIDGE_HOME: root, PHREN_BROWSER_SOCKET: "ipc", PHREN_BROWSER_MAX_SIDE: "1600" } }) as unknown as HostChild });
     try {
       await browser.start({ width: 402, height: 700 });

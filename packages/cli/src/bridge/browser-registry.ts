@@ -21,11 +21,13 @@ interface Privacy {
   resting: Map<string, { info: FrameInfo; jpeg: Buffer }>;
   /** Set by the first paste and kept: documents and history entries that got pasted text. */
   pasted?: { docs: Set<string>; entries: Set<string>; open: number; held: boolean };
+  /** Set once the person typed text from the phone: like a paste, it can come back in an address. */
+  typed?: boolean;
   announced: string;
 }
 /** Frames kept in memory until the preload's look at the page; ten a second at most. */
 const MAX_WAITING_FRAMES = 8;
-interface PendingCommand { browserId: string; pageId: string; holder: object; paste: boolean; reply: (result: CommandResult) => void; timer: ReturnType<typeof setTimeout> }
+interface PendingCommand { browserId: string; pageId: string; holder: object; paste: boolean; answered?: boolean; reply: (result: CommandResult) => void; timer: ReturnType<typeof setTimeout> }
 /** Longer than the preload gives a page to load, so its own answer comes first. */
 const NAV_ANSWER_MS = 70_000;
 /** What a preload has to say whether a withdrawn command was still carried out. */
@@ -88,8 +90,8 @@ export class BrowserRegistry extends EventEmitter {
           page = { id: p.pageId, url: p.url, title: p.title, width: p.width, height: p.height, live: true }; browser.pages.push(page);
         }
         Object.assign(page, { url: p.url, title: p.title, width: p.width, height: p.height, loading: p.loading ?? false, back: p.back ?? false, forward: p.forward ?? false });
-        // An address can carry what was pasted into a form, so after a paste only the site is kept.
-        this.recordings?.page(this.pasted(id) ? { ...p, url: siteOf(p.url), title: "" } : p);
+        // An address can carry what was entered into a form, so from then on only the site is kept.
+        this.recordings?.page(this.siteOnly(id) ? { ...p, url: siteOf(p.url), title: "" } : p);
       } else if (message.type === 3) {
         const p = browser.pages.find(p => p.id === message.data.pageId && p.live);
         if (!p) throw new Error("Unknown page");
@@ -137,8 +139,8 @@ export class BrowserRegistry extends EventEmitter {
     const pasted = this.privacy.get(id)?.pasted; if (!pasted) return;
     for (const { doc, entry } of marks) { pasted.docs.add(doc); pasted.entries.add(`${pageId}/${entry}`); }
   }
-  /** Whether anything was ever pasted into this browser from the phone. */
-  pasted(id: string): boolean { return this.privacy.get(id)?.pasted !== undefined; }
+  /** Whether the person ever typed or pasted text into this browser from the phone. */
+  siteOnly(id: string): boolean { const privacy = this.privacy.get(id); return privacy?.typed === true || privacy?.pasted !== undefined; }
   recordingState(id: string, pageId?: string): RecordingState {
     const privacy = this.privacy.get(id);
     if (!privacy || !this.recordings?.recording(id)) return { state: "off", reason: null };
@@ -201,6 +203,7 @@ export class BrowserRegistry extends EventEmitter {
     if (!control || control.holder !== holder) return false;
     if (!this.get(id)?.pages.some(p => p.id === input.pageId && p.live)) return true;
     this.used(id, holder);
+    if (input.event === "text") this.privacy.get(id)!.typed = true;
     this.write(id, 0x10, input);
     return true;
   }
@@ -233,7 +236,7 @@ export class BrowserRegistry extends EventEmitter {
       privacy.pasted.held = true; privacy.pasted.open++; privacy.waiting.clear(); privacy.resting.clear();
       if (mark) this.mark(id, pageId, [mark]);
     }
-    const timer = setTimeout(() => this.settle(cmd, { ok: false, code: "unknown" }), paste ? PASTE_ANSWER_MS : NAV_ANSWER_MS); timer.unref();
+    const timer = setTimeout(() => { if (paste) this.giveUp(cmd); else this.settle(cmd, { ok: false, code: "unknown" }); }, paste ? PASTE_ANSWER_MS : NAV_ANSWER_MS); timer.unref();
     this.commands.set(cmd, { browserId: id, pageId, holder, paste, reply, timer });
     if (!this.write(id, paste ? 0x14 : 0x11, { browserId: id, pageId, cmd, ...rest })) this.settle(cmd, { ok: false, code: "busy" });
     if (paste) this.recordingChanged(id);
@@ -248,16 +251,28 @@ export class BrowserRegistry extends EventEmitter {
       const mark = this.privacy.get(pending.browserId)?.looks.get(pending.pageId)?.mark;
       if (!result.ok && mark) this.mark(pending.browserId, pending.pageId, [mark]);
     }
-    pending.reply(result);
+    if (!pending.answered) pending.reply(result);
+  }
+  /**
+   * The person hears "unknown" now, but a busy page can still take the text
+   * later. So the paste is withdrawn and stays open, which keeps the recording
+   * paused, until the preload answers or the page is gone.
+   */
+  private giveUp(cmd: string): void {
+    const pending = this.commands.get(cmd); if (!pending || pending.answered) return;
+    pending.answered = true; clearTimeout(pending.timer);
+    this.write(pending.browserId, 0x16, { browserId: pending.browserId, pageId: pending.pageId, cmd });
+    pending.reply({ ok: false, code: "unknown" });
   }
   /**
    * Control ended while commands waited: the preload drops what it has not
    * done yet and answers take-control, or says that it was already done.
    */
   private withdraw(id: string, holder: object): void {
-    for (const [cmd, pending] of this.commands) if (pending.browserId === id && pending.holder === holder) {
+    for (const page of this.get(id)?.pages ?? []) if (page.live && this.can(id, "focus")) this.write(id, 0x16, { browserId: id, pageId: page.id });
+    for (const [cmd, pending] of this.commands) if (pending.browserId === id && pending.holder === holder && !pending.answered) {
       clearTimeout(pending.timer);
-      pending.timer = setTimeout(() => this.settle(cmd, { ok: false, code: "unknown" }), CANCEL_ANSWER_MS); pending.timer.unref();
+      pending.timer = setTimeout(() => { if (pending.paste) this.giveUp(cmd); else this.settle(cmd, { ok: false, code: "unknown" }); }, CANCEL_ANSWER_MS); pending.timer.unref();
       this.write(id, 0x16, { browserId: id, pageId: pending.pageId, cmd });
     }
   }
@@ -286,8 +301,9 @@ export class BrowserRegistry extends EventEmitter {
     browser.help = { reason, t: Date.now() };
     this.handoff(browser.id, "help", reason); this.controlChanged(browser.id);
   }
-  /** The live browser a session name started (the Hook's own browser is "phren-browser"). */
-  liveSession(session: string): BrowserSession | undefined { return this.list().find(b => b.live && b.session === session); }
+  /** The live browsers a session name started (the Hook's own browser is "phren-browser"). Another program can use the same name. */
+  liveSessions(session: string): BrowserSession[] { return this.list().filter(b => b.live && b.session === session); }
+  liveSession(session: string): BrowserSession | undefined { return this.liveSessions(session)[0]; }
   /** Whether a person on the phone has taken over this browser. */
   controlled(id: string): boolean { return this.controls.has(id); }
   /**

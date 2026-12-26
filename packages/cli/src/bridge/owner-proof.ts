@@ -52,6 +52,8 @@ const STRICT_ROUTES = new Set([
   "POST /v1/mac/windows/action", "POST /v1/mac/windows/permissions",
   "POST /v1/browser/owner", "GET /v1/browser/owner/stream",
 ]);
+/** A signature from before this Hook started is refused here: the nonces it had seen are gone. */
+const FRESH_ROUTES = new Set(["POST /v1/browser/owner", "GET /v1/browser/owner/stream"]);
 /** Phone routes that require proof on the action itself. */
 const NO_CONFIRM_ROUTES = new Set([...ISSUE_WRITES, "POST /v1/browser/owner", "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen"]);
 
@@ -86,7 +88,8 @@ export interface OwnerProofOptions {
 export class OwnerProof {
   private seen = new Map<string, number>();
   private required?: boolean;
-  constructor(private options: OwnerProofOptions = {}) {}
+  private readonly started: number;
+  constructor(private options: OwnerProofOptions = {}) { this.started = this.now(); }
   private get root() { return this.options.root ?? bridgeRoot(); }
   private get file() { return path.join(this.root, "owner-proof.json"); }
   private now() { return (this.options.now ?? Date.now)(); }
@@ -131,6 +134,7 @@ export class OwnerProof {
     if (!verify(null, Buffer.from(envelope.payload, "base64"), key, signature)) throw refused();
     const at = Date.parse(payload.at), now = this.now();
     if (payload.method !== request.method || payload.path !== pathname || payload.body !== digest || !(Math.abs(now - at) <= WINDOW_MS)) throw refused();
+    if (FRESH_ROUTES.has(`${request.method} ${pathname}`) && at < this.started) throw refused();
     for (const [nonce, until] of this.seen) if (until < now) this.seen.delete(nonce);
     if (this.seen.has(payload.nonce)) throw refused();
     if (this.seen.size >= 4096) throw new BridgeError(429, "Too many signed owner actions. Try again in a few minutes.");

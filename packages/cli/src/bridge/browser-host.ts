@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BridgeError } from "./protocol.js";
 import { browserEnv } from "./browser-env.js";
-import { defaultHeadless, hostEventSchema, profileDir, readBrowserConfig, type BrowserConfig, type HostCommand, type HostEvent, type Viewport } from "./browser-host-protocol.js";
+import { checkProfileDir, defaultHeadless, hostEventSchema, profileDir, readBrowserConfig, type BrowserConfig, type HostCommand, type HostEvent, type Viewport } from "./browser-host-protocol.js";
 
 export type HostState = "stopped" | "starting" | "running" | "stopping";
 export interface HostStatus {
@@ -57,7 +57,8 @@ function forkHost(): HostChild {
   // The browser-watching preload makes the host's pages watchable from the phone.
   let watch: Record<string, string> = {};
   try { watch = browserEnv(HOST_SESSION); } catch { /* no preload installed: the browser still works, unwatched */ }
-  const env = { ...process.env, ...watch };
+  // Playwright's debug output names what is typed, and the last lines of a failed start are shown.
+  const env = { ...process.env, ...watch, DEBUG: "" };
   return fork(hookEntry(), ["browser-host"], { env, stdio: ["ignore", "ignore", "pipe", "ipc"], serialization: "json" }) as ChildProcess & HostChild;
 }
 
@@ -158,6 +159,8 @@ export class BrowserHost {
     }
     let config: BrowserConfig;
     try { config = this.config(); } catch (error) { throw new BridgeError(400, error instanceof Error ? error.message : "Invalid browser config."); }
+    const launch = { profileDir: profileDir(config.profile), headless: config.headless ?? defaultHeadless(), ...this.options.launch?.() };
+    try { checkProfileDir(launch.profileDir); } catch (error) { throw new BridgeError(400, error instanceof Error ? error.message : "Invalid browser profile."); }
     this.info.config = config;
     this.state = "starting";
     const child = this.spawn();
@@ -201,7 +204,7 @@ export class BrowserHost {
         settle(new BridgeError(503, `The browser could not start: ${this.info.lastError ?? "it exited"}`));
         this.options.onExit?.();
       });
-      child.send({ type: "launch", profileDir: profileDir(config.profile), headless: config.headless ?? defaultHeadless(), ...this.options.launch?.(),
+      child.send({ type: "launch", ...launch,
         ...(config.channel ? { channel: config.channel } : {}), ...(config.executablePath ? { executablePath: config.executablePath } : {}) });
     }).catch(error => { if (this.child === child && this.state === "starting") { this.state = "stopped"; this.child = undefined; } throw error; });
   }

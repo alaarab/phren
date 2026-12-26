@@ -4,7 +4,7 @@ import path from "node:path";
 import type { BrowserContext } from "@playwright/test";
 import { BrowserActions } from "./browser-actions.js";
 import { bridgeRoot } from "./protocol.js";
-import { launchSchema, readBrowserConfig, type HostCommand, type HostEvent, type LaunchMessage, type Viewport } from "./browser-host-protocol.js";
+import { browserConfigSchema, launchSchema, readBrowserConfig, type HostCommand, type HostEvent, type LaunchMessage, type Viewport } from "./browser-host-protocol.js";
 
 /** The parts of Playwright the host uses; kept structural so tests and the bundle need no Playwright types. */
 export interface PwPage { url(): string; title(): Promise<string>; isClosed(): boolean }
@@ -79,6 +79,9 @@ export function installedChrome(platform = process.platform, env: NodeJS.Process
   return ["/opt/google/chrome/chrome"];
 }
 
+/** What the owner's own browser runs on, whatever config.json says: Playwright's Chromium, then installed Chrome. */
+const OWN_BROWSER = browserConfigSchema.parse({});
+
 /** Whether a browser could start here, without starting one. A configured channel or program is only checked by a start. */
 export function probeBrowser(load = loadPlaywright, config = readBrowserConfig, exists = existsSync): { playwright: boolean; browser: boolean } {
   let chromium: PwChromium;
@@ -121,7 +124,7 @@ export async function runBrowserHost(channel: Channel = process as unknown as Ch
   channel.on("message", raw => {
     const command = raw as HostCommand;
     if (command?.type === "close") { void shutdown(0); return; }
-    if (command?.type === "probe") { send({ type: "probed", ...probeBrowser(load) }); void shutdown(0); return; }
+    if (command?.type === "probe") { send({ type: "probed", ...(command.own ? probeBrowser(load, () => OWN_BROWSER) : probeBrowser(load)) }); void shutdown(0); return; }
     if (command?.type === "launch") {
       if (context) return;
       void (async () => {

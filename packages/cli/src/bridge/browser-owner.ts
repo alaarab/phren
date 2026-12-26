@@ -3,7 +3,7 @@ import { z } from "zod";
 import { appendBrowserAudit } from "./browser-audit.js";
 import { browserEnv } from "./browser-env.js";
 import { BrowserHost, hookEntry, type HostChild, type HostState } from "./browser-host.js";
-import { hostEventSchema, ownerProfileDir, readBrowserConfig, viewportSchema, type BrowserConfig, type Viewport } from "./browser-host-protocol.js";
+import { browserConfigSchema, hostEventSchema, ownerProfileDir, viewportSchema, type Viewport } from "./browser-host-protocol.js";
 import { BrowserMessageReader } from "./browser-protocol.js";
 import { BrowserRegistry } from "./browser-registry.js";
 import { streamBrowser } from "./browser-stream.js";
@@ -23,6 +23,10 @@ export const OWNER_IDLE_MINUTES = 10;
 const DEFAULT_VIEWPORT: Viewport = { width: 820, height: 1180 };
 const READY_TTL_MS = 60_000, MISSING_TTL_MS = 5_000, PROBE_TIMEOUT_MS = 15_000, VIEW_TIMEOUT_MS = 10_000;
 
+const PING_MS = 30_000, MISSED_PINGS = 2;
+/** A socket whose other end can be asked whether it is still there. */
+export interface ViewerClient extends StreamClient { ping(): void; terminate(): void; on(event: "message", listener: (data: Buffer, isBinary: boolean) => void): unknown; on(event: "pong", listener: () => void): unknown }
+
 export type MissingCode = "module-off" | "restart-needed" | "playwright-missing" | "browser-missing";
 export interface OwnerBrowserStatus {
   ready: boolean; missing: { code: MissingCode; fix: string | null }[];
@@ -36,7 +40,6 @@ export interface OwnerBrowserOptions {
   module: () => { active: boolean; enabled: boolean };
   spawn?: () => HostChild;
   probe?: () => Promise<Installed>;
-  config?: () => BrowserConfig;
   now?: () => number;
   audit?: (row: Record<string, unknown>) => void;
 }
@@ -54,7 +57,7 @@ function probeInstalled(): Promise<Installed> {
     child.on("message", raw => { const event = hostEventSchema.safeParse(raw); if (event.success && event.data.type === "probed") finish({ playwright: event.data.playwright, browser: event.data.browser }); });
     child.on("error", () => finish({ playwright: false, browser: false }));
     child.on("exit", () => finish({ playwright: false, browser: false }));
-    child.send({ type: "probe" });
+    child.send({ type: "probe", own: true });
   });
 }
 
@@ -75,11 +78,11 @@ export class OwnerBrowser {
   constructor(private readonly options: OwnerBrowserOptions) {
     this.now = options.now ?? Date.now;
     this.audit = options.audit ?? appendBrowserAudit;
-    const config = options.config ?? readBrowserConfig;
     this.host = new BrowserHost({
       spawn: () => this.watched((options.spawn ?? forkOwner)()),
+      // Never the agents' config.json: a program named there could open this browser to them.
       // Without a window, in the full browser rather than the reduced headless one.
-      config: () => { const own = config(); return own.executablePath || own.channel ? own : { ...own, channel: "chromium" }; },
+      config: () => browserConfigSchema.parse({ channel: "chromium" }),
       launch: () => ({ profileDir: ownerProfileDir(), headless: true, acceptDownloads: false, viewport: this.viewport }),
       closeWhenIdle: false, now: options.now, onExit: () => this.gone(),
     });
@@ -169,12 +172,19 @@ export class OwnerBrowser {
   }
 
   /** Called only after the upgrade's signature was checked. */
-  stream(client: StreamClient, query: URLSearchParams): void {
+  stream(client: ViewerClient, query: URLSearchParams): void {
     const browser = this.live();
     if (!browser) { client.close(1008, "browser-not-running"); return; }
     this.viewers.add(client); this.closeLater();
     const left = () => { if (this.viewers.delete(client)) this.closeLater(); };
     client.once("close", left); client.once("error", left);
+    // A phone that vanished behind its relay never closes; without an answer it no longer counts as watching.
+    let missed = 0;
+    client.on("pong", () => { missed = 0; });
+    const beat = setInterval(() => {
+      if (!this.viewers.has(client)) { clearInterval(beat); return; }
+      if (++missed > MISSED_PINGS) { clearInterval(beat); client.terminate(); left(); } else client.ping();
+    }, PING_MS); beat.unref();
     streamBrowser(client, query, this.registry, browser.id);
   }
 }

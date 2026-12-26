@@ -2343,22 +2343,26 @@ holds control may use them, and they count as input for the 120 seconds.
   `{"ok":false,"code"}`: `take-control`, `bad-address`, `no-history`,
   `load-failed`, `stopped`, `no-page`, `page-changed`, `too-long`, `busy` or
   `unknown` (it may have arrived). A command that still waits when control is lost is
-  dropped and answered with `take-control`.
+  dropped and answered with `take-control`. Taps and typing that a busy page has
+  not taken a second after control ended are dropped too.
 - `start` and `page` carry `loading`, `canGoBack` and `canGoForward`.
 
 `control` messages carry `recording: {state, reason}`: `on`, `paused`
 (`password`, `paste` or `unknown`) or `off`. After each picture the preload
 looks where the focus is, through frames of other sites too, and a picture is
 kept only when the looks before and after it found the same document without a
-password field in focus. A password field whose text the page shows, and fields marked
-`current-password`, `new-password` or `one-time-code`, count as well. When the
-look fails, or the preload is older, nothing is kept.
+password field in focus, also between the two. Fields marked `current-password`,
+`new-password` or `one-time-code` count as well. Once text was entered into any
+of them, or into a part of the page the look cannot see into, nothing more is
+kept until the page moves on, whatever the page then shows. When the look fails,
+or the preload is older, nothing is kept.
 
 A paste pauses the recording of that browser before the text leaves the Hook.
 It goes on once control is handed back and every page has left the document that
-got the text; going back to it, or reloading it, pauses again. From then on the
-recording and the browser agent's audit keep only the site of an address. The
-text itself is written nowhere. Phren cannot keep it from the program that
+got the text; going back to it, or reloading it, pauses again. A paste answered `unknown`
+is withdrawn and keeps the pause until the page answers. Once a person typed or
+pasted from the phone, the recording and the browser agent's audit keep only the
+site of an address. The text itself is written nowhere. Phren cannot keep it from the program that
 owns the page, or from the picture when a later page shows it again.
 
 ### The owner's own browser

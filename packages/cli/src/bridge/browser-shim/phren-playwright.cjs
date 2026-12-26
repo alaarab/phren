@@ -102,27 +102,44 @@ try {
         state.cleanup.add(() => { try { context.off('page', onPage); } catch {} });
         for (const page of context.pages()) onPage(page);
       }
-      // Runs in each frame on the way to the focus: 'clear', 'password', 'unknown', or the frame that has it.
-      // A password field stays one when the page shows its text, for as long as that text is there.
+      // Runs in each frame on the way to the focus, in a world the page cannot see: 'clear', 'password',
+      // 'typed' (a secret was entered since the last look), 'unknown', or the frame that has the focus.
+      // A password field stays one when the page shows its text, and so do fields marked as holding one.
       const FOCUS = `(() => {
-        const seen = globalThis.phrenPasswords ??= new Set();
-        const collect = root => { for (const field of root.querySelectorAll('input[type=password]')) seen.add(field); };
+        const MARKED = /\\b(current-password|new-password|one-time-code)\\b/i;
+        const own = globalThis.phrenLook ??= { seen: new Set(), focused: false, typed: false };
+        const secret = field => {
+          if (!['input', 'textarea'].includes(field.localName)) return false;
+          if (field.type === 'password' || MARKED.test(field.getAttribute('autocomplete') || '')) own.seen.add(field);
+          return own.seen.has(field);
+        };
+        // A closed shadow root hides what has the focus, or gets the text, inside it.
+        const hides = at => !at.shadowRoot && (at.localName.includes('-') || !at.hasAttribute('tabindex') && !at.isContentEditable && /^(article|aside|blockquote|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(at.localName));
+        const collect = root => { for (const field of root.querySelectorAll('input[type=password], input[autocomplete], textarea[autocomplete]')) secret(field); };
+        if (!own.listening) {
+          own.listening = true;
+          // Between two looks a field can get the focus or text and lose it again.
+          addEventListener('focusin', event => { const at = event.composedPath()[0]; if (at?.localName && secret(at)) own.focused = true; }, true);
+          addEventListener('input', event => { const at = event.composedPath()[0]; if (at?.localName && (secret(at) || !['input', 'textarea', 'select'].includes(at.localName) && !at.isContentEditable && hides(at))) own.typed = true; }, true);
+        }
         collect(document);
         let at = document.activeElement;
         while (at?.shadowRoot) { collect(at.shadowRoot); if (!at.shadowRoot.activeElement) break; at = at.shadowRoot.activeElement; }
-        for (const field of seen) { if (!field.isConnected) seen.delete(field); else if (field.type !== 'password' && field.value) return 'password'; }
+        const focused = own.focused, typed = own.typed; own.focused = own.typed = false;
+        if (typed || at?.localName && secret(at) && at.value) return 'typed';
+        for (const field of own.seen) { if (!field.isConnected) own.seen.delete(field); else if (field.type !== 'password' && field.value) return 'password'; }
+        if (focused) return 'password';
         if (!at || at === document.body || at === document.documentElement) return 'clear';
         const name = at.localName;
-        if (seen.has(at)) return 'password';
-        if (['input', 'textarea'].includes(name) && /\\b(current-password|new-password|one-time-code)\\b/i.test(at.getAttribute('autocomplete') || '')) return 'password';
+        if (secret(at)) return 'password';
         if (name === 'iframe' || name === 'frame') return at;
-        if (['object', 'embed', 'fencedframe'].includes(name)) return 'unknown';
-        // A closed shadow root hides what has the focus inside it.
-        if (!at.shadowRoot && (name.includes('-') || !at.hasAttribute('tabindex') && !at.isContentEditable && /^(article|aside|blockquote|div|footer|h[1-6]|header|main|nav|p|section|span)$/.test(name))) return 'unknown';
+        if (['object', 'embed', 'fencedframe'].includes(name) || hides(at)) return 'unknown';
         return 'clear';
       })()`;
+      // Pages watched at once, below what the Hook accepts: a page that opens popups in a loop must not end the view.
+      const MAX_WATCHED = 150;
       async function watchPage(page, context, state) {
-        if (pages.has(page) || state.ended || typeof context.newCDPSession !== 'function') return;
+        if (pages.has(page) || state.ended || typeof context.newCDPSession !== 'function' || state.commands.size >= MAX_WATCHED) return;
         pages.add(page);
         const pageId = id(); let closed = false, timer, pending, title = '', mainFrameId, history = { loading: false, back: false, forward: false }, errorUrl, last = 0, cdp, metadata, inputQueue = Promise.resolve(), queuedInputs = 0;
         // A command can arrive before this page's session is there; it waits for it.
@@ -152,10 +169,13 @@ try {
           await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
           await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
         };
+        // Input that a busy page has not taken a second after control ended is dropped.
+        let turn = { until: Infinity };
         state.inputs.set(pageId, safe(input => {
           if (queuedInputs >= 120) return;
           queuedInputs++;
-          inputQueue = inputQueue.then(() => drive(input)).catch(() => {}).finally(() => { queuedInputs--; });
+          const mine = turn;
+          inputQueue = inputQueue.then(() => Date.now() < mine.until ? drive(input) : undefined).catch(() => {}).finally(() => { queuedInputs--; });
         }));
         let navigation = 0;
         const announce = safe(async () => {
@@ -167,7 +187,7 @@ try {
           readHistory();
         });
         // A page that failed to load shows Chromium's own error address; the person asked for another one.
-        const info = () => { const url = page.url(); if (!closed) state.send(2, { pageId, url: url.startsWith('chrome-error:') && errorUrl ? errorUrl : url, title, ...dimensions(), ...history }); };
+        const info = () => { const url = page.url(); if (!closed) state.send(2, { pageId, url: (url.startsWith('chrome-error:') && errorUrl ? errorUrl : url).slice(0, 16384), title: String(title).slice(0, 1000), ...dimensions(), ...history }); };
         const visitable = entry => !!entry && (entry.url === 'about:blank' || /^https?:/i.test(entry.url));
         const entries = async () => {
           const value = await cdp.send('Page.getNavigationHistory');
@@ -234,6 +254,7 @@ try {
           } catch { answer(false, closed ? 'no-page' : 'load-failed'); }
         };
         state.commands.set(pageId, safe((type, command) => {
+          if (type === 0x16 && command.cmd === undefined) { turn.until = Date.now() + 1000; turn = { until: Infinity }; return; }
           if (typeof command.cmd !== 'string') return;
           if (type === 0x16) { running.get(command.cmd)?.('take-control'); return; }
           if (type === 0x11) return navigate(command);
@@ -246,10 +267,12 @@ try {
         const nav = safe(frame => { if (frame === page.mainFrame()) announce(); });
         // Recording needs a look at the page after each picture: does a password field have the focus?
         // A picture counts only when the look before and the one after found the same document clear.
+        // Where a secret was entered nothing is kept until the page moves on: a page can show it in ways no look finds.
+        const kept = new Set(); let typed = false, failures = 0;
         let frameNo = 0, lookedAt = 0, looking = false, lookTimer, lastLook = 0, before;
         const lookSoon = () => {
           if (closed || looking || lookTimer || lookedAt === frameNo) return;
-          lookTimer = setTimeout(safe(look), Math.max(0, 250 - (Date.now() - lastLook))); lookTimer.unref?.();
+          lookTimer = setTimeout(safe(look), Math.max(0, 250 * 2 ** failures - (Date.now() - lastLook))); lookTimer.unref?.();
         };
         const look = async () => {
           lookTimer = undefined; looking = true; lastLook = Date.now();
@@ -259,8 +282,16 @@ try {
             new Promise(resolve => { limit = setTimeout(() => resolve({ state: 'unknown' }), 2000); limit.unref?.(); }),
           ]);
           clearTimeout(limit); looking = false; if (closed) return;
+          if (found.mark) {
+            const place = `${found.mark.doc}/${found.mark.entry}`;
+            if (typed) { typed = false; if (kept.size >= 500) kept.delete(kept.values().next().value); kept.add(place); }
+            if (kept.has(place)) found.state = 'password';
+          }
           const record = found.state === 'clear' && before?.state === 'clear' && found.mark.doc === before.mark.doc && found.mark.entry === before.mark.entry;
-          before = found; if (record || found.state !== 'clear') lookedAt = n;
+          before = found;
+          // A look can fail while a page changes. A still page sends no other picture, so it is looked at again.
+          if (!found.mark && failures < 4) failures++;
+          else { failures = 0; if (record || found.state !== 'clear') lookedAt = n; }
           state.send(0x17, { pageId, n, state: found.state, ...(found.mark ? { mark: found.mark } : {}), record });
           lookSoon();
         };
@@ -276,6 +307,7 @@ try {
           const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId, worldName: 'phren-focus' });
           const { result, exceptionDetails } = await session.send('Runtime.evaluate', { expression: FOCUS, contextId: executionContextId });
           if (exceptionDetails || !result) return 'unknown';
+          if (result.value === 'typed') { typed = true; return 'password'; }
           if (result.type === 'string') return ['clear', 'password'].includes(result.value) ? result.value : 'unknown';
           if (!result.objectId) return 'unknown';
           const { node } = await session.send('DOM.describeNode', { objectId: result.objectId });

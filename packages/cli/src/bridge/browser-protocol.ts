@@ -38,7 +38,8 @@ const schemas = {
   18: z.object({ browserId: id }),
   19: z.object({ outcome: z.enum(["no-browser", "done", "ended", "timeout"]) }),
   21: z.object({ ...base, pageId: id, cmd, ok: z.boolean(), code: z.enum(COMMAND_CODES).optional(), marks: z.array(mark).max(4).optional() }),
-  22: z.object({ ...base, pageId: id, cmd }),
+  // Without a command: control ended, and input still waiting there is dropped.
+  22: z.object({ ...base, pageId: id, cmd: cmd.optional() }),
   // What the preload found on a page after frame n; `record` once two looks in a row found the same page clear.
   23: z.object({ ...base, pageId: id, n: z.number().int().nonnegative(), state: z.enum(["clear", "password", "unknown"]), mark: mark.optional(), record: z.boolean() }),
 };
