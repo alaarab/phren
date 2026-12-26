@@ -76,7 +76,7 @@ import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
 import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
-import { availablePaneEvidence, childActivity, childFields, effectivePaneEvidence, overviewDialog } from "./session-evidence.js";
+import { availablePaneEvidence, childActivity, childFields, effectivePaneEvidence, overviewDialog, OVERVIEW_CODEX_RECOVERY_MS } from "./session-evidence.js";
 import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
 import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
 import { readTurn, truncateUtf8, turnPhase, type TurnPhase, type TurnRecord } from "./turn-records.js";
@@ -191,9 +191,6 @@ export interface RouteContext {
 /** How long the overview waits for per-tab git and transcript reads; the phone gives up at 20 s. */
 export const OVERVIEW_ENRICH_BUDGET_MS = 5_000;
 const OVERVIEW_CHILD_STOP_WAIT_MS = 100;
-// An overview can wait for a missed Stop beyond the stream budget. The
-// visible pane read alone can take 500 ms before the rollout is consulted.
-const OVERVIEW_CODEX_RECOVERY_MS = 1_500;
 
 type StatusRow = { workspace: unknown; tab: unknown; status: unknown };
 /** How long activity sampling may spend resolving background work before it

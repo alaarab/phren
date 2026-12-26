@@ -87,6 +87,7 @@ import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import { paneAccount, paneAccountKey } from "./pane-accounts.js";
 import { readTurn } from "./turn-records.js";
 import { codexPromptReady, codexQueueReady, codexScreen, paneRecord, recordTitle, takesHandOff, takesPrompt } from "./session-activity.js";
+import { freshHousekeepingSession } from "./housekeeping/session.js";
 import { readLaunchBrief } from "./launch-brief.js";
 import { conductorPane, readRoleState } from "./conductor-role.js";
 import { terminalKind, terminalProvider } from "./terminal.js";
@@ -293,14 +294,19 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     inventory: {
       sessions: async () => (await Promise.all((await recentServers()).map(async server => {
         const name = String(server.session);
-        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false, undefined, "cached"));
+        const current = await sharedSnapshot(name, 4000);
+        return sessionRowsFromOverview(await readWorkspaces(name, current, false, undefined, "cached"), Date.now(), objects(current.panes));
       }))).flat(),
+      freshSession: (server, id) => freshHousekeepingSession(server, id, agentHooks, codexQuestions),
       dispatches: async () => (await dispatchStatus()).flatMap(receipt => receipt.target ? [{ id: receipt.id, server: receipt.target.server, pane: receipt.target.pane,
         ...(receipt.returned ? { returned: { read: receipt.returned.read } } : {}), ...(receipt.closedAt ? { closedAt: receipt.closedAt } : {}) }] : []),
       ...(process.platform === "darwin" ? { simulators: () => listSimulators(), xcodebuildRunning } : {}),
       docker: dockerUsage,
     },
-    closePane: (server, pane) => terminalProvider().closePane(server, pane),
+    closePane: (server, pane, live) => {
+      if (!live.guard) throw new BridgeError(409, "Could not verify the session.");
+      return terminalProvider().closePane(server, pane, live.guard);
+    },
     // The Processes list: the live process table, the panes that started each process, and the conductor, which is never ended there.
     processSources: { rows: processTable, owners: paneOwners,
       conductors: async () => new Set((await Promise.all((await recentServers()).map(async server => {

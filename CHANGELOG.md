@@ -25,6 +25,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Finishing an old merge in a team store never commits other files that were staged there.
 - Pruning a team project follows that store's retention time, and the profile this computer uses.
 - Lock files that phren left behind after a crash are cleaned up and never synced to other computers.
+- Cleaning up never deletes a folder that holds a repository with commits or stashes that are nowhere else, also on other branches, under local tags, in submodules (deinitialized ones too) and inside `node_modules`. A `node_modules` with changed files that Git tracks stays as well.
+- Closing a finished worker keeps its checkout when a file was changed after its last check.
+- Approving "Close" in the inventory closes only the session you chose, not another one that took its pane meanwhile.
 
 ## [0.4.12] - 2026-12-25
 

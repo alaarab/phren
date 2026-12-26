@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { execProbe as exec } from "../probe-processes.js";
 import type { ActionKind, Area, PaneLink } from "./report.js";
+import type { PaneCloseGuard } from "../terminal.js";
 import {
   type BoundPane, cacheRules, deletionDecision, housekeepingGit, inside, inspectCheckout, type InUseSources, type LiveProcess, paneCloseBlock,
   type PaneDispatch, parseWorktreeList, pathKey, plainReason, protectedRoots, tmpRoots,
@@ -52,6 +53,8 @@ export interface Inventory {
 /** An agent pane as the Hook's overview shows it. */
 export interface SessionRow {
   pane: PaneLink; agent?: string; title?: string; project?: string; status?: string; role?: string; idleSeconds?: number; cwd?: string; dispatch?: string;
+  session?: string; terminal?: string;
+  guard?: PaneCloseGuard;
 }
 
 export interface InventoryOptions {
@@ -64,6 +67,8 @@ export interface InventoryOptions {
   processes: () => Promise<LiveProcess[]>;
   panes: () => Promise<BoundPane[]>;
   sessions?: () => Promise<SessionRow[]>;
+  /** A direct read of the selected pane immediately before closing it. */
+  freshSession?: (server: string, pane: string) => Promise<SessionRow | undefined>;
   dispatches?: () => Promise<PaneDispatch[]>;
   /** Bytes under a path; `du` by default. Undefined when it could not be measured. */
   sizeOf?: (target: string) => Promise<number | undefined>;
@@ -87,6 +92,17 @@ export function actionId(kind: ActionKind, target: string, state: unknown): stri
 
 function action(kind: ActionKind, target: string, state: unknown, block?: string, label = LABELS[kind], confirm?: string): InventoryAction {
   return { id: actionId(kind, target, state), kind, label, allowed: !block, ...(block ? { reason: block } : confirm ? { confirm } : {}) };
+}
+
+/** Bind approval to the scanned conversation and terminal without exposing either in the inventory. */
+export function paneCloseAction(row: SessionRow, dispatches: PaneDispatch[] | undefined): InventoryAction {
+  const { server, workspace, tab, pane } = row.pane.target;
+  let block = dispatches ? paneCloseBlock({ server, pane, status: row.status, role: row.role }, dispatches)
+    : "Phren couldn't check its dispatches, so it stays open.";
+  if (!row.agent || !row.session || !row.terminal) block ??= "Phren couldn't verify this session.";
+  if (row.status !== "idle" && row.status !== "done") block ??= "Phren couldn't verify that the agent is idle.";
+  return action("close-pane", `${server}/${pane}`, [workspace, tab, row.agent, row.session, row.terminal, row.status, block],
+    block, LABELS["close-pane"], "Closes the pane and stops its agent.");
 }
 
 /** What the owner is told before a destructive approve. */
@@ -274,14 +290,12 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
   // Sessions.
   const dispatches = await (options.dispatches?.() ?? Promise.resolve([] as PaneDispatch[])).catch(() => undefined);
   const sessions: InventorySession[] = sessionRows.map(row => {
-    const block = dispatches ? paneCloseBlock({ server: row.pane.target.server, pane: row.pane.target.pane, status: row.status, role: row.role }, dispatches)
-      : "Phren couldn't check its dispatches, so it stays open.";
     const target = `${row.pane.target.server}/${row.pane.target.pane}`;
     return { id: actionId("close-pane", target, "row"), pane: row.pane, ...(row.agent ? { agent: row.agent } : {}), ...(row.title ? { title: row.title } : {}),
       ...(row.project ? { project: row.project } : {}), ...(row.status ? { status: row.status } : {}), ...(row.idleSeconds !== undefined ? { idleSeconds: row.idleSeconds } : {}),
       ...(row.cwd ? { cwd: row.cwd } : {}), ...(row.dispatch ? { dispatch: row.dispatch } : {}), ...(row.role ? { role: row.role } : {}),
       ...receiptOf(row, dispatches),
-      action: action("close-pane", target, [row.status, block], block, LABELS["close-pane"], "Closes the pane and stops its agent.") };
+      action: paneCloseAction(row, dispatches) };
   }).sort((a, b) => (b.idleSeconds ?? 0) - (a.idleSeconds ?? 0));
 
   return { collectedAt: new Date(now).toISOString(), durationMs: Date.now() - started, worktrees, space, sessions, ...(errors.length ? { errors } : {}) };
@@ -326,7 +340,7 @@ export async function xcodebuildRunning(): Promise<boolean> {
 }
 
 /** Agent panes from one server's workspace overview (the Hook's `/v1/workspaces` shape). */
-export function sessionRowsFromOverview(overview: Record<string, unknown>, now = Date.now()): SessionRow[] {
+export function sessionRowsFromOverview(overview: Record<string, unknown>, now = Date.now(), panes: Record<string, unknown>[] = []): SessionRow[] {
   const rows: SessionRow[] = [];
   const list = (value: unknown) => Array.isArray(value) ? value.filter((v): v is Record<string, unknown> => !!v && typeof v === "object") : [];
   const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
@@ -334,11 +348,13 @@ export function sessionRowsFromOverview(overview: Record<string, unknown>, now =
     const target = tab.target as PaneLink["target"] | undefined;
     if (typeof tab.agent !== "string" || !target || typeof target.server !== "string" || typeof target.pane !== "string") continue;
     const changedAt = typeof tab.lastChangedAt === "string" ? Date.parse(tab.lastChangedAt) : NaN;
+    const pane = panes.find(p => p.pane_id === target.pane && p.workspace_id === target.workspace && p.tab_id === target.tab && p.agent === tab.agent);
     const label = text(tab.label) && !/^\d+$/.test(String(tab.label)) ? text(tab.label) : text(group.label);
     rows.push({
       pane: { target: { server: target.server, ...(target.workspace ? { workspace: target.workspace } : {}), ...(target.tab ? { tab: target.tab } : {}), pane: target.pane },
         ...(label ? { label } : {}) },
-      agent: tab.agent, ...(text(tab.title) ? { title: text(tab.title) } : {}), ...(text(tab.agentStatus) ? { status: text(tab.agentStatus) } : {}),
+      agent: tab.agent, session: text(target.session), terminal: text(pane?.terminal_id),
+      ...(text(tab.title) ? { title: text(tab.title) } : {}), ...(text(tab.agentStatus) ? { status: text(tab.agentStatus) } : {}),
       ...(text(tab.role) ? { role: text(tab.role) } : {}), ...(text(tab.cwd) ? { cwd: text(tab.cwd) } : {}),
       ...(Number.isFinite(changedAt) ? { idleSeconds: Math.max(0, Math.floor((now - changedAt) / 1000)) } : {}),
       ...(text(tab.dispatch) ? { dispatch: text(tab.dispatch) } : {}),

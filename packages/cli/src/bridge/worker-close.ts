@@ -6,7 +6,7 @@ import { z } from "zod";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, id, object, sessionId, objects, provider, type Json, type Target, type StartingTarget, targetSchema, startingTargetSchema } from "./protocol.js";
 import { validateTarget, paneIdentity, paneChatState, paneStartingToken, clearStartingToken, clearStartingTokenByToken } from "./herdr.js";
 import { terminalProvider } from "./terminal.js";
-import { claudeComposerState, readClaudeComposerScreen } from "./claude-suggestion.js";
+import { claudeComposerEmpty } from "./claude-suggestion.js";
 import { hookPeers, peerRequest } from "./peers.js";
 import { isLocalComputer, peerFingerprint } from "./dispatch-hosts.js";
 import { briefArrival, briefId } from "./launch-brief.js";
@@ -373,7 +373,7 @@ export async function closeFinishedWorker(input: unknown, queue?: HandOffQueue):
   // The owner can type after the done observation without submitting a new
   // prompt or changing the Stop record. Check the composer, then the turn in
   // case the owner submitted a prompt during the screen read.
-  if (data.target.source === "claude" && claudeComposerState(await readClaudeComposerScreen(data.target)) !== "verified-empty")
+  if (data.target.source === "claude" && !await claudeComposerEmpty(data.target))
     return { ok: true, closed: false };
   const record = await paneTurn(data.target.server, current, data.target.source);
   if (data.target.source === "codex" && seen.stopSeq === undefined && record?.prompt) {
