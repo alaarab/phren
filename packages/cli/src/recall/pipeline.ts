@@ -141,7 +141,9 @@ export async function runPromptPipeline(input: RecallPipelineInput): Promise<Rec
   result.tokenBudget = tokenBudget;
 
   const tSelect0 = Date.now();
-  const { selected, usedTokens, suppressedRepeats } = selectSnippets(rows, keywords, tokenBudget, lineBudget, charBudget, rarity, input.recentlyInjected);
+  const { selected, usedTokens, suppressedRepeats } = selectSnippets(
+    rows, keywords, tokenBudget, lineBudget, charBudget, rarity, input.recentlyInjected, trustResult.citationStates,
+  );
   result.stageMs.selectMs = Date.now() - tSelect0;
   result.usedTokens = usedTokens;
   result.suppressedRepeats = suppressedRepeats;

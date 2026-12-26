@@ -15,17 +15,18 @@ import {
 } from "../finding/impact.js";
 import { errorMessage } from "../utils.js";
 import { HOOK_TITLE_CHARS, clankerEnabled, docEntries, queryTerms, rowKeywords, rowTitle, termScore, type DocEntry } from "../clanker.js";
-import { annotateStale } from "./hooks-citations.js";
 import type { SelectedSnippet, GitContext } from "../shared/retrieval.js";
 import { approximateTokens, fileRelevanceBoost, branchMatchBoost, SNIPPET_OVERHEAD_TOKENS } from "../shared/retrieval.js";
 import { logger } from "../logger.js";
 
 // ── Clanker mode: compact index ──────────────────────────────────────────────
 
+const CITATION_ANNOTATION = / \[(?:may be out of date:|citation stale\])[\s\S]*$/;
+
 // The finding a one-bullet snippet is, matched by its start since the budget often cuts the id comment.
 function compactEntry({ doc, snippet }: SelectedSnippet): DocEntry | undefined {
   const bullets = snippet.split("\n").filter((l) => /^-\s/.test(l));
-  const prefix = bullets.length === 1 ? bullets[0].replace(/ \[may be out of date:[\s\S]*$/, "").replace(/…$/, "").slice(0, 120) : "";
+  const prefix = bullets.length === 1 ? bullets[0].replace(CITATION_ANNOTATION, "").replace(/…$/, "").slice(0, 120) : "";
   return prefix ? docEntries(doc.content).find((e) => e.line.startsWith(prefix)) : undefined;
 }
 
@@ -48,10 +49,10 @@ function buildCompactIndex(selected: SelectedSnippet[], phrenPathLocal: string, 
     const firstLine = candidates.reduce<string | undefined>((best, l) => (best === undefined || termScore(l, terms) > termScore(best, terms) ? l : best), undefined) ?? textLines[0] ?? "";
     const entry = compactEntry(row);
     const id = compactRowId(row, phrenPathLocal, entry);
-    const text = (entry ? entry.line : firstLine).replace(/ \[may be out of date:[\s\S]*$/, "");
+    const text = (entry ? entry.line : firstLine).replace(CITATION_ANNOTATION, "");
     const citation = entry ? entry.text.split("\n").map(parseCitationComment).find(cite => cite !== null)
       : parseCitationComment(snippet.split("\n")[snippet.split("\n").indexOf(firstLine) + 1] ?? "");
-    let annotation = "";
+    let annotation = firstLine.includes(" [citation stale]") ? " [citation stale]" : "";
     if (citation) {
       const root = doc.path ? path.dirname(path.dirname(doc.path)) : phrenPathLocal;
       const optionsKey = JSON.stringify([root, doc.project]);
@@ -60,7 +61,7 @@ function buildCompactIndex(selected: SelectedSnippet[], phrenPathLocal: string, 
         opts = { phrenPath: root, projectRemote: getProjectRemote(root, doc.project, readProjectConfig(root, doc.project)) };
         options.set(optionsKey, opts);
       }
-      annotation = citationFreshnessAnnotation(citation, cachedCitationFreshness(citation, opts));
+      annotation += citationFreshnessAnnotation(citation, cachedCitationFreshness(citation, opts));
     }
     const keywords = rowKeywords(text, terms);
     // The fb: key rides here too. memory_feedback's description promises it
@@ -73,8 +74,13 @@ function buildCompactIndex(selected: SelectedSnippet[], phrenPathLocal: string, 
 
 // ── Hook output formatting ───────────────────────────────────────────────────
 
-export function buildHookOutput(
-  selected: SelectedSnippet[],
+export function buildHookOutput(...args: Parameters<typeof renderHookOutput>): string[] {
+  return renderHookOutput(...args).parts;
+}
+
+/** Return the exact rows printed, in display order, for trace and session accounting. */
+export function renderHookOutput(
+  ranked: SelectedSnippet[],
   usedTokens: number,
   intent: string,
   gitCtx: GitContext | null,
@@ -84,7 +90,22 @@ export function buildHookOutput(
   phrenPathLocal: string,
   sessionId?: string,
   keywords?: string,
-): string[] {
+) {
+  const clanker = clankerEnabled(phrenPathLocal);
+  let selected = ranked;
+  if (clanker) {
+    if (ranked.length > COMPACT_INDEX_ROWS) selected = ranked.slice(0, COMPACT_INDEX_ROWS);
+  } else if (ranked.length >= 3) {
+    // Keep the top two at the start and end. A session summary can push the rest over budget.
+    selected = [ranked[0], ...ranked.slice(2), ranked[1]];
+    const cost = (row: SelectedSnippet) => approximateTokens(row.snippet) + SNIPPET_OVERHEAD_TOKENS;
+    let total = selected.reduce((sum, row) => sum + cost(row), 36);
+    for (let i = selected.length - 2; i >= 1 && total > tokenBudget; i--) {
+      total -= cost(selected[i]);
+      selected.splice(i, 1);
+    }
+    if (selected.length < ranked.length) usedTokens = total;
+  }
   const projectLabel = detectedProject ? ` \u00b7 ${detectedProject}` : "";
   const resultLabel = selected.length === 1 ? "1 result" : `${selected.length} results`;
   const statusLine = `\u25c6 phren${projectLabel} \u00b7 ${resultLabel}`;
@@ -94,16 +115,14 @@ export function buildHookOutput(
   const impactSessionId = sessionId ?? "none";
   const matchedWords = new Set<string>();
 
-  const clanker = clankerEnabled(phrenPathLocal);
   if (clanker) {
-    const indexEntries = selected.slice(0, COMPACT_INDEX_ROWS);
-    const indexLines = buildCompactIndex(indexEntries, phrenPathLocal, queryTerms(keywords ?? ""));
+    const indexLines = buildCompactIndex(selected, phrenPathLocal, queryTerms(keywords ?? ""));
     parts.push("Index (get_memory_detail id=<id> for full text):");
     for (const line of indexLines) {
       parts.push(line);
     }
     parts.push("");
-    for (const injected of indexEntries) {
+    for (const injected of selected) {
       for (const word of injected.matched ?? []) matchedWords.add(word);
       recordInjection(phrenPathLocal, injected.key, sessionId);
       if (injected.doc.type === "findings") {
@@ -122,39 +141,7 @@ export function buildHookOutput(
       }
     }
   } else {
-    // Position-aware injection: place most relevant at START and END so the
-    // highest-value snippets survive truncation pressure better.
-    // Input `selected` is already ranked by relevance (best first).
-    // Reorder so: [0] stays first, [1] goes last, middle positions get [2..N-1].
-    let ordered = selected;
-    if (selected.length >= 3) {
-      ordered = [
-        selected[0],                    // most relevant → start
-        ...selected.slice(2),           // remaining → middle
-        selected[1],                    // second most → end
-      ];
-    }
-
-    // Re-verify token budget after reordering; trim middle items if over budget
-    if (ordered.length > 2) {
-      let totalTokens = 36; // base overhead
-      const keep: boolean[] = ordered.map(() => true);
-      for (let i = 0; i < ordered.length; i++) {
-        // 24 ≈ header line ([source key] (type) fb:key) + blank separator.
-        totalTokens += approximateTokens(ordered[i].snippet) + SNIPPET_OVERHEAD_TOKENS;
-      }
-      // Trim from the middle (indices 1..N-2) if over budget
-      if (totalTokens > tokenBudget) {
-        for (let i = ordered.length - 2; i >= 1; i--) {
-          if (totalTokens <= tokenBudget) break;
-          totalTokens -= approximateTokens(ordered[i].snippet) + SNIPPET_OVERHEAD_TOKENS;
-          keep[i] = false;
-        }
-        ordered = ordered.filter((_, i) => keep[i]);
-      }
-    }
-
-    for (const injected of ordered) {
+    for (const injected of selected) {
       for (const word of injected.matched ?? []) matchedWords.add(word);
       const { doc, snippet, key } = injected;
       recordInjection(phrenPathLocal, key, sessionId);
@@ -178,7 +165,7 @@ export function buildHookOutput(
       // key in hand; before it was printed here, the feedback loop was
       // built, wired into ranking, and unreachable.
       parts.push(`[${getDocSourceKey(doc, phrenPathLocal)}] (${doc.type}) fb:${key}`);
-      parts.push(annotateStale(snippet));
+      parts.push(snippet);
       parts.push("");
     }
   }
@@ -191,7 +178,7 @@ export function buildHookOutput(
   const matchedField = matched ? ` matched=${matched};` : "";
   if (clanker) {
     if (matched) parts.push(`\u25c6 phren \u00b7 matched=${matched}`);
-    return parts;
+    return { parts, selected, usedTokens, clanker };
   }
 
   const changedCount = gitCtx?.changedFiles.size ?? 0;
@@ -205,5 +192,5 @@ export function buildHookOutput(
     parts.push(`\u25c6 phren \u00b7 trace: intent=${intent};${matchedField} tokens\u2248${usedTokens}/${tokenBudget}; stages=index:${stage.indexMs}ms,search:${stage.searchMs}ms,trust:${stage.trustMs}ms,rank:${stage.rankMs}ms,select:${stage.selectMs}ms`);
   }
 
-  return parts;
+  return { parts, selected, usedTokens, clanker };
 }

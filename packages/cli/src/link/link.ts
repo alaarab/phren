@@ -364,7 +364,7 @@ export function repairMissingRepoLinks(phrenPath: string): void {
     try {
       const config = readProjectConfig(phrenPath, project);
       if (getProjectOwnershipMode(phrenPath, project, config) !== "phren-managed") continue;
-      const target = findProjectDir(project);
+      const target = findProjectDir(project, phrenPath, config);
       if (!target) continue;
       const restored: string[] = [];
       for (const name of ["AGENTS.md", "REFERENCE.md", FINDINGS_FILENAME]) {
@@ -392,7 +392,7 @@ export function repairMissingRepoLinks(phrenPath: string): void {
 function linkProject(phrenPath: string, project: string, tools: Set<string>, caps: ManagementCapabilities) {
   const config = readProjectConfig(phrenPath, project);
   const ownership = getProjectOwnershipMode(phrenPath, project, config);
-  const target = findProjectDir(project);
+  const target = findProjectDir(project, phrenPath, config);
   // Presets that opt out of repo mirroring still register per-project MCP
   // servers, but never write into the repo itself.
   if (!caps.repoMirroring) {
