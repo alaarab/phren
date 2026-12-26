@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runUpdateAction, startUpdates } from "./updates.js";
+import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
@@ -21,6 +22,7 @@ const urlPattern = /^Phren desktop: (http:\/\/(?:localhost|127\.0\.0\.1):\d+\/\?
 const THEME_WAIT_MS = 1500;
 
 let mainWindow = null;
+let appOrigin = null;
 let reveal = null;
 let daemon = null;
 let daemonExited = false;
@@ -47,6 +49,7 @@ function errorPage(reason, detail) {
 }
 
 const shellStateFile = () => path.join(app.getPath("userData"), "shell-state.json");
+let pageState = null;
 
 function baseWindowOptions() {
   return {
@@ -228,7 +231,8 @@ function spawnDaemon(nodePath) {
         PATH: daemonPath_(nodePath),
         PHREN_DESKTOP_PORT: "0",
         // The same port as last time when it is free: settings, drafts and open
-        // tabs are in localStorage, and another port is another, empty origin.
+        // tabs are in localStorage, and another port is another origin, filled
+        // from the copy in page-state.js.
         PHREN_DESKTOP_PREFER_PORT: String(readShellState(shellStateFile()).port ?? ""),
         // The token goes over fd 3 (pipe), never the environment, so a child
         // process cannot read it by dumping env.
@@ -314,6 +318,24 @@ function registerIpc() {
   ipcMain.on("phren:badge", (event, n) => {
     if (!fromMainWindow(event) || !Number.isInteger(n) || n < 0 || n > 999) return;
     app.setBadgeCount(n);
+  });
+  pageState = createPageState(path.join(app.getPath("userData"), "page-state.json"));
+  /** The origin of the app's own page when it is the one asking. */
+  const pageOrigin = (event) => {
+    if (!fromMainWindow(event) || event.senderFrame !== event.sender.mainFrame || !appOrigin) return null;
+    return sameOrigin(event.senderFrame.url, appOrigin) ? appOrigin : null;
+  };
+  // Answered before the page's first script runs, so it starts with its settings.
+  ipcMain.on("phren:page-state", (event) => {
+    const origin = pageOrigin(event);
+    event.returnValue = origin ? pageState.entriesFor(origin) : null;
+  });
+  ipcMain.on("phren:save-page-state", (event, entries) => {
+    const origin = pageOrigin(event);
+    const valid = entries && typeof entries === "object" && Object.values(entries).every((value) => typeof value === "string");
+    event.returnValue = !!origin && !!valid && pageState.save(origin, entries, {
+      usual: new URL(origin).port === String(readShellState(shellStateFile()).port),
+    });
   });
   ipcMain.on("phren:background", (event, color) => {
     if (!fromMainWindow(event) || typeof color !== "string" || !/^#[0-9a-f]{6}$/.test(color)) return;
@@ -480,7 +502,8 @@ async function start(starting) {
       return;
     }
     if (daemonExited) throw new Error("The daemon stopped.");
-    const { port } = new URL(url);
+    const { port, origin } = new URL(url);
+    appOrigin = origin;
     registerPermissions(port);
     // Kept when another program had it this time: the next launch asks for it again.
     if (readShellState(shellStateFile()).port === null) saveShellState(shellStateFile(), { port: Number(port) });
@@ -520,7 +543,10 @@ if (!app.requestSingleInstanceLock()) {
   starting.catch(() => {}); // start() reports it
   app.on("second-instance", showWindow);
   app.on("window-all-closed", () => app.quit());
-  app.on("will-quit", () => globalShortcut.unregisterAll());
+  app.on("will-quit", () => {
+    globalShortcut.unregisterAll();
+    pageState?.flush();
+  });
   app.on("activate", showWindow);
   app.on("before-quit", () => {
     quitting = true;

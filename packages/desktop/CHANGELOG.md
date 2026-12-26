@@ -26,6 +26,7 @@ GitHub release notes, and the app shows them when that version is available.
 - **Home replies** stay with the conversation you started typing in when a terminal tab gets a new agent.
 - **Replace in files** skips binary files and files with no matches, and keeps the UTF-8 byte order mark.
 - **Your settings survive a restart.** The theme, drafts, open tabs, mutes, snoozes and other choices were lost each time the app started, because it opened on a new local port every time. It now keeps its port.
+- **Drafts and settings follow you to another port.** When another program held the app's usual port, it opened with empty drafts, tabs and settings. They now come along, and what you change there is kept for the next start.
 - **Replace in files** uses the search the results came from. Editing the query while a replace ran could write the wrong text.
 - **Approve and Deny** appear on sidebar rows that wait for an approval, and their tooltip says what is asked.
 - **Chat** no longer loses the bottom while you type a long prompt, closes a tool card you opened, folds away the turn you are reading, or drops older messages after a reconnect.
