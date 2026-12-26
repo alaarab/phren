@@ -19,6 +19,29 @@ export async function terminalPaneFromEnv(env: NodeJS.ProcessEnv = process.env):
   return tmuxPaneFromEnv(env);
 }
 
+// A provider can omit the new ids. Keep the baseline, create and any
+// discovery together on this server, but let agents start concurrently.
+const placements = new Map<string, Promise<void>>();
+
+export async function withPaneCreation<T>(server: string, work: () => Promise<T>, waitMs = 15_000): Promise<T> {
+  const previous = placements.get(server) ?? Promise.resolve();
+  let release!: () => void;
+  const turn = new Promise<void>(resolve => { release = resolve; });
+  const tail = previous.then(() => turn);
+  placements.set(server, tail);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([previous, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new BridgeError(409, "Timed out waiting to create a pane.")), waitMs);
+    })]);
+    return await work();
+  } finally {
+    clearTimeout(timer);
+    release();
+    void tail.then(() => { if (placements.get(server) === tail) placements.delete(server); });
+  }
+}
+
 /** The pane `create` opened, in the Hook's ids. */
 export interface CreatedPane { workspace: string; tab: string; pane: string }
 

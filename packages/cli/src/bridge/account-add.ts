@@ -5,7 +5,7 @@ import { homeDir } from "../home-paths.js";
 import { badAccountSlug, suggestAccountSlug } from "./claude-account-setup.js";
 import { claudeAuthStatus, claudeHome, claudeHomes, clearAccountCaches, DEFAULT_ACCOUNT, isAccountSlug, type AuthStatus, type ClaudeHome } from "./claude-accounts.js";
 import { BridgeError, bridgeRoot, type Json } from "./protocol.js";
-import { terminalProvider } from "./terminal.js";
+import { terminalProvider, withPaneCreation } from "./terminal.js";
 
 export const accountAddSchema = z.object({ slug: z.string().max(256), email: z.string().max(254).optional() }).strict();
 /** An existing slot's sign-in: `sign-in` opens `claude /login` for it, `sign-in-status` says whether it is signed in. */
@@ -81,7 +81,7 @@ export async function signInClaudeAccount(input: unknown, server: string,
 async function openPane(server: string, key: string, label: string, busy: string) {
   const terminal = terminalProvider();
   if (!terminal.shellCommand) throw new BridgeError(503, "This terminal cannot open an interactive account login.");
-  return oneAtATime(server, async () => {
+  return withPaneCreation(server, async () => {
     const pending = pendingPanes.get(key);
     // A terminal server that no longer answers holds no open account pane.
     if (pending && (await terminal.listPanes(pending.server).catch(() => [])).some(pane => pane.pane === pending.pane)) throw new BridgeError(409, busy);
@@ -100,15 +100,6 @@ async function openPane(server: string, key: string, label: string, busy: string
   });
 }
 
-/** Account panes being opened, by terminal server: the next waits for the last. */
-const opening = new Map<string, Promise<unknown>>();
-function oneAtATime<T>(server: string, work: () => Promise<T>): Promise<T> {
-  const result = (opening.get(server) ?? Promise.resolve()).then(work);
-  const tail = result.catch(() => undefined);
-  opening.set(server, tail);
-  void tail.then(() => { if (opening.get(server) === tail) opening.delete(server); });
-  return result;
-}
 const adding = new Set<string>();
 const pendingPanes = new Map<string, { server: string; pane: string; at?: number }>();
 /** Open a shell for the owner to complete the existing interactive flow. */

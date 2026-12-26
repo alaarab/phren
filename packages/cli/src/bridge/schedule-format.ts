@@ -8,6 +8,7 @@ import type { SchedulePush, SchedulePushResult } from "./push.js";
 import { atomicInPrivateDir, bridgeRoot, object } from "./protocol.js";
 import { isValidProjectName } from "../utils-paths.js";
 import { tryFileLock } from "../governance/locks.js";
+import { logger } from "../logger.js";
 import { isAccountSlug } from "./claude-accounts.js";
 
 /** The schedules.yaml store: the schedule and run record shapes, validation,
@@ -82,6 +83,7 @@ export interface ScheduleLaunchRecord {
   workspaceId?: string;
   tabId?: string;
   paneId?: string;
+  terminalId?: string;
   sessionId?: string;
   server?: string;
   jobDir?: string;
@@ -344,7 +346,7 @@ interface CronField { values: number[]; wildcard: boolean }
 interface ParsedCron { minute: CronField; hour: CronField; day: CronField; month: CronField; weekday: CronField }
 
 function parseCronField(text: string, minimum: number, maximum: number, sunday = false): CronField {
-  const values = new Set<number>(), wildcard = text === "*" || text.startsWith("*/");
+  const values = new Set<number>(), wildcard = text.startsWith("*");
   for (const part of text.split(",")) {
     const [rangeText, stepText] = part.split("/");
     if (part.split("/").length > 2 || stepText !== undefined && !/^\d+$/.test(stepText)) throw new Error(`Invalid cron field: ${text}`);
@@ -376,21 +378,36 @@ function parseCron(value: string): ParsedCron {
 
 function cronDayMatches(cron: ParsedCron, date: Date): boolean {
   const day = cron.day.values.includes(date.getDate()), weekday = cron.weekday.values.includes(date.getDay());
-  if (cron.day.wildcard && cron.weekday.wildcard) return true;
-  if (cron.day.wildcard) return weekday;
-  if (cron.weekday.wildcard) return day;
-  return day || weekday;
+  // Vixie cron, entry.c (DOM_STAR/DOW_STAR) and cron.c (find_jobs):
+  // a leading star, even with a step, requires both day sets to match.
+  return cron.day.wildcard || cron.weekday.wildcard ? day && weekday : day || weekday;
 }
 
 function nextCron(schedule: Schedule, after: Date): Date | null {
   const cron = parseCron(schedule.cron!);
-  const day = new Date(after.getFullYear(), after.getMonth(), after.getDate());
-  for (let offset = 0; offset < 366 * 8; offset++) {
-    const date = new Date(day.getFullYear(), day.getMonth(), day.getDate() + offset);
-    if (!cron.month.values.includes(date.getMonth() + 1) || !cronDayMatches(cron, date)) continue;
-    for (const hour of cron.hour.values) for (const minute of cron.minute.values) {
-      const candidate = new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour, minute);
-      if (candidate.getHours() === hour && candidate.getMinutes() === minute && candidate > after) return candidate;
+  // The Gregorian weekday pattern repeats every 400 years. With two
+  // restricted fields a weekday alone can match any day of the month.
+  const days = cron.day.wildcard || cron.weekday.wildcard ? cron.day.values : Array.from({ length: 31 }, (_, i) => i + 1);
+  const lengths = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  const months = cron.month.values.filter(month => lengths[month - 1] >= days[0]);
+  if (!months.length) return null;
+  const first = after.getFullYear();
+  for (let year = first; year <= first + 400; year++) {
+    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    if (!leap && months.length === 1 && months[0] === 2 && days[0] === 29) continue;
+    for (const month of months) {
+      if (year === first && month < after.getMonth() + 1) continue;
+      const last = month === 2 && !leap ? 28 : lengths[month - 1];
+      for (const day of days) {
+        if (day > last) break;
+        if (year === first && month === after.getMonth() + 1 && day < after.getDate()) continue;
+        const date = new Date(year, month - 1, day);
+        if (date.getDate() !== day || !cronDayMatches(cron, date)) continue;
+        for (const hour of cron.hour.values) for (const minute of cron.minute.values) {
+          const candidate = new Date(year, month - 1, day, hour, minute);
+          if (candidate.getHours() === hour && candidate.getMinutes() === minute && candidate > after) return candidate;
+        }
+      }
     }
   }
   return null;
@@ -415,9 +432,20 @@ function localDate(value: string): Date | null {
     && date.getHours() === parts[3] && date.getMinutes() === parts[4] && date.getSeconds() === parts[5] ? date : null;
 }
 
-export function nextRun(schedule: Schedule, lastRun?: ScheduleRun): Date | null {
+interface ScheduleOccurrence {
+  startedAt: string;
+  /** Local scheduled time, null for a periodic firing, absent in legacy history. */
+  once?: string | null;
+}
+
+export function nextRun(schedule: Schedule, lastRun?: ScheduleRun | ScheduleOccurrence): Date | null {
   if (schedule.every === "event") return null;
-  if (schedule.every === "once") return lastRun ? null : localDate(schedule.once!);
+  if (schedule.every === "once") {
+    // A legacy run may have been started early. Only a recorded different
+    // scheduled time proves that this is a new occurrence.
+    if (lastRun && (!("once" in lastRun) || !lastRun.once || lastRun.once === schedule.once)) return null;
+    return localDate(schedule.once!);
+  }
   const after = new Date(lastRun?.startedAt ?? schedule.createdAt);
   if (!Number.isFinite(after.getTime())) return null;
   if (schedule.every === "interval") return new Date(after.getTime() + intervalMilliseconds(schedule.interval!));
@@ -453,15 +481,29 @@ export function reusableLaunches(runs: readonly ScheduleRun[]): ScheduleLaunchRe
   return found;
 }
 
-export async function readScheduleRuns(file: string): Promise<ScheduleRun[]> {
-  let text: string;
-  try { text = await readFile(file, "utf8"); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
-  const runs: ScheduleRun[] = [];
-  for (const line of text.split("\n")) {
+const ownerKey = (run: ScheduleRun) => `${run.scheduleProject ?? run.project}/${run.scheduleId}`;
+
+async function readLocalFile(file: string): Promise<string> {
+  try { return await readFile(file, "utf8"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""; throw error; }
+}
+
+// Older Hooks rewrite only run lines. Read the local occurrence copy first
+// so an atomic reservation in the main file always wins over an older copy.
+export async function readScheduleState(file: string) {
+  const runs: ScheduleRun[] = [], consumed = new Map<string, ScheduleOccurrence>();
+  const [copy, history] = await Promise.all([readLocalFile(`${file}.occurrences`).catch(error => {
+    logger.warn("schedule", `Could not read the local occurrence copy: ${String(error)}`);
+    return "";
+  }), readLocalFile(file)]);
+  for (const line of (copy + "\n" + history).split("\n")) {
     if (!line.trim()) continue;
     try {
       const raw = object(JSON.parse(line));
+      if (typeof raw.consumed === "string" && typeof raw.startedAt === "string") {
+        consumed.set(raw.consumed, { startedAt: raw.startedAt, ...(typeof raw.once === "string" || raw.once === null ? { once: raw.once } : {}) });
+        continue;
+      }
       const launch = object(raw.launch);
       if (typeof raw.id !== "string" || typeof raw.scheduleId !== "string" || typeof raw.project !== "string"
           || typeof raw.startedAt !== "string" || !(SCHEDULE_RUN_STATUSES as readonly string[]).includes(String(raw.status))
@@ -471,32 +513,56 @@ export async function readScheduleRuns(file: string): Promise<ScheduleRun[]> {
       runs.push(raw as unknown as ScheduleRun);
     } catch { /* A torn final line does not hide older history. */ }
   }
-  return runs;
+  // A run made by an older Hook after a downgrade supersedes old metadata.
+  for (const [key, run] of latestFirings(runs)) {
+    if (consumed.get(key)?.startedAt !== run.startedAt) consumed.delete(key);
+  }
+  return { runs, consumed };
 }
 
-export async function writeScheduleRuns(file: string, runs: ScheduleRun[]): Promise<void> {
+function latestFirings(runs: ScheduleRun[]): Map<string, ScheduleRun> {
+  const latest = new Map<string, ScheduleRun>();
+  for (const run of runs) if (!run.outcome || run.outcome === "accepted") latest.set(ownerKey(run), run);
+  return latest;
+}
+
+export async function readScheduleRuns(file: string): Promise<ScheduleRun[]> {
+  return (await readScheduleState(file)).runs;
+}
+
+export async function writeScheduleRuns(file: string, runs: ScheduleRun[], occurrences?: Map<string, ScheduleOccurrence>): Promise<void> {
+  const consumed = occurrences ?? (await readScheduleState(file)).consumed;
   // Open children still block their owner. Keep entire retained batches so
   // trimming cannot hide a sibling's failure from the aggregate status.
   const counts = new Map<string, number>();
   const retained = new Set(runs.filter(run => run.outcome && run.outcome !== "accepted").reverse().filter(run => {
-    const key = `${run.scheduleProject ?? run.project}/${run.scheduleId}`, count = (counts.get(key) ?? 0) + 1;
+    const key = ownerKey(run), count = (counts.get(key) ?? 0) + 1;
     counts.set(key, count); return count <= 50;
   }).map(run => run.id));
   runs = runs.filter(run => !run.outcome || run.outcome === "accepted" || retained.has(run.id));
   const recent = new Set(runs.slice(-MAX_RUNS).map(run => run.id));
-  // History noise must not erase an event schedule's coalescing watermark.
-  // A window is at most 24 hours; retain the latest accepted batch per owner
-  // within that horizon, measured against the newest recorded event/run.
+  // A later manual launch does not reset an event's coalescing window.
   const newest = runs.reduce((time, run) => Math.max(time, Date.parse(run.startedAt) || 0), 0);
-  const accepted = new Map<string, ScheduleRun>();
-  for (const run of runs) if (run.outcome === "accepted" && Date.parse(run.startedAt) >= newest - 86400_000) {
-    accepted.set(`${run.scheduleProject ?? run.project}/${run.scheduleId}`, run);
+  const accepted = runs.filter(run => run.outcome === "accepted" && Date.parse(run.startedAt) >= newest - 86400_000);
+  for (const run of latestFirings(accepted).values()) recent.add(run.id);
+  // Keep the newest actual firing readable even by Hooks that only know
+  // run lines. A skipped event decision must not evict an accepted batch.
+  for (const [key, run] of latestFirings(runs)) {
+    recent.add(run.id);
+    const occurrence = consumed.get(key);
+    if (!occurrence?.once || occurrence.startedAt !== run.startedAt) consumed.delete(key);
   }
-  for (const run of accepted.values()) recent.add(run.id);
   const batches = new Set(runs.filter(run => recent.has(run.id) || runningStatuses.has(run.status))
     .map(run => run.batchId).filter((id): id is string => Boolean(id)));
   const kept = runs.filter(run => recent.has(run.id) || runningStatuses.has(run.status) || (run.batchId && batches.has(run.batchId)));
-  await atomicInPrivateDir(file, kept.map(run => JSON.stringify(run)).join("\n") + (kept.length ? "\n" : ""));
+  const markers = [...consumed].map(([key, occurrence]) => JSON.stringify({ consumed: key, ...occurrence }) + "\n").join("");
+  await atomicInPrivateDir(file, kept.map(run => JSON.stringify(run) + "\n").join("") + markers);
+  // The reservation is already durable. Failure to refresh the downgrade
+  // copy must not strand a launched batch before its workers start.
+  const copy = `${file}.occurrences`;
+  try {
+    if (markers !== await readLocalFile(copy)) await atomicInPrivateDir(copy, markers);
+  } catch (error) { logger.warn("schedule", `Could not refresh the local occurrence copy: ${String(error)}`); }
 }
 
 export function newScheduleId(existing: Iterable<string>): string {

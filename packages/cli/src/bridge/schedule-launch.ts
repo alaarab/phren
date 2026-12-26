@@ -45,7 +45,7 @@ export interface ContinueEnv {
   panes?: (server: string) => Promise<Json[]>;
   transcriptStamp?: typeof realTranscriptStamp;
   watch?: typeof watchHerdrRun;
-  /** The conversation a pane runs, for a record that never learned its id. */
+  /** The conversation a pane runs, including a fresh check before closing it. */
   identity?: (server: string, pane: Json) => Promise<string | undefined>;
   /** The pane's visible lines, to see a dialog that would swallow the prompt. */
   screen?: (server: string, pane: string) => Promise<string>;
@@ -88,23 +88,25 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
   env: ContinueEnv = {}): Promise<ScheduleLaunchResult | undefined> {
   const source = context.schedule.harness;
   const panes = env.panes ?? (async (name: string) => objects((await snapshot(name)).panes));
+  const identity = env.identity ?? ((name: string, pane: Json) => paneIdentity(name, pane, true));
   const looked = new Map<string, Json[]>(), live: { record: ScheduleLaunchRecord; pane: Json }[] = [];
   for (const record of previous) {
     const { server, workspaceId, tabId, paneId } = record;
     if (!server || !workspaceId || !tabId || !paneId) continue;
     if (!looked.has(server)) looked.set(server, await panes(server).catch(() => []));
     const pane = findPane({ panes: looked.get(server) }, { workspace: workspaceId, tab: tabId, pane: paneId, source });
-    if (pane) live.push({ record, pane });
+    if (pane && (!record.terminalId || record.terminalId === pane.terminal_id)) live.push({ record, pane });
   }
   if (!live.length) return undefined;
-  const recordOf = (item: { record: ScheduleLaunchRecord }, sessionId: string | undefined): ScheduleLaunchRecord =>
-    ({ mode: "herdr", server: item.record.server, workspaceId: item.record.workspaceId, tabId: item.record.tabId, paneId: item.record.paneId, ...(sessionId ? { sessionId } : {}), reused: true });
+  const recordOf = (item: typeof live[number], sessionId: string | undefined): ScheduleLaunchRecord =>
+    ({ mode: "herdr", server: item.record.server, workspaceId: item.record.workspaceId, tabId: item.record.tabId, paneId: item.record.paneId,
+      ...(typeof item.pane.terminal_id === "string" ? { terminalId: item.pane.terminal_id } : {}), ...(sessionId ? { sessionId } : {}), reused: true });
   const newest = live[0];
   if (!finishedPane(newest.pane)) return { launch: recordOf(newest, newest.record.sessionId), skipped: busyReason(String(newest.pane.agent_status ?? "")) };
-  for (const item of live) {
+  for (const [index, item] of live.entries()) {
     if (!finishedPane(item.pane)) continue;
     const { server, workspaceId, tabId, paneId } = item.record as Required<ScheduleLaunchRecord>;
-    const sessionId = item.record.sessionId ?? await (env.identity ?? ((name, pane) => paneIdentity(name, pane)))(server, item.pane).catch(() => undefined);
+    const sessionId = item.record.sessionId ?? await identity(server, item.pane).catch(() => undefined);
     if (!sessionId) continue;
     if (source === "claude" && !await dismissAutoModeDialog(server, paneId, env)) continue;
     const transcript = await (env.transcriptStamp ?? realTranscriptStamp)(source, sessionId).catch(() => undefined);
@@ -124,7 +126,20 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
     // A Claude /clear in the same terminal moves the delivery to the new conversation.
     const session = typeof object(result.target).session === "string" ? String(object(result.target).session) : sessionId;
     const close = env.close ?? closeFinishedPane;
-    for (const other of live) if (other !== item && finishedPane(other.pane)) await close(String(other.record.server), other.pane).catch(() => undefined);
+    for (const other of live.slice(index + 1)) {
+      if (!finishedPane(other.pane)) continue;
+      // Delivery can take time. Never close on coordinates alone, including
+      // for older launch records that lack a terminal or conversation id.
+      const { server: host, workspaceId: workspace, tabId: tab, paneId: pane, sessionId: expected, terminalId } = other.record;
+      if (!host || !workspace || !tab || !pane || !expected || !terminalId) continue;
+      const verifiedPane = async () => {
+        const current = findPane({ panes: await panes(host).catch(() => []) }, { workspace, tab, pane, source });
+        if (!current || current.terminal_id !== terminalId || !finishedPane(current)) return undefined;
+        return await identity(host, current).catch(() => undefined) === expected ? current : undefined;
+      };
+      const current = await verifiedPane();
+      if (current) await close(host, current, verifiedPane).catch(() => undefined);
+    }
     return { launch: recordOf(item, session),
       completion: (env.watch ?? watchHerdrRun)(server, { workspaceId, tabId, paneId }, signal,
         { source, startedAt: Date.now(), sessionId: session, continued: { transcript } }) };
@@ -132,10 +147,11 @@ export async function continueSession(context: ScheduleLaunchContext, previous: 
   return undefined;
 }
 
-async function closeFinishedPane(server: string, pane: Json): Promise<void> {
+async function closeFinishedPane(server: string, pane: Json, verifiedPane: () => Promise<Json | undefined>): Promise<void> {
   const { markPaneClosed } = await import("./worker-close.js");
   await markPaneClosed(server, pane).catch(() => undefined);
-  await terminalProvider().closePane(server, String(pane.pane_id));
+  // Recording the close can itself wait on worker state.
+  if (await verifiedPane()) await terminalProvider().closePane(server, String(pane.pane_id));
 }
 
 /**
@@ -171,13 +187,16 @@ async function launchInHerdr(server: string, context: ScheduleLaunchContext, lau
   const workspaceId = String(launched.workspaceId), tabId = String(launched.tabId), paneId = String(launched.paneId);
   if (launched.briefLaunched !== true) await promptWhenReady(server, paneId, context.schedule.prompt, signal);
   let sessionId = typeof launched.sessionId === "string" ? launched.sessionId : undefined;
+  let terminalId = typeof launched.terminalId === "string" ? launched.terminalId : undefined;
   for (let attempt = 0; attempt < 10 && !sessionId; attempt++) {
     const pane = findPane(await snapshot(server), { workspace: workspaceId, tab: tabId, pane: paneId });
+    if (terminalId && pane && pane.terminal_id !== terminalId) break;
+    if (typeof pane?.terminal_id === "string") terminalId = pane.terminal_id;
     if (pane) sessionId = await paneIdentity(server, pane).catch(() => undefined);
     if (!sessionId) await new Promise(resolve => setTimeout(resolve, 200));
   }
   const launch: ScheduleLaunchRecord = { mode: "herdr", server, workspaceId, tabId, paneId,
-    ...(sessionId ? { sessionId } : {}) };
+    ...(terminalId ? { terminalId } : {}), ...(sessionId ? { sessionId } : {}) };
   return { launch, completion: watchHerdrRun(server, { workspaceId, tabId, paneId }, signal,
     { source: context.schedule.harness, startedAt: Date.now(), sessionId, onBlocked: context.blockedStartup }) };
 }

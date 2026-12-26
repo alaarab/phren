@@ -42,6 +42,8 @@ When the stored `session` field is absent or set to `new`, each firing starts a 
 | `cron` | `cron` | `cron: "0 7 * * 1-5"` |
 | `event` | `event` (document version 2) | `event: github.workflow_run.completed` |
 
+A cron expression has five fields. When both the day of the month and the day of the week are plain values, either may match; when one of them starts with `*` (also `*/2`), both must match.
+
 Times have no zone in the file. The Hook evaluates them in the assigned computer's local time zone. A nonexistent wall-clock time during a daylight-saving transition is skipped. A once schedule disables itself after its run is recorded, provided its timing and revision still match the occurrence that fired. An edit accepted during launch admission is left unchanged.
 
 The `computer` value names a key in `machines.yaml`. Matching is case-insensitive and ignores a trailing `.local`, so `Desk`, `desk`, and `desk.local` identify the same computer. There is no `any` computer mode.
@@ -119,7 +121,19 @@ A Hook restart or crash in the middle of a run (`phren bridge update`, a reboot)
 
 A Herdr run ends when its pane reports `idle` or `done` (Herdr shows a finished turn as `done` until someone looks at it). The Hook then reads the end of the run's transcript: when the turn finished (Claude's `end_turn` reply or `turn_duration` record, Codex's `task_complete`, opencode's `end_turn`, Copilot's `assistant.turn_end` after its `final_answer` reply) and its last reply ends by asking the owner something, a closing question or numbered options introduced as a choice, the run is recorded as `needs-you` with that question's first line as its reason and notified as a finish. A turn the harness ended on an error instead of a reply (Codex's `task_complete` carrying an `error`, such as its usage limit) is `failed` with that message as its reason. Otherwise it is `finished`. A pane that closes, or a status Herdr does not use for a live agent, is `failed`.
 
-Run history is local to the computer in the Hook runtime as `schedule-runs.jsonl`; it is never stored or synced with the project. Each line is one run, and the newest 2000 runs plus any older open runs are retained, along with every sibling in their batches. A run records its schedule and actual target `project`, owning `scheduleProject`, shared firing `batchId`, timestamps, status (`launched`, `running`, `blocked`, `finished`, `needs-you`, `failed`, or `skipped`), reason when present, `blockedStartupPrompt` when it was recorded blocked at startup, `blockNotified` when that blocked alert was delivered, notification delivery result, and either its Herdr destination (with `reused: true` when it continued an earlier session) or headless job directory. If APNs is not configured, a requested notification records `notified: false` and `notifyReason: "no push config"`, writes the reason to the Hook service log, and never interrupts the run.
+The Hook keeps `schedule-runs.jsonl` on this computer, outside the synced project. Read each line as a JSON object. A one-time firing can produce both kinds of line.
+
+```jsonl
+{"id":"run-1","scheduleId":"7f3a2c1d","project":"demo","startedAt":"2026-09-20T08:00:00.000Z","finishedAt":"2026-09-20T08:05:00.000Z","status":"finished","launch":{"mode":"headless"}}
+{"consumed":"demo/7f3a2c1d","startedAt":"2026-09-20T08:00:00.000Z","once":"2026-09-20T09:00:00"}
+```
+
+- A **run** has an `id`, `scheduleId`, `project`, `startedAt`, `status` and `launch`. History keeps the newest 2,000 rows, open runs and the newest actual firing for each owning project and schedule. It keeps every sibling of each retained batch.
+- An **occurrence** has a `consumed` key (`owning-project/schedule-id`) and `startedAt`. For a one-time run, `once` gives the scheduled local time even if the agent started early or late. Re-enabling the same time does not repeat it. When an older run lacks that time, the Hook records the first one-time definition it sees, including before a local timing edit. A later change of time makes a new occurrence. Periodic runs supply their own start time. Older occurrence lines can remain when their run has already aged out. History APIs return only run lines.
+
+The Hook writes runs and occurrences together and copies the occurrence lines to `schedule-runs.jsonl.occurrences` on this computer. Older Hooks can read the retained runs but ignore occurrence lines and drop them on rewrite. On upgrade the Hook can recover those lines from the copy. A newer firing takes precedence. An older Hook applies its own history limit and cannot distinguish a rescheduled one-time run.
+
+A run records its schedule and actual target `project`, owning `scheduleProject`, shared firing `batchId`, timestamps, status (`launched`, `running`, `blocked`, `finished`, `needs-you`, `failed`, or `skipped`), reason when present, `blockedStartupPrompt` when it was recorded blocked at startup, `blockNotified` when that blocked alert was delivered, notification delivery result, and either its Herdr destination (with `reused: true` when it continued an earlier session) or headless job directory. If APNs is not configured, a requested notification records `notified: false` and `notifyReason: "no push config"`, writes the reason to the Hook service log, and never interrupts the run.
 
 Old rows without `scheduleProject` use `project` as the owner. History filters and
 restart recovery use the owner, even when it is not a target.
@@ -330,9 +344,10 @@ value, credential-redacted); no raw payload or rendered prompt is written to
 schedule history or the ledger. Missing/non-scalar referenced values are empty
 strings. Launchers and the worker's own transcripts may retain the rendered
 prompt as for any scheduled worker. Non-accepted rows are limited to the newest
-50 per owning project/schedule, within the existing global 2000-row retention
-plus open batches and the latest accepted event batch per schedule within
-24 hours of the newest recorded run (retained to preserve coalescing). The newest decision can be `lastRun` while an earlier
+50 per owning project/schedule, within the global 2,000-row limit plus open
+batches and each schedule's latest firing. Even after a manual launch, the
+latest accepted event batch stays for the 24-hour coalescing window.
+The newest decision can be `lastRun` while an earlier
 accepted run remains active; use `running` for overlap state.
 
 `/v1/schedules/update` additionally accepts `event`, `filters` and
