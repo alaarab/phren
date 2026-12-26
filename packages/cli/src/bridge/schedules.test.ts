@@ -34,7 +34,7 @@ import {
   type StartupWatchEnv,
 } from "./schedules.js";
 import type { SchedulePush } from "./push.js";
-import { continueSession, headlessEnv, type ContinueEnv, type ScheduleDeliver } from "./schedule-launch.js";
+import { continueSession, createScheduleLauncher, headlessEnv, type ContinueEnv, type ScheduleDeliver } from "./schedule-launch.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
 
 const originalTimezone = process.env.TZ;
@@ -114,6 +114,46 @@ it("keeps a launched worker reserved and follows it after the running write fail
     finish({ status: "finished" });
   }
   expect(await waitForStatus(scheduler, "finished")).toMatchObject({ launch: { jobDir: fixture.project } });
+});
+
+it.each(["skipped", "finished"] as const)("retries a failed %s history write without relaunching", async status => {
+  const item = schedule({ notify: [] }), fixture = await storeFixture(item);
+  const launch = vi.fn(async () => ({ launch: { mode: "headless" as const }, ...(status === "skipped"
+    ? { skipped: "Busy" } : { completion: Promise.resolve({ status: "finished" as const }) }) }));
+  const scheduler = new Scheduler({ store: fixture.store, runsFile: fixture.runs, computer: "Desk", now: () => new Date(), launch });
+  const persist = scheduleFormat.writeScheduleRuns;
+  let failed = false;
+  const write = vi.spyOn(scheduleFormat, "writeScheduleRuns").mockImplementation(async (file, runs) => {
+    if (!failed && runs.at(-1)?.status === status) { failed = true; throw new Error("Disk busy"); }
+    return persist(file, runs);
+  });
+  try {
+    await scheduler.launchNow("demo", item.id);
+    await waitForStatus(scheduler, status);
+    expect(failed).toBe(true);
+    expect(launch).toHaveBeenCalledOnce();
+    expect((await scheduler.statuses()).schedules[0].running).toBe(false);
+  } finally { write.mockRestore(); }
+});
+
+it("reconciles an exhausted terminal write on the next tick without starting another worker", async () => {
+  const item = schedule({ enabled: false, notify: [] }), fixture = await storeFixture(item);
+  const launch = vi.fn(async () => ({ launch: { mode: "headless" as const }, skipped: "Busy" }));
+  const scheduler = new Scheduler({ store: fixture.store, runsFile: fixture.runs, computer: "Desk", now: () => new Date(), launch });
+  const persist = scheduleFormat.writeScheduleRuns;
+  let failed = 0;
+  const write = vi.spyOn(scheduleFormat, "writeScheduleRuns").mockImplementation(async (file, runs) => {
+    if (runs.at(-1)?.status === "skipped") { failed++; throw new Error("Disk busy"); }
+    return persist(file, runs);
+  });
+  try {
+    await scheduler.launchNow("demo", item.id);
+    expect(failed).toBe(3);
+    expect((await scheduler.history())[0].status).toBe("launched");
+  } finally { write.mockRestore(); }
+  await scheduler.tick();
+  expect((await scheduler.history())[0]).toMatchObject({ status: "skipped", reason: "Busy" });
+  expect(launch).toHaveBeenCalledOnce();
 });
 
 const promptLines = [
@@ -1060,6 +1100,102 @@ describe("a schedule that continues its session", () => {
     await scheduler.tick();
     return { scheduler, deliveries, fresh, closed, looks: () => look };
   }
+
+  async function queuedFixture() {
+    const item = schedule({ session: "reuse", notify: [] }), fixture = await storeFixture(item);
+    const target: Target = { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1", source: "codex", session };
+    const context = { schedule: item, project: "demo", cwd: fixture.project, projectDir: fixture.project, runId: "test1234" };
+    const root = path.join(fixture.store, "queue"), idle = { ...pane("idle"), terminal_id: "term" };
+    let ready = false;
+    const send = vi.fn(async () => ({ delivered: true }));
+    const makeQueue = () => new HandOffQueue({ root, validate: async () => idle, ready: async () => ready, send });
+    const queue = makeQueue();
+    const deliver: ScheduleDeliver = (where, text, deliveryId) => queue.enqueue({ target: where, text, deliveryId });
+    const env = { handOffs: queue, panes: async () => [idle], transcriptStamp: async () => ({ size: 10, mtimeMs: 1 }) };
+    return { fixture, target, context, env, queue, deliver, send, makeQueue, ready: () => { ready = true; } };
+  }
+
+  it("withdraws a durable queue entry when enqueue fails after saving it", async () => {
+    const f = await queuedFixture();
+    const deliver: ScheduleDeliver = async (...args) => {
+      await f.deliver(...args);
+      throw new Error("Queue read failed");
+    };
+    await expect(continueSession(f.context, [earlier.launch], deliver, new AbortController().signal, f.env)).rejects.toThrow("Queue read failed");
+    f.ready();
+    await f.queue.tick();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("does not count an earlier hand-off's turn as the queued schedule's turn", async () => {
+    const f = await queuedFixture();
+    await f.deliver(f.target, "Earlier prompt", "earlier-1234");
+    let tick = 0;
+    const result = await continueSession(f.context, [earlier.launch], f.deliver, new AbortController().signal, {
+      ...f.env, watch: (server, target, signal, startup) => watchHerdrRun(server, target, signal, startup, {
+        now: () => startup.startedAt + tick * 40_000, pause: async () => {
+          if (++tick > 5) throw new Error("Watcher timed out.");
+          if (tick === 1) { f.ready(); await f.queue.tick(); }
+        },
+        panes: async () => [pane(tick === 1 ? "working" : "idle")],
+        transcriptStamp: async () => ({ size: 100, mtimeMs: 2 }), finalTurn: async () => undefined,
+      }),
+    });
+    expect(await result?.completion).toMatchObject({ status: "failed", reason: expect.stringContaining("never took") });
+    await f.queue.tick();
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts only the turn after the schedule's queued delivery is confirmed", async () => {
+    const f = await queuedFixture();
+    let tick = 0;
+    const result = await continueSession(f.context, [earlier.launch], f.deliver, new AbortController().signal, {
+      ...f.env, watch: (server, target, signal, startup) => watchHerdrRun(server, target, signal, startup, {
+        now: () => startup.startedAt + tick * 1000, pause: async () => {
+          if (++tick > 5) throw new Error("Watcher timed out.");
+          if (tick === 3) { f.ready(); await f.queue.tick(); }
+        },
+        panes: async () => [pane(tick % 2 ? "working" : "idle")],
+        transcriptStamp: async () => ({ size: tick * 100, mtimeMs: tick }),
+        finalTurn: async () => undefined,
+      }),
+    });
+    expect(await result?.completion).toMatchObject({ status: "finished" });
+    expect(tick).toBe(4);
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+
+  it("withdraws an unaddressed reservation when the launcher resumes it directly", async () => {
+    const f = await queuedFixture();
+    await f.deliver(f.target, "Queued", "schedule-test1234");
+    const queue = f.makeQueue();
+    const launch = createScheduleLauncher(async () => { throw new Error("Unexpected launch"); }, f.fixture.store, f.deliver, queue);
+    try {
+      expect(await launch.resume!({ ...earlier, id: f.context.runId, status: "launched", launch: { mode: "headless" } },
+        f.context.schedule)).toMatchObject({ status: "failed" });
+      f.ready();
+      await queue.tick();
+      expect(f.send).not.toHaveBeenCalled();
+    } finally { launch.close?.(); }
+  });
+
+  it.each(["launched", "running", "removed"] as const)("withdraws reuse after restart (%s)", async state => {
+    const f = await queuedFixture();
+    await f.deliver(f.target, "Queued", "schedule-test1234");
+    await writeScheduleRuns(f.fixture.runs, [{ ...earlier, id: f.context.runId, finishedAt: undefined,
+      status: state === "running" ? "running" : "launched", scheduleId: state === "removed" ? "gone" : earlier.scheduleId,
+      launch: state === "running" ? { ...earlier.launch, reused: true } : { mode: "headless" } }]);
+    const queue = f.makeQueue();
+    const launch = createScheduleLauncher(async () => { throw new Error("Unexpected launch"); }, f.fixture.store, f.deliver, queue);
+    const scheduler = new Scheduler({ store: f.fixture.store, runsFile: f.fixture.runs, computer: "desk", now: () => new Date(), launch });
+    try {
+      await scheduler.recoverOpenRuns();
+      await waitForStatus(scheduler, "failed");
+      f.ready();
+      await queue.tick();
+      expect(f.send).not.toHaveBeenCalled();
+    } finally { scheduler.close(); }
+  });
 
   it("withdraws an expired reuse prompt before a later queue sweep can send it", async () => {
     const item = schedule({ session: "reuse" }), fixture = await storeFixture(item);

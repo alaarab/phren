@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A scheduled prompt for a session that is already open counts as run only once that session took it, also after a restart. Turning a schedule off while an event is being handled keeps it from running.
 - Saving a file in the editor reports a conflict when another program replaced the file at the same moment, instead of overwriting it with the next save.
 - A store file sent with damaged content is refused and the old file stays.
 - A scheduled run that is reported as failed is also taken out of the queue, so it cannot start hours later, and a worker that did start is followed even if its status could not be written.

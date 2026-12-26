@@ -314,7 +314,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     launch: createScheduleLauncher((server, data) => launchSession(server, data, { trustFolder: true }), scheduleStore,
       // `session: reuse` continues a session through the same queue a hand-off takes.
       (target, text, deliveryId) => handOffs ? handOffs.enqueue({ target, text, deliveryId }) : sendPrompt(target, text, deliveryId, async () => {}),
-      handOffs ?? undefined),
+      handOffs ?? undefined, (target, id) => agentHooks.deliveries.status(id, target).state === "delivered"),
     push: { notify: value => agentHooks.push.notifySchedule(value) },
     // Schedule admission already captured the approved configured source. Only
     // local discovery can supply a fallback once it has checked that snapshot.

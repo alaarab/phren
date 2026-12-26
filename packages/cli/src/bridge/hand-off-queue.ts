@@ -277,10 +277,11 @@ export class HandOffQueue {
    * old agent). Answers the row's state after: `failed` once withdrawn, else what it already came to
    * (`delivered`: the agent took it), or undefined when there is no such row.
    */
-  withdraw(id: string, target: Target, reason: string): Promise<Row["state"] | undefined> {
+  withdraw(id: string, target: Target | undefined, reason: string): Promise<Row["state"] | undefined> {
     return this.serial(async () => {
       const row = await this.read(id);
-      if (!row || !samePane(row.target, target)) return undefined;
+      // A restarted scheduler may have only the reservation's run ID.
+      if (!row || (target ? !samePane(row.target, target) : !id.startsWith("schedule-"))) return undefined;
       if (row.state === "queued") { row.state = "failed"; row.error = reason.slice(0, 500); await this.save(row); }
       return row.state;
     });

@@ -12,7 +12,9 @@ vi.mock("node:child_process", async original => {
     if (file === "git" && args[2] === "cat-file" && args[3] === batchFault.mode) {
       const bounded = { ...options, timeout: 3000 };
       if (batchFault.fault === "exit") {
-        return actual.spawn(file, ["-C", path.join(args[1], "missing"), ...args.slice(2)], bounded);
+        // A complete response must still fail solely because git exited nonzero.
+        return actual.spawn(process.execPath, ["-e",
+          "process.stdin.once('data', data => { process.stdout.write(data.toString().trim() + ' blob 8\\n'); process.exitCode = 1; })"], bounded);
       }
       const script = batchFault.fault === "empty" ? "" :
         "process.stdin.once('data', data => process.stdout.write(data.toString().trim() + ' blob 8\\nshort'))";
