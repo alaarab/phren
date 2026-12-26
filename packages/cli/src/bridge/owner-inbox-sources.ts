@@ -6,7 +6,7 @@ import type { SyncStatus } from "../governance/policy.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import { dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
 import { isLocalComputer } from "./dispatch-hosts.js";
-import { DRAFT_REASON, WATCH_MS, workerReaders, workerStates } from "./dispatch-returns.js";
+import { DRAFT_REASON, watched, workerReaders, workerStates } from "./dispatch-returns.js";
 import { paneChatState, recentServers, snapshot } from "./herdr.js";
 import { storeSyncAuthFinding } from "./machine-health.js";
 import { inboxQuestion, questionTitle } from "./inbox-question.js";
@@ -142,7 +142,7 @@ export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQue
   const local: Receipt[] = [], aged = new Map<string, Receipt[]>();
   for (const receipt of candidates) {
     if (isLocalComputer(receipt.computer)) { local.push(receipt); continue; }
-    if (now - Date.parse(receipt.createdAt) >= WATCH_MS) { aged.set(receipt.computer, [...aged.get(receipt.computer) ?? [], receipt]); continue; }
+    if (!watched(receipt, now)) { aged.set(receipt.computer, [...aged.get(receipt.computer) ?? [], receipt]); continue; }
     const source = remoteSource(receipt);
     if (source) sources.push(source);
   }
@@ -152,7 +152,7 @@ export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQue
       // A closed worker, or one gone after the returns loop stopped watching it, is closed on its receipt so it
       // stops being a candidate at all, unless its return is still unread: then a conductor taking over is still
       // handed it (conductor-succession.ts skips closed receipts).
-      if (seen.state === "closed" || (now - Date.parse(receipt.createdAt) >= WATCH_MS && receipt.returned?.read !== false)) await closeReceipt(receipt.id, now);
+      if (seen.state === "closed" || (!watched(receipt, now) && receipt.returned?.read !== false)) await closeReceipt(receipt.id, now);
       return;
     }
     const source = liveSource(receipt, seen, computer);

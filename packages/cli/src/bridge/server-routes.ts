@@ -1433,8 +1433,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           // `phren dispatch wait` acknowledges only the dispatch it followed,
           // never the other returns a conductor on this Hook still needs.
           if (request.headers?.["x-phren-origin"] === "peer") throw new BridgeError(403, "Peer conductor operations require the authenticated generation-scoped routes.");
-          const body = z.object({ dispatch: z.string().uuid() }).strict().parse(data);
-          result = await ctx.returns!.acknowledgeOne(body.dispatch);
+          const body = z.object({ dispatch: z.string().uuid(), at: z.string().datetime().optional() }).strict().parse(data);
+          result = await ctx.returns!.acknowledgeOne(body.dispatch, body.at);
         } else if (url.pathname === "/v1/dispatch/returns" && url.searchParams.get("peek") === "1") {
           // The unread returns, left unread: a watcher (`phren dispatch returns --watch`) beside an agent
           // conductor, which still takes them. Read here, never forwarded to a successor, which would take them.
