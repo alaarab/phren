@@ -1,4 +1,5 @@
-import { spawn } from "child_process";
+import { execFile, spawn } from "child_process";
+import { promisify } from "node:util";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
@@ -40,7 +41,45 @@ const MAX_SPILL_BYTES = 50_000_000;
 const sessionSpillLimit = () => envPositiveInt("PHREN_AGENT_SHELL_SPILL_TOTAL_BYTES", 200_000_000);
 
 // Background task tracking
-const backgroundTasks = new Map<string, { pid: number; outputFile: string; done: boolean; exitCode: number | null }>();
+interface BackgroundTask {
+  pid: number;
+  outputFile: string;
+  exited: boolean;
+  done: boolean;
+  exitCode: number | null;
+}
+const backgroundTasks = new Map<string, BackgroundTask>();
+
+function finished(task: BackgroundTask): boolean {
+  if (task.done || !task.exited) return task.done;
+  // A shell can exit before its descendants. Only ESRCH proves the group is gone.
+  if (process.platform !== "win32") {
+    try { process.kill(-task.pid, 0); return false; }
+    catch (err) { if ((err as NodeJS.ErrnoException).code !== "ESRCH") return false; }
+  }
+  task.done = true;
+  return true;
+}
+
+async function stopBackgroundTask(task: BackgroundTask): Promise<void> {
+  const windows = process.platform === "win32";
+  const deadline = Date.now() + 4_000;
+  if (windows) {
+    await promisify(execFile)("taskkill.exe", ["/PID", String(task.pid), "/T", "/F"], { timeout: 3_000, windowsHide: true });
+  }
+  for (let attempt = 0; attempt < 160 && Date.now() < deadline; attempt++) {
+    if (finished(task)) return;
+    if (!windows && (attempt === 0 || attempt === 20)) {
+      try {
+        process.kill(-task.pid, attempt === 0 ? "SIGTERM" : "SIGKILL");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ESRCH") throw err;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  if (!finished(task)) throw new Error("Timed out waiting for the process tree to exit.");
+}
 
 /**
  * Background task logs live in a private directory, not loose in os.tmpdir().
@@ -346,13 +385,18 @@ export function createShellTool(getPermissions?: () => PermissionConfig): AgentT
           detached: true,
         });
 
-        const task = { pid: child.pid!, outputFile, done: false, exitCode: null as number | null };
+        fs.closeSync(fd);
+        if (!child.pid) {
+          child.once("error", () => {}); // The spawn error is delivered asynchronously.
+          return { output: "Could not start background task.", is_error: true };
+        }
+        const task: BackgroundTask = { pid: child.pid, outputFile, exited: false, done: false, exitCode: null };
         backgroundTasks.set(taskId, task);
 
         child.on("exit", (code) => {
-          task.done = true;
+          task.exited = true;
           task.exitCode = code;
-          fs.closeSync(fd);
+          finished(task);
         });
 
         child.unref();
@@ -416,14 +460,14 @@ export const taskOutputTool: AgentTool = {
       return { output: `Task "${taskId}" not found. Available: ${available}`, is_error: true };
     }
 
-    if (block && !task.done) {
-      const start = Date.now();
-      while (!task.done && Date.now() - start < timeout) {
-        await new Promise((r) => setTimeout(r, 200));
+    if (block && !finished(task)) {
+      const deadline = Date.now() + timeout;
+      for (let elapsed = 0; elapsed < timeout && Date.now() < deadline && !finished(task); elapsed += 200) {
+        await new Promise((r) => setTimeout(r, Math.min(200, deadline - Date.now())));
       }
     }
 
-    const status = task.done ? `completed (exit ${task.exitCode})` : "running";
+    const status = finished(task) ? `completed (exit ${task.exitCode})` : "running";
     let output = "";
     try { output = fs.readFileSync(task.outputFile, "utf-8"); } catch { /* no output yet */ }
 
@@ -449,11 +493,13 @@ export const taskStopTool: AgentTool = {
     const taskId = input.task_id as string;
     const task = backgroundTasks.get(taskId);
     if (!task) return { output: `Task "${taskId}" not found.`, is_error: true };
-    if (task.done) return { output: `Task "${taskId}" already finished.` };
-
-    try { process.kill(task.pid, "SIGTERM"); } catch { /* already dead */ }
-    task.done = true;
-    task.exitCode = -1;
+    if (finished(task)) return { output: `Task "${taskId}" already finished.` };
+    try {
+      await stopBackgroundTask(task);
+      task.exitCode ??= -1;
+    } catch (err) {
+      return { output: `Could not confirm that task "${taskId}" stopped. ${err}`, is_error: true };
+    }
     return { output: `Task "${taskId}" stopped.` };
   },
 };

@@ -1,10 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { spawn } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
-import { createShellTool, killForegroundCommands, OUTPUT_HEAD_CHARS, OUTPUT_TAIL_CHARS, removeSpillFiles } from "../tools/shell.js";
+import { createShellTool, killForegroundCommands, OUTPUT_HEAD_CHARS, OUTPUT_TAIL_CHARS, removeSpillFiles, taskOutputTool, taskStopTool } from "../tools/shell.js";
 
 const posix = process.platform !== "win32";
 const shellModule = fileURLToPath(new URL("../tools/shell.ts", import.meta.url));
@@ -41,6 +41,41 @@ function agentScript(pidFile: string, how: "exit" | "signal"): string {
     }, 20);
   `;
 }
+
+describe("background task_stop", () => {
+  it("stops the child before it can write a delayed marker", async () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "phren-stop-"));
+    const command = `node -e "const fs = require('fs'); fs.writeFileSync('ready','yes'); setTimeout(() => fs.writeFileSync('marker','late'), 800)"`;
+    const start = await createShellTool().execute({ cwd, command: posix ? command + " & wait" : command, run_in_background: true });
+    const task_id = /Background task (bg-\d+)/.exec(start.output)![1];
+    try {
+      await waitFor(() => fs.existsSync(path.join(cwd, "ready")), 3_000);
+      const stop = await taskStopTool.execute({ task_id });
+      expect(stop.is_error, stop.output).toBeFalsy();
+      expect(stop.output).toContain("stopped");
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(fs.existsSync(path.join(cwd, "marker"))).toBe(false);
+      expect((await taskOutputTool.execute({ task_id })).output).toContain("completed");
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 12_000);
+
+  if (posix) it("keeps reporting a running task after a failed signal", async () => {
+    const start = await createShellTool().execute({ command: "sleep 5", run_in_background: true });
+    const task_id = /Background task (bg-\d+)/.exec(start.output)![1];
+    const kill = vi.spyOn(process, "kill").mockImplementationOnce(() => {
+      throw Object.assign(new Error("permission denied"), { code: "EPERM" });
+    });
+    try {
+      expect((await taskStopTool.execute({ task_id })).is_error).toBe(true);
+      expect((await taskOutputTool.execute({ task_id })).output).toContain("running");
+    } finally {
+      kill.mockRestore();
+      await taskStopTool.execute({ task_id });
+    }
+  }, 10_000);
+});
 
 describe.skipIf(!posix)("foreground commands end with the agent", () => {
   it("killForegroundCommands kills a running command's whole process group", async () => {

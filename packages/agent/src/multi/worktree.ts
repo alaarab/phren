@@ -1,9 +1,14 @@
-import { execSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
 
 const WORKTREE_BASE = path.join(os.homedir(), ".phren-agent", "worktrees");
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", args, { cwd, stdio: "pipe", encoding: "utf8", timeout: 30_000 }).trim();
+}
 
 export interface WorktreeInfo {
   path: string;
@@ -13,41 +18,48 @@ export interface WorktreeInfo {
 
 /** Create a git worktree for an agent. Returns the worktree path. */
 export function createWorktree(cwd: string, agentId: string): WorktreeInfo {
-  const safeName = agentId.replace(/[^a-zA-Z0-9-]/g, "-");
+  const safeName = `${agentId.replace(/[^a-zA-Z0-9-]/g, "-")}-${randomUUID()}`;
   const worktreePath = path.join(WORKTREE_BASE, safeName);
   const branch = `phren-agent/${safeName}`;
 
-  fs.mkdirSync(WORKTREE_BASE, { recursive: true });
-
-  // Create worktree with new branch
-  execSync(`git worktree add "${worktreePath}" -b "${branch}"`, { cwd, stdio: "pipe" });
+  try {
+    fs.mkdirSync(WORKTREE_BASE, { recursive: true });
+    git(cwd, "worktree", "add", "-b", branch, worktreePath);
+  } catch (err) {
+    throw new Error(`Could not create worktree ${worktreePath} (${branch}). ${err}`, { cause: err });
+  }
 
   return { path: worktreePath, branch, agentId };
 }
 
-/** Check if a worktree has uncommitted changes. */
+/** Ignored files would also be lost on removal. Treat an unknown state as dirty. */
 export function hasWorktreeChanges(worktreePath: string): boolean {
   try {
-    const status = execSync("git status --porcelain", { cwd: worktreePath, encoding: "utf-8" });
-    return status.trim().length > 0;
+    // Git can warn about unreadable directories while still exiting zero.
+    const status = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--ignored", "--ignore-submodules=none"],
+      { cwd: worktreePath, stdio: "pipe", timeout: 30_000 });
+    return !!status.error || status.status !== 0 || status.stderr.length !== 0 || status.stdout.length !== 0;
   } catch {
-    return false;
+    return true;
   }
 }
 
-/** Remove a worktree and its branch. */
+/** Remove only a clean checkout still on its original, merged branch. */
 export function removeWorktree(cwd: string, worktreePath: string, branch: string): void {
+  if (hasWorktreeChanges(worktreePath)) throw new Error("Changes found or status unavailable.");
+  if (git(worktreePath, "symbolic-ref", "HEAD") !== `refs/heads/${branch}`) throw new Error("Branch changed.");
   try {
-    execSync(`git worktree remove "${worktreePath}" --force`, { cwd, stdio: "pipe" });
-  } catch { /* already gone */ }
-  try {
-    execSync(`git branch -D "${branch}"`, { cwd, stdio: "pipe" });
-  } catch { /* branch doesn't exist */ }
+    git(cwd, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD");
+  } catch (err) {
+    throw new Error("Could not verify that the branch was merged.", { cause: err });
+  }
+  git(cwd, "worktree", "remove", worktreePath);
+  git(cwd, "branch", "-d", branch);
 }
 
 /** Clean up all stale phren-agent worktrees. */
 export function cleanupStaleWorktrees(cwd: string): void {
   try {
-    execSync("git worktree prune", { cwd, stdio: "pipe" });
+    git(cwd, "worktree", "prune");
   } catch { /* not a git repo */ }
 }

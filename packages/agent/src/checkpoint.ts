@@ -4,6 +4,8 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 
+const gitOptions = { timeout: 30_000, stdio: "pipe" } as const;
+
 export interface Checkpoint {
   ref: string;
   label: string;
@@ -19,9 +21,9 @@ export interface CheckpointStore {
 function isGitRepo(cwd: string): boolean {
   try {
     execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {
+      ...gitOptions,
       cwd,
       encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
     });
     return true;
   } catch {
@@ -31,17 +33,14 @@ function isGitRepo(cwd: string): boolean {
 
 function repoRoot(cwd: string): string {
   try {
-    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim() || cwd;
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], { ...gitOptions, cwd, encoding: "utf-8" }).trim() || cwd;
   } catch {
     return cwd;
   }
 }
 
 function repoKey(cwd: string): string {
-  let root = cwd;
-  try {
-    root = execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim() || cwd;
-  } catch { /* not a repo yet; fall back to cwd */ }
+  let root = repoRoot(cwd);
   try { root = fs.realpathSync(root); } catch { /* keep the path as given */ }
   return createHash("sha256").update(root).digest("hex").slice(0, 16);
 }
@@ -97,20 +96,21 @@ export function createCheckpoint(cwd: string, label?: string): string | null {
   };
 
   try {
-    execFileSync("git", ["read-tree", "HEAD"], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
-    execFileSync("git", ["add", "-A"], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
-    const tree = execFileSync("git", ["write-tree"], { cwd: root, env, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const options = { ...gitOptions, cwd: root, env, encoding: "utf8" } as const;
+    execFileSync("git", ["read-tree", "HEAD"], options);
+    execFileSync("git", ["add", "-A"], options);
+    const tree = execFileSync("git", ["write-tree"], options).trim();
     if (!tree) return null;
 
     const commit = execFileSync(
       "git",
       ["commit-tree", tree, "-p", "HEAD", "-m", label || "phren-checkpoint"],
-      { cwd: root, env, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+      options,
     ).trim();
     if (!commit) return null;
 
     const refName = `refs/phren-agent/checkpoints/${repoKey(root)}-${Date.now()}-${randomUUID().slice(0, 8)}`;
-    execFileSync("git", ["update-ref", refName, commit], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+    execFileSync("git", ["update-ref", refName, commit], { ...gitOptions, cwd: root });
 
     const store = loadStore(root);
     store.checkpoints.push({
@@ -135,28 +135,35 @@ export function listCheckpoints(): Checkpoint[] {
 
 /**
  * Restore the working tree to a stored checkpoint. Takes a safety checkpoint
- * of the current state first. New "commit" checkpoints restore the full tree
- * (`git checkout <ref> -- .`) and remove untracked files created since
- * (`git clean -fd`, which leaves ignored files alone). Legacy stash refs keep
- * the old checkout + stash-apply path.
+ * of the current state first. Use a private index for both kinds of restore
+ * so staged content stays intact, even when it differs from both snapshots.
  */
 export function restoreCheckpoint(cwd: string, ref: string): { ok: boolean; message: string } {
   if (!isGitRepo(cwd)) return { ok: false, message: "Not a git repository." };
   const root = repoRoot(cwd);
   const checkpoint = loadStore(root).checkpoints.find((c) => c.ref === ref || c.label === ref);
   if (!checkpoint) return { ok: false, message: `No checkpoint "${ref}".` };
+  const indexFile = path.join(os.tmpdir(), `phren-agent-index-${randomUUID()}`);
+  const env = { ...process.env, GIT_INDEX_FILE: indexFile };
+  const git = (args: string[]) => execFileSync("git", args, { ...gitOptions, cwd: root, env });
   try {
-    createCheckpoint(root, "pre-restore");
+    const safety = createCheckpoint(root, "pre-restore");
+    if (!safety) return { ok: false, message: `Could not save a safety checkpoint. Files unchanged in ${root}.` };
     if (checkpoint.kind === "commit") {
-      execFileSync("git", ["checkout", checkpoint.ref, "--", "."], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
-      execFileSync("git", ["clean", "-fd"], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+      // Only paths captured by the safety snapshot can be removed by restore.
+      git(["read-tree", safety]);
+      git(["restore", "--worktree", "--source", checkpoint.ref, "--", "."]);
     } else {
-      execFileSync("git", ["checkout", "--", "."], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
-      execFileSync("git", ["stash", "apply", checkpoint.ref], { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+      const index = execFileSync("git", ["rev-parse", "--git-path", "index"], { ...gitOptions, cwd: root, encoding: "utf8" }).trim();
+      fs.copyFileSync(path.resolve(root, index), indexFile);
+      git(["checkout", "--", "."]);
+      git(["stash", "apply", checkpoint.ref]);
     }
     return { ok: true, message: `Restored ${checkpoint.label} (${checkpoint.createdAt.slice(0, 19).replace("T", " ")}).` };
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+    return { ok: false, message: `Restore failed in ${root}. ${err instanceof Error ? err.message : String(err)}` };
+  } finally {
+    fs.rmSync(indexFile, { force: true });
   }
 }
 

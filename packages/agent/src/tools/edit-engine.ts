@@ -34,6 +34,7 @@ export function lineOfOffset(content: string, offset: number): number {
 }
 
 function occurrences(content: string, needle: string): number[] {
+  if (needle.length === 0) return [];
   const out: number[] = [];
   let at = content.indexOf(needle);
   while (at !== -1) {
@@ -216,7 +217,7 @@ function applyLF(content: string, spec: EditSpec): EditOutcome {
 
   // 2. read_file line-number prefixes pasted into old_string.
   const strippedOld = stripLinePrefixes(oldStr);
-  if (strippedOld !== null && strippedOld !== oldStr) {
+  if (strippedOld && strippedOld !== oldStr) {
     const strippedNew = stripLinePrefixes(newStr) ?? newStr;
     const retry = applyLF(content, { old_string: strippedOld, new_string: strippedNew, replace_all: all });
     if (retry.ok) return { ...retry, note: "removed read_file line-number prefixes from old_string" };

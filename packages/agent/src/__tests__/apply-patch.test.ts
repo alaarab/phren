@@ -1,9 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { applyChunks, applyPatchTool, parsePatch, PatchError } from "../tools/apply-patch.js";
 import { checkPermission } from "../permissions/checker.js";
+
+vi.mock("fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("fs")>();
+  return { ...actual, writeFileSync: vi.fn(actual.writeFileSync), renameSync: vi.fn(actual.renameSync) };
+});
 
 describe("parsePatch", () => {
   it("parses add, delete, update and move operations", () => {
@@ -103,6 +108,71 @@ describe("apply_patch tool", () => {
     expect(fs.existsSync("src/a.ts")).toBe(false);
     expect(fs.readFileSync("src/b.ts", "utf-8")).toBe("export const a = 2;\nexport const keep = true;\n");
     expect(fs.existsSync("gone.txt")).toBe(false);
+  });
+
+  it.each(["EACCES", "ENOSPC"])("keeps all original bytes when the move destination fails with %s", async (code) => {
+    fs.mkdirSync("dest");
+    fs.writeFileSync("one.txt", "one\n");
+    fs.writeFileSync("a.txt", "a\n");
+    const { writeFileSync } = await vi.importActual<typeof import("fs")>("fs");
+    vi.mocked(fs.writeFileSync).mockImplementation((file, data, options) => {
+      if (path.dirname(String(file)) === path.join(dir, "dest")) throw Object.assign(new Error(code), { code });
+      writeFileSync(file, data, options);
+    });
+    try {
+      const result = await applyPatchTool.execute({
+        patch: "*** Begin Patch\n*** Update File: one.txt\n-one\n+changed\n*** Update File: a.txt\n*** Move to: dest/b.txt\n-a\n+b\n*** End Patch",
+      });
+      expect(result.is_error).toBe(true);
+      expect(result.output).toContain(code);
+      expect(fs.readFileSync("one.txt", "utf8")).toBe("one\n");
+      expect(fs.readFileSync("a.txt", "utf8")).toBe("a\n");
+      expect(fs.readdirSync("dest")).toEqual([]);
+    } finally {
+      vi.mocked(fs.writeFileSync).mockImplementation(writeFileSync);
+    }
+  });
+
+  it("rolls back installed files, moves and deletions after a late rename fails", async () => {
+    fs.writeFileSync("one", "one\n");
+    fs.writeFileSync("two", "two\n");
+    fs.writeFileSync("three", "three\n");
+    const { renameSync } = await vi.importActual<typeof import("fs")>("fs");
+    vi.mocked(fs.renameSync).mockImplementation((from, to) => {
+      if (to === path.join(dir, "last")) throw new Error("rename failed");
+      renameSync(from, to);
+    });
+    try {
+      const result = await applyPatchTool.execute({
+        patch: "*** Begin Patch\n*** Update File: one\n-one\n+new\n*** Delete File: two\n*** Update File: three\n*** Move to: moved\n*** Add File: last\n+x\n*** End Patch",
+      });
+      expect(result.is_error).toBe(true);
+      expect(result.output).toContain("rename failed");
+      expect(fs.readdirSync(dir).sort()).toEqual(["one", "three", "two"]);
+      for (const name of ["one", "two", "three"]) expect(fs.readFileSync(name, "utf8")).toBe(name + "\n");
+    } finally {
+      vi.mocked(fs.renameSync).mockImplementation(renameSync);
+    }
+  });
+
+  it("refuses a text hunk on invalid UTF-8 but moves the same bytes intact", async () => {
+    const bytes = Buffer.from([0, 255, 233, 10, 120, 10]);
+    fs.writeFileSync("a.bin", bytes);
+    const edit = await applyPatchTool.execute({ patch: "*** Begin Patch\n*** Update File: a.bin\n-x\n+y\n*** End Patch" });
+    expect(edit.is_error).toBe(true);
+    expect(edit.output).toContain("UTF-8");
+    expect(fs.readFileSync("a.bin")).toEqual(bytes);
+    const move = await applyPatchTool.execute({ patch: "*** Begin Patch\n*** Update File: a.bin\n*** Move to: b.bin\n*** End Patch" });
+    expect(move.is_error).toBeFalsy();
+    expect(fs.existsSync("a.bin")).toBe(false);
+    expect(fs.readFileSync("b.bin")).toEqual(bytes);
+  });
+
+  it("keeps the UTF-8 BOM on a first-line replacement", async () => {
+    fs.writeFileSync("bom.txt", "\uFEFFcafé\n");
+    const result = await applyPatchTool.execute({ patch: "*** Begin Patch\n*** Update File: bom.txt\n-café\n+tea\n*** End Patch" });
+    expect(result.is_error).toBeFalsy();
+    expect(fs.readFileSync("bom.txt", "utf8")).toBe("\uFEFFtea\n");
   });
 
   it("changes nothing when a later hunk fails", async () => {

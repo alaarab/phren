@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { isUtf8 } from "node:buffer";
 import * as path from "path";
 import type { AgentTool, AgentToolResult } from "./types.js";
 import { encodeDiffPayload } from "../multi/diff-renderer.js";
@@ -26,7 +27,9 @@ function openForEdit(filePath: unknown): { ok: true; filePath: string; content: 
   }
   const stale = staleFileError(filePath);
   if (stale) return { ok: false, result: { output: stale, is_error: true } };
-  return { ok: true, filePath, content: fs.readFileSync(filePath, "utf-8") };
+  const bytes = fs.readFileSync(filePath);
+  if (!isUtf8(bytes)) return { ok: false, result: { output: `${filePath} is not valid UTF-8.`, is_error: true } };
+  return { ok: true, filePath, content: bytes.toString("utf8") };
 }
 
 function runEdits(filePath: unknown, edits: EditSpec[]): AgentToolResult {
