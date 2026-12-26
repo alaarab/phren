@@ -15,7 +15,7 @@ import { codexHome, copilotHome, homeDir } from "../home-paths.js";
 import { getProjectSourcePath } from "../project-config.js";
 import { readProjectTopics } from "../project-topics.js";
 import { storeAwareProjectPath } from "../store-routing.js";
-import { overBudget } from "./budget.js";
+import { overBudget, parseTruths } from "./budget.js";
 
 export type DreamTranscriptSource = "claude" | "codex" | "copilot" | "opencode";
 
@@ -334,8 +334,7 @@ export function projectDirsFor(phrenPath: string, project: string): string[] {
 export function readTruths(phrenPath: string, project: string): string[] {
   const file = storeAwareProjectPath(phrenPath, project, "truths.md") ?? path.join(phrenPath, project, "truths.md");
   try {
-    return fs.readFileSync(file, "utf8").split("\n").filter(line => line.startsWith("- "))
-      .map(line => line.slice(2).replace(/\s*_\(added \d{4}-\d{2}-\d{2}\)_\s*$/, "").trim()).filter(Boolean);
+    return parseTruths(fs.readFileSync(file, "utf8")).map(entry => entry.text).filter(Boolean);
   } catch { return []; }
 }
 

@@ -1,6 +1,7 @@
 import { isValidProjectName } from "../utils.js";
 import {
   addFindingToFile,
+  type AddFindingResult,
 } from "../shared/content.js";
 import {
   removeFinding as removeFindingStore,
@@ -10,6 +11,7 @@ import { MAX_FINDING_LENGTH } from "../content/validate.js";
 interface FindingResult {
   ok: boolean;
   message: string;
+  status?: AddFindingResult["status"];
   data?: unknown;
 }
 
@@ -50,7 +52,7 @@ export function addFinding(
   if (!result.ok) {
     return { ok: false, message: result.error };
   }
-  return { ok: true, message: result.data.message, data: { project, finding: taggedFinding } };
+  return { ok: true, status: result.data.status, message: result.data.message, data: { project, finding: taggedFinding } };
 }
 
 

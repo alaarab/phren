@@ -13,6 +13,7 @@ import {
   budgetsPatchError,
 } from "../shared/governance.js";
 import { updateProjectConfigOverrides } from "../project-config.js";
+import { isValidRetentionDays, RETENTION_DAYS_ERROR } from "../governance/policy-constants.js";
 import { isValidProjectName } from "../utils.js";
 import { parseProjectArg, warnIfUnregistered } from "./config-shared.js";
 
@@ -222,6 +223,10 @@ function policyPatch(args: string[], scope: "global" | "project", base: Retentio
       continue;
     }
     const num = Number(v);
+    if (k === "retentionDays" && !isValidRetentionDays(num)) {
+      console.error(`No settings changed. ${RETENTION_DAYS_ERROR}`);
+      process.exit(1);
+    }
     const value = Number.isNaN(num) ? v : num;
     if (group === "decay" && field) {
       patch.decay = { ...(base.decay ?? {}), ...(patch.decay as Record<string, unknown> | undefined), [field]: value };
@@ -290,8 +295,7 @@ export async function handleRetentionPolicy(args: string[]) {
     const result = updateRetentionPolicy(phrenPath, policyPatch(filteredArgs.slice(1), "global"));
     if (!result.ok) {
       console.error(result.error);
-      if (result.code === "PERMISSION_DENIED") process.exit(1);
-      return;
+      process.exit(1);
     }
     console.log(JSON.stringify(result.data, null, 2));
     return;

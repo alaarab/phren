@@ -4,7 +4,33 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir, grantAdmin } from "../test-helpers.js";
-import { appendFindingJournal, compactFindingJournals } from "../finding/journal.js";
+import { appendFindingJournal, appendTeamJournal, compactFindingJournals } from "../finding/journal.js";
+
+vi.mock("fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("fs")>();
+  return { ...real, existsSync: vi.fn(real.existsSync), appendFileSync: vi.fn(real.appendFileSync) };
+});
+
+// The parent pauses inside a synchronous file operation. Let the competitor
+// finish or report contention before the parent resumes and releases its lock.
+function compete(root: string, action: "append" | "compact") {
+  const journal = new URL("../finding/journal.ts", import.meta.url).href;
+  const child = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { appendTeamJournal, compactFindingJournals } from ${JSON.stringify(journal)};
+    const [root, action] = process.argv.slice(1);
+    const result = action === "append"
+      ? appendTeamJournal(root, "demo", "Rotate backups weekly", "tester")
+      : compactFindingJournals(root, "demo");
+    console.log(JSON.stringify(result));
+  `, root, action], {
+    env: { ...process.env, PHREN_FILE_LOCK_MAX_WAIT_MS: "100", PHREN_FILE_LOCK_POLL_MS: "10" },
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  if (child.error) throw child.error;
+  if (child.status !== 0) throw new Error(child.stderr);
+  return JSON.parse(child.stdout.trim());
+}
 
 describe("finding journal", () => {
   let tmp: { path: string; cleanup: () => void };
@@ -17,8 +43,57 @@ describe("finding journal", () => {
   });
 
   afterEach(() => {
+    vi.mocked(fs.existsSync).mockReset();
+    vi.mocked(fs.appendFileSync).mockReset();
     tmp.cleanup();
   });
+
+  it("serializes the first two writes to the same daily team journal", async () => {
+    const real = await vi.importActual<typeof import("fs")>("fs");
+    let second: ReturnType<typeof appendTeamJournal> | undefined;
+    vi.mocked(fs.existsSync).mockImplementation((file) => {
+      const exists = real.existsSync(file);
+      if (!exists && String(file).endsWith("-tester.md")) second = compete(tmp.path, "append");
+      return exists;
+    });
+    const first = appendTeamJournal(tmp.path, "demo", "Refresh staging certificates", "tester");
+    if (!first.ok) throw new Error(first.error);
+    if (!second) throw new Error("Second writer did not run");
+    if (!second.ok) {
+      expect(second.error).toContain("could not acquire lock");
+      second = compete(tmp.path, "append");
+    }
+    expect(second).toMatchObject({ ok: true, data: first.data });
+    const content = fs.readFileSync(path.join(tmp.path, "demo", "journal", first.data), "utf8");
+    expect(content.match(/^## /gm)).toHaveLength(1);
+    expect(content.match(/Refresh staging certificates/g)).toHaveLength(1);
+    expect(content.match(/Rotate backups weekly/g)).toHaveLength(1);
+  }, 35000);
+
+  it("defers a claim while another process has the journal open for append", () => {
+    const opts = { sessionId: "shared" };
+    const seed = appendFindingJournal(tmp.path, "demo", "Refresh staging certificates", opts);
+    if (!seed.ok) throw new Error(seed.error);
+    let during: ReturnType<typeof compactFindingJournals> | undefined;
+    vi.mocked(fs.appendFileSync).mockImplementationOnce((file, data) => {
+      expect(file).toBe(seed.data);
+      const fd = fs.openSync(seed.data, "a");
+      try {
+        during = compete(tmp.path, "compact");
+        fs.writeFileSync(fd, data);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+    const appended = appendFindingJournal(tmp.path, "demo", "Rotate backups weekly", opts);
+    if (!appended.ok) throw new Error(appended.error);
+    expect(during).toMatchObject({ filesProcessed: 0 });
+    expect(compactFindingJournals(tmp.path, "demo")).toMatchObject({ entriesProcessed: 2, added: 2 });
+    expect(compactFindingJournals(tmp.path, "demo").filesProcessed).toBe(0);
+    const content = fs.readFileSync(path.join(tmp.path, "demo", "FINDINGS.md"), "utf8");
+    expect(content.match(/Refresh staging certificates/g)).toHaveLength(1);
+    expect(content.match(/Rotate backups weekly/g)).toHaveLength(1);
+  }, 20000);
 
   it("appends accepted findings to per-session journal files", () => {
     const result = appendFindingJournal(tmp.path, "demo", "[pattern] Retry Redis connections after socket reset", {

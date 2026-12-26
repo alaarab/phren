@@ -247,12 +247,34 @@ describe("applyChangeset (apply mode)", () => {
     expect(activeTexts()).toContain("Always use UTC");
   });
 
-  it("demote_truth keeps the truth when only an opposite finding resembles it", async () => {
+  it.each([
+    ["a first-line-only proposal", "- Allow deployments\n  only after owner approval _(added 2025-01-01)_\n"],
+    ["an ambiguous boundary", "- Allow deployments\nonly after owner approval\n"],
+    ["duplicate entries", "- Allow deployments _(added 2025-01-01)_\n- Allow deployments _(added 2025-02-01)_\n"],
+  ])("demote_truth refuses %s before saving a finding", async (_, content) => {
+    fs.writeFileSync(truthsFile(), content);
+    const before = fs.readFileSync(findingsFile(), "utf8");
+    const [outcome] = await apply([{ op: "demote_truth", truth: "Allow deployments", reason: "rarely relevant" }]);
+    expect(outcome.status).toBe("failed");
+    expect(fs.readFileSync(truthsFile(), "utf8")).toBe(content);
+    expect(fs.readFileSync(findingsFile(), "utf8")).toBe(before);
+  });
+
+  it("demote_truth keeps the truth when a finding only resembles it", async () => {
+    fs.appendFileSync(truthsFile(), "- Enable Redis caching after approval _(added 2026-01-01)_\n");
+    fs.appendFileSync(findingsFile(), "\n- Enable Redis caching <!-- fid:eeee5555 -->\n");
+    const [outcome] = await apply([{ op: "demote_truth", truth: "Enable Redis caching after approval", reason: "rarely relevant" }]);
+    expect(outcome.status).toBe("failed");
+    expect(fs.readFileSync(truthsFile(), "utf8")).toContain("Enable Redis caching after approval");
+  });
+
+  it("demote_truth saves the truth's own words beside an opposite finding", async () => {
     fs.appendFileSync(truthsFile(), "- Do not enable Redis caching _(added 2026-01-01)_\n");
     fs.appendFileSync(findingsFile(), "\n- Enable Redis caching <!-- fid:eeee5555 -->\n");
     const [outcome] = await apply([{ op: "demote_truth", truth: "Do not enable Redis caching", reason: "rarely relevant" }]);
-    expect(outcome.status).toBe("failed");
-    expect(fs.readFileSync(truthsFile(), "utf8")).toContain("Do not enable Redis caching");
+    expect(outcome.status).toBe("applied");
+    expect(activeTexts()).toEqual(expect.arrayContaining(["Do not enable Redis caching", "Enable Redis caching"]));
+    expect(fs.readFileSync(truthsFile(), "utf8")).not.toContain("Do not enable Redis caching");
   });
 
   it("write_page writes the page", async () => {
@@ -352,6 +374,40 @@ describe("dream", () => {
     const again = await run({ now: new Date(NOW.getTime() + 60_000) });
     expect(again.status).toBe("empty");
     expect(calls).toHaveLength(1);
+  });
+
+  it("reports a conflict only for the finding edited while the dream runner was working", async () => {
+    const result = await run({ force: true, runner: async () => {
+      fs.writeFileSync(findingsFile(), fs.readFileSync(findingsFile(), "utf8").replace("Builds use npm", "Builds use yarn"));
+      return { ok: true, output: JSON.stringify({ changes: [
+        { op: "edit", findingId: "aaaa1111", newText: "Builds use pnpm", evidence: EVIDENCE },
+        { op: "edit", findingId: "dddd4444", newText: "The cache lives in the project directory", evidence: EVIDENCE },
+      ] }) };
+    } });
+    expect(result.outcomes[0]).toMatchObject({ status: "failed", detail: expect.stringMatching(/changed/) });
+    expect(result.outcomes[1].status).toBe("applied");
+    expect(result.counts).toMatchObject({ applied: 1, failed: 1 });
+    expect(finding("aaaa1111")?.text).toBe("Builds use yarn");
+    expect(finding("dddd4444")?.text).toBe("The cache lives in the project directory");
+    expect(JSON.parse(fs.readFileSync(result.record!, "utf8")).outcomes).toEqual(result.outcomes);
+  });
+
+  it("offers and demotes a complete multiline truth without changing adjacent entries", async () => {
+    const before = "## Truths\r\n\r\n- Always use UTC _(added 2026-10-01)_\r\n";
+    const after = "\r\n- Retain audit logs _(added 2026-10-02)_";
+    fs.writeFileSync(truthsFile(), before + "- Allow deployments\r\n  only after owner approval _(added 2025-01-01)_\r\n" + after);
+    const truth = "Allow deployments only after owner approval";
+    let prompt = "";
+    const result = await run({ force: true, mode: "apply", config: { injectBudgetKB: 0.01 }, runner: async request => {
+      prompt = request.prompt;
+      return { ok: true, output: JSON.stringify({ changes: [{ op: "demote_truth", truth, reason: "rarely relevant" }] }) };
+    } });
+    expect(prompt).toContain(`- ${truth}\n`);
+    expect(prompt).toContain(JSON.stringify(truth));
+    expect(result.outcomes[0].status).toBe("applied");
+    expect(activeTexts()).toContain(truth);
+    expect(activeTexts()).not.toContain("Allow deployments");
+    expect(fs.readFileSync(truthsFile(), "utf8")).toBe(before + after);
   });
 
   it("dry run returns the changeset and writes nothing", async () => {

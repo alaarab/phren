@@ -3,7 +3,9 @@ import * as fs from "fs";
 import * as path from "path";
 import { spawn } from "child_process";
 import { makeTempDir, initTestPhrenRoot } from "../test-helpers.js";
+import { parseFindingsContent } from "../data/access.js";
 import {
+  consolidateProjectFindings,
   getRetentionPolicy,
   updateRetentionPolicy,
   getWorkflowPolicy,
@@ -40,6 +42,79 @@ afterEach(() => {
 });
 
 // ── Retention Policy ───────────────────────────────────────────────────────
+
+describe("retention safeguards", () => {
+  it("requires an explicit repair and keeps unrelated settings on disk", () => {
+    writeGovJson(phrenPath, "retention-policy.json", { ttlDays: 90, retentionDays: -1 });
+    const file = path.join(phrenPath, ".config", "retention-policy.json");
+    const before = fs.readFileSync(file, "utf8");
+    expect(validateGovernanceJson(file, "retention-policy")).toBe(false);
+    expect(updateRetentionPolicy(phrenPath, { ttlDays: 45 }).ok).toBe(false);
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+    expect(updateRetentionPolicy(phrenPath, { retentionDays: 365 }).ok).toBe(true);
+    expect(getRetentionPolicy(phrenPath)).toMatchObject({ ttlDays: 90, retentionDays: 365 });
+  });
+
+  it("refuses an invalid project override at the shared writer", async () => {
+    const { updateProjectConfigOverrides } = await import("../project-config.js");
+    expect(() => updateProjectConfigOverrides(phrenPath, "demo", () => ({
+      retentionPolicy: { retentionDays: -1 },
+    }))).toThrow(/retentionDays.*30.*3650/);
+    expect(fs.existsSync(path.join(phrenPath, "demo", "phren.project.yaml"))).toBe(false);
+  });
+
+  it("rejects invalid patches and accepts both ends of the range", () => {
+    expect(updateRetentionPolicy(phrenPath, { retentionDays: 30 }).ok).toBe(true);
+    for (const retentionDays of [-1, 29, 30.5, 3651, Infinity, NaN]) {
+      expect(updateRetentionPolicy(phrenPath, { retentionDays }).ok).toBe(false);
+      expect(getRetentionPolicy(phrenPath).retentionDays).toBe(30);
+    }
+    expect(updateRetentionPolicy(phrenPath, { retentionDays: 3650 }).ok).toBe(true);
+  });
+
+  it.each(["global", "project", "profile"])("stops before pruning any project with invalid %s retention", (scope) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const content = [
+      "# Findings", "", `## ${today}`, "", "- Check the deployment order <!-- fid:aaaa1111 -->",
+      `  <!-- phren:cite {"created_at":"${today}T00:00:00.000Z"} -->`,
+      "", "## 2000-01-01", "", "- Keep the original migration history", "",
+    ].join("\n");
+    const files = ["alpha", "beta"].map((name) => {
+      const dir = path.join(phrenPath, name);
+      fs.mkdirSync(dir);
+      const file = path.join(dir, "FINDINGS.md");
+      fs.writeFileSync(file, content);
+      return file;
+    });
+    fs.mkdirSync(path.join(phrenPath, "profiles"));
+    fs.writeFileSync(path.join(phrenPath, "profiles", "default.yaml"),
+      "projects: [alpha, beta]\n" + (scope === "profile" ? "defaults:\n  retentionPolicy:\n    retentionDays: 3651\n" : ""));
+    if (scope === "global") writeGovJson(phrenPath, "retention-policy.json", { retentionDays: -1 });
+    if (scope === "project") fs.writeFileSync(path.join(phrenPath, "beta", "phren.project.yaml"),
+      "config:\n  retentionPolicy:\n    retentionDays: -1\n");
+
+    const result = pruneDeadMemories(phrenPath);
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/retentionDays.*30.*3650/) });
+    for (const file of files) expect(fs.readFileSync(file, "utf8")).toBe(content);
+  });
+});
+
+it("keeps heading findings, dated bullets and the previous backup across two consolidations", () => {
+  const file = path.join(phrenPath, "demo", "FINDINGS.md");
+  fs.mkdirSync(path.dirname(file));
+  const content = "# Findings\n\n## pattern\n### Safe retries\nUse exponential backoff.\n\n## 2025-01-01\n\n- Cap retries at five\n";
+  fs.writeFileSync(file, content);
+  fs.writeFileSync(file + ".bak", "Earlier findings");
+  const before = parseFindingsContent(content);
+  expect(before).toHaveLength(2);
+  for (let pass = 0; pass < 2; pass++) {
+    expect(consolidateProjectFindings(phrenPath, "demo").ok).toBe(false);
+    const after = fs.readFileSync(file, "utf8");
+    expect(parseFindingsContent(after)).toEqual(before);
+    expect(after).toBe(content);
+    expect(fs.readFileSync(file + ".bak", "utf8")).toBe("Earlier findings");
+  }
+});
 
 describe("getRetentionPolicy", () => {
   it("returns defaults when no file exists", () => {

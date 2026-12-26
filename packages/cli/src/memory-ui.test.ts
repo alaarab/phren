@@ -212,6 +212,21 @@ describe("web-ui server", () => {
     expect(Array.isArray(parsed.indexPolicy.includeGlobs)).toBe(true);
   });
 
+  it.each(["true", "false"])("rejects invalid retention days with globalUpdate=%s", async (globalUpdate) => {
+    const policyFile = path.join(tmpRoot, ".config", "retention-policy.json");
+    const read = () => fs.existsSync(policyFile) && fs.readFileSync(policyFile, "utf8");
+    const before = read();
+    for (const value of ["29", "3651", "30.5", "30days"]) {
+      const res = await postForm(port, "/api/settings/project-overrides", {
+        globalUpdate, project: "demo", field: "retentionDays", value,
+      });
+      expect(res.status).toBe(400);
+      expect(res.body).toMatch(/retentionDays.*30.*3650/);
+    }
+    expect(read()).toBe(before);
+    expect(fs.existsSync(path.join(tmpRoot, "demo", "phren.project.yaml"))).toBe(false);
+  });
+
   it("updates the index policy via POST /api/settings/index-policy", async () => {
     const res = await postForm(port, "/api/settings/index-policy", {
       includeGlobs: "**/*.md, docs/**/*.md",

@@ -158,7 +158,7 @@ Both verbs write to the audit log (`review_approve` / `review_reject`, with the 
 ### TTL and retention policy
 
 - `ttlDays=120` flags untyped active findings older than 120 days for review and keeps them out of prompts. The prompt hook uses 365 days for untyped findings in topic archives. Tagged findings use their type's limit (`[bug]` and `[context]` 30 days, `[workaround]` 60, `[pattern]` and `[pitfall]` 365, `[decision]` with no limit).
-- `retentionDays=365`: findings are retained for 365 days before eligible for permanent deletion
+- `retentionDays=365`: findings are retained for 365 days before eligible for permanent deletion (30 to 3650 whole days; pruning stops at any other stored value)
 
 Configure via `phren config policy`.
 

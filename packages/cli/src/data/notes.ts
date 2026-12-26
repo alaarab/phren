@@ -200,7 +200,7 @@ function mutateNote(
   if (!found.ok) return forwardErr(found);
   return withSafeLock(found.data.path, () => {
     const notes = parseDailyFile(found.data.path, project, found.data.date);
-    const current = resolveNote(notes, found.data.stableId);
+    const current = resolveNote(notes, found.data.id);
     if (!current.ok) return forwardErr(current);
     const updated = mutate(current.data);
     const next = updated

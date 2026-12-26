@@ -7,7 +7,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { assertFindingVersions, readFindingVersions } from "../finding/versions.js";
 import { sanitizeDream } from "./privacy.js";
-import { isCitationLine, normalizeFindingText, stripComments, withoutTypeTag } from "../content/metadata.js";
+import { isCitationLine, normalizeFindingText, singleLineFinding, stripComments, withoutTypeTag } from "../content/metadata.js";
+import { parseTruthEntries, withoutTruthEntries } from "../content/truths.js";
 import { addFindingToFile, upsertCanonical } from "../content/learning.js";
 import type { FindingProvenance } from "../content/citation.js";
 import { applyFindingTypePrefix } from "../core/finding.js";
@@ -41,7 +42,6 @@ export interface ApplyOptions {
 }
 
 export const PAGE_PATH = /^reference\/pages\/([a-z0-9][a-z0-9-]{0,63})\.md$/;
-const TRUTH_DATE = /\s*_\(added \d{4}-\d{2}-\d{2}\)_\s*$/;
 
 const fidRef = (id: string) => `fid:${id.replace(/^fid:/, "")}`;
 const errorText = (err: unknown) => err instanceof Error ? err.message : String(err);
@@ -249,10 +249,11 @@ async function applyOne(phrenPath: string, project: string, change: DreamChange,
       const file = truthsPath(phrenPath, project);
       if (!fs.existsSync(file)) return fail("no such truth");
       const before = fs.readFileSync(file, "utf8");
-      const lines = before.split("\n");
-      const index = lines.findIndex(line => line.startsWith("- ") && line.slice(2).replace(TRUTH_DATE, "").trim() === change.truth);
-      if (index < 0) return fail("no such truth");
-      const added = addText(phrenPath, project, change.truth, options.model);
+      const text = singleLineFinding(change.truth);
+      const matches = parseTruthEntries(before).filter(entry => singleLineFinding(entry.text) === text);
+      if (!matches.length) return fail("No matching truth. Check truths.md and rerun the dream.");
+      if (matches.length > 1 || matches[0].ambiguous) return fail("Truth is ambiguous. Review the entry in truths.md.");
+      const added = addText(phrenPath, project, text, options.model);
       if (!added.ok) return fail(`truth kept: ${added.detail}`);
       // Near-duplicate matching ignores words like "not": only the truth's own words may take its place.
       const own = withoutTypeTag(normalizeFindingText(change.truth));
@@ -261,8 +262,7 @@ async function applyOne(phrenPath: string, project: string, change: DreamChange,
       }
       return withFileLock(file, () => {
         if (fs.readFileSync(file, "utf8") !== before) return fail("truth changed while saving finding; kept truth");
-        lines.splice(index, 1);
-        writeAtomic(file, lines.join("\n"));
+        writeAtomic(file, withoutTruthEntries(before, matches));
         return ok("demoted to a finding");
       });
     }
@@ -319,9 +319,15 @@ export async function applyChangeset(phrenPath: string, changeset: DreamChangese
   for (const [index, change] of changeset.changes.entries()) {
     let result: { status: DreamOutcomeStatus; detail: string };
     try {
-      result = options.mode === "propose"
-        ? proposeOne(phrenPath, changeset.project, changeset.runId, index, change)
-        : await applyOne(phrenPath, changeset.project, change, changeset.changes, options);
+      if (options.mode === "propose") {
+        result = proposeOne(phrenPath, changeset.project, changeset.runId, index, change);
+      } else {
+        // Check only this change's targets under the writer's lock. Other findings may have changed.
+        const versions = options.expectedFindings;
+        const ids = targetIds(change).map(id => id.replace(/^fid:/, ""));
+        const expectedFindings = versions && Object.fromEntries(ids.map(fid => [fid, versions[fid]]));
+        result = await applyOne(phrenPath, changeset.project, change, changeset.changes, { ...options, expectedFindings });
+      }
     } catch (err: unknown) {
       result = { status: "failed", detail: errorText(err) };
     }

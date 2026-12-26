@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { tryFileLock } from "../governance/locks.js";
 import { runtimeDir } from "../phren-paths.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { STALE_GIT_STATE_MS, STALE_INDEX_LOCK_MS, cleanupStore } from "./store-cleanup.js";
@@ -121,6 +122,16 @@ describe("cleanupStore", () => {
     expect(done.some((line) => line.includes("removed a Git index lock"))).toBe(!remains);
   });
 
+  it("defers abandoned merge cleanup while a writer owns a conflicted file", async () => {
+    const root = conflicted();
+    const release = tryFileLock(path.join(root, "file.txt"))!;
+    try {
+      const done = await cleanupStore(root, run, { now: Date.now() + STALE_GIT_STATE_MS + 60_000 });
+      expect(done.some((line) => line.includes("aborted a merge"))).toBe(false);
+      expect(fs.existsSync(path.join(root, ".git", "MERGE_HEAD"))).toBe(true);
+    } finally { release(); }
+  });
+
   it("aborts a merge whose marker and index are both abandoned", async () => {
     const now = Date.now();
     const root = conflicted();
@@ -203,6 +214,7 @@ describe("cleanupStore", () => {
     expect(conflict).toContain("main");
     expect(fs.readFileSync(path.join(root, "clean.md"), "utf8").replace(/\r\n/g, "\n")).toBe("session edit\n");
     expect(done.some((line) => line.includes("finished a merge") && line.includes("keeping local edits"))).toBe(true);
+    expect(git(root, "ls-files")).not.toMatch(/\.lock$/m);
   });
 
   it("deletes only backup refs past the keep window", async () => {

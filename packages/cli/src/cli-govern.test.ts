@@ -269,8 +269,8 @@ describe("maintenance of attached stores", () => {
     const { primary, attached } = makeStorePair();
     writeFile(path.join(primary, ".config", "maintenance-writer.json"), JSON.stringify({ computer: "other-computer", renewedAt: new Date().toISOString() }));
     writeFile(path.join(primary, ".config", "retention-policy.json"), JSON.stringify({ retentionDays: 3650 }));
-    writeFile(path.join(attached, ".config", "retention-policy.json"), JSON.stringify({ retentionDays: 5 }));
-    const old = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10);
+    writeFile(path.join(attached, ".config", "retention-policy.json"), JSON.stringify({ retentionDays: 30 }));
+    const old = new Date(Date.now() - 31 * 86_400_000).toISOString().slice(0, 10);
     const today = new Date().toISOString().slice(0, 10);
     makeProject(attached, "proj", {
       "FINDINGS.md": `# Findings\n\n## ${old}\n\n- Old deployment advice that retention should delete\n\n## ${today}\n\n- Keep database migrations ahead of the worker rollout\n- Keep database migrations ahead of the worker rollout\n`,

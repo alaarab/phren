@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { grantAdmin, makeTempDir } from "./test-helpers.js";
 import { addNote, editNote, getNote, listNotes, removeNote } from "./data/notes.js";
 import { editFinding, readFindings } from "./data/access.js";
 import { promoteNote } from "./core/note.js";
+import { PhrenError } from "./shared.js";
+import * as dataUtils from "./shared/data-utils.js";
 import { buildIndex, queryRows } from "./shared/index.js";
 import { buildGraph } from "./ui/data.js";
 
@@ -59,6 +61,64 @@ describe("daily notes", () => {
     expect(addNote(phrenPath, "sample", "   ").ok).toBe(false);
     expect(addNote(phrenPath, "sample", "hello", { date: "2026-02-31" }).ok).toBe(false);
     expect(addNote(phrenPath, "sample", "token sk-proj-abcdefghijklmnopqrstuvwxyz1234567890").ok).toBe(false);
+  });
+
+  it("keeps a referencing note when the selected id disappears before locking", () => {
+    const dir = path.join(phrenPath, "sample", "notes");
+    fs.mkdirSync(dir);
+    const file = path.join(dir, "2026-07-20.md");
+    const remaining = "## 12:00:00 <!-- nid:bbbb2222 -->\n\nReplaces nid:deadbeef\n";
+    fs.writeFileSync(file, "## 11:00:00 <!-- nid:deadbeef -->\n\nOriginal\n\n" + remaining);
+    const lock = dataUtils.withSafeLock;
+    const spy = vi.spyOn(dataUtils, "withSafeLock").mockImplementationOnce((target, op) => {
+      expect(target).toBe(file);
+      fs.writeFileSync(file, remaining);
+      return lock(target, op);
+    });
+    try {
+      expect(removeNote(phrenPath, "sample", "nid:deadbeef")).toMatchObject({ ok: false, code: PhrenError.NOT_FOUND });
+      expect(fs.readFileSync(file, "utf8")).toBe(remaining);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("saves a negated instruction before marking the note promoted", () => {
+    const file = path.join(phrenPath, "sample", "FINDINGS.md");
+    fs.writeFileSync(file, "- Enable production caching <!-- fid:aaaa1111 -->\n");
+    const added = addNote(phrenPath, "sample", "Do not enable production caching");
+    if (!added.ok) throw new Error(added.error);
+    expect(promoteNote(phrenPath, "sample", added.data.id).ok).toBe(true);
+    const findings = readFindings(phrenPath, "sample");
+    if (!findings.ok) throw new Error(findings.error);
+    expect(findings.data.map((item) => item.text)).toEqual(expect.arrayContaining([
+      "Enable production caching", expect.stringContaining("Do not enable production caching"),
+    ]));
+    expect(getNote(phrenPath, "sample", added.data.id)).toMatchObject({ data: { promoted: true } });
+  });
+
+  it("leaves a fuzzy match open for retry until the same active wording exists", () => {
+    const file = path.join(phrenPath, "sample", "FINDINGS.md");
+    fs.writeFileSync(file, "- Enable production caching\n");
+    const text = "Enable production caching after approval";
+    const added = addNote(phrenPath, "sample", text);
+    if (!added.ok) throw new Error(added.error);
+    expect(promoteNote(phrenPath, "sample", added.data.id).ok).toBe(false);
+    expect(getNote(phrenPath, "sample", added.data.id)).toMatchObject({ data: { promoted: false } });
+    fs.writeFileSync(file, `- [pattern] ${text} <!-- fid:bbbb2222 -->\n`);
+    expect(promoteNote(phrenPath, "sample", added.data.id).ok).toBe(true);
+    expect(getNote(phrenPath, "sample", added.data.id)).toMatchObject({ data: { promoted: true } });
+    expect(fs.readFileSync(file, "utf8")).toBe(`- [pattern] ${text} <!-- fid:bbbb2222 -->\n`);
+  });
+
+  it("does not mark a note promoted when only an archived copy matches", () => {
+    const text = "Enable production caching after approval";
+    const file = path.join(phrenPath, "sample", "FINDINGS.md");
+    fs.writeFileSync(file, `- Enable production caching\n<!-- phren:archive:start -->\n- ${text}\n<!-- phren:archive:end -->\n`);
+    const added = addNote(phrenPath, "sample", text);
+    if (!added.ok) throw new Error(added.error);
+    expect(promoteNote(phrenPath, "sample", added.data.id).ok).toBe(false);
+    expect(getNote(phrenPath, "sample", added.data.id)).toMatchObject({ data: { promoted: false } });
   });
 
   it("promotes a note to a finding without removing the source note", () => {

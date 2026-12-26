@@ -1,5 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
+import { tryFileLock } from "../governance/locks.js";
 import { getRuntimeHealth, updateRuntimeHealth } from "../governance/policy.js";
 import { storeCommitMessage } from "../machine-identity.js";
 import { debugLog } from "../shared.js";
@@ -134,6 +135,63 @@ async function abortMerge(cwd: string, git: RunStoreGit): Promise<boolean> {
   return reset.ok && inProgressGitOperation(cwd) !== "merge";
 }
 
+/** Our lock kept Git from removing the folder of a deleted file. Empty, it would pass for a project. */
+function removeEmptyFolders(cwd: string, file: string): void {
+  if (fs.existsSync(path.join(cwd, file))) return;
+  for (let folder = path.dirname(file); folder !== "."; folder = path.dirname(folder)) {
+    try { fs.rmdirSync(path.join(cwd, folder)); } catch { return; }
+  }
+}
+
+/**
+ * The store Git lock serializes syncs, but a content writer takes only its
+ * file's lock. Take the affected locks before Git checks or changes the
+ * worktree, through resolution and any abort. Never wait for a writer while
+ * holding another lock. For abandoned merges the index already lists the
+ * paths Git may restore. Disable rename detection to cover both names.
+ */
+export async function lockMergeFiles(cwd: string, git: RunStoreGit, target?: string) {
+  const changes = await git(cwd, ["diff", "--no-renames", "--name-status", "-z",
+    ...(target ? ["HEAD", target] : ["--cached", "HEAD"]), "--"]);
+  if (!changes.ok) throw new Error("Cannot list the files Git may change. Retry sync.");
+  // With renames off, each status is followed by exactly one literal path.
+  const files = changes.output.split("\0").filter((_, i) => i % 2 === 1).sort();
+  const releases: (() => void)[] = [];
+  const release = () => {
+    for (const unlock of releases.reverse()) unlock();
+    for (const file of files) removeEmptyFolders(cwd, file);
+  };
+  try {
+    for (const file of files) {
+      // Incoming paths may not exist here yet. Never create their locks
+      // through a symlink or let stale-lock cleanup remove unrelated data.
+      let parent = cwd;
+      for (const part of file.split("/").slice(0, -1)) {
+        parent = path.join(parent, part);
+        if (fs.lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          throw new Error(`Cannot lock ${file} through a symlink. Check the store and retry.`);
+        }
+      }
+      const fullPath = path.join(cwd, file);
+      const lock = fullPath + ".lock";
+      const stat = fs.lstatSync(lock, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.size > 128 || !/^\d+\n\d+/.test(fs.readFileSync(lock, "utf8")))) {
+        throw new Error(`Cannot use ${file}.lock as a lock. Check the file and retry.`);
+      }
+      const unlock = tryFileLock(fullPath);
+      if (!unlock) {
+        release();
+        return undefined;
+      }
+      releases.push(unlock);
+    }
+    return release;
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+
 /**
  * Fetch and integrate a store's configured upstream without rebasing local
  * commits. Known store files are resolved by conflict-resolve.ts. A conflict
@@ -199,9 +257,20 @@ export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions
     }
     backupRef = ref;
   }
+  let release;
+  try { release = await lockMergeFiles(cwd, git, target.output); }
+  catch (err) { return { status: "error", detail: errorMessage(err), committedLocalWrites }; }
+  if (!release) return { status: "busy", detail: "A store file is being written. Retry sync.", committedLocalWrites };
+  try {
+    return await integrateStore(cwd, git, target.output, committedLocalWrites, backupRef);
+  } finally { release(); }
+}
+
+async function integrateStore(cwd: string, git: RunStoreGit, target: string, committedLocalWrites: boolean, backupRef?: string): Promise<StoreMergeResult> {
+  const canFastForward = !backupRef;
   const merged = await git(cwd, canFastForward
-    ? ["merge", "--ff-only", target.output]
-    : ["-c", "commit.gpgsign=false", "merge", "--no-edit", target.output]);
+    ? ["merge", "--ff-only", target]
+    : ["-c", "commit.gpgsign=false", "merge", "--no-edit", target]);
   if (merged.ok) {
     recordMergeConflicts(cwd);
     return {
@@ -221,7 +290,12 @@ export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions
     };
   }
   let mergeError = merged.error;
-  if (initialConflicts.length > 0 && resolveStoreConflicts(cwd).unresolved.length === 0) {
+  let resolved = false;
+  if (initialConflicts.length > 0) {
+    try { resolved = resolveStoreConflicts(cwd).unresolved.length === 0; }
+    catch (err) { mergeError = errorMessage(err); }
+  }
+  if (resolved) {
     const commit = await git(cwd, ["-c", "commit.gpgsign=false", "commit", "--no-edit"]);
     if (commit.ok) {
       recordMergeConflicts(cwd);

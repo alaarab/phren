@@ -50,6 +50,7 @@ import {
   writeProjectTopics,
 } from "../project-topics.js";
 import { getWorkflowPolicy, updateWorkflowPolicy, updateRetentionPolicy, mergeConfig, getRetentionPolicy, getProjectConfigOverrides, getIndexPolicy, updateIndexPolicy } from "../governance/policy.js";
+import { isValidRetentionDays, RETENTION_DAYS_ERROR } from "../governance/policy-constants.js";
 import { listProfiles, setMachineProfile, getDefaultMachineAlias } from "../profile-store.js";
 import { setAccessRoles, ACCESS_ROLE_KEYS, permissionDeniedError, type AccessRolePatch } from "../governance/rbac.js";
 import { readProjectConfig, updateProjectConfigOverrides } from "../project-config.js";
@@ -1045,6 +1046,9 @@ function handlePostSettingsProjectOverrides(req: Req, res: Res, url: string, ctx
     const clearField = String(parsed.clear || "") === "true";
     const NUMERIC_RETENTION_FIELDS = ["ttlDays", "retentionDays", "autoAcceptThreshold", "minInjectConfidence"];
     const NUMERIC_WORKFLOW_FIELDS = ["lowConfidenceThreshold"];
+    if (field === "retentionDays" && !clearField && !isValidRetentionDays(Number(value))) {
+      return jsonErr(res, RETENTION_DAYS_ERROR, 400);
+    }
 
     // Handle global retention/workflow policy updates
     if (globalUpdate) {
@@ -1052,7 +1056,7 @@ function handlePostSettingsProjectOverrides(req: Req, res: Res, url: string, ctx
         if (NUMERIC_RETENTION_FIELDS.includes(field)) {
           let updateData: Record<string, unknown> = {};
           if (!clearField) {
-            const num = parseFloat(value);
+            const num = field === "retentionDays" ? Number(value) : parseFloat(value);
             if (!Number.isFinite(num) || num < 0) throw new Error("Invalid numeric value for " + field);
             updateData[field] = num;
           }
@@ -1115,7 +1119,7 @@ function handlePostSettingsProjectOverrides(req: Req, res: Res, url: string, ctx
           if (!VALID_FIELDS[field].includes(value)) throw new Error(`Invalid value "${value}" for ${field}`);
           (next as Record<string, unknown>)[field] = value;
         } else if (NUMERIC_RETENTION_FIELDS.includes(field)) {
-          const num = parseFloat(value);
+          const num = field === "retentionDays" ? Number(value) : parseFloat(value);
           if (!Number.isFinite(num) || num < 0) throw new Error(`Invalid numeric value for ${field}`);
           next.retentionPolicy = { ...next.retentionPolicy, [field]: num };
         } else if (field.startsWith("decay.")) {

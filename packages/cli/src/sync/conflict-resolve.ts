@@ -56,9 +56,18 @@ function git(cwd: string, args: string[]): string {
   });
 }
 
-/** One index stage of a conflicted path (1 base, 2 local, 3 incoming), or null when that side has no file. */
-function stage(cwd: string, n: 1 | 2 | 3, relFile: string): string | null {
-  try { return git(cwd, ["show", `:${n}:${relFile}`]); } catch { return null; }
+/** Only an absent index stage means deletion. A failed read of a listed blob must stop resolution. */
+function unmergedStages(cwd: string): Map<string, Set<number>> {
+  const files = new Map<string, Set<number>>();
+  for (const record of git(cwd, ["ls-files", "--unmerged", "-z"]).split("\0")) {
+    if (!record) continue;
+    const match = /^\d+ [a-f0-9]+ ([123])\t([\s\S]+)$/.exec(record);
+    if (!match) throw new Error("Cannot read the unmerged Git index.");
+    const stages = files.get(match[2]) ?? new Set<number>();
+    stages.add(Number(match[1]));
+    files.set(match[2], stages);
+  }
+  return files;
 }
 
 function splitBlock(content: string, start: string, end: string): { rest: string; block: string | null } {
@@ -265,16 +274,9 @@ function resolveContent(strategy: Exclude<Strategy, "retired-tasks" | "truths" |
 
 /** Resolves what it can in the store's in-progress merge and stages it. */
 export function resolveStoreConflicts(cwd: string): ConflictResolution {
-  let conflicted: string[];
-  try {
-    conflicted = git(cwd, ["diff", "--name-only", "--diff-filter=U", "-z"]).split("\0").filter(Boolean);
-  } catch (err: unknown) {
-    debugLog(`resolveStoreConflicts: cannot list conflicts: ${errorMessage(err)}`);
-    return { resolved: [], unresolved: [] };
-  }
   const resolved: string[] = [];
   const unresolved: string[] = [];
-  for (const relFile of conflicted) {
+  for (const [relFile, stages] of unmergedStages(cwd)) {
     const strategy = conflictStrategy(relFile);
     if (!strategy) { unresolved.push(relFile); continue; }
     try {
@@ -288,9 +290,10 @@ export function resolveStoreConflicts(cwd: string): ConflictResolution {
         resolved.push(relFile);
         continue;
       }
-      const base = stage(cwd, 1, relFile) ?? "";
-      const ours = stage(cwd, 2, relFile);
-      const theirs = stage(cwd, 3, relFile);
+      const stage = (n: 1 | 2 | 3) => stages.has(n) ? git(cwd, ["show", `:${n}:${relFile}`]) : null;
+      const base = stage(1) ?? "";
+      const ours = stage(2);
+      const theirs = stage(3);
       const fullPath = path.join(cwd, relFile);
       if (ours === null && theirs === null) { unresolved.push(relFile); continue; }
       // For notes and truths, deleting the file also removes its entries.
