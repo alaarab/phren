@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- An answer from the inbox that arrived late after all can not be sent a second time. An answer or approval that could not be sent keeps its row, so it can be tried again.
+- An inbox command that starts something in the background succeeds and says that it is still running.
+- An inbox entry and its buttons are written together, also when the Hook stops halfway. Entries added by hand are never dropped to make room.
+- An answer from the inbox stays open until the agent has it. If it does not arrive, the entry says so and can be answered again, and a second tap never sends it twice.
+- A command started from the inbox that runs past its time limit is ended with everything it started, or the inbox says that this could not be confirmed.
+- The inbox never drops its buttons or closes blocking entries because a file could not be read, and two questions in a row show as two.
+- **Inbox**: an action that finishes late no longer closes a newer request with the same name. The new one stays open with its own button.
+- **Scheduled prompts** that clean up an earlier run leave a pane alone when another conversation has started in it.
+- The MCP tool **`hand_off`** checks the account of an exact target before sending, including in split tabs.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

@@ -1075,10 +1075,29 @@ describe("a schedule that continues its session", () => {
 
   it("continues the newest live pane of the schedule and closes its older finished panes", async () => {
     // Three panes from three firings; the newest closed on its own, so the middle one is the newest live.
-    const run = await fire([[at(1, "done"), at(2, "idle")]], undefined, { earlier: [ranIn(1, 18), ranIn(2, 19), ranIn(3, 20)], env: open });
+    const older = ranIn(1, 18);
+    const run = await fire([[at(1, "done"), at(2, "idle")]], undefined, { earlier: [older, ranIn(2, 19), ranIn(3, 20)],
+      env: { ...open, identity: async () => older.launch.sessionId } });
     expect(run.fresh).toEqual([]);
     expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
     expect(run.closed).toEqual(["w1:p1"]);
+  });
+
+  it("keeps an older idle pane whose conversation changed during delivery", async () => {
+    const older = ranIn(1, 19);
+    const before = { ...at(1, "idle"), session: older.launch.sessionId };
+    const run = await fire([[before, at(2, "idle")], [{ ...before, session }, at(2, "working")]], undefined,
+      { earlier: [older, ranIn(2, 20)], env: { ...open, identity: async (_, pane) => String(pane.session) } });
+    expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
+    expect(run.closed).toEqual([]);
+  });
+
+  it("keeps an older pane whose run never recorded a conversation", async () => {
+    const older = ranIn(1, 19); delete older.launch.sessionId;
+    const run = await fire([[at(1, "idle"), at(2, "idle")]], undefined,
+      { earlier: [older, ranIn(2, 20)], env: { ...open, identity: async () => session } });
+    expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
+    expect(run.closed).toEqual([]);
   });
 
   it("keeps older panes that are still working when the newest takes the firing", async () => {

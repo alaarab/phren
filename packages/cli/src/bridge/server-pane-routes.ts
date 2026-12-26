@@ -490,7 +490,7 @@ async function servedPrompt(target: { server: string; pane: string; source: stri
 }
 
 /** A known message's reply by its id: `state` plus the legacy flags. */
-function deliveryReply(agentHooks: AgentHooks, id: string, target: Json, text: string): Json | undefined {
+export function deliveryReply(agentHooks: AgentHooks, id: string, target: Json, text: string): Json | undefined {
   const parsed = targetSchema.safeParse(target);
   if (!parsed.success) return undefined;
   if (!agentHooks.deliveries.sameMessage(id, parsed.data, text)) throw new BridgeError(409, "This message id was already used for a different message.");

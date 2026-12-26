@@ -474,7 +474,7 @@ export class AgentHooks {
     // OpenCode 2 keeps an "always" answer itself (its saved permissions); its config has no such block to write.
     if (decision === "allow-everywhere" && servedPane(served.server, served.pane)?.api !== 2) await allowOpencodeToolEverywhere(held.request.type);
     try { await client.replyPermission(id, reply); }
-    catch { throw new BridgeError(409, "This approval is no longer pending."); }
+    catch { throw new BridgeError(409, "Could not send the approval. Try again."); }
     this.opencode.delete(id); this.pushBindings.dropAction(id);
   }
   /** The phone's answers to a served pane's question: the labels it chose
@@ -1153,7 +1153,7 @@ export class AgentHooks {
       return;
     }
     const entry = this.pending.get(id);
-    if (!entry || targetKey(entry.target) !== targetKey(target)) throw new BridgeError(409, "This approval is no longer pending.");
+    if (!entry || targetKey(entry.target) !== targetKey(target)) throw new BridgeError(409, "This approval is no longer pending.", { code: "approval-expired" });
     const grantAnswer = entry.conductor && (decision === "allow-project" || decision === "allow-everywhere") ? decision : undefined;
     if (grantAnswer && !entry.conductor) throw new BridgeError(400, "Only a conductor dispatch or hand-off can write a grant.");
     const effective = grantAnswer ? "approve" : decision;
@@ -1162,7 +1162,7 @@ export class AgentHooks {
     const answered = updatedInput === undefined ? undefined : answeredQuestionInput(entry.tool, entry.input, updatedInput);
     // The parked RPC is bound to the full target above and resolves without a terminal.
     if (!entry.appServer) await validateTarget(target, false, true);
-    if (this.pending.get(id) !== entry || entry.response.destroyed) throw new BridgeError(409, "This approval is no longer pending.");
+    if (this.pending.get(id) !== entry || entry.response.destroyed) throw new BridgeError(409, "This approval is no longer pending.", { code: "approval-expired" });
     if (grantAnswer) {
       const conductor = entry.conductor!;
       if (grantAnswer === "allow-project" && !conductor.project) throw new BridgeError(400, "This call has no project to scope a grant to.");

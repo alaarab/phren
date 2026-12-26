@@ -26,7 +26,7 @@ import { sessionStalls } from "./stalls.js";
 import { TurnQueue } from "./turn-queue.js";
 import { turnQueuePaneReader } from "./turn-queue-pane.js";
 import { HandOffQueue } from "./hand-off-queue.js";
-import { allPaneSessions, interruptTurn, paneRouteOnce, promptGuards } from "./server-pane-routes.js";
+import { allPaneSessions, deliveryReply, interruptTurn, paneRouteOnce, promptGuards } from "./server-pane-routes.js";
 import { FanoutMessages } from "./fanout-messages.js";
 import { activateModules as moduleSnapshot } from "../modules/runtime.js";
 import { disabledHint } from "../modules/registry.js";
@@ -183,12 +183,20 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     new URL("http://phren.local/v1/prompt"), { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, sessionTerminal, handOff) as Record<string, unknown>;
   // A tap on a row's action (owner-inbox-actions.ts): an answer goes in as the owner's own message from the phone would.
   const inboxActions = inbox ? new InboxActions(inbox, {
-    reply: async (session, text, deliveryId) => {
-      const target = await liveSession(session);
+    replyTarget: liveSession,
+    delivery: (id, target, text) => deliveryReply(agentHooks, id, target, text)
+      ?? (agentHooks.deliveries.pending(target, text, id) ? { state: "queued" } : undefined),
+    reply: async (_session, text, deliveryId, target) => {
       if (!target) return false;
-      const sent = await sendPrompt(target, text, deliveryId, async () => {});
-      if ((sent as { state?: string } | undefined)?.state === "failed") throw new BridgeError(502, "The answer did not reach the agent. Try again.");
-      return true;
+      const known = deliveryReply(agentHooks, deliveryId, target, text);
+      if (known) return known;
+      const sent = await sendPrompt(target, text, deliveryId, async () => {}).catch(error => {
+        if (!agentHooks.deliveries.pending(target, text, deliveryId)) throw error;
+        agentHooks.deliveries.queue(deliveryId, target);
+        return { deliveryUncertain: true };
+      });
+      await agentHooks.deliveries.flush();
+      return sent;
     },
     approve: async row => {
       const schedule = /^schedule-approval:(.+):([a-f0-9]{8})$/.exec(row.source ?? "");
