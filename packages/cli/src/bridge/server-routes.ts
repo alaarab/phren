@@ -55,7 +55,7 @@ import type { AgentHooks } from "./agent-hooks.js";
 import { homeDir } from "../home-paths.js";
 import { resolveCodeStore, CodeRoutes } from "./code-routes.js";
 import type { WorkspaceContextUsage } from "./context.js";
-import { type DispatchService, dispatchPhase, dispatchProjectDirectory, dispatchStatus, originPaneSchema, recentDispatches, reconcileInterruptedDispatches } from "./dispatch.js";
+import { type DispatchService, dispatchPhase, dispatchProjectDirectory, dispatchStatus, originPaneSchema, recentDispatches, reconcileSettledDispatches } from "./dispatch.js";
 import { type DispatchReturns, hookWorkers } from "./dispatch-returns.js";
 import { remoteChildren } from "./dispatch-tree.js";
 import { briefArrival, briefId, briefRoot, launchesWithBrief, readLaunchBrief } from "./launch-brief.js";
@@ -743,7 +743,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             { computer: info.computer, from: url.searchParams.get("from"), fromCore: url.searchParams.get("fromCore"), owner: ownerRequest(request, {}) }); break;
           case "/v1/conductor/integrator": result = { integrator: await readIntegrator() ?? null }; break;
           case "/v1/dispatch": {
-            await reconcileInterruptedDispatches();
+            await reconcileSettledDispatches();
             // A bounded list: the phone reads this on a timer for one line.
             // `id` names one receipt, wherever it sits in the ledger.
             const limit = z.coerce.number().int().min(1).max(1024).optional().parse(url.searchParams.get("limit") ?? undefined);

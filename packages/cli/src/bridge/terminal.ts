@@ -159,6 +159,15 @@ export function terminalMux(server: string): { id: string; kind: "herdr" | "tmux
 }
 const route = (server: string): TerminalProvider => terminalKind(server) === "tmux" ? tmuxTerminal : herdrTerminal;
 
+const shellCommand = (command: string) => /^-?(bash|zsh|fish|sh|dash|ksh|nu)$/.test(command);
+
+/** An exec'd program can have the login shell's PID. Check the executable too. */
+export async function idleShell({ agent, shellPid, foregroundPids }: PaneProcesses): Promise<boolean> {
+  if (agent || shellPid === undefined || !foregroundPids.length || foregroundPids.some(pid => pid !== shellPid)) return false;
+  const { processTable } = await import("./process-tree.js");
+  return shellCommand((await processTable()).get(shellPid)?.command ?? "");
+}
+
 /** Stop the foreground job and the separately hosted Codex server before
  * the multiplexer loses the process list. Leave the login shell to the mux. */
 async function stopPane(server: string, pane: string, guard?: PaneCloseGuard): Promise<number | undefined> {
@@ -169,7 +178,7 @@ async function stopPane(server: string, pane: string, guard?: PaneCloseGuard): P
   const table = info.foregroundPids.length ? await processTable() : undefined;
   const roots = info.foregroundPids.flatMap(pid => {
     const row = table?.get(pid);
-    if (!row || (pid === info.shellPid && /^-?(bash|zsh|fish|sh|dash|ksh|nu)$/.test(row.command))) return [];
+    if (!row || (pid === info.shellPid && shellCommand(row.command))) return [];
     return [{ pid, start: row.start }];
   });
   if (guard) {

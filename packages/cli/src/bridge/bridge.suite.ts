@@ -3308,6 +3308,19 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
       expect((await api("/v1/conductor")).data.conductor).toMatchObject({ server: "default", target: { workspace: conductor.data.workspaceId, source: "codex" } });
     });
 
+    it("leaves an active placement alone when the phone lists dispatches", async () => {
+      expect((await api("/v1/dispatch")).status).toBe(200);
+      const directory = path.join(root, "bridge/dispatches");
+      await mkdir(directory, { recursive: true });
+      const id = "40000000-0000-4000-8000-000000000001", at = new Date().toISOString();
+      const file = path.join(directory, `${id}.json`);
+      const value = { id, computer: "Devbox", project: "phren", harness: "codex", label: "Worker",
+        state: "sending", createdAt: at, updatedAt: at };
+      await writeFile(file, JSON.stringify(value));
+      expect((await api("/v1/dispatch")).data.dispatches).toContainEqual(expect.objectContaining({ id }));
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual(value);
+    });
+
     it("lists the dispatch receipts with the newest activity in a bounded answer", async () => {
       // The ledger keeps every worker's final reply: 120 receipts of 4 KB each.
       const directory = path.join(root, "bridge/dispatches");

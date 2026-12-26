@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as protocol from "./protocol.js";
+import * as processTree from "./process-tree.js";
 import { clearConductor, conductorPane, noteConductorSession, recordConductor, recordedConductor, resetRoleState } from "./conductor-role.js";
 import { BUILTIN_MODULES } from "../modules/registry.js";
 import { recordBriefArrival, writeLaunchBrief } from "./launch-brief.js";
@@ -17,7 +18,11 @@ import { claudeHome } from "./claude-accounts.js";
 import { copyClaudeConversation, listMoves, moveSessionFields, readMove, SessionMover, type MoverDeps, type MoveRecord } from "./session-move.js";
 
 let root: string;
-beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "phren-move-")); vi.stubEnv("PHREN_BRIDGE_HOME", root); });
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), "phren-move-"));
+  vi.stubEnv("PHREN_BRIDGE_HOME", root);
+  vi.spyOn(processTree, "processTable").mockResolvedValue(new Map([[10, { command: "-zsh", parent: 1, start: "start" }]]));
+});
 afterEach(async () => { vi.restoreAllMocks(); resetRoleState(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 
 const SESSION = "00000003-1111-4111-8111-111111111111";
@@ -55,7 +60,7 @@ function world(options: { reply?: (request: string) => string | undefined; exits
         if (text === "/exit" && options.exits !== false) { delete pane.agent; session = undefined; }
       },
       sendKeys: async (_server, _pane, sent) => { keys.push(sent); },
-      processes: async () => ({ shellPid: 10, foregroundPids: [10, 11] }),
+      processes: async () => ({ shellPid: 10, foregroundPids: pane.agent ? [10, 11] : [10] }),
       closePane: async (_server, id) => { closed.push(id); },
     },
     deliver: async (_target, text) => {
@@ -410,7 +415,7 @@ describe("moving a session to another agent", () => {
     expect(handoff).toContain(" M src/parser.ts\n?? src/parser.test.ts");
     expect(handoff).toContain("12 pnpm dev");
     expect(launches).toHaveLength(1);
-    expect(launches[0].options).toEqual({ into: { workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p1" }, dispatchId: DISPATCH });
+    expect(launches[0].options).toEqual({ into: { workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p1" }, dispatchId: DISPATCH, beforeStart: expect.any(Function) });
     expect(launches[0].data).toMatchObject({ kind: "codex", model: "gpt-5.5", effort: "high", cwd: "/work/repo" });
     // The first prompt is the whole hand-off plus the instruction to continue.
     expect(String(object(launches[0].data.brief).text)).toMatch(/Continue from here[\s\S]*## Goal\nFix the parser\./);
@@ -716,6 +721,64 @@ describe("moving a session to another agent", () => {
       expect([launches, keys]).toEqual([[], []]);
     });
   });
+
+  it.each(["agent", "terminal", "foreground job"])("leaves a replacement %s alone before reusing the source pane", async change => {
+    const { deps, pane, launches, closed } = world({ reply: writes });
+    deps.afterExit = async () => {
+      if (change === "agent") pane.agent = "claude";
+      if (change === "terminal") pane.terminal_id = "term-3";
+      if (change === "foreground job") deps.terminal.processes = async () => ({ shellPid: 10, foregroundPids: [77] });
+    };
+    expect(await move(deps, { harness: "codex" })).toMatchObject({ state: "failed", exit: "clean" });
+    expect(launches).toEqual([]);
+    expect(closed).toEqual([]);
+  });
+
+  it.each(["agent", "exec vim"])("rechecks the shell when a queued launch reaches the terminal (%s)", async replacement => {
+    const { deps, pane, launches } = world({ reply: writes });
+    const launch = deps.launch;
+    deps.launch = async (server, data, options) => {
+      if (replacement === "agent") pane.agent = "claude";
+      else vi.mocked(processTree.processTable).mockResolvedValue(new Map([[10, { command: "vim", parent: 1, start: "start" }]]));
+      await options.beforeStart?.();
+      return launch(server, data, options);
+    };
+    expect(await move(deps, { harness: "codex" })).toMatchObject({ state: "failed", exit: "clean" });
+    expect(launches).toEqual([]);
+  });
+
+  it.each(["agent", "terminal", "exec vim"])("keeps a replacement %s in the source pane while the adjacent account starts", async change => {
+    const { deps, pane, closed } = world({ reply: writes });
+    const launch = deps.launch;
+    deps.launch = async (...args) => {
+      const result = await launch(...args);
+      if (change === "agent") pane.agent = "claude";
+      else if (change === "terminal") pane.terminal_id = "term-3";
+      else vi.mocked(processTree.processTable).mockResolvedValue(new Map([[10, { command: "vim", parent: 1, start: "start" }]]));
+      return result;
+    };
+    expect(await move(deps, { harness: "claude", account: "work" })).toMatchObject({
+      state: "moved", placement: "adjacent-pane", target: { pane: "w1:p2" },
+    });
+    expect(closed).toEqual([]);
+  });
+
+  it("honors an abort completed while the launch brief is being written", async () => {
+    const { deps, typed, keys, killed, launches, closed } = world({ reply: writes });
+    const mover = new SessionMover(deps);
+    const write = writeLaunchBrief;
+    let aborted: MoveRecord | undefined;
+    vi.spyOn(await import("./launch-brief.js"), "writeLaunchBrief").mockImplementationOnce(async (...args) => {
+      aborted = await mover.abort(args[0].id);
+      return write(...args);
+    });
+    const record = await mover.start({ target: from, to: { harness: "codex" } }, { owner: true });
+    await mover.settled(from.server, from.pane);
+    expect(aborted).toMatchObject({ id: record.id, state: "failed" });
+    expect(await readMove(record.id)).toEqual(aborted);
+    expect(typed).not.toContain("/exit");
+    expect([keys, killed, launches, closed]).toEqual([[], [], [], []]);
+  }, 5_000);
 
   it("starts a Claude account the Herdr pane's shell does not carry in a new tab beside it, and closes the old pane", async () => {
     const herdr = world({ reply: writes });

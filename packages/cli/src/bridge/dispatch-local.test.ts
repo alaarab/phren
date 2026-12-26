@@ -227,6 +227,28 @@ describe("local dispatch", () => {
     expect((await dispatchStatus()).find(row => row.id === id)).toMatchObject({ state: "failed", error: "launch interrupted" });
   });
 
+  it("recovers a launched key interrupted during brief confirmation without relaunching", async () => {
+    const key = "worker:interrupted", id = randomUUID(), owner = randomUUID(), at = new Date().toISOString();
+    await reserveIdempotencyKey(key, id, owner);
+    await updateIdempotencyPhase(key, owner, "launched");
+    await atomicInPrivateDir(path.join(root, "dispatches", `${id}.json`), {
+      id, idempotencyKey: key, computer: "local", project: "phren", harness: "codex", label: "Tests",
+      target, state: "sending", brief: "launch", createdAt: at, updatedAt: at,
+    });
+    const session = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "codex" as const, session: randomUUID() };
+    await writeLaunchBrief({ id, text: brief.prompt });
+    await recordBriefArrival(id, "UserPromptSubmit", session);
+    await reconcileInterruptedDispatches();
+    const returns = new DispatchReturns({ localWorkers: async () => ({
+      workers: [{ state: "done", session: session.session, completed: true, reply: "Checks passed." }],
+    }) });
+    await returns.poll();
+    expect(await dispatchStatus()).toMatchObject([{ id, state: "accepted", target: session,
+      returned: { state: "done", reply: "Checks passed." } }]);
+    expect((await findIdempotencyKey(key))?.phase).toBe("launched");
+    expect(hookRequest).not.toHaveBeenCalled();
+  });
+
   it("turns a stale reservation into a failed interrupted launch and never relaunches", async () => {
     const key = "gitboy:host:interrupted";
     const id = randomUUID();
