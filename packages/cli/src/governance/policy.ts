@@ -4,8 +4,9 @@ import * as path from "path";
 import { appendAuditLog, debugLog, getProjectDirs, isRecord, runtimeDir, runtimeHealthFile, withDefaults, phrenErr, PhrenError, phrenOk, type PhrenResult, resolveFindingsPath } from "../shared.js";
 import { withFileLock, isFiniteNumber, hasValidSchemaVersion } from "../shared/governance.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
-import { storeAwareProjectPath } from "../store-routing.js";
-import { readProjectConfig, type ProjectConfigOverrides } from "../project-config.js";
+import { resolveProjectForWrite, storeAwareProjectPath } from "../store-routing.js";
+import { parsePhrenErrorCode, withoutPhrenErrorCode } from "../phren-core.js";
+import { readProjectConfig, readProjectConfigStrict, type ProjectConfigOverrides } from "../project-config.js";
 import { getActiveProfileDefaults, type ProfilePolicyDefaults } from "../profile-store.js";
 import { runCustomHooks } from "../hooks.js";
 import { renameOverSync } from "../phren-paths.js";
@@ -18,6 +19,8 @@ import {
 } from "../content/metadata.js";
 import { findingAgeLimitDays } from "../content/citation.js";
 import {
+  isValidRetentionDays,
+  RETENTION_DAYS_ERROR,
   VALID_FINDING_SENSITIVITY,
   VALID_PROACTIVITY_LEVELS,
   VALID_RISKY_SECTIONS,
@@ -393,7 +396,8 @@ function cleanStringArray(value: unknown, fallback: string[]): string[] {
 const GOVERNANCE_VALIDATORS: Record<GovernanceSchema, (data: Record<string, unknown>) => boolean> = {
   "retention-policy": (data) =>
     hasValidSchemaVersion(data)
-    && ["ttlDays", "retentionDays", "autoAcceptThreshold", "minInjectConfidence"].every(
+    && (!("retentionDays" in data) || isValidRetentionDays(data.retentionDays))
+    && ["ttlDays", "autoAcceptThreshold", "minInjectConfidence"].every(
       (key) => !(key in data) || isFiniteNumber(data[key]),
     )
     && (!("decay" in data) || (() => {
@@ -816,25 +820,41 @@ export function getRetentionPolicy(phrenPath: string, projectName?: string): Ret
   return getRetentionPolicyGlobal(phrenPath);
 }
 
+// A missing policy has defaults. A broken one must never silently supply a deletion cutoff.
+// Validate after patching so an explicit correction keeps the other settings.
+function checkedRetentionPolicy(file: string, patch: RetentionPolicyPatch = {}): PhrenResult<RetentionPolicy> {
+  let raw: unknown = {};
+  const invalid = "Cannot read the retention policy. Fix .config/retention-policy.json and retry.";
+  try {
+    raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") return phrenErr(invalid, PhrenError.VALIDATION_ERROR);
+  }
+  if (!isRecord(raw)) return phrenErr(invalid, PhrenError.VALIDATION_ERROR);
+  const next = { ...raw, ...patch };
+  if ("retentionDays" in next && !isValidRetentionDays(next.retentionDays)) {
+    return phrenErr(`Invalid .config/retention-policy.json. ${RETENTION_DAYS_ERROR}`, PhrenError.VALIDATION_ERROR);
+  }
+  if (!GOVERNANCE_VALIDATORS["retention-policy"](next)) return phrenErr(invalid, PhrenError.VALIDATION_ERROR);
+  const current = withDefaults(raw as Partial<RetentionPolicy>, DEFAULT_POLICY);
+  return phrenOk({
+    ...current,
+    ...patch,
+    decay: { ...current.decay, ...patch.decay },
+    budgets: normalizeBudgets({ ...current.budgets, ...patch.budgets }),
+  });
+}
+
 export function updateRetentionPolicy(phrenPath: string, patch: RetentionPolicyPatch): PhrenResult<RetentionPolicy> {
   // Read and write under one lock, or a concurrent patch's fields are lost.
   const file = govFile(phrenPath, "retention-policy");
   const next = withFileLock(file, () => {
-    const current = getRetentionPolicy(phrenPath);
-    const merged: RetentionPolicy = {
-      ...current,
-      ...patch,
-      decay: {
-        ...current.decay,
-        ...(patch.decay || {}),
-      },
-      budgets: normalizeBudgets({ ...current.budgets, ...(patch.budgets || {}) }),
-    };
-    writeJsonFileUnlocked(file, merged);
-    return merged;
+    const result = checkedRetentionPolicy(file, patch);
+    if (result.ok) writeJsonFileUnlocked(file, result.data);
+    return result;
   });
-  appendAuditLog(phrenPath, "update_policy", JSON.stringify(next));
-  return phrenOk(next);
+  if (next.ok) appendAuditLog(phrenPath, "update_policy", JSON.stringify(next.data));
+  return next;
 }
 
 function getWorkflowPolicyGlobal(phrenPath: string): WorkflowPolicy {
@@ -1222,21 +1242,50 @@ function collectTtlExpiredEntries(
  */
 export function pruneDeadMemories(phrenPath: string, project?: string, dryRun?: boolean): PhrenResult<PruneMemoriesResult> {
   if (project && !isValidProjectName(project)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
-  const dirs = project
-    ? (() => {
-      const resolvedProject = storeAwareProjectPath(phrenPath, project);
-      return resolvedProject ? [resolvedProject] : [];
-    })()
-    : getProjectDirs(phrenPath).filter((dir) => path.basename(dir) !== "global");
+  let dirs: string[];
+  if (project) {
+    try {
+      const owner = resolveProjectForWrite(phrenPath, project);
+      phrenPath = owner.store.path;
+      dirs = [owner.projectDir];
+    } catch (err) {
+      const message = errorMessage(err);
+      return phrenErr(withoutPhrenErrorCode(message), parsePhrenErrorCode(message) ?? PhrenError.VALIDATION_ERROR);
+    }
+  } else {
+    dirs = getProjectDirs(phrenPath).filter((dir) => path.basename(dir) !== "global");
+  }
   let pruned = 0;
   const dryRunDetails: string[] = [];
 
+  // Check every cutoff before changing the first file. Normal config reads discard
+  // invalid overrides, which could shorten a project's retention without warning.
+  const global = checkedRetentionPolicy(govFile(phrenPath, "retention-policy"));
+  if (!global.ok) return phrenErr(`Pruning stopped. ${global.error}`, global.code);
+  let profileDays: number | undefined;
+  try {
+    profileDays = getActiveProfileDefaults(phrenPath, undefined, true)?.retentionPolicy?.retentionDays;
+  } catch (err) {
+    return phrenErr(`Pruning stopped. ${errorMessage(err)}`, PhrenError.VALIDATION_ERROR);
+  }
+  const targets: Array<{ dir: string; file: string; cutoffDays: number }> = [];
   for (const dir of dirs) {
     const file = resolveFindingsPath(dir);
     if (!file) continue;
-    // Resolve per project: a project's own retentionDays override must win over
-    // the global window, as it already does on the injection path.
-    const cutoffDays = getRetentionPolicy(phrenPath, path.basename(dir)).retentionDays;
+    const name = path.basename(dir);
+    let days: number | undefined;
+    try {
+      days = readProjectConfigStrict(phrenPath, name).config?.retentionPolicy?.retentionDays;
+    } catch {
+      return phrenErr(`Pruning stopped. Check ${name}/phren.project.yaml and retry.`, PhrenError.VALIDATION_ERROR);
+    }
+    if (days !== undefined && !isValidRetentionDays(days)) {
+      return phrenErr(`Pruning stopped. Invalid ${name}/phren.project.yaml. ${RETENTION_DAYS_ERROR}`, PhrenError.VALIDATION_ERROR);
+    }
+    targets.push({ dir, file, cutoffDays: days ?? profileDays ?? global.data.retentionDays });
+  }
+
+  for (const { dir, file, cutoffDays } of targets) {
     // Q23: see docs/decisions/Q23-per-file-lock-concurrent-writers.md
     withFileLock(file, () => {
       const lines = fs.readFileSync(file, "utf8").split("\n");
@@ -1294,9 +1343,7 @@ export function pruneDeadMemories(phrenPath: string, project?: string, dryRun?: 
   const lastRetrieval = lastRetrievalByDocument(phrenPath);
   let ttlExpired = 0;
   let heldBack = 0;
-  for (const dir of dirs) {
-    const file = resolveFindingsPath(dir);
-    if (!file) continue;
+  for (const { dir, file } of targets) {
     const projectName = path.basename(dir);
     const expiredEntries = collectTtlExpiredEntries(file, projectName, getRetentionPolicy(phrenPath, projectName).ttlDays, lastRetrieval);
     if (!expiredEntries.length) continue;
@@ -1395,6 +1442,11 @@ export function consolidateProjectFindings(phrenPath: string, project: string, d
     }
     // Any unclosed archive block goes to archive verbatim
     if (currentArchiveBlock.length) archiveBlocks.push(...currentArchiveBlock);
+
+    // The bullet writer cannot reproduce heading findings or their paragraphs.
+    if (activeLines.some((line) => /^###\s+.+/.test(line))) {
+      return phrenErr(`Kept ${project}'s findings unchanged. Convert heading findings to dated bullets before consolidating.`, PhrenError.VALIDATION_ERROR);
+    }
 
     // Process only the active section: deduplicate bullets within each date group
     const byDate = new Map<string, Map<string, { bullet: string; citation?: string }>>();

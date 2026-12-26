@@ -2,10 +2,11 @@ import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { tryFileLock } from "../governance/locks.js";
 import { runtimeDir } from "../phren-paths.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { STALE_GIT_STATE_MS, STALE_INDEX_LOCK_MS, cleanupStore } from "./store-cleanup.js";
-import { BACKUP_REF_PREFIX } from "./store-merge.js";
+import { BACKUP_REF_PREFIX, lockMergeFiles, stageStoreWrites } from "./store-merge.js";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -106,6 +107,93 @@ function age(file: string, now: number, ms: number): void {
 }
 
 describe("cleanupStore", () => {
+  it("leaves a team merge and its index untouched when a private file is staged", async () => {
+    const root = repo();
+    fs.mkdirSync(path.join(root, "demo"));
+    const file = path.join(root, "demo", "review.md");
+    git(root, "checkout", "-b", "feature");
+    fs.writeFileSync(file, "- feature\n");
+    git(root, "add", ".");
+    git(root, "commit", "-m", "feature");
+    git(root, "checkout", "main");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "- main\n");
+    git(root, "add", ".");
+    git(root, "commit", "-m", "main");
+    expect(() => git(root, "merge", "feature")).toThrow();
+    fs.writeFileSync(path.join(root, "private.md"), "private\n");
+    git(root, "add", "private.md");
+    const before = git(root, "ls-files", "--stage");
+    const conflict = fs.readFileSync(file, "utf8");
+    const done = await cleanupStore(root, run, { team: true, now: Date.now() + STALE_GIT_STATE_MS + 60_000 });
+    expect(done.join(" ")).toContain("staged");
+    expect(git(root, "ls-files", "--stage")).toBe(before);
+    expect(fs.readFileSync(file, "utf8")).toBe(conflict);
+    expect(fs.existsSync(path.join(root, ".git", "MERGE_HEAD"))).toBe(true);
+  });
+
+  it.each([true, false])("recovers abandoned note locks before add and never stages live locks (team=%s)", async team => {
+    const root = repo();
+    const dir = path.join(root, "demo", "notes");
+    fs.mkdirSync(dir, { recursive: true });
+    const dead = path.join(dir, "2026-03-01.md.lock");
+    const partial = path.join(dir, "2026-03-03.md.lock");
+    const unrelated = path.join(dir, "yarn.lock");
+    const live = path.join(dir, "2026-03-02.md");
+    fs.writeFileSync(dead, `${spawnSync(process.execPath, ["-e", ""], { timeout: 5000 }).pid}\n${Date.now() - 60_000}\n0.25`);
+    fs.writeFileSync(live, "Keep this note\n");
+    fs.writeFileSync(partial, "");
+    fs.writeFileSync(unrelated, "unrelated data\n");
+    age(partial, Date.now(), 60_000);
+    age(unrelated, Date.now(), 60_000);
+    const release = tryFileLock(live)!;
+    try {
+      const result = await stageStoreWrites(root, async (cwd, args) => {
+        if (args[0] === "add") {
+          expect(fs.existsSync(dead)).toBe(false);
+          expect(fs.existsSync(partial)).toBe(false);
+        }
+        const step = await run(cwd, args);
+        if (args[0] === "add") expect(git(root, "ls-files")).not.toMatch(/\.md\.lock$/m);
+        return step;
+      }, team);
+      expect(result.ok).toBe(true);
+      expect(fs.existsSync(live + ".lock")).toBe(true);
+      expect(fs.readFileSync(unrelated, "utf8")).toBe("unrelated data\n");
+      expect(git(root, "ls-files")).toContain("demo/notes/2026-03-02.md");
+      // A lockfile someone keeps is not one of phren's locks.
+      expect(git(root, "ls-files")).toContain("demo/notes/yarn.lock");
+    } finally { release(); }
+  });
+
+  it.each(["empty", "PID only"])("reclaims an incomplete stale lock (%s) but protects fresh and unrelated files", async kind => {
+    const root = repo();
+    const lock = path.join(root, "file.txt.lock");
+    const changes = async () => ({ ok: true, output: "M\0file.txt\0" });
+    const exited = spawnSync(process.execPath, ["-e", ""], { timeout: 5000 }).pid;
+    fs.writeFileSync(lock, kind === "empty" ? "" : `${exited}\n`);
+    expect(await lockMergeFiles(root, changes)).toBeUndefined();
+    age(lock, Date.now(), 60_000);
+    const release = await lockMergeFiles(root, changes);
+    expect(release).toBeDefined();
+    release!();
+    fs.writeFileSync(lock, "unrelated data\n");
+    age(lock, Date.now(), 60_000);
+    await expect(lockMergeFiles(root, changes)).rejects.toThrow(/Cannot use/);
+    expect(fs.readFileSync(lock, "utf8")).toBe("unrelated data\n");
+  });
+
+  it("takes each physical lock once for a case-only rename", async () => {
+    const root = repo();
+    const changes = async () => ({ ok: true, output: "D\0Guide.md\0A\0guide.md\0" });
+    const release = await lockMergeFiles(root, changes);
+    expect(release).toBeDefined();
+    try {
+      for (const name of ["Guide.md", "guide.md"]) expect(fs.existsSync(path.join(root, name + ".lock"))).toBe(true);
+    } finally { release!(); }
+    expect(fs.readdirSync(root).filter(name => name.endsWith(".lock"))).toEqual([]);
+  });
+
   const indexLocks: [string, number, boolean][] = [
     ["stale", STALE_INDEX_LOCK_MS + 60_000, false],
     ["fresh", 60_000, true],
@@ -119,6 +207,16 @@ describe("cleanupStore", () => {
     const done = await cleanupStore(root, run, { now });
     expect(fs.existsSync(lock)).toBe(remains);
     expect(done.some((line) => line.includes("removed a Git index lock"))).toBe(!remains);
+  });
+
+  it("defers abandoned merge cleanup while a writer owns a conflicted file", async () => {
+    const root = conflicted();
+    const release = tryFileLock(path.join(root, "file.txt"))!;
+    try {
+      const done = await cleanupStore(root, run, { now: Date.now() + STALE_GIT_STATE_MS + 60_000 });
+      expect(done.some((line) => line.includes("aborted a merge"))).toBe(false);
+      expect(fs.existsSync(path.join(root, ".git", "MERGE_HEAD"))).toBe(true);
+    } finally { release(); }
   });
 
   it("aborts a merge whose marker and index are both abandoned", async () => {
@@ -203,6 +301,7 @@ describe("cleanupStore", () => {
     expect(conflict).toContain("main");
     expect(fs.readFileSync(path.join(root, "clean.md"), "utf8").replace(/\r\n/g, "\n")).toBe("session edit\n");
     expect(done.some((line) => line.includes("finished a merge") && line.includes("keeping local edits"))).toBe(true);
+    expect(git(root, "ls-files")).not.toMatch(/\.lock$/m);
   });
 
   it("deletes only backup refs past the keep window", async () => {

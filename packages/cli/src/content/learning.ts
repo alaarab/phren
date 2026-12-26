@@ -34,9 +34,9 @@ import {
 } from "../finding/lifecycle.js";
 import {
   METADATA_REGEX,
-  normalizeFindingText,
+  parseFindingId,
+  sameFindingText,
   singleLineFinding,
-  withoutTypeTag,
 } from "./metadata.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
 
@@ -69,6 +69,7 @@ function defaultFindingIdSource(): string {
 
 interface AddFindingOptions {
   expectedFindings?: Record<string, string>;
+  supersedesId?: string;
   extraAnnotations?: string[];
   sessionId?: string;
   scope?: string;
@@ -289,10 +290,9 @@ function prepareFinding(
   }
 
   if (opts.phrenPath) {
-    const needle = withoutTypeTag(normalizeFindingText(bullet));
     for (const existing of iterateProjectFindings(opts.phrenPath, project)) {
       if (existing.tier === "active" || existing.status !== "active") continue;
-      if (needle && withoutTypeTag(normalizeFindingText(existing.line)) === needle) {
+      if (sameFindingText(existing.line, bullet)) {
         return { status: "duplicate", duplicate: { fid: existing.fid, file: existing.file } };
       }
     }
@@ -413,6 +413,7 @@ export function addFindingToFile(
   const result: PhrenResult<AddFindingWriteResult | string> = withFileLock(learningsPath, () => {
     assertFindingVersions(learningsPath, opts?.expectedFindings);
     if (!fs.existsSync(learningsPath)) {
+      if (opts?.supersedesId) return phrenErr("The finding is missing.", PhrenError.NOT_FOUND);
       const preparedForNewFile = prepareFinding({
         finding: learning, project, fullHistory: "", extraAnnotations: opts?.extraAnnotations,
         citationInput: resolvedCitationInput, scope, provenance: opts?.provenance, nowIso, citationRepo, phrenPath,
@@ -438,13 +439,22 @@ export function addFindingToFile(
     }
 
     const content = fs.readFileSync(learningsPath, "utf8");
+    // A dream names one record. Check its identity and wording under the same
+    // lock as the version check, before writing either side of the replacement.
+    let target: string | undefined;
+    if (opts?.supersedesId) {
+      const matches = content.split("\n").filter(line => line.startsWith("- ") && parseFindingId(line) === opts.supersedesId);
+      if (matches.length !== 1 || !supersedesText || !sameFindingText(matches[0], supersedesText)) {
+        return phrenErr("The finding changed. Review it and retry.", PhrenError.VALIDATION_ERROR);
+      }
+      target = matches[0];
+    }
     // When superseding, strip the old finding from history so dedup doesn't block the intentionally similar replacement.
     // Skip the strip if new finding is identical to the superseded one (self-supersession should still be blocked by dedup).
-    const isSelfSupersession = supersedesText &&
-      learning.trim().toLowerCase().slice(0, 60) === supersedesText.trim().toLowerCase().slice(0, 60);
+    const isSelfSupersession = supersedesText && sameFindingText(learning, supersedesText);
     const historyForDedup = (supersedesText && !isSelfSupersession)
       ? content.split("\n")
-          .filter(line => !line.startsWith("- ") || !line.toLowerCase().includes(supersedesText.slice(0, 40).toLowerCase()))
+          .filter(line => target ? line !== target : !line.startsWith("- ") || !line.toLowerCase().includes(supersedesText.slice(0, 40).toLowerCase()))
           .join("\n")
       : content;
     const prepared = prepareFinding({
@@ -472,7 +482,7 @@ export function addFindingToFile(
       for (let i = 0; i < lines.length; i++) {
         if (!lines[i].startsWith("- ")) continue;
         const lineText = lines[i].replace(/<!--.*?-->/g, "").replace(/^-\s+/, "").replace(/^\[[^\]]+\]\s+/, "").slice(0, 60).toLowerCase().replace(/\s+/g, " ").trim();
-        if (lineText === needle) {
+        if (target ? lines[i] === target : lineText === needle) {
           // Remove any legacy and normalized lifecycle supersession metadata before re-appending.
           lines[i] = lines[i].replace(METADATA_REGEX.stripSupersededByLegacy, "");
           lines[i] = lines[i].replace(METADATA_REGEX.stripSupersededBy, "");
@@ -489,7 +499,7 @@ export function addFindingToFile(
       const newLines = updated.split("\n");
       for (let i = 0; i < newLines.length; i++) {
         if (!newLines[i].startsWith("- ")) continue;
-        if (newLines[i].includes(prepared.finding.bullet.slice(0, 40))) {
+        if (newLines[i] === prepared.finding.bullet) {
           if (!newLines[i].includes("phren:supersedes")) {
             const supersedesFirst60 = supersedesText.slice(0, 60);
             newLines[i] = `${newLines[i]} <!-- phren:supersedes "${supersedesFirst60}" -->`;

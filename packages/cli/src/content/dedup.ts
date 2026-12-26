@@ -409,6 +409,9 @@ export function detectConflicts(newFinding: string, existingLines: string[], dyn
   return conflicts;
 }
 
+// Both overlap scores can discard a negation, even with a perfect token match.
+const NEGATION_RE = /\b(?:no|not|never|without|avoid|cannot)\b|n['’]t\b/i;
+
 export function isDuplicateFinding(existingContent: string, newLearning: string, threshold = 0.6): boolean {
   const normalize = (text: string): string[] => {
     return stripHtmlComments(text).trim()
@@ -421,10 +424,12 @@ export function isDuplicateFinding(existingContent: string, newLearning: string,
   const newWords = normalize(newLearning);
   if (newWords.length === 0) return false;
   const newSet = new Set(newWords);
+  const negated = NEGATION_RE.test(stripMetadata(newLearning));
 
   const bullets = existingContent.split("\n").filter(l => l.startsWith("- "));
   for (const bullet of bullets) {
     if (isInactiveFindingLine(bullet)) continue;
+    if (NEGATION_RE.test(stripMetadata(bullet)) !== negated) continue;
 
     const existingWords = normalize(bullet);
     if (existingWords.length === 0) continue;

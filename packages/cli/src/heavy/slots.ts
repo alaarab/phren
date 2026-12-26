@@ -109,6 +109,7 @@ function decide(tickets: readonly Ticket[], id: string, slots: number, pressure:
   const passable = (t: Ticket) => t.id !== id && t.slots !== undefined && t.slots < slots && running.length >= t.slots && now - t.createdAt < PASS_MS;
   const order = queueOrder(tickets).filter(t => !passable(t)), position = order.findIndex(t => t.id === id);
   const busy = running.map(t => `${t.label} (pid ${t.pid}, ${minutes(now - (t.startedAt ?? t.createdAt))})`).join(", ");
+  if (slots < 1) return { start: false, reason: "this computer's budget allows no jobs in this pool now" };
   if (running.length >= slots) return { start: false, reason: `all ${slots} slot${slots === 1 ? "" : "s"} busy: ${busy}` };
   if (position > 0) return { start: false, reason: `${position} job${position === 1 ? "" : "s"} ahead (${order.slice(0, position).map(t => `${t.label}, ${priorityName(t.priority)}`).join("; ")})` };
   const pressed = pressure && pressureReason(pressure, budget);
@@ -126,6 +127,8 @@ export interface AcquireOptions {
   fleet?: boolean; reserve?: string; redeem?: string;
   pool: string; slots: number; priority: number; label: string; budget: Budget;
   pressure: () => Promise<Pressure | undefined>;
+  /** The budget as it is now, read again at every poll, so a job already waiting follows a changed budget.yaml. */
+  limits?: () => Pick<AcquireOptions, "slots" | "budget">;
   /** Called each time the reason for waiting changes, and once on start. */
   report: (message: string) => void;
   pollMs?: number; timeoutMs?: number; root?: string; pid?: number; now?: () => number;
@@ -139,6 +142,7 @@ export interface Held { setIdle: (idle: boolean) => void; id: string; release: (
 /** Waits for a slot. Throws `QueueTimeout` after `timeoutMs`; the ticket is removed either way. */
 export async function acquire(options: AcquireOptions): Promise<Held> {
   if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(options.pool)) throw new Error("Pool names are lowercase letters, digits and dashes.");
+  options = { ...options };
   const dir = path.join(options.root ?? slotsRoot(), options.pool), now = options.now ?? Date.now;
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const id = `${now()}-${randomBytes(6).toString("hex")}`, file = path.join(dir, `${id}.json`), began = now();
@@ -165,7 +169,10 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
   try {
     for (;;) {
       const pressure = await options.pressure().catch(() => undefined);
+      Object.assign(options, options.limits?.());
       const attempt = (): Decision => {
+        // Other waiters read this ticket's limit to decide whether they may pass it.
+        if (ticket.slots !== options.slots) { ticket.slots = options.slots; if (!options.redeem) write(); }
         const tickets = readTickets(dir);
         const budget = options.budget;
         const fleet = options.fleet || options.redeem;
