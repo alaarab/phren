@@ -1,7 +1,7 @@
 import { setTimeout as sleepTimer } from "node:timers/promises";
 import { hookRequest } from "./client.js";
 import { watched, WAIT_UNFINISHED_PREFIX } from "./dispatch-returns.js";
-import type { Json } from "./protocol.js";
+import { BridgeError, type Json } from "./protocol.js";
 
 /**
  * `phren dispatch wait`: follow one local dispatch to its end. It peeks at the
@@ -127,7 +127,10 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     const acknowledge = async () => {
       const own = receipt?.returned ? object(receipt.returned) : undefined;
       if (!peeked && own?.read !== false) return;
-      await request("/v1/dispatch/returns/ack", { dispatch: id }).catch(() => undefined);
+      const at = typeof returned?.at === "string" ? { at: returned.at } : {};
+      await request("/v1/dispatch/returns/ack", { dispatch: id, ...at })
+        // A Hook older than `at` refuses the field.
+        .catch(error => error instanceof BridgeError && error.status === 400 && at.at ? request("/v1/dispatch/returns/ack", { dispatch: id }) : undefined).catch(() => undefined);
     };
     // A placement that failed before any worker existed has no return of its own.
     if (!returned && receipt?.state === "failed") {

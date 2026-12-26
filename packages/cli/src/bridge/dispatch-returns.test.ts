@@ -598,6 +598,39 @@ describe("the dispatching Hook's returns loop", () => {
     expect(await returns.take(true, conductorPane)).toMatchObject([{ state: "done", reply: "Finished after the restart." }]);
   });
 
+  it("does not report a finished turn again after its pane was missing for a while", async () => {
+    await service().dispatch(brief, conductorPane);
+    const returns = loop();
+    remote = herdrSnapshot(); finalTurn = { completed: true, lastAssistant: "Which branch should I use?" };
+    await returns.tick();
+    expect(await returns.take(true, conductorPane)).toMatchObject([{ state: "needs-you" }]);
+    const alive = remote, asked = (await dispatchStatus())[0].returned;
+    remote = herdrSnapshot({}, ["w1P:p2"]); clock += POLL_MS; await returns.tick();
+    expect((await dispatchStatus())[0].returned).toMatchObject({ state: "gone", read: false });
+    remote = alive; clock += GONE_POLL_MS; await returns.tick();
+    expect((await dispatchStatus())[0]).toMatchObject({ worker: { state: "needs-you" }, returned: asked });
+    expect(await returns.take(true, conductorPane)).toEqual([]);
+  });
+
+  it("does not take a pane whose conversation is unknown for a worker that is gone", () => {
+    const at = new Date(clock).toISOString();
+    const receipt = { id: "x", worker: { state: "gone", since: at, checkedAt: at, sawWorking: true }, returned: { state: "gone", at, read: true } } as unknown as Parameters<typeof observe>[0];
+    expect(observe(receipt, { state: "done", session: "s", completed: true, reply: "Old reply.", unidentified: true }, clock)).toBe(false);
+    expect(receipt.returned?.state).toBe("gone");
+    expect(observe(receipt, { state: "done", session: "s", completed: true, reply: "Old reply." }, clock)).toBe(true);
+    expect(receipt.returned?.state).toBe("done");
+  });
+
+  it("acknowledges only the return that was seen", async () => {
+    const placed = await service().dispatch(brief, conductorPane), id = String(placed.id);
+    const returns = loop();
+    remote = herdrSnapshot(); finalTurn = { completed: true, lastAssistant: "Done." };
+    await returns.tick();
+    const { at } = (await dispatchStatus())[0].returned!;
+    expect(await returns.acknowledgeOne(id, new Date(clock - 60_000).toISOString())).toMatchObject({ acknowledged: false });
+    expect(await returns.acknowledgeOne(id, at)).toMatchObject({ acknowledged: true });
+  });
+
   it("closes a done worker only once its pane stays missing", async () => {
     await service().dispatch(brief, conductorPane);
     const returns = loop();
