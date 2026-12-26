@@ -12,6 +12,20 @@ import { targetTranscriptPath, transcriptPath, unwrapPastedContent } from "./tra
 /** A delivery the agent's turn ended without: the reason the phone shows. */
 export const TURN_ENDED_WITHOUT_IT = "The agent finished its turn without taking the message.";
 
+/** Reasons that say only that the Hook could not check. The message may have arrived, so a sender hears
+ * "uncertain" for them, never "failed". */
+export const UNVERIFIED = {
+  inputBox: "The full message cannot be verified in the input box; check the terminal.",
+  notIdle: "The agent is not idle or done; observation stopped.",
+  held: "The agent has a held approval, question or terminal prompt; observation stopped.",
+  needsInput: "The agent needs input or its status is unknown; observation stopped.",
+  terminal: "The terminal or conversation could not be verified; observation stopped.",
+} as const;
+const unverifiedReasons: ReadonlySet<string> = new Set(Object.values(UNVERIFIED));
+export const unverifiedReason = (reason: string | undefined): boolean => reason !== undefined && unverifiedReasons.has(reason);
+/** Words this long are told apart from what else a turn says; shorter ones ("yes") could be anyone's. */
+const DISTINCT_WORDS = 40;
+
 export type DeliveryOutcome = "delivered" | "pending";
 /** What a phone message is known to have become. `queued`: typed into the
  * pane and held by the agent until its turn ends. `failed` carries a reason
@@ -375,12 +389,32 @@ export class PromptDeliveries {
     record.state = "failed"; record.reason = reason.slice(0, 500); record.settledAt = this.now(); this.save();
   }
   /** `fail`, unless the transcript shows the agent took the message after all. True when it did. */
-  async failUnlessTaken(id: string | undefined, target: Target, reason: string): Promise<boolean> {
+  async failUnlessTaken(id: string | undefined, target: Target, reason: string, text?: string): Promise<boolean> {
     const record = id ? this.find(id, target) : undefined;
     // A transcript that cannot be read shows nothing: the message still fails with its reason.
     if (record && PromptDeliveries.open(record) && await this.taken(record, new Map()).catch(() => false)) { this.settle(record); this.save(); }
+    if (id && text !== undefined && await this.reached(id, target, text)) return true;
     this.fail(id, target, reason);
     return record?.state === "delivered";
+  }
+  /** Whether a Claude turn written since `id` was typed carries its words among others: two messages that met in the
+   * input box go out as one line ("…are done.approved"), which no hash of either matches. Short words count only
+   * when the rest of the turn is another message typed into this pane. With `whole`, a turn of just these words
+   * counts too, whichever of several identical messages claimed it: they did arrive. */
+  async reached(id: string, target: Target, text: string, whole = false): Promise<boolean> {
+    const record = this.find(id, target), words = promptKey(text);
+    if (!record || record.state === "delivered") return !!record;
+    if (record.source !== "claude" || !words) return false;
+    await this.cursors.get(record);
+    const others = new Set(this.records.filter(other => other !== record && this.samePane(other, record)).map(other => other.hash));
+    const carries = (turn: string) => turn === words ? whole
+      : words.length >= DISTINCT_WORDS ? turn.includes(words)
+      : turn.startsWith(words) && others.has(promptHash(turn.slice(words.length))) || turn.endsWith(words) && others.has(promptHash(turn.slice(0, -words.length)));
+    const turns = await claudeTurnsSince(record).catch(() => [] as string[]);
+    if (!turns.some(carries) || this.find(id, target) !== record) return false;
+    // Its own hook can have settled it while the transcript was read.
+    if (PromptDeliveries.open(record) || record.state === "failed") { record.joined = "part"; this.settle(record); this.save(); }
+    return true;
   }
   /** The pane's Codex server moved to another thread (/new, /resume):
    * input still pending on the old one stays there, out of the pane's view.
@@ -1124,6 +1158,28 @@ async function claudeQueueRows(file: string, cursors: (number | undefined)[]): P
       return rows;
     });
   } finally { await handle.close(); }
+}
+
+/** The words of each user turn, or message taken mid-turn, a Claude conversation got since `record` was typed. */
+async function claudeTurnsSince(record: { source: Provider; session: string; at: number; cursor?: number }): Promise<string[]> {
+  const file = await open(await recordPath(record), "r");
+  try {
+    return (await claudeStretches(file, [record.cursor])).flatMap(({ start, buffer }) => {
+      const turns: string[] = [];
+      let offset = start;
+      for (const line of buffer.toString("utf8").split("\n")) {
+        const at = offset;
+        offset += Buffer.byteLength(line) + 1;
+        if ((!line.includes('"user"') || line.includes('"tool_use_id"')) && !line.includes('"queue-operation"')) continue;
+        let row: Json;
+        try { row = object(JSON.parse(line)); } catch { continue; }
+        const stamp = Date.parse(String(row.timestamp ?? ""));
+        if (row.isSidechain === true || (Number.isFinite(stamp) ? stamp < record.at - ENTRY_SLACK_MS : record.cursor === undefined || at < record.cursor)) continue;
+        turns.push(...userTexts(row).map(promptKey));
+      }
+      return turns;
+    });
+  } finally { await file.close(); }
 }
 
 /** The words of a user turn: what a phone message submitted as that turn matches by. */

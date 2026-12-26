@@ -2,7 +2,7 @@ import { appendFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DELIVERY_GIVE_UP_MS, DELIVERY_RETENTION_MS, IN_FLIGHT_MS, matchingOffsets, promptHash, PromptDeliveries, transcriptLine, transcriptSize, userTexts } from "./prompt-deliveries.js";
+import { DELIVERY_GIVE_UP_MS, DELIVERY_RETENTION_MS, IN_FLIGHT_MS, matchingOffsets, promptHash, PromptDeliveries, transcriptLine, transcriptSize, UNVERIFIED, userTexts } from "./prompt-deliveries.js";
 import type { Json, Target } from "./protocol.js";
 import { clearAccountCaches } from "./claude-accounts.js";
 import { TranscriptReader } from "./transcripts.js";
@@ -1439,6 +1439,51 @@ describe("a Claude queue occurrence bound to a phone send", () => {
     expect(restarted.status("phone-send-0021", claudeTarget).state).toBe(state);
   });
 
+});
+
+describe("messages Claude submits as one line", () => {
+  const first = "The score proof passed on the released version. The full run starts as soon as both are done.";
+  const transcript = async (...turns: [string, string][]) => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(root, "claude")); clearAccountCaches();
+    const log = path.join(root, "claude/projects/-repo", `${claudeTarget.session}.jsonl`);
+    await mkdir(path.dirname(log), { recursive: true });
+    await appendFile(log, turns.map(([timestamp, content]) => `${JSON.stringify({ type: "user", timestamp, sessionId: claudeTarget.session, message: { role: "user", content } })}\n`).join(""));
+  };
+  const store = () => { const made = new PromptDeliveries(file, () => clock); stores.push(made); return made; };
+  beforeEach(() => { clock = Date.parse("2026-11-01T15:17:00.000Z"); });
+
+  it("finds both of two messages glued together in the input box", async () => {
+    await transcript(["2026-11-01T15:00:00.000Z", "Earlier turn"]);
+    const deliveries = store();
+    await send(deliveries, "glued-0001", first, claudeTarget);
+    await send(deliveries, "glued-0002", "approved", claudeTarget);
+    await transcript(["2026-11-01T15:17:01.000Z", `${first}approved`]);
+    expect(await deliveries.failUnlessTaken("glued-0001", claudeTarget, UNVERIFIED.inputBox, first)).toBe(true);
+    expect(await deliveries.failUnlessTaken("glued-0002", claudeTarget, UNVERIFIED.inputBox, "approved")).toBe(true);
+    expect(deliveries.forPane(claudeTarget).map(item => item.state)).toEqual(["delivered", "delivered"]);
+  });
+
+  it("never takes a short message for the end of someone else's words, nor an older turn for this one", async () => {
+    await transcript(["2026-11-01T15:00:00.000Z", `${first} Go.`]);
+    const deliveries = store();
+    await send(deliveries, "short-0001", "yes", claudeTarget);
+    await send(deliveries, "older-0002", first, claudeTarget);
+    await transcript(["2026-11-01T15:17:01.000Z", "I would not say yes"]);
+    expect(await deliveries.failUnlessTaken("short-0001", claudeTarget, UNVERIFIED.inputBox, "yes")).toBe(false);
+    expect(await deliveries.failUnlessTaken("older-0002", claudeTarget, UNVERIFIED.inputBox, first)).toBe(false);
+  });
+
+  it("counts a turn an identical message claimed only when asked whether the words arrived", async () => {
+    await transcript(["2026-11-01T15:00:00.000Z", "Earlier turn"]);
+    const deliveries = store();
+    await send(deliveries, "twin-0001", first, claudeTarget);
+    await send(deliveries, "twin-0002", first, claudeTarget);
+    await transcript(["2026-11-01T15:17:01.000Z", first]);
+    await deliveries.submitted(claudeTarget, first);
+    expect(await deliveries.failUnlessTaken("twin-0002", claudeTarget, "Not taken.", first)).toBe(false);
+    expect(await deliveries.reached("twin-0002", claudeTarget, first, true)).toBe(true);
+    expect(deliveries.status("twin-0002", claudeTarget).state).toBe("delivered");
+  });
 });
 
 describe("a message held by a Codex thread the pane has left", () => {

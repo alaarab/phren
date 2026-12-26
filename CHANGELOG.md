@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A hand-off is no longer reported as failed when its text is in the conversation: two messages that went out as one line, or the same message sent twice, are found there. When Phren only could not check, it says "uncertain", and only after three minutes, as a compacting agent takes messages late.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.
 
 ## [0.4.12] - 2026-12-25

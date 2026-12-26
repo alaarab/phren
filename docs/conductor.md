@@ -1389,6 +1389,10 @@ or `phren hand-off local --session <id> --status --delivery-id <id>`.
 The sender's chat hears only when a hand-off failed or stayed uncertain, in one
 line with the session's name, the message's first line and the reason. A
 delivery sends nothing, since a notice starts a turn there.
+A message whose text is in the conversation counts as delivered, also when it
+went out in one line with another message. When the Hook only could not check
+the input box, the state is `uncertain`, not `failed`, and the sender hears it
+after three minutes, since a compacting agent takes messages late.
 
 The queue is private to the receiving computer under `<bridge>/hand-offs/`.
 It survives service restarts and retains delivery tombstones for 7 days, so a
