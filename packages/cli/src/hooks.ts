@@ -245,6 +245,7 @@ function buildPackageLifecycleCommands(): LifecycleCommands {
 }
 
 export interface BuildLifecycleOptions {
+  installWrappers?: boolean;
   /**
    * Force POSIX shell syntax even on Windows. Used for tools that execute
    * hook commands via Git Bash (e.g. GitHub Copilot CLI's `bash:` key).
@@ -271,7 +272,8 @@ export function buildLifecycleCommands(
   const localBinDir = homePath(".local", "bin");
   const wrapperBaseName = process.platform === "win32" ? "phren.cmd" : "phren";
   const wrapperPath = path.join(localBinDir, wrapperBaseName);
-  const wrapperExists = fs.existsSync(wrapperPath) && (() => {
+  const allowWrapper = options.installWrappers ?? resolveManagementCapabilities(phrenPath).installWrappers;
+  const wrapperExists = allowWrapper && fs.existsSync(wrapperPath) && (() => {
     try { return fs.readFileSync(wrapperPath, "utf8").includes("PHREN_CLI_WRAPPER"); } catch { return false; }
   })();
 
@@ -1196,6 +1198,41 @@ export interface HookConfigOptions {
   installWrappers?: boolean;
 }
 
+/** Remove this store's generated callbacks while its old wrapper still exists. */
+export function removeProviderHooks(phrenPath: string): void {
+  for (const tool of ["copilot", "cursor"] as const) {
+    const file = hookConfigPath(tool, phrenPath);
+    try {
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      const config = JSON.parse(fs.readFileSync(file, "utf8"));
+      const forcePosix = tool === "copilot";
+      const commands = new Set([true, false].flatMap(installWrappers => {
+        const lifecycle = buildLifecycleCommands(phrenPath, { installWrappers, forcePosix });
+        return Object.values(withHookToolLifecycleCommands(lifecycle, tool, forcePosix));
+      }));
+      let changed = false;
+      if (tool === "copilot") {
+        for (const event of ["sessionStart", "userPromptSubmitted", "sessionEnd"]) {
+          const entries = config?.hooks?.[event];
+          if (!Array.isArray(entries)) continue;
+          const keep = entries.filter(entry => !commands.has(entry?.bash));
+          if (keep.length === entries.length) continue;
+          if (keep.length) config.hooks[event] = keep;
+          else delete config.hooks[event];
+          changed = true;
+        }
+      } else {
+        for (const key of ["sessionStart", "beforeSubmitPrompt", "stop"]) {
+          if (!commands.has(config?.[key]?.command)) continue;
+          delete config[key];
+          changed = true;
+        }
+      }
+      if (changed) atomicWriteText(file, JSON.stringify(config, null, 2));
+    } catch (error) { debugLog(`Could not remove ${tool} hooks: ${errorMessage(error)}`); }
+  }
+}
+
 export function configureAllHooks(phrenPath: string, options: HookConfigOptions = {}): string[] {
   const configured: string[] = [];
   const detected: Set<string> = options.tools
@@ -1207,14 +1244,14 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
   const installWrappers = options.installWrappers
     ?? resolveManagementCapabilities(phrenPath).installWrappers;
 
-  const lifecycle = buildLifecycleCommands(phrenPath);
+  const lifecycle = buildLifecycleCommands(phrenPath, { installWrappers });
 
   // ── GitHub Copilot CLI (user-level: ~/.github/hooks/phren.json) ──────────
   if (detected.has("copilot")) {
     // Copilot CLI invokes the `bash` key through Git Bash on Windows, so the
     // lifecycle commands must use POSIX shell syntax (not cmd's `set "VAR="`).
     const copilotLifecycleBase = process.platform === "win32"
-      ? buildLifecycleCommands(phrenPath, { forcePosix: true })
+      ? buildLifecycleCommands(phrenPath, { forcePosix: true, installWrappers })
       : lifecycle;
     const copilotLifecycle = withHookToolLifecycleCommands(copilotLifecycleBase, "copilot", true);
     const copilotFile = hookConfigPath("copilot", phrenPath);

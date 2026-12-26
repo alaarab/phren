@@ -19,7 +19,7 @@ import {
 } from "../shared.js";
 import { STORE_SECRET_GITIGNORE_LINES } from "./store-gitignore.js";
 import { errorMessage } from "../utils.js";
-import { configureAllHooks, installPhrenCliWrapper, ensureLocalBinOnWindowsPath } from "../hooks.js";
+import { configureAllHooks, removeProviderHooks, installPhrenCliWrapper, ensureLocalBinOnWindowsPath } from "../hooks.js";
 import { updateWorkflowPolicy } from "../shared/governance.js";
 import {
   configureClaude,
@@ -140,6 +140,7 @@ export function configureHooksIfEnabled(
       if (hooked.length) log(`  ${verb} hooks: ${hooked.join(", ")}`);
     } catch (err: unknown) { debugLog(`configureAllHooks failed: ${errorMessage(err)}`); }
   } else {
+    removeProviderHooks(phrenPath);
     log(`  Hooks are disabled by preference (run: phren hooks-mode on)`);
   }
 
