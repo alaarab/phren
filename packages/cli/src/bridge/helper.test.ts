@@ -92,7 +92,7 @@ describe.skipIf(process.platform === "win32")("helper runs", () => {
     expect(run.args).toEqual(["-p", "--model", "claude-haiku-5-5", "--output-format", "json", ...READ_ONLY]);
     expect(run).toMatchObject({ configDir: path.join(home, ".claude-api"), apiKey: null, oauth: null, pane: null, tmux: null, dispatch: null, input: "Summarize README.md" });
     expect(realpathSync(run.cwd)).toBe(realpathSync(work));
-    expect(homeSessionCosts(choice.home)["0f8a2b6c-1d3e-4f5a-9b7c-8d6e5f4a3b2c"]?.costUSD).toBe(0.0125);
+    expect((await homeSessionCosts(choice.home))["0f8a2b6c-1d3e-4f5a-9b7c-8d6e5f4a3b2c"]?.costUSD).toBe(0.0125);
     const lines = readFileSync(helperRunsFile(), "utf8").trim().split("\n").map(line => JSON.parse(line));
     const tokens = { input: 1200, output: 340, cacheRead: 5000, cacheWrite: 0 };
     expect(result.tokens).toEqual(tokens);
@@ -131,13 +131,14 @@ describe.skipIf(process.platform === "win32")("helper runs", () => {
     expect(readFileSync(helperRunsFile(), "utf8").trim().split("\n")).toHaveLength(6);
     // No credit entered: nothing goes into the cost ledger.
     expect(existsSync(path.join(home, "bridge/usage/claude-cost-api.json"))).toBe(false);
+    expect(existsSync(path.join(home, "bridge/usage/costs/claude-cost-api.json"))).toBe(false);
   });
 
   it("keeps every session when costs are recorded at once", async () => {
     await addClaudeCredit("api", { amount: "50" });
     const target = claudeHome("api")!;
     await Promise.all(Array.from({ length: 8 }, (_, index) => recordSessionCost(target, { session_id: `s-${index}`, cost: { total_cost_usd: index + 1 } })));
-    expect(Object.keys(homeSessionCosts(target)).filter(id => id.startsWith("s-")).sort()).toEqual(Array.from({ length: 8 }, (_, index) => `s-${index}`));
+    expect(Object.keys(await homeSessionCosts(target)).filter(id => id.startsWith("s-")).sort()).toEqual(Array.from({ length: 8 }, (_, index) => `s-${index}`));
   });
 
   it("requires the owner's explicit helpers role for an account named by a team project's MCP call", async () => {
