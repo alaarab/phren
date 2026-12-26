@@ -1,5 +1,26 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+// Settings, drafts and open tabs live in localStorage, which belongs to one
+// port. When the app had to start at another one, put the shell's copy in before
+// any page script runs; keep that copy current while the page is open.
+try {
+  const entries = () => Object.fromEntries(Object.keys(localStorage).map((key) => [key, localStorage.getItem(key) ?? ""]));
+  const copied = ipcRenderer.sendSync("phren:page-state");
+  if (copied) {
+    localStorage.clear();
+    for (const [key, value] of Object.entries(copied)) localStorage.setItem(key, value);
+  }
+  let saved = "";
+  const save = () => {
+    const now = entries(), text = JSON.stringify(now);
+    if (text !== saved && ipcRenderer.sendSync("phren:save-page-state", now)) saved = text;
+  };
+  save();
+  setInterval(save, 2000);
+  window.addEventListener("pagehide", save);
+  document.addEventListener("visibilitychange", save);
+} catch { /* no storage on this page (an error page) */ }
+
 // Tell the shell the theme's background each time the UI applies one (it sets
 // the colours on <html>): the window is first shown in it, and the next launch
 // starts with it, so a window never opens in another theme's colours.
