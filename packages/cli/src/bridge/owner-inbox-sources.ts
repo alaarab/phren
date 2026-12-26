@@ -9,7 +9,7 @@ import { isLocalComputer } from "./dispatch-hosts.js";
 import { DRAFT_REASON, watched, workerReaders, workerStates } from "./dispatch-returns.js";
 import { paneChatState, recentServers, snapshot } from "./herdr.js";
 import { storeSyncAuthFinding } from "./machine-health.js";
-import { inboxQuestion, questionTitle } from "./inbox-question.js";
+import { inboxQuestion, questionSource, questionTitle } from "./inbox-question.js";
 import { inboxTargetSchema, type InboxItem, type InboxSnapshot, type InboxSource } from "./owner-inbox.js";
 import type { CodexQuestions } from "./questions.js";
 import { hookPeers, peerRequest, type HookPeer } from "./peers.js";
@@ -125,7 +125,7 @@ export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQue
         ?? (waiting ? `${pane.agent} needs terminal input.` : undefined);
       if (!request) continue;
       const actionId = approval?.actionId ?? (typeof question?.actionId === "string" ? question.actionId : undefined);
-      sources.push({ source: `prompt:${JSON.stringify(target)}:${actionId ?? "waiting"}`, kind: "blocked", title: clean(request), target,
+      sources.push({ source: asked && !actionId ? questionSource("prompt", asked) : `prompt:${JSON.stringify(target)}:${actionId ?? "waiting"}`, kind: "blocked", title: clean(request), target,
         ...(actionId ? { actionId } : {}), ...(asked ? { question: asked } : {}) });
     }
   }
@@ -161,7 +161,8 @@ export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQue
     // the dispatch's project/receipt metadata as well as its live target.
     const prompt = computer ? -1 : sources.findIndex(row => JSON.stringify(row.target) === JSON.stringify(source.target) && !row.computer);
     const asked = prompt >= 0 ? sources.splice(prompt, 1)[0].question : undefined;
-    sources.push(asked ? { ...source, question: asked, ...(object(seen.approval).request ? {} : { title: clean(questionTitle(asked)) }) } : source);
+    sources.push(asked ? { ...source, question: asked, ...(!source.actionId ? { source: questionSource(`dispatch:${receipt.id}`, asked) } : {}),
+      ...(object(seen.approval).request ? {} : { title: clean(questionTitle(asked)) }) } : source);
   };
   for (let offset = 0; offset < local.length; offset += 64) {
     const batch = local.slice(offset, offset + 64);

@@ -16,10 +16,58 @@ let root: string, sources: InboxSource[];
 const inbox = () => new OwnerInbox(async () => sources, path.join(root, "owner-inbox.json"));
 beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "phren-inbox-")); sources = []; vi.mocked(hookPeers).mockResolvedValue([]); });
 afterEach(async () => { vi.useRealTimers(); vi.resetAllMocks(); await rm(root, { recursive: true, force: true }); });
+describe("owner inbox file limits", () => {
+  it.each(["rows", "metadata"])("refuses an oversized %s write before changing either file", async part => {
+    const file = path.join(root, "owner-inbox.json"), box = inbox();
+    const suggest = { kind: "reply", label: "Send", text: part === "rows" ? "Yes" : "界".repeat(2_000), session: "sample-session" };
+    const add = { action: "add", title: "Choose a colour", blocks: true, suggest,
+      command: part === "rows" ? "界".repeat(4_000) : "pwd" };
+    // Seed identical valid entries just below the limit, then cross it with ordinary adds.
+    await box.run(add);
+    const [seed] = JSON.parse(await readFile(file, "utf8")) as InboxItem[];
+    const entry = JSON.parse(await readFile(file + ".meta", "utf8"))[seed.id];
+    const bytes = part === "rows" ? Buffer.byteLength(JSON.stringify(seed)) + 1
+      : Buffer.byteLength(JSON.stringify({ [seed.id]: entry })) - 1;
+    const limit = (part === "rows" ? 4 : 2) * 1024 * 1024;
+    const count = Math.floor((limit - 1) / bytes);
+    const rows: InboxItem[] = Array.from({ length: count - 1 }, () => ({ ...seed, id: randomUUID() }));
+    await writeFile(file, JSON.stringify(rows));
+    await writeFile(file + ".meta", JSON.stringify(Object.fromEntries(rows.map(row => [row.id, entry]))));
+    rows.push((await box.run(add)).item as InboxItem);
+    const snapshot = () => Promise.all([readFile(file, "utf8"), readFile(file + ".meta", "utf8")]);
+    const before = await snapshot();
+    await expect(box.run(add)).rejects.toMatchObject({ status: 409 });
+    expect(await snapshot()).toEqual(before);
+    const reopened = (await inbox().run({ actions: true, rules: true })).items as (InboxItem & { blocks: boolean; action: typeof suggest })[];
+    expect(reopened.map(row => row.id)).toEqual(rows.map(row => row.id));
+    expect(reopened.every(row => row.blocks && row.command === add.command && row.action.text === suggest.text)).toBe(true);
+    await box.run({ action: "resolve", id: rows[0].id });
+    await box.run(add);
+    expect((await inbox().run({})).items).toHaveLength(count);
+  });
+});
+
 describe("owner inbox rules", () => {
   const DAY = 24 * 60 * 60 * 1000, start = Date.parse("2026-11-01T10:00:00.000Z");
   const open = async (box: OwnerInbox) => ((await box.run({ rules: true })).items as Record<string, unknown>[]).map(item => item.title);
   beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(start); });
+
+  it("never expires a blocking row or overwrites its buttons when metadata is unreadable", async () => {
+    const box = inbox(), file = path.join(root, "owner-inbox.json"), meta = file + ".meta";
+    const suggest = { kind: "open", label: "Review", url: "https://example.com" };
+    await box.run({ action: "add", title: "Review", blocks: true, suggest });
+    const rows = await readFile(file, "utf8"), saved = await readFile(meta, "utf8");
+    vi.setSystemTime(start + 15 * DAY);
+    for (const broken of ["{", '{"invalid":{}}', " ".repeat(2 * 1024 * 1024 + 1)]) {
+      await writeFile(meta, broken);
+      await expect(box.run({ actions: true })).rejects.toMatchObject({ status: 409 });
+      await expect(box.run({ action: "add", title: "Other", blocks: true })).rejects.toMatchObject({ status: 409 });
+      expect(await readFile(file, "utf8")).toBe(rows);
+      expect(await readFile(meta, "utf8")).toBe(broken);
+    }
+    await writeFile(meta, saved);
+    expect((await inbox().run({ actions: true, rules: true })).items).toMatchObject([{ state: "open", blocks: true, action: suggest }]);
+  });
 
   it("closes a row nothing is stopped on after two quiet weeks, and keeps a blocking one", async () => {
     const box = inbox();

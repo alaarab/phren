@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- An answer from the inbox stays open until the agent has it. If it does not arrive, the entry says so and can be answered again, and a second tap never sends it twice.
+- A command started from the inbox that runs past its time limit is ended with everything it started, or the inbox says that this could not be confirmed.
+- The inbox never drops its buttons or closes blocking entries because a file could not be read, and two questions in a row show as two.
 - **Inbox**: an action that finishes late no longer closes a newer request with the same name. The new one stays open with its own button.
 - **Scheduled prompts** that clean up an earlier run leave a pane alone when another conversation has started in it.
 - **`phren hand-off --account`** with an exact target checks the account first and sends nothing when it is another one.

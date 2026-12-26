@@ -146,6 +146,55 @@ describe("one-tap actions", () => {
     expect(replies).toHaveLength(1);
   });
 
+  it.each(["queued", "uncertain"])("keeps a %s reply open until its delivery settles", async state => {
+    const row = await add({ title: TITLE, suggest: reply }), tap = randomUUID();
+    const target = { server: "default", workspace: "w", tab: "t", pane: "p", source: "claude" as const, session: SESSION };
+    let status = "queued";
+    const delivery = vi.fn(() => ({ state: status }));
+    const send = vi.fn(async () => state === "queued" ? { state: "queued" } : { deliveryUncertain: true });
+    const deps = { replyTarget: async () => target, delivery, reply: send, approve: async () => {} };
+    actions = new InboxActions(inbox, deps);
+    expect((await act(row, { tap })).data.state).toBe("running");
+    expect(await listed()).toMatchObject([{ id: row.id, state: "open", actionState: "running" }]);
+    expect((await act(row)).status).toBe(409);
+    inbox = new OwnerInbox(async () => [], path.join(root, "owner-inbox.json"));
+    actions = new InboxActions(inbox, deps);
+    expect((await act(row, { tap })).data.state).toBe("running");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(delivery).toHaveBeenCalledWith(`inbox-${tap}`, target, `Re: ${TITLE}\n${reply.text}`);
+    status = "failed";
+    expect(await listed()).toMatchObject([{ id: row.id, state: "open", actionState: "failed" }]);
+    expect((await act(row, { tap })).data.state).toBe("failed");
+    status = "queued";
+    expect((await act(row)).data.state).toBe("running");
+    expect(send).toHaveBeenCalledTimes(2);
+    status = "delivered";
+    expect(await listed()).toEqual([]);
+    expect(await stored()).toMatchObject([{ id: row.id, resolution: "done from the phone" }]);
+  });
+
+  it("checks the saved delivery instead of typing twice after a completion write fails", async () => {
+    const row = await add({ title: TITLE, suggest: reply }), tap = randomUUID();
+    const target = { server: "default", workspace: "w", tab: "t", pane: "p", source: "claude" as const, session: SESSION };
+    const send = vi.fn(async () => true);
+    const delivery = vi.fn(() => ({ state: "delivered" }));
+    const deps = { replyTarget: async () => target, delivery, reply: send, approve: async () => {} };
+    actions = new InboxActions(inbox, deps);
+    const record = inbox.acted.bind(inbox);
+    vi.spyOn(inbox, "acted").mockImplementation((...args) => {
+      if (args[1].state === "done") throw new Error("Write failed");
+      return record(...args);
+    });
+    const request = { id: row.id, ifUpdatedAt: row.updatedAt, tap, action: reply };
+    await expect(actions.act(request)).rejects.toThrow("Write failed");
+    inbox = new OwnerInbox(async () => [], path.join(root, "owner-inbox.json"));
+    actions = new InboxActions(inbox, deps);
+    expect(await actions.act(request)).toEqual({ ok: true, state: "done" });
+    expect(delivery).toHaveBeenCalledWith(`inbox-${tap}`, target, `Re: ${TITLE}\n${reply.text}`);
+    expect(send).toHaveBeenCalledOnce();
+    expect(await listed()).toEqual([]);
+  });
+
   it("needs the paired phone's signature, never a peer's or an agent's word", async () => {
     const row = await add({ title: TITLE, recommendation: "Merge it.", suggest: reply });
     const body = { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), action: reply };
@@ -329,6 +378,28 @@ describe("what an action may be", () => {
     expect(() => requireAction({ recommendation: "Do it.", suggest: { kind: "run", label: "Run" } })).toThrow(/--command/);
     expect(() => requireAction({ recommendation: "Do it.", suggest: { kind: "reply", label: "Yes", text: "Yes." } })).toThrow(/session/);
     expect(withSession({ suggest: { kind: "reply", label: "Yes", text: "Yes." } }, { CLAUDE_CODE_SESSION_ID: SESSION }).suggest).toMatchObject({ session: SESSION });
+  });
+
+  it.each(process.platform === "win32" ? [true] : [true, false])("stops a stubborn command group and reports whether the stop was confirmed (%s)", async confirmed => {
+    vi.stubEnv("HOME", state.home);
+    vi.stubEnv("SHELL", "/bin/sh");
+    const kill = process.kill.bind(process);
+    // Still send both signals. Simulate a group that remains visible to every final check.
+    const signals = vi.spyOn(process, "kill").mockImplementation((pid, signal) =>
+      !confirmed && pid < 0 && signal === 0 ? true : kill(pid, signal));
+    try {
+      const command = process.platform === "win32" ? `"${process.execPath}" -e "setTimeout(()=>{},5000)"` : "trap '' TERM; echo $$; exec sleep 5";
+      const result = await runCommand(command, state.home, 300);
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain(confirmed ? "Stopped after" : "Could not confirm");
+      if (process.platform !== "win32") {
+        const pid = Number(result.output.split("\n")[0]);
+        expect(pid).toBeGreaterThan(0);
+        expect(signals).toHaveBeenCalledWith(-pid, "SIGTERM");
+        expect(signals).toHaveBeenCalledWith(-pid, "SIGKILL");
+        expect(() => kill(-pid, 0)).toThrow();
+      }
+    } finally { signals.mockRestore(); vi.unstubAllEnvs(); }
   });
 
   it.skipIf(process.platform === "win32")("runs a command in its folder and keeps what it said", async () => {

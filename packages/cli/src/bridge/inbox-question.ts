@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AgentHooks } from "./agent-hooks.js";
 import { approvalSummary } from "./approval-summary.js";
 import { claudePendingQuestion } from "./claude-question-lifecycle.js";
@@ -59,6 +60,11 @@ export async function inboxQuestion(hooks: AgentHooks, target: Target, codex?: P
   const read = written && whole(written.input);
   if (!seen) return written && read ? shaped(written.id, read) : undefined;
   return shaped(held.toolUseId ?? (written && read && sameWords(seen, read) ? written.id : UNNAMED), seen);
+}
+
+/** A bounded wait identity in the existing source field. This is never a permission id. */
+export function questionSource(prefix: string, question: InboxQuestion): string {
+  return `${prefix}:question:${createHash("sha256").update(question.toolUseId).digest("hex")}`;
 }
 
 /** The row's one plain sentence. */

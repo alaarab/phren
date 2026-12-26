@@ -76,6 +76,21 @@ it("puts a waiting question's choices on its row, from the conversation alone, f
   expect((await compact())[0]).not.toHaveProperty("question");
 });
 
+it("dismisses only the current transcript question even when no idle tick separates two asks", async () => {
+  await write(ask("toolu_1"));
+  const [first] = await inbox.tick();
+  await inbox.close(first.id, first.updatedAt, "dismiss");
+  expect(await inbox.tick()).toEqual([]);
+  await write(ask("toolu_1"), answered("toolu_1"), ask("toolu_2"));
+  const [next] = await inbox.tick();
+  expect(next).toMatchObject({ state: "open", firstOpen: true, live: true });
+  expect(next.id).not.toBe(first.id);
+  expect(next).not.toHaveProperty("actionId");
+  const [row] = await compact();
+  expect(row).toMatchObject({ id: next.id, question: question("toolu_2") });
+  expect(row).not.toHaveProperty("action");
+});
+
 it("answers a question the Hook holds once, and never offers to allow it", async () => {
   const sent = hold("AskUserQuestion", input);
   const [row] = await compact();
