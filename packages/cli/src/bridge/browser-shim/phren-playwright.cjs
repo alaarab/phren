@@ -16,7 +16,7 @@ try {
       const id = () => randomUUID();
       function watchBrowser(browser, headless = false, playwright = '') {
         if (!browser || browsers.has(browser)) return browsers.get(browser);
-        const state = { browserId: id(), socket: null, ended: false, ready: false, queued: [], inputs: new Map(), cleanup: new Set() };
+        const state = { browserId: id(), socket: null, ended: false, ready: false, queued: [], inputs: new Map(), commands: new Map(), cleanup: new Set() };
         browsers.set(browser, state);
         const socket = net.createConnection(socketPath); state.socket = socket; socket.unref();
         const stop = () => { if (state.ended) return; state.ended = true; for (const cleanup of state.cleanup) cleanup(); state.cleanup.clear(); socket.destroy(); };
@@ -47,10 +47,14 @@ try {
             if (length < 1 || length > 4 * 1024 * 1024) { stop(); return; }
             if (incoming.length < length + 4) continue;
             const body = incoming.subarray(4); incoming = Buffer.alloc(0);
-            if (body[0] !== 0x10) continue;
+            if (![0x10, 0x11, 0x16].includes(body[0])) continue;
             try {
               const input = JSON.parse(body.subarray(1).toString('utf8'));
-              if (input.browserId === state.browserId) state.inputs.get(input.pageId)?.(input);
+              if (input.browserId !== state.browserId) continue;
+              if (body[0] === 0x10) { state.inputs.get(input.pageId)?.(input); continue; }
+              const command = state.commands.get(input.pageId);
+              if (command) command(body[0], input);
+              else if (body[0] !== 0x16) state.send(0x15, { pageId: input.pageId, cmd: input.cmd, ok: false, code: 'no-page' });
             } catch {}
           }
         }));
@@ -58,7 +62,7 @@ try {
         socket.on('connect', safe(async () => {
           if (state.ended) return;
           state.ready = true;
-          state.send(1, { v: 1, pid: process.pid, session: process.env.PHREN_BROWSER_SESSION || '', cwd: process.cwd(), engine: 'chromium', headless: !!headless, playwright });
+          state.send(1, { v: 1, pid: process.pid, session: process.env.PHREN_BROWSER_SESSION || '', cwd: process.cwd(), engine: 'chromium', headless: !!headless, playwright, can: ['nav'] });
           const queued = state.queued; state.queued = [];
           for (const [type, data] of queued) state.send(type, data);
         }));
@@ -82,7 +86,7 @@ try {
       async function watchPage(page, context, state) {
         if (pages.has(page) || state.ended || typeof context.newCDPSession !== 'function') return;
         pages.add(page);
-        const pageId = id(); let closed = false, timer, pending, last = 0, cdp, metadata, inputQueue = Promise.resolve(), queuedInputs = 0;
+        const pageId = id(); let closed = false, timer, pending, title = '', mainFrameId, history = { loading: false, back: false, forward: false }, errorUrl, last = 0, cdp, metadata, inputQueue = Promise.resolve(), queuedInputs = 0;
         const send = async (method, params) => { try { if (!closed && !state.ended && cdp) await cdp.send(method, params); } catch {} };
         const dimensions = () => { const v = page.viewportSize && page.viewportSize(); return { width: v?.width || 0, height: v?.height || 0 }; };
         const keys = { Enter: ['Enter', 13], Backspace: ['Backspace', 8], Tab: ['Tab', 9], Escape: ['Escape', 27], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], ArrowLeft: ['ArrowLeft', 37], ArrowRight: ['ArrowRight', 39] };
@@ -115,16 +119,66 @@ try {
         }));
         let navigation = 0;
         const announce = safe(async () => {
-          const n = ++navigation, url = page.url();
+          const n = ++navigation;
           // Emit the page before CDP starts, even if title() is slow or the page is navigating.
-          state.send(2, { pageId, url, title: '', ...dimensions() });
-          const title = await page.title().catch(() => '');
-          if (!closed && n === navigation) state.send(2, { pageId, url, title, ...dimensions() });
+          title = ''; info();
+          const loaded = await page.title().catch(() => '');
+          if (!closed && n === navigation) { title = loaded; info(); }
+          readHistory();
         });
+        // A page that failed to load shows Chromium's own error address; the person asked for another one.
+        const info = () => { const url = page.url(); if (!closed) state.send(2, { pageId, url: url.startsWith('chrome-error:') && errorUrl ? errorUrl : url, title, ...dimensions(), ...history }); };
+        const visitable = entry => !!entry && (entry.url === 'about:blank' || /^https?:/i.test(entry.url));
+        const entries = async () => {
+          const value = await cdp.send('Page.getNavigationHistory');
+          return Array.isArray(value?.entries) && Number.isInteger(value.currentIndex) ? value : { entries: [], currentIndex: 0 };
+        };
+        const readHistory = safe(async () => {
+          if (closed || !cdp) return;
+          const { entries: list, currentIndex: at } = await entries();
+          const back = visitable(list[at - 1]), forward = visitable(list[at + 1]), failed = visitable(list[at]) ? list[at].url : undefined;
+          if (back === history.back && forward === history.forward && failed === errorUrl) return;
+          errorUrl = failed; history = { ...history, back, forward }; info();
+        });
+        const setLoading = loading => { if (history.loading === loading) return; history = { ...history, loading }; info(); };
+        // Phone commands. `open` waits until the page is there; the others only until the browser took them.
+        const running = new Map();
+        const navigate = async command => {
+          const { cmd, action } = command;
+          let answered = false, limit;
+          const answer = (ok, code) => {
+            if (answered) return; answered = true; clearTimeout(limit); running.delete(cmd);
+            state.send(0x15, { pageId, cmd, ok, ...(ok ? {} : { code }) });
+          };
+          const abandon = code => { answer(false, code); void send('Page.stopLoading'); };
+          running.set(cmd, abandon);
+          try {
+            if (closed || !cdp) { answer(false, 'no-page'); return; }
+            if (action === 'open') {
+              if (typeof command.url !== 'string' || !/^https?:\/\//i.test(command.url)) { answer(false, 'bad-address'); return; }
+              limit = setTimeout(() => abandon('load-failed'), 60000); limit.unref?.();
+              const result = await cdp.send('Page.navigate', { url: command.url, transitionType: 'typed' });
+              answer(!result?.errorText, /ERR_ABORTED/.test(result?.errorText || '') ? 'stopped' : 'load-failed'); return;
+            }
+            if (action === 'back' || action === 'forward') {
+              const { entries: list, currentIndex: at } = await entries(), entry = list[at + (action === 'back' ? -1 : 1)];
+              if (answered) return;
+              if (!visitable(entry)) { answer(false, 'no-history'); return; }
+              await cdp.send('Page.navigateToHistoryEntry', { entryId: entry.id }); answer(true); return;
+            }
+            if (action === 'reload' || action === 'stop') { await cdp.send(action === 'reload' ? 'Page.reload' : 'Page.stopLoading'); answer(true); return; }
+            answer(false, 'unknown');
+          } catch { answer(false, closed ? 'no-page' : 'load-failed'); }
+        };
+        state.commands.set(pageId, safe((type, command) => {
+          if (typeof command.cmd !== 'string') return;
+          if (type === 0x16) { running.get(command.cmd)?.('take-control'); return; }
+          if (type === 0x11) return navigate(command);
+        }));
         const nav = safe(frame => { if (frame === page.mainFrame()) announce(); });
         const flush = () => { timer = undefined; if (closed || state.ended || !pending) return; const event = pending; pending = undefined; last = Date.now(); state.send(3, { pageId, t: last, width: Math.round(event.metadata?.deviceWidth || dimensions().width), height: Math.round(event.metadata?.deviceHeight || dimensions().height) }, Buffer.from(event.data, 'base64')); };
         const close = safe(() => {
-          if (closed) return; closed = true; state.inputs.delete(pageId); clearTimeout(timer); pending = undefined;
+          if (closed) return; closed = true; state.inputs.delete(pageId); state.commands.delete(pageId); clearTimeout(timer); pending = undefined;
           state.cleanup.delete(cleanup); state.send(4, { pageId }); page.off('framenavigated', nav); page.off('close', close); context.off('close', close);
           if (cdp) { awaitStop(cdp); }
         });
@@ -145,7 +199,13 @@ try {
               metadata = event.metadata; pending = event;
               if (!timer) { const delay = Math.max(0, 100 - (Date.now() - last)); if (!delay) flush(); else { timer = setTimeout(safe(flush), delay); timer.unref?.(); } }
             }));
+            cdp.on('Page.frameStartedLoading', event => { if (event.frameId === mainFrameId) setLoading(true); });
+            cdp.on('Page.frameStoppedLoading', event => { if (event.frameId === mainFrameId) { setLoading(false); announce(); } });
+            cdp.on('Page.navigatedWithinDocument', event => { if (event.frameId === mainFrameId) readHistory(); });
+            await cdp.send('Page.enable');
+            mainFrameId = (await cdp.send('Page.getFrameTree'))?.frameTree?.frame?.id;
             await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1280 });
+            readHistory();
             return;
           } catch { if (cdp) awaitStop(cdp); cdp = undefined; }
         }
