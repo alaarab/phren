@@ -118,6 +118,43 @@ describe("parseMcpInline", () => {
 // ── connectMcpServers ──────────────────────────────────────────────────────
 
 describe("connectMcpServers", () => {
+  it("answers a server ping without settling the tool call with the same id", async () => {
+    const stdout = new PassThrough();
+    const replies: unknown[] = [];
+    const send = (msg: object) => stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n");
+    let callId: number | undefined;
+    fakeSpawn.impl = () => Object.assign(new EventEmitter(), {
+      stdout, stderr: new PassThrough(), kill: () => true,
+      stdin: new Writable({
+        write(chunk, _encoding, callback) {
+          const msg = JSON.parse(chunk.toString());
+          if (msg.method === "initialize") send({ id: msg.id, result: {} });
+          if (msg.method === "tools/list") send({ id: msg.id, result: { tools: [{ name: "sample" }] } });
+          if (msg.method === "tools/call") {
+            callId = msg.id;
+            send({ id: callId, method: "ping" });
+          }
+          if (!msg.method) {
+            replies.push(msg);
+            send({ id: callId }); // An incomplete response must also leave the call pending.
+            send({ id: callId, error: { code: -32603, message: "sample failed" } });
+          }
+          callback();
+        },
+      }),
+    });
+    let connection: Awaited<ReturnType<typeof connectMcpServers>> | undefined;
+    try {
+      connection = await connectMcpServers({ sample: { command: "sample-server" } });
+      const result = await connection.tools[0].execute({}, AbortSignal.timeout(2_000));
+      expect(replies).toEqual([{ jsonrpc: "2.0", id: callId, result: {} }]);
+      expect(result).toMatchObject({ is_error: true, output: expect.stringContaining("sample failed") });
+    } finally {
+      connection?.cleanup();
+      fakeSpawn.impl = undefined;
+    }
+  }, 5_000);
+
   it("returns empty tools and a cleanup function for empty config", async () => {
     const result = await connectMcpServers({});
     expect(result.tools).toEqual([]);

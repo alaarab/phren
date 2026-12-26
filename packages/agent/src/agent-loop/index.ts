@@ -83,10 +83,6 @@ export async function runTurn(
     systemPrompt = injectPlanPrompt(systemPrompt);
   }
 
-  // A previous turn that crashed or was killed mid-tool (or a resumed log
-  // written by one) can end with unanswered tool calls; answer them first.
-  closeDanglingToolUses(session);
-
   // Direct user input resets the repeat-call chain (repetition across it is not a loop)
   resetRepeatChain(session.repeatChain);
 
@@ -107,6 +103,9 @@ export async function runTurn(
     if (withImages.skipped.length > 0) status(`\x1b[33m[not attached: ${withImages.skipped.join(", ")}]\x1b[0m\n`);
   }
 
+  // Repair dangling calls only after the prompt is accepted. A blocked
+  // prompt must not start a resumed stream's child log.
+  closeDanglingToolUses(session);
   // Append user message to the durable log
   const prompted = session.log.append("user/message", {
     message: { role: "user", content: promptContent },
@@ -223,7 +222,9 @@ export async function runTurn(
         const onTextDelta = hooks?.onTextDelta ?? process.stdout.write.bind(process.stdout);
         // Text this attempt has shown, for UIs that cannot take it back.
         let shown = "";
+        let retry = false;
         const onRetry = () => {
+          retry = true;
           if (hooks?.onStreamRetry) {
             hooks.onStreamRetry();
           } else if (shown && !shown.endsWith("\n")) {
@@ -242,7 +243,7 @@ export async function runTurn(
           async () => {
             preview?.start(prompted.time);
             return consumeStream(
-              provider.chatStream!(systemPrompt, session.messages, turnTools, signal),
+              provider.chatStream!(systemPrompt, session.messages, turnTools, signal, retry),
               costTracker,
               {
                 onTextDelta: (text: string) => { shown += text; onTextDelta(text); preview?.append(text); },
