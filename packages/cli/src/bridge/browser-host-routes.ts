@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { z } from "zod";
-import type { BrowserRegistry } from "./browser-registry.js";
+import { siteOf, type BrowserRegistry } from "./browser-registry.js";
 import { HOST_SESSION } from "./browser-host.js";
 import { BridgeError, type Json } from "./protocol.js";
 import type { BrowserHost } from "./browser-host.js";
@@ -42,6 +42,8 @@ export interface BrowserActDeps {
 export interface LiveView {
   /** Whether the owner has taken over the browser from the phone. */
   controlled(): boolean;
+  /** Whether the owner has typed or pasted text into it from the phone. */
+  siteOnly(): boolean;
   /** Hand the browser to the owner with a reason; settles when they hand it back. */
   ask(reason: string, timeout: number, signal: AbortSignal): Promise<"no-browser" | "done" | "ended" | "timeout">;
 }
@@ -77,7 +79,11 @@ export async function browserActRoute(deps: BrowserActDeps, request: Pick<Incomi
   if (!deps.host) throw new BridgeError(503, "The browser host is unavailable. Enable it with: phren modules enable browser");
   const { op, args = {} } = actRequest.parse(data ?? {});
   const row = auditTarget(op, args);
-  const audit = (extra: Record<string, unknown>) => deps.audit?.({ t: new Date().toISOString(), ...row, ...extra });
+  const audit = (extra: Record<string, unknown>) => {
+    // An address or an error text can carry what the owner entered from the phone: from then on keep the site only.
+    const kept = deps.view?.siteOnly() ? { ...extra, ...(typeof extra.url === "string" ? { url: siteOf(extra.url) } : {}), ...(extra.error === undefined ? {} : { error: "failed" }) } : extra;
+    deps.audit?.({ t: new Date().toISOString(), ...row, ...kept });
+  };
   if (op === "ask") return askOwner(deps, args, closed, audit);
   // While the owner drives the browser from the phone, the agent waits: nothing it does can race their hands.
   if (deps.view?.controlled()) {
@@ -120,9 +126,11 @@ export async function browserActRoute(deps: BrowserActDeps, request: Pick<Incomi
 }
 
 /** The phone's view of the host's browser, found in the registry by the session name the host registers under. */
-export function hostLiveView(registry: Pick<BrowserRegistry, "liveSession" | "controlled" | "askOwner">, session = HOST_SESSION): LiveView {
+export function hostLiveView(registry: Pick<BrowserRegistry, "liveSession" | "liveSessions" | "controlled" | "siteOnly" | "askOwner">, session = HOST_SESSION): LiveView {
   return {
-    controlled: () => { const browser = registry.liveSession(session); return !!browser && registry.controlled(browser.id); },
+    // Any browser of that name counts, so a second one cannot hide the one the owner drives.
+    controlled: () => registry.liveSessions(session).some(browser => registry.controlled(browser.id)),
+    siteOnly: () => registry.liveSessions(session).some(browser => registry.siteOnly(browser.id)),
     ask: async (reason, timeout, signal) => {
       // The browser announces itself to the registry a moment after it starts.
       let browser = registry.liveSession(session);

@@ -75,8 +75,17 @@ describe("browser act route", () => {
       .rejects.toMatchObject({ status: 400, details: { code: "browser-no-credentials" } });
   });
 
+  it("keeps only the site in the audit once the owner entered text from the phone", async () => {
+    const view = (entered: boolean): LiveView => ({ controlled: () => false, siteOnly: () => entered, ask: async () => "done" });
+    for (const [entered, url] of [[false, "https://shop.example/done"], [true, "https://shop.example"]] as const) {
+      const t = setup({ view: view(entered) });
+      await t.run({ op: "click", args: { ref: "e3" } });
+      expect(t.audit.at(-1)).toMatchObject({ decision: "approved", url });
+    }
+  });
+
   it("does nothing for the agent while the owner has taken over the browser", async () => {
-    const t = setup({ view: { controlled: () => true, ask: async () => "done" } });
+    const t = setup({ view: { controlled: () => true, siteOnly: () => false, ask: async () => "done" } });
     await expect(t.run({ op: "click", args: { ref: "e3" } })).rejects.toMatchObject({ status: 409, details: { code: "browser-owner-control" } });
     expect(t.requests).toEqual([]);
     expect(t.audit).toEqual([expect.objectContaining({ op: "click", decision: "refused", reason: "owner-control" })]);
@@ -84,7 +93,7 @@ describe("browser act route", () => {
 
   it("hands the browser to the owner and reports how it came back", async () => {
     const reasons: string[] = [];
-    const view: LiveView = { controlled: () => false, ask: async (reason, timeout) => { reasons.push(`${reason} (${timeout})`); return "done"; } };
+    const view: LiveView = { controlled: () => false, siteOnly: () => false, ask: async (reason, timeout) => { reasons.push(`${reason} (${timeout})`); return "done"; } };
     const t = setup({ view });
     expect(await t.run({ op: "ask", args: { reason: "Type the code sent to your phone" } })).toEqual({ ok: true, op: "ask", result: { outcome: "done", message: expect.stringContaining("handed the browser back") } });
     expect(reasons).toEqual(["Type the code sent to your phone (600)"]);
@@ -97,10 +106,12 @@ describe("browser act route", () => {
   it("finds the host's browser in the registry once it has announced itself", async () => {
     let live: { id: string } | undefined;
     setTimeout(() => { live = { id: "b1" }; }, 300);
-    const registry = { liveSession: () => live as never, controlled: (id: string) => id === "b1", askOwner: async (id: string) => id === "b1" ? "done" as const : "no-browser" as const };
+    const registry = { liveSession: () => live as never, liveSessions: () => (live ? [{ id: "same-name" }, live] : []) as never, siteOnly: (id: string) => id === "b1", controlled: (id: string) => id === "b1", askOwner: async (id: string) => id === "b1" ? "done" as const : "no-browser" as const };
     const view = hostLiveView(registry);
     expect(view.controlled()).toBe(false);
     expect(await view.ask("x", 60, new AbortController().signal)).toBe("done");
+    // A newer browser under the same name does not hide the one the owner drives.
     expect(view.controlled()).toBe(true);
+    expect(view.siteOnly()).toBe(true);
   });
 });

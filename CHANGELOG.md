@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-26
+
+### Added
+
+- The live view of a browser opens addresses, goes back and forward, reloads and stops, for the one in control. Only http and https addresses open. Programs that started before the update show no address bar until they start again.
+- A browser only for you, apart from the agents' one: started, watched and closed from the phone with its signature, with its own profile. Agents' tools, tasks and lists do not contain it, nothing of it is recorded, and it closes after ten minutes without a viewer.
+- Pasting into a watched browser is its own message: it arrives whole or is refused, and its text is in no log, error, audit line or recording.
+
+### Changed
+
+- Browser recordings pause while a password field has the focus, also in a frame of another site, after a paste from the phone, and when Phren cannot tell. After a password or a one-time code was entered they stay paused until the page moves on. Programs that started before the update are not recorded until they start again.
+- Once you typed or pasted into a watched browser from the phone, its recording and the browser agent's audit keep only the site of each address, not the whole address.
+- `phren owner-inbox add` no longer refuses an item without a recommendation or a button, or with an unusable part. It adds the item, marks it as incomplete on the phone and warns the sender, so an alarm from a script is never lost.
+
 ### Fixed
 
 - On Windows, an Inbox command with quotes in it runs instead of failing at once.

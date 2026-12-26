@@ -101,6 +101,12 @@ const TAP_HISTORY_MS = 24 * 60 * 60 * 1000;
 export interface InboxSource { source: string; kind: "needs-you" | "blocked"; title: string; project?: string; computer?: string; target?: z.infer<typeof inboxTargetSchema>; dispatch?: string; actionId?: string; question?: InboxQuestion }
 export interface InboxSnapshot { sources: InboxSource[]; unavailableDispatches?: string[]; unavailableQuestions?: Target[] }
 
+/** The advice on a manual row. A row whose sender left something out says so here, where every app shows it. */
+function incompleteAdvice(advice: string | undefined, button: boolean): string {
+  if (advice) return button ? advice : `Incomplete, no button was given: ${advice}`.slice(0, 200);
+  return `Incomplete: the sender gave no recommendation${button ? "" : " and no button"}. Read it and decide.`;
+}
+
 /** Use a separate shell for multiline commands so `&&` cannot suppress their errexit. */
 export function pasteCommand(item: { id: string; command: string; updatedAt: string }, inboxComputer?: string): string {
   const resolve = `phren owner-inbox resolve ${item.id} --resolution done --if-updated-at ${item.updatedAt}${inboxComputer && inboxComputer !== "local" ? ` --computer ${inboxComputer}` : ""}`;
@@ -299,7 +305,8 @@ export class OwnerInbox {
   /** What a reader that asked for actions gets beside the row. */
   private actionFields(row: InboxItem, meta: InboxMeta): Json {
     const action = this.actionOf(row, meta), acted = this.settledTap(meta[row.id]?.acted);
-    const recommendation = meta[row.id]?.recommendation ?? (action?.kind === "approve" ? "The agent waits for this permission. Allow it to go on." : undefined);
+    const recommendation = row.kind === "manual" ? incompleteAdvice(meta[row.id]?.recommendation, action !== undefined)
+      : action?.kind === "approve" ? "The agent waits for this permission. Allow it to go on." : undefined;
     const question = this.asked.get(row.id);
     return { ...(recommendation ? { recommendation } : {}), ...(question ? { question } : {}), ...(action ? { action: actionWire(row, action, this.computer) } : {}),
       category: /^(housekeeping|store-sync|store-sync-auth):/.test(row.source ?? "") ? "machine" : "owner",

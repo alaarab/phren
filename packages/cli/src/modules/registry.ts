@@ -75,9 +75,9 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
     hookRoutes: [
       ...routes("GET", ["/v1/approval-rules"]),
       ...routes("DELETE", ["/v1/browsers/recordings"]),
-      ...routes("POST", ["/v1/approval-rules"]), ...routes("DELETE", ["/v1/approval-rules"]),
+      ...routes("POST", ["/v1/approval-rules", "/v1/browser/owner"]), ...routes("DELETE", ["/v1/approval-rules"]),
       ...routes("GET", [
-        "/v1/health", "/v1/health/details", "/v1/health/peers", "/v1/muxes", "/v1/terminals/resolve", "/v1/activity", "/v1/metrics", "/v1/web-servers", "/v1/simulators", "/v1/browsers", "/v1/browsers/recordings", "/v1/browsers/recordings/index", "/v1/browsers/recordings/frame",
+        "/v1/health", "/v1/health/details", "/v1/health/peers", "/v1/muxes", "/v1/terminals/resolve", "/v1/activity", "/v1/metrics", "/v1/web-servers", "/v1/simulators", "/v1/browser/owner", "/v1/browsers", "/v1/browsers/recordings", "/v1/browsers/recordings/index", "/v1/browsers/recordings/frame",
         "/v1/simulators/screenshot", "/v1/simulators/apps", "/v1/mac/windows", "/v1/mac/windows/snapshot", "/v1/files", "/v1/models", "/v1/harnesses", "/v1/projects/files",
         "/v1/uploads/image", "/v1/files/range", "/v1/files/resolve", "/v1/usage", "/v1/resources", "/v1/peers/read", "/v1/housekeeping", "/v1/speech/voices", "/v1/push/status", "/v1/projects/locate", "/v1/projects/repos",
         "/v1/workspaces", "/v1/workspaces/panes", "/v1/workspaces/layout", "/v1/transcripts/blob", "/v1/transcripts/history", "/v1/sudo", "/v1/secrets", "/v1/owner-confirms",
@@ -93,12 +93,12 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
         "/v1/approvals/answer", "/v1/questions/answer", "/v1/subagents/resume", "/v1/subagents/stop", "/v1/subagents/archive-finished", "/v1/canary",
         "/v1/speech", "/v1/sudo/answer", "/v1/secrets/answer", "/v1/owner-confirms/answer", "/v1/jobs/cleanup",
       ]),
-      ...routes("WS", ["/v1/transcripts", "/v1/status", "/v1/overview", "/v1/speech/transcribe", "/v1/speech/live", "/v1/simulators/stream", "/v1/browsers/stream", "/v1/mac/windows/stream"]),
+      ...routes("WS", ["/v1/transcripts", "/v1/status", "/v1/overview", "/v1/speech/transcribe", "/v1/speech/live", "/v1/simulators/stream", "/v1/browsers/stream", "/v1/browser/owner/stream", "/v1/mac/windows/stream"]),
     ],
     capabilities: [
       "hook", "transcript", "progress", "images", "prompt", "stop", "terminal", "shell", "paneTerminal", "paneLayout", "deskPresence", "herdr", "terminalResolve", "terminalAddresses", "issues",
       "webServers", "webPreview", "activity", "approvals", "questions", "accountUsage", "providers",
-      "files", "repositoryFiles", "fileResolution", "chatFileCandidates", "subagents", "fanoutStop", "sideQuestions", "approvalPush", "browsers", "simulators", "simulatorStream", "simulatorDevices", "simulatorDrag", "macWindows", "macWindowStream", "overviewStream", "speech", "speechTimestamps", "speechTimestampStream", "speechLive", "speechVoices", "speechFormats", "transcribe", "promptOnce", "promptStatus", "afterTurnQueue", "queuedMessageActions", "deliveryFrames", "resources", "housekeeping", "housekeepingInventory", "sessionRename", "sessionSeen", "promptIds", "uploadParts", "sudo", "sudoOutcome", "secretExec", "ownerProof", "ownerConfirm", "previewDeltas", "quickChat", "agentFolder", "launchPermissionMode", "sessionMove", "moveNewChat", "moveConductor", "moveToComputer", "moveResume", "moveSummaryByTarget", "moveConversationCopy", "claudeAccountAdd", "accountPools", "workerRelocation", "conversationSearch",
+      "files", "repositoryFiles", "fileResolution", "chatFileCandidates", "subagents", "fanoutStop", "sideQuestions", "approvalPush", "browsers", "ownerBrowser", "simulators", "simulatorStream", "simulatorDevices", "simulatorDrag", "macWindows", "macWindowStream", "overviewStream", "speech", "speechTimestamps", "speechTimestampStream", "speechLive", "speechVoices", "speechFormats", "transcribe", "promptOnce", "promptStatus", "afterTurnQueue", "queuedMessageActions", "deliveryFrames", "resources", "housekeeping", "housekeepingInventory", "sessionRename", "sessionSeen", "promptIds", "uploadParts", "sudo", "sudoOutcome", "secretExec", "ownerProof", "ownerConfirm", "previewDeltas", "quickChat", "agentFolder", "launchPermissionMode", "sessionMove", "moveNewChat", "moveConductor", "moveToComputer", "moveResume", "moveSummaryByTarget", "moveConversationCopy", "claudeAccountAdd", "accountPools", "workerRelocation", "conversationSearch",
     ],
     storeFiles: [".runtime/sessions/opencode-*.events.jsonl", ".runtime/approvals/opencode-*.json"],
     localFiles: ["<bridge>/turn-queue.json", "<bridge>/gitboy-webhooks.json", "<bridge>/installed.json", "<bridge>/versions/**", "<bridge>/current", "<bridge>/dispatch", "<bridge>/askpass", "<bridge>/browser.sock", "<bridge>/browser-recordings/**", "<bridge>/computer-id", "<bridge>/move-intents/*.json", "<bridge>/move-intents/*.conversation.md", "<bridge>/canary.json", "<bridge>/canary-daily", "<bridge>/moves/*.json", "<bridge>/move-launches/*.json", "<bridge>/conversation-search.sqlite", "<bridge>/conversation-search-rows/**", "<bridge>/mac-windows.json", "<bridge>/mac-windows/**"],

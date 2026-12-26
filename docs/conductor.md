@@ -1511,8 +1511,10 @@ A remote add with `blocks` needs `ownerInboxRules` on the destination Hook.
 ### Suggest one action
 
 Every item an agent adds carries one sentence of advice and one button, so the
-owner can settle it with a tap. `phren owner-inbox add` and the `owner_inbox`
-tool refuse an add without them.
+owner can settle it with a tap. The `owner_inbox` tool refuses an add without
+them. `phren owner-inbox add` never does, since a script may be sending an alarm:
+an item with a title is always added, the parts that are missing or unusable are
+named as warnings on stderr, and the phone shows the item as incomplete.
 
 | Action | What the tap does |
 | --- | --- |

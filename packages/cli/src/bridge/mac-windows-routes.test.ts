@@ -222,6 +222,18 @@ describe("signed Mac window requests", () => {
       expect([evictionCode, String(evictionReason)]).toEqual([1008, "Too many connections; reconnect"]);
     });
 
+    it("opens the live view of the owner's browser only with the phone's signature for that very route", async () => {
+      const ownPath = "/v1/browser/owner/stream", signedFor = (route: string) => ({ [OWNER_PROOF_HEADER]: proofHeader("GET", route, "") });
+      expect(await refusedUpgrade({}, ownPath)).toBe(403);
+      expect(await refusedUpgrade(signedFor(streamPath), ownPath)).toBe(403);
+      expect(await refusedUpgrade({ ...signedFor(ownPath), "x-phren-origin": "agent" }, ownPath)).toBe(403);
+      expect(await refusedUpgrade({ ...signedFor(ownPath), "x-phren-origin": "peer" }, ownPath)).toBe(403);
+      const headers = signedFor(ownPath), [code, reason] = await once(connect(ownPath, headers), "close");
+      expect([code, String(reason)]).toEqual([1008, "browser-not-running"]);
+      // A signature opens one connection.
+      expect(await refusedUpgrade(headers, ownPath)).toBe(403);
+    });
+
     it("checks macOS 14 after authentication and before parsing a malformed query", async () => {
       restores.push(setMacWindowsDeps({ release: () => "22.6.0" }));
       expect(await refusedUpgrade({}, `${streamPath}?bad=1`)).toBe(403);

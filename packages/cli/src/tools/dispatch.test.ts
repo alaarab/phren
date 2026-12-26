@@ -85,7 +85,12 @@ describe("dispatch entry points", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.mocked(hookRequest).mockResolvedValue({ ok: true });
     const context = { phrenPath: () => "unused", profile: () => "unused" };
-    await expect(lookupCommand("owner-inbox")!.run(["add", "Rotate the deploy key"], context)).rejects.toThrow(/one-tap action/);
+    // An item without advice or a button is taken, with a warning: a script may be sending an alarm.
+    const warned = vi.spyOn(console, "error").mockImplementation(() => {});
+    await lookupCommand("owner-inbox")!.run(["add", "Rotate the deploy key"], context);
+    expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "add", title: "Rotate the deploy key" });
+    expect(warned).toHaveBeenCalledWith(expect.stringMatching(/incomplete/));
+    warned.mockRestore();
     await lookupCommand("owner-inbox")!.run(["add", "Rotate the deploy key", "--issue", "github.com/alaarab/phren#42", "--recommend", "Rotate it now.", "--action", "open", "--label", "Open keys", "--url", "https://example.com/keys", "--confirm"], context);
     expect(hookRequest).toHaveBeenLastCalledWith("/v1/owner-inbox?issues=1&rules=1", { action: "add", title: "Rotate the deploy key", issue: "github.com/alaarab/phren#42",
       recommendation: "Rotate it now.", suggest: { kind: "open", label: "Open keys", url: "https://example.com/keys", confirm: true } });

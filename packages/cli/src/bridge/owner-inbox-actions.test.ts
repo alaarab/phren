@@ -131,6 +131,13 @@ describe("one-tap actions", () => {
     for (const field of ["recommendation", "action", "category", "blocking"]) expect(plain).not.toHaveProperty(field);
   });
 
+  it("marks a row whose sender left the advice or the button out", async () => {
+    await add({ title: "Web server is down" });
+    expect((await listed())[0]).toMatchObject({ title: "Web server is down", recommendation: "Incomplete: the sender gave no recommendation and no button. Read it and decide." });
+    await add({ id: (await listed())[0].id, title: "Web server is down", recommendation: "Restart it." });
+    expect((await listed())[0]).toMatchObject({ recommendation: "Incomplete, no button was given: Restart it." });
+  });
+
   it("sends the answer once and takes the row off the list", async () => {
     const row = await add({ title: TITLE, recommendation: "Merge it.", suggest: reply });
     const tap = randomUUID();

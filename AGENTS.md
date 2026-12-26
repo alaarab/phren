@@ -64,6 +64,7 @@ Outside the pnpm workspace:
 | `packages/code/src/` | Per-project SQLite code index: tree-sitter parsing, incremental transactions, persisted identifier references, queries over functions, types and variables (including what changed) and finding citations. `phren code index` resolves this machine's checkout. |
 | `packages/cli/src/bridge/code-routes.ts` | Registered-store Code routes: tree, symbol and filename search, outlines and batched counts, a file's resolved references, definitions with findings, references, paged usage, what changed, per-file change counts and reindex; debounced refresh after recorded file changes. |
 | `packages/cli/src/bridge/code-note.ts` | Validates a dossier line, saves a finding linked to that function, type or variable, then optionally hands off to the chosen session or dispatches a worker; delivery failure is separate from save success. |
+| `packages/cli/src/bridge/browser-owner.ts` | The owner's own browser: a second `BrowserHost` with its own profile and registry over the child's private channel, never recorded, on Playwright's Chromium whatever `config.json` says. `GET`/`POST /v1/browser/owner` and `WS /v1/browser/owner/stream`; start, stop and the stream need the phone's signature. |
 | `packages/cli/src/bridge/files.ts` | Read-only `/v1/projects/files` browser for discovered checkouts: relative paths, no symlinks or `.git`, 2 MiB files and at most 500 directory entries. |
 | `packages/cli/src/bridge/project-memory.ts` | gitboy's Hook routes: `GET /v1/projects/:project/memory` (findings, truths, `remote:`), `/memory/files` (findings by cited file or code-index symbol), `/memory/search` (findings and truths ranked with the retrieval tokenizer and chunk matcher), and `POST /findings` (through `handleAddFinding`). Capped, credential-bearing text withheld. |
 | `packages/cli/src/bridge/scoped-gateway.ts` | The scoped SSH gateway (`dispatch-scoped`, `ssh-scoped`) for keys paired with `phren pair --scope gitboy-read|gitboy-write`: admits only the scope's routes, validates path, query and body against `gitboy-contract.ts`, rebuilds the Hook request itself, answers everything else with a refusal. |
@@ -130,7 +131,7 @@ pnpm lint          # lint all packages
 
 ## Current Version
 
-`@phren/cli` 0.4.12 (see `packages/cli/package.json`).
+`@phren/cli` 0.4.13 (see `packages/cli/package.json`).
 
 ## Reference Documentation
 

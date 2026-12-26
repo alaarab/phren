@@ -44,6 +44,13 @@ describe("owner proof", () => {
     await expect(restarted.check(request(undefined), "/v1/agents/permission-mode", {}, "x")).rejects.toMatchObject({ status: 403 });
   });
 
+  it("refuses a signature for the owner's browser from before this Hook started", async () => {
+    const digest = bodyDigest(Buffer.from('{"action":"start"}')), at = "/v1/browser/owner";
+    const before = signed(owner, { path: at, body: digest, at: new Date(NOW - 1_000).toISOString() });
+    await expect(check(before, {}, at, digest)).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });
+    await expect(check(signed(owner, { path: at, body: digest }), {}, at, digest)).resolves.toBeUndefined();
+  });
+
   it("refuses a signature from another key, for another request, stale, or replayed", async () => {
     const stranger = phone();
     await expect(check(signed(stranger))).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });

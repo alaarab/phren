@@ -20,6 +20,7 @@ export const RECORDING_LIMITS = { url: 1024, title: 200, reason: 1024, navigatio
 interface Active { meta: RecordingMeta; last: Map<string, { t: number; jpeg: Buffer }>; savedAt: number; timer?: NodeJS.Timeout; second: number; inSecond: number }
 interface IndexFrame { t: number; pageId: string; offset: number; length: number; width: number; height: number }
 const MAX_CACHED_INDEXES = 4;
+const MAX_RECORDING_BYTES = 1024 ** 3;
 export function browserId(value: string | null): string {
   if (!value || !BROWSER_ID.test(value)) throw new BridgeError(400, "Invalid browser identifier.");
   return value;
@@ -79,6 +80,8 @@ export class BrowserRecordings {
     }
     this.saveNow(state);
   }
+  /** Whether frames of this browser are still being kept: not after its size limit or its removal. */
+  recording(id: string): boolean { const state = this.active.get(id); return !!state && state.meta.bytes < MAX_RECORDING_BYTES; }
   closePage(id: string, pageId: string): void {
     this.active.get(id)?.last.delete(pageId);
   }
@@ -87,7 +90,7 @@ export class BrowserRecordings {
     const last = state.last.get(info.pageId);
     if (last && (info.t - last.t < 250 || jpeg.equals(last.jpeg))) return;
     // Bound an individual live recording too, so a long-running browser cannot fill disk between sweeps.
-    if (state.meta.bytes + jpeg.length > 1024 ** 3) return;
+    if (state.meta.bytes + jpeg.length > MAX_RECORDING_BYTES) return;
     const dir = this.dir(info.browserId);
     const row: IndexFrame = { t: info.t, pageId: info.pageId, offset: state.meta.bytes, length: jpeg.length, width: info.width, height: info.height };
     fs.appendFileSync(path.join(dir, "frames.bin"), jpeg);

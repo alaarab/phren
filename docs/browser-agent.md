@@ -134,6 +134,38 @@ agent to it:
   browser's help request on the phone, and the call returns `done` once they
   take over and hand it back (or `timeout`). It needs a paired phone.
 
+### The owner's own browser
+
+A second browser, for you alone, that you start from the phone. It uses the same
+host code as the agents' browser, but not its profile, settings or channel:
+
+- Its profile is `<bridge>/browser/owner-profile`, beside `profiles/`. The Hook
+  starts no browser on a profile folder that links from one to the other.
+- It ignores `config.json`. It runs Playwright's Chromium, or else the installed
+  Chrome.
+- It is in no list, tool, route or task of the agents. Its pictures reach the
+  Hook over the child's private channel, not over the shared browser socket,
+  where another program could pose as it.
+- Start, stop and the live view need the phone's signature.
+- It runs without a window, one per computer, and closes ten minutes after the
+  last viewer left. A viewer that stops answering no longer counts. Downloads are
+  off.
+- Nothing is recorded, and no opened address is written to a log. The audit has
+  one line for the start and one for the end.
+
+Agents run as the same user as the Hook. This keeps out agents that use Phren's
+tools and routes; it is no lock against a hostile program under that account.
+Such a program can:
+
+- read or copy the profile folder, with its cookies, while the browser is closed;
+- add a phone key of its own to `~/.ssh/authorized_keys` and sign with it;
+- replace Playwright, the preload or the Hook's own files, or change the
+  environment the Hook starts with.
+
+For the agents' browser it can also pose as that browser on the shared socket,
+watch the live view, and read a page after you typed or pasted there. Type
+nothing into the agents' browser that the agents may not know.
+
 ### Proactive checks
 
 A browser check is a [quiet schedule](schedules.md#quiet-schedules) on the
