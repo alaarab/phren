@@ -1,18 +1,18 @@
 import { execFile } from "node:child_process";
 import { execProbe } from "./probe-processes.js";
-import { chmod, lstat, mkdir, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { countGit } from "./metrics.js";
 import { gitRoot } from "./projects.js";
-import { checkoutsInside } from "./housekeeping/safety.js";
+import { checkoutsInside, checkoutStatus, inUseBlockers, liveProcessCwds } from "./housekeeping/safety.js";
 import { tryFileLock } from "../governance/locks.js";
 import { logger } from "../logger.js";
 import { EMPTY_TREE } from "./launch-worktree.js";
 import { credentialFreeRemote, keyedExplicitEnv, removeAgentTokenFile } from "./git-credential.js";
 import { detectHost } from "./git-hosts.js";
-import { BridgeError, bridgeRoot } from "./protocol.js";
+import { atomicInPrivateDir, BridgeError, bridgeRoot } from "./protocol.js";
 import { workerFilePath } from "./worker-identity.js";
 
 /** A keyed dispatch's isolated checkout. The clone and its managed global
@@ -164,6 +164,30 @@ const entryAt = (file: string) => lstat(file).catch(error => {
   return undefined;
 });
 
+async function cloneInUse(dir: string, previous: string[]): Promise<boolean> {
+  const check = inUseBlockers(dir, {
+    processes: liveProcessCwds,
+    panes: async () => (await import("./server-pane-routes.js")).allPaneSessions(),
+  }, previous);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<true>(resolve => { timer = setTimeout(() => resolve(true), 20_000); });
+  try { return await Promise.race([check.then(blockers => blockers.length > 0), timeout]); }
+  finally { clearTimeout(timer); }
+}
+
+/** Recursive removal may already have consumed .git. Only finish the exact
+ * directory renamed after inspection, never another folder at the same name. */
+async function finishDeletion(deleting: string): Promise<void> {
+  const marker = `${deleting}.json`;
+  const info = await lstat(deleting);
+  const saved = await entryAt(marker);
+  if (!info.isDirectory() || !saved?.isFile() || saved.size > 256) return;
+  const identity = JSON.parse(await readFile(marker, "utf8"));
+  if (info.dev !== identity.dev || info.ino !== identity.ino) return;
+  await rm(deleting, { recursive: true, force: false });
+  await unlink(marker);
+}
+
 /** A stable sibling lets a later pass resume after a crash. Never inspect one
  * path and then recursively remove whatever has since appeared at that path. */
 async function retireClone(candidate: string): Promise<void> {
@@ -172,27 +196,42 @@ async function retireClone(candidate: string): Promise<void> {
   const clone = path.join(root, path.basename(candidate));
   if (path.dirname(clone) !== root) return;
   const recovery = path.join(root, `.${path.basename(clone)}.recovery`);
-  if (!await entryAt(clone) && !await entryAt(recovery)) return;
+  const deleting = path.join(root, `.${path.basename(clone)}.deleting`);
+  // Credential cleanup cannot depend on the recovery lock or a successful scan.
+  const retired = await entryAt(recovery);
+  const live = retired ? recovery : clone;
+  const info = retired ?? await entryAt(clone);
+  if (info?.isDirectory() && (await entryAt(path.join(live, ".git")))?.isDirectory())
+    await removeAgentTokenFile(path.join(live, ".git", "phren-agent-token"));
+  if (!info && !await entryAt(deleting) && !await entryAt(`${deleting}.json`)) return;
   const release = tryFileLock(recovery);
   if (!release) return;
   const report = () => logger.warn("dispatch", `Clone kept at ${recovery}. Check ${clone} before restoring it.`);
   try {
+    if (await entryAt(deleting)) return await finishDeletion(deleting);
+    // A crash after rm but before unlink leaves no directory to resume.
+    if (await entryAt(`${deleting}.json`)) await unlink(`${deleting}.json`);
     const previous = await entryAt(recovery);
     if (!previous) {
       if (!(await entryAt(clone))?.isDirectory()) return;
       await rename(clone, recovery);
     } else if (!previous.isDirectory()) { report(); return; }
+    let marked = false;
     try {
       const before = await lstat(recovery);
       if (!before.isDirectory() || !(await lstat(path.join(recovery, ".git"))).isDirectory()) return;
-      const token = path.join(recovery, ".git", "phren-agent-token");
-      await removeAgentTokenFile(token);
       if (await entryAt(clone) || (await checkoutsInside(recovery, "managed-clone")).length) return;
+      if (await cloneInUse(recovery, [candidate, clone])) return;
+      await atomicInPrivateDir(`${deleting}.json`, { dev: before.dev, ino: before.ino });
+      marked = true;
+      if (await checkoutStatus(recovery)) return;
       const after = await lstat(recovery);
-      if (after.dev !== before.dev || after.ino !== before.ino || await entryAt(clone)) return;
-      await rm(recovery, { recursive: true, force: false });
+      if (after.dev !== before.dev || after.ino !== before.ino || await entryAt(clone) || await entryAt(deleting)) return;
+      await rename(recovery, deleting);
+      await finishDeletion(deleting);
     } finally {
       if (await entryAt(recovery)) {
+        if (marked && !await entryAt(deleting)) await unlink(`${deleting}.json`).catch(() => undefined);
         if (await entryAt(clone)) report();
         else await rename(recovery, clone).catch(report);
       }

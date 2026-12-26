@@ -30,6 +30,8 @@ vi.mock("./peers.js", () => {
 });
 vi.mock("./computer-names.js", () => ({ localNames: () => ["Laptop.example.net", "Laptop"] }));
 vi.mock("./client.js", () => ({ hookRequest: vi.fn() }));
+vi.mock("./housekeeping/safety.js", async original => ({ ...await original<object>(), liveProcessCwds: async () => [] }));
+vi.mock("./server-pane-routes.js", async original => ({ ...await original<object>(), allPaneSessions: async () => [] }));
 
 const localID = "30000000-0000-4000-8000-000000000009";
 const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "codex", starting: true, startingToken: "a".repeat(64) };

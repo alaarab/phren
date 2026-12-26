@@ -19,6 +19,7 @@ import { readFinalTurn } from "./schedule-watch.js";
 import { recentUncommitted } from "./worker-unfinished.js";
 import { dispatchClonePaths, removeDispatchClone } from "./dispatch-clone.js";
 import * as safety from "./housekeeping/safety.js";
+import * as paneRoutes from "./server-pane-routes.js";
 import { freshHousekeepingSession } from "./housekeeping/session.js";
 import { paneCloseAction } from "./housekeeping/inventory.js";
 import * as processes from "./process-tree.js";
@@ -411,6 +412,31 @@ describe("an agent closing its own pane", () => {
 });
 
 describe("finished worker lifecycle", () => {
+  beforeEach(() => {
+    vi.spyOn(safety, "liveProcessCwds").mockResolvedValue([]);
+    vi.spyOn(paneRoutes, "allPaneSessions").mockResolvedValue([]);
+  });
+  afterEach(() => {
+    vi.mocked(safety.liveProcessCwds).mockRestore();
+    vi.mocked(paneRoutes.allPaneSessions).mockRestore();
+  });
+
+  it("checks Claude's composer and then the turn when housekeeping is about to close", async () => {
+    const table = vi.spyOn(processes, "processTable").mockResolvedValue(new Map([[42, { parent: 1, command: "claude", start: "before" }]]));
+    const foreground = vi.spyOn(terminalProvider(), "processes").mockResolvedValue({ foregroundPids: [42] });
+    const children = vi.spyOn(transcripts, "childAgentTree").mockResolvedValue([]);
+    try {
+      const row = await freshHousekeepingSession(target.server, target.pane);
+      expect(await row!.guard!.verifyTurn()).toBe(true);
+      readScreen.mockResolvedValueOnce(claudeScreen("2.1.332/unsent-draft-tmux.ansi"));
+      expect(await row!.guard!.verifyTurn()).toBe(false);
+      readScreen.mockRejectedValueOnce(new Error("screen unavailable"));
+      expect(await row!.guard!.verifyTurn()).toBe(false);
+      readScreen.mockImplementationOnce(async () => { await event("UserPromptSubmit"); return emptyComposer; });
+      expect(await row!.guard!.verifyTurn()).toBe(false);
+    } finally { table.mockRestore(); foreground.mockRestore(); children.mockRestore(); }
+  });
+
   it("keeps PR evidence bound to the submitted turn and carries it through the done return", async () => {
     await reportWorker({ origin: { server: target.server, workspace: target.workspace, tab: target.tab, pane: target.pane }, prs });
     const observation = (await workerStates({ targets: [{ ...target, dispatch }] })).workers[0];
@@ -585,7 +611,7 @@ describe("finished worker lifecycle", () => {
     vi.mocked(recentUncommitted).mockResolvedValue(0);
     expect(await closeFinishedWorker({ target, dispatch, turn: value.returned!.turn })).toEqual({ ok: true, closed: true });
   });
-  it.each(["tracked edit", "ignored nested repository"])("keeps a keyed clone after a cached clean return, through acknowledgment and later cleanup: %s", async change => {
+  async function pushedClone() {
     const paths = dispatchClonePaths(dispatch);
     await mkdir(paths.cloneDir, { recursive: true });
     await git(paths.cloneDir, "init", "-q", "-b", "main");
@@ -594,6 +620,10 @@ describe("finished worker lifecycle", () => {
     await git(paths.cloneDir, "add", "work.txt");
     await git(paths.cloneDir, "-c", "user.name=Sample", "-c", "user.email=sample@example.com", "commit", "-qm", "start");
     await git(paths.cloneDir, "update-ref", "refs/remotes/origin/main", "HEAD");
+    return { paths, file };
+  }
+  it.each(["tracked edit", "ignored nested repository"])("keeps a keyed clone after a cached clean return, through acknowledgment and later cleanup: %s", async change => {
+    const { paths, file } = await pushedClone();
     await writeFile(paths.agentTokenFile, "token\n");
     pane.cwd = paths.cloneDir;
     const actual = await vi.importActual<typeof import("./worker-unfinished.js")>("./worker-unfinished.js");
@@ -635,6 +665,53 @@ describe("finished worker lifecycle", () => {
       if (change === "ignored nested repository") expect(await git(path.dirname(work), "show", "HEAD:work.txt")).toBe("owner edit\n");
     } finally { setWorkerProcessScan(undefined); }
   });
+  it.each(["live process", "bound pane", "late edit", "inspection failure"])("restores a retired clone on %s", async reason => {
+    const { paths, file } = await pushedClone();
+    const recovery = path.join(path.dirname(paths.cloneDir), `.${dispatch}.recovery`);
+    if (reason === "live process") vi.mocked(safety.liveProcessCwds).mockResolvedValue([{ pid: process.pid + 1, cwd: recovery }]);
+    if (reason === "bound pane") vi.mocked(paneRoutes.allPaneSessions).mockResolvedValue([{ pane: "p2", title: "shell", cwd: paths.cloneDir }]);
+    if (reason === "inspection failure") vi.mocked(paneRoutes.allPaneSessions).mockRejectedValue(new Error("unavailable"));
+    const inspect = safety.checkoutsInside;
+    const scan = vi.spyOn(safety, "checkoutsInside").mockImplementationOnce(async (...args) => {
+      const result = await inspect(...args);
+      if (reason === "late edit") await writeFile(path.join(args[0], "work.txt"), "late edit\n");
+      return result;
+    });
+    try {
+      await removeDispatchClone(paths);
+      expect(await readFile(file, "utf8")).toBe(reason === "late edit" ? "late edit\n" : "original\n");
+    } finally { scan.mockRestore(); }
+  });
+
+  it.each(["original", "recovery"])("removes the token from the %s folder even when recovery is locked", async state => {
+    const paths = dispatchClonePaths(dispatch);
+    const recovery = path.join(path.dirname(paths.cloneDir), `.${dispatch}.recovery`);
+    const dir = state === "original" ? paths.cloneDir : recovery;
+    await mkdir(path.join(dir, ".git"), { recursive: true });
+    const token = path.join(dir, ".git", "phren-agent-token");
+    await writeFile(token, "token\n");
+    await writeFile(`${recovery}.lock`, `${process.pid}\n${Date.now()}\n0`);
+    await removeDispatchClone(paths);
+    await expect(stat(token)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await stat(dir)).isDirectory()).toBe(true);
+  });
+
+  it.each([true, false])("resumes partial deletion only for the inspected directory (same identity %s)", async same => {
+    const paths = dispatchClonePaths(dispatch);
+    const deleting = path.join(path.dirname(paths.cloneDir), `.${dispatch}.deleting`);
+    await mkdir(paths.cloneDir, { recursive: true });
+    await git(paths.cloneDir, "init", "-q");
+    const { dev, ino } = await stat(paths.cloneDir);
+    await atomicInPrivateDir(`${deleting}.json`, { dev, ino });
+    if (same) await rename(paths.cloneDir, deleting);
+    else await mkdir(deleting);
+    await rm(path.join(deleting, ".git"), { recursive: true, force: true });
+    await writeFile(path.join(deleting, "file"), "contents");
+    await removeDispatchClone(paths);
+    if (same) await expect(stat(deleting)).rejects.toMatchObject({ code: "ENOENT" });
+    else expect(await readFile(path.join(deleting, "file"), "utf8")).toBe("contents");
+  });
+
   it("inspects a hidden sibling and keeps both folders if the original path is reused", async () => {
     const paths = dispatchClonePaths(dispatch);
     const recovery = path.join(path.dirname(paths.cloneDir), `.${dispatch}.recovery`);

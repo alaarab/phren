@@ -1,4 +1,5 @@
 import type { AgentHooks } from "../agent-hooks.js";
+import { claudeComposerEmpty } from "../claude-suggestion.js";
 import { conductorPane } from "../conductor-role.js";
 import { paneIdentity, snapshot, validateTarget } from "../herdr.js";
 import { processTable } from "../process-tree.js";
@@ -34,6 +35,7 @@ export async function freshHousekeepingSession(server: string, id: string, hooks
   const live = await validateTarget(target, false, true);
   if (live.terminal_id !== pane.terminal_id || live.agent_status !== pane.agent_status) return;
   const verifyTurn = async () => {
+    if (target.source === "claude" && !await claudeComposerEmpty(target)) return false;
     const latest = await paneTurnRecord(server, live, target.session);
     return latest?.seq === record?.seq && latest?.prompt?.at === record?.prompt?.at && latest?.prompt?.seq === record?.prompt?.seq;
   };

@@ -236,7 +236,7 @@ describe("cache allowlist", () => {
     expect(await git(job, "rev-parse", "snapshot")).toBe(commit);
   });
 
-  it("keeps edits to vendored files tracked by the parent of node_modules", async () => {
+  it.each(["ordinary", "--assume-unchanged", "--skip-worktree"])("keeps edits to vendored files tracked by the parent of node_modules (%s)", async flag => {
     const { job, git, context } = await buildJob();
     const modules = path.join(job, "node_modules"), file = path.join(modules, "vendored.js");
     await mkdir(modules);
@@ -244,35 +244,81 @@ describe("cache allowlist", () => {
     await writeFile(file, "original\n");
     await git(job, "add", "-f", "package.json", "node_modules/vendored.js");
     await git(job, "commit", "-qm", "vendor dependency");
+    if (flag !== "ordinary") {
+      await git(job, "update-index", flag, "node_modules/vendored.js");
+      expect((await removeApprovedPath(modules, context)).removed).toBe(false);
+    }
     await writeFile(file, "local edit\n");
+    if (flag !== "ordinary") expect(await git(job, "status", "--porcelain", "--", "node_modules")).toBe("");
     expect(await removeApprovedPath(modules, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "uncommitted-changes" }] } });
     expect(await readFile(file, "utf8")).toBe("local edit\n");
   });
 
-  it.each(["branch", "stash"])("keeps a clean pinned submodule's private %s", async kind => {
+  it("checks a submodule's independent linked worktree inside another project's dependencies", async () => {
+    const { job, git, remote, context } = await buildJob();
+    await git(job, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-b", "main", remote, "lib");
+    const parent = path.join(path.dirname(job), "other");
+    await git(job, "clone", "-q", "-b", "main", remote, parent);
+    await writeFile(path.join(parent, "package.json"), "{}");
+    await writeFile(path.join(parent, ".gitignore"), "node_modules/\n");
+    const modules = path.join(parent, "node_modules"), linked = path.join(modules, "linked");
+    await mkdir(modules);
+    await git(path.join(job, "lib"), "worktree", "add", "-q", "--detach", linked);
+    await writeFile(path.join(linked, "a.txt"), "local edit\n");
+    expect(await removeApprovedPath(modules, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "uncommitted-changes" }] } });
+    expect(await readFile(path.join(linked, "a.txt"), "utf8")).toBe("local edit\n");
+  });
+
+  it("removes a pushed build with one initialized and one deinitialized clean submodule", async () => {
+    const { job, git, remote, context } = await buildJob();
+    for (const name of ["first", "second"]) {
+      await git(job, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-b", "main", "--name", `vendor/${name}`, remote, name);
+    }
+    await git(job, "commit", "-qm", "pin libraries");
+    await git(job, "push", "-q", "origin", "main");
+    const partial = path.join(path.dirname(job), "partial");
+    await git(job, "clone", "-q", "-b", "main", remote, partial);
+    await git(partial, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--", "first");
+    expect(await git(partial, "submodule", "status")).toMatch(/^-[0-9a-f]+ second/m);
+    expect((await removeCacheEntry(partial, context)).removed).toBe(true);
+    await git(job, "submodule", "deinit", "--", "second");
+    expect(await git(job, "submodule", "status")).toMatch(/^-[0-9a-f]+ second/m);
+    expect((await removeCacheEntry(job, context)).removed).toBe(true);
+  });
+
+  it.each(["branch", "stash", "tag"])("keeps a clean pinned submodule's private %s even after removing the gitlink", async kind => {
     const { job, git, remote, context } = await buildJob();
     await git(job, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-b", "main", remote, "lib");
     await git(job, "commit", "-qm", "pin library");
     await git(job, "push", "-q", "origin", "main");
     const sub = path.join(job, "lib");
     expect(await cacheDecision(job, context)).toMatchObject({ verdict: "auto" });
-    if (kind === "branch") {
-      await git(sub, "switch", "-qc", "private");
+    if (kind !== "stash") {
+      if (kind === "branch") await git(sub, "switch", "-qc", "private");
+      else await git(sub, "switch", "-q", "--detach");
       await git(sub, "commit", "--allow-empty", "-qm", "private");
+      if (kind === "tag") await git(sub, "tag", "local-snapshot");
       await git(sub, "switch", "-q", "main");
     } else {
       await writeFile(path.join(sub, "a.txt"), "draft\n");
       await git(sub, "stash", "-q");
     }
-    const ref = kind === "branch" ? "refs/heads/private" : "refs/stash";
+    const ref = kind === "branch" ? "refs/heads/private" : kind === "tag" ? "refs/tags/local-snapshot" : "refs/stash";
     const commit = await git(sub, "rev-parse", ref);
     expect(await git(job, "status", "--porcelain")).toBe("");
     expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false,
-      decision: { blockers: [{ code: kind === "branch" ? "unpushed-submodule" : "stash" }] } });
+      decision: { blockers: [{ code: kind === "stash" ? "stash" : "unpushed-submodule" }] } });
     expect(await git(sub, "rev-parse", ref)).toBe(commit);
     await git(job, "submodule", "deinit", "--", "lib");
     expect(await git(job, "submodule", "status")).toMatch(/^-/);
     expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false, decision: { reason: "git-checkout" } });
+    expect(await git(job, "--git-dir=.git/modules/lib", "rev-parse", ref)).toBe(commit);
+    await git(job, "rm", "-q", "lib");
+    await git(job, "commit", "-qm", "remove library");
+    await git(job, "push", "-q", "origin", "main");
+    expect(await git(job, "submodule", "status")).toBe("");
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false,
+      decision: { blockers: [{ code: kind === "stash" ? "stash" : "unpushed-submodule" }] } });
     expect(await git(job, "--git-dir=.git/modules/lib", "rev-parse", ref)).toBe(commit);
   });
 
