@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { appendAuditLog, debugLog, getProjectDirs, isRecord, runtimeDir, runtimeHealthFile, withDefaults, phrenErr, PhrenError, phrenOk, type PhrenResult, resolveFindingsPath } from "../shared.js";
+import { withBestEffortFileLock } from "./locks.js";
 import { withFileLock, isFiniteNumber, hasValidSchemaVersion } from "../shared/governance.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
 import { storeAwareProjectPath } from "../store-routing.js";
@@ -946,20 +947,27 @@ export function getRuntimeHealth(phrenPath: string): RuntimeHealth {
 
 export function updateRuntimeHealth(phrenPath: string, patch: Partial<RuntimeHealth>): RuntimeHealth {
   const file = runtimeHealthFile(phrenPath);
-  return withFileLock(file, () => {
-    const parsed = readJsonFile<Record<string, unknown>>(file, {});
-    const current = isRecord(parsed) ? normalizeRuntimeHealth(parsed) : { ...DEFAULT_RUNTIME_HEALTH };
-    const next: RuntimeHealth = {
-      schemaVersion: current.schemaVersion ?? GOVERNANCE_SCHEMA_VERSION,
-      ...current,
-      ...patch,
-      lastAutoSave: patch.lastAutoSave ?? current.lastAutoSave,
-      lastGovernance: patch.lastGovernance ?? current.lastGovernance,
-      lastSync: patch.lastSync ? { ...(current.lastSync ?? {}), ...patch.lastSync } : current.lastSync,
-    };
-    writeJsonFileUnlocked(file, next);
-    return next;
-  });
+  return withFileLock(file, () => updateRuntimeHealthUnlocked(file, patch));
+}
+
+export function recordPromptHealth(phrenPath: string): void {
+  const file = runtimeHealthFile(phrenPath);
+  withBestEffortFileLock(file, () => updateRuntimeHealthUnlocked(file, { lastPromptAt: new Date().toISOString() }));
+}
+
+function updateRuntimeHealthUnlocked(file: string, patch: Partial<RuntimeHealth>): RuntimeHealth {
+  const parsed = readJsonFile<Record<string, unknown>>(file, {});
+  const current = isRecord(parsed) ? normalizeRuntimeHealth(parsed) : { ...DEFAULT_RUNTIME_HEALTH };
+  const next: RuntimeHealth = {
+    schemaVersion: current.schemaVersion ?? GOVERNANCE_SCHEMA_VERSION,
+    ...current,
+    ...patch,
+    lastAutoSave: patch.lastAutoSave ?? current.lastAutoSave,
+    lastGovernance: patch.lastGovernance ?? current.lastGovernance,
+    lastSync: patch.lastSync ? { ...(current.lastSync ?? {}), ...patch.lastSync } : current.lastSync,
+  };
+  writeJsonFileUnlocked(file, next);
+  return next;
 }
 
 function normalizeBulletForQueue(line: string): string {
