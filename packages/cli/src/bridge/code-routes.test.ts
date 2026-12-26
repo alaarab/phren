@@ -2,13 +2,22 @@ import { saveCodeNote } from "./code-note.js";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../test-helpers.js";
 import { indexProject } from "../../../code/src/indexer.js";
+import { codeDatabasePath } from "../../../code/src/store.js";
 import { search } from "../../../code/src/query.js";
 import { BUILTIN_MODULES } from "../modules/registry.js";
 import { CodeReindexer, CodeRoutes, resolveCodeStore } from "./code-routes.js";
 import { capabilitiesForModules, requireRoute } from "./server.js";
+import * as projects from "./projects.js";
+import { BridgeError } from "./protocol.js";
+import { ToolChanges } from "./changes.js";
+
+vi.mock("node:fs", async original => {
+  const actual = await original<typeof import("node:fs")>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 
 const FIXTURES = path.join(__dirname, "../../../code/src/__fixtures__");
 
@@ -53,6 +62,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   tmp.cleanup();
 });
 
@@ -149,6 +160,51 @@ describe("code module gate", () => {
 });
 
 describe("turning code intelligence off", () => {
+  it("cancels a debounced refresh before it can recreate the database", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const index = vi.fn(indexProject);
+    const reindexer = new CodeReindexer({ store, index, log: () => {} });
+    try {
+      await reindexer["recordAsync"]([changed(fs.realpathSync(repo), "typescript/app.ts")]);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      await routes.disable("fixture");
+      await vi.advanceTimersByTimeAsync(501);
+      expect(index).not.toHaveBeenCalled();
+      expect(fs.existsSync(codeDatabasePath(store, "fixture"))).toBe(false);
+    } finally { reindexer.close(); }
+  });
+
+  it("stops a paused refresh and removes its database before reporting disabled", async () => {
+    const file = codeDatabasePath(store, "fixture");
+    let resume!: () => void;
+    const paused = new Promise<void>(resolve => { resume = resolve; });
+    let started = false, settled = false, persisted = false;
+    let checkProgress: (() => void) | undefined;
+    const reindexer = new CodeReindexer({ store, debounceMs: 1, log: () => {},
+      index: async (target, project, options) => {
+        checkProgress = () => options?.onProgress?.({ file: "typescript/app.ts", index: 1, total: 1 });
+        started = true;
+        try {
+          await paused;
+          const result = await indexProject(target, project, options);
+          persisted = true;
+          return result;
+        } finally { settled = true; }
+      } });
+    try {
+      fs.appendFileSync(path.join(repo, "typescript/app.ts"), "\nexport function later() {}\n");
+      reindexer.record([changed(fs.realpathSync(repo), "typescript/app.ts")]);
+      await vi.waitFor(() => expect(started).toBe(true), { timeout: 4000 });
+      const disabled = routes.disable("fixture");
+      try {
+        await vi.waitFor(() => expect(checkProgress).toThrow(), { timeout: 1000 });
+      } finally { resume(); await disabled; }
+      expect(settled).toBe(true);
+      expect(persisted).toBe(false);
+      expect(fs.existsSync(file)).toBe(false);
+    } finally { resume(); reindexer.close(); }
+  });
+
   it("deletes the project's index so nothing rebuilds it, and turning on builds it again", async () => {
     await routes.reindex("fixture");
     expect((await routes.status("fixture")).symbols).toBeGreaterThan(0);
@@ -342,6 +398,62 @@ describe("what changed", () => {
   function diff(): string {
     return execFileSync("git", ["diff", "-U0"], { cwd: repo, encoding: "utf8" });
   }
+
+  it("counts new declarations from the index without reading an oversized untracked log", async () => {
+    const log = path.join(fs.realpathSync(repo), "typescript/generated.log");
+    fs.writeFileSync(log, "x".repeat(2_000_000));
+    fs.writeFileSync(path.join(repo, "typescript/new.ts"), "export class Sample {\n  run() {}\n}\n");
+    expect(execFileSync("git", ["ls-files", "--others", "--exclude-standard"], { cwd: repo, encoding: "utf8" })).toContain("typescript/generated.log");
+    await indexProject(store, "fixture", { repoRoot: repo });
+    vi.mocked(fs.readFileSync).mockClear();
+    const result = await routes.changeCounts("fixture", '["typescript"]');
+    expect(vi.mocked(fs.readFileSync).mock.calls.some(([file]) => file === log)).toBe(false);
+    expect(result.entries).toMatchObject([{ functions: { added: 1 }, types: { added: 1 }, first: "typescript/new.ts::Sample" }]);
+  });
+
+  it.each([[413, "git-output-limit"], [504, "git-timeout"]] as const)("propagates Git %i from both change views", async (status, code) => {
+    process.env.PHREN_BRIDGE_HOME = path.join(tmp.path, "bridge");
+    const failure = new BridgeError(status, "Git failed.", { code });
+    const run = projects.git;
+    const mock = vi.spyOn(projects, "git").mockImplementation(async (root, ...args) => {
+      if (args.includes("log") || args[0] === "diff") throw failure;
+      return run(root, ...args);
+    });
+    await expect(routes.whatChanged("fixture")).rejects.toBe(failure);
+    await expect(routes.changeCounts("fixture", '["typescript"]')).rejects.toBe(failure);
+    mock.mockImplementation(async (root, ...args) => {
+      if (args[0] === "ls-files") throw failure;
+      return run(root, ...args);
+    });
+    await expect(routes.changeCounts("fixture", '["typescript"]')).rejects.toBe(failure);
+  });
+
+  it("handles a checkout before the first commit, including staged files", async () => {
+    process.env.PHREN_BRIDGE_HOME = path.join(tmp.path, "bridge");
+    git("symbolic-ref", "HEAD", "refs/heads/unborn");
+    expect((await routes.whatChanged("fixture")).files).toEqual([]);
+    const counts = await routes.changeCounts("fixture", '["typescript/app.ts"]');
+    expect(counts.entries[0].functions.added).toBeGreaterThan(0);
+  });
+
+  it("dates each uncommitted edit when a conversation continues across midnight", async () => {
+    process.env.PHREN_BRIDGE_HOME = path.join(tmp.path, "bridge");
+    const changes = new ToolChanges();
+    const midnight = new Date().setHours(0, 0, 0, 0);
+    const clock = vi.spyOn(Date, "now");
+    const file = "typescript/app.ts";
+    try {
+      edit(file, "return a + b;", "return a + b + 1;");
+      clock.mockReturnValue(midnight - 1000);
+      await changes["record"]("session", "first", [{ ...changed(repo, file), patch: diff() }]);
+      git("add", file);
+      edit(file, "return Math.sqrt(this.x * this.x + this.y * this.y);", "return Math.hypot(this.x, this.y);");
+      clock.mockReturnValue(midnight + 1000);
+      await changes["record"]("session", "second", [{ ...changed(repo, file), patch: diff() }]);
+    } finally { clock.mockRestore(); await changes.close(); }
+    const result = await routes.whatChanged("fixture", new Date(midnight + 2000));
+    expect(result.files.flatMap(group => group.items.map(item => item.name))).toEqual(["length"]);
+  });
 
   it("names what today's agent sessions and recent commits touched, grouped by file", async () => {
     process.env.PHREN_BRIDGE_HOME = path.join(tmp.path, "bridge");

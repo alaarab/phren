@@ -2,10 +2,10 @@ import { rm } from "node:fs/promises";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { resolveAllStores } from "../store-registry.js";
-import { git } from "./projects.js";
+import { git, gitHead } from "./projects.js";
 import { z } from "zod";
 import { getProjectDirs } from "../shared.js";
-import type { IndexResult, CodeStatus, OutlineEntry, ReferenceResult, SymbolDefinition, SymbolHit, UsageEntry } from "@phren/code";
+import type { ChangedDeclaration, IndexResult, CodeStatus, OutlineEntry, ReferenceResult, SymbolDefinition, SymbolHit, UsageEntry } from "@phren/code";
 import { CODE_PACKAGE_HINT, codePackageHint, loadCodePackage } from "../modules/code-package.js";
 const indexProject: typeof import("@phren/code").indexProject = async (store, ...args) => (await requireCodePackage(store)).indexProject(store, ...args);
 import { isValidProjectName } from "../utils-paths.js";
@@ -173,8 +173,10 @@ export class CodeRoutes {
     for (const log of today) {
       for (const line of fs.readFileSync(log.file, "utf8").split("\n")) {
         if (!line.trim()) continue;
-        let record: { files?: Array<{ root?: string; patch?: string }> };
+        let record: { at?: number; files?: Array<{ root?: string; patch?: string }> };
         try { record = JSON.parse(line); } catch { continue; }
+        // Older rows only have the conversation file's modification time.
+        if ((record.at ?? log.at) < midnight.getTime()) continue;
         for (const file of record.files ?? []) {
           if (typeof file.root !== "string" || typeof file.patch !== "string") continue;
           let same = false;
@@ -184,8 +186,7 @@ export class CodeRoutes {
       }
     }
     // A repository's first commit adds every file; it is the import, not work.
-    try { take(await git(root, "-c", "log.showRoot=false", "log", "-10", "--format=", "-p", "-U0", "--no-color", "--no-ext-diff")); }
-    catch { /* A checkout without commits yet has only its session edits. */ }
+    if (await gitHead(root)) take(await git(root, "-c", "log.showRoot=false", "log", "-10", "--format=", "-p", "-U0", "--no-color", "--no-ext-diff"));
     const items = await this.changedIn(project, added);
     const files: Array<{ path: string; items: typeof items }> = [];
     for (const item of items) {
@@ -210,15 +211,34 @@ export class CodeRoutes {
     const root = await this.checkout(project);
     const code = await requireCodePackage(this.store);
     const added = new Map<string, Set<number>>();
-    for (const [file, lines] of code.addedLinesByFile(await git(root, "diff", "HEAD", "-U0", "--no-color", "--no-ext-diff", "--", ...paths).catch(() => "")))
-      added.set(file, new Set(lines));
-    const untracked = (await git(root, "ls-files", "--others", "--exclude-standard", "--", ...paths).catch(() => "")).split("\n").filter(Boolean);
-    for (const file of untracked) {
-      let count = 0;
-      try { count = fs.readFileSync(path.join(root, file), "utf8").split("\n").length; } catch { continue; }
-      added.set(file, new Set(Array.from({ length: count }, (_, index) => index + 1)));
+    const head = await gitHead(root);
+    if (head) {
+      const patch = await git(root, "diff", head, "-U0", "--no-color", "--no-ext-diff", "--", ...paths);
+      for (const [file, lines] of code.addedLinesByFile(patch)) added.set(file, new Set(lines));
     }
-    const items = await this.changedIn(project, added);
+    // Before the first commit even staged files are entirely new.
+    const fresh = (await git(root, "ls-files", "-z", "--others", "--exclude-standard", ...(head ? [] : ["--cached"]), "--", ...paths))
+      .split("\0").filter(Boolean);
+    const items: Pick<ChangedDeclaration, "file" | "name" | "parent" | "family" | "isNew">[] =
+      added.size || !fresh.length ? await this.changedIn(project, added) : [];
+    if (fresh.length) {
+      const database = await code.openCodeDatabase(this.store, project, false);
+      if (!database) throw noIndex(project);
+      try {
+        // Only declarations in the index count. Never open untracked files or
+        // expand their contents into a set of line numbers.
+        for (let start = 0; start < fresh.length; start += 500) {
+          const batch = fresh.slice(start, start + 500);
+          const rows = code.rowsOf(database.db, `SELECT file, name, parent, kind FROM symbols
+            WHERE file IN (${batch.map(() => "?").join(",")}) ORDER BY file, line, id`, batch);
+          for (const row of rows) {
+            const family = code.declarationFamily(code.stringAt(row, 3));
+            if (family && family !== "variable") items.push({ file: code.stringAt(row, 0), name: code.stringAt(row, 1),
+              parent: code.stringAt(row, 2) || null, family, isNew: true });
+          }
+        }
+      } finally { database.close(); }
+    }
     const entries = paths.map(file => {
       const mine = items.filter(item => item.file === file || item.file.startsWith(file + "/"));
       const tally = (family: "function" | "type") => ({
@@ -239,7 +259,7 @@ export class CodeRoutes {
     const project = projectSchema.parse(projectValue ?? "");
     const { codeDatabasePath } = await requireCodePackage(this.store);
     const file = codeDatabasePath(this.store, project);
-    await Promise.all([file, `${file}-journal`, `${file}-wal`, `${file}-shm`].map(path => rm(path, { force: true })));
+    await CodeReindexer.disable(this.store, project, file);
     return { project, disabled: true };
   }
 
@@ -329,13 +349,16 @@ const MISSING_PACKAGE_RETRY_MS = 10 * 60_000;
  * (the repository's HEAD moved) upgrades the pending run to a full re-index.
  */
 export class CodeReindexer {
+  // Routes are created per request. The change watcher lives for the Hook's lifetime.
+  private static readonly watchers = new Set<CodeReindexer>();
+  private static readonly disabling = new Map<string, Promise<void>>();
   private readonly store: string;
   private readonly index: typeof indexProject;
   private readonly log: (line: string) => void;
   private readonly debounceMs: number;
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingFull = new Set<string>();
-  private readonly running = new Set<string>();
+  private readonly running = new Map<string, { controller: AbortController; result: Promise<IndexResult> }>();
   private readonly rerun = new Set<string>();
   private readonly heads = new Map<string, string>();
   private closed = false;
@@ -347,6 +370,39 @@ export class CodeReindexer {
     this.index = options.index ?? indexProject;
     this.log = options.log ?? (line => logger.info("code", line));
     this.debounceMs = options.debounceMs ?? 500;
+    CodeReindexer.watchers.add(this);
+  }
+
+  static disable(store: string, project: string, file: string): Promise<void> {
+    const pending = this.disabling.get(file);
+    if (pending) return pending;
+    const removal = this.stopAndRemove(store, project, file).finally(() => this.disabling.delete(file));
+    this.disabling.set(file, removal);
+    return removal;
+  }
+
+  private static async stopAndRemove(store: string, project: string, file: string): Promise<void> {
+    const writers: Promise<IndexResult>[] = [];
+    for (const watcher of this.watchers) {
+      if (watcher.store !== store) continue;
+      clearTimeout(watcher.timers.get(project));
+      watcher.timers.delete(project);
+      watcher.pendingFull.delete(project);
+      watcher.rerun.delete(project);
+      const run = watcher.running.get(project);
+      if (run) { run.controller.abort(); writers.push(run.result); }
+    }
+    // A scan with no parsed files has no progress callback. Let any such
+    // writer finish before unlinking so it cannot publish after disable.
+    if (writers.length) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([Promise.allSettled(writers), new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new BridgeError(503, "Indexing is still stopping. Try again.")), 30_000);
+        })]);
+      } finally { clearTimeout(timer); }
+    }
+    await Promise.all([file, `${file}-journal`, `${file}-wal`, `${file}-shm`].map(path => rm(path, { force: true })));
   }
 
   /** One recorded change event; schedules an incremental re-index of the project it belongs to. */
@@ -374,55 +430,60 @@ export class CodeReindexer {
       const head = readHead(root);
       const previous = this.heads.get(root);
       if (head !== undefined) this.heads.set(root, head);
-      this.schedule(project.project, previous !== undefined && head !== undefined && previous !== head);
+      this.schedule(project.project, project.file, previous !== undefined && head !== undefined && previous !== head);
     }
   }
 
   close(): void {
     this.closed = true;
+    CodeReindexer.watchers.delete(this);
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.rerun.clear();
     this.pendingFull.clear();
   }
 
-  private async indexedProjects(): Promise<Array<{ project: string; root: string }>> {
+  private async indexedProjects() {
     const { codeDatabasePath, resolveRepoRoot } = await requireCodePackage(this.store);
-    const result: Array<{ project: string; root: string }> = [];
+    const result: Array<{ project: string; root: string; file: string }> = [];
     for (const directory of getProjectDirs(this.store)) {
       const project = path.basename(directory);
-      if (!fs.existsSync(codeDatabasePath(this.store, project))) continue;
+      const file = codeDatabasePath(this.store, project);
+      if (CodeReindexer.disabling.has(file) || !fs.existsSync(file)) continue;
       try {
-        result.push({ project, root: fs.realpathSync(resolveRepoRoot(this.store, project)) });
+        result.push({ project, file, root: fs.realpathSync(resolveRepoRoot(this.store, project)) });
       } catch { /* No checkout for this project on this computer. */ }
     }
     return result;
   }
 
-  private schedule(project: string, full: boolean): void {
-    if (this.closed) return;
+  private schedule(project: string, file: string, full: boolean): void {
+    if (this.closed || CodeReindexer.disabling.has(file)) return;
     if (full) this.pendingFull.add(project);
     const existing = this.timers.get(project);
     if (existing) clearTimeout(existing);
-    const timer = setTimeout(() => { this.timers.delete(project); void this.run(project); }, this.debounceMs);
+    const timer = setTimeout(() => { this.timers.delete(project); void this.run(project, file); }, this.debounceMs);
     timer.unref?.();
     this.timers.set(project, timer);
   }
 
-  private async run(project: string): Promise<void> {
+  private async run(project: string, file: string): Promise<void> {
     if (this.closed) return;
     // A run already in flight: let it finish, then take the newest event.
     if (this.running.has(project)) { this.rerun.add(project); return; }
     const full = this.pendingFull.delete(project);
-    this.running.add(project);
+    if (CodeReindexer.disabling.has(file) || !fs.existsSync(file)) return;
+    const controller = new AbortController();
     try {
-      const result: IndexResult = await this.index(this.store, project, { full });
+      const resultPromise = this.index(this.store, project, { full, onProgress: () => controller.signal.throwIfAborted() });
+      this.running.set(project, { controller, result: resultPromise });
+      const result = await resultPromise;
       this.log(`re-indexed ${project}${full ? " (full)" : ""}: ${result.parsed} parsed, ${result.symbols} declarations, ${result.durationMs} ms`);
     } catch (error) {
-      this.log(`re-index of ${project} failed: ${errorMessage(error)}`);
+      if (!controller.signal.aborted) this.log(`re-index of ${project} failed: ${errorMessage(error)}`);
     } finally {
       this.running.delete(project);
-      if (this.rerun.delete(project)) this.schedule(project, false);
+      if (this.rerun.delete(project)) this.schedule(project, file, false);
     }
   }
 }

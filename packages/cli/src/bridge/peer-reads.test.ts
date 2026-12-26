@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { peerRead, refreshPeerReads, warmPeerReach } from "./peer-reads.js";
 import { PEER_RETRY_FIRST_MS } from "./peer-reach.js";
 import { peerRequest, type HookPeer } from "./peers.js";
+import * as peers from "./peers.js";
 
 // A fake `ssh` on PATH stands in for the login: it records each start and behaves as the `mode` file says.
 // The peer's SSH port is a real local port, open or closed, so the reachability check is the real one.
@@ -52,6 +53,25 @@ afterEach(async () => {
 });
 
 const skipOnWindows = it.skipIf(process.platform === "win32");
+
+it("refresh starts another login and keeps its result when the earlier login finishes last", async () => {
+  let finish!: (value: { load: number }) => void;
+  const paused = new Promise<{ load: number }>(resolve => { finish = resolve; });
+  const login = vi.spyOn(peers, "peerRequest").mockReturnValueOnce(paused).mockResolvedValue({ load: 2 });
+  const read = () => peerRead(peer, "/v1/resources", { ttl: 60_000 });
+  const first = read();
+  try {
+    await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(1), { timeout: 1000 });
+    refreshPeerReads();
+    const fresh = read();
+    await vi.waitFor(() => expect(login).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    expect(await fresh).toEqual({ load: 2 });
+    finish({ load: 1 });
+    expect(await first).toEqual({ load: 1 });
+    expect(await read()).toEqual({ load: 2 });
+    expect(login).toHaveBeenCalledTimes(2);
+  } finally { finish({ load: 1 }); login.mockRestore(); }
+});
 
 skipOnWindows("answers for a peer that is off from memory, checks again after a doubling wait, and dials once it is back", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });

@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A tap or a key for a simulator reaches the one you chose. With "iPhone 17" and "iPhone 17 Pro" open, the first window that matched got it.
+- Turning off code search for a project really removes its index, also while it is being built.
+- What changed today no longer counts yesterday's edits of a conversation that goes on, and a Git failure is shown as one instead of as "nothing changed".
+- Asking for fresh data from another computer is no longer answered by a request that was already on its way.
+- Playing back a long browser recording reads its index once, not for every frame.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

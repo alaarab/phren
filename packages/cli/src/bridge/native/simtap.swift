@@ -8,8 +8,8 @@ import Cocoa
 func fail(_ code: Int32, _ message: String) -> Never { FileHandle.standardError.write((message + "\n").data(using: .utf8)!); exit(code) }
 
 let args = CommandLine.arguments
-guard args.count >= 3 else { fail(2, "usage: simtap <window-title-prefix> tap <fx> <fy> | drag <fx1> <fy1> <fx2> <fy2> <ms> | key <keycode> [cmd] [shift] | type <text> | raise | prompt") }
-let prefix = args[1], command = args[2]
+guard args.count >= 3 else { fail(2, "usage: simtap <device-name> tap <fx> <fy> | drag <fx1> <fy1> <fx2> <fy2> <ms> | key <keycode> [cmd] [shift] | type <text> | raise | prompt") }
+let name = args[1], command = args[2]
 
 // "prompt" asks macOS for the grant: it adds this helper to Privacy & Security
 // → Accessibility (switched off) and shows the system's own dialog, so the
@@ -24,13 +24,17 @@ let element = AXUIElementCreateApplication(app.processIdentifier)
 var windowsRef: CFTypeRef?
 AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &windowsRef)
 let windows = (windowsRef as? [AXUIElement]) ?? []
-var target: AXUIElement?
+var exact: [AXUIElement] = [], qualified: [AXUIElement] = []
 for window in windows {
     var titleRef: CFTypeRef?
     AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef)
-    if let title = titleRef as? String, title.hasPrefix(prefix + " ") || title == prefix { target = window; break }
+    guard let title = titleRef as? String else { continue }
+    if title == name { exact.append(window) }
+    else if [" – ", " — ", " - "].contains(where: { title.hasPrefix(name + $0) }) { qualified.append(window) }
 }
-guard let window = target else { fail(5, "no window for \(prefix)") }
+let matches = exact.isEmpty ? qualified : exact
+guard let window = matches.first else { fail(5, "no window") }
+guard matches.count == 1 else { fail(5, "ambiguous window") }
 
 func frame(_ window: AXUIElement) -> CGRect {
     var posRef: CFTypeRef?, sizeRef: CFTypeRef?

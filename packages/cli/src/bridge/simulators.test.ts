@@ -39,6 +39,30 @@ describe.skipIf(process.platform === "win32")("simulator input hardening", () =>
     await expect(simulatorAct(udid, request as SimulatorAction)).rejects.toMatchObject({ status: 400 });
     expect(calls).toEqual([]);
   });
+  it("targets iPhone 17 even when iPhone 17 Pro comes first", async () => {
+    mocks.execute.mockResolvedValueOnce({ stdout: JSON.stringify({ devices: { "iOS-26-1": [
+      { udid: "BBBBBBBB-2222-4222-8222-222222222222", name: "iPhone 17 Pro", state: "Booted" },
+      { udid, name: "iPhone 17", state: "Booted" },
+    ] } }) });
+    await simulatorAct(udid, { action: "type", text: "hello" });
+    expect(calls.at(-1)?.args).toEqual(["iPhone 17", "type", "hello"]);
+    // The fake compiler captures the helper that actually selects the AX window.
+    const source = compiled[0].source;
+    expect(source).toContain('title == name');
+    expect(source).toContain('[" – ", " — ", " - "].contains(where: { title.hasPrefix(name + $0) })');
+    expect(source).toContain("exact.isEmpty ? qualified : exact");
+    expect(source).toContain('guard matches.count == 1 else { fail(5, "ambiguous window") }');
+  });
+  it("refuses input when two runtimes have booted the same device name", async () => {
+    mocks.execute.mockResolvedValueOnce({ stdout: JSON.stringify({ devices: {
+      "iOS-18-2": [{ udid: "BBBBBBBB-2222-4222-8222-222222222222", name: "iPhone 17", state: "Booted" }],
+      "iOS-26-1": [{ udid, name: "iPhone 17", state: "Booted" }],
+    } }) });
+    await expect(simulatorAct(udid, { action: "type", text: "hello" })).rejects.toMatchObject({
+      status: 409, message: "More than one simulator has that name.",
+    });
+    expect(calls.some(c => c.file.endsWith("/simtap"))).toBe(false);
+  });
   it("accepts 500 characters and explicit submit, compiles atomically once, and records both hashes", async () => {
     await simulatorAct(udid, { action: "type", text: "a".repeat(500) });
     await simulatorAct(udid, { action: "type", text: "one\ntwo", submit: true });
