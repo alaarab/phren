@@ -9,7 +9,9 @@ import { isLocalComputer } from "./dispatch-hosts.js";
 import { DRAFT_REASON, WATCH_MS, workerReaders, workerStates } from "./dispatch-returns.js";
 import { paneChatState, recentServers, snapshot } from "./herdr.js";
 import { storeSyncAuthFinding } from "./machine-health.js";
+import { inboxQuestion, questionTitle } from "./inbox-question.js";
 import { inboxTargetSchema, type InboxItem, type InboxSnapshot, type InboxSource } from "./owner-inbox.js";
+import type { CodexQuestions } from "./questions.js";
 import { hookPeers, peerRequest, type HookPeer } from "./peers.js";
 import { ownerQuestion } from "./schedule-watch.js";
 import { objects, object, targetSchema, type Json, type Target } from "./protocol.js";
@@ -100,7 +102,7 @@ export async function liveSession(session: string): Promise<Target | undefined> 
 
 /** Read the actual panes and pending asks, never a stored inbox's live flag.
  * Called on reads and on the Hook's five-second activity tick. */
-export async function ownerInboxSources(hooks: AgentHooks): Promise<InboxSnapshot> {
+export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQuestions, "availableFor" | "pending">): Promise<InboxSnapshot> {
   const sources: InboxSource[] = [], unavailableDispatches: string[] = [];
   for (const server of await recentServers()) {
     const name = String(server.session), state = await snapshot(name);
@@ -118,12 +120,13 @@ export async function ownerInboxSources(hooks: AgentHooks): Promise<InboxSnapsho
       const approval = "session" in target ? hooks.workerApproval(target) : undefined;
       const question = "session" in target ? hooks.servedQuestion(target) : undefined;
       const terminal = waiting && "session" in target ? hooks.terminalPrompt(target) : undefined;
-      const request = approval?.request ?? question?.message ?? terminal?.request ?? terminal?.message
+      const asked = "session" in target && (waiting || approval || question) ? await inboxQuestion(hooks, target, codex) : undefined;
+      const request = approval?.request ?? question?.message ?? terminal?.request ?? terminal?.message ?? (asked ? questionTitle(asked) : undefined)
         ?? (waiting ? `${pane.agent} needs terminal input.` : undefined);
       if (!request) continue;
       const actionId = approval?.actionId ?? (typeof question?.actionId === "string" ? question.actionId : undefined);
       sources.push({ source: `prompt:${JSON.stringify(target)}:${actionId ?? "waiting"}`, kind: "blocked", title: clean(request), target,
-        ...(actionId ? { actionId } : {}) });
+        ...(actionId ? { actionId } : {}), ...(asked ? { question: asked } : {}) });
     }
   }
 
@@ -157,8 +160,8 @@ export async function ownerInboxSources(hooks: AgentHooks): Promise<InboxSnapsho
     // The local prompt and dispatch return describe the same wait. Keep
     // the dispatch's project/receipt metadata as well as its live target.
     const prompt = computer ? -1 : sources.findIndex(row => JSON.stringify(row.target) === JSON.stringify(source.target) && !row.computer);
-    if (prompt >= 0) sources.splice(prompt, 1);
-    sources.push(source);
+    const asked = prompt >= 0 ? sources.splice(prompt, 1)[0].question : undefined;
+    sources.push(asked ? { ...source, question: asked, ...(object(seen.approval).request ? {} : { title: clean(questionTitle(asked)) }) } : source);
   };
   for (let offset = 0; offset < local.length; offset += 64) {
     const batch = local.slice(offset, offset + 64);

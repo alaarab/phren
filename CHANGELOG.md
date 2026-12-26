@@ -8,9 +8,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - MCP tool `change_findings` merges two findings or removes one, and can undo it.
+- An inbox row for an agent that asks a question carries the question's choices (`question`, with `actions=1`), so a phone can answer it from the list.
 
 ### Fixed
 
+- A question the Hook holds no longer shows "Allow" on its inbox row, and a question that waits longer than 15 minutes keeps its text there.
 - A hand-off reaches a Claude session at an empty prompt while its helpers still run, also with a status line under the prompt or a footer that names no mode.
 - A sender no longer gets an "uncertain" notice for a message that arrived meanwhile, or that a busy Claude still holds after a Hook restart.
 - `--replace-queued` no longer sends a "failed" notice for each older hand-off it drops.

@@ -2101,6 +2101,15 @@ With `capabilities.inboxActions: 1`, `actions=1` on a read (it includes
 - `action`: `{kind,label,confirm?}` plus `text` and `session` for `reply`, `url`
   for `open`, `command`, `folder` and `computer:{id,name}` for `run`, and
   `decision:"approve"` for `approve`. `label` has at most 24 characters.
+- `question`: what the agent asks in its own chat, while it waits:
+  `{toolUseId,questions:[{question,header?,multiSelect?,kind?:"text",options:[{label,description?}]}]}`,
+  with one to eight questions of at most 12 options. Labels are whole, descriptions
+  are cut at 300 characters, and `kind:"text"` takes a typed answer. Answer with
+  `POST /v1/questions/answer` on the Hook that owns the row, with the row's
+  `target`, `toolUseId` and `questions`; 409 means it was answered or changed, and nothing
+  was sent. Such a row has no `action`. `updatedAt` does not tell one question
+  from the next, so compare the whole `question` before answering. A row without
+  it, also from an older Hook, is answered in the chat.
 - `category`: `owner`. Rows about the machine itself are left out.
 - `blocking`: how many of the row's items have work stopped on them.
 - `issue`: `{repo,number}` in place of the link.

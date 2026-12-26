@@ -214,7 +214,7 @@ const HERDR_KEYS: Partial<Record<(typeof ANSWER_KEYS)[number], string>> = { Esca
 // A question or label may wrap onto several lines; the pane shows them joined.
 const questionText = z.string().trim().min(1).max(4000).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t));
 const claudeQuestionBody = z.object({
-  questions: z.array(z.object({ question: questionText, multiSelect: z.boolean().optional(), options: z.array(questionText).min(1).max(8) })).min(1).max(8),
+  questions: z.array(z.object({ question: questionText, multiSelect: z.boolean().optional(), options: z.array(questionText).min(1).max(12) })).min(1).max(8),
   answers: z.array(z.object({ optionIndexes: z.array(z.number().int().nonnegative()).max(8),
     text: z.string().max(1000).refine(t => !/[\x00-\x1f\x7f]/.test(t)).optional() })).min(1).max(8),
 });
@@ -1015,7 +1015,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     } else if (target.source === "opencode") {
       // A served OpenCode pane's question, answered over its own API.
       const { questions, answers } = claudeQuestionAnswer(data);
-      await agentHooks.answerServedQuestion(target, questions, answers);
+      await agentHooks.answerServedQuestion(target, questions, answers, typeof data.toolUseId === "string" ? data.toolUseId : undefined);
     } else await codexQuestions.answer(target, data);
     result = { ok: true };
   }

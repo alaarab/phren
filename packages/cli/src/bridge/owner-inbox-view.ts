@@ -14,7 +14,7 @@ const COMPACT_FIELDS = ["id", "title", "kind", "state", "createdAt", "updatedAt"
  * never in what a phone reads. */
 const RECONCILE_FIELDS = ["live", "source", "actionId"] as const;
 /** What `actions=1` adds to a row (owner-inbox-actions.ts). */
-const ACTION_FIELDS = ["recommendation", "action", "category", "blocking", "actionState", "actionStartedAt", "actionResult"] as const;
+const ACTION_FIELDS = ["recommendation", "question", "action", "category", "blocking", "actionState", "actionStartedAt", "actionResult"] as const;
 
 /** The row as a reader of `actions=1` gets it: the issue as a repository and a number, and no machine notices. */
 function actionRows(items: Json[]): Json[] {
@@ -182,7 +182,7 @@ export async function ownerInboxView(inbox: OwnerInbox, input: unknown, localOnl
     const first = seen.get(key);
     if (!first) { seen.set(key, item); return true; }
     // Only the Hook the worker runs on can answer it: the row to tap is that one.
-    if (actions && !first.action && item.action) instead.set(first, item);
+    if (actions && !first.action && !first.question && (item.action || item.question)) instead.set(first, item);
     return false;
   });
   if (instead.size) current.splice(0, current.length, ...current.map(item => instead.get(item) ?? item));

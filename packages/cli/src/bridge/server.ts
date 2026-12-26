@@ -7,6 +7,7 @@ import { StorePulls } from "./store-pull.js";
 import { GitboyWebhooks } from "./gitboy-webhooks.js";
 import { setChoiceReaders } from "./account-choice.js";
 import { AccountFailover } from "./account-failover.js";
+import { rowApprovable } from "./inbox-question.js";
 import { liveSession, ownerInboxSources, storeSyncInboxSources } from "./owner-inbox-sources.js";
 import { OwnerInbox } from "./owner-inbox.js";
 import { InboxActions } from "./owner-inbox-actions.js";
@@ -165,7 +166,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // Assigned once resources exist below; the inbox only reads it on its ticks.
   let housekeeper: Housekeeper | undefined;
   const inbox = dispatches || modules.has("schedules") ? new OwnerInbox(async () => {
-    const observed = dispatches ? await ownerInboxSources(agentHooks) : { sources: [] };
+    const observed = dispatches ? await ownerInboxSources(agentHooks, codexQuestions) : { sources: [] };
     return { ...observed, sources: [...observed.sources, ...storeSyncInboxSources(scheduleStore), ...housekeeper?.inboxSources() ?? [],
       ...scheduler?.approvalInboxSources() ?? []] };
   }, path.join(root, "owner-inbox.json"), items => ownerInboxDone(items)) : undefined;
@@ -196,9 +197,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     },
   }) : undefined;
   if (inbox) {
-    inbox.approvable = row => row.source?.startsWith("schedule-approval:") ? !!scheduler
-      : !!row.target && "session" in row.target && (row.computer === undefined || isLocalComputer(row.computer))
-        && agentHooks.workerApproval(row.target)?.actionId === row.actionId;
+    inbox.approvable = row => row.source?.startsWith("schedule-approval:") ? !!scheduler : rowApprovable(agentHooks, row);
   }
   const turnQueue = new TurnQueue(path.join(root, "turn-queue.json"), {
     current: turnQueuePaneReader(agentHooks),
