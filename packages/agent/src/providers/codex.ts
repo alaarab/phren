@@ -266,11 +266,17 @@ export class CodexProvider implements LlmProvider {
       body.tool_choice = "auto";
     }
 
-    // OpenClaw treats transport as auto: try WebSocket first, then fall back to the
-    // HTTP responses stream if the WS path is unavailable.
+    // Once the consumer has any deltas, only the outer retry can discard
+    // that attempt's text and tool calls before making another request.
+    let yielded = false;
     try {
-      yield* this.chatStreamWs(accessToken, body, signal);
-    } catch {
+      for await (const delta of this.chatStreamWs(accessToken, body, signal)) {
+        yielded = true;
+        yield delta;
+      }
+    } catch (err) {
+      if (signal?.aborted) throw err;
+      if (yielded) throw new IncompleteStreamError(err instanceof Error ? err.message : String(err));
       const response = await this.requestResponse(accessToken, body, signal);
       const parsed = parseResponsesOutput(response);
       for (const block of parsed.content) {

@@ -25,13 +25,15 @@ interface JsonRpcResponse {
   error?: { code: number; message: string; data?: unknown };
 }
 
-interface JsonRpcNotification {
+interface JsonRpcRequest {
   jsonrpc: "2.0";
+  /** Notifications omit the id. Server request ids are independent of ours. */
+  id?: string | number;
   method: string;
   params?: Record<string, unknown>;
 }
 
-type JsonRpcIncoming = JsonRpcResponse | JsonRpcNotification;
+type JsonRpcIncoming = JsonRpcResponse | JsonRpcRequest;
 
 interface McpToolDef {
   name: string;
@@ -219,7 +221,7 @@ class RemoteTransport implements McpTransport {
         const response = await fetch(input, { ...init, redirect: "error" });
         if (response.status === 202 && init?.method === "POST" && typeof init.body === "string") {
           const message = JSON.parse(init.body);
-          if (typeof message.id === "number") this.accepted.add(message.id);
+          if (typeof message.id === "number" && message.method === "initialize") this.accepted.add(message.id);
         }
         return response;
       } };
@@ -246,7 +248,7 @@ class RemoteTransport implements McpTransport {
     await this.ready;
     if (this.closed || signal?.aborted) throw new Error("MCP call aborted");
     await this.withAuth(() => this.transport.send(message as JSONRPCMessage));
-    if (typeof message.id === "number" && this.accepted.delete(message.id) && message.method === "initialize"
+    if (typeof message.id === "number" && message.method === "initialize" && this.accepted.delete(message.id)
         && this.transport instanceof StreamableHTTPClientTransport) {
       // Some older servers accept initialization itself and answer on GET SSE.
       await this.transport.resumeStream("");
@@ -290,23 +292,26 @@ class McpConnection {
   }
 
   private handleMessage(msg: JsonRpcIncoming): void {
-    if ("id" in msg && msg.id !== undefined && msg.id !== null) {
-      const pending = this.pending.get(msg.id);
-      if (!pending) return;
-      clearTimeout(pending.timer);
-      this.pending.delete(msg.id);
-      if ("error" in msg && msg.error) pending.reject(new Error(`MCP error: ${msg.error.message}`));
-      else pending.resolve((msg as JsonRpcResponse).result);
+    if ("method" in msg) {
+      if (msg.id != null) {
+        const reply = msg.method === "ping"
+          ? { result: {} }
+          : { error: { code: -32601, message: "Method not found" } };
+        void this.transport.post({ jsonrpc: "2.0", id: msg.id, ...reply })
+          .catch((err) => this.failAll(err));
+        return;
+      }
+      if (msg.method === "notifications/tools/list_changed") void this.refreshTools();
+      for (const handler of this.notificationHandlers) handler(msg.method, msg.params);
       return;
     }
-    const method = (msg as JsonRpcNotification).method;
-    if (!method) return;
-    if (method === "notifications/tools/list_changed") {
-      void this.refreshTools();
-    }
-    for (const handler of this.notificationHandlers) {
-      handler(method, (msg as JsonRpcNotification).params);
-    }
+    if (!("result" in msg) && !msg.error) return;
+    const pending = this.pending.get(msg.id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pending.delete(msg.id);
+    if (msg.error) pending.reject(new Error(`MCP error: ${msg.error.message}`));
+    else pending.resolve(msg.result);
   }
 
   private failAll(err: Error): void {

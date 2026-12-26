@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- `phren agent`: after `/fork` the model reads the new conversation. It went on reading the old one.
+- `phren agent`: a conversation stays readable after a failed write, also one that already has a gap, and `--resume` skips empty ones.
+- `phren agent`: a broken connection to Codex no longer runs the edits of the attempt it gave up, and a ping from an MCP server is not taken for a tool's answer.
+- `phren agent`: resuming with `--input-format stream-json` waits for your first message.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

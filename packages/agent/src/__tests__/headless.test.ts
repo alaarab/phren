@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { buildHeadlessResult, createHeadlessHooks, headlessExitCode } from "../headless.js";
 import { parseArgs } from "../config.js";
 import { createCostTracker } from "../cost.js";
+import { eventLogPath } from "../session/persist.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(here, "fixtures", "replay-shell-session.events.jsonl");
@@ -203,6 +204,28 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
+  }, 90_000);
+
+  it.each([
+    ["", 0],
+    [JSON.stringify({ type: "user", message: { role: "user", content: "next" } }) + "\n", 1],
+  ] as const)("resuming stream input %j makes exactly %i model calls", async (input, calls) => {
+    const fixture = eventLogPath(storeDir, "recorded");
+    fs.mkdirSync(path.dirname(fixture), { recursive: true });
+    const lines = [
+      { type: "header", version: 1, sessionId: "recorded", cwd: workDir, createdAt: "2026-01-01T00:00:00Z" },
+      { seq: 0, time: "t", type: "user/message", data: { message: { role: "user", content: "first" }, source: "user", turn: 0 } },
+      { seq: 1, time: "t", type: "assistant/message", data: { message: { role: "assistant", content: "answer" }, stop_reason: "end_turn", turn: 0 } },
+    ];
+    fs.writeFileSync(fixture, lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+    const { stdout, code } = await run(
+      ["--session", "recorded", "--no-subagents", "--input-format", "stream-json", "--output-format", "stream-json"],
+      workDir, { PHREN_PATH: storeDir, PHREN_AGENT_REPLAY: fixture }, input,
+    );
+    expect(code).toBe(0);
+    const events = stdout.trim().split("\n").map((line) => JSON.parse(line));
+    expect(events.filter((e) => e.type === "assistant")).toHaveLength(calls);
+    expect(events.filter((e) => e.type === "result")).toHaveLength(calls);
   }, 90_000);
 
   it("--input-format stream-json runs one turn per user message on one session", async () => {

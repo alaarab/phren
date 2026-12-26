@@ -361,7 +361,7 @@ export async function runAgentCli(raw: string[]) {
   }
   // The agent's tools. A quick chat starts with none and gets them on /promote.
   let mcpCleanup: (() => void) | undefined;
-  const registerAgentTools = async () => {
+  const registerAgentTools = async (activeSessionId = sessionId) => {
     registry.register(readFileTool);
     registry.register(writeFileTool);
     registry.register(editFileTool);
@@ -379,7 +379,7 @@ export async function runAgentCli(raw: string[]) {
 
     if (phrenCtx) {
       registry.register(createPhrenSearchTool(phrenCtx));
-      registry.register(createPhrenFindingTool(phrenCtx, sessionId));
+      registry.register(createPhrenFindingTool(phrenCtx, activeSessionId));
       registry.register(createSkillTool(phrenCtx));
     }
 
@@ -574,7 +574,7 @@ export async function runAgentCli(raw: string[]) {
       if (agentConfig.mode !== "chat") return "Already an agent session.";
       const before = new Set(registry.toolNames());
       try {
-        await registerAgentTools();
+        await registerAgentTools(agentConfig.sessionId);
         registerSpawnerTools?.();
         let snippet = phrenCtx ? await buildContextSnippet(phrenCtx, "") : buildProjectInstructions();
         const projectCtx = phrenCtx ? loadProjectContext(phrenCtx) : null;
@@ -650,6 +650,8 @@ export async function runAgentCli(raw: string[]) {
       await spawner.shutdown();
     }
 
+    // /fork can change the store record that owns the final snapshot.
+    sessionId = agentConfig.sessionId ?? null;
     // Flush anti-patterns at session end. A chat that stayed one ran no
     // tools and gets no reflection call.
     if (phrenCtx && agentConfig.mode !== "chat") {
@@ -750,13 +752,12 @@ export async function runAgentCli(raw: string[]) {
     const session = createSession(contextLimit, { log: resumedLog ?? agentConfig.sessionLog });
     // One turn for the task, or one per user message with --input-format
     // stream-json, all on the same session; each gets its own result line.
-    const taskGiven = !!args.task;
     async function* prompts(): AsyncGenerator<string> {
       if (!streamInput) {
         yield prompt;
         return;
       }
-      if (taskGiven) yield prompt;
+      if (userTask) yield prompt;
       for await (const line of readLines(process.stdin)) {
         const parsed = parseStreamJsonInput(line);
         if ("error" in parsed) {
@@ -841,7 +842,7 @@ export async function runAgentCli(raw: string[]) {
       // Save messages for resume
       saveSessionMessages(phrenCtx.phrenPath, sessionId, result.messages, phrenCtx.project ?? undefined);
 
-      if (!chat) {
+      if (!chat && (!streamInput || session.turns > 0)) {
         // Flush anti-patterns (interactive mode does this too; one-shot was missing it)
         try { await result.session.antiPatterns.flushAntiPatterns(phrenCtx, sessionId); } catch { /* best effort */ }
 
