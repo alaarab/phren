@@ -12,6 +12,11 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- **Quitting asks first.** Closing the window, quitting or restarting for an update asks once to save, discard or cancel when files have unsaved edits, also in hidden tabs. If the window does not answer, the app asks too.
+- **When the background service stops**, the window stays open so you can copy unsaved text. It was replaced by an error page before.
+- **The same file open in two sessions** shares its saved version, so saving one can no longer overwrite a newer version with the other's.
+- **Files with % or spaces in their names** open and save as themselves.
+- **Reload after a conflict** keeps what you typed while it loaded. Closed tabs release their files and code index.
 - **Memory** no longer sends a change that failed to reach a computer along with your next, unrelated one. A note whose removal failed comes back in the list.
 - **Two computers with similar names**, such as "WSL: Ubuntu" and "WSL_Ubuntu", no longer share one copy of the store. The copy is downloaded once more after this update.
 - **Open file** and **side-by-side diff** in another worktree open that worktree's file, and saving writes there. Before, they opened and changed your own checkout.

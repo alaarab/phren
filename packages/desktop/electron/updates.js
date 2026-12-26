@@ -44,7 +44,7 @@ let applyUpdate = () => {};
 /** The update chip's button: "restart" installs a downloaded update, "download" opens the release page. */
 export function runUpdateAction(kind) { applyUpdate(kind); }
 
-export async function startUpdates({ app, dialog, shell, parentWindow, showInUi = () => false }) {
+export async function startUpdates({ app, dialog, shell, parentWindow, showInUi = () => false, requestRestart = (run) => run() }) {
   if (!app.isPackaged || process.env.PHREN_DESKTOP_UPDATES === "off") return;
   if (process.platform === "linux" && !process.env.APPIMAGE) return;
   if (!["linux", "darwin", "win32"].includes(process.platform)) return;
@@ -55,7 +55,7 @@ export async function startUpdates({ app, dialog, shell, parentWindow, showInUi 
   autoUpdater.autoInstallOnAppQuit = install;
   let offered = null;
   applyUpdate = (kind) => {
-    if (kind === "restart" && install) autoUpdater.quitAndInstall();
+    if (kind === "restart" && install) requestRestart(() => autoUpdater.quitAndInstall());
     else if (kind === "download") shell.openExternal(RELEASES);
   };
 
@@ -90,7 +90,7 @@ export async function startUpdates({ app, dialog, shell, parentWindow, showInUi 
       defaultId: 0,
       cancelId: 1,
     });
-    if (response === 0) autoUpdater.quitAndInstall();
+    if (response === 0) applyUpdate("restart");
   });
   autoUpdater.on("error", (err) => console.error(`Update check failed: ${err?.message ?? err}`));
 
