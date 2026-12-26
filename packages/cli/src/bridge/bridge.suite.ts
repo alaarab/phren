@@ -2272,7 +2272,8 @@ schedules:
       const disconnected = once(first, "close"); first.terminate(); await disconnected;
 
       await appendFile(record, JSON.stringify(row("While disconnected 1")) + "\n" + JSON.stringify(row("While disconnected 2")) + "\n");
-      const resumed = new WebSocket(`ws+unix:${root}/bridge/hook.sock:/v1/transcripts?${new URLSearchParams({ ...target, afterLine: String(opening[0].totalLines - 1) })}`);
+      // Earlier tests rewrote this transcript, so only its revision proves that the line is still the same one.
+      const resumed = new WebSocket(`ws+unix:${root}/bridge/hook.sock:/v1/transcripts?${new URLSearchParams({ ...target, afterLine: String(opening[0].totalLines - 1), revision: opening[0].revision })}`);
       const frames: any[] = []; resumed.on("message", data => frames.push(JSON.parse(data.toString())));
       try {
         await once(resumed, "open");
