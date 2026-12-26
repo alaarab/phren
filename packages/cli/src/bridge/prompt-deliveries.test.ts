@@ -311,6 +311,22 @@ describe("a message the agent never takes fails loudly", () => {
     }
     beforeEach(() => { rows = []; size = 4_096; });
 
+    it("gives an identical submission to a new send after an idle failure and restart", async () => {
+      const first = codex();
+      await send(first, "idle-lost", "go");
+      await giveUp(first);
+      expect(first.status("idle-lost", target).state).toBe("failed");
+      await first.flush();
+      const restarted = codex();
+      clock++;
+      await send(restarted, "idle-next", "go");
+      await restarted.submitted(target, "go");
+      expect(restarted.status("idle-next", target).state).toBe("delivered");
+      expect(restarted.status("idle-lost", target).state).toBe("failed");
+      await restarted.submitted(target, "go");
+      expect(restarted.status("idle-lost", target).state).toBe("failed");
+    });
+
     it("does not count the row of an identical message sent moments before", async () => {
       const store = codex();
       await send(store, "yes-first", "yes");
@@ -1049,12 +1065,42 @@ describe("the row a phone message landed as", () => {
       const shown = (await new TranscriptReader(rollout, "codex").read()).entries.find(item => (item.raw as Json & { payload?: Json }).payload?.role === "user");
       expect(await transcriptLine(target, entry.shown!)).toBe(shown?.line);
       // Through the store: a message its hook settled names that line once its rows are read.
-      const store = new PromptDeliveries(undefined, () => clock);
+      const store = new PromptDeliveries(file, () => clock);
       stores.push(store);
       await send(store, "rollout-l01", "Run the suite");
       await store.submitted(target, "Run the suite");
       await vi.waitFor(() => expect(store.status("rollout-l01", target).landed).toEqual({ line: shown?.line }));
+      await store.flush();
+      const restarted = new PromptDeliveries(file, () => clock);
+      stores.push(restarted);
+      await vi.waitFor(() => expect(restarted.status("rollout-l01", target).landed).toEqual({ line: shown?.line }), 5_000);
+      // Same offset, same length, different displayed item. The hidden event still says the original words.
+      await writeFile(rollout, text.replace("Run the suite", "Run the build"));
+      expect(await transcriptLine({ ...target, hash: promptHash("Run the suite") }, entry.shown!)).toBeUndefined();
+      expect(store.status("rollout-l01", target).landed).toBeUndefined();
+      expect(restarted.forPane(target)[0].landed).toBeUndefined();
+      const afterRewrite = new PromptDeliveries(file, () => clock);
+      stores.push(afterRewrite);
+      expect(afterRewrite.status("rollout-l01", target).landed).toBeUndefined();
+      await vi.waitFor(async () => {
+        const saved = JSON.parse(await readFile(file + ".landed.json", "utf8"));
+        expect(saved["rollout-l01"]?.line).toBeUndefined();
+      }, 5_000);
+      expect(afterRewrite.status("rollout-l01", target).landed).toBeUndefined();
     } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("finds a Claude uuid after more than 2 MiB of message content", async () => {
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(root, "claude"));
+    clearAccountCaches();
+    const projects = path.join(root, "claude", "projects", "-repo");
+    await mkdir(projects, { recursive: true });
+    const row = { type: "user", message: { role: "user", content: "x".repeat(2 * 1024 * 1024) }, uuid: "large-example" };
+    await writeFile(path.join(projects, claudeTarget.session + ".jsonl"), JSON.stringify(row) + "\n");
+    expect(await transcriptLine(claudeTarget, 0, row.uuid)).toBe(0);
+    const reference = await readFile(new URL("../../../../docs/api-reference.md", import.meta.url), "utf8");
+    expect(reference).not.toContain("a Claude row is over 2 MiB");
+    expect(reference).toContain("Without cached checkpoints");
   });
 
   it("refuses a line for an offset that no longer starts the claimed row (a transcript made again)", async () => {

@@ -42,6 +42,7 @@ interface DbStatement {
   run(...args: unknown[]): { lastInsertRowid: number | bigint; changes: number | bigint };
 }
 interface Db {
+  rebuilding?: boolean;
   exec(sql: string): void;
   prepare(sql: string): DbStatement;
   close(): void;
@@ -145,7 +146,7 @@ function messageText(content: unknown): string {
 function messageOf(raw: Json, source: ConversationSource): { role: "user" | "assistant"; text: string } | undefined {
   let role: unknown, content: unknown;
   if (source === "claude") {
-    if (raw.isCompactSummary === true) return undefined;
+    if ((raw.type !== "user" && raw.type !== "assistant") || raw.phrenBackground === true || raw.isCompactSummary === true) return undefined;
     const message = object(raw.message);
     role = message.role;
     content = message.content;
@@ -197,7 +198,7 @@ function turnEnded(raw: Json, source: ConversationSource, copilotFinal: boolean)
     && ["task_complete", "task_completed", "turn_aborted", "task_aborted"].includes(String(payload.type));
   if (source === "copilot") return ["session.error", "session.idle", "abort"].includes(String(raw.type))
     || (raw.type === "assistant.turn_end" && !raw.agentId && copilotFinal);
-  return data.stop_reason === "end_turn";
+  return data.stop_reason === "end_turn" || data.stop_reason === "error" || data.stop_reason === "max_tokens";
 }
 
 function queuedMessage(projected: Json, source: ConversationSource, raw: Json): boolean {
@@ -230,10 +231,17 @@ async function openIndex(): Promise<Db> {
   // TABLE/INDEX on each search is avoidable SQLite parse work, noticeable on
   // Windows where the index is opened once per request.
   if (version !== 3) {
-    // Existing offsets get their seal on the next unchanged visit.
-    const migration = version === 2 ? "ALTER TABLE files ADD COLUMN seal TEXT;" : SCHEMA;
+    // Version 2 could advance an offset over a rewrite. Only the old row IDs
+    // can be reused. Leave all old files unsealed until scanned from zero.
+    const migration = version === 2 ? `
+      ALTER TABLE files ADD COLUMN seal TEXT;
+      CREATE TABLE rebuild_ids (file TEXT, entry INTEGER, id INTEGER, PRIMARY KEY(file, entry));
+      INSERT INTO meta(key, value) VALUES('rebuilding', '1');
+      INSERT INTO meta(key, value) VALUES('generation', '1') ON CONFLICT(key) DO UPDATE SET value = value + 1;
+    ` : SCHEMA;
     db.exec(`BEGIN; ${migration} PRAGMA user_version = 3; COMMIT;`);
   }
+  db.rebuilding = metaValue(db, "rebuilding") === "1";
   return db;
 }
 
@@ -252,7 +260,8 @@ function rowFor(db: Db, file: string): FileRow | undefined {
 }
 
 async function clearFile(db: Db, file: string, deadline: number): Promise<boolean> {
-  if (db.prepare("SELECT 1 FROM messages WHERE file = ? AND published > 0 LIMIT 1").get(file)) {
+  const legacy = db.rebuilding && !rowFor(db, file)?.seal;
+  if (!legacy && db.prepare("SELECT 1 FROM messages WHERE file = ? AND published > 0 LIMIT 1").get(file)) {
     setMeta(db, "generation", String(Number(metaValue(db, "generation") ?? "0") + 1));
   }
   db.prepare("UPDATE files SET size = NULL, ready_until = -1, last_at = NULL, publishing = 0, publication_seq = -1, unresolved = 0 WHERE path = ?").run(file);
@@ -263,7 +272,10 @@ async function clearFile(db: Db, file: string, deadline: number): Promise<boolea
       if (message.id !== undefined) {
         const token = object(db.prepare("SELECT token FROM tokens WHERE message_id = ? LIMIT 1").get(message.id));
         if (token.token !== undefined) db.prepare("DELETE FROM tokens WHERE message_id = ? AND token = ?").run(message.id, token.token);
-        else db.prepare("DELETE FROM messages WHERE id = ?").run(message.id);
+        else {
+          if (legacy) db.prepare("INSERT OR IGNORE INTO rebuild_ids SELECT file, entry, id FROM messages WHERE id = ?").run(message.id);
+          db.prepare("DELETE FROM messages WHERE id = ?").run(message.id);
+        }
         continue;
       }
       const pending = object(db.prepare("SELECT seq FROM pending WHERE file = ? LIMIT 1").get(file));
@@ -327,8 +339,9 @@ async function commitPending(db: Db, row: FileRow, state: ScanState, deadline: n
       }
       let id = item.message_id;
       if (id === null) {
-        id = Number(db.prepare(`INSERT INTO messages(file, conversation, source, entry, at, role, text, published)
-          VALUES(?, ?, ?, ?, ?, ?, ?, 0)`).run(row.path, row.session, row.source, item.entry, item.at, item.role, item.text).lastInsertRowid);
+        const prior = db.rebuilding ? object(db.prepare("DELETE FROM rebuild_ids WHERE file = ? AND entry = ? RETURNING id").all(row.path, item.entry)[0]).id : null;
+        id = Number(db.prepare(`INSERT INTO messages(id, file, conversation, source, entry, at, role, text, published)
+          VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0)`).run(prior ?? null, row.path, row.session, row.source, item.entry, item.at, item.role, item.text).lastInsertRowid);
         db.prepare("UPDATE pending SET message_id = ? WHERE file = ? AND seq = ?").run(id, row.path, item.seq);
       }
       const words = /[\p{L}\p{N}_]+/gu;
@@ -356,7 +369,7 @@ async function commitPending(db: Db, row: FileRow, state: ScanState, deadline: n
 }
 
 function addPending(db: Db, row: FileRow, message: { role: "user" | "assistant"; text: string }, entry: number, at: string, state: ScanState, turn: unknown, queued: boolean, key: unknown): void {
-  if (message.role === "user" && !state.title) state.title = message.text;
+  if (message.role === "user" && !state.title && !(row.source === "claude" && queued)) state.title = message.text;
   db.prepare("INSERT OR IGNORE INTO pending(file, seq, entry, at, role, text, turn_id, queued, queue_key, settle_after) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
     .run(row.path, entry, entry, at, message.role, message.text, typeof turn === "string" ? turn : null, queued ? 1 : 0, typeof key === "string" ? key : null, entry);
 }
@@ -498,7 +511,18 @@ async function processRow(db: Db, row: FileRow, line: string, lineNumber: number
   }
   const projected = visibleEvent(raw, row.source as Provider);
   const message = projected ? messageOf(projected, row.source) : undefined;
-  if (projected?.type === "phren_queue_consumed" && typeof projected.key === "string") {
+  if (row.source === "claude" && (projected?.type === "phren_queue_consumed" || projected?.type === "phren_queue_returned") && typeof projected.key === "string") {
+    // Claude's key identifies the words. Each removal takes just the oldest matching enqueue.
+    const head = object(db.prepare("SELECT seq, text FROM pending WHERE file = ? AND queue_key = ? AND queued = 1 ORDER BY seq LIMIT 1")
+      .get(row.path, projected.key));
+    if (head.seq !== undefined) {
+      if (projected.type === "phren_queue_returned") db.prepare("DELETE FROM pending WHERE file = ? AND seq = ?").run(row.path, head.seq);
+      else {
+        state.title ??= String(head.text);
+        db.prepare("UPDATE pending SET queued = 0, settle_after = ? WHERE file = ? AND seq = ?").run(lineNumber, row.path, head.seq);
+      }
+    }
+  } else if (projected?.type === "phren_queue_consumed" && typeof projected.key === "string") {
     db.prepare("UPDATE pending SET queued = 0, turn_id = COALESCE(?, turn_id), settle_after = ? WHERE file = ? AND queue_key = ?")
       .run(typeof raw.phrenTurnId === "string" ? raw.phrenTurnId : null, lineNumber, row.path, projected.key);
   }
@@ -527,13 +551,12 @@ async function scanSeal(handle: FileHandle, offset: number, scanned: number): Pr
 
 async function scanFile(db: Db, row: FileRow, handle: FileHandle, info: { size: number; mtimeMs: number; dev: number; ino: number }, budget: number, deadline: number, codex: CodexThreadStore): Promise<{ bytes: number; complete: boolean }> {
   const sidecar = sidecarPath(row.path), sidecarInfo = await stat(sidecar).catch(() => undefined);
-  let replacement = row.size === null || row.dev !== String(info.dev) || row.ino !== String(info.ino)
+  let replacement = !row.seal || row.size === null || row.dev !== String(info.dev) || row.ino !== String(info.ino)
     || info.size < Math.max(row.offset, row.scan_offset ?? 0)
     || (info.size === row.size && row.mtime_ms !== info.mtimeMs);
   if (row.scanning_row === 1 && (!sidecarInfo?.isFile() || sidecarInfo.size !== (row.scan_offset ?? 0) - row.offset)) replacement = true;
   if (!replacement && (row.scan_offset ?? row.offset) > 0) {
-    replacement = row.seal ? row.seal !== await scanSeal(handle, row.offset, row.scan_offset ?? row.offset)
-      : info.size !== row.size || info.mtimeMs !== row.mtime_ms;
+    replacement = row.seal !== await scanSeal(handle, row.offset, row.scan_offset ?? row.offset);
   }
 
   let offset = replacement ? 0 : row.offset;
@@ -583,7 +606,7 @@ async function scanFile(db: Db, row: FileRow, handle: FileHandle, info: { size: 
         const rowBytes = chunk.subarray(0, newline);
         if (sidecarBytes + rowBytes.length <= MAX_ROW_BYTES) {
           if (rowBytes.length) await appendFile(sidecar, rowBytes, { mode: 0o600 });
-          const line = await readFile(sidecar, "utf8").catch(() => "");
+          const line = await readFile(sidecar, "utf8");
           if (Date.now() >= deadline) { position += newline; break; }
           await processRow(db, row, line, lines, state, fallbackAt, deadline, codex);
         }
@@ -650,23 +673,17 @@ async function refreshFile(db: Db, row: FileRow, budget: RefreshBudget, deadline
   }
   if (!row.canonical) return;
   if (materializedFile(row.path)) db.prepare("UPDATE files SET refresh = 1 WHERE path = ?").run(row.path);
-  const unchanged = row.size === info.size && row.mtime_ms === info.mtimeMs && row.dev === String(info.dev)
+  const unchanged = !!row.seal && row.size === info.size && row.mtime_ms === info.mtimeMs && row.dev === String(info.dev)
     && row.ino === String(info.ino) && row.offset >= info.size && row.scanning_row === 0;
   try {
-    if (!unchanged || (!row.seal && row.offset > 0)) {
+    if (!unchanged) {
       const handle = await open(row.path, "r");
       try {
-        if (unchanged) {
-          const seal = await scanSeal(handle, row.offset, row.offset);
-          db.prepare("UPDATE files SET seal = ? WHERE path = ?").run(seal, row.path);
-        } else {
-          const result = await scanFile(db, row, handle, info, MAX_BYTES_PER_REQUEST - budget.bytes, deadline, codex);
-          budget.bytes += result.bytes; budget.scanned++;
-          if (!result.complete) budget.partial = true;
-        }
+        const result = await scanFile(db, row, handle, info, MAX_BYTES_PER_REQUEST - budget.bytes, deadline, codex);
+        budget.bytes += result.bytes; budget.scanned++;
+        if (!result.complete) budget.partial = true;
       } finally { await handle.close(); }
-    }
-    if (unchanged) await commitPending(db, row, { title: row.title, cwd: row.cwd, lastAt: row.last_at, copilotFinal: false }, deadline, codex);
+    } else await commitPending(db, row, { title: row.title, cwd: row.cwd, lastAt: row.last_at, copilotFinal: false }, deadline, codex);
   } catch { budget.partial = true; }
 }
 
@@ -813,7 +830,8 @@ async function search(q: string | null | undefined, limit: string | null | undef
     const discoveryPartial = await discoverDirectories(db, deadline);
     const sqlitePartial = Date.now() < deadline ? await discoverSqliteThreads(db, deadline, codex) : true;
     const pruningPartial = Date.now() < deadline ? await pruneIndex(db, deadline) : true;
-    const indexingPartial = Date.now() < deadline ? await refreshFiles(db, deadline, codex) : true;
+    if (db.rebuilding) queueRebuild();
+    const indexingPartial = !db.rebuilding && Date.now() < deadline ? await refreshFiles(db, deadline, codex) : true;
     let partial = discoveryPartial || sqlitePartial || indexingPartial || pruningPartial;
     if (!tokens.length) return { results: [], cursor: null, ...(partial ? { partial: true as const } : {}) };
 
@@ -838,7 +856,7 @@ async function search(q: string | null | undefined, limit: string | null | undef
         const latest = object(db.prepare("SELECT revision FROM activity WHERE file = ? AND revision <= ? ORDER BY revision DESC LIMIT 1").get(activity.file, watermark));
         if (latest.revision !== activity.revision) continue;
         const file = rowFor(db, activity.file);
-        if (!file?.canonical) continue;
+        if (!file?.canonical || !file.seal) continue;
         position.file = activity.file; position.at = "\uffff"; position.id = Number.MAX_SAFE_INTEGER;
       }
       // Rediscovery can reveal another account copy or a preferred rollout.
@@ -849,7 +867,7 @@ async function search(q: string | null | undefined, limit: string | null | undef
         if (source === "claude" || source === "codex") break;
       }
       const row = object(db.prepare(`SELECT m.*, f.title, f.cwd FROM messages m JOIN files f ON f.path = m.file
-        WHERE f.canonical = 1 AND m.file = ? AND (m.at, m.id) < (?, ?)
+        WHERE f.canonical = 1 AND f.seal IS NOT NULL AND m.file = ? AND (m.at, m.id) < (?, ?)
         ORDER BY m.at DESC, m.id DESC LIMIT 1`).get(position.file, position.at, position.id));
       if (row.id === undefined) { position.file = ""; continue; }
       let matches = Number(row.published) > 0 && Number(row.published) <= watermark;
@@ -890,6 +908,32 @@ async function search(q: string | null | undefined, limit: string | null | undef
 }
 
 let tail: Promise<unknown> = Promise.resolve();
+
+// Give waiting searches a turn between ordinary bounded index passes. After
+// the background window, the next search resumes from the durable offsets.
+const rebuilding = new Set<string>();
+function queueRebuild(until = Date.now() + 30_000, passes = 64): void {
+  const index = INDEX_FILE();
+  if (rebuilding.has(index) || Date.now() >= until || !passes) return;
+  rebuilding.add(index);
+  tail = tail.then(async () => {
+    if (INDEX_FILE() !== index || Date.now() >= until) return false;
+    const deadline = Math.min(until, Date.now() + MAX_REQUEST_MS);
+    const db = await openIndex();
+    const codex = openCodexThreadStore();
+    try {
+      if (!db.rebuilding) return false;
+      await refreshFiles(db, deadline, codex);
+      if (Date.now() >= deadline || db.prepare(`SELECT 1 FROM files WHERE canonical = 1
+        AND (seal IS NULL OR offset < size OR scanning_row != 0 OR publishing = 1) LIMIT 1`).get()) return true;
+      db.exec("BEGIN; DROP TABLE rebuild_ids; DELETE FROM meta WHERE key = 'rebuilding'; COMMIT;");
+      return false;
+    } finally { await codex.close(); db.close(); }
+  }).catch(() => false).then(more => {
+    rebuilding.delete(index);
+    if (more && INDEX_FILE() === index) queueRebuild(until, passes - 1);
+  });
+}
 
 /** Serialize index updates in this Hook process; reads stay consistent with the
  * last write and two searches cannot rebuild the same file twice at once. */

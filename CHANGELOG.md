@@ -9,7 +9,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - Search in conversations finds OpenCode 2 chats, and finds the right text after an agent rewrites a transcript.
 - A search interrupted halfway no longer leaves messages out or lists them twice.
-- A phone message marked as not delivered stays that way after a Hook restart instead of matching a later message. Delivery receipts in very long chats no longer read the whole transcript.
+- A later phone message with the same words no longer confirms a failed send after a Hook restart. Delivery receipts reuse saved line positions when available. The first lookup in a long chat may still read the whole transcript.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

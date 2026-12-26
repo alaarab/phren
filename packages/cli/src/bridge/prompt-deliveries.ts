@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync, type BigIntStats } from "node:fs";
 import { open, stat, type FileHandle } from "node:fs/promises";
 import { z } from "zod";
 import { materializedPath } from "./codex-threads.js";
@@ -21,7 +21,7 @@ export type DeliveryState = "queued" | "delivered" | "failed";
 /** A transcript row carrying a message's words: its byte offset, and whether the agent fires UserPromptSubmit for it (a user row does; a mid-turn queue removal does not). */
 /** A transcript row with a message's words: its byte offset, whether it is a user row, when it was stamped, and
  * the row's own id where the harness writes one (Claude's `uuid`). */
-export interface TranscriptEntry { offset: number; hook: boolean; at?: number; uuid?: string; promptEntryId?: string;
+export interface TranscriptEntry { offset: number; hook: boolean; at?: number; uuid?: string; promptEntryId?: string; digest?: string;
   /** The row the conversation stream shows for this one, when that is another (a Codex rollout's user item). */
   shown?: number }
 export type TrackedState = DeliveryState | "unknown";
@@ -100,7 +100,7 @@ const recordSchema = z.object({
  * `entryUuid` (Claude's row id) and `entryShown`, the offset of the row the stream shows for it when that is not
  * the claimed entry (a Codex rollout's user item, written beside the event that is the turn). */
 type Record = z.infer<typeof recordSchema> & { idleSince?: number; checkedAt?: number; hookClaim?: boolean; seenRow?: number; awaitingRow?: boolean;
-  entryLate?: boolean; entryLine?: number; entryUuid?: string; entryShown?: number; promptEntryId?: string;
+  entryLate?: boolean; entryLine?: number; entryUuid?: string; entryShown?: number; entryDigest?: string; promptEntryId?: string;
   /** The Claude queue enqueue occurrence this phone message was typed as, and the queue rows that
    * took it: the byte offset of each. The transcript's own queue rows carry no phone id, so the
    * binding is what gives the enqueue, its removal and its submitted turn one identity. */
@@ -108,6 +108,8 @@ type Record = z.infer<typeof recordSchema> & { idleSince?: number; checkedAt?: n
 const promptClaimKey = (record: z.infer<typeof recordSchema>): string => record.id ? `phone:${record.id}`
   : JSON.stringify([record.source, record.server, record.pane, record.session, record.hash, record.at, record.settledAt, record.joined]);
 const landedFile = (file: string) => `${file}.landed.json`;
+const receiptStamp = (info: BigIntStats) => [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+interface ReceiptVersion { file: string; stamp: string }
 const landedSchema = z.object({ line: z.number().int().nonnegative().optional(), uuid: z.string().min(1).max(100).optional(),
   shown: z.number().int().nonnegative().optional(), late: z.literal(true).optional(), promptEntryId: z.string().max(256).optional() }).strict();
 const queueBindingsFile = (file: string) => `${file}.queue.json`;
@@ -156,7 +158,8 @@ export class PromptDeliveries {
 
   /** The line (0-based) of the row at a byte offset in a conversation's transcript, when one still starts there
    * (and carries `uuid`, when given). */
-  private lineOf: (record: { source: Provider; session: string }, offset: number, uuid?: string) => Promise<number | undefined>;
+  private lineOf: typeof transcriptLine;
+  private receiptVersions = new WeakMap<Record, ReceiptVersion>();
 
   constructor(private file?: string, private now: () => number = Date.now,
     private landed: (record: { source: Provider; session: string; hash: string; at: number }) => Promise<TranscriptEntry[]> = transcriptEntries,
@@ -167,7 +170,7 @@ export class PromptDeliveries {
     this.lineOf = lineOf ?? (landed === transcriptEntries ? transcriptLine : async () => undefined);
     if (!file) return;
     try {
-      const saved = object(JSON.parse(readFileSync(file, "utf8"))), claims = object(saved.promptClaims);
+      const saved = object(JSON.parse(readFileSync(file, "utf8"))), claims = object(saved.promptClaims), digests = object(saved.rowDigests);
       for (const row of objects(saved.records)) {
         const parsed = recordSchema.safeParse(row);
         if (!parsed.success) continue;
@@ -175,6 +178,8 @@ export class PromptDeliveries {
         // nowhere: wait for the agent, and give up as for any other.
         const record: Record = { ...parsed.data, state: parsed.data.state === "typed" ? "queued" : parsed.data.state };
         if (record.state === "delivered") record.promptEntryId = normalizedPromptEntryId(claims[promptClaimKey(record)]);
+        const digest = record.id && digests[record.id];
+        if (typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest)) record.entryDigest = digest;
         if (record.id && record.promptEntryId && record.entry === undefined) record.awaitingRow = true;
         this.records.push(record);
       }
@@ -234,9 +239,10 @@ export class PromptDeliveries {
     // A record without a phone id is kept once it claimed a transcript row, so after a restart that row is not offered to another message.
     const kept = this.records.filter(record => record.id || record.entry !== undefined || record.joined === "turn" || record.promptEntryId);
     // Keep claims in the same snapshot under keys that survive filtering or reordering the records.
-    const promptClaims: Json = {};
-    const rows = kept.map(({ idleSince: _, checkedAt: __, hookClaim: ___, seenRow: ____, awaitingRow: _____, entryLate: _a, entryLine: _b, entryUuid: _c, entryShown: _d, promptEntryId,
+    const promptClaims: Json = {}, rowDigests: Json = {};
+    const rows = kept.map(({ idleSince: _, checkedAt: __, hookClaim: ___, seenRow: ____, awaitingRow: _____, entryLate: _a, entryLine: _b, entryUuid: _c, entryShown: _d, entryDigest, promptEntryId,
       queueOffset: _e, queueAt: _f, queueRemoveOffset: _g, queueUserOffset: _h, queueDequeueOffset: _i, queueKey: _j, queueEnd: _k, ...row }) => {
+      if (row.id && entryDigest) rowDigests[row.id] = entryDigest;
       if (!promptEntryId) return row;
       // Anonymous turns with identical words can settle in the same millisecond.
       while (!row.id && Object.hasOwn(promptClaims, promptClaimKey(row))) row.settledAt = (row.settledAt ?? row.at) + 1;
@@ -260,7 +266,7 @@ export class PromptDeliveries {
     }
     const file = this.file;
     this.writing = this.writing.then(async () => {
-      await atomicInPrivateDir(file, { records: rows, promptClaims });
+      await atomicInPrivateDir(file, { records: rows, promptClaims, rowDigests });
       await atomicInPrivateDir(landedFile(file), landed);
       await atomicInPrivateDir(queueBindingsFile(file), queue);
       this.unsaved = false;
@@ -400,16 +406,33 @@ export class PromptDeliveries {
   /** What became of phone message `id` in `target`'s pane. `unknown` while the
    * Hook has not answered it, for another pane, or past retention. */
   status(id: string, target: Pick<Target, "server" | "pane" | "source">): DeliveryStatus {
+    return this.deliveryStatus(id, target, new Map());
+  }
+  private deliveryStatus(id: string, target: Pick<Target, "server" | "pane" | "source">, stamps: Map<string, string>): DeliveryStatus {
     const record = this.find(id, target);
     if (!record || record.state === "typed") return { state: "unknown" };
+    // A persisted line has no live proof. Check a cached one once per file in a pane snapshot.
+    let verified = true;
+    if (this.lineOf === transcriptLine && record.state === "delivered" && record.entry !== undefined) {
+      const known = this.receiptVersions.get(record);
+      if (known && !stamps.has(known.file)) {
+        try { stamps.set(known.file, receiptStamp(statSync(known.file, { bigint: true }))); }
+        catch { stamps.set(known.file, ""); }
+      }
+      if (!known || stamps.get(known.file) !== known.stamp) {
+        verified = false;
+        void this.locate(record, true).catch(() => undefined);
+      }
+    }
     // Once delivered and its row is known: the transcript row it landed as, to match a pending send by.
-    const landed = record.state === "delivered" && record.entryLine !== undefined
+    const landed = verified && record.state === "delivered" && record.entryLine !== undefined
       ? { line: record.entryLine, ...(record.entryUuid ? { uuid: record.entryUuid } : {}) } : undefined;
     return { state: record.state, ...(record.reason && record.state === "failed" ? { reason: record.reason } : {}), session: record.session, ...(landed ? { landed } : {}) };
   }
   /** Every known phone message in `target`'s pane, for its conversation's stream. */
   forPane(target: Pick<Target, "server" | "pane" | "source">): ({ deliveryId: string } & DeliveryStatus)[] {
-    return this.records.filter(record => record.id && this.samePane(record, target)).map(record => ({ deliveryId: record.id!, ...this.status(record.id!, target) }))
+    const stamps = new Map<string, string>();
+    return this.records.filter(record => record.id && this.samePane(record, target)).map(record => ({ deliveryId: record.id!, ...this.deliveryStatus(record.id!, target, stamps) }))
       .filter(item => item.state !== "unknown");
   }
 
@@ -612,9 +635,12 @@ export class PromptDeliveries {
     // without it means a later identical prompt is a new one.
     // Identical callbacks arriving in reverse order can name each other's rows.
     const pick = () => {
-      const open = this.records.filter(record => record.hash === hash && this.sameDestination(record, target) && record.state !== "delivered" && record.entry === undefined && record.queueEnd !== "returned"
-        && !this.expiredFailure(record));
-      return open.find(entry => entry.session === target.session) ?? open[0];
+      const matches = this.records.filter(record => record.hash === hash && this.sameDestination(record, target));
+      const open = matches.filter(record => PromptDeliveries.open(record) && record.entry === undefined && record.queueEnd !== "returned");
+      if (open.length) return open.find(entry => entry.session === target.session) ?? open[0];
+      // A late take can settle a failure only while no newer send has superseded it.
+      const last = matches.at(-1);
+      return last?.state === "failed" && last.entry === undefined && last.queueEnd !== "returned" && !this.expiredFailure(last) ? last : undefined;
     };
     let record = pick();
     if (promptEntryId && (queued || this.claudeClaimed(scope, { promptEntryId }))) {
@@ -708,6 +734,8 @@ export class PromptDeliveries {
    * for a phone message, the row its receipt names (`landed`), whose line is counted in the background. */
   private claim(record: Record, row: TranscriptEntry, hook = row.hook, late = false) {
     record.entry = row.offset; record.entryHook = hook; delete record.entryLine;
+    this.receiptVersions.delete(record);
+    record.entryDigest = row.digest;
     if (row.promptEntryId) record.promptEntryId = row.promptEntryId;
     if (late) record.entryLate = true; else delete record.entryLate;
     if (row.uuid) record.entryUuid = row.uuid; else delete record.entryUuid;
@@ -717,14 +745,17 @@ export class PromptDeliveries {
   /** Phone messages whose row's line is being counted. */
   private locating = new Set<Record>();
   /** Looks up the stream line of a claimed entry in the background and keeps it. */
-  private async locate(record: Record): Promise<void> {
-    const entry = record.entry, session = record.session;
-    if (entry === undefined || record.entryLine !== undefined || this.locating.has(record)) return;
+  private async locate(record: Record, recheck = false): Promise<void> {
+    const entry = record.entry, session = record.session, shown = record.entryShown, digest = record.entryDigest;
+    if (entry === undefined || (!recheck && record.entryLine !== undefined) || this.locating.has(record)) return;
     this.locating.add(record);
     try {
-      const line = await this.lineOf(record, record.entryShown ?? entry, record.entryUuid);
+      let version: ReceiptVersion | undefined;
+      const line = await this.lineOf(record, record.entryShown ?? entry, record.entryUuid, value => { version = value; });
       // Claimed again, or moved to another conversation, while the transcript was read: that answer is not this row's.
-      if (line === undefined || record.entry !== entry || record.session !== session) return;
+      if (record.entry !== entry || record.session !== session || record.entryShown !== shown || record.entryDigest !== digest) return;
+      if (version) this.receiptVersions.set(record, version);
+      if (record.entryLine === line) return;
       record.entryLine = line; this.save();
     } finally { this.locating.delete(record); }
   }
@@ -987,7 +1018,7 @@ export class PromptDeliveries {
  * (a mid-turn steer). Reads at most the last 512 KiB. */
 /** The byte offsets (in the file, `start` being the buffer's own offset) of the rows in `buffer`
  * whose user text has `record`'s words, newest first. One offset per row. */
-export function matchingOffsets(buffer: Buffer, start: number, record: { hash: string; at: number }): TranscriptEntry[] {
+export function matchingOffsets(buffer: Buffer, start: number, record: { hash: string; at: number }, receipt = false): TranscriptEntry[] {
   const entries: TranscriptEntry[] = [], items: TranscriptEntry[] = [];
   // A Codex rollout writes each user turn twice, as a `user_message` event and a user `response_item`:
   // the event alone is the turn. Only a thread materialized from Codex 0.155's history has items without events.
@@ -1022,6 +1053,7 @@ export function matchingOffsets(buffer: Buffer, start: number, record: { hash: s
     if (!userTexts(row).some(text => promptHash(text) === record.hash)) continue;
     const promptEntryId = claudePromptIdentity(row, row);
     (item ? items : entries).push({ offset, hook: row.type === "user", ...(Number.isFinite(stamp) ? { at: stamp } : {}),
+      ...(receipt ? { digest: createHash("sha256").update(line).digest("hex") } : {}),
       ...(typeof row.uuid === "string" && row.uuid && row.uuid.length <= 100 ? { uuid: row.uuid } : {}), ...(promptEntryId ? { promptEntryId } : {}) });
   }
   if (!events) return [...entries, ...items].sort((a, b) => b.offset - a.offset);
@@ -1032,7 +1064,7 @@ export function matchingOffsets(buffer: Buffer, start: number, record: { hash: s
     const item = items.filter(candidate => candidate.offset < entry.offset && !taken.has(candidate.offset)).sort((a, b) => b.offset - a.offset)[0];
     if (!item) return entry;
     taken.add(item.offset);
-    return { ...entry, shown: item.offset };
+    return { ...entry, shown: item.offset, ...(item.digest ? { digest: item.digest } : {}) };
   });
 }
 
@@ -1059,13 +1091,38 @@ export async function transcriptSize(record: { source: Provider; session: string
 
 /** The 0-based line of the row starting at byte `offset`: the newlines before it, as the transcript index counts
  * rows (transcript-index.ts), so it is the `line` the conversation stream gives that row. */
-export async function transcriptLine(record: { source: Provider; session: string; server?: string; pane?: string }, offset: number, uuid?: string): Promise<number | undefined> {
-  return withTranscriptIndex(await recordPath(record), async (file, index) => {
+export async function transcriptLine(record: { source: Provider; session: string; server?: string; pane?: string; hash?: string; entryDigest?: string },
+  offset: number, uuid?: string, version?: (value: ReceiptVersion) => void): Promise<number | undefined> {
+  const path = await recordPath(record);
+  return withTranscriptIndex(path, async (file, index) => {
+    if (version) version({ file: path, stamp: receiptStamp(await file.stat({ bigint: true })) });
     const line = await index.lineAtOffset(file, offset);
-    if (line === undefined || !uuid) return line;
+    if (line === undefined || (!uuid && !record.hash && !record.entryDigest)) return line;
+    const limit = offset < index.size ? index.size : (await file.stat()).size;
+    if (!uuid) {
+      // Hash only the displayed row. Older claims have the prompt hash alone, so parse
+      // those within the same window that originally found the row.
+      const digest = createHash("sha256"), buffer = Buffer.alloc(65_536), parts: Buffer[] = [];
+      for (let position = offset; position < limit;) {
+        const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, limit - position), position);
+        if (!bytesRead) return undefined;
+        const chunk = buffer.subarray(0, bytesRead), end = chunk.indexOf(10);
+        const bytes = end < 0 ? chunk : chunk.subarray(0, end);
+        if (record.entryDigest) digest.update(bytes);
+        else {
+          if (position - offset + bytes.length > CLAUDE_SCAN_BYTES) return undefined;
+          parts.push(Buffer.from(bytes));
+        }
+        if (end >= 0) break;
+        position += bytesRead;
+      }
+      if (record.entryDigest) return digest.digest("hex") === record.entryDigest ? line : undefined;
+      let row: Json;
+      try { row = object(JSON.parse(Buffer.concat(parts).toString("utf8"))); } catch { return undefined; }
+      return userTexts(row).some(text => promptHash(text) === record.hash) ? line : undefined;
+    }
     // Claude writes the uuid after the message. Stop at this row's newline even if a later row matches.
     const needle = Buffer.from(`"uuid":"${uuid}"`), buffer = Buffer.alloc(65_536 + needle.length);
-    const limit = offset < index.size ? index.size : (await file.stat()).size;
     let overlap = 0;
     for (let position = offset; position < limit;) {
       const { bytesRead } = await file.read(buffer, overlap, Math.min(65_536, limit - position), position);
@@ -1136,12 +1193,12 @@ function claudeUserText(raw: Json): string | undefined {
 async function transcriptEntries(record: { source: Provider; session: string; hash: string; at: number; cursor?: number }, cursor?: number): Promise<TranscriptEntry[]> {
   const file = await open(await recordPath(record), "r");
   try {
-    if (record.source === "claude") return (await claudeStretches(file, [record.cursor])).flatMap(({ start, buffer }) => matchingOffsets(buffer, start, record));
+    if (record.source === "claude") return (await claudeStretches(file, [record.cursor])).flatMap(({ start, buffer }) => matchingOffsets(buffer, start, record, true));
     const size = (await file.stat()).size, start = cursor ?? Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
     if (start >= size) return [];
     const buffer = Buffer.alloc(Math.min(size - start, TRANSCRIPT_TAIL_BYTES));
     const { bytesRead } = await file.read(buffer, 0, buffer.length, start);
-    return matchingOffsets(buffer.subarray(0, bytesRead), start, record);
+    return matchingOffsets(buffer.subarray(0, bytesRead), start, record, true);
   } finally { await file.close(); }
 }
 

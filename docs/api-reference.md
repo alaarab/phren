@@ -982,13 +982,15 @@ as, once the Hook has found it:
 - a Codex rollout writes each turn twice, as a user item and then a
   `user_message` event the stream doesn't show, so `line` is the user item's.
 
-A phone matches its pending send to that row rather than to the row's text.
+A phone matches its pending send to that row. The Hook counts from the nearest
+available transcript checkpoint. Without cached checkpoints, the first lookup
+may read the whole transcript. The Hook checks the row again after a restart
+or a transcript change.
 `landed` is absent:
 
 - until the row is found (a message its hook settled waits up to 30 seconds
   for its row);
-- when its line can't be counted: the transcript was made again and the row no
-  longer starts where it was claimed, or a Claude row is over 2 MiB;
+- while the Hook verifies the row or if the claimed row has changed or moved;
 - for a message settled inside a joined prompt, which has no row of its own;
 - for a Claude message without a native prompt ID whose hook settled it just
   before a Hook restart;
