@@ -244,11 +244,15 @@ describe("cleanupStore", () => {
     fs.writeFileSync(path.join(dir, "live.lock"), `${process.pid}\n`);
     fs.writeFileSync(path.join(dir, "fresh.lock"), `${exited}\n`);
     fs.writeFileSync(path.join(dir, "notes.txt"), "keep me\n");
+    const foreign = path.join(dir, "foreign.lock");
+    fs.writeFileSync(foreign, `${exited}\n0\n0.5\nenv=other-platform`);
+    age(foreign, now, STALE_INDEX_LOCK_MS + 60_000);
     age(path.join(dir, "dead.lock"), now, STALE_INDEX_LOCK_MS + 60_000);
     age(path.join(dir, "live.lock"), now, STALE_INDEX_LOCK_MS + 60_000);
     age(path.join(dir, "fresh.lock"), now, 60_000);
     age(path.join(dir, "notes.txt"), now, STALE_INDEX_LOCK_MS + 60_000);
     const done = await cleanupStore(root, run, { now });
+    expect(fs.existsSync(foreign)).toBe(true);
     expect(fs.existsSync(path.join(dir, "dead.lock"))).toBe(false);
     expect(fs.existsSync(path.join(dir, "live.lock"))).toBe(true);
     expect(fs.existsSync(path.join(dir, "fresh.lock"))).toBe(true);

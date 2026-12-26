@@ -1,5 +1,6 @@
 import { readWorkerBudget } from "./worker-cap.js";
 import { monitorIdle } from "./idle.js";
+import { prepareCommand } from "../process-launch.js";
 import { spawn } from "node:child_process";
 import { budgetFile, describePressure, readBudget, readPressure } from "./budget.js";
 import type { ComputerReport } from "../computers/read.js";
@@ -69,7 +70,12 @@ export async function runHeavy(args: string[]): Promise<number> {
   const monitor = monitorIdle(held.setIdle, inherited);
   try {
     return await new Promise<number>(resolve => {
-      const child = spawn(command[0], command.slice(1), { stdio: ["inherit", process.stdout.isTTY ? "inherit" : "pipe", process.stderr.isTTY ? "inherit" : "pipe"], env: { ...process.env, PHREN_HEAVY_POOL: pool } });
+      const run = prepareCommand(command[0], command.slice(1));
+      const child = spawn(run.command, run.args, {
+        windowsVerbatimArguments: run.windowsVerbatimArguments,
+        stdio: ["inherit", process.stdout.isTTY ? "inherit" : "pipe", process.stderr.isTTY ? "inherit" : "pipe"],
+        env: { ...process.env, PHREN_HEAVY_POOL: pool },
+      });
       child.stdout?.on("data", monitor.output).pipe(process.stdout, { end: false });
       child.stderr?.on("data", monitor.output).pipe(process.stderr, { end: false });
       // Pass the person's or agent's interrupt on and keep the slot until the job is gone.

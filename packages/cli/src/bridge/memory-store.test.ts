@@ -53,6 +53,30 @@ it("serves the working tree, uncommitted edits included, without ignored files",
   expect(await paths((await storeHead(store, index)).sha)).not.toContain("demo/summary.md");
 });
 
+it("uses Git's cleaned SHA for CRLF writes and deletes and still rejects concurrent edits", async () => {
+  execFileSync("git", ["-C", store, "config", "core.autocrlf", "true"], { timeout: 5000 });
+  const rel = "demo/FINDINGS.md";
+  const file = path.join(store, rel);
+  const snapshot = async () => {
+    const head = await storeHead(store, index);
+    const tree = (await storeTree(store, head.sha)).tree as { path: string; sha: string }[];
+    return tree.find(entry => entry.path === rel)?.sha;
+  };
+  await writeFile(file, "# demo\r\n- one\r\n");
+  const sha = await snapshot();
+  expect(sha).toBe(blobSha(Buffer.from("# demo\n- one\n")));
+  const content = Buffer.from("# demo\r\n- two\r\n").toString("base64");
+  const put = await putStoreFile(store, { path: rel, sha, content });
+  const next = await snapshot();
+  expect(next).toBe(blobSha(Buffer.from("# demo\n- two\n")));
+  expect(put).toMatchObject({ content: { sha: next }, commit: { sha: next } });
+  await writeFile(file, "# concurrent\r\n");
+  await expect(putStoreFile(store, { path: rel, sha: next, content })).rejects.toMatchObject({ status: 409 });
+  await expect(deleteStoreFile(store, { path: rel, sha: next })).rejects.toMatchObject({ status: 409 });
+  await deleteStoreFile(store, { path: rel, sha: await snapshot() });
+  expect(await snapshot()).toBeUndefined();
+}, 30_000);
+
 it("writes only over the sha the phone last saw", async () => {
   const file = path.join(store, "demo", "FINDINGS.md");
   const before = blobSha(await readFile(file));

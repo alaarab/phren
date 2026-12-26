@@ -83,11 +83,11 @@ export interface McpServerConfig { command: string; args: string[] }
  * is exactly how `npx @phren/cli init` ends up "not working" a week later.
  * That case goes through the CLI wrapper init writes to `~/.local/bin`, which
  * knows how to find or fetch phren. Windows has no shell wrapper to lean on,
- * so it falls back to `npx.cmd` with the real package name.
+ * so it runs npm's npx entrypoint through Node.
  */
 export function buildMcpServerConfig(
   phrenPath: string,
-  opts: { entryScript?: string; platform?: NodeJS.Platform; wrapperPath?: string } = {},
+  opts: { entryScript?: string; platform?: NodeJS.Platform; wrapperPath?: string; npmExecPath?: string } = {},
 ): McpServerConfig {
   const entryScript = opts.entryScript ?? resolveEntryScript();
   const platform = opts.platform ?? process.platform;
@@ -97,9 +97,13 @@ export function buildMcpServerConfig(
   if (platform !== "win32") {
     return { command: opts.wrapperPath ?? homePath(".local", "bin", "phren"), args: [phrenPath] };
   }
-  // MCP clients spawn servers with { shell: false } on Windows, so the bare
-  // `npx` name can't resolve the `npx.cmd` shim and the server fails to start.
-  return { command: "npx.cmd", args: ["-y", phrenPackageSpec(), phrenPath] };
+  // npm sets npm_execpath while running npx. Prefer its sibling entrypoint
+  // over the copy bundled with Node when npm was upgraded separately.
+  const npm = opts.npmExecPath ?? process.env.npm_execpath;
+  const sibling = npm && path.join(path.dirname(npm), "npx-cli.js");
+  const npx = sibling && !isEphemeralInstall(sibling) && fs.existsSync(sibling) ? sibling
+    : path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npx-cli.js");
+  return { command: process.execPath, args: [npx, "-y", phrenPackageSpec(), phrenPath] };
 }
 
 function upsertMcpServer(

@@ -268,6 +268,23 @@ describe("store sync conflict resolution with two clones and a bare remote", () 
     expect(read(local, "demo/notes/2026-09-24.md")).toBe(notes(note("cccc0003", "Note C"), withExample("example text v2")));
   });
 
+  it.each([false, true])("keeps only genuine note edits after a daily file deletion and CRLF conversion (edit: %s)", async (edit) => {
+    const file = "demo/notes/2026-09-24.md";
+    const header = "# demo Notes — 2026-09-24\n\n";
+    const a = "## 10:00 <!-- nid:aaaa0001 -->\n\nNote A\n";
+    const b = "## 11:00 <!-- nid:bbbb0002 -->\n\nNote B\n";
+    const { local, writer, commit } = fixture({ ".gitattributes": "*.md -text\n", [file]: header + a + "\n" + b });
+    for (const repo of [local, writer]) git(repo, "config", "core.autocrlf", "false");
+    git(local, "rm", "--quiet", file);
+    git(local, "commit", "-m", "remove daily file");
+    const updated = edit ? b.replace("Note B", "Edited B") : b;
+    commit(writer, { [file]: (header + a + "\n" + updated).replace(/\n/g, "\r\n") }, "convert to CRLF");
+    git(writer, "push");
+    expect((await pullAtSessionStart(local)).ok).toBe(true);
+    if (edit) expect(read(local, file)).toBe(header + updated);
+    else expect(fs.existsSync(path.join(local, file))).toBe(false);
+  });
+
   it("merges a notes file one side deleted against the base instead of taking the other side whole", async () => {
     const note = (id: string, text: string) => [`## 10:00 <!-- nid:${id} -->`, "", text];
     const notes = (...entries: string[][]) => ["# demo Notes — 2026-09-24", "", ...entries.map((e) => e.join("\n")).join("\n\n").split("\n"), ""].join("\n");
