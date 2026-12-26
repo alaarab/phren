@@ -25,13 +25,15 @@ vi.mock("node:fs/promises", async importOriginal => {
   };
 });
 vi.mock("./transport.js", () => ({ health: state.health }));
-import { install, rollback, OPENCODE_PLUGIN_MARKER, opencodePluginNeedsWrite } from "./install.js";
+import { install, rollback, uninstall, OPENCODE_PLUGIN_MARKER, opencodePluginNeedsWrite } from "./install.js";
 import { planHookVersionPrune, pruneHookVersions } from "./install-versions.js";
 
 beforeEach(async () => {
   // Windows has no /tmp; elsewhere it keeps socket paths short.
   state.home = await mkdtemp(process.platform === "win32" ? path.join(process.env.TEMP!, "phren-install-") : "/tmp/phren-install-");
   vi.stubEnv("HOME", state.home); vi.stubEnv("PHREN_BRIDGE_HOME", path.join(state.home, "bridge's folder"));
+  vi.stubEnv("PHREN_PATH", path.join(state.home, "store"));
+  vi.stubEnv("XDG_CONFIG_HOME", path.join(state.home, ".config"));
   vi.stubEnv("PHREN_HERDR_HOME", path.join(state.home, "herdr's folder"));
   for (const name of ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "COPILOT_HOME"]) vi.stubEnv(name, path.join(state.home, name));
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
@@ -166,9 +168,72 @@ function liveVersion(version: { value: string }) {
   state.health.mockImplementation(async () => ({ version: version.value }));
 }
 
+it.skipIf(process.platform === "win32")("prepares recovery before shutdown and still restarts if one restore fails", async () => {
+  const root = process.env.PHREN_BRIDGE_HOME!, dispatch = path.join(root, "dispatch");
+  liveVersion({ value: "0.2.14" });
+  await install("0.2.14");
+  await writeFile(path.join(root, "enroll"), "previous");
+  let stopped = false;
+  const starts: string[] = [];
+  state.exec.mockImplementation(async (file: string, args: string[]) => {
+    if (file === "launchctl" && args[0] === "bootout") stopped = true;
+    if (file === "launchctl" && args[0] === "bootstrap") starts.push(await readlink(path.join(root, "current")));
+    return { stdout: "", stderr: "" };
+  });
+  const rename = fsPromises.rename, write = fsPromises.writeFile, makeLink = fsPromises.symlink;
+  vi.spyOn(fsPromises, "writeFile").mockImplementation(async (...args) => {
+    if (stopped) throw new Error("disk full");
+    return write(...args);
+  });
+  vi.spyOn(fsPromises, "symlink").mockImplementation(async (...args) => {
+    if (stopped && String(args[0]).endsWith("0.2.14")) throw new Error("disk full");
+    return makeLink(...args);
+  });
+  vi.spyOn(fsPromises, "rename").mockImplementation(async (from, to) => {
+    if (stopped && to === dispatch) throw new Error("dispatch restore failed");
+    return rename(from, to);
+  });
+  await expect(install("0.2.15")).rejects.toThrow("dispatch restore failed");
+  expect(await readFile(path.join(root, "enroll"), "utf8")).toBe("previous");
+  expect(starts.at(-1)).toBe("versions/0.2.14");
+});
+
+it.skipIf(process.platform === "win32").each(["missing", "malformed", "stale"])("recovers from current with a %s receipt", async kind => {
+  const root = process.env.PHREN_BRIDGE_HOME!, receipt = path.join(root, "installed.json");
+  liveVersion({ value: "0.2.14" });
+  await install("0.2.14");
+  if (kind === "missing") await unlink(receipt);
+  else await writeFile(receipt, kind === "malformed" ? "{" : '{"version":"0.2.11"}');
+  const starts: string[] = [];
+  state.exec.mockImplementation(async (file: string, args: string[]) => {
+    if (file === "launchctl" && args[0] === "bootstrap") starts.push(await readlink(path.join(root, "current")));
+    return { stdout: "", stderr: "" };
+  });
+  await expect(install("0.2.15")).rejects.toThrow("did not become ready");
+  expect(starts.at(-1)).toBe("versions/0.2.14");
+  expect(await readlink(path.join(root, "current"))).toBe("versions/0.2.14");
+});
+
+it.skipIf(process.platform === "win32")("holds one installation lock through the worker wait, including against force and rollback", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  await install("0.2.13", true);
+  await install("0.2.14", true);
+  const servers = await import("./codex-servers.js");
+  const results: string[] = [];
+  vi.spyOn(servers, "serversInService").mockImplementationOnce(async () => {
+    for (const operation of [() => install("0.2.16", true, true), rollback]) {
+      results.push(await operation().then(() => "unexpected success", String));
+    }
+    return [];
+  });
+  liveVersion({ value: "0.2.14" });
+  await expect(install("0.2.15")).rejects.toThrow("did not become ready");
+  expect(results).toEqual([expect.stringContaining("already in progress"), expect.stringContaining("already in progress")]);
+  await install("0.2.16", true);
+  expect(await readlink(path.join(process.env.PHREN_BRIDGE_HOME!, "current"))).toBe("versions/0.2.16");
+});
+
 it.skipIf(process.platform === "win32").each(["activation", "rollback"])("restarts and verifies the original Hook after failed %s", async failure => {
-  vi.stubEnv("PHREN_PATH", path.join(state.home, "store"));
-  vi.stubEnv("XDG_CONFIG_HOME", path.join(state.home, ".config"));
   const root = process.env.PHREN_BRIDGE_HOME!;
   const current = path.join(root, "current"), receipt = path.join(root, "installed.json");
   const live = { value: "" };
@@ -210,7 +275,6 @@ it.skipIf(process.platform === "win32").each([
   { platform: "linux", version: "0.2.13" },
 ] as const)("restores the serving store and launchers before restarting on $platform after installing $version", async ({ platform, version }) => {
   vi.spyOn(process, "platform", "get").mockReturnValue(platform);
-  vi.stubEnv("XDG_CONFIG_HOME", path.join(state.home, ".config"));
   const { initializeModules, setModuleEnabled } = await import("../modules/config.js");
   const root = process.env.PHREN_BRIDGE_HOME!;
   const a = path.join(state.home, "store-a"), b = path.join(state.home, "store-b");
@@ -224,12 +288,14 @@ it.skipIf(process.platform === "win32").each([
   const live = { value: "" };
   liveVersion(live);
   const starts: string[] = [];
+  let servingStore: string | undefined;
   state.exec.mockImplementation(async (file: string, args: string[]) => {
     if ((file === "launchctl" && args[0] === "bootstrap") || (file === "systemctl" && args.includes("enable"))) {
       const definition = await readFile(service, "utf8");
       const store = [a, b].find(candidate => definition.includes(candidate))!;
       starts.push(store);
-      live.value = store === a ? "0.2.13" : "";
+      live.value = path.basename(await readlink(path.join(root, "current")));
+      servingStore = store;
     }
     return { stdout: "", stderr: "" };
   });
@@ -244,10 +310,15 @@ it.skipIf(process.platform === "win32").each([
     }
   }
   const before = await snapshot();
+  state.health.mockImplementation(async () => {
+    if (servingStore === b) throw new Error("not ready");
+    return { version: live.value, store: servingStore };
+  });
   vi.stubEnv("PHREN_PATH", b);
   await expect(install(version, false, true)).rejects.toThrow("did not become ready");
   expect(starts).toContain(b);
   expect(starts.at(-1)).toBe(a);
+  expect(await state.health()).toEqual({ version: "0.2.13", store: a });
   expect(live.value).toBe("0.2.13");
   expect(await snapshot()).toEqual(before);
 });
@@ -435,6 +506,62 @@ it.skipIf(process.platform === "win32")("never tells the owner to re-run as root
   const error = await install("0.2.14").catch((failure: Error) => failure).finally(() => vi.useRealTimers());
   expect(String(error)).toContain(`launchctl could not start the Phren Hook in gui/${uid}: Bootstrap failed: 5: Input/output error\nTo start it by hand:`);
   expect(String(error)).not.toMatch(/as root/);
+});
+
+it.skipIf(process.platform === "win32")("does not migrate trusted Codex callbacks if rollback cannot save the receipt", async () => {
+  const trust = await import("./codex-hook-trust.js");
+  const live = { value: "0.2.14" };
+  liveVersion(live);
+  await install("0.2.13", true);
+  await install("0.2.14");
+  const root = process.env.PHREN_BRIDGE_HOME!, hooks = path.join(process.env.CODEX_HOME!, "hooks.json");
+  const config = path.join(process.env.CODEX_HOME!, "config.toml");
+  const old = (await readFile(hooks, "utf8")).replaceAll(quoted(process.execPath), "'/previous/node'");
+  await writeFile(hooks, old);
+  const group = JSON.parse(old).hooks.SessionStart[0];
+  const trusted = `[hooks.state."${hooks}:session_start:0:0"]\ntrusted_hash = "${trust.codexHookHash("SessionStart", group, group.hooks[0])}"\n`;
+  await writeFile(config, trusted);
+  const migrate = vi.spyOn(trust, "carryCodexHookTrust");
+  const rename = fsPromises.rename;
+  vi.spyOn(fsPromises, "rename").mockImplementation(async (from, to) => {
+    if (to === path.join(root, "installed.json")) throw new Error("receipt blocked");
+    return rename(from, to);
+  });
+  state.health.mockImplementation(async () => ({ version: path.basename(await readlink(path.join(root, "current"))) }));
+  await expect(rollback()).rejects.toThrow("receipt blocked");
+  expect(migrate).not.toHaveBeenCalled();
+  expect(await readFile(hooks, "utf8")).toBe(old);
+  expect(await readFile(config, "utf8")).toBe(trusted);
+});
+
+it.skipIf(process.platform === "win32").each([false, true])("preserves Claude accounts and restores the managed OpenCode plugin after a late failure (user edit: %s)", async edited => {
+  const { clearAccountCaches } = await import("./claude-accounts.js");
+  vi.stubEnv("CLAUDE_CONFIG_DIR", "");
+  const account = path.join(state.home, ".claude-work/.claude.json");
+  const plugin = path.join(state.home, ".config/opencode/plugins/phren-transcript.js");
+  const before = OPENCODE_PLUGIN_MARKER + "\n// previous\n";
+  const own = '{"mcpServers":{"sample":{"command":"old"}}}';
+  await mkdir(path.dirname(account), { recursive: true });
+  await mkdir(path.dirname(plugin), { recursive: true });
+  await writeFile(path.join(state.home, ".claude.json"), '{"mcpServers":{"sample":{"command":"new"}}}');
+  await writeFile(account, own);
+  await writeFile(plugin, before);
+  clearAccountCaches();
+  const keys = path.join(state.home, ".ssh/authorized_keys");
+  await mkdir(path.dirname(keys));
+  await writeFile(keys, 'restrict,command="/usr/bin/false" ssh-ed25519 AAAA phren-iphone\n');
+  const copy = fsPromises.copyFile;
+  let updated = false;
+  vi.spyOn(fsPromises, "copyFile").mockImplementation(async (from, to) => {
+    if (from !== keys) return copy(from, to);
+    updated = await readFile(plugin, "utf8") !== before;
+    if (edited) await writeFile(plugin, "// user edit");
+    throw new Error("backup failed");
+  });
+  await expect(install("0.2.14")).rejects.toThrow("backup failed");
+  expect(updated).toBe(true);
+  expect(await readFile(plugin, "utf8")).toBe(edited ? "// user edit" : before);
+  expect(await readFile(account, "utf8")).toBe(own);
 });
 
 it.skipIf(process.platform === "win32")("keeps the owner's Codex trust when install changes Phren's hook timeouts", async () => {
@@ -643,6 +770,43 @@ it.skipIf(process.platform === "win32")("plans keep reasons, deletions and bytes
   expect(removals).not.toHaveBeenCalled();
   expect(listings.mock.calls.every(([file]) => file === path.join(root, "versions"))).toBe(true);
   expect(await versionNames()).toEqual(before);
+});
+
+it.each(["stop", "disable", "daemon-reload", "active", "status"])("reports systemd uninstall failure at %s", async failure => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const service = path.join(state.home, ".config/systemd/user/phren-hook.service");
+  await mkdir(path.dirname(service), { recursive: true });
+  await writeFile(service, "unit");
+  state.exec.mockImplementation(async (_file: string, args: string[]) => {
+    if (args.includes(failure) || (args.includes("show") && failure === "status")) throw new Error("manager refused");
+    return { stdout: `LoadState=loaded\nActiveState=${failure === "active" ? "active" : "inactive"}\n`, stderr: "" };
+  });
+  await expect(uninstall()).rejects.toThrow(failure === "active" ? /active/ : /manager refused/);
+  expect(vi.mocked(console.log).mock.calls.flat().join(" ")).not.toContain("Hook stopped");
+  if (failure !== "daemon-reload") expect(await readFile(service, "utf8")).toBe("unit");
+});
+
+it.skipIf(process.platform === "win32").each(["refused", "active", "unknown"])("checks both launchd domains and reports %s on uninstall", async failure => {
+  liveVersion({ value: "" });
+  state.exec.mockImplementation(async (_file: string, args: string[]) => {
+    if (args[1].startsWith("gui/")) throw Object.assign(new Error("absent"), { stderr: "Could not find service" });
+    if ((failure === "refused" && args[0] === "bootout") || (failure === "unknown" && args[0] === "print")) throw new Error("manager refused");
+    return { stdout: "state = running", stderr: "" };
+  });
+  await expect(uninstall()).rejects.toThrow(failure === "active" ? /still loaded/ : /manager refused/);
+  expect(vi.mocked(console.log).mock.calls.flat().join(" ")).not.toContain("Hook stopped");
+});
+
+it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)("accepts a confirmed absent service on %s", async platform => {
+  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  state.exec.mockImplementation(async (file: string, args: string[]) => {
+    if (file === "launchctl") throw Object.assign(new Error("absent"), { stderr: "Could not find service" });
+    if (args.includes("stop")) throw Object.assign(new Error("absent"), { stderr: "Unit phren-hook.service not loaded." });
+    return { stdout: "LoadState=not-found\nActiveState=inactive\n", stderr: "" };
+  });
+  await uninstall();
+  expect(state.exec.mock.calls.some(([, args]) => args.includes(platform === "linux" ? "show" : "print"))).toBe(true);
+  expect(vi.mocked(console.log).mock.calls.flat().join(" ")).toContain("Hook stopped");
 });
 
 it("checks systemd before changing files and explains rollback on a fresh machine", async () => {

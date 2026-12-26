@@ -3,9 +3,11 @@ declare const BROWSER_SHIM_SOURCE: string | undefined;
 import { activateModules as moduleSnapshot, type ModuleSnapshot } from "../modules/runtime.js";
 import { defaultPhrenPath } from "../shared.js";
 import { disabledHint } from "../modules/registry.js";
+import { tryFileLock } from "../governance/locks.js";
+import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { usageStatusLine } from "./usage.js";
-import { access, chmod, copyFile, mkdir, open, readFile, rename, symlink, unlink, lstat, stat, writeFile } from "node:fs/promises";
+import { access, chmod, copyFile, link, mkdir, open, readFile, readlink, realpath, rename, symlink, unlink, lstat, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { codexHome, claudeConfigDir } from "../home-paths.js";
 import { claudeHomes } from "./claude-accounts.js";
@@ -301,35 +303,49 @@ async function startAndVerify(version: string) {
   }
 }
 
-/** Generated files are replaced by rename. Keep their original bytes and modes
- * in memory, including the absence of launchers an older install didn't ship. */
-async function snapshotLaunchFiles(files: string[]) {
-  const saved = await Promise.all(files.map(async file => {
-    const info = await missingFile(lstat(file));
-    if (!info) return { file, original: undefined };
-    if (!info.isFile()) throw new Error(`Cannot replace Hook file: ${file}`);
-    return { file, original: { data: await readFile(file), mode: info.mode & 0o777 } };
-  }));
-  return async () => {
-    for (const { file, original } of saved) {
-      if (!original) { await missingFile(unlink(file)); continue; }
-      const { data, mode } = original;
-      const temp = file + `.restore-${process.pid}`;
-      await writeFile(temp, data, { flag: "wx", mode });
-      try { await chmod(temp, mode); await rename(temp, file); }
-      catch (error) { await missingFile(unlink(temp)); throw error; }
-    }
-  };
+async function withInstallLock(work: () => Promise<void>) {
+  const release = tryFileLock(path.join(bridgeRoot(), "installed.json"));
+  if (!release) throw new Error("A Hook installation change is already in progress.");
+  try { await work(); } finally { release(); }
+}
+
+const helperVersion = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/;
+
+/** The live link takes precedence over a missing, damaged or stale receipt. */
+async function currentVersion(root: string): Promise<string | undefined> {
+  const current = path.join(root, "current"), info = await missingFile(lstat(current));
+  if (!info) return undefined;
+  if (!info.isSymbolicLink()) throw new Error(`${info.isDirectory() ? "EISDIR: " : ""}Expected a Hook version link at ${current}.`);
+  const target = await realpath(current), version = path.basename(target);
+  const bundle = await lstat(path.join(target, "bridge-hook.mjs"));
+  if (path.dirname(target) !== await realpath(path.join(root, "versions")) || !helperVersion.test(version) || !bundle.isFile() || !bundle.size) {
+    throw new Error("Cannot identify the current Hook version.");
+  }
+  return version;
 }
 
 async function switchVersion(version: string, previous: string | undefined, edits: SettingsEdit[], options: {
   noService?: boolean;
+  files?: string[];
   prepare?: () => Promise<void>;
-  restore?: () => Promise<void>;
   finish: () => Promise<void>;
 }) {
-  let stopped = false, activated = false, editing = false;
+  const current = path.join(bridgeRoot(), "current");
+  const saved: { file: string; backup?: string; keep?: boolean }[] = [];
+  let prepared = false, stopped = false, activated = false, editing = false;
   try {
+    // These files are replaced by rename. A hard link preserves bytes and mode
+    // without requiring free space for another copy during recovery.
+    for (const file of [...(options.files ?? []), current]) {
+      const info = await missingFile(lstat(file));
+      if (!info) { saved.push({ file }); continue; }
+      const backup = file + `.restore-${randomUUID()}`;
+      if (file === current) await symlink(await readlink(file), backup);
+      else if (info.isFile()) await link(file, backup);
+      else throw new Error(`Cannot replace Hook file: ${file}`);
+      saved.push({ file, backup });
+    }
+    prepared = true;
     await options.prepare?.();
     if (!options.noService) {
       stopped = true;
@@ -342,27 +358,37 @@ async function switchVersion(version: string, previous: string | undefined, edit
     await applyAgentHooks(edits);
     await options.finish();
   } catch (error) {
-    try {
-      if (activated && stopped) await stopService();
-      await options.restore?.();
-      // A failed rename left current pointing at the working version.
-      if (activated) {
-        if (previous) await activate(previous);
-        else await unlink(path.join(bridgeRoot(), "current"));
-      }
-      if (stopped && previous) await startAndVerify(previous);
-    } catch (recovery) {
-      throw new Error(`${error}\nHook recovery failed: ${recovery}`, { cause: error });
-    } finally {
-      if (editing) await restoreAgentHooks(edits);
+    if (!prepared) throw error;
+    const failures: string[] = [];
+    async function attempt(action: () => Promise<unknown>) {
+      try { await action(); } catch (failure) { failures.push(String(failure)); }
     }
+    if (activated && stopped) await attempt(stopService);
+    for (const entry of saved) {
+      if (entry.file === current && !activated) continue;
+      if (!entry.backup) await attempt(() => missingFile(unlink(entry.file)));
+      else {
+        try { await rename(entry.backup, entry.file); }
+        catch (failure) {
+          entry.keep = true;
+          failures.push(`${failure} (backup: ${entry.backup})`);
+        }
+      }
+    }
+    if (stopped && previous) await attempt(() => startAndVerify(previous));
+    if (editing) for (const edit of edits) await attempt(() => restoreAgentEdit(edit));
+    if (failures.length) throw new Error(`${error}\nHook recovery failed: ${failures.join("\n")}`, { cause: error });
     throw error;
+  } finally {
+    for (const { backup, keep } of saved) {
+      if (backup && !keep) await missingFile(unlink(backup)).catch(error => console.warn(`Could not remove ${backup}: ${error}`));
+    }
   }
 }
 
 export async function install(version: string, noService = false, force = false): Promise<void> {
   if (!["darwin", "linux"].includes(process.platform)) throw new Error("Phren Hook supports macOS and Linux.");
-  if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(version)) throw new Error("Invalid helper version.");
+  if (!helperVersion.test(version)) throw new Error("Invalid helper version.");
   const modules = moduleSnapshot(defaultPhrenPath(), undefined, true);
   if (!modules.has("hook")) throw new Error(disabledHint("hook"));
   // Check the service manager before staging a bundle or replacing any files.
@@ -372,6 +398,10 @@ export async function install(version: string, noService = false, force = false)
       throw new Error("Phren Hook needs a running systemd user manager. Check systemctl --user status or use phren bridge install --no-service to install without starting it.");
     }
   }
+  await withInstallLock(() => installLocked(version, noService, force, modules));
+}
+
+async function installLocked(version: string, noService: boolean, force: boolean, modules: ModuleSnapshot) {
   const root = bridgeRoot(), herdr = herdrRoot(), versions = path.join(root, "versions");
   await mkdir(versions, { recursive: true, mode: 0o700 }); await chmod(root, 0o700);
   const serviceLog = path.join(root, "service.log");
@@ -384,17 +414,26 @@ export async function install(version: string, noService = false, force = false)
   const destination = path.join(versions, version);
   await mkdir(destination, { recursive: true, mode: 0o700 });
   const installedBundle = path.join(destination, "bridge-hook.mjs");
-  const previous = await readFile(path.join(root, "installed.json"), "utf8").then(v => JSON.parse(v) as { version: string; previous?: string }).catch(() => null);
+  const previous = await currentVersion(root);
+  const receipt = await missingFile(readFile(path.join(root, "installed.json"), "utf8"));
+  if (!previous && receipt !== undefined) throw new Error("Cannot identify the current Hook version.");
+  let priorVersion: string | undefined;
+  if (previous === version && receipt) {
+    try {
+      const parsed = object(JSON.parse(receipt));
+      if (parsed.version === version && typeof parsed.previous === "string" && helperVersion.test(parsed.previous)) priorVersion = parsed.previous;
+    } catch { /* A damaged receipt has no reliable rollback history. */ }
+  }
   const gateway = await detectGateway();
   const shimDirectory = path.join(destination, "bridge/browser-shim");
   const shim = path.join(shimDirectory, "phren-playwright.cjs");
   const serviceFile = process.platform === "darwin" ? launchAgentPlist() : path.join(homedir(), ".config/systemd/user", unit);
   if (!noService && !force) await waitForCodexWorkers();
-  const restore = await snapshotLaunchFiles([
+  const files = [
     path.join(root, "dispatch"), path.join(root, "enroll"), scopedGatewayPath(root), askpassPath(), path.join(root, "installed.json"),
     ...(noService ? [] : [serviceFile]),
-    ...(previous?.version === version ? [installedBundle, shim, fastHookPath(destination), fastStatusLinePath(destination)] : []),
-  ]);
+    ...(previous === version ? [installedBundle, shim, fastHookPath(destination), fastStatusLinePath(destination)] : []),
+  ];
   async function prepare() {
     const stagedBundle = installedBundle + `.phren-${process.pid}`;
     await copyFile(bundle, stagedBundle); await rename(stagedBundle, installedBundle);
@@ -423,9 +462,7 @@ export async function install(version: string, noService = false, force = false)
     }
   }
   async function finish() {
-    const synced = await syncAccountMcpServers().catch(() => []);
-    if (synced.length) console.log(`Claude accounts: refreshed MCP servers in ${synced.join(", ")}.`);
-    if (await applyOpencodePlugin()) {
+    if (await applyOpencodePlugin(false, hookEdits)) {
       console.log("opencode chat: restart any opencode session started before now so it loads the transcript plugin.");
     }
     // phren-agent calls the installed bundle itself, so it has no settings to edit.
@@ -443,21 +480,72 @@ export async function install(version: string, noService = false, force = false)
       }
       console.log(`Updated ${after.changed} Phren iPhone key(s); other keys were preserved.`);
     }
-    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, previous: previous?.version === version ? previous.previous : previous?.version, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
+    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, previous: previous === version ? priorVersion : previous, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
     // Last, so a failed install restores hooks.json without leaving trust for entries it no longer has.
     await carryCodexHookTrust(program, codexHooksBefore(hookEdits));
     console.log("Agent hooks installed. In Codex, review the new Phren entries in /hooks. Existing agents may need to resume before new hooks load.");
     console.log(`SSH gateway: ${gateway}${gateway === "node" ? " (no socat or nc -U found)" : ""}.`);
     console.log(`Phren Hook ${version} installed${noService ? " (service not started)" : " and running"}. Run phren bridge doctor.`);
   }
-  await switchVersion(version, previous?.version, hookEdits, { noService, prepare, restore, finish });
+  await switchVersion(version, previous, hookEdits, { noService, prepare, files, finish });
+  // Refresh other accounts only after the installation has succeeded.
+  const synced = await syncAccountMcpServers().catch(() => []);
+  if (synced.length) console.log(`Claude accounts: refreshed MCP servers in ${synced.join(", ")}.`);
   await pruneHookVersions();
 }
 
+async function removeService() {
+  if (process.platform === "darwin") {
+    const launchctl = async (command: "bootout" | "print", job: string) => {
+      try { await exec("launchctl", [command, job], { timeout: 5000 }); return true; }
+      catch (error) {
+        const stderr = String((error as { stderr?: string }).stderr ?? "");
+        if (/Could not find (?:specified )?(service|domain)|Boot-out failed: 3: No such process/i.test(stderr)) return false;
+        throw error;
+      }
+    };
+    for (const gui of [true, false]) {
+      const job = `${launchDomain(process.getuid!(), gui)}/${label}`;
+      if (!await launchctl("print", job)) continue;
+      await launchctl("bootout", job);
+      // launchd can return before the job disappears from the domain.
+      for (let attempt = 0; attempt < 10; attempt++) {
+        if (!await launchctl("print", job)) break;
+        if (attempt === 9) throw new Error(`Timed out stopping the Phren Hook. ${job} is still loaded.`);
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+    }
+    await missingFile(unlink(launchAgentPlist()));
+    return;
+  }
+  const systemctl = (...args: string[]) => exec("systemctl", ["--user", ...args], { timeout: 30_000 });
+  let absent = false;
+  try { await systemctl("stop", unit); }
+  catch (error) {
+    if (!/Unit phren-hook\.service (?:not loaded|not found|does not exist)/i.test(String((error as { stderr?: string }).stderr))) throw error;
+    absent = true;
+  }
+  const status = await systemctl("show", "--property=LoadState", "--property=ActiveState", unit)
+    .then(result => result.stdout, error => {
+      if (error.code === 4 && /^LoadState=not-found$/m.test(error.stdout)) return String(error.stdout);
+      throw error;
+    });
+  const missing = /^LoadState=not-found$/m.test(status);
+  if (!/^ActiveState=inactive$/m.test(status) || (absent && !missing)) {
+    throw new Error("Could not confirm that the Phren Hook is inactive.");
+  }
+  const file = path.join(homedir(), ".config/systemd/user", unit);
+  if (!missing || await missingFile(lstat(file))) await systemctl("disable", unit);
+  await missingFile(unlink(file));
+  await systemctl("daemon-reload");
+}
+
 export async function uninstall() {
-  await stopService();
-  if (process.platform === "darwin") await unlink(launchAgentPlist()).catch(() => {});
-  else { await exec("systemctl", ["--user", "disable", unit]).catch(() => {}); await unlink(path.join(homedir(), ".config/systemd/user", unit)).catch(() => {}); await exec("systemctl", ["--user", "daemon-reload"]).catch(() => {}); }
+  await withInstallLock(uninstallLocked);
+}
+
+async function uninstallLocked() {
+  await removeService();
   await applyAgentHooks(await planAgentHooks(path.join(bridgeRoot(), "current/bridge-hook.mjs"), true));
   await applyOpencodePlugin(true);
   await removeAskpass();
@@ -465,7 +553,7 @@ export async function uninstall() {
   console.log("Phren Hook stopped and its background service removed. Remove phren-iphone, phren-android, phren-computer, phren-gitboy, phren-gitboy-write and phren-gitboy-ci keys from authorized_keys to revoke device access. Local data remains in " + bridgeRoot());
 }
 
-interface SettingsEdit { file: string; before?: string; after: string }
+interface SettingsEdit { file: string; before?: string; after: string; mode?: number }
 
 async function missingFile<T>(operation: Promise<T>): Promise<T | undefined> {
   try { return await operation; } catch (error) {
@@ -568,7 +656,7 @@ async function opencodePluginSource(): Promise<string | undefined> {
   }
   return undefined;
 }
-async function applyOpencodePlugin(remove = false): Promise<boolean> {
+async function applyOpencodePlugin(remove = false, edits?: SettingsEdit[]): Promise<boolean> {
   const dir = opencodePluginsDir(), file = path.join(dir, "phren-transcript.js");
   const source = await opencodePluginSource();
   const existing = await missingFile(readFile(file, "utf8"));
@@ -579,7 +667,10 @@ async function applyOpencodePlugin(remove = false): Promise<boolean> {
   if (source === undefined || !opencodePluginNeedsWrite(existing, source)) return false;
   if (!(await lstat(path.dirname(dir)).catch(() => null))?.isDirectory()) return false;
   await mkdir(dir, { recursive: true });
+  const mode = existing === undefined ? undefined : (await lstat(file)).mode & 0o777;
+  if (await missingFile(readFile(file, "utf8")) !== existing) throw new Error("OpenCode plugin changed during installation.");
   await atomic(file, source, 0o644);
+  edits?.push({ file, before: existing, after: source, mode });
   return true;
 }
 
@@ -595,22 +686,26 @@ async function applyAgentHooks(edits: SettingsEdit[]) {
 /** Codex's hooks.json as it stood before `edits` rewrote it, when they did. */
 const codexHooksBefore = (edits: SettingsEdit[]) => edits.find(edit => edit.file === path.join(codexHome(), "hooks.json"))?.before;
 
-async function restoreAgentHooks(edits: SettingsEdit[]) {
-  for (const { file, before, after } of edits) {
-    // A concurrent user edit always wins over rollback.
-    if (await missingFile(readFile(file, "utf8")) !== after) continue;
-    if (before === undefined) await unlink(file); else await atomic(file, before);
-  }
+async function restoreAgentEdit({ file, before, after, mode }: SettingsEdit) {
+  // A concurrent user edit always wins over rollback.
+  if (await missingFile(readFile(file, "utf8")) !== after) return;
+  if (before === undefined) await unlink(file); else await atomic(file, before, mode);
 }
 
 export async function rollback() {
+  await withInstallLock(rollbackLocked);
+}
+
+async function rollbackLocked() {
   const installed = await missingFile(readFile(path.join(bridgeRoot(), "installed.json"), "utf8"));
   if (installed === undefined) throw new Error("No Phren Hook installation to roll back. Run phren bridge install first.");
   const config = JSON.parse(installed) as { version: string; previous?: string; store?: string };
-  if (!config.previous || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/.test(config.previous)) throw new Error("No previous helper version is available.");
+  if (!config.previous || !helperVersion.test(config.previous)) throw new Error("No previous helper version is available.");
   // Looked for while the running Hook still serves: a rollback to a version that is gone would leave none.
   const bundle = path.join(bridgeRoot(), "versions", config.previous, "bridge-hook.mjs");
   if (!await stat(bundle).then(info => info.isFile() && info.size > 0, () => false)) throw new Error(`Phren Hook ${config.previous} is no longer on this computer; the running version was left as it is.`);
+  const current = await currentVersion(bridgeRoot());
+  if (!current || current !== config.version) throw new Error("The Hook receipt does not match the current version.");
   // Plan against the target before stopping the working service. Older versions
   // run Claude callbacks through the bundle instead of a forwarder.
   const target = path.dirname(bundle);
@@ -618,8 +713,8 @@ export async function rollback() {
   const edits = await planAgentHooks(program, false, moduleSnapshot(config.store ?? defaultPhrenPath(), undefined, true), await hasFastHook(target), await hasFastStatusLine(target));
   await switchVersion(config.previous, config.version, edits, {
     async finish() {
-      await carryCodexHookTrust(program, codexHooksBefore(edits));
       await atomic(path.join(bridgeRoot(), "installed.json"), JSON.stringify({ ...config, version: config.previous, previous: config.version }) + "\n");
+      await carryCodexHookTrust(program, codexHooksBefore(edits));
     },
   });
 }

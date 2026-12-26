@@ -7,6 +7,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Only one install, update, rollback or uninstall of the Hook runs at a time. If an update fails, every step of going back is tried, and a copy that could not be put back is kept and named.
+- Uninstall says so when the Hook could not be stopped, instead of reporting success.
+- Turning hooks off also removes Phren's callbacks from Copilot and Cursor, and leaves other commands there alone.
 - **A failed Hook update or rollback** puts the working version back completely, with its service file, launchers and store, starts it and checks that it answers. Before, the computer could be left without a Hook.
 - **Presets without launchers** (`assisted`, `manual`) no longer point agents at a launcher that is removed, or at a temporary npx folder.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.

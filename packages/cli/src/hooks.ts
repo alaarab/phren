@@ -1198,6 +1198,41 @@ export interface HookConfigOptions {
   installWrappers?: boolean;
 }
 
+/** Remove this store's generated callbacks while its old wrapper still exists. */
+export function removeProviderHooks(phrenPath: string): void {
+  for (const tool of ["copilot", "cursor"] as const) {
+    const file = hookConfigPath(tool, phrenPath);
+    try {
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      const config = JSON.parse(fs.readFileSync(file, "utf8"));
+      const forcePosix = tool === "copilot";
+      const commands = new Set([true, false].flatMap(installWrappers => {
+        const lifecycle = buildLifecycleCommands(phrenPath, { installWrappers, forcePosix });
+        return Object.values(withHookToolLifecycleCommands(lifecycle, tool, forcePosix));
+      }));
+      let changed = false;
+      if (tool === "copilot") {
+        for (const event of ["sessionStart", "userPromptSubmitted", "sessionEnd"]) {
+          const entries = config?.hooks?.[event];
+          if (!Array.isArray(entries)) continue;
+          const keep = entries.filter(entry => !commands.has(entry?.bash));
+          if (keep.length === entries.length) continue;
+          if (keep.length) config.hooks[event] = keep;
+          else delete config.hooks[event];
+          changed = true;
+        }
+      } else {
+        for (const key of ["sessionStart", "beforeSubmitPrompt", "stop"]) {
+          if (!commands.has(config?.[key]?.command)) continue;
+          delete config[key];
+          changed = true;
+        }
+      }
+      if (changed) atomicWriteText(file, JSON.stringify(config, null, 2));
+    } catch (error) { debugLog(`Could not remove ${tool} hooks: ${errorMessage(error)}`); }
+  }
+}
+
 export function configureAllHooks(phrenPath: string, options: HookConfigOptions = {}): string[] {
   const configured: string[] = [];
   const detected: Set<string> = options.tools
