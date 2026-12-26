@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DispatchService, dispatchPhase, dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
-import { BACKGROUND_WAIT_MS, LAUNCH_GRACE_MS, DispatchReturns, hookWorkers, NOTICE_MS, noticeLine, observe, POLL_MS, REPLY_LIMIT, returnRow, WAITING_NOTICE_MS, WATCH_MS, workerStates, type WorkerReaders } from "./dispatch-returns.js";
+import { BACKGROUND_WAIT_MS, CLOSE_CONFIRM_MS, GONE_POLL_MS, LAUNCH_GRACE_MS, DispatchReturns, hookWorkers, NOTICE_MS, noticeLine, observe, POLL_MS, REPLY_LIMIT, returnRow, WAITING_NOTICE_MS, WATCH_MS, workerStates, type WorkerReaders } from "./dispatch-returns.js";
 import { waitForDispatch } from "./dispatch-wait.js";
 import { repointDispatchOrigins } from "./dispatch.js";
 import { findPane } from "./herdr.js";
@@ -540,12 +540,13 @@ describe("the dispatching Hook's returns loop", () => {
   it("ends dispatch wait with watch expiry when a parked worker finishes at the cutoff", async () => {
     const placed = await service().dispatch(brief, conductorPane);
     const id = String(placed.id);
-    // dispatch wait sleeps at most 10 s, so the worker finishes just after the cutoff.
-    clock = Date.parse(String(placed.createdAt)) + WATCH_MS - 5_000;
+    clock = Date.parse(String(placed.createdAt));
     remote = herdrSnapshot();
     finalTurn = { completed: true, lastAssistant: "PR #12 is open. Now waiting on CI." };
     const returns = loop();
     await returns.poll();
+    // dispatch wait sleeps at most 10 s, so the worker finishes just after the cutoff.
+    clock += WATCH_MS - 5_000;
     const lines: Json[] = [];
     const code = await waitForDispatch(id, {
       now: () => clock, intervalMs: POLL_MS, jitter: false, timeoutMs: 2 * POLL_MS, out: line => lines.push(line),
@@ -563,8 +564,54 @@ describe("the dispatching Hook's returns loop", () => {
     });
     expect(code).toBe(1);
     expect(lines).toMatchObject([{ dispatch: id, state: "waiting", waitingOn: "ci" },
-      { dispatch: id, state: "failed", final: true, error: expect.stringContaining("24-hour dispatch watch expired") }]);
+      { dispatch: id, state: "failed", final: true, error: expect.stringContaining("dispatch watch expired") }]);
     expect((await dispatchStatus())[0].returned).toMatchObject({ state: "waiting", read: false });
+  });
+
+  it("keeps reporting a worker that takes hand-offs for days", async () => {
+    await service().dispatch(brief, conductorPane);
+    const returns = loop();
+    for (let day = 0; day < 9; day++) {
+      remote = herdrSnapshot(); finalTurn = { completed: true, lastAssistant: `Day ${day} done.` };
+      await returns.tick();
+      expect(await returns.take(true, conductorPane)).toMatchObject([{ state: "done", reply: `Day ${day} done.` }]);
+      clock += 26 * 60 * 60_000;
+    }
+  });
+
+  it("follows a worker again whose pane was missing while its terminal restarted", async () => {
+    await service().dispatch(brief, conductorPane);
+    const returns = loop();
+    remote = herdrSnapshot({ "w1P:p2": "working" }); finalTurn = {};
+    await returns.tick();
+    const alive = remote;
+    remote = herdrSnapshot({}, ["w1P:p2"]);
+    clock += POLL_MS; await returns.tick();
+    expect((await dispatchStatus())[0]).toMatchObject({ worker: { state: "gone" }, returned: { state: "gone" } });
+    remote = alive;
+    clock += GONE_POLL_MS; await returns.tick();
+    const [back] = await dispatchStatus();
+    expect(back.worker?.state).toBe("working");
+    expect(back.returned).toBeUndefined();
+    remote = herdrSnapshot(); finalTurn = { completed: true, lastAssistant: "Finished after the restart." };
+    clock += POLL_MS; await returns.tick();
+    expect(await returns.take(true, conductorPane)).toMatchObject([{ state: "done", reply: "Finished after the restart." }]);
+  });
+
+  it("closes a done worker only once its pane stays missing", async () => {
+    await service().dispatch(brief, conductorPane);
+    const returns = loop();
+    remote = herdrSnapshot(); finalTurn = { completed: true, lastAssistant: "First job done." };
+    await returns.tick();
+    const alive = remote, missing = herdrSnapshot({}, ["w1P:p2"]);
+    remote = missing; clock += POLL_MS; await returns.tick();
+    expect((await dispatchStatus())[0].closedAt).toBeUndefined();
+    remote = alive; finalTurn = { completed: true, lastAssistant: "Second job done." };
+    clock += POLL_MS; await returns.tick();
+    expect((await dispatchStatus())[0].returned).toMatchObject({ state: "done", reply: "Second job done." });
+    remote = missing; clock += POLL_MS; await returns.tick();
+    clock += CLOSE_CONFIRM_MS; await returns.tick();
+    expect((await dispatchStatus())[0].closedAt).toBeDefined();
   });
 
   it("does not let an in-flight old-chat notice acknowledge the new conductor's return", async () => {

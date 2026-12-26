@@ -55,8 +55,20 @@ export const NOTICE_MS = 120_000;
  * failed is tried again. Each failure doubles the wait; any answer resets it. */
 export const PR_RETRY_MS = 30_000;
 export const PR_RETRY_MAX_MS = 10 * 60_000;
-/** Receipts older than this are no longer watched. */
-export const WATCH_MS = 24 * 60 * 60 * 1000;
+/** A receipt nothing has changed on for this long is no longer watched. */
+export const WATCH_MS = 7 * 24 * 60 * 60 * 1000;
+/** A launch whose arrival was not confirmed is asked about for this long. */
+const ARRIVAL_WATCH_MS = 24 * 60 * 60 * 1000;
+/** A gone worker is still asked about this often: a restarted Herdr answers before its panes are back. */
+export const GONE_POLL_MS = 5 * 60_000;
+/** A worker that returned done and whose pane is missing is closed only once it stayed missing this long. */
+export const CLOSE_CONFIRM_MS = 5 * 60_000;
+/** Whether the returns loop still follows a dispatch: `WATCH_MS` from its last change, not from its start, so a
+ * worker that takes hand-offs for days keeps reporting. */
+export function watched(receipt: { createdAt?: unknown; worker?: unknown; returned?: unknown }, now: number): boolean {
+  const last = Math.max(...[receipt.createdAt, object(receipt.worker).since, object(receipt.returned).at].map(at => Date.parse(String(at ?? ""))).filter(Number.isFinite));
+  return now - last < WATCH_MS;
+}
 export const WAIT_UNFINISHED_PREFIX = "Stopped waiting: ";
 export const DRAFT_REASON = "stopped with unsent text in its input box";
 /** How long a stopped worker whose harness still runs background tasks is
@@ -572,6 +584,8 @@ export function observe(receipt: Receipt, value: unknown, now: number, peers: re
   if (parsed.data.state === "gone" && !ownsClone && receipt.worker?.state === "done" && receipt.returned?.state === "done" && !receipt.returned.background) {
     receipt.closedAt = new Date(now).toISOString(); return true;
   }
+  // Its pane is back with the same conversation: it was never gone, and what it does next is news again.
+  if (parsed.data.state !== "gone" && receipt.worker?.state === "gone" && receipt.returned?.state === "gone") delete receipt.returned;
   const asking = approvalObservation.safeParse(parsed.data.approval).success;
   const state = observeState(receipt, asking ? { ...parsed.data, state: "blocked" } : parsed.data, now, lastDraftTurn);
   return observeApproval(receipt, parsed.data.approval, now) || state || moved;
@@ -942,6 +956,9 @@ export class DispatchReturns {
    * the next tick instead of the next poll. */
   private noticesDue = false;
   private running?: Promise<void>;
+  /** When each gone worker was last asked about, and since when a done worker's pane is missing. */
+  private readonly goneAsked = new Map<string, number>();
+  private readonly missingSince = new Map<string, number>();
 
   constructor(options: DispatchReturnsOptions = {}) {
     this.localComputer = options.localComputer;
@@ -1065,7 +1082,7 @@ export class DispatchReturns {
   async confirmArrivals(peers: HookPeer[]): Promise<void> {
     const now = this.now();
     const unconfirmed = (await dispatchStatus()).filter(receipt => receipt.state === "uncertain" && receipt.brief === "launch"
-      && now - Date.parse(receipt.createdAt) < WATCH_MS).slice(0, 64);
+      && now - Date.parse(receipt.createdAt) < ARRIVAL_WATCH_MS).slice(0, 64);
     // Computers side by side, and one that does not answer is not asked again in this round.
     const groups = new Map<string, Receipt[]>();
     for (const receipt of unconfirmed) {
@@ -1095,6 +1112,16 @@ export class DispatchReturns {
     }
   }
 
+  /** A pane that ends after its worker returned done closes the receipt for good, so one look is not enough. */
+  private unconfirmedClose(receipt: Receipt, observation: Json): boolean {
+    if (observation.state !== "gone" || receipt.worker?.state !== "done") { this.missingSince.delete(receipt.id); return false; }
+    const since = this.missingSince.get(receipt.id) ?? this.now();
+    this.missingSince.set(receipt.id, since);
+    if (this.now() - since < CLOSE_CONFIRM_MS) return true;
+    this.missingSince.delete(receipt.id);
+    return false;
+  }
+
   private arrivals?: Promise<void>;
   /** Ask each peer, once, about every open dispatch placed on it. */
   async poll(): Promise<void> {
@@ -1105,7 +1132,9 @@ export class DispatchReturns {
     await Promise.race([this.arrivals, new Promise<void>(resolve => { waited = setTimeout(resolve, ARRIVAL_WAIT_MS); })]).finally(() => clearTimeout(waited));
     const now = this.now();
     const open = (await dispatchStatus()).filter(receipt => (receipt.state === "accepted" || receipt.state === "uncertain")
-      && receipt.target && !receipt.closedAt && receipt.worker?.state !== "gone" && now - Date.parse(receipt.createdAt) < WATCH_MS);
+      && receipt.target && !receipt.closedAt && watched(receipt, now)
+      // Without a conversation id, a later agent in the same pane could pass for the worker that is gone.
+      && (receipt.worker?.state !== "gone" || "session" in receipt.target && now - (this.goneAsked.get(receipt.id) ?? -Infinity) >= GONE_POLL_MS));
     if (!open.length) return;
     const peers = await this.peers().catch(() => [] as HookPeer[]);
     const identities = new Map<HookPeer, Promise<string | undefined>>();
@@ -1147,6 +1176,8 @@ export class DispatchReturns {
         if (workers.length !== batch.length) continue;
         for (const [index, receipt] of batch.entries()) {
           const observation = workers[index];
+          if (this.unconfirmedClose(receipt, observation)) continue;
+          if (observation.state === "gone") this.goneAsked.set(receipt.id, now); else this.goneAsked.delete(receipt.id);
           let routingPeers = peers;
           let verifiedHomeMove: string | undefined;
           const relocation = movedSchema.safeParse(observation.moved);

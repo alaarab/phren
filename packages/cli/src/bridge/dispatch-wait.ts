@@ -1,6 +1,6 @@
 import { setTimeout as sleepTimer } from "node:timers/promises";
 import { hookRequest } from "./client.js";
-import { WATCH_MS, WAIT_UNFINISHED_PREFIX } from "./dispatch-returns.js";
+import { watched, WAIT_UNFINISHED_PREFIX } from "./dispatch-returns.js";
 import type { Json } from "./protocol.js";
 
 /**
@@ -157,8 +157,8 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     }
     // A live read can see the worker resume after the Hook stops collecting its returns.
     const legacyWait = state === "needs-you" && questionOf(returned)?.startsWith(WAIT_UNFINISHED_PREFIX);
-    if ((state === "waiting" || legacyWait) && typeof receipt?.createdAt === "string" && now() - Date.parse(receipt.createdAt) >= WATCH_MS) {
-      final("failed", { error: "The Hook's 24-hour dispatch watch expired after the worker parked." });
+    if ((state === "waiting" || legacyWait) && typeof receipt?.createdAt === "string" && !watched(receipt, now())) {
+      final("failed", { error: "The Hook's dispatch watch expired: nothing changed for 7 days after the worker parked." });
       return 1;
     }
     if (workerState === "working") lastWorkingAt = now();
