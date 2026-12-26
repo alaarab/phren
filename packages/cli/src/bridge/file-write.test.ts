@@ -6,13 +6,21 @@ import { fileVersion } from "./file-range.js";
 import { writeRepoFile } from "./file-write.js";
 
 // Lets a test hold the final rename open, so two saves overlap at the swap.
-const slowRename = vi.hoisted(() => ({ ms: 0 }));
+const slowRename = vi.hoisted(() => ({ ms: 0, foldCase: false }));
 vi.mock("node:fs/promises", async original => {
   const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, rename: async (...args: Parameters<typeof actual.rename>) => {
-    if (slowRename.ms) await new Promise(resolve => setTimeout(resolve, slowRename.ms));
-    return actual.rename(...args);
-  } };
+  // Emulate a case-insensitive volume when the test host has distinct paths.
+  const resolve = (file: string) => slowRename.foldCase && path.basename(file) === "app.ts"
+    ? path.join(path.dirname(file), "App.ts") : file;
+  return {
+    ...actual,
+    realpath: (file: string) => actual.realpath(resolve(file)),
+    lstat: (file: string) => actual.lstat(resolve(file)),
+    rename: async (from: string, to: string) => {
+      if (slowRename.ms) await new Promise(resolve => setTimeout(resolve, slowRename.ms));
+      return actual.rename(from, resolve(to));
+    },
+  };
 });
 
 let root: string;
@@ -23,13 +31,16 @@ const versionOf = async (file: string) => fileVersion(await lstat(path.join(root
 const code = (promise: Promise<unknown>) => promise.then(() => "ok", error => `${error.status}:${error.details?.code ?? ""}`);
 
 describe("writeRepoFile", () => {
-  it("saves over the version the editor read, keeps the mode, and returns the new version", async () => {
+  it.each([0o755, 0o644])("saves over the version the editor read, keeps mode %i under the Hook umask, and returns the new version", async mode => {
     await writeFile(path.join(root, "src/a.ts"), "old\n");
-    await chmod(path.join(root, "src/a.ts"), 0o755);
-    const saved = await writeRepoFile(root, "src/a.ts", "new\n", await versionOf("src/a.ts"));
+    await chmod(path.join(root, "src/a.ts"), mode);
+    const previous = process.umask(0o077);
+    let saved;
+    try { saved = await writeRepoFile(root, "src/a.ts", "new\n", await versionOf("src/a.ts")); }
+    finally { process.umask(previous); }
     expect(await readFile(path.join(root, "src/a.ts"), "utf8")).toBe("new\n");
     // Windows has no POSIX mode bits to keep.
-    if (process.platform !== "win32") expect((await stat(path.join(root, "src/a.ts"))).mode & 0o777).toBe(0o755);
+    if (process.platform !== "win32") expect((await stat(path.join(root, "src/a.ts"))).mode & 0o777).toBe(mode);
     expect(saved).toMatchObject({ path: "src/a.ts", size: 4, created: false, version: await versionOf("src/a.ts") });
   });
 
@@ -77,14 +88,19 @@ it("lets only one of two concurrent saves of the same version succeed", async ()
   expect(results.filter(r => r.status === "rejected")).toHaveLength(1);
 });
 
-it("serializes saves that name one file through different spellings", async () => {
-  const first = await writeRepoFile(root, "src/alias.ts", "a\n");
+it.each([
+  ["src/alias.ts", "./src/alias.ts"],
+  ["src/App.ts", "src/app.ts"],
+])("serializes saves that name one file through %s and %s", async (file, alias) => {
+  const first = await writeRepoFile(root, file, "a\n");
+  slowRename.foldCase = await lstat(path.join(root, alias)).then(() => false, () => true);
   slowRename.ms = 50;
   const results = await Promise.allSettled([
-    writeRepoFile(root, "src/alias.ts", "b\n", first.version),
-    writeRepoFile(root, "./src/alias.ts", "c\n", first.version),
-  ]).finally(() => { slowRename.ms = 0; });
+    writeRepoFile(root, file, "b\n", first.version),
+    writeRepoFile(root, alias, "c\n", first.version),
+  ]).finally(() => { slowRename.ms = 0; slowRename.foldCase = false; });
   expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
   expect(results.filter(r => r.status === "rejected")).toHaveLength(1);
+  expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ status: 409, details: { code: "file-changed" } }) });
 });
 

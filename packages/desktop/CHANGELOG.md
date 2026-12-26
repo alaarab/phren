@@ -12,6 +12,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- **Replace all** is offered only when every match is shown. With more than 500 matches it replaced only the ones listed.
 - **Memory** no longer sends a change that failed to reach a computer along with your next, unrelated one. A note whose removal failed comes back in the list.
 - **Two computers with similar names**, such as "WSL: Ubuntu" and "WSL_Ubuntu", no longer share one copy of the store. The copy is downloaded once more after this update.
 - **Open file** and **side-by-side diff** in another worktree open that worktree's file, and saving writes there. Before, they opened and changed your own checkout.

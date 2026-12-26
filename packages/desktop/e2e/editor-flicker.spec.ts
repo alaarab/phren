@@ -309,6 +309,21 @@ test("replace uses the search its results came from, not what is typed since", a
   await expect.poll(() => written?.content).toBe("baz bar\n");
 });
 
+test("a cut-off result list offers no replace, a complete one does", async ({ page }) => {
+  git["files/search"] = () => ({ ...hits("a.ts", "foo bar"), total: 500, files: 143, truncated: true });
+  await mount(page, "/search.js", "openSearch");
+  const query = page.locator("#pane .search-query-input");
+  await query.fill("foo");
+  await page.locator("#pane .search-disc").click();
+  await page.locator("#pane .search-replace-input").fill("baz");
+  await expect(page.locator("#pane")).toContainText("Showing 500 results. Narrow the search to replace matches.");
+  await expect(page.locator("#pane .search-replace-all")).toBeHidden();
+  await expect(page.locator("#pane .search-replace-file")).toBeHidden();
+  git["files/search"] = () => hits("a.ts", "foo bar");
+  await query.fill("foo b");
+  await expect(page.locator("#pane .search-replace-all")).toBeVisible();
+});
+
 test("quick open shows the search opened last and keeps the chosen row in view", async ({ page }) => {
   let n = 0;
   const g = gate();

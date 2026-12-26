@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as ranges from "./file-range.js";
 import { fileSearchSchema, listRepositoryFiles, searchRepository } from "./file-search.js";
 
 const exec = promisify(execFile);
@@ -36,6 +37,36 @@ describe("searchRepository", () => {
     const result = await search({ query: "accent", versions: true });
     expect(result.matches[0]).toMatchObject({ version: expect.any(String) });
     expect((await search({ query: "accent" })).matches[0]).not.toHaveProperty("version");
+  });
+
+  it.each(["foo", "foo" + "x".repeat(500)])("withholds the replacement version after an append between grep and the version read (case %#)", async original => {
+    const file = path.join(root, "edited.txt");
+    await writeFile(file, original);
+    const read = ranges.readFileRange;
+    const spy = vi.spyOn(ranges, "readFileRange").mockImplementationOnce(async (...args) => {
+      await appendFile(file, " foo");
+      return read(...args);
+    });
+    try {
+      const result = await search({ query: "foo", versions: true, include: ["edited.txt"] });
+      expect(result.matches).toMatchObject([{ file: "edited.txt", version: null, lines: [{ text: original.slice(0, 300) }] }]);
+      expect(await readFile(file, "utf8")).toBe(original + " foo");
+    } finally {
+      spy.mockRestore();
+      await rm(file);
+    }
+  });
+
+  it.each([50, 51])("reports whether %i matching lines exceed the per-file limit", async count => {
+    const file = path.join(root, "many.txt");
+    await writeFile(file, "foo\n".repeat(count));
+    try {
+      const result = await search({ query: "foo", limit: 500, versions: true });
+      expect(result).toMatchObject({ files: 1, total: 50, truncated: count > 50 });
+      expect(result.matches[0]).toMatchObject({ version: count > 50 ? null : expect.any(String) });
+      expect(result.matches[0].lines).toHaveLength(50);
+      expect(result.matches[0].lines.at(-1)?.line).toBe(50);
+    } finally { await rm(file); }
   });
 
   it("honours case, whole word, regex and path patterns", async () => {

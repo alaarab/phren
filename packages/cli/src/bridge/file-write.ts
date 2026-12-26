@@ -28,23 +28,23 @@ async function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
 }
 
 export async function writeRepoFile(root: string, requested: string, content: string, expectedVersion?: string) {
-  // `f.txt` and `./f.txt` name one file, so they must share one lock.
-  const name = typeof requested === "string" ? path.posix.normalize(requested) : requested;
-  const key = `${await realpath(root).catch(() => root)}\u0000${name}`;
-  return serialized(key, () => writeRepoFileNow(root, requested, content, expectedVersion));
-}
-
-async function writeRepoFileNow(root: string, requested: string, content: string, expectedVersion?: string) {
   if (typeof requested !== "string" || !requested || requested.length > 4096 || path.isAbsolute(requested)
       || /[\x00-\x1f\x7f\\]/.test(requested) || requested.split("/").some(part => part === ".." || isGitDirName(part) || part === "")) {
     throw new BridgeError(400, "Invalid file path.");
   }
+  const base = await realpath(root);
+  // Use the volume's spelling for existing files, including case aliases.
+  // Only the lock uses this path. Validate the requested path inside the lock.
+  const key = await realpath(path.join(base, requested)).catch(() => `${base}\u0000${path.posix.normalize(requested)}`);
+  return serialized(key, () => writeRepoFileNow(base, requested, content, expectedVersion));
+}
+
+async function writeRepoFileNow(base: string, requested: string, content: string, expectedVersion?: string) {
   if (typeof content !== "string") throw new BridgeError(400, "Supply the file's text.");
   const bytes = Buffer.from(content, "utf8");
   if (bytes.length > MAX_FILE_RANGE) throw new BridgeError(413, "Files over 4 MiB cannot be saved from here.");
   if (expectedVersion !== undefined && (typeof expectedVersion !== "string" || expectedVersion.length > 200)) throw new BridgeError(400, "Invalid file version.");
 
-  const base = await realpath(root);
   const parts = requested.split("/");
   let directory = base;
   for (const part of parts.slice(0, -1)) {
@@ -82,7 +82,11 @@ async function writeRepoFileNow(root: string, requested: string, content: string
   const temporary = path.join(directory, `.${parts[parts.length - 1]}.phren-${randomBytes(6).toString("hex")}.tmp`);
   try {
     const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, existing.mode & 0o777);
-    try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
+    try {
+      await handle.writeFile(bytes);
+      await handle.chmod(existing.mode & 0o777); // Creation mode is filtered by the Hook's umask.
+      await handle.sync();
+    } finally { await handle.close(); }
     // Recheck right before the swap so a write that landed meanwhile is not lost.
     const current = await lstat(file).catch(() => undefined);
     if (!current || current.isSymbolicLink() || fileVersion(current) !== expectedVersion) {

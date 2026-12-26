@@ -10,6 +10,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.
+- Two saves of one file at the same moment can no longer overwrite each other when its name is written in two ways, and a saved file keeps its permissions.
+- A search result says which version of the file it was read from only when that is certain, so a replace never works on a file that changed in between.
+- A large video that arrives damaged can be sent again without starting over, and old unfinished uploads make room first.
 
 ## [0.4.12] - 2026-12-25
 

@@ -135,13 +135,13 @@ export function openSearch(el, ctx) {
 
   function canReplace() {
     closeConfirmation();
-    root.classList.toggle("can-replace", replaceOpen && replaceInput.value.trim() !== "");
+    root.classList.toggle("can-replace", !!lastResults && !lastResults.truncated && replaceOpen && replaceInput.value.trim() !== "");
   }
 
   /** Give up the search on its way; its answer, if one still comes, is ignored. */
   function supersede() {
-    closeConfirmation();
     lastResults = null;
+    canReplace();
     running?.abort();
     running = null;
     return ++seq;
@@ -258,7 +258,9 @@ export function openSearch(el, ctx) {
       return;
     }
     const files = res.files ?? (res.matches || []).length;
-    summary.textContent = `${total} results in ${files} files` + (res.truncated ? " · showing the first 500" : "");
+    summary.textContent = res.truncated
+      ? `Showing ${total} results. Narrow the search to replace matches.`
+      : `${total} results in ${files} files`;
   }
 
   async function runSearch() {
@@ -384,7 +386,7 @@ export function openSearch(el, ctx) {
   }
 
   function askReplaceAll() {
-    if (!lastResults || !lastResults.total) return;
+    if (!lastResults?.total || lastResults.truncated) return;
     const snapshot = lastResults, search = searched, replacement = replaceInput.value;
     const files = snapshot.files ?? (snapshot.matches || []).length;
     replaceAllBtn.hidden = true;

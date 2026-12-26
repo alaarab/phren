@@ -105,6 +105,7 @@ export async function saveUploadPart(session: string, part: UploadPart): Promise
     const finished = path.join(folder, `${upload}-${name}`);
     if (await lstat(finished).then(m => m.isFile(), () => false)) return { ok: true as const, path: finished };
     await mkdir(folder, { recursive: true, mode: 0o700 });
+    const used = await storageUsed(root); // Prune expired sets before reading or creating this one.
     const parts = path.join(folder, ".parts", upload);
     await mkdir(parts, { recursive: true, mode: 0o700 });
     const metaFile = path.join(parts, "meta.json");
@@ -114,7 +115,7 @@ export async function saveUploadPart(session: string, part: UploadPart): Promise
     }
     const partFile = path.join(parts, String(index));
     const held = await lstat(partFile).then(m => m.size, () => 0);
-    if (await storageUsed(root) - held + bytes.length > UPLOAD_STORAGE_CAP) throw storageFull();
+    if (used - held + bytes.length > UPLOAD_STORAGE_CAP) throw storageFull();
     if (!meta) await writeFile(metaFile, JSON.stringify({ count, size, name }), { mode: 0o600 });
     else await utimes(metaFile, new Date(), new Date());
     await writeFile(`${partFile}.tmp`, bytes, { mode: 0o600 });
@@ -126,16 +127,14 @@ export async function saveUploadPart(session: string, part: UploadPart): Promise
     // Assembled beside the parts, then moved into place in one rename.
     const assembling = path.join(parts, "assembled");
     const handle = await open(assembling, "w", 0o600);
-    let total = 0;
     try {
       for (let i = 0; i < count; i++) {
         const piece = await readFile(path.join(parts, String(i)));
-        await handle.write(piece);
-        total += piece.length;
+        await handle.writeFile(piece);
       }
     } finally { await handle.close(); }
-    if (total !== size) {
-      await rm(parts, { recursive: true, force: true });
+    if ((await stat(assembling)).size !== size) {
+      await rm(assembling, { force: true });
       throw new BridgeError(400, "The parts do not add up to the video's size. Send it again.");
     }
     await rename(assembling, finished);
