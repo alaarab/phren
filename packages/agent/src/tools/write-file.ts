@@ -5,6 +5,7 @@ import { encodeDiffPayload } from "../multi/diff-renderer.js";
 import { checkSensitivePath, checkSensitiveTarget, validatePath } from "../permissions/sandbox.js";
 import { recordFileState, staleFileError } from "./file-state.js";
 import { syntaxCheckNote } from "./syntax-check.js";
+import { replaceFile } from "./replace-file.js";
 
 export const writeFileTool: AgentTool = {
   name: "write_file",
@@ -41,8 +42,12 @@ export const writeFileTool: AgentTool = {
 
     const existed = fs.existsSync(filePath);
     const oldContent = existed ? fs.readFileSync(filePath, "utf-8") : "";
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, content);
+    try {
+      fs.mkdirSync(path.dirname(sandboxResult.resolved), { recursive: true });
+      replaceFile(sandboxResult.resolved, content);
+    } catch (err) {
+      return { output: `Could not write ${filePath}. ${err}`, is_error: true };
+    }
     recordFileState(filePath);
 
     const syntax = syntaxCheckNote(filePath, existed ? oldContent : null, content);

@@ -302,18 +302,24 @@ export function handleCommand(input: string, ctx: CommandContext): boolean | Pro
         return true;
       }
       const perms = ctx.registry?.permissionConfig;
-      const agentId = ctx.spawner.spawn({
-        task: spawnTask,
-        displayName: spawnName,
-        cwd: perms?.projectRoot ?? process.cwd(),
-        isolation,
-        agentType,
-        provider,
-        model,
-        permissions: permissions ?? perms?.mode,
-        sandboxMode: perms?.sandboxMode,
-        allowedPaths: perms?.allowedPaths,
-      });
+      let agentId: string;
+      try {
+        agentId = ctx.spawner.spawn({
+          task: spawnTask,
+          displayName: spawnName,
+          cwd: perms?.projectRoot ?? process.cwd(),
+          isolation,
+          agentType,
+          provider,
+          model,
+          permissions: permissions ?? perms?.mode,
+          sandboxMode: perms?.sandboxMode,
+          allowedPaths: perms?.allowedPaths,
+        });
+      } catch (err) {
+        process.stderr.write(`${DIM}Could not spawn agent. ${err}${RESET}\n`);
+        return true;
+      }
       process.stderr.write(`${DIM}Spawned agent "${spawnName}" (${agentId}): ${spawnTask}${RESET}\n`);
       return true;
     }
