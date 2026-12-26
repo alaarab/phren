@@ -32,6 +32,11 @@ describe("uninstall: global npm side-effect guard", () => {
 // No TTY used to count as consent, so `phren uninstall` in an agent shell, a CI
 // step or a pipe deleted the whole store. --yes is the explicit opt-in.
 describe("uninstall: non-interactive sessions", () => {
+  it("selects only the published extension for removal", async () => {
+    const { phrenExtensionIds } = await import("./init-uninstall.js");
+    expect(phrenExtensionIds("other.phren-helper\r\nalaarab.phren-vscode\r\nother.phren-vscode\n")).toEqual(["alaarab.phren-vscode"]);
+  });
+
   it("unlinks current-store instructions and leaves a relative personal link alone", () => {
     const tmp = makeTempDir("phren-uninstall-links-");
     try {
@@ -44,6 +49,12 @@ describe("uninstall: non-interactive sessions", () => {
       for (const file of [personal, managed, source]) fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(source, "managed");
       fs.writeFileSync(path.join(home, "rules.md"), "personal");
+      const skills = path.join(home, ".claude", "skills");
+      fs.mkdirSync(skills);
+      const offline = path.join(skills, "offline");
+      const missing = path.join(home, "offline-volume", "personal");
+      fs.symlinkSync(missing, offline);
+      fs.symlinkSync(path.join(store, "global", "skills", "missing"), path.join(skills, "managed"));
       const target = path.join("..", "rules.md");
       fs.symlinkSync(target, personal);
       fs.symlinkSync(path.relative(path.dirname(managed), source), managed);
@@ -53,6 +64,8 @@ describe("uninstall: non-interactive sessions", () => {
         CODEX_HOME: path.join(home, ".codex"), COPILOT_HOME: path.join(home, ".copilot"),
       });
       expect(result.exitCode, result.stderr).toBe(0);
+      expect(fs.readlinkSync(offline)).toBe(missing);
+      expect(fs.lstatSync(path.join(skills, "managed"), { throwIfNoEntry: false })).toBeUndefined();
       expect(fs.readlinkSync(personal)).toBe(target);
       expect(fs.readFileSync(personal, "utf8")).toBe("personal");
       expect(fs.lstatSync(managed, { throwIfNoEntry: false })).toBeUndefined();

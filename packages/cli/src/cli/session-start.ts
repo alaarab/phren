@@ -176,21 +176,23 @@ export async function handleHookSessionStart() {
   }
 
   const local = manifest?.installMode === "project-local";
-  const gitRepo = local || manifest?.syncMode === "workspace-git" ? undefined : ensureLocalGitRepo(phrenPath);
-  if (!gitRepo || gitRepo.fileOnly) {
+  if (local) {
     updateRuntimeHealth(phrenPath, {
       lastSessionStartAt: startedAt,
       lastSync: {
         lastPullAt: startedAt,
         lastPullStatus: "ok",
-        lastPullDetail: local ? "project-local mode does not manage git sync" : "Workspace manages Git. Saved files only.",
+        lastPullDetail: "project-local mode does not manage git sync",
       },
     });
     appendAuditLog(phrenPath, "hook_session_start", "status=skipped-local");
     return;
   }
 
-  const remotes = gitRepo.ok ? await runBestEffortGit(["remote"], phrenPath) : { ok: false, error: gitRepo.detail };
+  const gitRepo = !manifest || manifest.syncMode === "workspace-git"
+    ? { ok: true, fileOnly: true, initialized: false, detail: "Workspace manages Git. Saved files only." }
+    : ensureLocalGitRepo(phrenPath);
+  const remotes = gitRepo.ok && !gitRepo.fileOnly ? await runBestEffortGit(["remote"], phrenPath) : { ok: false, error: gitRepo.detail };
   const hasRemote = Boolean(remotes.ok && remotes.output && remotes.output.trim());
   const pull = !gitRepo.ok
     ? { ok: false, error: gitRepo.detail }
@@ -198,7 +200,7 @@ export async function handleHookSessionStart() {
       ? await pullAtSessionStart(phrenPath)
       : {
           ok: true,
-          output: gitRepo.initialized
+          output: gitRepo.fileOnly ? gitRepo.detail : gitRepo.initialized
             ? "initialized local git repo; no remote configured"
             : "local-only repo; no remote configured",
         };
@@ -267,7 +269,7 @@ export async function handleHookSessionStart() {
   // start (the one hook whose output the agent reads), at most once a day.
   try {
     const syncPrefs = readInstallPreferences(phrenPath);
-    const noRemote = syncPrefs.syncIntent === "sync" && !hasRemote;
+    const noRemote = !gitRepo.fileOnly && syncPrefs.syncIntent === "sync" && !hasRemote;
     if (noRemote || (hasRemote && !pull.ok)) {
       const syncWarnPath = sessionMarker(phrenPath, SYNC_WARN_MARKER);
       let warnedAt = Number.NaN;

@@ -1,3 +1,4 @@
+import { trackInitFiles } from "./store-ownership.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { migrateInstalledModules, } from "../modules/runtime.js";
 import { initializeModules } from "../modules/config.js";
@@ -576,13 +577,18 @@ export async function runInit(opts: InitOptions = {}) {
   if (manifest?.installMode === "project-local") {
     throw new Error("Use phren init --mode project-local in this workspace.");
   }
+  const emptyStore = !fs.existsSync(phrenPath) || fs.readdirSync(phrenPath).every(name => name === ".git");
+  const recordInitFiles = trackInitFiles(phrenPath, emptyStore);
+  const hadMachines = fs.lstatSync(path.join(phrenPath, "machines.yaml"), { throwIfNoEntry: false });
   if (hasExistingInstall) migrateInstalledModules(phrenPath);
   else {
     initializeModules(phrenPath);
     log("Memory only. Enable what you need with phren modules enable <name>.");
   }
 
-  const localGitRepo = ensureLocalGitRepo(phrenPath);
+  const localGitRepo = manifest?.syncMode === "workspace-git" || (!manifest && !emptyStore)
+    ? { ok: true, fileOnly: true, detail: "Existing content. Saving files only." }
+    : ensureLocalGitRepo(phrenPath, emptyStore && !manifest);
   if (!manifest) {
     writeRootManifest(phrenPath, {
       version: 1,
@@ -592,6 +598,16 @@ export async function runInit(opts: InitOptions = {}) {
   }
 
   if (hasExistingInstall) {
+      const machines = path.join(phrenPath, "machines.yaml");
+      const profile = path.join(phrenPath, "profiles", "default.yaml");
+      if (!fs.lstatSync(profile, { throwIfNoEntry: false })) {
+        fs.mkdirSync(path.dirname(profile), { recursive: true });
+        fs.writeFileSync(profile, "name: default\nprojects:\n  - global\n", { flag: "wx" });
+      }
+      if (!hadMachines) {
+        fs.writeFileSync(machines, "", { flag: "wx" });
+        updateMachinesYaml(phrenPath, opts.machine || getMachineName(), "default");
+      }
       ensureGovernanceFiles(phrenPath);
       // Persist the preset before repair so the every-session self-heal and any
       // caps resolution see the intended value.
@@ -665,6 +681,7 @@ export async function runInit(opts: InitOptions = {}) {
         printSelfWiringSnippet(phrenPath, managementPreset);
       }
 
+      recordInitFiles();
       log(`\n\x1b[95m◆\x1b[0m phren updated successfully`);
       log(`\nNext steps:`);
       log(`  1. Start a new Claude session in your project directory — phren injects context automatically`);
@@ -700,6 +717,12 @@ export async function runInit(opts: InitOptions = {}) {
   const useTemplateProject = Boolean(walkthroughProject) || Boolean(opts.template);
   const firstProjectName = walkthroughProject || "my-first-project";
   const firstProjectDomain: InitProjectDomain = opts._walkthroughDomain ?? "software";
+
+  // A pre-manifest store can have just the legacy instructions.
+  if (fs.existsSync(path.join(phrenPath, "global", "CLAUDE.md"))) {
+    const { migrateLegacyAgentInstructions } = await import("../agent-instructions.js");
+    migrateLegacyAgentInstructions(path.join(phrenPath, "global"));
+  }
 
   // Copy bundled starter to ~/.phren.
   //
@@ -783,7 +806,7 @@ export async function runInit(opts: InitOptions = {}) {
   // Persist the local machine alias and map it to the selected profile.
   const effectiveMachine = opts.machine?.trim() || getMachineName();
   persistMachineName(effectiveMachine);
-  updateMachinesYaml(phrenPath, effectiveMachine, opts.profile || "default");
+  if (!hadMachines) updateMachinesYaml(phrenPath, effectiveMachine, opts.profile || "default");
 
   // If CWD is a project dir, bootstrap it now when onboarding or defaults allow it.
   if (cwdProjectPath && shouldBootstrapCurrentProject) {
@@ -805,7 +828,7 @@ export async function runInit(opts: InitOptions = {}) {
   const repaired = repairPreexistingInstall(phrenPath, { caps: managementCaps, preset: managementPreset });
   ensureStoreGitignore(phrenPath);
   applyOnboardingPreferences(phrenPath, opts);
-  log(`  Updated machines.yaml with machine "${effectiveMachine}"`);
+  if (!hadMachines) log(`  Updated machines.yaml with machine "${effectiveMachine}"`);
   log(`  Management preset: ${managementPreset} — ${presetSummaryLines(managementPreset)}`);
   log(`  MCP mode: ${mcpLabel}`);
   log(`  Hooks mode: ${hooksLabel}`);
@@ -904,11 +927,12 @@ export async function runInit(opts: InitOptions = {}) {
     ? `     Or use phren's own coding agent: phren agent -i`
     : `     phren's own coding agent is optional: npm install -g @phren/agent, then phren agent -i`);
   if (!paired) log(`  ${step++}. Connect your phone any time: phren pair`);
-  if (!synced) {
+  if (canSync && !synced) {
     const repo = gh ? `${gh.username ? `${gh.username}/` : ""}${gh.repo}` : "my-phren";
     log(`  ${step++}. Sync across computers: cd ${phrenPath} && gh repo create ${repo} --private --source=. --push`);
   }
   if (!mcpEnabled) log(`  ${step++}. Turn MCP on: phren mcp-mode on`);
+  recordInitFiles();
   log(`  Settings: phren config · Health check: phren doctor`);
 
   log(``);

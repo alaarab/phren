@@ -1,10 +1,11 @@
+import { isPhrenCommand, isPhrenMcpServer, lifecycleName } from "./managed-config.js";
 /**
  * Provider-specific MCP configuration backends.
  * Handles IDE/tool config files for Claude, VS Code, Cursor, Copilot CLI, and Codex.
  */
 import * as fs from "fs";
 import * as path from "path";
-import { buildLifecycleCommands, commandExists, phrenPackageSpec, readCustomHooks, tokenizeCommand } from "../hooks.js";
+import { buildLifecycleCommands, commandExists, phrenPackageSpec, readCustomHooks } from "../hooks.js";
 import {
   isRecord,
   hookConfigPath,
@@ -47,7 +48,12 @@ function getObjectProp(value: JsonObject, key: string): JsonObject | undefined {
 
 export function patchJsonFile(filePath: string, patch: (data: JsonObject) => void) {
   let data: JsonObject = {};
-  if (fs.existsSync(filePath)) {
+  const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) {
+    console.warn(`Kept non-file configuration: ${filePath}`);
+    return;
+  }
+  if (stat) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
       if (!isRecord(parsed)) throw new Error("top-level JSON value must be an object");
@@ -58,8 +64,10 @@ export function patchJsonFile(filePath: string, patch: (data: JsonObject) => voi
   } else {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
   }
+  const before = JSON.stringify(data);
   patch(data);
-  atomicWriteText(filePath, JSON.stringify(data, null, 2) + "\n");
+  if (JSON.stringify(data) === before) return;
+  atomicWriteText(filePath, JSON.stringify(data, null, 2) + "\n", { mode: stat ? stat.mode & 0o777 : undefined });
 }
 
 /**
@@ -108,8 +116,13 @@ function upsertMcpServer(
   phrenPath: string
 ): McpConfigStatus {
   const knownRoots = ["mcpServers", "servers"] as const;
-  const hadMcp = knownRoots.some((key) => Boolean(getObjectProp(data, key)?.phren));
+  const hadMcp = knownRoots.some(key => isPhrenMcpServer(getObjectProp(data, key)?.phren));
   if (mcpEnabled) {
+    const root = data[preferredRoot];
+    if (root !== undefined && (!isRecord(root) || ("phren" in root && !isPhrenMcpServer(root.phren)))) {
+      console.warn(`Kept personal ${preferredRoot}.phren configuration.`);
+      return "already_configured";
+    }
     let preferredRootValue = getObjectProp(data, preferredRoot);
     if (!preferredRootValue) {
       preferredRootValue = {};
@@ -121,7 +134,7 @@ function upsertMcpServer(
 
   for (const key of knownRoots) {
     const root = getObjectProp(data, key);
-    if (root?.phren) delete root.phren;
+    if (root && isPhrenMcpServer(root.phren)) delete root.phren;
   }
   return hadMcp ? "disabled" : "already_disabled";
 }
@@ -180,6 +193,19 @@ function phrenTomlSection(text: string): { start: number; end: number } | null {
   return start < 0 ? null : { start, end: text.length };
 }
 
+// The generated TOML uses JSON-compatible strings and a single-line array.
+// Do not infer ownership from a table name, or from text inside a string.
+function generatedTomlServer(section: string): boolean {
+  const server: Record<string, unknown> = {};
+  for (const line of section.split("\n").slice(1)) {
+    if (/^\s*(?:#|$)/.test(line)) continue;
+    const field = /^\s*(command|args|startup_timeout_sec)\s*=\s*(.+)$/.exec(line.trimEnd());
+    if (!field || field[1] in server) return false;
+    try { server[field[1]] = JSON.parse(field[2]); } catch { return false; }
+  }
+  return isPhrenMcpServer(server);
+}
+
 /**
  * Read/write a TOML config file to upsert or remove [mcp_servers.phren].
  * Lightweight: preserves all other content, only touches the phren section.
@@ -190,7 +216,12 @@ function patchTomlMcpServer(
   phrenPath: string
 ): McpConfigStatus {
   let content = "";
-  const existed = fs.existsSync(filePath);
+  const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (stat && !stat.isFile()) {
+    console.warn(`Kept non-file configuration: ${filePath}`);
+    return "already_disabled";
+  }
+  const existed = Boolean(stat);
   if (existed) {
     content = fs.readFileSync(filePath, "utf8");
   } else if (!mcpEnabled) {
@@ -204,8 +235,13 @@ function patchTomlMcpServer(
 
   const section = phrenTomlSection(content);
   if (section) {
+    if (!generatedTomlServer(content.slice(section.start, section.end))) {
+      console.warn(`Kept personal MCP server in ${filePath}`);
+      return mcpEnabled ? "already_configured" : "already_disabled";
+    }
     const replacement = mcpEnabled ? newSection + "\n" : "";
-    atomicWriteText(filePath, content.slice(0, section.start) + replacement + content.slice(section.end));
+    const next = content.slice(0, section.start) + replacement + content.slice(section.end);
+    if (next !== content) atomicWriteText(filePath, next, { mode: stat ? stat.mode & 0o777 : undefined });
     return mcpEnabled ? "already_configured" : "disabled";
   }
 
@@ -215,7 +251,7 @@ function patchTomlMcpServer(
     }
     const sep = content.length > 0 && !content.endsWith("\n\n") ? (content.endsWith("\n") ? "\n" : "\n\n") : "";
     content += sep + newSection + "\n";
-    atomicWriteText(filePath, content);
+    atomicWriteText(filePath, content, { mode: stat ? stat.mode & 0o777 : undefined });
     return "installed";
   }
 
@@ -232,7 +268,7 @@ export function removeMcpServerAtPath(filePath: string): boolean {
   patchJsonFile(filePath, (data) => {
     for (const key of ["mcpServers", "servers"] as const) {
       const root = data[key];
-      if (isRecord(root) && root.phren) {
+      if (isRecord(root) && isPhrenMcpServer(root.phren)) {
         delete root.phren;
         removed = true;
       }
@@ -241,31 +277,7 @@ export function removeMcpServerAtPath(filePath: string): boolean {
   return removed;
 }
 
-const lifecycleName = {
-  UserPromptSubmit: "hook-prompt",
-  Stop: "hook-stop",
-  SessionStart: "hook-session-start",
-  PostToolUse: "hook-tool",
-} as const;
-
-export function isPhrenCommand(command: string, event?: HookEventName): boolean {
-  // shellEscape emits a close, escaped apostrophe and reopen in quoted paths.
-  const tokens = tokenizeCommand(command.replaceAll("'\\''", "_"));
-  const action = tokens.pop();
-  if (!action || !Object.values(lifecycleName).some(name => name === action)) return false;
-  if (event && lifecycleName[event] !== action) return false;
-  // Only strip the assignments generated by buildLifecycleCommands (POSIX or cmd).
-  for (const key of ["PHREN_HOOK_TOOL", "PHREN_PATH"]) {
-    if (tokens[0]?.startsWith(key + "=")) tokens.shift();
-    else if (tokens[0] === "set" && tokens[1]?.startsWith(key + "=") && tokens[2] === "&&") tokens.splice(0, 3);
-  }
-  if (tokens.length === 1) return /(?:^|[/\\])phren(?:\.cmd)?$/.test(tokens[0]);
-  if (tokens.length === 2 && tokens[0] === "node") {
-    return /\bPHREN_PATH=/.test(command) && /[/\\]dist[/\\]index\.js$/.test(tokens[1]);
-  }
-  return tokens.length === 3 && tokens[0] === "npx" && tokens[1] === "-y"
-    && /^(?:@phren\/cli|phren)(?:@[\w.+-]+)?$/.test(tokens[2]);
-}
+export { isPhrenCommand } from "./managed-config.js";
 
 export function removeClaudeLifecycleHooks(map: HookMap): void {
   for (const event of Object.keys(lifecycleName) as HookEventName[]) {

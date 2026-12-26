@@ -31,8 +31,10 @@ import {
   patchJsonFile,
 } from "./config.js";
 import type { HookMap } from "./config.js";
+import { removeStoreFiles } from "./store-ownership.js";
+import { isPhrenMcpServer } from "./managed-config.js";
 import { DEFAULT_PHREN_PATH, log } from "./shared.js";
-import { removeGeneratedHomeFiles, removePhrenHomeSymlinks, removePhrenWrappers, sweepProjectMirrors } from "./teardown.js";
+import { removeGeneratedHomeFiles, removePhrenHomeSymlinks, removePhrenWrappers, sweepAgentSkillSymlinks, sweepProjectMirrors } from "./teardown.js";
 
 const PHREN_NPM_PACKAGE_NAME = "@phren/cli";
 
@@ -102,83 +104,12 @@ function uninstallCurrentGlobalPackage(): void {
   debugLog(`uninstall: global npm cleanup failed: ${detail}`);
 }
 
-// Agent skill directories to sweep for symlinks during uninstall
-function agentSkillDirs(): string[] {
-  const home = homeDir();
-  return [
-    homePath(".claude", "skills"),
-    path.join(home, ".cursor", "skills"),
-    path.join(home, ".copilot", "skills"),
-    path.join(home, ".codex", "skills"),
-    path.join(home, ".agents", "skills"),
-  ];
-}
-
-// Remove skill symlinks that resolve inside phrenPath. Only touches symlinks, never regular files.
-function sweepSkillSymlinks(phrenPath: string): void {
-  const resolvedPhren = path.resolve(phrenPath);
-  for (const dir of agentSkillDirs()) {
-    if (!fs.existsSync(dir)) continue;
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (err: unknown) {
-      debugLog(`sweepSkillSymlinks: readdirSync failed for ${dir}: ${errorMessage(err)}`);
-      continue;
-    }
-    for (const entry of entries) {
-      // A flat skill is linked as <name>/SKILL.md inside a folder phren made.
-      const wrapper = entry.isDirectory() ? path.join(dir, entry.name) : null;
-      if (wrapper) {
-        try {
-          const children = fs.readdirSync(wrapper);
-          if (children.length !== 1 || children[0] !== "SKILL.md" || !fs.lstatSync(path.join(wrapper, "SKILL.md")).isSymbolicLink()) continue;
-        } catch {
-          continue;
-        }
-      } else if (!entry.isSymbolicLink()) continue;
-      const fullPath = wrapper ? path.join(wrapper, "SKILL.md") : path.join(dir, entry.name);
-      try {
-        const target = fs.realpathSync(fullPath);
-        if (target.startsWith(resolvedPhren + path.sep) || target === resolvedPhren) {
-          fs.unlinkSync(fullPath);
-          log(`  Removed skill symlink: ${fullPath}`);
-        }
-      } catch {
-        // Broken symlink (target no longer exists) — clean it up
-        try {
-          fs.unlinkSync(fullPath);
-          log(`  Removed broken skill symlink: ${fullPath}`);
-        } catch (err2: unknown) {
-          debugLog(`sweepSkillSymlinks: could not remove broken symlink ${fullPath}: ${errorMessage(err2)}`);
-        }
-      }
-      if (wrapper) {
-        try { if (fs.readdirSync(wrapper).length === 0) fs.rmdirSync(wrapper); } catch { /* already gone */ }
-      }
-    }
-
-    // Remove phren-generated manifest files from the skills parent directory
-    const parentDir = path.dirname(dir);
-    for (const manifestFile of ["skill-manifest.json", "skill-commands.json"]) {
-      const manifestPath = path.join(parentDir, manifestFile);
-      try {
-        if (fs.existsSync(manifestPath)) {
-          fs.unlinkSync(manifestPath);
-          log(`  Removed ${manifestFile} (${manifestPath})`);
-        }
-      } catch (err: unknown) {
-        debugLog(`sweepSkillSymlinks: could not remove ${manifestPath}: ${errorMessage(err)}`);
-      }
-    }
-  }
-}
-
 // Filter phren hook entries from an agent hooks file. Returns true if the file was changed.
 // Deletes the file if no hooks remain. `commandField` is the JSON key holding the command
 // string in each hook entry (e.g. "bash" for Copilot, "command" for Codex).
 function filterAgentHooks(filePath: string, commandField: string): boolean {
-  if (!fs.existsSync(filePath)) return false;
+  const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (!stat?.isFile()) return false;
   try {
     const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
     if (!isRecord(raw) || !isRecord(raw.hooks)) return false;
@@ -202,10 +133,10 @@ function filterAgentHooks(filePath: string, commandField: string): boolean {
         delete hooks[event];
       }
     }
-    if (Object.keys(hooks).length === 0) {
+    if (Object.keys(hooks).length === 0 && Object.keys(raw).every(key => key === "hooks" || key === "version")) {
       fs.unlinkSync(filePath);
     } else {
-      atomicWriteText(filePath, JSON.stringify(raw, null, 2));
+      atomicWriteText(filePath, JSON.stringify(raw, null, 2), { mode: stat.mode & 0o777 });
     }
     return true;
   } catch (err: unknown) {
@@ -236,21 +167,25 @@ async function promptUninstallConfirm(phrenPath: string): Promise<boolean> {
         findingCount += content.split("\n").filter((l) => l.startsWith("- ")).length;
       }
     }
-    log(`\n  Will delete: ${phrenPath}`);
+    log(`\n  Will remove Phren files from ${phrenPath}`);
     log(`  Contains: ${projectCount} project(s), ~${findingCount} finding(s)`);
   } catch (err: unknown) {
     debugLog(`promptUninstallConfirm: summary failed: ${errorMessage(err)}`);
-    log(`\n  Will delete: ${phrenPath}`);
+    log(`\n  Will remove Phren files from ${phrenPath}`);
   }
 
   const readline = await import("readline");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) => {
-    rl.question(`\nThis will permanently delete ${phrenPath} and all phren data. Type 'yes' to confirm: `, (answer) => {
+    rl.question(`\nThis will permanently delete Phren data in ${phrenPath}. Type 'yes' to confirm: `, (answer) => {
       rl.close();
       resolve(answer.trim().toLowerCase() === "yes");
     });
   });
+}
+
+export function phrenExtensionIds(list: string): string[] {
+  return list.split("\n").map(id => id.trim()).filter(id => id.toLowerCase() === "alaarab.phren-vscode");
 }
 
 // Discovery also accepts partial installs. Recursive removal needs stronger proof.
@@ -262,7 +197,7 @@ function canRemoveStore(root: string): boolean {
     if (fs.existsSync(home) && !path.relative(real, fs.realpathSync.native(home))) return false;
     const file = (name: string) => fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isFile();
     if (file("phren.root.yaml")) return Boolean(readRootManifest(root));
-    return Boolean(file("machines.yaml") && file("global/AGENTS.md") && file(".runtime/install-preferences.json"));
+    return Boolean(file("machines.yaml") && (file("global/AGENTS.md") || file("global/CLAUDE.md")) && file(".runtime/install-preferences.json"));
   } catch {
     return false;
   }
@@ -286,8 +221,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
     } catch (err: unknown) {
       debugLog(`uninstall local vscode cleanup failed: ${errorMessage(err)}`);
     }
-    fs.rmSync(phrenPath, { recursive: true, force: true });
-    log(`  Removed ${phrenPath}`);
+    removeStoreFiles(phrenPath);
     log("\nProject-local phren uninstalled.");
     return;
   }
@@ -341,11 +275,13 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
   if (fs.existsSync(settingsPath)) {
     try {
       patchJsonFile(settingsPath, (data) => {
-        const hooksMap = isRecord(data.hooks) ? data.hooks as HookMap : (data.hooks = {} as HookMap);
+        const hooksMap = isRecord(data.hooks) ? data.hooks as HookMap : {};
         // Remove MCP server
-        if (data.mcpServers?.phren) {
-          delete data.mcpServers.phren;
-          log(`  Removed phren MCP server from Claude Code settings`);
+        for (const servers of [data.mcpServers, data.servers]) {
+          if (servers && isPhrenMcpServer(servers.phren)) {
+            delete servers.phren;
+            log("  Removed phren MCP server from Claude Code settings");
+          }
         }
 
         removeClaudeLifecycleHooks(hooksMap);
@@ -415,7 +351,8 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
   // Remove phren entries from Cursor hooks file (may contain non-phren entries)
   const cursorHooksFile = hookConfigPath("cursor", (process.env.PHREN_PATH) || DEFAULT_PHREN_PATH);
   try {
-    if (fs.existsSync(cursorHooksFile)) {
+    const stat = fs.lstatSync(cursorHooksFile, { throwIfNoEntry: false });
+    if (stat?.isFile()) {
       const raw = JSON.parse(fs.readFileSync(cursorHooksFile, "utf8"));
       let changed = false;
       for (const key of ["sessionStart", "beforeSubmitPrompt", "stop"]) {
@@ -425,7 +362,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
         }
       }
       if (changed) {
-        atomicWriteText(cursorHooksFile, JSON.stringify(raw, null, 2));
+        atomicWriteText(cursorHooksFile, JSON.stringify(raw, null, 2), { mode: stat.mode & 0o777 });
         log(`  Removed phren entries from Cursor hooks (${cursorHooksFile})`);
       }
     }
@@ -456,7 +393,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
   // Sweep agent skill directories for symlinks pointing into the phren store
   if (phrenPath) {
     try {
-      sweepSkillSymlinks(phrenPath);
+      sweepAgentSkillSymlinks(phrenPath);
     } catch (err: unknown) {
       debugLog(`uninstall: skill symlink sweep failed: ${errorMessage(err)}`);
     }
@@ -471,8 +408,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
 
   if (phrenPath && fs.existsSync(phrenPath)) {
     try {
-      fs.rmSync(phrenPath, { recursive: true, force: true });
-      log(`  Removed phren root (${phrenPath})`);
+      removeStoreFiles(phrenPath);
     } catch (err: unknown) {
       debugLog(`uninstall: cleanup failed for ${phrenPath}: ${errorMessage(err)}`);
       log(`  Warning: could not remove phren root (${phrenPath})`);
@@ -490,10 +426,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 10_000,
     });
-    const phrenExts = codeResult.split("\n").filter((ext) => ext.toLowerCase().includes("phren"));
-    for (const ext of phrenExts) {
-      const trimmed = ext.trim();
-      if (!trimmed) continue;
+    for (const trimmed of phrenExtensionIds(codeResult)) {
       try {
         execFileSync("code", ["--uninstall-extension", trimmed], {
           stdio: ["ignore", "pipe", "ignore"],

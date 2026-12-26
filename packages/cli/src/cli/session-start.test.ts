@@ -167,6 +167,16 @@ describe("handleHookSessionStart", () => {
     expect(fs.readFileSync(path.join(phrenDir, ".runtime", "audit.log"), "utf8")).toContain("pull=skipped-busy");
   });
 
+  it("continues shared session bookkeeping when only primary Git is disabled", async () => {
+    initTestPhrenRoot(phrenDir, { syncMode: "workspace-git" });
+    process.chdir(tmp.path);
+    const { handleHookSessionStart } = await importSessionStart();
+    await handleHookSessionStart();
+    expect(readActiveSessionId()).toBeTruthy();
+    expect(fs.readFileSync(path.join(phrenDir, ".runtime", "audit.log"), "utf8")).toContain("maintenance=");
+    expect(fs.existsSync(path.join(phrenDir, ".git"))).toBe(false);
+  }, 20_000);
+
   it("skips a project-local install without creating a hook session", async () => {
     initTestPhrenRoot(phrenDir, {
       installMode: "project-local",

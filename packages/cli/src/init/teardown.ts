@@ -9,6 +9,8 @@
 import * as fs from "fs";
 import * as path from "path";
 import { findPhrenPath, homeDir, homePath, getProjectDirs } from "../phren-paths.js";
+import { phrenRootFromGlobalClaudeLink } from "./guard-globals.js";
+import { removeManagedSkillLink, removeSkillArtifacts } from "../skill/files.js";
 import { isPhrenWrapper } from "../hooks.js";
 import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
@@ -79,8 +81,7 @@ export function removePhrenHomeSymlinks(phrenPath = findPhrenPath()): string[] {
     try {
       if (fs.lstatSync(link).isSymbolicLink()) {
         const target = path.resolve(path.dirname(link), fs.readlinkSync(link));
-        const expected = path.resolve(phrenPath, "global", "AGENTS.md");
-        if (target !== expected) {
+        if (phrenRootFromGlobalClaudeLink(target) !== path.resolve(phrenPath)) {
           log(`  Kept unrelated symlink: ${link}`);
           continue;
         }
@@ -122,50 +123,16 @@ export function removePhrenWrappers(): string[] {
 
 /** Remove skill symlinks in agent skill dirs that resolve into the phren store, plus manifests. */
 export function sweepAgentSkillSymlinks(phrenPath: string): void {
-  const resolvedPhren = path.resolve(phrenPath);
   for (const dir of agentSkillDirs()) {
-    if (!fs.existsSync(dir)) continue;
-    let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (err: unknown) {
-      debugLog(`sweepAgentSkillSymlinks: readdirSync failed for ${dir}: ${errorMessage(err)}`);
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isSymbolicLink()) continue;
-      const fullPath = path.join(dir, entry.name);
-      try {
-        const target = fs.realpathSync(fullPath);
-        if (target.startsWith(resolvedPhren + path.sep) || target === resolvedPhren) {
-          fs.unlinkSync(fullPath);
-          log(`  Removed skill symlink: ${fullPath}`);
-        }
-      } catch {
-        // Broken symlink — only remove it if it clearly pointed into the store.
-        try {
-          const raw = fs.readlinkSync(fullPath);
-          const resolved = path.resolve(dir, raw);
-          if (resolved.startsWith(resolvedPhren + path.sep) || resolved === resolvedPhren) {
-            fs.unlinkSync(fullPath);
-            log(`  Removed broken skill symlink: ${fullPath}`);
-          }
-        } catch (err2: unknown) {
-          debugLog(`sweepAgentSkillSymlinks: could not inspect ${fullPath}: ${errorMessage(err2)}`);
-        }
+      removeSkillArtifacts(phrenPath, dir);
+      if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
+      for (const name of fs.readdirSync(dir)) {
+        // isManagedSymlink resolves the raw link even if its target is offline.
+        removeManagedSkillLink(path.join(dir, name), [phrenPath]);
       }
-    }
-    const parentDir = path.dirname(dir);
-    for (const manifestFile of ["skill-manifest.json", "skill-commands.json"]) {
-      const manifestPath = path.join(parentDir, manifestFile);
-      try {
-        if (fs.existsSync(manifestPath)) {
-          fs.unlinkSync(manifestPath);
-          log(`  Removed ${manifestFile} (${manifestPath})`);
-        }
-      } catch (err: unknown) {
-        debugLog(`sweepAgentSkillSymlinks: could not remove ${manifestPath}: ${errorMessage(err)}`);
-      }
+    } catch (err) {
+      debugLog(`Skill cleanup failed for ${dir}: ${errorMessage(err)}`);
     }
   }
 }

@@ -6,6 +6,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
 import type { ProactivityLevel } from "../proactivity.js";
+import { trackInitFiles } from "./store-ownership.js";
 import { acceptWalkUpStore, rootManifestPath } from "../phren-paths.js";
 import { getProjectOwnershipDefault } from "../project-config.js";
 import {
@@ -377,6 +378,7 @@ export async function runProjectLocalInit(opts: InitOptions = {}): Promise<void>
     return;
   }
 
+  const recordInitFiles = trackInitFiles(phrenPath);
   fs.mkdirSync(phrenPath, { recursive: true });
   writeRootManifest(phrenPath, {
     version: 1,
@@ -433,6 +435,7 @@ export async function runProjectLocalInit(opts: InitOptions = {}): Promise<void>
   log(`  VS Code MCP: ${mcpEnabled ? "workspace on" : "workspace off"}`);
 
   if (!hadManifest) acceptWalkUpStore(phrenPath);
+  recordInitFiles();
 
   const verify = runPostInitVerify(phrenPath);
   log(`\nVerifying setup...`);

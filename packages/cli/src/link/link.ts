@@ -1,4 +1,5 @@
-import { isStoreGitRoot } from "../init/setup.js";
+import { phrenRootFromGlobalClaudeLink } from "../init/guard-globals.js";
+import { managesStoreGit } from "../init/setup.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { reconcileModuleHooks } from "../bridge/install.js";
 import * as fs from "fs";
@@ -189,7 +190,7 @@ async function registerMachine(phrenPath: string): Promise<{ machine: string; pr
 // ── Sparse checkout ─────────────────────────────────────────────────────────
 
 function setupSparseCheckout(phrenPath: string, projects: string[]) {
-  if (!isStoreGitRoot(phrenPath)) {
+  if (!managesStoreGit(phrenPath)) {
     log("  No store repository. Skipped sparse checkout and pull.");
     return;
   }
@@ -270,7 +271,12 @@ function symlinkFile(src: string, dest: string, managedRoot: string): boolean {
       // that predates the rename.
       const legacyDangling = !fs.existsSync(dest)
         && resolvedTarget.split(path.sep).includes(".cortex");
-      if (!legacyDangling && !isManagedSymlink(dest, managedRoot)) {
+      const globalInstructions = src === path.join(managedRoot, "global", "AGENTS.md");
+      const owner = phrenRootFromGlobalClaudeLink(resolvedTarget);
+      const managed = globalInstructions
+        ? owner === path.resolve(managedRoot) || (legacyDangling && owner === homePath(".cortex"))
+        : legacyDangling || isManagedSymlink(dest, managedRoot);
+      if (!managed) {
         log(`  preserve existing symlink: ${dest}`);
         return false;
       }

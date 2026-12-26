@@ -1,3 +1,4 @@
+import { mergeAgentHooks, tokenizeCommand } from "./init/managed-config.js";
 import * as fs from "fs";
 import * as path from "path";
 import { createHmac } from "crypto";
@@ -130,36 +131,7 @@ export function isEphemeralNpxPath(p: string): boolean {
   return /(^|[/\\])_npx[/\\]/.test(p);
 }
 
-/** Split a hook command into tokens, honouring single and double quotes. */
-export function tokenizeCommand(command: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | null = null;
-  let started = false;
-
-  for (const ch of command) {
-    if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      started = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (started || current) tokens.push(current);
-      current = "";
-      started = false;
-      continue;
-    }
-    current += ch;
-    started = true;
-  }
-  if (started || current) tokens.push(current);
-  return tokens;
-}
+export { tokenizeCommand } from "./init/managed-config.js";
 
 function isPathLike(token: string): boolean {
   return token.startsWith("/")
@@ -1258,7 +1230,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
         },
       };
       if (!validateCopilotConfig(config)) throw new Error("invalid copilot hook config shape");
-      atomicWriteText(copilotFile, JSON.stringify(config, null, 2));
+      mergeAgentHooks(copilotFile, config, "bash");
       configured.push("Copilot CLI");
     } catch (err: unknown) {
       console.warn(`configureAllHooks: copilot hook config failed: ${errorMessage(err)}`);
@@ -1272,12 +1244,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
     const cursorFile = hookConfigPath("cursor", phrenPath);
     try {
       fs.mkdirSync(path.dirname(cursorFile), { recursive: true });
-      let existing: Record<string, unknown> = {};
-      try { existing = JSON.parse(fs.readFileSync(cursorFile, "utf8")); } catch (err: unknown) {
-        logger.debug("configureAllHooks cursorRead", errorMessage(err));
-      }
       const config: CursorHookConfig = {
-        ...existing,
         version: 1,
         // Cursor parity: sessionStart is best-effort where supported; wrapper also enforces lifecycle.
         sessionStart: { command: cursorLifecycle.sessionStart },
@@ -1285,7 +1252,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
         stop: { command: cursorLifecycle.stop },
       };
       if (!validateCursorConfig(config)) throw new Error("invalid cursor hook config shape");
-      atomicWriteText(cursorFile, JSON.stringify(config, null, 2));
+      mergeAgentHooks(cursorFile, config, "command");
       configured.push("Cursor");
     } catch (err: unknown) {
       console.warn(`configureAllHooks: cursor hook config failed: ${errorMessage(err)}`);
@@ -1298,12 +1265,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
     const codexFile = hookConfigPath("codex", phrenPath);
     try {
       const codexLifecycle = withHookToolLifecycleCommands(buildSharedLifecycleCommands(), "codex");
-      let existing: Record<string, unknown> = {};
-      try { existing = JSON.parse(fs.readFileSync(codexFile, "utf8")); } catch (err: unknown) {
-        logger.debug("configureAllHooks codexRead", errorMessage(err));
-      }
       const config: CodexHookConfig = {
-        ...existing,
         hooks: {
           SessionStart: [{ type: "command", command: codexLifecycle.sessionStart }],
           UserPromptSubmit: [{ type: "command", command: codexLifecycle.userPromptSubmit }],
@@ -1311,7 +1273,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
         },
       };
       if (!validateCodexConfig(config)) throw new Error("invalid codex hook config shape");
-      atomicWriteText(codexFile, JSON.stringify(config, null, 2));
+      mergeAgentHooks(codexFile, config, "command");
       configured.push("Codex");
     } catch (err: unknown) {
       console.warn(`configureAllHooks: codex hook config failed: ${errorMessage(err)}`);

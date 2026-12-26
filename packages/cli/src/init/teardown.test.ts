@@ -25,6 +25,17 @@ describe("teardown helpers", () => {
     cleanup();
   });
 
+  it("removes both legacy instruction links on direct teardown", () => {
+    const store = path.join(tmpRoot, "store");
+    const files = [".claude/CLAUDE.md", ".github/copilot-instructions.md"].map(name => path.join(homeDir, name));
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.symlinkSync(path.join(store, "global", "CLAUDE.md"), file);
+    }
+    expect(removePhrenHomeSymlinks(store)).toEqual(files);
+    for (const file of files) expect(fs.lstatSync(file, { throwIfNoEntry: false })).toBeUndefined();
+  });
+
   it("updates only a complete context block and preserves surrounding bytes", () => {
     const file = path.join(homeDir, ".phren-context.md");
     const marker = "<!-- phren-managed -->";

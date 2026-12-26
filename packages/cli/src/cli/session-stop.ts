@@ -28,8 +28,7 @@ import {
   bootstrapPhrenDotEnv,
   appendFindingJournal,
 } from "./hooks-context.js";
-import { isStoreGitRoot } from "../init/setup.js";
-import { readRootManifest } from "../phren-paths.js";
+import { managesStoreGit } from "../init/setup.js";
 import { logger } from "../logger.js";
 import {
   runBestEffortGit,
@@ -357,7 +356,7 @@ export async function handleHookStop() {
   if (manifest?.installMode === "project-local") {
     return localOnly("project-local mode writes files only", "project-local mode does not manage git sync");
   }
-  if (manifest?.syncMode === "workspace-git") return localOnly("Workspace manages Git. Saved files only.");
+  if (!manifest || manifest.syncMode === "workspace-git") return localOnly("Workspace manages Git. Saved files only.");
 
   // Under the manual preset lifecycle automations are off: never auto commit or
   // push the store, even if a stale Stop hook fires. Files on disk are the record.
@@ -551,8 +550,7 @@ export async function handleBackgroundSync() {
 
   try {
     await withFileLock(runtimeFile(phrenPathLocal, "git-op"), async () => {
-      const manifest = readRootManifest(phrenPathLocal);
-      if (manifest?.installMode === "project-local" || manifest?.syncMode === "workspace-git" || !isStoreGitRoot(phrenPathLocal)) {
+      if (!managesStoreGit(phrenPathLocal)) {
         appendAuditLog(phrenPathLocal, "background_sync", "Skipped Git sync. Saved files only.");
         return;
       }

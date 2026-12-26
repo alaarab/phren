@@ -195,6 +195,47 @@ describe("walk-up stores", () => {
     expect(findPhrenPath()).toBe(homeStore);
   });
 
+  it.each([true, false])("removes the generated store while preserving unrelated files (mixed=%s)", (mixed) => {
+    const env = { PHREN_PATH: homeStore, _PHREN_WALKTHROUGH_OLLAMA_SKIP: "1" };
+    fs.mkdirSync(homeStore, { recursive: true });
+    const personal = path.join(homeStore, "report.txt");
+    const other = path.join(homeStore, "global", "notes.txt");
+    const collisions = path.join(homeStore, "README.md");
+    if (mixed) {
+      fs.writeFileSync(personal, "personal");
+      fs.writeFileSync(collisions, "instructions");
+      fs.mkdirSync(path.join(homeStore, "checkout"));
+      fs.writeFileSync(path.join(homeStore, "checkout", "personal.txt"), "keep");
+      fs.writeFileSync(path.join(checkout, "AGENTS.md"), "# Sample project\n");
+    }
+    const init = runCliSpawn(["init", "-y"], env);
+    expect(init.exitCode, init.stderr).toBe(0);
+    // Written while the store is in use, so no list from setup names them.
+    fs.writeFileSync(path.join(homeStore, ".runtime", "sample.json"), "{}");
+    if (!mixed) fs.writeFileSync(path.join(homeStore, "profiles", "work.yaml"), "name: work\nprojects: []\n");
+    if (mixed) fs.writeFileSync(other, "notes");
+    const removal = runCliSpawn(["uninstall", "--yes"], { ...env, PATH: "" });
+    expect(removal.exitCode, removal.stderr).toBe(0);
+    expect(fs.existsSync(path.join(homeStore, ROOT_MANIFEST_FILENAME))).toBe(false);
+    if (mixed) {
+      expect(fs.readFileSync(personal, "utf8")).toBe("personal");
+      expect(fs.readFileSync(other, "utf8")).toBe("notes");
+      expect(fs.readFileSync(collisions, "utf8")).toBe("instructions");
+      expect(fs.readFileSync(path.join(homeStore, "checkout", "personal.txt"), "utf8")).toBe("keep");
+      expect(removal.stdout).toContain("Kept");
+    } else expect(fs.existsSync(homeStore)).toBe(false);
+  }, 65_000);
+
+  it("does not rewrite personal machine data when seeding a new store", () => {
+    fs.mkdirSync(homeStore, { recursive: true });
+    const machines = path.join(homeStore, "machines.yaml");
+    const content = "servers:\n  sample: local\n";
+    fs.writeFileSync(machines, content);
+    const init = runCliSpawn(["init", "-y"], { PHREN_PATH: homeStore, _PHREN_WALKTHROUGH_OLLAMA_SKIP: "1" });
+    expect(init.exitCode, init.stderr).toBe(0);
+    expect(fs.readFileSync(machines, "utf8")).toBe(content);
+  }, 35_000);
+
   it("keeps agent homes untouched during project-local init, repair and uninstall", async () => {
     const home = path.dirname(homeStore);
     fs.mkdirSync(home, { recursive: true });
@@ -214,16 +255,31 @@ describe("walk-up stores", () => {
     expect(snapshot()).toEqual(before);
   }, 65_000);
 
-  it("leaves an enclosing checkout and its upstream untouched at stop and background sync", async () => {
+  it("never repairs shared hooks from a project-local doctor", async () => {
+    initTestPhrenRoot(localStore, { installMode: "project-local", syncMode: "workspace-git", workspaceRoot: checkout, primaryProject: "sample" });
+    const settings = path.join(path.dirname(homeStore), ".claude", "settings.json");
+    fs.mkdirSync(path.dirname(settings), { recursive: true });
+    const stale = JSON.stringify({ hooks: { Stop: [{ hooks: [{ command:
+      "PHREN_PATH='/shared' node '/missing/_npx/sample/node_modules/@phren/cli/dist/index.js' hook-stop" }] }] } });
+    fs.writeFileSync(settings, stale);
+    const { runDoctor } = await import("./link/link.js");
+    await runDoctor(localStore, true, false);
+    expect(fs.readFileSync(settings, "utf8")).toBe(stale);
+  }, 65_000);
+
+  it.each(["parent", "same", "project-local"])("protects unrelated Git state in a %s checkout", async (mode) => {
+    const store = mode === "same" ? checkout : localStore;
+    const repository = mode === "project-local" ? localStore : checkout;
+    fs.mkdirSync(repository, { recursive: true });
     const git = (...args: string[]) => execFileSync("git", args, {
-      cwd: checkout, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"],
+      cwd: repository, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"],
     }).trim();
     const remote = path.join(tmp.path, "upstream.git");
     git("init", "--bare", "--initial-branch=main", remote);
     git("init", "--initial-branch=main");
     git("config", "user.name", "Sample");
     git("config", "user.email", "sample@example.com");
-    const app = path.join(checkout, "app.txt");
+    const app = path.join(repository, "app.txt");
     fs.writeFileSync(app, "base\n");
     git("add", "app.txt");
     git("commit", "-m", "base");
@@ -234,27 +290,35 @@ describe("walk-up stores", () => {
     git("add", "app.txt");
     fs.appendFileSync(app, "unstaged\n");
     const state = () => ({
-      index: fs.readFileSync(path.join(checkout, ".git", "index")),
+      index: fs.readFileSync(path.join(repository, ".git", "index")),
       head: git("rev-parse", "HEAD"),
       upstream: git("--git-dir", remote, "rev-parse", "main"),
       worktree: fs.readFileSync(app, "utf8"),
     });
     const before = state();
-    vi.stubEnv("PHREN_PATH", localStore);
+    vi.stubEnv("PHREN_PATH", store);
+    if (mode === "project-local") {
+      initTestPhrenRoot(store, { installMode: "project-local", syncMode: "workspace-git", workspaceRoot: checkout, primaryProject: "sample" });
+      const { runDoctor } = await import("./link/link.js");
+      await runDoctor(store, true, false);
+      expect(state()).toEqual(before);
+      return;
+    }
     vi.stubEnv("_PHREN_WALKTHROUGH_OLLAMA_SKIP", "1");
     const { runInit } = await import("./init/init.js");
-    await runInit({ yes: true, hooks: "on", _walkthroughStorageChoice: "project",
+    if (mode === "same") await runInit({ yes: true, hooks: "on" });
+    else await runInit({ yes: true, hooks: "on", _walkthroughStorageChoice: "project",
       _walkthroughStorageRepoRoot: checkout, _walkthroughStoragePath: localStore });
-    const initialMode = readRootManifest(localStore)?.syncMode;
+    const initialMode = readRootManifest(store)?.syncMode;
     // Existing stores may still say managed-git. Check the actual checkout every time.
-    initTestPhrenRoot(localStore);
-    fs.writeFileSync(path.join(localStore, ".runtime", "last-governance.txt"), String(Date.now()));
+    initTestPhrenRoot(store);
+    fs.writeFileSync(path.join(store, ".runtime", "last-governance.txt"), String(Date.now()));
     for (const command of ["hook-stop", "background-sync"]) {
       const result = runCliSpawn([command], {}, "{}");
       expect(result.exitCode, result.stderr).toBe(0);
       expect(state()).toEqual(before);
     }
-    const health = JSON.parse(fs.readFileSync(path.join(localStore, ".runtime", "runtime-health.json"), "utf8"));
+    const health = JSON.parse(fs.readFileSync(path.join(store, ".runtime", "runtime-health.json"), "utf8"));
     expect(health.lastAutoSave.status).toBe("saved-local");
     expect(initialMode).toBe("workspace-git");
   }, 90_000);
@@ -271,7 +335,11 @@ describe("walk-up stores", () => {
       PHREN_PATH: homeStore, _PHREN_WALKTHROUGH_OLLAMA_SKIP: "1",
     });
     expect(result.exitCode, result.stderr).toBe(0);
-    if (manifest) expect(result.stdout).toContain("already exists");
+    if (manifest) {
+      expect(result.stdout).toContain("already exists");
+      expect(fs.readFileSync(path.join(homeStore, "machines.yaml"), "utf8")).toContain("default");
+      expect(fs.readFileSync(path.join(homeStore, "profiles", "default.yaml"), "utf8")).toContain("global");
+    }
     expect(fs.readFileSync(instructions, "utf8")).toBe("# Personal instructions  \r\n");
     expect(fs.readFileSync(skill, "utf8")).toBe("# Personal skill\n");
   }, 35_000);

@@ -1,3 +1,4 @@
+import { initializedEmptyStore } from "./store-ownership.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { moduleSnapshot } from "../modules/runtime.js";
 import { skillEnabled, reconcileStarterSkills } from "../modules/provision.js";
@@ -424,9 +425,9 @@ export function repairPreexistingInstall(
     : opts?.caps ?? resolveManagementCapabilities(phrenPath);
   const preset = opts?.preset ?? getManagementPreset(phrenPath);
   moduleSnapshot(phrenPath);
+  const migratedInstructions = migrateStoreAgentInstructions(phrenPath);
   reconcileStarterSkills(phrenPath, STARTER_DIR);
   const createdGovernanceAssets = ensureGovernanceFiles(phrenPath);
-  const migratedInstructions = migrateStoreAgentInstructions(phrenPath);
   const createdGlobalAssets = [...migratedInstructions, ...ensureGlobalStarterAssets(phrenPath)];
   const createdRuntimeAssets = [...createdGovernanceAssets, ...ensureRuntimeAssets(phrenPath)];
   const createdFeatureDefaults = ensureDefaultFeatureFlags(phrenPath, preset);
@@ -453,27 +454,7 @@ export function repairPreexistingInstall(
   };
 }
 
-/**
- * Re-create the ~/.claude/CLAUDE.md symlink if the source exists but the link
- * is missing or broken.
- *
- * The ownership test used to be `target.includes(".phren") ||
- * target.endsWith("global/AGENTS.md")`, which treats *any* live phren root's
- * global file as fair game to unlink. That is how a run with
- * `PHREN_PATH=/tmp/…` — a smoke test, or phren's own web UI — leaves the
- * user's real `~/.claude/CLAUDE.md` pointing into a temp directory that then
- * disappears, and every later Claude session starts with no global context.
- *
- * assertNoGlobalWiringConflict does not save us here: it guards `phren init`,
- * and this function is reached from repairPreexistingInstall(), which runs on
- * every SessionStart hook (cli/session-start.ts), from the web UI
- * (ui/server.ts) and from `phren doctor` (link/doctor.ts) — none of which
- * consult the guard. So the check has to live at the write site.
- *
- * New rule: a symlink into a *different* root that still looks live is left
- * alone. Stale wiring (the root is gone, or was never a root) is still
- * repaired, which is the case this function exists for.
- */
+/** Repair the global link of this store, or of one that is gone. SessionStart runs this, so a live store's link stays. */
 function repairGlobalClaudeSymlink(phrenPath: string): boolean {
   const src = path.join(phrenPath, "global", "AGENTS.md");
   if (!fs.existsSync(src)) return false;
@@ -483,15 +464,13 @@ function repairGlobalClaudeSymlink(phrenPath: string): boolean {
     if (stat.isSymbolicLink()) {
       const target = path.resolve(path.dirname(dest), fs.readlinkSync(dest));
       if (target === path.resolve(src)) return false; // already correct
+      // A store that no longer exists leaves a link worth replacing. A live one keeps its own.
       const owningRoot = phrenRootFromGlobalClaudeLink(target);
-      if (owningRoot && isLiveForeignPhrenRoot(owningRoot, phrenPath)) {
-        debugLog(`refusing to repoint ~/.claude/CLAUDE.md: still owned by live phren root ${owningRoot}`);
+      if (!owningRoot || isLiveForeignPhrenRoot(owningRoot, phrenPath)) {
+        debugLog(`Kept unrelated instruction link: ${dest}`);
         return false;
       }
-      // Stale phren wiring — safe to replace. `.includes(".phren")` stays for
-      // links that are not shaped like <root>/global/AGENTS.md.
-      if (owningRoot || target.includes(".phren")) fs.unlinkSync(dest);
-      else return false; // not ours, don't touch
+      fs.unlinkSync(dest);
     } else {
       return false; // regular file exists, don't clobber
     }
@@ -534,6 +513,7 @@ export function getHookEntrypointCheck(deps: HookEntrypointCheckDeps = {}): Post
 }
 
 function gitRemoteStatus(phrenPath: string, wantSync: boolean): { ok: boolean; detail: string } {
+  if (readRootManifest(phrenPath)?.syncMode === "workspace-git") return { ok: true, detail: "Workspace manages Git." };
   if (!isStoreGitRoot(phrenPath)) return { ok: !wantSync, detail: "No store repository. Saving files only." };
   let remote = "";
   try {
@@ -771,9 +751,42 @@ export function isStoreGitRoot(store: string): boolean {
   return gitLocation(store) === "root";
 }
 
-export function ensureLocalGitRepo(phrenPath: string): LocalGitRepoStatus {
+// An application checkout and a dedicated store can both be Git roots.
+// A tracked manifest is durable evidence. Before the first commit, require
+// an empty index and no existing history in addition to a dedicated store.
+function dedicatedRepository(store: string, initializingEmpty = false): boolean {
+  const manifest = readRootManifest(store);
+  if (!initializingEmpty && (manifest?.installMode !== "shared" || manifest.syncMode !== "managed-git"
+    || !fs.lstatSync(path.join(store, "phren.root.yaml"), { throwIfNoEntry: false })?.isFile())) return false;
+  const git = (...args: string[]) => execFileSync("git", args, {
+    cwd: store, env: nonInteractiveGitEnv(), encoding: "utf8", timeout: EXEC_TIMEOUT_QUICK_MS, stdio: ["ignore", "pipe", "ignore"],
+  });
+  try {
+    if (!initializingEmpty && git("ls-files", "--", "phren.root.yaml").trim()) return true;
+    if (git("ls-files", "-z") || git("rev-list", "--all", "--max-count=1")) return false;
+    if (initializingEmpty) return true;
+    const emptyAtInit = initializedEmptyStore(store);
+    if (emptyAtInit !== undefined) return emptyAtInit;
+    // Older first-run stores have no receipt. Permit only the initial layout.
+    return fs.readdirSync(store).every(name => [".git", ".config", ".runtime", ".sessions", "phren.root.yaml", "global", ".env", "phren.SKILL.md"].includes(name));
+  } catch {
+    return false;
+  }
+}
+
+export function managesStoreGit(store: string): boolean {
+  return isStoreGitRoot(store) && dedicatedRepository(store);
+}
+
+export function ensureLocalGitRepo(phrenPath: string, initializingEmpty = false): LocalGitRepoStatus {
   const location = gitLocation(phrenPath);
-  if (location === "root") return { ok: true, initialized: false, detail: "existing git repo" };
+  if (location === "root") {
+    if (!dedicatedRepository(phrenPath, initializingEmpty)) {
+      return { ok: true, initialized: false, fileOnly: true,
+        detail: readRootManifest(phrenPath) ? "Unverified store repository. Saving files only." : "existing git repo" };
+    }
+    return { ok: true, initialized: false, detail: "existing git repo" };
+  }
   if (location === "nested") {
     return { ok: true, initialized: false, fileOnly: true, detail: "skipped: inside existing repo. Saving files only." };
   }
@@ -802,6 +815,9 @@ export function ensureLocalGitRepo(phrenPath: string): LocalGitRepoStatus {
       }
     }
     if (!isStoreGitRoot(phrenPath)) return { ok: false, initialized: false, detail: "Cannot verify store repository" };
+    if (!initializingEmpty && !dedicatedRepository(phrenPath)) {
+      return { ok: true, initialized: true, fileOnly: true, detail: "initialized repository. Saving files only." };
+    }
     return { ok: true, initialized: true, detail: "initialized local git repo" };
   } catch (err: unknown) {
     return { ok: false, initialized: false, detail: `git init failed: ${errorMessage(err)}` };
@@ -810,7 +826,7 @@ export function ensureLocalGitRepo(phrenPath: string): LocalGitRepoStatus {
 
 export function updateMachinesYaml(phrenPath: string, machine?: string, profile?: string) {
   const machinesFile = path.join(phrenPath, "machines.yaml");
-  if (!fs.existsSync(machinesFile)) return;
+  if (!fs.lstatSync(machinesFile, { throwIfNoEntry: false })?.isFile()) return;
   const machineName = (machine?.trim() || getMachineName()).trim();
   if (!machineName) return;
   const activeProfile = resolveActiveProfile(phrenPath, profile);
@@ -819,7 +835,11 @@ export function updateMachinesYaml(phrenPath: string, machine?: string, profile?
   let hasExistingMapping = false;
   try {
     const loaded = loadYamlDocument(fs.readFileSync(machinesFile, "utf8"), (text) => yaml.load(text, { schema: yaml.CORE_SCHEMA }));
-    if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) {
+    if (loaded != null && (!isRecord(loaded) || Object.values(loaded).some(value => typeof value !== "string" || !value.trim()))) {
+      console.warn(`Kept unrecognized machine configuration: ${machinesFile}`);
+      return;
+    }
+    if (loaded) {
       hasExistingMapping = Object.prototype.hasOwnProperty.call(loaded, machineName);
     }
   } catch (err: unknown) {
