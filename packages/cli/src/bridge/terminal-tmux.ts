@@ -472,7 +472,7 @@ export const tmuxTerminal: TerminalProvider = {
     const taken = new Set((await tmux(server, ["list-sessions", "-F", "#{session_name}"]).catch(() => "")).split("\n").filter(Boolean));
     return created(await tmux(server, ["new-session", "-d", ...printed, "-s", tmuxLiteral(sessionName(label, taken)), "-x", "200", "-y", "50", ...directory, ...name]));
   },
-  async startAgent(server, pane, { name, kind, args, timeoutMs, env, envExact }) {
+  async startAgent(server, pane, { name, kind, args, timeoutMs, env, envExact, cwd }) {
     if (!["claude", "codex", "copilot", "opencode", "phren"].includes(kind)) throw new BridgeError(400, "This agent cannot be started in tmux.");
     await requireDirectExec();
     const target = toTmuxId(pane, "p"), row = await paneRow(server, target);
@@ -484,14 +484,15 @@ export const tmuxTerminal: TerminalProvider = {
     // arguments are the script's positional parameters, never script text.
     const shell = loginShell();
     const attach = codexAttach(kind, args);
+    const folder = cwd ?? row.pane_current_path, directory = folder ? ["-c", tmuxLiteral(folder)] : [];
     const variables = Object.entries(envExact ? {} : env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
     if (envExact || attach) {
       const command = envExact ? explicitAgentCommand(kind, args, env ?? {}) : `exec ${attach!.map(shellQuote).join(" ")}`;
-      await tmux(server, ["respawn-pane", "-k", "-t", target, ...(row.pane_current_path ? ["-c", tmuxLiteral(row.pane_current_path)] : []), ...variables,
+      await tmux(server, ["respawn-pane", "-k", "-t", target, ...directory, ...variables,
         "--", shell, "-l", "-c", command]);
     } else {
       // Variables for the agent alone (a dispatch id) ride on the respawn.
-      await tmux(server, ["respawn-pane", "-k", "-t", target, ...(row.pane_current_path ? ["-c", tmuxLiteral(row.pane_current_path)] : []), ...variables,
+      await tmux(server, ["respawn-pane", "-k", "-t", target, ...directory, ...variables,
         "--", shell, "-l", "-c", 'shell="$1"; shift; "$@"; exec "$shell" -l', "phren", shell, kind, ...args]);
     }
     // Started once the harness is the pane's foreground program.
