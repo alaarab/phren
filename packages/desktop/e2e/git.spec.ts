@@ -521,3 +521,35 @@ test("a failing check shows what Phren has seen before, and Ask the agent puts i
   expect(searches).toHaveLength(1);
   expect(errors).toEqual([]);
 });
+
+test("a same-side refresh cannot stage a patch before the matching file is displayed", async ({ page }) => {
+  await openSession(page);
+  await page.locator(".chg-row", { hasText: "app.ts" }).first().locator(".chg-name").click();
+  const doc = page.locator(".dd-doc");
+  await expect(doc.locator(".dd-pos")).toHaveText("1/2", { timeout: 20_000 });
+  const target = git.calls.find(c => c.route === "file")!.body.target as { session: string };
+  await page.route("**/v1/diff", async route => {
+    const response = await route.fetch({ timeout: 5000 });
+    const json = await response.json();
+    const file = json.files.find((f: { path: string }) => f.path === "src/app.ts");
+    if (file) file.sections = [{ kind: "unstaged", patch: "@@ -1 +1 @@\n-old\n+unseen\n" }];
+    await route.fulfill({ response, json });
+  });
+  let release: (() => Promise<void>) | undefined;
+  await page.route("**/v1/git/file", route => { release = () => route.continue(); }, { times: 1 });
+  await page.evaluate(session => window.dispatchEvent(new CustomEvent("phren:git-changed", {
+    detail: { computer: "This computer", session },
+  })), target.session);
+  await expect.poll(() => !!release).toBe(true);
+  const hunk = doc.locator('[data-act="hunk"]');
+  try {
+    await expect(hunk).toBeDisabled();
+    await expect(doc.locator('[data-act="file"]')).toBeDisabled();
+    await hunk.evaluate(el => (el as HTMLButtonElement).click());
+    await doc.locator(".modified .monaco-editor").click();
+    await page.keyboard.press("ControlOrMeta+Alt+s");
+  } finally { await release!(); }
+  await expect(hunk).toBeEnabled();
+  expect(git.calls.some(c => c.route === "apply")).toBe(false);
+  expect(git.staged()).toBe(0);
+});

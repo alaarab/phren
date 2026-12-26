@@ -303,9 +303,18 @@ export function openDiffDoc(el, opts, env) {
     const res = await hookPost(computer, "/v1/diff", scope(opts.worktree ? {} : { paths: [opts.path] }));
     const file = (res.files || []).find((f) => f.path === opts.path);
     diffTruncated = res.truncated === true;
-    sections = (file && file.sections) || [];
-    fileStatus = (file && file.status) || "";
-    repository = res.repository || res.root || repository;
+    const nextSections = file?.sections || [];
+    const nextRepository = res.repository || res.root || repository;
+    // A refresh can replace the patch before Monaco has both file versions.
+    // Keep an unchanged poll from rebuilding the toolbar or moving focus.
+    const nextPatch = nextSections.find(s => s.kind === mode)?.patch || "";
+    if (displayedMode && (nextPatch !== patchFor(mode) || nextRepository !== repository)) {
+      switching = true;
+      renderBar();
+    }
+    sections = nextSections;
+    fileStatus = file?.status || "";
+    repository = nextRepository;
   }
 
   async function sides() {

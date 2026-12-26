@@ -208,8 +208,8 @@ export function mountAgents(root) {
 
   /** Put review text in that session's chat, opening and focusing it. */
   function askSession(computer, child, text) {
-    openSession(computer, child);
-    tabs.activeHandle()?.insert?.(text);
+    if (!store.find(computer, child.id)) return;
+    openSession(computer, child)?.insert?.(text);
   }
 
   function benchContext() {
@@ -749,8 +749,10 @@ export function mountAgents(root) {
   }
 
   function openSession(computer, child, options) {
-    const doc = chatDoc(computer, child);
-    tabs.list().find(open => open.id === doc.id)?.rebind?.(child);
+    const current = store.find(computer, child.id)?.child;
+    if (current && !sameBinding(sessionBinding(child), sessionBinding(current))) return null;
+    const doc = chatDoc(computer, current ?? child);
+    tabs.list().find(open => open.id === doc.id)?.rebind?.(doc.child);
     return tabs.open(doc, options);
   }
 
@@ -822,7 +824,7 @@ export function mountAgents(root) {
     openSession,
     /** Open a session with its Changes pane on pull requests and checks. */
     openPulls(computer, child) {
-      openSession(computer, child);
+      if (!openSession(computer, child)) return;
       showPane("changes");
       bench.handles.changes?.showView?.("pulls");
     },

@@ -208,3 +208,23 @@ describe("AgentChatTests history", () => {
     expect(history.startLine).toBe(2_448);
   });
 });
+
+it("export refetches both blocks when live trimming splits the oldest Claude line", () => {
+  const history = new AgentChatHistory();
+  const frame = (kind: string, first: number, last: number) => readTranscriptFrame({
+    type: kind, source: "claude", startLine: first, totalLines: last + 1, hasMore: first > 0,
+    entries: range(first, last).map(line => ({ line, raw: { type: "assistant", uuid: `a${line}`,
+      message: { role: "assistant", content: (line ? [`Line ${line}`] : ["First block", "Second block"]).map(text => ({ type: "text", text })) },
+    } })),
+  }, "claude");
+  history.receive(frame("backlog", 0, 998));
+  for (const start of [999, 1999, 2999]) history.receive(frame("append", start, start + 999));
+  expect(history.messages).toHaveLength(4000);
+  history.receive(frame("append", 3999, 3999));
+  const exported = history.forExport();
+  expect(exported.hasMore).toBe(true);
+  expect(exported.startLine).toBe(1);
+  exported.receive(frame("older", 0, exported.startLine! - 1));
+  expect(exported.messages).toHaveLength(4001);
+  expect(exported.messages.slice(0, 2).map(m => m.text)).toEqual(["First block", "Second block"]);
+});

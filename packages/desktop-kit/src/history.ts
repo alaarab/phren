@@ -312,7 +312,10 @@ export class AgentChatHistory {
       if (retainOlder) { this.hasNewer = true; this.messages = list.slice(0, keep); }
       else {
         const kept = list.slice(list.length - keep);
-        this.startLine = kept.length > 0 ? kept[0].line : null;
+        // beforeLine is exclusive. If trimming split a multi-block line,
+        // fetch that line again and let the message IDs deduplicate the overlap.
+        const lastDropped = list[list.length - keep - 1].line;
+        this.startLine = kept.length && kept[0].line !== lastDropped ? kept[0].line : lastDropped + 1;
         this.hasMore = (this.startLine ?? 0) > 0;
         this.messages = kept;
       }

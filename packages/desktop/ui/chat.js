@@ -255,6 +255,7 @@ export function openChat(el, computerName, child, opts = {}) {
       // Replace the socket without a resume cursor. Messages that arrived
       // during historical browsing were outside the retained window.
       backlogLoaded = false;
+      olderLoad = null;
       transcriptSocket.retry();
     },
   });
@@ -299,7 +300,7 @@ export function openChat(el, computerName, child, opts = {}) {
   let workNeedsNewer = false;
   let workMessagesTimer = null;
   let workMessagesLoad = null;
-  let loadingOlder = false;
+  let olderLoad = null;
   let lastSubagentsAt = 0;
   // The Hook has no subagent push: poll every 3 s while the tree changes,
   // doubling to 30 s while it stays the same, and back to 3 s when the
@@ -416,7 +417,10 @@ export function openChat(el, computerName, child, opts = {}) {
     if (read.updatesPreview) preview = read.preview;
     if (read.kind === "preview") { render(); return; }
     if (read.kind === "backlog" && !backlogLoaded && history.hasNewer) history = new AgentChatHistory();
+    // receive() can replace the retained window in place, even at the same cursor.
+    const before = history.startLine;
     history.receive(read);
+    if (read.replacesConversation || history.startLine !== before) olderLoad = null;
     if (read.kind === "backlog") backlogLoaded = true;
     composer.reconcileTranscript(history.messages, (id) => history.acknowledgementID(id));
     render();
@@ -951,7 +955,6 @@ export function openChat(el, computerName, child, opts = {}) {
   // An export owns its pages. Reading it never scrolls or evicts live rows.
   const paneAbort = new AbortController();
   let exportRun = null;
-  let olderLoad = null;
   const plural = (n) => countOf(n, "message");
   async function loadAllHistory(signal, progress) {
     const snapshot = (backlogLoaded ? history : new AgentChatHistory()).forExport();
@@ -1030,18 +1033,18 @@ export function openChat(el, computerName, child, opts = {}) {
   /** Load the page before the oldest one; resolves once it is drawn (or at once when there is nothing to load). */
   function loadOlder() {
     // The snapshot's cursor is not usable until the live backlog replaces it.
-    if (loadingOlder && olderLoad) return olderLoad;
-    if (!backlogLoaded || loadingOlder || !history.hasMore || history.startLine === null) return Promise.resolve();
-    loadingOlder = true;
-    const windowAtStart = history;
-    olderLoad = hookGet(computerName, "/v1/transcripts/history", { ...target, beforeLine: String(history.startLine) }, { signal: paneAbort.signal })
+    if (olderLoad) return olderLoad;
+    if (!backlogLoaded || !history.hasMore || history.startLine === null) return Promise.resolve();
+    const before = history.startLine;
+    const request = hookGet(computerName, "/v1/transcripts/history", { ...target, beforeLine: String(before) }, { signal: paneAbort.signal })
       .then((frame) => {
         const read = readFrame(frame);
-        if (read && backlogLoaded && history === windowAtStart) { history.receive(read); render(); }
+        if (read && backlogLoaded && olderLoad === request) { history.receive(read); render(); }
       })
       .catch(() => {})
-      .finally(() => { loadingOlder = false; olderLoad = null; });
-    return olderLoad;
+      .finally(() => { if (olderLoad === request) olderLoad = null; });
+    olderLoad = request;
+    return request;
   }
   timeline.onScrollTop?.(() => { loadOlder(); });
 

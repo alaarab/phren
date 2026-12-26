@@ -116,3 +116,27 @@ for (const size of [32767, 32768]) {
     await expect(input).toHaveValue(text);
   });
 }
+
+test("Keep inline keeps a quota-limited paste across chat remounts", async ({ page }) => {
+  h = await startHarness("quota-draft", { overviewFrames: [overviewFrame([chatRow("paste", "Paste here", "idle")])], transcriptFrames: reply });
+  await openChat(page, h.url, "Paste here", "Patched the login form");
+  const input = page.locator(".pc-input");
+  const text = "q".repeat(32768);
+  await input.evaluate((el, value) => {
+    const save = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, data) {
+      if (data.length >= 32768) throw new DOMException("Full", "QuotaExceededError");
+      save.call(this, key, data);
+    };
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", value);
+    el.dispatchEvent(new ClipboardEvent("paste", { clipboardData, cancelable: true }));
+  }, text);
+  await page.getByRole("button", { name: "Keep pasted-text.txt inline" }).click();
+  await expect(input).toHaveValue(text);
+  await page.locator(".doc-tab.selected .doc-tab-close").click();
+  await expect(input).toHaveCount(0);
+  await row(page, "Paste here").first().click();
+  await expect(input).toHaveValue(text);
+  await expect(page.locator(".pc-attach-document")).toHaveCount(0);
+});
