@@ -195,6 +195,7 @@ function mutateNote(
   project: string,
   selector: string,
   mutate: (note: NoteItem) => NoteItem | null,
+  expectedText?: string,
 ): PhrenResult<NoteItem> {
   const found = getNote(phrenPath, project, selector);
   if (!found.ok) return forwardErr(found);
@@ -202,6 +203,9 @@ function mutateNote(
     const notes = parseDailyFile(found.data.path, project, found.data.date);
     const current = resolveNote(notes, found.data.id);
     if (!current.ok) return forwardErr(current);
+    if (expectedText !== undefined && current.data.text !== expectedText) {
+      return phrenErr("The note changed. Review it and retry.", PhrenError.VALIDATION_ERROR);
+    }
     const updated = mutate(current.data);
     const next = updated
       ? notes.map((note) => note.stableId === current.data.stableId ? updated : note)
@@ -222,6 +226,6 @@ export function removeNote(phrenPath: string, project: string, selector: string)
   return mutateNote(phrenPath, project, selector, () => null);
 }
 
-export function markNotePromoted(phrenPath: string, project: string, selector: string): PhrenResult<NoteItem> {
-  return mutateNote(phrenPath, project, selector, (note) => ({ ...note, promoted: true }));
+export function markNotePromoted(phrenPath: string, project: string, selector: string, expectedText?: string): PhrenResult<NoteItem> {
+  return mutateNote(phrenPath, project, selector, (note) => ({ ...note, promoted: true }), expectedText);
 }

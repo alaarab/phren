@@ -1,6 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+/** Phren's own locks (`FINDINGS.md.lock`), at every depth and without a .gitignore rule. `Cargo.lock` and the like are files to keep. */
+export const EXCLUDE_STORE_LOCKS = ":(exclude,glob,icase)**/*.*.lock";
+
 export type GitOperation = "rebase" | "merge" | "cherry-pick" | "revert" | "sequencer" | "index lock";
 
 function gitDirectory(store: string): string | undefined {

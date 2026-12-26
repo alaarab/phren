@@ -10,7 +10,7 @@ import * as path from "path";
 import { runtimeDir } from "../phren-paths.js";
 import { gitOperationRecovery, inProgressGitOperation } from "./git-state.js";
 import { resolveStoreConflicts } from "./conflict-resolve.js";
-import { BACKUP_REF_PREFIX, lockMergeFiles, stageStoreWrites, type RunStoreGit } from "./store-merge.js";
+import { BACKUP_REF_PREFIX, canCommitStoreIndex, lockMergeFiles, stageStoreWrites, type RunStoreGit } from "./store-merge.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 
 /** Git state untouched this long is abandoned: no Phren step holds a merge open for minutes. */
@@ -74,7 +74,9 @@ function mergeWork(store: string): "untouched" | "edited" | "resolving" {
 /** Keep the worktree stable from the check for edits through abort or resolution. */
 async function recoverAbandonedMerge(store: string, git: RunStoreGit, hours: number, team?: boolean): Promise<string> {
   const stuck = `a merge abandoned ${hours} hours ago could not be aborted or finished; resolve it by hand (git status in the store)`;
+  const refused = "Kept the open merge. Check the staged files in the store before retrying.";
   try {
+    if (!await canCommitStoreIndex(store, git, team)) return refused;
     const release = await lockMergeFiles(store, git);
     if (!release) return "A store file is being written. Retry sync.";
     try {
@@ -86,8 +88,8 @@ async function recoverAbandonedMerge(store: string, git: RunStoreGit, hours: num
       // Finish the merge with that edit instead.
       if (resolveStoreConflicts(store).unresolved.length > 0) return stuck;
     } finally { release(); }
-    // No more worktree replacements. Release before add -A so it cannot stage our locks.
     if (!(await stageStoreWrites(store, git, team)).ok) return stuck;
+    if (!await canCommitStoreIndex(store, git, team)) return refused;
     const commit = await git(store, ["-c", "commit.gpgsign=false", "commit", "--no-edit"]);
     return commit.ok && inProgressGitOperation(store) !== "merge"
       ? `finished a merge abandoned ${hours} hours ago that could not be aborted, keeping local edits`

@@ -35,15 +35,22 @@ export async function runHeavy(args: string[]): Promise<number> {
   let slots = 0;
   const limits = () => {
     const budget = fleet ? readWorkerBudget(totalBytes) : readBudget(totalBytes);
-    slots = flags.slots ? Number(flags.slots) : pool === "workers" ? budget.workers : budget.heavySlots;
+    const explicit = flags.slots !== undefined;
+    slots = explicit ? Number(flags.slots) : pool === "workers" ? budget.workers : budget.heavySlots;
+    if (!Number.isInteger(slots) || slots < (explicit ? 1 : 0) || slots > 64) {
+      throw new Error(explicit ? "--slots takes a whole number from 1 to 64." : "Set the job budget to a whole number from 0 to 64.");
+    }
     return { budget, slots };
   };
   const { budget } = limits();
-  if (!Number.isInteger(slots) || slots < (anywhere && !flags.slots ? 0 : 1) || slots > 64) throw new Error("--slots takes a whole number from 1 to 64.");
   const timeout = flags.timeout === undefined ? undefined : Number(flags.timeout);
   if (timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)) throw new Error("--timeout takes minutes.");
   const label = (flags.label ?? command.join(" ")).replace(/\s+/g, " ").slice(0, 120);
   const say = (message: string) => process.stderr.write(`phren heavy: ${message}\n`);
+  if (!anywhere && slots === 0) {
+    say(`This computer takes no ${pool === "workers" ? "worker" : pool} jobs.`);
+    return 75;
+  }
   let held, hinted = false;
   const report = (message: string) => {
     say(`${message} [${pool}: ${slots} slot${slots === 1 ? "" : "s"}, ${priority}]`);

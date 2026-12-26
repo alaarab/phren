@@ -83,6 +83,30 @@ describe("daily notes", () => {
     }
   });
 
+  it("keeps a note open when only another environment matches", () => {
+    fs.writeFileSync(path.join(phrenPath, "sample", "FINDINGS.md"), "- [test] Enable audit logging\n");
+    const added = addNote(phrenPath, "sample", "[prod] Enable audit logging");
+    if (!added.ok) throw new Error(added.error);
+    expect(promoteNote(phrenPath, "sample", added.data.id).ok).toBe(false);
+    expect(getNote(phrenPath, "sample", added.data.id)).toMatchObject({ data: { promoted: false } });
+  });
+
+  it("leaves a revised note open when it changes before the promotion lock", () => {
+    const added = addNote(phrenPath, "sample", "Enable audit logging");
+    if (!added.ok) throw new Error(added.error);
+    const { id, path: file, text } = added.data;
+    const lock = dataUtils.withSafeLock;
+    const spy = vi.spyOn(dataUtils, "withSafeLock").mockImplementation((target, op) => {
+      if (target === file) fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(text, "Disable audit logging"));
+      return lock(target, op);
+    });
+    try {
+      expect(promoteNote(phrenPath, "sample", id).ok).toBe(false);
+      expect(fs.readFileSync(path.join(phrenPath, "sample", "FINDINGS.md"), "utf8")).toContain(text);
+      expect(getNote(phrenPath, "sample", id)).toMatchObject({ data: { text: "Disable audit logging", promoted: false } });
+    } finally { spy.mockRestore(); }
+  });
+
   it("saves a negated instruction before marking the note promoted", () => {
     const file = path.join(phrenPath, "sample", "FINDINGS.md");
     fs.writeFileSync(file, "- Enable production caching <!-- fid:aaaa1111 -->\n");

@@ -4,7 +4,8 @@ import * as path from "path";
 import { appendAuditLog, debugLog, getProjectDirs, isRecord, runtimeDir, runtimeHealthFile, withDefaults, phrenErr, PhrenError, phrenOk, type PhrenResult, resolveFindingsPath } from "../shared.js";
 import { withFileLock, isFiniteNumber, hasValidSchemaVersion } from "../shared/governance.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
-import { storeAwareProjectPath } from "../store-routing.js";
+import { resolveProjectForWrite, storeAwareProjectPath } from "../store-routing.js";
+import { parsePhrenErrorCode, withoutPhrenErrorCode } from "../phren-core.js";
 import { readProjectConfig, readProjectConfigStrict, type ProjectConfigOverrides } from "../project-config.js";
 import { getActiveProfileDefaults, type ProfilePolicyDefaults } from "../profile-store.js";
 import { runCustomHooks } from "../hooks.js";
@@ -1241,12 +1242,19 @@ function collectTtlExpiredEntries(
  */
 export function pruneDeadMemories(phrenPath: string, project?: string, dryRun?: boolean): PhrenResult<PruneMemoriesResult> {
   if (project && !isValidProjectName(project)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
-  const dirs = project
-    ? (() => {
-      const resolvedProject = storeAwareProjectPath(phrenPath, project);
-      return resolvedProject ? [resolvedProject] : [];
-    })()
-    : getProjectDirs(phrenPath).filter((dir) => path.basename(dir) !== "global");
+  let dirs: string[];
+  if (project) {
+    try {
+      const owner = resolveProjectForWrite(phrenPath, project);
+      phrenPath = owner.store.path;
+      dirs = [owner.projectDir];
+    } catch (err) {
+      const message = errorMessage(err);
+      return phrenErr(withoutPhrenErrorCode(message), parsePhrenErrorCode(message) ?? PhrenError.VALIDATION_ERROR);
+    }
+  } else {
+    dirs = getProjectDirs(phrenPath).filter((dir) => path.basename(dir) !== "global");
+  }
   let pruned = 0;
   const dryRunDetails: string[] = [];
 
@@ -1254,9 +1262,11 @@ export function pruneDeadMemories(phrenPath: string, project?: string, dryRun?: 
   // invalid overrides, which could shorten a project's retention without warning.
   const global = checkedRetentionPolicy(govFile(phrenPath, "retention-policy"));
   if (!global.ok) return phrenErr(`Pruning stopped. ${global.error}`, global.code);
-  const profileDays = getActiveProfileDefaults(phrenPath)?.retentionPolicy?.retentionDays;
-  if (profileDays !== undefined && !isValidRetentionDays(profileDays)) {
-    return phrenErr(`Pruning stopped. Invalid profile policy. ${RETENTION_DAYS_ERROR}`, PhrenError.VALIDATION_ERROR);
+  let profileDays: number | undefined;
+  try {
+    profileDays = getActiveProfileDefaults(phrenPath, undefined, true)?.retentionPolicy?.retentionDays;
+  } catch (err) {
+    return phrenErr(`Pruning stopped. ${errorMessage(err)}`, PhrenError.VALIDATION_ERROR);
   }
   const targets: Array<{ dir: string; file: string; cutoffDays: number }> = [];
   for (const dir of dirs) {

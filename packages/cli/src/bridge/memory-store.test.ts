@@ -40,6 +40,7 @@ it("only identifies GitHub remotes, preserving distinct hosts and local stores",
 });
 
 it("serves the working tree, uncommitted edits included, without ignored files", async () => {
+  await writeFile(path.join(store, "demo", "FINDINGS.md.lock"), `${process.pid}\n${Date.now()}`);
   await writeFile(path.join(store, "demo", "summary.md"), "# summary\n");
   await mkdir(path.join(store, ".runtime")); await writeFile(path.join(store, ".runtime", "secret.json"), "{}");
   await writeFile(path.join(store, "demo", "tasks.md"), "# legacy data\n");

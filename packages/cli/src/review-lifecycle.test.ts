@@ -656,6 +656,57 @@ describe("editQueueItem", () => {
 describe("review of a finding past its time to live", () => {
   const QUEUED = "- [2026-03-01] Deploys need the VPN <!-- fid:aaaa1111 -->";
 
+  it("restores a pruned finding even if another finding contains the words", () => {
+    const line = "- [2026-03-01] Enable production caching <!-- fid:aaaa1111 -->";
+    writeQueue([line]);
+    writeFindings(["- Do not enable production caching <!-- fid:bbbb2222 -->"]);
+    expect(approveQueueItemDetailed(tmpDir, PROJECT, line)).toMatchObject({ ok: true, data: { outcome: "promoted" } });
+    expect(findingsContent()).toContain("Enable production caching");
+    expect(findingsContent()).toContain("Do not enable production caching");
+  });
+
+  it("keeps the only copy in review when fuzzy dedup skips the write", () => {
+    const line = "- [2026-03-01] Enable production caching after approval <!-- fid:aaaa1111 -->";
+    writeQueue([line]);
+    writeFindings(["- Enable production caching <!-- fid:bbbb2222 -->"]);
+    expect(approveQueueItemDetailed(tmpDir, PROJECT, line).ok).toBe(false);
+    expect(readQueueFile()).toContain(line);
+  });
+
+  it("does not count an inactive archived copy as a replacement", () => {
+    writeQueue([QUEUED]);
+    writeTopicDoc("deploys", ['- Deploys need the VPN <!-- fid:bbbb2222 --> <!-- phren:status "retracted" -->']);
+    expect(approveQueueItemDetailed(tmpDir, PROJECT, QUEUED)).toMatchObject({ ok: true, data: { outcome: "promoted" } });
+    expect(findingsContent()).toContain("Deploys need the VPN");
+  });
+
+  it("edits the identified archive record before approval", () => {
+    writeQueue([QUEUED]);
+    const archive = writeTopicDoc("deploys", ["- Deploys need the VPN <!-- fid:aaaa1111 -->"]);
+    expect(editQueueItem(tmpDir, PROJECT, QUEUED, "Deploys need approval").ok).toBe(true);
+    const updated = QUEUED.replace("the VPN", "approval");
+    expect(approveQueueItemDetailed(tmpDir, PROJECT, updated)).toMatchObject({ ok: true, data: { outcome: "already_archived" } });
+    expect(fs.readFileSync(archive, "utf8")).toContain("Deploys need approval <!-- fid:aaaa1111 -->");
+  });
+
+  it("detaches a queue-only revision from a missing finding", () => {
+    writeQueue([QUEUED]);
+    const revision = "Publish release notes before restarting workers";
+    expect(editQueueItem(tmpDir, PROJECT, QUEUED, revision).ok).toBe(true);
+    expect(readQueueFile()).not.toContain("fid:aaaa1111");
+    writeFindings(["- Deploys need the VPN <!-- fid:aaaa1111 -->"]);
+    expect(approveQueueItem(tmpDir, PROJECT, `- [2026-03-01] ${revision}`).ok).toBe(true);
+    expect(findingsContent()).toContain(revision);
+  });
+
+  it("rejects a dated finding from a CRLF queue by ID", () => {
+    writeQueue([QUEUED]);
+    fs.writeFileSync(path.join(projectDir, "review.md"), readQueueFile().replace(/\n/g, "\r\n"));
+    writeFindings(["- Deploys need the VPN <!-- fid:aaaa1111 -->"]);
+    expect(rejectQueueItemDetailed(tmpDir, PROJECT, QUEUED)).toMatchObject({ ok: true, data: { outcome: "removed" } });
+    expect(findingsContent()).not.toContain("fid:aaaa1111");
+  });
+
   it("approve saves a finding again that was pruned while it waited", () => {
     writeQueue([QUEUED]);
     writeFindings([]);

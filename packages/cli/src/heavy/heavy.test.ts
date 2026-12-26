@@ -137,6 +137,39 @@ it("phren heavy runs the command, returns its exit code and frees the slot", asy
   await expect(runHeavy(["--slots", "0", "--", "true"])).rejects.toThrow("--slots");
 });
 
+it("a zero budget immediately declines a local job without blaming --slots", async () => {
+  temp = makeTempDir("heavy-disabled-");
+  vi.stubEnv("PHREN_SLOTS_DIR", temp.path);
+  vi.stubEnv("PHREN_HEAVY_SLOTS", undefined);
+  vi.stubEnv("XDG_CONFIG_HOME", temp.path);
+  fs.mkdirSync(path.join(temp.path, "phren"));
+  fs.writeFileSync(path.join(temp.path, "phren", "budget.yaml"), "heavySlots: 0\n");
+  const said = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  try {
+    expect(await runHeavy(["--timeout", "1", "--", process.execPath, "-e", ""])).toBe(75);
+    const output = said.mock.calls.flat().join("");
+    expect(output).toMatch(/this computer takes no heavy jobs/i);
+    expect(output).not.toMatch(/--slots|queued/);
+    expect(poolStatus("heavy", temp.path)).toEqual([]);
+  } finally { said.mockRestore(); }
+}, 10_000);
+
+it("rechecks the 64-slot limit when a waiting job reloads its budget", async () => {
+  temp = makeTempDir("heavy-limit-");
+  vi.stubEnv("PHREN_SLOTS_DIR", temp.path);
+  vi.stubEnv("PHREN_HEAVY_SLOTS", "1");
+  const first = await acquire({ pool: "heavy", slots: 1, priority: PRIORITIES.normal, label: "first", budget,
+    pressure: async () => calm, report: () => {}, root: temp.path, timeoutMs: 1000 });
+  const said = vi.spyOn(process.stderr, "write").mockImplementation(message => {
+    if (String(message).includes("all 1 slot busy")) vi.stubEnv("PHREN_HEAVY_SLOTS", "65");
+    return true;
+  });
+  try {
+    await expect(runHeavy(["--timeout", "0.2", "--", process.execPath, "-e", ""])).rejects.toThrow(/64/);
+    expect(poolStatus("heavy", temp.path).map(t => t.label)).toEqual(["first"]);
+  } finally { first.release(); said.mockRestore(); }
+}, 20_000);
+
 it("a waiting phren heavy starts once budget.yaml allows it", async () => {
   temp = makeTempDir("heavy-reread-");
   vi.stubEnv("PHREN_SLOTS_DIR", path.join(temp.path, "slots"));

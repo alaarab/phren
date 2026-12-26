@@ -49,6 +49,22 @@ afterEach(() => {
 // ── handleGovernMemories ─────────────────────────────────────────────────────
 
 describe("handleGovernMemories", () => {
+  it("keeps the queued finding ID when a stale finding is replaced", async () => {
+    const root = makePhren();
+    grantAdmin(root);
+    const text = "Deployments require the database migrations to finish first";
+    const file = path.join(root, "proj", "FINDINGS.md");
+    makeProject(root, "proj", { "FINDINGS.md": `## 2020-01-01\n- ${text} <!-- fid:aaaa1111 -->\n` });
+    const { handleGovernMemories } = await importGovern(root);
+    await handleGovernMemories("proj", true);
+    const line = fs.readFileSync(path.join(root, "proj", "review.md"), "utf8").split("\n").find(l => l.includes(text))!;
+    expect(line).toContain("fid:aaaa1111");
+    writeFile(file, `- ${text} <!-- fid:bbbb2222 -->\n`);
+    const { rejectQueueItem } = await import("./data/access.js");
+    expect(rejectQueueItem(root, "proj", line).ok).toBe(true);
+    expect(fs.readFileSync(file, "utf8")).toContain("fid:bbbb2222");
+  });
+
   it("returns zero counts when no projects exist", async () => {
     const phren = makePhren();
     grantAdmin(phren);
@@ -203,6 +219,27 @@ function snapshotStore(root: string): Record<string, string> {
 }
 
 describe("maintenance of attached stores", () => {
+  it.each(["managed-git", "pull-only"])("manual pruning respects the owning store (%s)", async sync => {
+    const { primary, attached, entry, registry } = makeStorePair();
+    const date = new Date(Date.now() - 60 * 86_400_000).toISOString().slice(0, 10);
+    const content = `## ${date}\n- Keep the deployment checklist\n`;
+    makeProject(attached, "proj", { "FINDINGS.md": content });
+    writeFile(registry, JSON.stringify({ version: 1, stores: [{ ...entry, sync }] }));
+    writeFile(path.join(primary, ".config", "retention-policy.json"), JSON.stringify({ retentionDays: 30 }));
+    writeFile(path.join(attached, ".config", "retention-policy.json"), JSON.stringify({ retentionDays: sync === "pull-only" ? 30 : 3650 }));
+    const before = snapshotStore(attached);
+    const { handlePruneMemories } = await importGovern(primary);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await handlePruneMemories(["proj"]);
+    if (sync === "pull-only") {
+      expect(log).toHaveBeenCalledWith('Store "team" is read-only.');
+      expect(snapshotStore(attached)).toEqual(before);
+    } else {
+      expect(log).toHaveBeenCalledWith(expect.stringContaining("Pruned 0"));
+      expect(fs.readFileSync(path.join(attached, "proj", "FINDINGS.md"), "utf8")).toBe(content);
+    }
+  });
+
   it("governs both stores with their own retention policy and review queue", async () => {
     const { primary, attached } = makeStorePair();
     const date = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10);

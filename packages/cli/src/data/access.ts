@@ -45,6 +45,7 @@ import {
   parseAllContradictions,
   stripComments,
   normalizeFindingText,
+  sameFindingText,
   singleLineFinding,
   withoutTypeTag,
 } from "../content/metadata.js";
@@ -639,6 +640,7 @@ interface ParsedQueueLine {
 }
 
 function parseQueueLine(line: string): ParsedQueueLine {
+  line = line.replace(/\r$/, "");
   const parsed = line.match(/^- \[(\d{4}-\d{2}-\d{2})\]\s*(.+)$/);
   const rawText = parsed ? parsed[2] : line.replace(/^-\s+/, "").trim();
   const confidence = rawText.match(/\[confidence\s+([01](?:\.\d+)?)\]/i);
@@ -763,8 +765,7 @@ function queuedFinding(phrenPath: string, project: string, { fid, text, expiryLa
     return phrenErr("Several findings match. Check the findings before retrying.", PhrenError.AMBIGUOUS_MATCH);
   }
   const expected = normalizeFindingText(text);
-  const actual = normalizeFindingText(located.finding.text);
-  if (actual === expected || withoutTypeTag(actual) === expected) return phrenOk(located.finding);
+  if (sameFindingText(located.finding.text, text)) return phrenOk(located.finding);
 
   // Expiry labels count toward the queue's length limit. Reproduce the cut
   // instead of treating any literal ellipsis as permission to match a prefix.
@@ -787,18 +788,9 @@ function dequeueLine(phrenPath: string, project: string, lineText: string): Phre
 }
 
 /** Does this text already exist as a live (non-archived) bullet in FINDINGS.md? */
-function existsAsLiveFinding(phrenPath: string, project: string, text: string): boolean {
-  const dir = safeProjectPath(phrenPath, project);
-  if (!dir) return false;
-  const findingsPath = path.join(dir, FINDINGS_FILENAME);
-  if (!fs.existsSync(findingsPath)) return false;
-
-  const lines = fs.readFileSync(findingsPath, "utf8").split("\n");
-  const active = collectFindingBulletLines(lines).filter(({ archived }) => !archived);
-  const match = findMatchingFindingBullet(active, normalizeFindingText(text), text);
-  // "ambiguous" means several bullets matched — it is still present, just not uniquely
-  // addressable, so approve must not write yet another copy.
-  return match.kind === "found" || match.kind === "ambiguous";
+export function existsAsLiveFinding(phrenPath: string, project: string, text: string): boolean {
+  const findings = readFindings(phrenPath, project);
+  return findings.ok && findings.data.some(item => item.status === "active" && sameFindingText(item.text, text));
 }
 
 interface ArchivedReferenceMatch {
@@ -817,16 +809,14 @@ interface ArchivedReferenceMatch {
  * the review queue lines that point at them. Those queue items are the reason
  * approve and reject used to be no-ops, so both verbs have to look here.
  */
-function findArchivedReferenceMatches(phrenPath: string, project: string, text: string, exactOnly = false): ArchivedReferenceMatch[] {
-  const needle = normalizeFindingText(text);
-  if (!needle) return [];
-
+function findArchivedReferenceMatches(phrenPath: string, project: string, text: string, action: "approve" | "reject"): ArchivedReferenceMatch[] {
   const candidates: ArchivedReferenceMatch[] = [];
   for (const finding of iterateProjectFindings(phrenPath, project)) {
+    if (action === "approve" && (finding.archived || finding.status !== "active")) continue;
     if (finding.tier !== "active") candidates.push({ file: finding.file, autoArchived: true, lineIndex: finding.lineIndex, line: finding.line });
   }
   // Hand-written docs elsewhere under reference/ are matched only so reject can refuse them.
-  const referenceDir = storeAwareProjectPath(phrenPath, project, "reference");
+  const referenceDir = action === "reject" && storeAwareProjectPath(phrenPath, project, "reference");
   if (referenceDir) {
     const topicsDir = path.join(referenceDir, "topics") + path.sep;
     for (const filePath of walkDirectory(referenceDir)) {
@@ -837,15 +827,7 @@ function findArchivedReferenceMatches(phrenPath: string, project: string, text: 
     }
   }
 
-  const exact: ArchivedReferenceMatch[] = [];
-  const partial: ArchivedReferenceMatch[] = [];
-  for (const candidate of candidates) {
-    const normalized = normalizeFindingText(candidate.line);
-    if (!normalized) continue;
-    if (normalized === needle || (exactOnly && withoutTypeTag(normalized) === withoutTypeTag(needle))) exact.push(candidate);
-    else if (normalized.includes(needle)) partial.push(candidate);
-  }
-  return exact.length > 0 || exactOnly ? exact : partial;
+  return candidates.filter(candidate => sameFindingText(candidate.line, text));
 }
 
 /** Bullet content of archived matches, ignoring metadata — used to detect true ambiguity. */
@@ -931,11 +913,11 @@ export function approveQueueItemDetailed(
   if (edited) {
     return finish("already_present", `Approved queue item in ${project} (finding ${parsed.fid} was edited since; kept as it is now)`);
   }
-  if (current ? current.tier === "active" : existsAsLiveFinding(phrenPath, project, text)) {
+  if (existsAsLiveFinding(phrenPath, project, text)) {
     return finish("already_present", `Approved queue item in ${project} (already in ${FINDINGS_FILENAME}; kept as-is)`);
   }
 
-  const archived = current ? [current] : findArchivedReferenceMatches(phrenPath, project, text);
+  const archived = findArchivedReferenceMatches(phrenPath, project, text, "approve");
   if (archived.length > 0) {
     return finish(
       "already_archived",
@@ -971,9 +953,10 @@ export function approveQueueItemDetailed(
   });
   if (!added.ok) return forwardErr(added);
 
-  // A fuzzy-dedup skip means an equivalent finding already exists — the item is
-  // effectively already present, not newly promoted.
   if (added.data.status === "skipped") {
+    if (!existsAsLiveFinding(phrenPath, project, text)) {
+      return phrenErr("A similar finding exists. The entry is still in review.", PhrenError.VALIDATION_ERROR);
+    }
     return finish("already_present", `Approved queue item in ${project} (equivalent finding already in ${FINDINGS_FILENAME}; not duplicated)`);
   }
   return finish("promoted", `Approved and promoted queue item to ${FINDINGS_FILENAME} in ${project}`);
@@ -1044,7 +1027,7 @@ export function rejectQueueItemDetailed(
     return forwardErr(removed);
   }
 
-  const matches = findArchivedReferenceMatches(phrenPath, project, text, true);
+  const matches = findArchivedReferenceMatches(phrenPath, project, text, "reject");
   if (matches.length === 0) {
     return finish(
       "discarded",
@@ -1101,26 +1084,26 @@ export function dequeueQueueItem(phrenPath: string, project: string, lineText: s
   return phrenOk(`Removed queue item from ${project} (content left untouched)`);
 }
 
-/** Edit a queue item's text in review.md and the corresponding finding in FINDINGS.md. */
+/** Keep the ID only when the same edit reached the finding, including a moved one. */
 export function editQueueItem(phrenPath: string, project: string, lineText: string, newText: string): PhrenResult<string> {
   const trimmed = newText.replace(/[\r\n]+/g, " ").trim();
   if (!trimmed) return phrenErr("New text cannot be empty.", PhrenError.EMPTY_INPUT);
 
-  const lockResult = withQueueLineOp(phrenPath, project, lineText, (lines, idx, file) => {
+  return withQueueLineOp(phrenPath, project, lineText, (lines, idx, file) => {
     const parsed = parseQueueLine(lines[idx]);
-    const { date, fid } = parsed;
+    const { date } = parsed;
+    const match = queuedFinding(phrenPath, project, parsed);
+    const finding = match.ok ? match.data : undefined;
+    const edited = finding && (parsed.fid || finding.tier === "active")
+      ? rewriteFindingLine(phrenPath, project, finding, (line) => editedFindingLine(line, trimmed))
+      : undefined;
+    const fid = edited?.ok ? parsed.fid : undefined;
     lines[idx] = `- ${date ? `[${date}] ` : ""}${trimmed}${fid ? ` <!-- fid:${fid} -->` : ""}`;
     writeQueueLines(file, lines);
-    return phrenOk(parsed);
+    if (edited?.ok) return phrenOk(`Updated queue item in ${project}`);
+    const reason = !match.ok ? match.error : edited?.error ?? "No live finding matched.";
+    return phrenOk(`Updated only the queue item in ${project}. ${reason}`);
   });
-  if (!lockResult.ok) return forwardErr(lockResult);
-
-  const match = queuedFinding(phrenPath, project, lockResult.data);
-  if (!match.ok) return phrenOk(`Updated only the queue item in ${project}. ${match.error}`);
-  if (match.data?.tier !== "active") return phrenOk(`Updated only the queue item in ${project}. No live finding matched.`);
-  const edited = rewriteFindingLine(phrenPath, project, match.data, (line) => editedFindingLine(line, trimmed));
-  if (!edited.ok) return phrenOk(`Updated only the queue item in ${project}. ${edited.error}`);
-  return phrenOk(`Updated queue item in ${project}`);
 }
 
 export function readReviewQueueAcrossProjects(phrenPath: string, profile?: string): PhrenResult<ProjectQueueItem[]> {

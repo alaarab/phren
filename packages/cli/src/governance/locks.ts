@@ -86,6 +86,8 @@ function releaseFileLock(lockPath: string): void {
   }
 }
 
+const INCOMPLETE_LOCK_MS = 30_000;
+
 /** A non-blocking lock for background work. Uses the same files as withFileLock. */
 export function tryFileLock(filePath: string): (() => void) | null {
   const lockPath = filePath + ".lock";
@@ -119,13 +121,14 @@ export function tryFileLock(filePath: string): (() => void) | null {
       try {
         const contents = fs.readFileSync(lockPath, "utf8");
         const pid = Number.parseInt(contents.split("\n")[0], 10);
+        if (!(pid > 0 && /^\d+\n\d+/.test(contents)) && Date.now() - fs.statSync(lockPath).mtimeMs < INCOMPLETE_LOCK_MS) {
+          return null;
+        }
         if (pid > 0) {
           try { process.kill(pid, 0); return null; }
           catch (error: unknown) {
             if ((error as NodeJS.ErrnoException).code !== "ESRCH") return null;
           }
-        } else if (Date.now() - fs.statSync(lockPath).mtimeMs < 30_000) {
-          return null;
         }
         if (fs.readFileSync(lockPath, "utf8") === contents) fs.unlinkSync(lockPath);
       } catch { return null; }

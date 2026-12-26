@@ -51,7 +51,7 @@ import { readLastLines } from "../shared/tail-lines.js";
 import { resolveManagementCapabilities } from "../init/management-preset.js";
 import { aheadBehind, logSyncOutcome } from "../sync/outcome.js";
 import { storeAutoCommitBlocker } from "../sync/git-state.js";
-import { STAGED_DIFF } from "../sync/store-merge.js";
+import { stageStoreWrites, STAGED_DIFF } from "../sync/store-merge.js";
 import { storeCommitMessage } from "../machine-identity.js";
 import { hasUnmanagedJob } from "./claude-hook-payload.js";
 
@@ -433,21 +433,14 @@ export async function handleHookStop() {
     return;
   }
 
-  // Stage all changes first, then unstage any sensitive files that slipped
-  // through. Using pathspec exclusions with `git add -A` can fail when
-  // excluded paths are also gitignored (git treats the pathspec as an error).
   // Staging during an unfinished merge would mark its conflicts resolved and
   // this commit would conclude it, markers and all.
   const busy = await storeAutoCommitBlocker(phrenPath);
-  let add = busy ? { ok: false, error: busy } : await runBestEffortGit(["add", "--sparse", "-A"], phrenPath);
+  let add = busy ? { ok: false, error: busy } : await stageStoreWrites(phrenPath, async (cwd, args) => {
+    const result = await runBestEffortGit(args, cwd);
+    return { ...result, output: result.output ?? "" };
+  });
   if (add.ok) {
-    // Belt-and-suspenders: unstage sensitive files that .gitignore should
-    // already block. Failures here are non-fatal (files may not exist).
-    // .config/auth-profiles.json is the legacy path for auth/profiles.ts's
-    // credential store (API keys, OpenAI Codex OAuth tokens) — it now lives
-    // in .runtime/ (never staged by `-A`, since that directory is
-    // gitignored), but this still protects a store from before that move.
-    await runBestEffortGit(["reset", "HEAD", "--", ".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"], phrenPath);
     const markers = await storeAutoCommitBlocker(phrenPath, () => runBestEffortGit(STAGED_DIFF, phrenPath));
     if (markers) add = { ok: false, error: markers };
   }

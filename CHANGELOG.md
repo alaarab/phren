@@ -21,6 +21,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - A note that says the opposite of a saved finding is saved when you promote it. A note is only marked promoted when its words are saved.
 - Changing two access settings at the same moment keeps both changes.
 - A job waiting in `phren heavy` or `phren fanout run` follows a changed `budget.yaml` at its next check. It kept the limits it started waiting with.
+- Finishing an old merge in a team store never commits other files that were staged there.
+- Pruning a team project follows that store's retention time, and the profile this computer uses.
+- Lock files that phren left behind after a crash are cleaned up and never synced to other computers.
 
 ## [0.4.12] - 2026-12-25
 

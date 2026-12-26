@@ -4,6 +4,7 @@ import * as path from "path";
 import { spawn } from "child_process";
 import { makeTempDir, initTestPhrenRoot } from "../test-helpers.js";
 import { parseFindingsContent } from "../data/access.js";
+import { getMachineName } from "../machine-identity.js";
 import {
   consolidateProjectFindings,
   getRetentionPolicy,
@@ -44,6 +45,34 @@ afterEach(() => {
 // ── Retention Policy ───────────────────────────────────────────────────────
 
 describe("retention safeguards", () => {
+  function profileProject(retention: string) {
+    const date = new Date(Date.now() - 60 * 86_400_000).toISOString().slice(0, 10);
+    const file = path.join(phrenPath, "demo", "FINDINGS.md");
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, `## ${date}\n- Keep the deployment checklist\n`);
+    writeGovJson(phrenPath, "retention-policy.json", { retentionDays: 30 });
+    fs.mkdirSync(path.join(phrenPath, "profiles"));
+    fs.writeFileSync(path.join(phrenPath, "profiles", "a.yaml"), "projects: [demo]\ndefaults:\n  retentionPolicy:\n    retentionDays: 30\n");
+    fs.writeFileSync(path.join(phrenPath, "profiles", "work.yaml"),
+      `projects: [demo]\ndefaults:\n  retentionPolicy:\n    retentionDays: ${retention}\n`);
+    fs.writeFileSync(path.join(phrenPath, "machines.yaml"), JSON.stringify({ [getMachineName()]: "work" }));
+    return file;
+  }
+
+  it("uses this computer's mapped profile for policy reads and pruning", () => {
+    const file = profileProject("3650");
+    expect(getRetentionPolicy(phrenPath, "demo").retentionDays).toBe(3650);
+    expect(pruneDeadMemories(phrenPath, "demo")).toMatchObject({ ok: true, data: { pruned: 0 } });
+    expect(fs.readFileSync(file, "utf8")).toContain("deployment checklist");
+  });
+
+  it.each(['"3650"', "null", ".nan", "["])("refuses to prune with invalid profile retention %s", value => {
+    const file = profileProject(value);
+    const before = fs.readFileSync(file, "utf8");
+    expect(pruneDeadMemories(phrenPath, "demo")).toMatchObject({ ok: false, error: expect.stringMatching(/profile/i) });
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+  });
+
   it("requires an explicit repair and keeps unrelated settings on disk", () => {
     writeGovJson(phrenPath, "retention-policy.json", { ttlDays: 90, retentionDays: -1 });
     const file = path.join(phrenPath, ".config", "retention-policy.json");

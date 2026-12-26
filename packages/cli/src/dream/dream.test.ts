@@ -5,7 +5,7 @@ import { readFindings } from "../data/access.js";
 import { tryFileLock } from "../governance/locks.js";
 import { readProjectTopics } from "../project-topics.js";
 import { grantAdmin, makeTempDir } from "../test-helpers.js";
-import { applyChangeset, applyDreamProposals } from "./apply.js";
+import { applyChangeset, applyDreamProposals, findingVersions } from "./apply.js";
 import { budgetTranscripts, collect, type DreamInputs, type DreamTranscript, type DreamTranscriptRoot } from "./collect.js";
 import { buildDreamPrompt } from "./prompt.js";
 import { dreamProposalStats, pendingDreamProposals } from "./records.js";
@@ -190,6 +190,21 @@ describe("applyChangeset (apply mode)", () => {
     expect(activeTexts().some(t => t.includes("Deploys need the VPN"))).toBe(true);
   });
 
+  it("supersedes only the selected ID when a shared prefix survives a concurrent edit", async () => {
+    const prefix = "The deployment pipeline requires a manual approval before publishing to ";
+    const write = (suffix: string) => fs.writeFileSync(findingsFile(),
+      `## 2026-11-01\n- ${prefix}${suffix} <!-- fid:aaaa1111 -->\n- ${prefix}production <!-- fid:bbbb2222 -->\n`);
+    write("test");
+    const expectedFindings = findingVersions(store, PROJECT);
+    write("staging");
+    const [outcome] = await applyChangeset(store, changeset([
+      { op: "supersede", findingId: "bbbb2222", newText: "Releases go through the new build service", evidence: EVIDENCE },
+    ]), { mode: "apply", injectBudgetKB: 8, expectedFindings });
+    expect(outcome.status).toBe("applied");
+    expect(finding("aaaa1111")).toMatchObject({ text: prefix + "staging", status: "active" });
+    expect(finding("bbbb2222")?.status).toBe("superseded");
+  });
+
   it("supersede adds the new text and marks the old finding superseded", async () => {
     const [outcome] = await apply([{ op: "supersede", findingId: "aaaa1111", newText: "Builds use pnpm since the monorepo move", evidence: EVIDENCE }]);
     expect(outcome.status).toBe("applied");
@@ -258,6 +273,14 @@ describe("applyChangeset (apply mode)", () => {
     expect(outcome.status).toBe("failed");
     expect(fs.readFileSync(truthsFile(), "utf8")).toBe(content);
     expect(fs.readFileSync(findingsFile(), "utf8")).toBe(before);
+  });
+
+  it("retains an environment-specific truth when only another environment matches", async () => {
+    fs.appendFileSync(truthsFile(), "- [prod] Enable audit logging\n");
+    fs.appendFileSync(findingsFile(), "- [test] Enable audit logging <!-- fid:eeee5555 -->\n");
+    const [outcome] = await apply([{ op: "demote_truth", truth: "[prod] Enable audit logging", reason: "rarely relevant" }]);
+    expect(outcome.status).toBe("failed");
+    expect(fs.readFileSync(truthsFile(), "utf8")).toContain("[prod] Enable audit logging");
   });
 
   it("demote_truth keeps the truth when a finding only resembles it", async () => {
