@@ -1,5 +1,31 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+// Settings, drafts and open tabs live in localStorage, which belongs to one
+// port. When the app had to start at another one, put the shell's copy in before
+// any page script runs; keep that copy current while the page is open.
+try {
+  const entries = () => Object.fromEntries(Object.keys(localStorage).map((key) => [key, localStorage.getItem(key) ?? ""]));
+  // Once per window: after a reload this page's own storage is the newest, even if no copy of it could be written.
+  const copied = sessionStorage.getItem("phren.page-state") ? null : ipcRenderer.sendSync("phren:page-state");
+  sessionStorage.setItem("phren.page-state", "1");
+  if (copied) {
+    localStorage.clear();
+    for (const [key, value] of Object.entries(copied)) localStorage.setItem(key, value);
+  }
+  let saved = "";
+  const save = () => {
+    const now = entries(), text = JSON.stringify(now);
+    if (text === saved) return;
+    saved = text;
+    ipcRenderer.send("phren:save-page-state", now);
+  };
+  save();
+  setInterval(save, 2000);
+  document.addEventListener("visibilitychange", save);
+  // The window may be closing: wait until the shell has it.
+  window.addEventListener("pagehide", () => ipcRenderer.sendSync("phren:save-page-state", entries()));
+} catch { /* no storage on this page (an error page) */ }
+
 // Tell the shell the theme's background each time the UI applies one (it sets
 // the colours on <html>): the window is first shown in it, and the next launch
 // starts with it, so a window never opens in another theme's colours.
