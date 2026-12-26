@@ -22,11 +22,17 @@ const MAX_SAVED = 256;
 const savedSchema = z.object({ version: z.literal(1), identity: z.string().max(100), complete: z.number().int().positive(), lines: z.number().int().positive(),
   seal: z.string().length(64), checkpoints: z.array(z.tuple([z.number().int().min(0), z.number().int().min(0)])).min(1).max(20_000) });
 const savedFolder = () => path.join(bridgeRoot(), "transcript-positions");
-const savedPath = (file: string) => path.join(savedFolder(), createHash("sha256").update(file).digest("hex") + ".json");
+const cursorFolder = () => path.join(bridgeRoot(), "transcript-cursors");
+const cacheName = (file: string) => createHash("sha256").update(file).digest("hex") + ".json";
+const savedPath = (file: string) => path.join(savedFolder(), cacheName(file));
+const cursorPath = (file: string) => path.join(cursorFolder(), cacheName(file));
+const cursorSchema = savedSchema.pick({ identity: true, complete: true, lines: true, seal: true }).extend({
+  replacedLines: z.number().int().nonnegative(), firstLive: z.number().int().positive(),
+});
 
 /** Only the newest MAX_SAVED stay; a conversation dropped here is counted again when it is next opened. */
-async function pruneSaved(): Promise<void> {
-  const folder = savedFolder(), names = (await readdir(folder)).filter(name => name.endsWith(".json"));
+async function pruneSaved(folder: string): Promise<void> {
+  const names = (await readdir(folder)).filter(name => name.endsWith(".json"));
   if (names.length <= MAX_SAVED) return;
   const files = await Promise.all(names.map(async name => ({ name, at: (await stat(path.join(folder, name)).catch(() => undefined))?.mtimeMs ?? 0 })));
   for (const { name } of files.sort((a, b) => b.at - a.at).slice(MAX_SAVED)) await rm(path.join(folder, name), { force: true });
@@ -40,7 +46,9 @@ class TranscriptIndex {
   lines = 0;
   // A line-only resume in a previous revision's range is ambiguous.
   replacedLines = 0;
-  liveLines = 0;
+  private liveLines = 0;
+  private firstLive = 0;
+  private cursorChecked = false;
   private completeSeal = "";
   private scannedSeal = "";
   private identity = "";
@@ -78,7 +86,7 @@ class TranscriptIndex {
           (this.complete > 0 && this.completeSeal !== await this.seal(handle, this.complete))
           || (this.scanned > this.complete && this.scannedSeal !== await this.seal(handle, this.scanned))))) {
       this.replacedLines = Math.max(this.replacedLines, this.lines);
-      this.liveLines = 0;
+      this.firstLive = this.liveLines = 0;
       this.completeSeal = this.scannedSeal = "";
       this.identity = identity; this.revision = randomUUID(); this.saved = 0; this.scanned = 0; this.complete = 0; this.lines = 0;
       this.checkpoints = [{ line: 0, offset: 0 }];
@@ -114,7 +122,7 @@ class TranscriptIndex {
     const value = { version: 1, identity: this.identity, complete: this.complete, lines: this.lines, seal: this.completeSeal,
       checkpoints: this.checkpoints.map(({ line, offset }) => [line, offset]) };
     // The page does not wait for the disk.
-    void atomicInPrivateDir(savedPath(this.file), value).then(pruneSaved).catch(() => {});
+    void atomicInPrivateDir(savedPath(this.file), value).then(() => pruneSaved(savedFolder())).catch(() => {});
   }
 
   /** Takes up the positions an earlier Hook saved, when they are this file's:
@@ -129,6 +137,40 @@ class TranscriptIndex {
     this.liveLines = this.lines;
     this.scanned = this.complete = this.saved = saved.complete;
     this.checkpoints = saved.checkpoints.map(([line, offset]) => ({ line, offset }));
+  }
+
+  // Even a small conversation needs a durable boundary for phones that
+  // send only a line number. Check it before another reader can advance it.
+  async restoreCursor(handle: FileHandle): Promise<void> {
+    if (this.cursorChecked) return;
+    this.cursorChecked = true;
+    const saved = cursorSchema.parse(JSON.parse(await readFile(cursorPath(this.file), "utf8")));
+    this.replacedLines = Math.max(this.replacedLines, saved.replacedLines);
+    if (saved.identity === this.identity && saved.complete <= this.complete && saved.lines <= this.lines
+        && await this.seal(handle, saved.complete) === saved.seal) {
+      this.firstLive = saved.firstLive;
+      this.liveLines = Math.max(this.liveLines, saved.lines);
+    } else {
+      this.replacedLines = Math.max(this.replacedLines, saved.lines);
+    }
+  }
+
+  canResume(lines: number): boolean {
+    return this.firstLive <= lines && lines <= this.liveLines;
+  }
+
+  async recordCursor(lines: number): Promise<void> {
+    if (lines <= this.liveLines && this.firstLive) return;
+    const first = this.firstLive === 0;
+    // A cold opening alone cannot certify cursors earlier than the one
+    // just issued. A verified sparse index already covers its saved prefix.
+    if (first) this.firstLive = this.liveLines ? 1 : lines;
+    this.liveLines = Math.max(this.liveLines, lines);
+    await atomicInPrivateDir(cursorPath(this.file), {
+      identity: this.identity, complete: this.complete, lines: this.liveLines,
+      seal: this.completeSeal, replacedLines: this.replacedLines, firstLive: this.firstLive,
+    });
+    if (first) await pruneSaved(cursorFolder());
   }
 
   private async position(handle: FileHandle, line: number, signal?: AbortSignal): Promise<number> {

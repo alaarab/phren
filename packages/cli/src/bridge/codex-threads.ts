@@ -13,15 +13,20 @@ const BATCH_BYTES = 524_288;
 const OUTPUT_TAIL = 4_000;
 const STALLED_AFTER_MS = 10 * 60 * 1_000;
 
-interface Emitted { version?: 2; upgrading?: boolean; forwardDone?: boolean; updateTarget?: number; updateAt?: number; updateOrdinal?: number; updateItem?: string; deferred?: Record<string, string>; lastOrdinal: number; maxUpdated: number; count: number; turnSignature?: string; bytes?: number; bytesFor?: string; scanOrdinal?: number; scanItem?: string; done: Record<string, "call" | "queued" | "done"> }
+interface Emitted { version?: 2; upgrading?: boolean; forwardDone?: boolean; updateTarget?: number; updateAt?: number; updateOrdinal?: number; updateItem?: string; deferred?: Record<string, string>; lastOrdinal: number; maxUpdated: number; count: number; turnSignature?: string; bytes?: number; bytesFor?: string; projection?: string; scanOrdinal?: number; scanItem?: string; done: Record<string, "call" | "queued" | "done"> }
 
 /** Which state `bytes` was counted for: an older Hook keeps the field but does not count, so its state's never matches. */
 const progressMark = (state: Emitted) => JSON.stringify([state.scanOrdinal, state.scanItem, state.maxUpdated, state.updateAt, state.updateOrdinal, state.updateItem, Object.keys(state.done).length]);
 
+function checkpointBytes(state: Emitted): number | undefined {
+  return state.version === 2 && typeof state.bytes === "number" && Number.isSafeInteger(state.bytes)
+    && state.bytes > 0 && state.bytesFor === progressMark(state) ? state.bytes : undefined;
+}
+
 export function materializedRoot(): string { return path.join(bridgeRoot(), "codex-threads"); }
 export function materializedPath(session: string): string { return path.join(materializedRoot(), `${session}.jsonl`); }
 
-type Db = { prepare(sql: string): { iterate?(...args: unknown[]): Iterable<unknown>; all(...args: unknown[]): unknown[]; get(...args: unknown[]): unknown }; close(): void };
+type Db = { exec(sql: string): void; prepare(sql: string): { iterate?(...args: unknown[]): Iterable<unknown>; all(...args: unknown[]): unknown[]; get(...args: unknown[]): unknown }; close(): void };
 const historyFile = (): string => path.join(codexHome(), "thread_history_1.sqlite");
 
 async function openReadOnly(file: string): Promise<Db | undefined> {
@@ -138,9 +143,9 @@ const projections = new Map<string, CachedProjection>();
 
 // Include WAL writes and file replacement. A connection's PRAGMA data_version
 // cannot be compared with the next stream tick's newly opened connection.
-function stamp(file: string): string {
+function stamp(file: string, acrossRename = false): string {
   const info = statSync(file, { bigint: true, throwIfNoEntry: false });
-  return info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":") : "-";
+  return info ? [info.dev, info.ino, info.size, info.mtimeNs, acrossRename ? "" : info.ctimeNs].join(":") : "-";
 }
 
 function databaseStamp(): string {
@@ -255,16 +260,29 @@ export async function materializeCodexThread(session: string, deadline = Infinit
   return runMaterialization(session, deadline, maxItems);
 }
 
+// A shared search store may serve concurrent requests. Each projection
+// needs its own read transaction, including across awaited batch writes.
+const snapshots = new WeakSet<Db>();
+
 async function materializeThread(session: string, deadline: number, maxItems: number, connections: ReadOnlyConnections): Promise<string | undefined> {
   if (!sessionId.safeParse(session).success) return undefined;
   const file = materializedPath(session), stateFile = file + ".state.json";
+  let snapshot: Db | undefined, separate: Db | undefined;
   try {
     const database = databaseStamp();
     const cached = projections.get(file);
     const cursor = cached && cached.files === projectionStamp(file) ? cached.cursor : undefined;
     if (cursor && cached?.database === database) return file;
-    const history = await connections.get(historyFile());
-    if (!history) return undefined;
+    const shared = await connections.get(historyFile());
+    if (!shared) return undefined;
+    if (snapshots.has(shared)) {
+      separate = await openReadOnly(historyFile());
+      if (!separate) return undefined;
+    }
+    const history = separate ?? shared;
+    history.exec("BEGIN");
+    snapshot = history;
+    snapshots.add(history);
     const summary = summaryFor(history, session);
     if (!Number(summary.n)) return undefined;
     let turn: Json = {};
@@ -280,25 +298,30 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
     const liveSize = await stat(file).then(info => info.size, () => -1);
     // Never append to an uncheckpointed live file. Cold opens and upgrades
     // share a private, resumable build until the entire projection is ready.
-    const building = state.version !== 2 || liveSize < 0 || state.upgrading
-      || (!state.bytes && !state.count && state.scanOrdinal === undefined)
-      || (state.bytes !== undefined && state.bytesFor === progressMark(state) && liveSize < state.bytes);
-    const outputFile = building ? file + ".building" : file;
-    const progressFile = outputFile + ".state.json";
+    const liveBytes = checkpointBytes(state);
+    let building = liveBytes === undefined || liveSize < liveBytes || !!state.upgrading;
     if (building) {
       if (state.count && !state.upgrading) await atomic(stateFile, JSON.stringify({ ...state, upgrading: true }));
-      state = await readState(progressFile);
+      const temporary = file + ".building";
+      state = await readState(temporary + ".state.json");
+      const bytes = checkpointBytes(state);
+      const size = await stat(temporary).then(info => info.size, () => -1);
+      // A rename changes ctime. Check the file identity, size and mtime
+      // recorded before publication to finish a crash between the renames.
+      if (bytes !== undefined && size < 0 && state.forwardDone && state.updateTarget === undefined
+          && liveSize === bytes && state.projection === stamp(file, true)) {
+        await rename(temporary + ".state.json", stateFile);
+        building = false;
+      } else if (bytes === undefined || size < bytes) {
+        state = emptyState();
+        await rm(temporary + ".state.json", { force: true });
+        await rm(temporary, { force: true });
+      } else if (size > bytes) await truncate(temporary, bytes);
+    } else if (liveBytes !== undefined && liveSize > liveBytes) {
+      await truncate(file, liveBytes);
     }
-    // Discard an append whose checkpoint did not land. An older Hook may
-    // have preserved the byte count while moving its cursor beyond it.
-    const size = building ? await stat(outputFile).then(info => info.size, () => -1) : liveSize;
-    if (state.version !== 2 || (building && (state.bytes === undefined || size < state.bytes))) {
-      state = emptyState();
-      await rm(progressFile, { force: true });
-      await rm(outputFile, { force: true });
-    } else if (state.bytes !== undefined && state.bytesFor === progressMark(state) && size > state.bytes) {
-      await truncate(outputFile, state.bytes);
-    }
+    const outputFile = building ? file + ".building" : file;
+    const progressFile = outputFile + ".state.json";
     state.version = 2;
     const fresh = state.count === 0 && state.scanOrdinal === undefined && !state.bytes;
     if (Number(summary.last) > (state.scanOrdinal ?? -1)) state.forwardDone = false;
@@ -332,7 +355,7 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
       buffered = 0;
       lines.length = 0;
       // Keep the emission map out of the per-page write path.
-      if (written >= 8_388_608) await checkpoint();
+      if (written >= Math.max(8_388_608, state.bytes ?? 0)) await checkpoint();
     };
     if (fresh) {
       // The forward pass already visits all historical items. Only changes
@@ -406,7 +429,8 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
       if (buffered >= BATCH_BYTES) await flush();
     }
     // Freeze each update pass at its own high watermark. Ongoing writes start
-    // another pass afterward; they never rewind the historical forward cursor.
+    // another pass afterward. Only revisit items the forward pass already
+    // covered, so new messages cannot jump ahead of an unfinished scan.
     if (state.updateTarget === undefined && Number(summary.updated) > state.maxUpdated) state.updateTarget = Number(summary.updated);
     const updateLimit = maxItems === Infinity ? Infinity : Math.min(maxItems, processed + 32);
     while (state.updateTarget !== undefined && processed < updateLimit && Date.now() < deadline) {
@@ -438,8 +462,9 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
     }
     state.turnSignature = turnSignature;
     await flush();
-    await checkpoint();
     const complete = state.forwardDone && state.updateTarget === undefined;
+    if (building && complete) state.projection = stamp(outputFile, true);
+    await checkpoint();
     if (building) {
       if (!complete) return undefined;
       await rename(outputFile, file);
@@ -450,6 +475,10 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
     }
     return file;
   } catch { return undefined; }
+  finally {
+    if (snapshot) snapshots.delete(snapshot);
+    try { snapshot?.exec("ROLLBACK"); } finally { separate?.close(); }
+  }
 }
 
 /** The thread's items in order, with when each was created where the store records it (`created_at_ms`, absent
@@ -464,12 +493,13 @@ function itemRows(history: Db, session: string, columns: Set<string>, state: Emi
   const { key, fields } = itemProjection(columns);
   const query = history.prepare(updates
     ? `SELECT ${fields} FROM thread_items WHERE thread_id = ? AND updated_at_ordinal > ? AND updated_at_ordinal <= ?
+        AND (rollout_ordinal, ${key}) <= (?, ?)
         AND (updated_at_ordinal, rollout_ordinal, ${key}) > (?, ?, ?)
         ORDER BY updated_at_ordinal, rollout_ordinal, ${key} LIMIT 128`
     : `SELECT ${fields} FROM thread_items WHERE thread_id = ? AND (rollout_ordinal, ${key}) > (?, ?)
         ORDER BY rollout_ordinal, ${key} LIMIT 128`);
   const args = updates
-    ? [session, state.maxUpdated, state.updateTarget, state.updateAt ?? -1, state.updateOrdinal ?? -1, state.updateItem ?? ""]
+    ? [session, state.maxUpdated, state.updateTarget, state.scanOrdinal ?? -1, state.scanItem ?? "", state.updateAt ?? -1, state.updateOrdinal ?? -1, state.updateItem ?? ""]
     : [session, state.scanOrdinal ?? -1, state.scanItem ?? ""];
   // One large item can span a batch. Release the SQLite cursor before
   // awaiting disk writes. Older node:sqlite has only the row-limited all().

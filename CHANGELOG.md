@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A reconnecting phone or desktop gets each message once and in order, also after a conversation was rewritten or the Hook restarted.
 - Very long Codex conversations open without loading everything into memory, continue where they stopped after a Hook restart, and no longer show parts twice.
 - When an agent rewrites its transcript while the phone is away, the phone gets the new history instead of a mix of old and new. Transcript pages carry an optional `revision` for this; a client can send it back when it reconnects.
 - An idle conversation costs the Hook almost nothing to watch, and subagents in very long transcripts are found without reading them again.

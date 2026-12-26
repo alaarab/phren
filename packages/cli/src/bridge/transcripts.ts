@@ -529,6 +529,7 @@ export interface TranscriptPage { entries: Entry[]; totalLines: number; startLin
 export class TranscriptReader {
   private revision?: string;
   private nextLine = 0;
+  private pendingReset = false;
   private ambiguous = new Set<string>();
   private questionBoundary?: number;
   private resolvedQuestionIds = "";
@@ -566,13 +567,14 @@ export class TranscriptReader {
       this.resolvedQuestionIds = identities;
     }
     return withTranscriptIndex(this.file, async (handle, index) => {
+      if (before === undefined) await index.restoreCursor(handle).catch(() => {});
       const reset = this.revision !== index.revision;
       const end = Math.min(before ?? index.lines, index.lines);
       const resuming = before === undefined && afterLine !== undefined && this.revision === undefined;
       // A legacy cursor can belong to any revision the index has seen.
       // A revision-aware client can resume unambiguously even after a rewrite.
       const replace = resuming && (afterLine >= index.lines
-        || (revision === null && afterLine >= index.liveLines)
+        || (revision === null && !index.canResume(afterLine + 1))
         || (typeof revision === "string" ? revision !== index.revision : afterLine < index.replacedLines));
       const lower = this.imageLine ?? (replace ? 0
         : resuming ? Math.min(afterLine + 1, index.lines)
@@ -703,10 +705,17 @@ export class TranscriptReader {
       } else if (reset) this.ambiguous.clear();
       // Only a completed read (including the fallible identity scan) advances
       // the live cursor, so a retry rereads the same rows.
+      let replacePage = (resuming && !replace ? false : reset) || skippedLiveLines;
       if (before === undefined) {
         this.revision = index.revision;
         this.nextLine = held ?? index.lines;
-        index.liveLines = Math.max(index.liveLines, this.nextLine);
+        // Older apps keep their messages through an empty placeholder.
+        // Repeat the reset once there is a real backlog to replace them.
+        if (this.nextLine > 0) {
+          replacePage ||= this.pendingReset;
+          this.pendingReset = false;
+          await index.recordCursor(this.nextLine).catch(() => {});
+        } else if (replacePage) this.pendingReset = true;
       }
       // The phone resumes after `totalLines - 1`, so a live page does not
       // count a held row or what follows it: those are still owed. An older
@@ -715,7 +724,7 @@ export class TranscriptReader {
       // held and keep only the older page.
       return { entries: entries.reverse(), totalLines: held ?? index.lines, revision: index.revision,
         startLine: cursor, hasMore: cursor > 0,
-        reset: before !== undefined ? false : (resuming && !replace ? false : reset) || skippedLiveLines };
+        reset: before === undefined && replacePage };
     }, signal);
   }
 }

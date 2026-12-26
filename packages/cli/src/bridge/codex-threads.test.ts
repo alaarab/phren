@@ -84,6 +84,86 @@ describe.skipIf(!hasNodeSqlite)("Codex thread store", () => {
     } finally { await store.close(); }
   });
 
+  it("keeps new items behind the unscanned part of a paused projection", async () => {
+    db.exec("begin");
+    for (let i = 1; i <= 300; i++) insert(i, { type: "agentMessage", id: String(i), text: "Message " + i });
+    db.exec("commit");
+    await materializeCodexThread(thread, Infinity, 128);
+    insert(301, { type: "agentMessage", id: "301", text: "Message 301" });
+    const file = (await materializeCodexThread(thread))!;
+    const messages = (await readFile(file, "utf8")).match(/Message \d+/g);
+    expect(messages).toEqual(Array.from({ length: 301 }, (_, i) => "Message " + (i + 1)));
+  });
+
+  it("does not save a new streaming reply that starts during a batch write", async () => {
+    db.exec("PRAGMA journal_mode=WAL");
+    turn("completed", 2);
+    insert(1, { type: "agentMessage", id: "first", text: "x".repeat(530_000) });
+    insert(2, { type: "agentMessage", id: "second", text: "Complete" });
+    const probe = await open(path.join(root, "probe"), "w");
+    const handles = Object.getPrototypeOf(probe) as FileHandle;
+    await probe.close();
+    const append = handles.appendFile;
+    const writes = vi.spyOn(handles, "appendFile").mockImplementationOnce(async function (this: FileHandle, ...args: Parameters<FileHandle["appendFile"]>) {
+      await append.apply(this, args);
+      turn("inProgress");
+      insert(3, { type: "agentMessage", id: "stream", text: "Partial" });
+    });
+    try {
+      const file = (await materializeCodexThread(thread))!;
+      expect(writes).toHaveBeenCalled();
+      expect(await readFile(file, "utf8")).not.toContain("Partial");
+      await materializeCodexThread(thread);
+      expect(await readFile(file, "utf8")).not.toContain("Partial");
+      insert(3, { type: "agentMessage", id: "stream", text: "Final answer" }, 4);
+      turn("completed", 4);
+      await materializeCodexThread(thread);
+      expect((await readFile(file, "utf8")).match(/Final answer/g)).toHaveLength(1);
+    } finally { writes.mockRestore(); }
+  });
+
+  it.each(["missing", "stale"])("rebuilds after a crash with a %s checkpoint byte count", async mode => {
+    insert(1, { type: "agentMessage", id: "one", text: "First" });
+    const file = (await materializeCodexThread(thread))!;
+    const checkpoint = JSON.parse(await readFile(file + ".state.json", "utf8"));
+    if (mode === "missing") delete checkpoint.bytes;
+    else checkpoint.bytesFor = "old cursor";
+    insert(2, { type: "agentMessage", id: "two", text: "Second" });
+    await materializeCodexThread(thread);
+    const expected = await readFile(file, "utf8");
+    await writeFile(file + ".state.json", JSON.stringify(checkpoint));
+    expect(await materializeCodexThread(thread)).toBe(file);
+    expect(await readFile(file, "utf8")).toEqual(expected);
+  });
+
+  it("finishes the second rename without replaying a published cold projection", async () => {
+    insert(1, { type: "agentMessage", id: "saved", text: "Already projected" });
+    const file = (await materializeCodexThread(thread))!;
+    const checkpoint = file + ".state.json";
+    await rename(checkpoint, file + ".building.state.json");
+    const parses = vi.spyOn(JSON, "parse");
+    try {
+      expect(await materializeCodexThread(thread)).toBe(file);
+      expect(parses.mock.calls.some(([text]) => String(text).includes("Already projected"))).toBe(false);
+      expect(JSON.parse(await readFile(checkpoint, "utf8")).forwardDone).toBe(true);
+    } finally { parses.mockRestore(); }
+  });
+
+  it("keeps cumulative cold checkpoint bytes within three final maps", async () => {
+    db.exec("create index rollout on thread_items(thread_id, rollout_ordinal, item_id); begin");
+    const text = "x".repeat(32_768);
+    for (let i = 0; i < 1152; i++) insert(i, { type: "agentMessage", id: "message-" + i, text });
+    db.exec("commit");
+    const writes = vi.spyOn(await import("./protocol.js"), "atomic");
+    try {
+      const file = (await materializeCodexThread(thread))!;
+      const sizes = writes.mock.calls.filter(([name]) => name === file + ".building.state.json")
+        .map(([, value]) => Buffer.byteLength(String(value)));
+      expect(sizes.length).toBeGreaterThan(1);
+      expect(sizes.reduce((a, n) => a + n, 0)).toBeLessThanOrEqual(3 * sizes.at(-1)!);
+    } finally { writes.mockRestore(); }
+  }, 20_000);
+
   it("projects each cold item once in bounded writes and resumes a private build byte for byte", async () => {
     turn("completed", 400);
     db.exec("begin");
@@ -163,7 +243,7 @@ describe.skipIf(!hasNodeSqlite)("Codex thread store", () => {
     await writeFile(file, whole.slice(0, 40));
     await materializeCodexThread(thread);
     expect(await readFile(file, "utf8")).toBe(whole);
-    // A state an older Hook moved on without counting is taken as it is.
+    // A stale byte count from an older Hook must never cut valid history.
     await writeFile(stateFile, JSON.stringify({ ...JSON.parse(await readFile(stateFile, "utf8")), bytes: 10, bytesFor: "older" }));
     await materializeCodexThread(thread);
     expect(await readFile(file, "utf8")).toBe(whole);
