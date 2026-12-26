@@ -173,6 +173,70 @@ describe("one-tap actions", () => {
     expect(await stored()).toMatchObject([{ id: row.id, resolution: "done from the phone" }]);
   });
 
+  it.each(["queued", "failed"])("checks a %s reply for late delivery before a new tap", async initial => {
+    const row = await add({ title: TITLE, suggest: reply }), tap = randomUUID();
+    const target = { server: "default", workspace: "w", tab: "t", pane: "p", source: "claude" as const, session: SESSION };
+    let status = initial;
+    const send = vi.fn(async () => ({ state: initial }));
+    const deps = { replyTarget: async () => target, reply: send, delivery: () => ({ state: status }), approve: async () => {} };
+    actions = new InboxActions(inbox, deps);
+    expect((await act(row, { tap })).status).toBe(initial === "failed" ? 502 : 200);
+    status = "failed";
+    expect(await listed()).toMatchObject([{ id: row.id, actionState: "failed" }]);
+    expect((await act(row, { tap })).data.state).toBe("failed");
+    status = "delivered";
+    const request = { id: row.id, ifUpdatedAt: row.updatedAt, action: reply };
+    expect((await actions.act({ ...request, tap })).state).toBe("done");
+    await expect(actions.act({ ...request, tap: randomUUID() })).rejects.toMatchObject({ status: 409 });
+    expect(send).toHaveBeenCalledOnce();
+    expect(await listed()).toEqual([]);
+  });
+
+  it("releases a reservation left before the sender ran when the Hook restarts", async () => {
+    const row = await add({ title: TITLE, suggest: reply }), tap = randomUUID();
+    const target = { server: "default", workspace: "w", tab: "t", pane: "p", source: "claude" as const, session: SESSION };
+    const send = vi.fn(async () => true);
+    const deps = { replyTarget: async () => target, reply: send, delivery: () => undefined, approve: async () => {} };
+    actions = new InboxActions(inbox, deps);
+    actions.subscribe(() => { throw new Error("Hook stopped before send"); });
+    await expect(actions.act({ id: row.id, ifUpdatedAt: row.updatedAt, tap, action: reply })).rejects.toThrow("Hook stopped");
+    expect(send).not.toHaveBeenCalled();
+    inbox = new OwnerInbox(async () => [], path.join(root, "owner-inbox.json"));
+    actions = new InboxActions(inbox, deps);
+    expect(await listed()).toMatchObject([{ id: row.id, state: "open", actionState: "failed" }]);
+    expect((await act(row)).data.state).toBe("done");
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("retains a pending permission after a temporary 409", async () => {
+    sources = [waiting];
+    const [row] = await listed() as { id: string; updatedAt: string }[];
+    const approve = vi.fn().mockRejectedValueOnce(new BridgeError(409, "This approval is no longer pending.")).mockResolvedValue(undefined);
+    actions = new InboxActions(inbox, { approve, reply: async () => false });
+    expect((await act(row)).status).toBe(409);
+    expect(await listed()).toMatchObject([{ id: row.id, action: { kind: "approve" } }]);
+    expect((await act(row)).data.state).toBe("done");
+  });
+
+  it("withdraws an approval when the Hook confirms it expired", async () => {
+    sources = [waiting];
+    const [row] = await listed() as { id: string; updatedAt: string }[];
+    actions = new InboxActions(inbox, { reply: async () => false,
+      approve: async () => { throw new BridgeError(409, "Expired", { code: "approval-expired" }); } });
+    expect(await act(row)).toMatchObject({ status: 409, data: { code: "no-longer-waiting" } });
+    expect(await listed()).toEqual([]);
+  });
+
+  it("keeps the answer button when the session cannot be checked", async () => {
+    const row = await add({ title: TITLE, suggest: reply });
+    const send = vi.fn(async () => true);
+    actions = new InboxActions(inbox, { reply: send, approve: async () => {},
+      replyTarget: async () => { throw new BridgeError(503, "Discovery unavailable"); } });
+    expect((await act(row)).status).toBe(503);
+    expect(send).not.toHaveBeenCalled();
+    expect(await listed()).toMatchObject([{ id: row.id, state: "open", action: reply }]);
+  });
+
   it("checks the saved delivery instead of typing twice after a completion write fails", async () => {
     const row = await add({ title: TITLE, suggest: reply }), tap = randomUUID();
     const target = { server: "default", workspace: "w", tab: "t", pane: "p", source: "claude" as const, session: SESSION };
@@ -216,6 +280,31 @@ describe("one-tap actions", () => {
     const command = "systemctl --user restart preview";
     const suggest = { kind: "run", label: "Restart", folder: "~/app" };
     const addRun = () => add({ id: ID, title: "Restart the preview", command, recommendation: "Restart it.", suggest });
+
+    it("settles a command even when only the running marker fits in metadata", async () => {
+      const row = await addRun();
+      const file = path.join(root, "owner-inbox.json"), metaFile = file + ".meta";
+      const rows = JSON.parse(await readFile(file, "utf8")), meta = JSON.parse(await readFile(metaFile, "utf8"));
+      const entry = { action: { ...reply, text: "界".repeat(1_700) } };
+      const bytes = Buffer.byteLength(JSON.stringify({ [ID]: entry })) - 1;
+      const count = Math.floor((2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(meta)) - 300) / bytes);
+      for (let i = 0; i < count; i++) {
+        const id = randomUUID();
+        rows.push({ ...rows[0], id });
+        meta[id] = entry;
+      }
+      await writeFile(file, JSON.stringify(rows));
+      await writeFile(metaFile, JSON.stringify(meta));
+      actions = new InboxActions(inbox, { reply: async () => false, approve: async () => {},
+        run: async () => ({ ok: true, output: "界".repeat(2_000) }) });
+      const action = (await listed()).find(item => item.id === row.id)!.action as Json;
+      const request = { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), action };
+      expect((await actions.act(request)).state).toBe("done");
+      expect((await stored()).find(item => item.id === row.id)).toMatchObject({ state: "resolved" });
+      const saved = (await inbox.claim(row.id, row.updatedAt, request.tap)).acted;
+      expect(saved?.state).toBe("done");
+      expect(saved?.result?.length).toBeLessThan(2_000);
+    });
 
     it("leaves a revised request actionable when the previous command finishes", async () => {
       actions = newActions(4_000);
@@ -380,6 +469,16 @@ describe("what an action may be", () => {
     expect(withSession({ suggest: { kind: "reply", label: "Yes", text: "Yes." } }, { CLAUDE_CODE_SESSION_ID: SESSION }).suggest).toMatchObject({ session: SESSION });
   });
 
+  it.runIf(process.platform !== "win32")("keeps a successful background launch and reports the remaining process", async () => {
+    vi.stubEnv("HOME", state.home);
+    vi.stubEnv("SHELL", "/bin/sh");
+    try {
+      const result = await runCommand("sleep 2 >/dev/null 2>&1 & echo $! > child.pid", state.home, 1_000);
+      expect(result).toMatchObject({ ok: true, output: expect.stringContaining("still running") });
+      expect(process.kill(Number(await readFile(path.join(state.home, "child.pid"), "utf8")), 0)).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it.each(process.platform === "win32" ? [true] : [true, false])("stops a stubborn command group and reports whether the stop was confirmed (%s)", async confirmed => {
     vi.stubEnv("HOME", state.home);
     vi.stubEnv("SHELL", "/bin/sh");
@@ -392,6 +491,7 @@ describe("what an action may be", () => {
       const result = await runCommand(command, state.home, 300);
       expect(result.ok).toBe(false);
       expect(result.output).toContain(confirmed ? "Stopped after" : "Could not confirm");
+      if (confirmed) expect(result.output).toContain("Could not confirm");
       if (process.platform !== "win32") {
         const pid = Number(result.output.split("\n")[0]);
         expect(pid).toBeGreaterThan(0);

@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { parseForgeUrl } from "../forge/links.js";
-import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, targetSchema, startingTargetSchema, computerName } from "./protocol.js";
+import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, type Target, targetSchema, startingTargetSchema, computerName } from "./protocol.js";
 import { actedSchema, actionWire, approveAction, deceptive, inboxActionSchema, recommendationSchema, replyState, replyText, type InboxActed, type InboxActionDeps, type RowAction } from "./owner-inbox-actions.js";
 import type { InboxQuestion } from "./inbox-question.js";
 import { tryFileLock } from "../governance/locks.js";
@@ -99,7 +99,7 @@ export const ownerInboxSchema = z.object({
 /** How long the store remembers what a tap did, so the same tap never acts twice. */
 const TAP_HISTORY_MS = 24 * 60 * 60 * 1000;
 export interface InboxSource { source: string; kind: "needs-you" | "blocked"; title: string; project?: string; computer?: string; target?: z.infer<typeof inboxTargetSchema>; dispatch?: string; actionId?: string; question?: InboxQuestion }
-export interface InboxSnapshot { sources: InboxSource[]; unavailableDispatches?: string[] }
+export interface InboxSnapshot { sources: InboxSource[]; unavailableDispatches?: string[]; unavailableQuestions?: Target[] }
 
 /** Use a separate shell for multiline commands so `&&` cannot suppress their errexit. */
 export function pasteCommand(item: { id: string; command: string; updatedAt: string }, inboxComputer?: string): string {
@@ -189,6 +189,7 @@ function sourceKey(row: Pick<InboxItem, "target" | "actionId" | "source" | "comp
 /** Reconcile automatic work against current sources; manual work is owner-owned.
  * The first reconciliation also migrates old stale/duplicate automatic rows. */
 export class OwnerInbox {
+  readonly instance = randomUUID();
   private pending: Promise<unknown> = Promise.resolve();
   /** `done` reports the open manual items whose linked action happened (item
    * id → resolution), so a list can resolve them without the owner. */
@@ -205,6 +206,31 @@ export class OwnerInbox {
   private asked = new Map<string, InboxQuestion>();
   private get reopenedFile(): string { return `${this.file}.reopened`; }
   private get metaFile(): string { return `${this.file}.meta`; }
+  private get journalFile(): string { return `${this.file}.pending`; }
+
+  /** The row rename commits a paired write. Replay its sidecar before any
+   * reader sees those rows, or discard the journal if the rename never ran. */
+  private async recover(): Promise<void> {
+    const info = await lstat(this.journalFile).catch(error => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (!info) return;
+    const unsafe = new BridgeError(409, "The owner inbox update cannot be recovered safely.");
+    if (!info.isFile() || info.size > META_BYTES + 128) throw unsafe;
+    const pending = z.object({ digest: z.string().length(64), meta: metaSchema }).parse(JSON.parse(await readFile(this.journalFile, "utf8")));
+    const rows = await lstat(this.file).catch(error => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (rows && (!rows.isFile() || rows.size > ROW_BYTES)) throw unsafe;
+    if (rows && createHash("sha256").update(await readFile(this.file)).digest("hex") === pending.digest) {
+      const text = JSON.stringify(pending.meta);
+      if (Buffer.byteLength(text) > META_BYTES) throw unsafe;
+      await atomicInPrivateDir(this.metaFile, text);
+    }
+    await unlink(this.journalFile);
+  }
 
   /** Only a missing sidecar means no buttons or blocking rows. */
   private async readMeta(): Promise<InboxMeta> {
@@ -232,7 +258,7 @@ export class OwnerInbox {
     let changed = false;
     for (const row of only ? [only] : rows) {
       const entry = meta[row.id], acted = entry?.acted;
-      if (row.state !== "open" || acted?.state !== "running" || !acted.deliveryId || entry.action?.kind !== "reply") continue;
+      if (row.state !== "open" || !acted?.deliveryId || acted.state === "done" || entry.action?.kind !== "reply") continue;
       if (acted.ifUpdatedAt !== row.updatedAt) {
         delete entry.acted;
         changed = true;
@@ -241,12 +267,20 @@ export class OwnerInbox {
       if (!this.delivery) continue;
       const sent = acted.target && this.delivery(acted.deliveryId, acted.target, replyText(row, entry.action.text));
       const state = replyState(sent);
-      if (state === "running" && Date.now() - Date.parse(acted.startedAt) < TAP_HISTORY_MS) continue;
+      if (acted.state === "failed" && state !== "done") continue;
+      const abandoned = !sent && acted.reservedBy && acted.reservedBy !== this.instance;
+      if (!abandoned && state === "running" && Date.now() - Date.parse(acted.startedAt) < TAP_HISTORY_MS) continue;
       // The tracker forgets deliveries after a day. Never infer success from a missing receipt.
-      entry.acted = { tap: acted.tap, startedAt: acted.startedAt, state: state === "done" ? "done" : "failed" };
-      if (state === "done") this.settle(row, "done from the phone");
-      else entry.acted.result = state === "failed" ? "The answer did not reach the agent. Try again."
-        : "The answer could not be confirmed. Check the conversation.";
+      if (state === "done") {
+        entry.acted = { tap: acted.tap, startedAt: acted.startedAt, state: "done" };
+        this.settle(row, "done from the phone");
+      } else {
+        // A failed message may still be submitted in the terminal.
+        entry.acted = { ...acted, state: "failed", result: state === "failed" ? "The answer did not reach the agent. Try again."
+          : "The answer could not be confirmed. Check the conversation." };
+        delete entry.acted.reservedBy;
+        delete entry.acted.pid;
+      }
       settled.set(row.id, entry.acted);
       changed = true;
     }
@@ -275,7 +309,7 @@ export class OwnerInbox {
 
   /** Preflight both serialized files under the lock. Under pressure retire the oldest
    * history first, never an open row, a live dismissal or a recent tap receipt. */
-  private async save(rows: InboxItem[], meta?: InboxMeta, options: { metaOnly?: boolean; reopens?: string[] } = {}): Promise<void> {
+  private async save(rows: InboxItem[], meta?: InboxMeta, options: { metaOnly?: boolean; reopens?: string[]; completion?: InboxActed } = {}): Promise<void> {
     const since = Date.now() - TAP_HISTORY_MS;
     let rowText = options.metaOnly ? undefined : JSON.stringify(rows);
     let size = rowText ? Buffer.byteLength(rowText) : 0;
@@ -290,7 +324,7 @@ export class OwnerInbox {
     const removed = new Set<InboxItem>();
     const full = () => size > ROW_BYTES || metaSize > META_BYTES || rows.length - removed.size > MAX_ITEMS;
     if (full()) {
-      const history = rows.filter(row => row.state === "resolved" && !row.live && !kept[row.id]?.acted)
+      const history = rows.filter(row => row.kind !== "manual" && row.state === "resolved" && !row.live && !kept[row.id]?.acted)
         .sort((a, b) => (a.resolvedAt ?? a.updatedAt).localeCompare(b.resolvedAt ?? b.updatedAt));
       for (const row of history) {
         if (!full()) break;
@@ -302,29 +336,32 @@ export class OwnerInbox {
           delete kept[row.id];
         }
       }
-      if (full()) throw new BridgeError(409, "The owner inbox is full.");
+      // The receipt matters more than its output. Shrink only this completion,
+      // keeping the tail (exit status or timeout) when there is room for it.
+      const receipt = options.completion;
+      if (metaSize > META_BYTES && receipt?.result) {
+        const before = Buffer.byteLength(JSON.stringify(receipt));
+        for (let length = Math.floor(receipt.result.length / 2); length > 0; length = Math.floor(length / 2)) {
+          receipt.result = receipt.result.slice(-length);
+          if (metaSize - before + Buffer.byteLength(JSON.stringify(receipt)) <= META_BYTES) break;
+        }
+        if (metaSize - before + Buffer.byteLength(JSON.stringify(receipt)) > META_BYTES) delete receipt.result;
+        metaSize += Buffer.byteLength(JSON.stringify(receipt)) - before;
+      }
+      if (full()) throw new BridgeError(409, "The owner inbox is full. Shorten an existing item and try again.");
       rows.splice(0, rows.length, ...rows.filter(row => !removed.has(row)));
       rowText = JSON.stringify(rows);
       metaText = JSON.stringify(kept);
       if (Buffer.byteLength(rowText) > ROW_BYTES || Buffer.byteLength(metaText) > META_BYTES) throw new BridgeError(409, "The owner inbox is full.");
     }
     if (options.reopens?.length) await this.recordReopens(options.reopens, rows);
-    // A failed second rename must not leave a new command with the old button.
-    const previous = rowText && metaText ? await readFile(this.file, "utf8").catch(error => {
-      if (error.code === "ENOENT") return undefined;
-      throw error;
-    }) : undefined;
-    if (rowText) await atomicInPrivateDir(this.file, rowText);
-    if (metaText) {
-      try { await atomicInPrivateDir(this.metaFile, metaText); }
-      catch (error) {
-        if (rowText) {
-          if (previous === undefined) await unlink(this.file);
-          else await atomicInPrivateDir(this.file, previous);
-        }
-        throw error;
-      }
+    if (rowText && metaText) {
+      const digest = createHash("sha256").update(rowText).digest("hex");
+      await atomicInPrivateDir(this.journalFile, { digest, meta: kept });
     }
+    if (rowText) await atomicInPrivateDir(this.file, rowText);
+    if (metaText) await atomicInPrivateDir(this.metaFile, metaText);
+    if (rowText && metaText) await unlink(this.journalFile);
   }
 
   private async readReopened(): Promise<Set<string>> {
@@ -376,7 +413,7 @@ export class OwnerInbox {
         await new Promise(resolve => setTimeout(resolve, 20));
         release = tryFileLock(this.file);
       }
-      try { return await action(); }
+      try { await this.recover(); return await action(); }
       finally { release(); }
     });
     this.pending = run.catch(() => {});
@@ -401,9 +438,21 @@ export class OwnerInbox {
         await this.refreshReplies(rows, meta);
         const sending = (row: InboxItem) => meta[row.id]?.acted?.state === "running" && !!meta[row.id]?.acted?.deliveryId;
         const observed = await this.sources();
-        const { sources, unavailableDispatches = [] } = Array.isArray(observed) ? { sources: observed } : observed;
+        const { sources, unavailableDispatches = [], unavailableQuestions = [] } = Array.isArray(observed) ? { sources: observed } : observed;
         const questions = new Map(sources.flatMap(source => source.question ? [[sourceKey(source)!, source.question] as const] : []));
         const active = new Map(sources.map(({ question: _, ...source }) => [sourceKey(source)!, source]));
+        // An unreadable transcript does not end a wait. Preserve just the identity and title, never stale choices.
+        if (unavailableQuestions.length) {
+          const unknown = new Set(unavailableQuestions.map(target => sourceKey({ target })));
+          for (const row of rows) {
+            if (!row.live || !row.target || !row.source?.includes(":question:")) continue;
+            const key = sourceKey({ target: row.target, computer: row.computer })!;
+            const fallback = active.get(key);
+            if (!fallback || !unknown.has(key)) continue;
+            active.delete(key);
+            active.set(sourceKey(row)!, { ...fallback, source: row.source, title: row.title });
+          }
+        }
         const retained = new Set<string>();
         const resolve = (row: InboxItem, reason: string) => {
           row.state = "resolved"; row.live = false; row.resolvedAt = at; row.updatedAt = at; row.resolution = reason; changed = true;
@@ -622,8 +671,10 @@ export class OwnerInbox {
   async acted(id: string, acted: InboxActed, ifUpdatedAt: string, expectedTap: string | undefined): Promise<boolean> {
     return this.withStoreLock(async () => {
       const rows = await this.read(), meta = await this.readMeta(), row = this.find(rows, id);
+      if (acted.reservedBy && meta[row.id]?.acted?.state === "failed") await this.refreshReplies(rows, meta, row);
       const previous = meta[row.id]?.acted;
       if (previous?.tap !== expectedTap) return false;
+      if (acted.tap === expectedTap && acted.state === "running" && previous?.state !== "running") return false;
       if (row.state !== "open" || row.updatedAt !== ifUpdatedAt) {
         // A close and reopen can leave the old command's running marker behind.
         if (previous?.state === "running" && previous.tap === acted.tap) {
@@ -632,9 +683,14 @@ export class OwnerInbox {
         }
         return false;
       }
+      if (acted.state === "failed" && previous?.deliveryId && previous.tap === acted.tap) {
+        acted.deliveryId = previous.deliveryId;
+        acted.target = previous.target;
+        acted.ifUpdatedAt = previous.ifUpdatedAt;
+      }
       meta[row.id] = { ...meta[row.id], acted };
       if (acted.state === "done") this.settle(row, "done from the phone");
-      await this.save(rows, meta, { metaOnly: acted.state !== "done" });
+      await this.save(rows, meta, { metaOnly: acted.state !== "done", completion: acted });
       return true;
     });
   }

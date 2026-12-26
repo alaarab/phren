@@ -46,7 +46,8 @@ export type InboxActionState = "running" | "done" | "failed";
 /** What the last tap on a row did. `pid` is the Hook that ran it: a command still "running" for another Hook was cut off. */
 export const actedSchema = z.object({ tap: z.string().uuid(), state: z.enum(["running", "done", "failed"]), startedAt: z.string().datetime(),
   result: z.string().max(2_000).optional(), pid: z.number().int().optional(),
-  deliveryId: z.string().optional(), target: targetSchema.optional(), ifUpdatedAt: z.string().datetime().optional() });
+  deliveryId: z.string().optional(), target: targetSchema.optional(), ifUpdatedAt: z.string().datetime().optional(),
+  reservedBy: z.string().uuid().optional() });
 export type InboxActed = z.infer<typeof actedSchema>;
 
 /** Commands read as harmless: one of these, alone, with plain arguments. Everything else asks once more. */
@@ -107,7 +108,7 @@ export interface InboxActionDeps {
   reply: (session: string, text: string, deliveryId: string, target?: Target) => Promise<boolean | Json>;
   replyTarget?: (session: string) => Promise<Target | undefined>;
   delivery?: (id: string, target: Target, text: string) => Json | undefined;
-  /** Allows what this row waits on, or throws 409 when it no longer does. */
+  /** Only an explicit approval-expired error confirms the wait has ended. */
   approve: (row: InboxItem) => Promise<void>;
   run?: (command: string, folder: string | undefined) => Promise<{ ok: boolean; output: string }>;
 }
@@ -122,8 +123,8 @@ const RUN_MS = 10 * 60_000, OUTPUT = 2_000;
 /** The end of what a command printed, without terminal codes. */
 const tidy = (text: string) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[^\S\n]+\n/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim().slice(-OUTPUT);
 
-/** A shell can exit before its children. Confirm the process group is gone,
- * including children that closed their pipes and ignored the first signal. */
+/** A positive result covers the original process group only. A descendant
+ * that started another session can outlive the group. */
 async function stopCommand(child: ChildProcess): Promise<boolean> {
   const pid = child.pid;
   if (!pid) return false;
@@ -167,12 +168,25 @@ export async function runCommand(command: string, folder: string | undefined, ti
       const stopped = await stopCommand(child).catch(() => false);
       child.stdout.destroy(); child.stderr.destroy();
       child.unref();
-      settle(false, stopped ? "Stopped after the time limit." : "Timed out. Could not confirm the command stopped.");
+      settle(false, stopped ? "Stopped after the time limit. Could not confirm that all child processes stopped."
+        : "Timed out. Could not confirm the command stopped.");
     }, timeoutMs);
     timer.unref();
     const take = (bytes: Buffer) => { output = (output + bytes.toString("utf8")).slice(-4 * OUTPUT); };
     child.stdout.on("data", take); child.stderr.on("data", take);
     child.once("error", error => { if (!stopping) settle(false, error.message); });
+    // A successful launch may intentionally leave a server running. Its
+    // inherited pipes can keep 'close' pending long after the shell exits.
+    child.once("exit", code => {
+      if (code !== 0 || stopping || windows || !child.pid) return;
+      try { process.kill(-child.pid, 0); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+        settle(true, "Could not check for background processes.");
+        return;
+      }
+      settle(true, "A process it started is still running.");
+    });
     child.once("close", (code, signal) => {
       if (!stopping) settle(code === 0, code === 0 ? "" : signal ? `Ended by ${signal}.` : `Exit code ${code}.`);
     });
@@ -206,7 +220,7 @@ export class InboxActions {
     while (this.taps.size > KEEP_TAPS) this.taps.delete(this.taps.keys().next().value!);
     // A running reply can settle between requests. A retry reads its durable receipt.
     const forget = () => { if (this.taps.get(input.tap) === result) this.taps.delete(input.tap); };
-    void result.then(value => { if (value.state === "running") forget(); }, forget);
+    void result.then(value => { if (value.state !== "done") forget(); }, forget);
     return result;
   }
 
@@ -241,14 +255,15 @@ export class InboxActions {
       if (action.kind === "open") return await finish("done");
       if (action.kind === "approve") {
         try { await this.deps.approve(row); }
-        catch (error) { throw error instanceof BridgeError && error.status === 409 ? await gone() : error; }
+        catch (error) { throw error instanceof BridgeError && error.details?.code === "approval-expired" ? await gone() : error; }
         return await finish("done");
       }
-      const target = action.kind === "reply" && action.session ? await this.deps.replyTarget?.(action.session) : undefined;
-      if (action.kind === "reply" && (!action.session || this.deps.replyTarget && !target)) throw await gone();
+      if (action.kind === "reply" && !action.session) throw new BridgeError(409, "This answer needs a conversation.");
+      const target = action.kind === "reply" ? await this.deps.replyTarget?.(action.session!) : undefined;
+      if (action.kind === "reply" && this.deps.replyTarget && !target) throw await gone();
       const deliveryId = `inbox-${tap}`;
       const running: InboxActed = { tap, state: "running", startedAt, pid: process.pid,
-        ...(action.kind === "reply" ? { deliveryId, target, ifUpdatedAt } : {}) };
+        ...(action.kind === "reply" ? { deliveryId, target, ifUpdatedAt, reservedBy: this.inbox.instance } : {}) };
       if (!await this.inbox.acted(row.id, running, ifUpdatedAt, acted?.tap)) {
         throw new BridgeError(409, "This inbox item changed. Refresh it and try again.");
       }
@@ -274,6 +289,10 @@ export class InboxActions {
           await finish("failed", reason);
           throw new BridgeError(502, reason);
         }
+        // The sender accepted the message. A missing tracker record after this
+        // point is uncertain, unlike an abandoned pre-send reservation.
+        delete running.reservedBy;
+        await this.inbox.acted(row.id, running, ifUpdatedAt, tap);
         this.busy.delete(row.id);
         return { ok: true, state };
       }

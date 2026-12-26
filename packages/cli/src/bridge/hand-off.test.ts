@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -172,6 +172,32 @@ it("hands off by session only to a session of the requested account, counting a 
   expect(await handOff({ session: target.session, account: "default", text: "Go" })).toMatchObject({ ok: true });
   expect(vi.mocked(hookRequest).mock.calls.filter(call => call[0] === "/v1/hand-off")).toHaveLength(1);
   await expect(handOff({ session: target.session, account: "../x", text: "Go" })).rejects.toThrow();
+});
+
+it("attributes exact target selection to the MCP hand_off tool in the release notes", async () => {
+  const notes = await readFile(new URL("../../../../CHANGELOG.md", import.meta.url), "utf8");
+  expect(notes).toMatch(/MCP[^\n]*`hand_off`[^\n]*exact target/);
+  expect(notes).not.toMatch(/`phren hand-off --account`[^\n]*exact target/);
+});
+
+it("checks a split tab's exact pane, session and account before sending", async () => {
+  const target = { server: "default", workspace: "w1", tab: "w1:t1", pane: "p1", source: "claude", session: "aaaaaaaa-1111-4111-8111-111111111111" };
+  const split = { groups: [{ id: "w1", children: [{ id: target.tab }] }] };
+  const inspect = (sessionId: string) => vi.mocked(hookRequest).mockResolvedValueOnce(split).mockResolvedValueOnce({
+    groupId: "w1", childId: target.tab, panes: [
+      { id: "p2", sessionId: target.session, agent: "claude" },
+      { id: "p1", sessionId, agent: "claude", account: { id: "work" }, cwd: "/sample" },
+    ],
+  });
+  inspect(target.session);
+  await expect(handOff({ target, account: "default", text: "Go" })).rejects.toMatchObject({ status: 409, details: { code: "account_mismatch" } });
+  inspect("bbbbbbbb-1111-4111-8111-111111111111");
+  await expect(handOff({ target, account: "work", text: "Go" })).rejects.toMatchObject({ status: 404 });
+  expect(vi.mocked(hookRequest).mock.calls.filter(([route]) => route === "/v1/hand-off")).toHaveLength(0);
+  inspect(target.session).mockResolvedValueOnce({ delivered: true, ok: true });
+  expect(await handOff({ target, account: "work", text: "Go" })).toMatchObject({ delivered: true, target, label: "sample" });
+  expect(hookRequest).toHaveBeenCalledWith("/v1/workspaces/panes?server=default&groupId=w1&childId=w1%3At1", undefined);
+  expect(hookRequest).toHaveBeenLastCalledWith("/v1/hand-off", { target, text: "Go", deliveryId: expect.any(String) });
 });
 
 it("checks the account of the exact hand-off target before sending", async () => {

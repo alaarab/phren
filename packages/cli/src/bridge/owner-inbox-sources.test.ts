@@ -5,13 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentHooks } from "./agent-hooks.js";
 import { OwnerInbox } from "./owner-inbox.js";
 import { OwnerInboxPushSweep } from "./owner-inbox-push.js";
-import { AGED_CHECK_MS, ownerInboxSources, resetAgedChecks } from "./owner-inbox-sources.js";
+import { AGED_CHECK_MS, liveSession, ownerInboxSources, resetAgedChecks } from "./owner-inbox-sources.js";
 import { dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
-import { paneChatState, recentServers, snapshot, rpc } from "./herdr.js";
+import { paneChatState, recentServers, serversStrict, snapshot, rpc } from "./herdr.js";
 import { hookPeers, peerRequest } from "./peers.js";
 import { DispatchReturns, workerStates, workerTurnKey } from "./dispatch-returns.js";
 import { atomicInPrivateDir, type Json } from "./protocol.js";
-vi.mock("./herdr.js", async original => ({ ...await original<object>(), paneChatState: vi.fn(), recentServers: vi.fn(), snapshot: vi.fn(), rpc: vi.fn() }));
+vi.mock("./herdr.js", async original => ({ ...await original<object>(), paneChatState: vi.fn(), recentServers: vi.fn(), serversStrict: vi.fn(), snapshot: vi.fn(), rpc: vi.fn() }));
 vi.mock("./dispatch.js", async original => ({ ...await original<object>(), dispatchStatus: vi.fn(), updateReceipt: vi.fn() }));
 vi.mock("./dispatch-returns.js", async original => ({ ...await original<object>(), workerStates: vi.fn() }));
 vi.mock("./peers.js", async original => ({ ...await original<object>(), hookPeers: vi.fn(), peerRequest: vi.fn() }));
@@ -33,6 +33,16 @@ beforeEach(async () => {
 });
 afterEach(async () => { hooks.close(); vi.unstubAllEnvs(); vi.resetAllMocks(); await rm(root, { recursive: true, force: true }); });
 describe("current owner inbox sources", () => {
+  it("finds a newly started reply server and refuses to infer absence from incomplete discovery", async () => {
+    vi.mocked(recentServers).mockResolvedValue([]);
+    vi.mocked(serversStrict).mockResolvedValue([{ session: "new" }]);
+    expect(await liveSession(target.session)).toEqual({ ...target, server: "new" });
+    expect(paneChatState).toHaveBeenCalledWith("new", panes[0], expect.objectContaining({ fresh: true }));
+    vi.mocked(paneChatState).mockResolvedValue({});
+    await expect(liveSession(target.session)).rejects.toMatchObject({ status: 503 });
+    vi.mocked(serversStrict).mockRejectedValue(new Error("Discovery unavailable"));
+    await expect(liveSession(target.session)).rejects.toThrow("Discovery unavailable");
+  });
   it.each(["working", "idle", "done", "closed"])("retires a blocked pane when it becomes %s without a phone watching", async state => {
     const inbox = box();
     expect((await inbox.run({})).items).toMatchObject([{ live: true, target }]);

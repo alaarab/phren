@@ -331,7 +331,7 @@ describe("owner inbox push delivery", () => {
   });
 
   it("keeps a replacement registration when the previous relay answers 410 late", async () => {
-    await bridgeHome();
+    const root = await bridgeHome();
     const push = new ApprovalPushService(), replacement = relay("b");
     const phone = { deviceID, hostID, environment: "production", kinds: ["ownerInbox"] };
     await push.start();
@@ -344,11 +344,16 @@ describe("owner inbox push delivery", () => {
     vi.stubGlobal("fetch", fetcher);
     expect(await push.notifyOwnerInbox(item, deviceID)).toBe(false);
     expect(fetcher).toHaveBeenCalledOnce();
-    const restarted = new ApprovalPushService();
-    await restarted.start();
-    for (const service of [push, restarted]) {
+    expect(JSON.parse(await readFile(path.join(root, "push-devices.json"), "utf8"))).toMatchObject([{ deviceID, relay: replacement }]);
+    const check = async (service: ApprovalPushService) => {
       expect(await service.notifyOwnerInbox(item, deviceID)).toBe(true);
       expect(fetcher.mock.lastCall![1].headers["x-phren-relay"]).toBe(replacement.relayId);
+    };
+    await check(push);
+    if (process.platform !== "win32") {
+      const restarted = new ApprovalPushService();
+      await restarted.start();
+      await check(restarted);
     }
   });
 

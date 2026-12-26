@@ -66,9 +66,18 @@ async function findInOverview(request: Request, match: (target: Target) => boole
 }
 
 async function targetFromOverview(request: Request, wanted: string | Target, server?: string, account?: string): Promise<{ target: Target; label?: string }> {
-  const found = await findInOverview(request, target => typeof wanted === "string" ? target.session === wanted
+  let found = await findInOverview(request, target => typeof wanted === "string" ? target.session === wanted
     : target.server === wanted.server && target.workspace === wanted.workspace && target.tab === wanted.tab
       && target.pane === wanted.pane && target.source === wanted.source && target.session === wanted.session, server);
+  // A split tab has no single target in the overview. Its pane list has each conversation and account.
+  if (!found && typeof wanted !== "string") {
+    const query = new URLSearchParams({ server: wanted.server, groupId: wanted.workspace, childId: wanted.tab });
+    const tab = await request(`/v1/workspaces/panes?${query}`);
+    const pane = objects(tab.panes).find(item => item.id === wanted.pane && item.agent === wanted.source && item.sessionId === wanted.session);
+    if (tab.groupId === wanted.workspace && tab.childId === wanted.tab && pane) {
+      found = { target: wanted, label: labelOf(tab, pane), account: accountOf(pane) };
+    }
+  }
   if (!found) throw new BridgeError(404, "No live session with that id appears in the workspace overview.");
   if (account && found.account !== account) throw new BridgeError(409, `That session runs under account ${found.account}, not ${account}.`, { code: "account_mismatch" });
   return found;

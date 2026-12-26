@@ -184,7 +184,8 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // A tap on a row's action (owner-inbox-actions.ts): an answer goes in as the owner's own message from the phone would.
   const inboxActions = inbox ? new InboxActions(inbox, {
     replyTarget: liveSession,
-    delivery: (id, target, text) => deliveryReply(agentHooks, id, target, text),
+    delivery: (id, target, text) => deliveryReply(agentHooks, id, target, text)
+      ?? (agentHooks.deliveries.pending(target, text, id) ? { state: "queued" } : undefined),
     reply: async (_session, text, deliveryId, target) => {
       if (!target) return false;
       const known = deliveryReply(agentHooks, deliveryId, target, text);

@@ -8,6 +8,7 @@ import { z } from "zod";
 import { INBOX_TITLE_LIMIT, OwnerInbox, inboxIssueTitle, inboxTargetSchema, inboxWire, issueInTitle, parseIssueLink, pushIssueTitle, titleBudget, type InboxItem, type InboxSource } from "./owner-inbox.js";
 import { ownerInboxView } from "./owner-inbox-view.js";
 import { hookPeers, peerRequest } from "./peers.js";
+import * as protocol from "./protocol.js";
 vi.mock("./peers.js", () => ({ hookPeers: vi.fn(), peerRequest: vi.fn() }));
 const linked = (name: string) => ({ name, address: `${name.toLowerCase()}.example`, username: "sam", port: 22 });
 // Recent enough that the 14-day expiry (INBOX_EXPIRED) never applies; a fixed date stopped working on 2026-12-10.
@@ -17,6 +18,25 @@ const inbox = () => new OwnerInbox(async () => sources, path.join(root, "owner-i
 beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "phren-inbox-")); sources = []; vi.mocked(hookPeers).mockResolvedValue([]); });
 afterEach(async () => { vi.useRealTimers(); vi.resetAllMocks(); await rm(root, { recursive: true, force: true }); });
 describe("owner inbox file limits", () => {
+  it("recovers a revised command and its folder together after the metadata rename was interrupted", async () => {
+    const box = inbox(), file = path.join(root, "owner-inbox.json");
+    const add = (folder: string, command: string) => box.run({ action: "add", key: "build", title: "Build", command,
+      recommendation: command, suggest: { kind: "run", label: "Build", folder } });
+    await add("/one", "git status");
+    const write = protocol.atomicInPrivateDir;
+    const interrupted = vi.spyOn(protocol, "atomicInPrivateDir").mockImplementation(async (name, value) => {
+      if (name === file + ".meta") throw new Error("Interrupted rename");
+      await write(name, value);
+    });
+    try { await expect(add("/two", "git log")).rejects.toThrow("Interrupted rename"); }
+    finally { interrupted.mockRestore(); }
+    expect((await inbox().run({ actions: true })).items).toMatchObject([
+      { command: "git log", recommendation: "git log", action: { folder: "/two" } },
+    ]);
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject([{ command: "git log" }]);
+    expect((await inbox().run({ actions: true })).items).toMatchObject([{ action: { folder: "/two" } }]);
+  });
+
   it.each(["rows", "metadata"])("refuses an oversized %s write before changing either file", async part => {
     const file = path.join(root, "owner-inbox.json"), box = inbox();
     const suggest = { kind: "reply", label: "Send", text: part === "rows" ? "Yes" : "界".repeat(2_000), session: "sample-session" };
@@ -42,7 +62,11 @@ describe("owner inbox file limits", () => {
     expect(reopened.map(row => row.id)).toEqual(rows.map(row => row.id));
     expect(reopened.every(row => row.blocks && row.command === add.command && row.action.text === suggest.text)).toBe(true);
     await box.run({ action: "resolve", id: rows[0].id });
-    await box.run(add);
+    await expect(box.run(add)).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/full/) });
+    const history = (await inbox().run({ includeResolved: true })).items as InboxItem[];
+    expect(history).toHaveLength(count);
+    expect(history[0]).toMatchObject({ id: rows[0].id, state: "resolved" });
+    await inbox().reopen(history[0].id, history[0].updatedAt);
     expect((await inbox().run({})).items).toHaveLength(count);
   });
 });

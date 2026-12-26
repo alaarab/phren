@@ -38,7 +38,8 @@ function whole(input: unknown) {
 const sameWords = (a: { question: string }[], b: { question: string }[]) => a.length === b.length && a.every((q, index) => q.question === b[index].question);
 
 /** What this pane asks right now. The caller asks only for a pane that waits (or serves a question). */
-export async function inboxQuestion(hooks: AgentHooks, target: Target, codex?: Pick<CodexQuestions, "availableFor" | "pending">): Promise<InboxQuestion | undefined> {
+export async function inboxQuestion(hooks: AgentHooks, target: Target, codex?: Pick<CodexQuestions, "availableFor" | "pending">,
+  unavailable?: () => void): Promise<InboxQuestion | undefined> {
   if (target.source === "opencode") {
     const served = hooks.servedQuestion(target);
     return served && typeof served.actionId === "string" ? shaped(served.actionId, served.questions) : undefined;
@@ -46,7 +47,7 @@ export async function inboxQuestion(hooks: AgentHooks, target: Target, codex?: P
   const approval = hooks.approval(target);
   if (target.source === "codex") {
     if (approval || !codex?.availableFor(target)) return undefined;
-    const asked = (await codex.pending(target).catch(() => [] as Json[]))[0];
+    const asked = (await codex.pending(target).catch(() => { unavailable?.(); return [] as Json[]; }))[0];
     return asked && typeof asked.toolUseId === "string" ? shaped(asked.toolUseId, asked.questions) : undefined;
   }
   if (target.source !== "claude") return undefined;
@@ -56,7 +57,7 @@ export async function inboxQuestion(hooks: AgentHooks, target: Target, codex?: P
   const held = hooks.askedQuestion(target), seen = held && whole(held.input);
   if (held && !seen) return undefined;
   // The conversation still knows the question after a Hook restart, and however long it waits.
-  const written = await targetTranscriptPath(target).then(claudePendingQuestion).catch(() => undefined);
+  const written = await targetTranscriptPath(target).then(claudePendingQuestion).catch(() => { unavailable?.(); return undefined; });
   const read = written && whole(written.input);
   if (!seen) return written && read ? shaped(written.id, read) : undefined;
   return shaped(held.toolUseId ?? (written && read && sameWords(seen, read) ? written.id : UNNAMED), seen);
