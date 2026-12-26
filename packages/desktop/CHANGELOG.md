@@ -12,6 +12,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- **Commit messages and review notes** you had not finished come back when you reopen Changes.
 - **Quitting asks first.** Closing the window, quitting or restarting for an update asks once to save, discard or cancel when files have unsaved edits, also in hidden tabs. If the window does not answer, the app asks too.
 - **When the background service stops**, the window stays open so you can copy unsaved text. It was replaced by an error page before.
 - **The same file open in two sessions** shares its saved version, so saving one can no longer overwrite a newer version with the other's.
