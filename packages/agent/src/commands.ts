@@ -64,6 +64,8 @@ export interface CommandContext {
   };
   /** Fork the session at the current point into a new durable log. */
   forkSession?: () => { ok: boolean; sessionId?: string; message: string };
+  turnRunning?: boolean;
+  onExit?: () => void;
   /** Quick chat only: continue this conversation as an agent with tools. */
   promote?: () => Promise<string>;
 }
@@ -215,6 +217,10 @@ export function handleCommand(input: string, ctx: CommandContext): boolean | Pro
     }
 
     case "/fork": {
+      if (ctx.turnRunning) {
+        process.stderr.write(`${DIM}Wait for the turn to finish before forking.${RESET}\n`);
+        return true;
+      }
       const result = ctx.forkSession?.();
       if (!result) {
         process.stderr.write(`${DIM}Fork is not available here.${RESET}\n`);
@@ -341,6 +347,10 @@ export function handleCommand(input: string, ctx: CommandContext): boolean | Pro
     case "/exit":
     case "/quit":
     case "/q":
+      if (ctx.onExit) {
+        ctx.onExit();
+        return true;
+      }
       process.exit(0);
 
     default:

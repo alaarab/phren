@@ -16,7 +16,8 @@ import { fileSink, findLatestEventLog, listEventLogs, loadEventLog, restoreSessi
 import { ReplayProvider } from "../providers/replay.js";
 import { forkSession } from "../session/fork.js";
 import { setHerdrHookSession } from "../herdr-hooks.js";
-import { startSession } from "../memory/session.js";
+import { saveSessionMessages, startSession } from "../memory/session.js";
+import { readSessionState } from "@phren/cli/session/artifacts";
 import { ToolRegistry } from "../tools/registry.js";
 
 vi.mock("fs", async importOriginal => ({ ...await importOriginal<typeof import("fs")>() }));
@@ -180,6 +181,32 @@ describe("fork", () => {
 });
 
 describe("JSONL persistence", () => {
+  it.each([true, false])("recovers only a newer matching snapshot after writes stop (gap: %s)", (gap) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phren-log-"));
+    try {
+      const log = new SessionLog({ sessionId: "saved", project: "sample", cwd: dir, createdAt: "t" }, fileSink(dir, "saved"));
+      seedFromMessages(log, [user("first"), { role: "assistant", content: "answer" }]);
+      const file = eventLogPath(dir, "saved");
+      if (gap) fs.appendFileSync(file, JSON.stringify({ ...log.all[1], seq: 3 }) + "\n");
+      const before = fs.readFileSync(file, "utf8");
+      const complete = [...log.getMessages(), user("later"), { role: "assistant", content: "new answer" }];
+      saveSessionMessages(dir, "saved", complete, "sample");
+      const future = new Date(Date.now() + 60_000);
+      fs.utimesSync(file, future, future);
+      expect(restoreSessionLog(dir, file).getMessages()).toEqual(log.getMessages());
+      const past = new Date(Date.now() - 60_000);
+      fs.utimesSync(file, past, past);
+      saveSessionMessages(dir, "saved", [user("different"), ...complete.slice(1)], "sample");
+      expect(restoreSessionLog(dir, file).getMessages()).toEqual(log.getMessages());
+      saveSessionMessages(dir, "saved", complete, "sample");
+      saveSessionMessages(dir, "other", [...complete, user("unrelated")], "sample");
+      expect(restoreSessionLog(dir, file).getMessages()).toEqual(complete);
+      expect(fs.readFileSync(file, "utf8")).toBe(before);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps the saved conversation readable after one failed append", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phren-log-"));
     const append = vi.spyOn(fs, "appendFileSync");
@@ -325,6 +352,36 @@ describe("JSONL persistence", () => {
 });
 
 describe("scripted replay through the real loop", () => {
+  it("keeps the parent open when a fork cannot write its seed", async () => {
+    const { createSession } = await import("../agent-loop.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phren-log-"));
+    try {
+      const phrenCtx = { phrenPath: dir, project: "sample", profile: "" };
+      const sessionId = startSession(phrenCtx);
+      const sessionLog = new SessionLog({ sessionId, cwd: dir, createdAt: "t" }, fileSink(dir, sessionId));
+      seedFromMessages(sessionLog, [user("first")]);
+      const session = createSession(undefined, { log: sessionLog });
+      const config = {
+        provider: ReplayProvider.fromMessages([]), registry: new ToolRegistry(), systemPrompt: "", maxTurns: 1,
+        verbose: false, phrenCtx, sessionId, sessionLog,
+      };
+      const logs = path.dirname(eventLogPath(dir, sessionId));
+      fs.renameSync(logs, logs + "-saved");
+      fs.writeFileSync(logs, "blocked");
+      expect(forkSession(session, config).ok).toBe(false);
+      expect(config.sessionId).toBe(sessionId);
+      expect(session.log).toBe(sessionLog);
+      expect(readSessionState(dir, sessionId)?.endedAt).toBeUndefined();
+      fs.unlinkSync(logs);
+      fs.renameSync(logs + "-saved", logs);
+      seedFromMessages(session.log, [user("next")]);
+      expect(restoreSessionLog(dir, eventLogPath(dir, sessionId)).getMessages()).toEqual([user("first"), user("next")]);
+    } finally {
+      setHerdrHookSession(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("sends the child question after a live fork and leaves the parent unchanged", async () => {
     const { createSession, runTurn } = await import("../agent-loop.js");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phren-log-"));

@@ -248,7 +248,7 @@ export class CodexProvider implements LlmProvider {
     return parseResponsesOutput(await this.requestResponse(accessToken, body, signal));
   }
 
-  async *chatStream(system: string, messages: LlmMessage[], tools: AgentToolDef[], signal?: AbortSignal): AsyncIterable<StreamDelta> {
+  async *chatStream(system: string, messages: LlmMessage[], tools: AgentToolDef[], signal?: AbortSignal, retry = false): AsyncIterable<StreamDelta> {
     const { accessToken } = await getAccessToken();
 
     const body: Record<string, unknown> = {
@@ -268,37 +268,41 @@ export class CodexProvider implements LlmProvider {
 
     // Once the consumer has any deltas, only the outer retry can discard
     // that attempt's text and tool calls before making another request.
-    let yielded = false;
-    try {
-      for await (const delta of this.chatStreamWs(accessToken, body, signal)) {
-        yielded = true;
-        yield delta;
-      }
-    } catch (err) {
-      if (signal?.aborted) throw err;
-      if (yielded) throw new IncompleteStreamError(err instanceof Error ? err.message : String(err));
-      const response = await this.requestResponse(accessToken, body, signal);
-      const parsed = parseResponsesOutput(response);
-      for (const block of parsed.content) {
-        if (block.type === "reasoning") {
-          if (block.text) yield { type: "reasoning_delta", text: block.text };
-          yield {
-            type: "reasoning_end",
-            ...(block.id !== undefined ? { id: block.id } : {}),
-            ...(block.encrypted_content !== undefined
-              ? { encrypted_content: block.encrypted_content }
-              : {}),
-          };
-        } else if (block.type === "text") {
-          yield { type: "text_delta", text: block.text };
-        } else if (block.type === "tool_use") {
-          yield { type: "tool_use_start", id: block.id, name: block.name };
-          yield { type: "tool_use_delta", id: block.id, json: JSON.stringify(block.input) };
-          yield { type: "tool_use_end", id: block.id };
+    if (!retry) {
+      let yielded = false;
+      try {
+        for await (const delta of this.chatStreamWs(accessToken, body, signal)) {
+          yielded = true;
+          yield delta;
         }
+        return;
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        if (yielded) throw new IncompleteStreamError(err instanceof Error ? err.message : String(err));
       }
-      yield { type: "done", stop_reason: parsed.stop_reason, usage: parsed.usage };
     }
+
+    const response = await this.requestResponse(accessToken, body, signal);
+    const parsed = parseResponsesOutput(response);
+    for (const block of parsed.content) {
+      if (block.type === "reasoning") {
+        if (block.text) yield { type: "reasoning_delta", text: block.text };
+        yield {
+          type: "reasoning_end",
+          ...(block.id !== undefined ? { id: block.id } : {}),
+          ...(block.encrypted_content !== undefined
+            ? { encrypted_content: block.encrypted_content }
+            : {}),
+        };
+      } else if (block.type === "text") {
+        yield { type: "text_delta", text: block.text };
+      } else if (block.type === "tool_use") {
+        yield { type: "tool_use_start", id: block.id, name: block.name };
+        yield { type: "tool_use_delta", id: block.id, json: JSON.stringify(block.input) };
+        yield { type: "tool_use_end", id: block.id };
+      }
+    }
+    yield { type: "done", stop_reason: parsed.stop_reason, usage: parsed.usage };
   }
 
   private async requestResponse(accessToken: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {

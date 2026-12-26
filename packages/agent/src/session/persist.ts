@@ -8,11 +8,16 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { sessionsDir } from "@phren/cli/session/utils";
+import { isDeepStrictEqual } from "node:util";
+import { atomicWriteText } from "@phren/cli/paths";
+import { sessionFileForId, sessionsDir } from "@phren/cli/session/utils";
+import type { SessionResumeSnapshot } from "../memory/session.js";
+import type { LlmMessage } from "../providers/types.js";
 import {
   SessionLog,
   SessionLogError,
   forkSessionEvents,
+  seedFromMessages,
   validateEvents,
   type SessionEvent,
   type SessionLogHeader,
@@ -94,22 +99,63 @@ export function loadEventLog(file: string): LoadedSessionLog {
   return { header, events, repairedTail };
 }
 
-/** Only intact logs can be appended to. Resume forks the recovered prefix. */
+/** A stopped writer can leave a clean EOF as well as a visible sequence gap.
+ * Only the same session's newer snapshot can supply the missing suffix. */
+function snapshotSuffix(root: string, file: string, log: SessionLog): LlmMessage[] | undefined {
+  try {
+    const { sessionId, project } = log.header;
+    const snapshotFile = sessionFileForId(root, sessionId, "-messages");
+    const modified = Math.trunc(fs.statSync(file).mtimeMs);
+    if (fs.statSync(snapshotFile).mtimeMs < modified) return;
+    const snapshot: SessionResumeSnapshot = JSON.parse(fs.readFileSync(snapshotFile, "utf8"));
+    if (snapshot.sessionId !== sessionId || snapshot.project !== project || !(Date.parse(snapshot.savedAt) >= modified)) return;
+    const prefix = log.getMessages();
+    if (!Array.isArray(snapshot.messages) || snapshot.messages.length <= prefix.length ||
+        !isDeepStrictEqual(snapshot.messages.slice(0, prefix.length), prefix)) return;
+    const suffix = snapshot.messages.slice(prefix.length);
+    for (const { role, content } of suffix) {
+      if (role !== "user" && role !== "assistant") return;
+      if (typeof content !== "string" && (!Array.isArray(content) || content.some(b => typeof b?.type !== "string"))) return;
+    }
+    return suffix as LlmMessage[];
+  } catch {
+    // No usable snapshot. The validated prefix is still resumable.
+  }
+}
+
+/** Only intact logs can be appended to. Resume forks recovered history. */
 export function restoreSessionLog(phrenPath: string, file: string): SessionLog {
   const { header, events, repairedTail } = loadEventLog(file);
-  return SessionLog.restore(header, events, repairedTail ? undefined : fileSink(phrenPath, header.sessionId));
+  const log = SessionLog.restore(header, events, repairedTail ? undefined : fileSink(phrenPath, header.sessionId));
+  const suffix = snapshotSuffix(phrenPath, file, log);
+  if (!suffix) return log;
+  const recovered = SessionLog.restore(header, events);
+  seedFromMessages(recovered, suffix);
+  return recovered;
 }
 
 /**
  * Fork a parent log into a new persisted session: the child file starts with
  * the parent's full event history as its seed and appends from there.
  */
-export function persistFork(phrenPath: string, parent: SessionLog, childSessionId: string): SessionLog {
+export function persistFork(phrenPath: string, parent: SessionLog, childSessionId: string, deferUntilAppend = false): SessionLog {
   const { header, events } = forkSessionEvents(parent, parent.length - 1, childSessionId);
-  const sink = fileSink(phrenPath, childSessionId);
-  sink(JSON.stringify(header));
-  for (const event of events) sink(JSON.stringify(event));
-  return SessionLog.restore(header, events, sink);
+  // Seeding must succeed before the child can accept any new events.
+  const writeSeed = (firstLine = "") => {
+    const seed = [header, ...events].map(record => JSON.stringify(record)).join("\n") + "\n";
+    atomicWriteText(eventLogPath(phrenPath, childSessionId), seed + firstLine, { mode: 0o600 });
+  };
+  const append = fileSink(phrenPath, childSessionId);
+  if (!deferUntilAppend) {
+    writeSeed();
+    return SessionLog.restore(header, events, append);
+  }
+  // An idle input stream must not displace the latest conversation.
+  return SessionLog.restore(header, events, line => {
+    if (!deferUntilAppend) return append(line);
+    writeSeed(line + "\n");
+    deferUntilAppend = false;
+  });
 }
 
 export interface SessionListing {

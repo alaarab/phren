@@ -8,8 +8,9 @@ import { persistFork } from "./persist.js";
 export function forkSession(session: AgentSession, config: AgentConfig) {
   const { phrenCtx, sessionId, registry } = config;
   if (!phrenCtx?.phrenPath || !sessionId) return { ok: false, message: "Fork needs a phren store." };
+  let childId: string | undefined;
   try {
-    const childId = startSession(phrenCtx);
+    childId = startSession(phrenCtx);
     const child = persistFork(phrenCtx.phrenPath, session.log, childId);
     endSession(phrenCtx, sessionId);
     session.log = child;
@@ -18,7 +19,8 @@ export function forkSession(session: AgentSession, config: AgentConfig) {
     if (registry.has("phren_add_finding")) registry.register(createPhrenFindingTool(phrenCtx, childId));
     setHerdrHookSession(childId);
     return { ok: true, sessionId: childId, message: `Forked to ${childId.slice(0, 8)}` };
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) };
+  } catch {
+    if (childId) endSession(phrenCtx, childId);
+    return { ok: false, message: "Could not save the fork." };
   }
 }

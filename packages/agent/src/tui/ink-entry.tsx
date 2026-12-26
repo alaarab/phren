@@ -229,7 +229,7 @@ export async function startInkTui(config: AgentConfig, spawner?: AgentSpawner): 
   let rerender: ((node: React.ReactElement) => void) | null = null;
 
   // Ink app instance — set after render(), used by closures for clear()
-  let appInstance: { clear: () => void } | null = null;
+  let appInstance: { clear: () => void; unmount: () => void } | null = null;
 
   // Batched update for high-frequency events (streaming deltas)
   let updateScheduled = false;
@@ -441,6 +441,11 @@ export async function startInkTui(config: AgentConfig, spawner?: AgentSpawner): 
       phrenPath: config.phrenCtx?.phrenPath,
       phrenCtx: config.phrenCtx,
       forkSession: () => forkSession(session, config),
+      get turnRunning() { return running; },
+      onExit: () => {
+        rerender = null;
+        appInstance?.unmount();
+      },
       onModelChange: async (result) => {
         // A failure (no key for that provider, an unknown name) is reported
         // by the command; the current provider stays.

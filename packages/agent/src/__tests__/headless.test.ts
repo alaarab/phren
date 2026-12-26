@@ -7,7 +7,9 @@ import { fileURLToPath } from "node:url";
 import { buildHeadlessResult, createHeadlessHooks, headlessExitCode } from "../headless.js";
 import { parseArgs } from "../config.js";
 import { createCostTracker } from "../cost.js";
-import { eventLogPath } from "../session/persist.js";
+import { eventLogPath, findLatestEventLog, listEventLogs, loadEventLog } from "../session/persist.js";
+import { readSessionState } from "@phren/cli/session/artifacts";
+import { sessionFileForId } from "@phren/cli/session/utils";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(here, "fixtures", "replay-shell-session.events.jsonl");
@@ -206,8 +208,30 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
     }
   }, 90_000);
 
+  it.each(["/exit", "/quit", "/q"])("%s finalizes the fork and saves its last question", async (exit) => {
+    const fixture = path.join(workDir, "answer.events.jsonl");
+    const lines = [
+      { type: "header", version: 1, sessionId: "answer", cwd: workDir, createdAt: "t" },
+      { seq: 0, time: "t", type: "assistant/message", data: { message: { role: "assistant", content: "reply" }, stop_reason: "end_turn", turn: 0 } },
+    ];
+    fs.writeFileSync(fixture, lines.map(line => JSON.stringify(line)).join("\n") + "\n");
+    const { code } = await run(
+      ["-i", "--mode", "chat", "--strict-mcp-config"], workDir,
+      { PHREN_PATH: storeDir, HOME: workDir, USERPROFILE: workDir, PHREN_AGENT_REPLAY: fixture },
+      `/fork\nchild question\n${exit}\n`,
+    );
+    expect(code).toBe(0);
+    const [child] = listEventLogs(storeDir);
+    expect(loadEventLog(child.file).header.parentSession).toBeTruthy();
+    expect(readSessionState(storeDir, child.sessionId)?.endedAt).toBeTruthy();
+    const saved = JSON.parse(fs.readFileSync(sessionFileForId(storeDir, child.sessionId, "-messages"), "utf8"));
+    expect(saved.messages[0]).toEqual({ role: "user", content: "child question" });
+    expect(saved.messages[1]).toMatchObject({ role: "assistant", content: [{ type: "text", text: "reply" }] });
+  }, 90_000);
+
   it.each([
     ["", 0],
+    ["not json\n", 0],
     [JSON.stringify({ type: "user", message: { role: "user", content: "next" } }) + "\n", 1],
   ] as const)("resuming stream input %j makes exactly %i model calls", async (input, calls) => {
     const fixture = eventLogPath(storeDir, "recorded");
@@ -218,6 +242,10 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
       { seq: 1, time: "t", type: "assistant/message", data: { message: { role: "assistant", content: "answer" }, stop_reason: "end_turn", turn: 0 } },
     ];
     fs.writeFileSync(fixture, lines.map((line) => JSON.stringify(line)).join("\n") + "\n");
+    const latest = eventLogPath(storeDir, "newer");
+    fs.writeFileSync(latest, fs.readFileSync(fixture, "utf8").replace("recorded", "newer").replace("first", "new question"));
+    const earlier = new Date(Date.now() - 60_000);
+    fs.utimesSync(fixture, earlier, earlier);
     const { stdout, code } = await run(
       ["--session", "recorded", "--no-subagents", "--input-format", "stream-json", "--output-format", "stream-json"],
       workDir, { PHREN_PATH: storeDir, PHREN_AGENT_REPLAY: fixture }, input,
@@ -226,6 +254,12 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
     const events = stdout.trim().split("\n").map((line) => JSON.parse(line));
     expect(events.filter((e) => e.type === "assistant")).toHaveLength(calls);
     expect(events.filter((e) => e.type === "result")).toHaveLength(calls);
+    const child = eventLogPath(storeDir, events[0].session_id);
+    expect(fs.existsSync(child)).toBe(calls > 0);
+    if (!calls) {
+      expect(findLatestEventLog(storeDir)).toBe(latest);
+      expect(fs.existsSync(sessionFileForId(storeDir, events[0].session_id, "-messages"))).toBe(false);
+    } else expect(loadEventLog(child).header.parentSession).toBe("recorded");
   }, 90_000);
 
   it("--input-format stream-json runs one turn per user message on one session", async () => {

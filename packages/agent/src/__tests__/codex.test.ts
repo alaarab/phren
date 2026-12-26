@@ -20,7 +20,7 @@ it("discards a completed edit when the socket drops before response.completed", 
           send({ type: "response.function_call_arguments.delta", delta: '{"path":"a.txt"}' });
           send({ type: "response.function_call_arguments.done" });
         }
-        // On retry the socket fails before any output, allowing HTTP fallback.
+        // A subsequent model request can still try WebSocket first.
         this.dispatchEvent(new Event("close"));
       });
     }
@@ -28,8 +28,12 @@ it("discards a completed edit when the socket drops before response.completed", 
   }
   vi.stubGlobal("WebSocket", Socket);
   const response = (output: unknown[]) => new Response(`data: ${JSON.stringify({ type: "response.completed", response: { output } })}\n\n`);
+  const socketsAtFallback: number[] = [];
   vi.stubGlobal("fetch", vi.fn()
-    .mockResolvedValueOnce(response([{ type: "function_call", call_id: "b", name: "edit_file", arguments: '{"path":"b.txt"}' }]))
+    .mockImplementationOnce(async () => {
+      socketsAtFallback.push(sockets);
+      return response([{ type: "function_call", call_id: "b", name: "edit_file", arguments: '{"path":"b.txt"}' }]);
+    })
     .mockResolvedValueOnce(response([{ type: "message", content: "done" }])));
   try {
     const edits: unknown[] = [];
@@ -45,6 +49,8 @@ it("discards a completed edit when the socket drops before response.completed", 
     }, { onStreamRetry: retry, onTextDelta: () => {}, onStatus: () => {}, signal: AbortSignal.timeout(5_000) });
     expect(edits).toEqual(["b.txt"]);
     expect(retry).toHaveBeenCalledOnce();
+    expect(socketsAtFallback).toEqual([1]);
+    expect(sockets).toBe(2);
   } finally {
     vi.unstubAllGlobals();
   }

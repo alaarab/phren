@@ -498,22 +498,22 @@ export async function runAgentCli(raw: string[]) {
         : findLatestEventLog(sessionRoot, undefined, process.cwd());
     }
     if (latest) {
+      let parent: SessionLog | undefined;
       try {
-        const parent = restoreSessionLog(sessionRoot, latest);
-        if (parent.length > 0) {
-          if (args.verbose) {
-            process.stderr.write(
-              `Resuming session ${parent.header.sessionId.slice(0, 8)} (${parent.header.project ?? "global"}) with ${parent.getMessages().length} messages from its event log\n`,
-            );
-          }
-          // This run gets its own forked log file, seeded with the parent's
-          // full history and linked via parentSession.
-          return persistFork(sessionRoot, parent, logSessionId);
-        }
+        parent = restoreSessionLog(sessionRoot, latest);
       } catch (err: unknown) {
         process.stderr.write(
           `Cannot resume from event log (${err instanceof Error ? err.message : String(err)}); trying legacy snapshot\n`,
         );
+      }
+      if (parent?.length) {
+        if (args.verbose) {
+          process.stderr.write(
+            `Resuming session ${parent.header.sessionId.slice(0, 8)} (${parent.header.project ?? "global"}) with ${parent.getMessages().length} messages from its event log\n`,
+          );
+        }
+        // A failure to write the child must not select a different conversation.
+        return persistFork(sessionRoot, parent, logSessionId, streamInput);
       }
     }
     if (args.resumeId || !phrenCtx) return undefined; // a named session never falls back to another one
@@ -524,9 +524,11 @@ export async function runAgentCli(raw: string[]) {
           `Resuming session ${priorSnapshot.sessionId.slice(0, 8)} (${priorSnapshot.project ?? "global"}) with ${priorSnapshot.messages.length} messages from a v1 snapshot\n`,
         );
       }
-      const log = makePersistedLog();
+      const log = streamInput
+        ? new SessionLog({ sessionId: priorSnapshot.sessionId, project: priorSnapshot.project, cwd, createdAt: priorSnapshot.savedAt })
+        : makePersistedLog();
       seedFromMessages(log, priorSnapshot.messages as LlmMessage[]);
-      return log;
+      return streamInput ? persistFork(sessionRoot, log, logSessionId, true) : log;
     }
     return undefined;
   };
@@ -839,20 +841,15 @@ export async function runAgentCli(raw: string[]) {
       const summary = result.finalText.slice(0, 500);
       endSession(phrenCtx, sessionId, summary);
 
-      // Save messages for resume
-      saveSessionMessages(phrenCtx.phrenPath, sessionId, result.messages, phrenCtx.project ?? undefined);
-
-      if (!chat && (!streamInput || session.turns > 0)) {
-        // Flush anti-patterns (interactive mode does this too; one-shot was missing it)
-        try { await result.session.antiPatterns.flushAntiPatterns(phrenCtx, sessionId); } catch { /* best effort */ }
-
-        // Evolve project context via lightweight LLM reflection (also routes
-        // extracted knowledge through the graduated confidence pipeline)
-        try { await evolveProjectContext(phrenCtx, provider, result.messages, { sessionId }); } catch { /* best effort */ }
+      // An idle stream has not started a new conversation.
+      if (!streamInput || session.turns > 0) {
+        saveSessionMessages(phrenCtx.phrenPath, sessionId, result.messages, phrenCtx.project ?? undefined);
+        if (!chat) {
+          try { await result.session.antiPatterns.flushAntiPatterns(phrenCtx, sessionId); } catch { /* best effort */ }
+          try { await evolveProjectContext(phrenCtx, provider, result.messages, { sessionId }); } catch { /* best effort */ }
+        }
+        writeSessionNote(phrenCtx, { sessionId, task: args.task, outcome: result.finalText });
       }
-
-      // Mirror the session into a searchable (non-injectable) note
-      writeSessionNote(phrenCtx, { sessionId, task: args.task, outcome: result.finalText });
     }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

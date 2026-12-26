@@ -66,6 +66,7 @@ export async function startRepl(config: AgentConfig): Promise<AgentSession> {
   rl.prompt();
 
   const allHistory = [...history];
+  let exiting = false;
   const buildCommandContext = () => ({
     session,
     contextLimit,
@@ -76,6 +77,7 @@ export async function startRepl(config: AgentConfig): Promise<AgentSession> {
     startTime,
     phrenPath: config.phrenCtx?.phrenPath,
     forkSession: () => forkSession(session, config),
+    onExit: () => { exiting = true; rl.close(); },
     providerName: config.provider.name,
     currentModel: (config.provider as { model?: string }).model,
     currentReasoning: config.provider.reasoningEffort ?? null,
@@ -123,6 +125,7 @@ export async function startRepl(config: AgentConfig): Promise<AgentSession> {
       trimmed = skillTask;
     } else if (handleCommand(trimmed, buildCommandContext())) {
       // Handle slash commands
+      if (exiting) break;
       rl.prompt();
       continue;
     }
@@ -180,10 +183,11 @@ export async function startRepl(config: AgentConfig): Promise<AgentSession> {
       agentRunning = false;
     }
 
+    if (exiting) break;
     rl.prompt();
   }
 
-  // EOF (Ctrl+D) — clean exit
+  // EOF or an exit command.
   saveHistory(allHistory);
   process.stderr.write(`\n${DIM}Session ended. ${session.turns} turns, ${session.toolCalls} tool calls.${RESET}\n`);
   return session;
