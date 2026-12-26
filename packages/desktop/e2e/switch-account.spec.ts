@@ -16,7 +16,7 @@ const accounts = [
   { id: "spare", label: "Spare", signedIn: false, usable: false, reason: "Not signed in" },
 ];
 
-async function start(page: Page, capabilities: Record<string, unknown>, onUsage = () => {}) {
+async function start(page: Page, capabilities: Record<string, unknown>, onUsage = () => {}, routes: Record<string, () => { json: unknown }> = {}) {
   const frame = overviewFrame([fix, codex]);
   frame.phren.capabilities = { ...frame.phren.capabilities, moveNewChat: true, ...capabilities };
   let polls = 0;
@@ -27,6 +27,7 @@ async function start(page: Page, capabilities: Record<string, unknown>, onUsage 
       "GET /v1/harnesses": () => ({ json: { harnesses: [{ source: "claude", installed: true, usable: true, accounts }, { source: "codex", installed: true, usable: true }] } }),
       "POST /v1/sessions/move": (_req: unknown, body: unknown) => ({ json: { ok: true, move: { id: (body as { id: string }).id, state: "exiting", continuation: "resume" } } }),
       "GET /v1/sessions/move": () => ({ json: { move: { state: (polls += 1) < 2 ? "launching" : "moved", continuation: "resume" } } }),
+      ...routes,
     },
   });
   const reset = new Date(Date.now() + 3 * 3_600_000).toISOString();
@@ -67,11 +68,10 @@ test("Switch account is the Claude chat's first menu item and resumes the same c
 });
 
 test("Continue in lists a computer that is too busy to say what it can run as busy", async ({ page }) => {
-  await start(page, { moveToComputer: true });
-  h!.hook.routes["GET /v1/sessions/move/computers"] = () => ({ json: { localClaudeLogins: 1, computers: [
+  await start(page, { moveToComputer: true }, undefined, { "GET /v1/sessions/move/computers": () => ({ json: { localClaudeLogins: 1, computers: [
     { name: "This computer", computerId: "test-computer", self: true, online: true, hasCheckout: true, harnesses: [{ source: "claude", usable: true, accounts: [{ id: "default", label: "Personal", usable: true, fiveHourLeft: 62, weekLeft: 48 }] }] },
     { name: "Studio", computerId: "sample-studio", self: false, online: true, hasCheckout: true, harnessesPending: true, harnesses: [{ source: "claude", usable: false, accounts: [{ id: "work", label: "Work", usable: false }] }] },
-  ] } });
+  ] } }) });
   await page.locator(".sb-row", { hasText: "Codex chat" }).click();
   await page.locator(".chat-more").click();
   await page.locator(".chat-menu button", { hasText: "Continue in…" }).click();
