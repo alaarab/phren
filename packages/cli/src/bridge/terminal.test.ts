@@ -59,6 +59,11 @@ describe("the Hook through a terminal provider", () => {
 describe("the Herdr provider", () => {
   beforeEach(() => { vi.mocked(rpc).mockReset().mockResolvedValue({}); });
 
+  it("rejects a partially readable foreground group for housekeeping", async () => {
+    vi.mocked(rpc).mockResolvedValue({ process_info: { shell_pid: 10, foreground_processes: [{ pid: 12 }, { pid: "x" }] } });
+    await expect(herdrTerminal.processes("s", "p", true)).rejects.toThrow(/foreground/);
+  });
+
   it("sends exactly the Herdr requests the Hook sent before the provider existed", async () => {
     vi.mocked(rpc).mockImplementation(async (_server, method) => method === "agent.read" ? { read: { text: "screen" } }
       : method === "pane.process_info" ? { process_info: { shell_pid: 10, foreground_processes: [{ pid: 12 }, { pid: "x" }, { pid: 11 }] } }

@@ -5,7 +5,7 @@ import path from "node:path";
 import { execProbe as exec } from "../probe-processes.js";
 import type { ActionKind, Area, PaneLink } from "./report.js";
 import {
-  type BoundPane, cacheRules, deletionDecision, housekeepingGit, inside, inspectCheckout, type InUseSources, type LiveProcess, paneCloseBlock,
+  type BoundPane, cacheRules, deletionDecision, housekeepingGit, inside, inspectCheckout, inspectWorktree, type InUseSources, type LiveProcess, paneCloseBlock,
   type PaneDispatch, parseWorktreeList, pathKey, plainReason, protectedRoots, tmpRoots,
 } from "./safety.js";
 
@@ -52,6 +52,8 @@ export interface Inventory {
 /** An agent pane as the Hook's overview shows it. */
 export interface SessionRow {
   pane: PaneLink; agent?: string; title?: string; project?: string; status?: string; role?: string; idleSeconds?: number; cwd?: string; dispatch?: string;
+  /** Used only to bind a close action to this terminal and conversation. */
+  terminal?: string; session?: string;
 }
 
 export interface InventoryOptions {
@@ -63,7 +65,7 @@ export interface InventoryOptions {
   rules?: ReturnType<typeof cacheRules>;
   processes: () => Promise<LiveProcess[]>;
   panes: () => Promise<BoundPane[]>;
-  sessions?: () => Promise<SessionRow[]>;
+  sessions?: (closing?: PaneLink["target"]) => Promise<SessionRow[]>;
   dispatches?: () => Promise<PaneDispatch[]>;
   /** Bytes under a path; `du` by default. Undefined when it could not be measured. */
   sizeOf?: (target: string) => Promise<number | undefined>;
@@ -177,7 +179,7 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
     paneList.catch(error => { errors.push({ check: "panes", message: String(error) }); }),
   ]);
   // Preserve inspection failures for the safety decisions while still showing inventory.
-  const sources: InUseSources = { processes: () => processList, panes: () => paneList };
+  const sources: InUseSources = { processes: () => processList, panes: () => paneList, dependencyChecks: new Map() };
   const sessionRows = await (options.sessions?.() ?? Promise.resolve([] as SessionRow[])).catch(error => { errors.push({ check: "sessions", message: String(error) }); return [] as SessionRow[]; });
   const context = { ...sources, rules: options.rules ?? cacheRules(home, platform), tmpRoots: options.tmpRoots ?? tmpRoots(platform), now,
     protected: protectedRoots(home) };
@@ -187,7 +189,7 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
   const checkouts = await findCheckouts(options.roots ?? defaultRoots(home, platform)).catch(error => { errors.push({ check: "worktrees", message: String(error) }); return [] as string[]; });
   for (const dir of checkouts) {
     const linked = !await isDir(path.join(dir, ".git"));
-    const { facts, blockers } = await inspectCheckout(dir, linked ? "worktree" : "repository", sources);
+    const { facts, blockers } = linked ? await inspectWorktree(dir, sources) : await inspectCheckout(dir, "repository", sources);
     const inPanes = sessionRows.filter(row => row.cwd && inside(row.cwd, dir));
     const procs = processes.filter(proc => inside(proc.cwd, dir) && proc.pid !== process.pid).slice(0, 10);
     const main = facts?.main ?? !linked;
@@ -272,19 +274,27 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
   space.splice(options.spaceLimit ?? 500);
 
   // Sessions.
-  const dispatches = await (options.dispatches?.() ?? Promise.resolve([] as PaneDispatch[])).catch(() => undefined);
+  const dispatches = sessionRows.length ? await options.dispatches?.().catch(() => undefined) : undefined;
   const sessions: InventorySession[] = sessionRows.map(row => {
-    const block = dispatches ? paneCloseBlock({ server: row.pane.target.server, pane: row.pane.target.pane, status: row.status, role: row.role }, dispatches)
-      : "Phren couldn't check its dispatches, so it stays open.";
     const target = `${row.pane.target.server}/${row.pane.target.pane}`;
     return { id: actionId("close-pane", target, "row"), pane: row.pane, ...(row.agent ? { agent: row.agent } : {}), ...(row.title ? { title: row.title } : {}),
       ...(row.project ? { project: row.project } : {}), ...(row.status ? { status: row.status } : {}), ...(row.idleSeconds !== undefined ? { idleSeconds: row.idleSeconds } : {}),
       ...(row.cwd ? { cwd: row.cwd } : {}), ...(row.dispatch ? { dispatch: row.dispatch } : {}), ...(row.role ? { role: row.role } : {}),
       ...receiptOf(row, dispatches),
-      action: action("close-pane", target, [row.status, block], block, LABELS["close-pane"], "Closes the pane and stops its agent.") };
+      action: closePaneAction(row, dispatches) };
   }).sort((a, b) => (b.idleSeconds ?? 0) - (a.idleSeconds ?? 0));
 
   return { collectedAt: new Date(now).toISOString(), durationMs: Date.now() - started, worktrees, space, sessions, ...(errors.length ? { errors } : {}) };
+}
+
+/** Recompute the same fingerprint on approval without storing conversation ids in the inventory. */
+export function closePaneAction(row: SessionRow, dispatches: PaneDispatch[] | undefined): InventoryAction {
+  const { server, pane } = row.pane.target;
+  const block = !dispatches ? "Phren couldn't check its dispatches, so it stays open."
+    : paneCloseBlock({ server, pane, status: row.status, role: row.role }, dispatches)
+      ?? (!row.terminal || !row.session ? "Phren couldn't verify this session." : undefined);
+  return action("close-pane", `${server}/${pane}`, [row.terminal, row.agent, row.session, row.status, block], block,
+    LABELS["close-pane"], "Closes the pane and stops its agent.");
 }
 
 /** The pane's open dispatch, newest first, as the phone shows it. */
@@ -326,19 +336,27 @@ export async function xcodebuildRunning(): Promise<boolean> {
 }
 
 /** Agent panes from one server's workspace overview (the Hook's `/v1/workspaces` shape). */
-export function sessionRowsFromOverview(overview: Record<string, unknown>, now = Date.now()): SessionRow[] {
+export function sessionRowsFromOverview(overview: Record<string, unknown>, now = Date.now(), snapshot?: Record<string, unknown>): SessionRow[] {
   const rows: SessionRow[] = [];
   const list = (value: unknown) => Array.isArray(value) ? value.filter((v): v is Record<string, unknown> => !!v && typeof v === "object") : [];
   const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
+  const panes = new Map(list(snapshot?.panes).map(p => [p.pane_id, p]));
   for (const group of list(overview.groups)) for (const tab of list(group.children)) {
     const target = tab.target as PaneLink["target"] | undefined;
     if (typeof tab.agent !== "string" || !target || typeof target.server !== "string" || typeof target.pane !== "string") continue;
     const changedAt = typeof tab.lastChangedAt === "string" ? Date.parse(tab.lastChangedAt) : NaN;
+    const pane = panes.get(target.pane);
+    let status = text(tab.agentStatus);
+    if (snapshot && (status === "idle" || status === "done")) {
+      if (pane?.agent_status_verified === false) status = "unknown";
+      else if (pane?.agent_status !== "idle" && pane?.agent_status !== "done") status = text(pane?.agent_status) ?? "unknown";
+    }
     const label = text(tab.label) && !/^\d+$/.test(String(tab.label)) ? text(tab.label) : text(group.label);
     rows.push({
       pane: { target: { server: target.server, ...(target.workspace ? { workspace: target.workspace } : {}), ...(target.tab ? { tab: target.tab } : {}), pane: target.pane },
         ...(label ? { label } : {}) },
-      agent: tab.agent, ...(text(tab.title) ? { title: text(tab.title) } : {}), ...(text(tab.agentStatus) ? { status: text(tab.agentStatus) } : {}),
+      terminal: text(pane?.terminal_id), session: text(target.session),
+      agent: tab.agent, ...(text(tab.title) ? { title: text(tab.title) } : {}), ...(status ? { status } : {}),
       ...(text(tab.role) ? { role: text(tab.role) } : {}), ...(text(tab.cwd) ? { cwd: text(tab.cwd) } : {}),
       ...(Number.isFinite(changedAt) ? { idleSeconds: Math.max(0, Math.floor((now - changedAt) / 1000)) } : {}),
       ...(text(tab.dispatch) ? { dispatch: text(tab.dispatch) } : {}),

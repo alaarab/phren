@@ -3,14 +3,16 @@ import { mkdir, mkdtemp, realpath, rm, stat, symlink, utimes, writeFile } from "
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as herdr from "../herdr.js";
+import { terminalProvider } from "../terminal.js";
 import { Housekeeper, HousekeepingStore } from "./housekeeper.js";
 import { type InventoryOptions, parseDockerSize, scanInventory, type SessionRow, sessionRowsFromOverview } from "./inventory.js";
 import { viewSchema } from "./report.js";
-import type { PaneDispatch } from "./safety.js";
+import { type PaneDispatch, removeCacheEntry } from "./safety.js";
 
 const created: string[] = [];
-afterEach(async () => { for (const dir of created.splice(0)) await rm(dir, { recursive: true, force: true }); });
+afterEach(async () => { vi.restoreAllMocks(); for (const dir of created.splice(0)) await rm(dir, { recursive: true, force: true }); });
 async function temp(prefix = "phren-hk-inv-") { const dir = await realpath(await mkdtemp(path.join(tmpdir(), prefix))); created.push(dir); return dir; }
 const old = async (p: string, days = 30) => { const t = (Date.now() - days * 86_400_000) / 1000; await utimes(p, t, t); };
 
@@ -20,7 +22,7 @@ async function computer() {
   const home = await temp();
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: home,
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" };
-  const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", ["-C", cwd, ...args], { env })).stdout;
+  const git = async (cwd: string, ...args: string[]) => (await promisify(execFile)("git", ["-C", cwd, ...args], { env, timeout: 10_000 })).stdout;
   const projects = path.join(home, "Projects"), app = path.join(projects, "app"), remote = path.join(home, "remote.git");
   await mkdir(app, { recursive: true });
   await git(home, "init", "-q", "--bare", remote);
@@ -89,8 +91,11 @@ describe("inventory", () => {
   });
 
   it("lets a pane be closed only when nothing would be lost", async () => {
-    const pane = (id: string, extra: Partial<SessionRow> = {}): SessionRow => ({ pane: { target: { server: "default", pane: id } }, agent: "claude", status: "idle", ...extra });
-    const sessions = [pane("p1", { idleSeconds: 7200 }), pane("p2", { status: "working" }), pane("p3"), pane("p4", { role: "conductor" }), pane("p5")];
+    const pane = (id: string, extra: Partial<SessionRow> = {}): SessionRow => ({ pane: { target: { server: "default", pane: id } },
+      terminal: `term-${id}`, session: `chat-${id}`, agent: "claude", status: "idle", ...extra });
+    const sessions = [pane("p1", { idleSeconds: 7200 }), pane("p2", { status: "working" }), pane("p3"), pane("p4", { role: "conductor" }), pane("p5"),
+      pane("p6", { terminal: undefined }), pane("p7", { session: undefined }), pane("p8", { status: "unknown" }),
+      pane("p9", { status: undefined }), pane("p10", { status: "done" })];
     const dispatches: PaneDispatch[] = [{ server: "default", pane: "p3", returned: { read: false } }, { server: "default", pane: "p5" }];
     const inventory = await scanInventory({ processes: async () => [], panes: async () => [], roots: [], tmpRoots: [], rules: [], sessions: async () => sessions, dispatches: async () => dispatches });
     expect(inventory.sessions.map(row => [row.pane.target.pane, row.action.allowed, row.action.reason ?? null])).toEqual([
@@ -99,10 +104,26 @@ describe("inventory", () => {
       ["p3", false, "Its return hasn't been read yet."],
       ["p4", false, "It is the conductor."],
       ["p5", false, "Its dispatched work hasn't returned yet."],
+      ["p6", false, "Phren couldn't verify this session."],
+      ["p7", false, "Phren couldn't verify this session."],
+      ["p8", false, "Phren couldn't verify that the agent is idle."],
+      ["p9", false, "Phren couldn't verify that the agent is idle."],
+      ["p10", true, null],
     ]);
     const blind = await scanInventory({ processes: async () => [], panes: async () => [], roots: [], tmpRoots: [], rules: [], sessions: async () => [pane("p1")],
       dispatches: async () => { throw new Error("receipts unreadable"); } });
     expect(blind.sessions[0].action).toMatchObject({ allowed: false, reason: "Phren couldn't check its dispatches, so it stays open." });
+  });
+
+  it("keeps a pane whose displayed idle state has no lifecycle evidence", async () => {
+    const overview = { groups: [{ children: [{ agent: "opencode", agentStatus: "idle",
+      target: { server: "tmux", pane: "p1", session: "ses_chat1" } }] }] };
+    const sessions = async () => sessionRowsFromOverview(overview, Date.now(), { panes: [
+      { pane_id: "p1", terminal_id: "term1", agent_status: "idle", agent_status_verified: false },
+    ] });
+    const inventory = await scanInventory({ home: await temp(), roots: [], rules: [], tmpRoots: [], processes: async () => [], panes: async () => [],
+      sessions, dispatches: async () => [] });
+    expect(inventory.sessions[0].action).toMatchObject({ allowed: false, reason: "Phren couldn't verify that the agent is idle." });
   });
 
   it("reads agent panes from the Hook's workspace overview", () => {
@@ -113,7 +134,7 @@ describe("inventory", () => {
       { label: "shell", target: { server: "default", pane: "w1:p2" } },
     ] }] };
     expect(sessionRowsFromOverview(overview, now)).toEqual([{ pane: { target: { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1" }, label: "phren" },
-      agent: "claude", title: "housekeeping", status: "idle", cwd: "/Users/a/Projects/phren", idleSeconds: 3600 }]);
+      agent: "claude", session: "s", title: "housekeeping", status: "idle", cwd: "/Users/a/Projects/phren", idleSeconds: 3600 }]);
   });
 
   it.each([["11.2GB", 11_200_000_000], ["512MB", 512_000_000], ["0B", 0], ["1.5GiB", 1_610_612_736]])("reads docker's %s", (text, bytes) => {
@@ -130,12 +151,136 @@ describe("handling inventory rows", () => {
       inventory: options, ...extra });
   }
 
+  it("keeps a pushed worktree with an ignored clone holding local commits", async () => {
+    const { app, clean, git, options } = await computer();
+    const housekeeper = await keeper({ ...options, sizeOf: async () => 100 });
+    const action = async () => (await housekeeper.scan()).worktrees.find(row => row.path === clean)!.action;
+    const original = await action();
+    expect(original.allowed).toBe(true);
+    const lib = path.join(clean, "node_modules", "lib");
+    await git(clean, "clone", "-q", "-b", "main", app, lib);
+    await git(lib, "commit", "--allow-empty", "-qm", "local");
+    expect((await housekeeper.approve([original.id], "phone")).results).toMatchObject([{ status: "refused" }]);
+    expect(await action()).toMatchObject({ allowed: false, reason: "It has commits that aren't on any remote." });
+    expect((await removeCacheEntry(clean, { ...options, protected: [], rules: [{ id: "builds", root: path.dirname(clean), minAgeDays: 0 }] })).removed).toBe(false);
+    expect(await git(lib, "log", "-1", "--format=%s")).toContain("local");
+  });
+
+  it.each(["submodule", "vendored file"])("protects a modified %s in node_modules from approval and automatic cleanup", async kind => {
+    const { app, git, options } = await computer();
+    const modules = path.join(app, "node_modules"), lib = path.join(modules, "lib");
+    const housekeeper = await keeper({ ...options, sizeOf: async () => 100 });
+    const action = async () => (await housekeeper.scan()).space.find(row => row.path === modules)!.action!;
+    const original = await action();
+    expect(original.allowed).toBe(true);
+    await writeFile(path.join(app, ".gitignore"), "node_modules/dep\n");
+    if (kind === "submodule") await git(app, "-c", "protocol.file.allow=always", "submodule", "add", "-q", app, "node_modules/lib");
+    else {
+      await mkdir(lib);
+      await writeFile(path.join(lib, "package.json"), "{}");
+    }
+    await git(app, "add", ".");
+    await git(app, "commit", "-qm", "dependency");
+    await writeFile(path.join(lib, "package.json"), "{\"private\":true}");
+    expect((await housekeeper.approve([original.id], "phone")).results).toMatchObject([{ status: "refused" }]);
+    expect((await action()).allowed).toBe(false);
+    const cache = { ...options, protected: [], rules: [{ id: "builds", root: app, minAgeDays: 0 }], now: Date.now() + 86_400_000 };
+    expect(await removeCacheEntry(modules, cache)).toMatchObject({ removed: false, decision: { reason: "git-checkout",
+      blockers: expect.arrayContaining([expect.objectContaining({ code: kind === "submodule" ? "uncommitted-changes" : "tracked-files" })]) } });
+    expect((await stat(path.join(lib, "package.json"))).isFile()).toBe(true);
+  });
+
+  it.each(["dirty", "unpushed"])("keeps node_modules with a %s clone at scan and approval", async change => {
+    const { app, git, options } = await computer();
+    const modules = path.join(app, "node_modules"), lib = path.join(modules, "local-lib");
+    await git(app, "clone", "-q", "-b", "main", app, lib);
+    const housekeeper = await keeper({ ...options, sizeOf: async () => 100 });
+    const modulesAction = async () => (await housekeeper.scan()).space.find(row => row.path === modules)!.action!;
+    const original = await modulesAction();
+    expect(original.allowed).toBe(true);
+    await writeFile(path.join(lib, "package.json"), "{\"private\":true}\n");
+    if (change === "unpushed") await git(lib, "commit", "-qam", "local only");
+
+    expect((await housekeeper.approve([original.id], "phone")).results).toMatchObject([{ status: "refused" }]);
+    expect((await stat(path.join(lib, "package.json"))).isFile()).toBe(true);
+    expect((await modulesAction()).allowed).toBe(false);
+  });
+
+  it.each(["session", "terminal"] as const)("refuses a stale close after the pane's %s changes", async field => {
+    const identity = { session: "chat-1", terminal: "term-1" };
+    const closed: string[] = [];
+    const sessions = async () => sessionRowsFromOverview({ groups: [{ children: [{
+      agent: "claude", agentStatus: "idle", target: { server: "default", pane: "p1", source: "claude", session: identity.session },
+    }] }] }, Date.now(), { panes: [{ pane_id: "p1", terminal_id: identity.terminal, agent_status: "idle" }] });
+    const housekeeper = await keeper({ home: await temp(), platform: "linux", roots: [], tmpRoots: [], rules: [],
+      processes: async () => [], panes: async () => [], sessions, dispatches: async () => [] },
+      { closePane: async (_server: string, pane: string) => { closed.push(pane); } });
+    const original = (await housekeeper.scan()).sessions[0].action;
+    expect(original.allowed).toBe(true);
+    identity[field] = "replacement";
+    expect((await housekeeper.approve([original.id], "phone")).results).toMatchObject([{ status: "refused" }]);
+    expect(closed).toEqual([]);
+    expect((await housekeeper.scan()).sessions[0].action.id).not.toBe(original.id);
+  });
+
+  const idle: SessionRow = { pane: { target: { server: "default", workspace: "w1", tab: "t1", pane: "p1" } },
+    terminal: "term-1", session: "aaaaaaaa-1111-4111-8111-111111111111", agent: "claude", status: "idle" };
+
+  it("keeps the pane when dispatches become unreadable after the scan", async () => {
+    const closePane = vi.fn();
+    const processRows = vi.fn(async () => []);
+    let readable = true;
+    const housekeeper = await keeper({ home: await temp(), platform: "linux", roots: [], tmpRoots: [], rules: [],
+      processes: async () => [], panes: async () => [], sessions: async () => [idle],
+      dispatches: async () => { if (!readable) throw new Error("unreadable"); return []; } }, { closePane, processSources: { rows: processRows, platform: "darwin" } });
+    const { id } = (await housekeeper.scan()).sessions[0].action;
+    readable = false;
+    expect((await housekeeper.approve([id], "phone")).results).toMatchObject([{ status: "refused", reason: expect.stringMatching(/dispatches/) }]);
+    expect((await housekeeper.scan()).sessions[0].action.allowed).toBe(false);
+    expect(processRows).not.toHaveBeenCalled();
+    expect(closePane).not.toHaveBeenCalled();
+  });
+
+  it.each(["conversation", "terminal", "working", "unknown"])("checks a fresh snapshot after the overview changes (%s)", async change => {
+    const closePane = vi.fn();
+    const current = { workspace_id: "w1", tab_id: "t1", pane_id: "p1", terminal_id: idle.terminal, agent: "codex", agent_status: "idle",
+      agent_session: { agent: "codex", kind: "id", value: idle.session } };
+    const snapshot = vi.spyOn(terminalProvider(), "snapshot").mockImplementation(async () => ({ panes: [current] }));
+    const housekeeper = await keeper({ home: await temp(), platform: "linux", roots: [], tmpRoots: [], rules: [],
+      processes: async () => [], panes: async () => [], dispatches: async () => [], sessions: async closing => {
+        if (closing) {
+          if (change === "conversation") current.agent_session.value = "bbbbbbbb-1111-4111-8111-111111111111";
+          else if (change === "terminal") current.terminal_id = "replacement";
+          else current.agent_status = change;
+        }
+        return [{ ...idle, agent: "codex" }];
+      } }, { closePane });
+    const { id } = (await housekeeper.scan()).sessions[0].action;
+    expect(snapshot).not.toHaveBeenCalled();
+    expect((await housekeeper.approve([id], "phone")).results).toMatchObject([{ status: "refused" }]);
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    expect(closePane).not.toHaveBeenCalled();
+  });
+
+  it.each(["──────\n❯ draft\n──────\n", "unreadable"])("keeps a Claude pane unless its composer is verified empty (%s)", async screen => {
+    const closePane = vi.fn();
+    const read = vi.spyOn(terminalProvider(), "readScreen").mockResolvedValue(screen);
+    vi.spyOn(herdr, "validateTarget").mockResolvedValue({ terminal_id: idle.terminal, agent_status: "idle" });
+    const housekeeper = await keeper({ home: await temp(), platform: "linux", roots: [], tmpRoots: [], rules: [],
+      processes: async () => [], panes: async () => [], dispatches: async () => [], sessions: async () => [idle] }, { closePane });
+    const { id } = (await housekeeper.scan()).sessions[0].action;
+    expect(read).not.toHaveBeenCalled();
+    expect((await housekeeper.approve([id], "phone")).results).toMatchObject([{ status: "refused", reason: expect.stringMatching(/draft|input/) }]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(closePane).not.toHaveBeenCalled();
+  });
+
   it("approves rows by action id, re-checks each live, and drops what it handled", async () => {
     const machine = await computer();
     let status = "idle";
     const closed: string[] = [];
     const housekeeper = await keeper({ ...machine.options,
-      sessions: async () => [{ pane: { target: { server: "default", pane: "p1" } }, agent: "claude", status }], dispatches: async () => [] },
+      sessions: async () => [{ ...idle, status }], dispatches: async () => [] },
       { closePane: async (_server: string, pane: string) => { closed.push(pane); } });
     await housekeeper.run("manual");
     await housekeeper.scan();
@@ -159,6 +304,8 @@ describe("handling inventory rows", () => {
     expect(closed).toEqual([]);
 
     status = "idle";
+    vi.spyOn(terminalProvider(), "readScreen").mockResolvedValue("──────\n❯ \n──────\n");
+    vi.spyOn(herdr, "validateTarget").mockResolvedValue({ terminal_id: idle.terminal, agent_status: "idle" });
     expect((await housekeeper.approve([paneId], "phone")).results).toEqual([{ id: paneId, status: "done", freedBytes: 0 }]);
     expect(closed).toEqual(["p1"]);
     expect((await inventory()).worktrees.map(row => row.path)).not.toContain(machine.clean);

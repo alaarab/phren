@@ -328,7 +328,16 @@ export function repointDispatchOrigins(from: Pick<ConductorRecord, "server" | "p
 }
 
 /** No ledger yet is normal; any other read failure is logged before it reads as empty. */
-async function receiptNames(root: string): Promise<string[]> {
+async function receiptNames(root: string, strict = false): Promise<string[]> {
+  if (strict) {
+    const info = await lstat(root).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (!info) return [];
+    if (!info.isDirectory()) throw new Error("Could not check the dispatch folder.");
+    return readdir(root);
+  }
   try { return await readdir(root); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") logger.warn("dispatch", `Could not list dispatch receipts: ${failureReason(error)}`);
     return [];
@@ -852,7 +861,12 @@ export async function reconcileIdempotencyKey(key: string): Promise<IdempotencyR
 }
 
 export function dispatchStatus(): Promise<Receipt[]> {
-  return serializeReceiptUpdate(readDispatchStatus);
+  return serializeReceiptUpdate(() => readDispatchStatus());
+}
+
+/** A partial ledger cannot establish that a pane has no unread return. */
+export function dispatchStatusStrict(): Promise<Receipt[]> {
+  return serializeReceiptUpdate(() => readDispatchStatus(true));
 }
 
 /** Receipts `GET /v1/dispatch` lists when the caller names no `limit`. */
@@ -908,16 +922,21 @@ export function dispatchPhase(receipt: Receipt): "working" | "waiting" | "needs-
 const parsedReceipts = new Map<string, { identity: string; receipt: Receipt }>();
 
 /** Caller holds receiptUpdates, including for the entire routing snapshot. */
-async function readDispatchStatus(): Promise<Receipt[]> {
+async function readDispatchStatus(strict = false): Promise<Receipt[]> {
   const root = path.join(bridgeRoot(), "dispatches");
-  const names = (await receiptNames(root)).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).slice(0, 1024);
+  const candidates = (await receiptNames(root, strict)).filter(name => strict ? name.endsWith(".json") : /^[a-f0-9-]{36}\.json$/.test(name));
+  if (strict && candidates.length > 1024) throw new Error("Too many dispatch receipts to check.");
+  const names = candidates.slice(0, 1024);
   const receipts: Receipt[] = [];
   const seen = new Set<string>();
   for (const name of names) {
     try {
       const file = path.join(root, name);
       const info = await lstat(file);
-      if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_RECEIPT_BYTES) continue;
+      if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_RECEIPT_BYTES) {
+        if (strict) throw new Error("Could not check a dispatch receipt.");
+        continue;
+      }
       const identity = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
       seen.add(file);
       let cached = parsedReceipts.get(file);
@@ -927,10 +946,14 @@ async function readDispatchStatus(): Promise<Receipt[]> {
       }
       // Callers edit what they are given.
       const receipt = structuredClone(cached.receipt);
+      if (strict && name !== receipt.id + ".json") throw new Error("A dispatch receipt has the wrong id.");
       // A service restart cannot prove whether an in-flight mutation arrived.
       if (["launching", "sending"].includes(receipt.state)) receipt.state = "uncertain";
       receipts.push(receipt);
-    } catch { /* Interrupted or old receipts do not become live dispatches. */ }
+    } catch (error) {
+      if (strict) throw error;
+      // Interrupted or old receipts do not become live dispatches.
+    }
   }
   for (const file of parsedReceipts.keys()) if (!seen.has(file)) parsedReceipts.delete(file);
   return receipts.sort((a, b) => b.createdAt.localeCompare(a.createdAt));

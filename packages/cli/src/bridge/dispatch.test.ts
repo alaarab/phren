@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DispatchService, dispatchPhase, dispatchProjectDirectory, dispatchStatus, repointDispatchOrigins, type Receipt } from "./dispatch.js";
+import { DispatchService, dispatchPhase, dispatchProjectDirectory, dispatchStatus, dispatchStatusStrict, repointDispatchOrigins, type Receipt } from "./dispatch.js";
 import { getMachineName } from "../machine-identity.js";
 import { addGrant, removeGrant } from "./grants.js";
 import { confirmAuthority } from "./authority.js";
@@ -41,6 +41,24 @@ describe("dispatch receipts and selection", () => {
       : route.startsWith("/v1/workspaces/launch") ? { ok: true, target } : { ok: true });
   });
   afterEach(async () => { vi.unstubAllEnvs(); vi.resetAllMocks(); await rm(root, { recursive: true, force: true }); });
+
+  it("requires a complete receipt ledger for housekeeping even when display reads skip invalid entries", async () => {
+    expect(await dispatchStatusStrict()).toEqual([]);
+    const ledger = path.join(root, "dispatches");
+    await writeFile(ledger, "unreadable");
+    await expect(dispatchStatusStrict()).rejects.toThrow();
+    await rm(ledger);
+    await mkdir(ledger);
+    const file = path.join(ledger, localID + ".json");
+    for (const invalid of ["{", "{}", "x".repeat(65_537)]) {
+      await writeFile(file, invalid);
+      expect(await dispatchStatus()).toEqual([]);
+      await expect(dispatchStatusStrict()).rejects.toThrow();
+    }
+    await rm(file);
+    await writeFile(path.join(ledger, "unrecognized.json"), "{}");
+    await expect(dispatchStatusStrict()).rejects.toThrow();
+  });
 
   it.each([true, false])("rewrites a late first receipt while origin resolution was pending (recorded terminal %s)", async hasTerminal => {
     const old = { server: "default", workspace: "w1", tab: "t1", pane: "lead", agent: "claude" as const, terminal: "term-old" };

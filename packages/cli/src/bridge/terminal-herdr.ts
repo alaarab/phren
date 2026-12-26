@@ -187,8 +187,11 @@ export const herdrTerminal: TerminalProvider = {
   async ping(server) { await rpc(server, "ping"); },
   async snapshot(server) { return object((await rpc(server, "session.snapshot")).snapshot); },
   async listPanes(server) { return herdrPanes(server, await snapshot(server)); },
-  async processes(server, pane): Promise<PaneProcesses> {
+  async processes(server, pane, strict = false): Promise<PaneProcesses> {
     const info = object((await rpc(server, "pane.process_info", { pane_id: pane })).process_info);
+    if (strict && (!Array.isArray(info.foreground_processes) || !info.foreground_processes.length ||
+      objects(info.foreground_processes).some(p => !Number.isSafeInteger(p.pid))))
+      throw new BridgeError(503, "Could not check the foreground processes.");
     const agent = objects(info.foreground_processes).map(p => agentFromCommand(text(p.cmdline) ?? "")).find(Boolean);
     return { ...(agent ? { agent } : {}), ...(Number.isSafeInteger(info.shell_pid) ? { shellPid: Number(info.shell_pid) } : {}),
       foregroundPids: objects(info.foreground_processes).map(p => p.pid).filter((p): p is number => Number.isSafeInteger(p)) };

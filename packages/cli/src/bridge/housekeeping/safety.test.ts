@@ -24,7 +24,7 @@ async function pushedRepository() {
   const base = await temp("phren-hk-");
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: base,
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" };
-  const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", ["-C", cwd, ...args], { env })).stdout;
+  const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", ["-C", cwd, ...args], { env, timeout: 10_000 })).stdout;
   const remote = path.join(base, "remote.git"), root = path.join(base, "repo"), worktree = path.join(base, "repo-feature");
   await mkdir(root);
   await git(base, "init", "-q", "--bare", remote);
@@ -205,6 +205,32 @@ describe("cache allowlist", () => {
     expect((await stat(path.join(checkout, "unsaved.txt"))).isFile()).toBe(true);
     // Clones the tool makes for itself are part of its cache.
     expect(await cacheDecision(build, { ...context, rules: context.rules.map(rule => ({ ...rule, ownClones: ["builds"] })) })).toMatchObject({ verdict: "auto" });
+  });
+
+  it("keeps an old build when only a local tag reaches an unpushed commit", async () => {
+    const { base, git, root } = await pushedRepository();
+    const { derived, old, context } = await caches();
+    const run = path.join(derived, "run");
+    await git(base, "clone", "-q", "-b", "main", root, run);
+    await git(run, "switch", "--detach");
+    await git(run, "commit", "--allow-empty", "-qm", "local");
+    await git(run, "tag", "local");
+    await git(run, "switch", "main");
+    await old(run);
+    expect(await removeCacheEntry(run, context)).toMatchObject({ removed: false, decision: { verdict: "keep", blockers: [{ code: "unpushed-commits" }] } });
+  });
+
+  it("keeps an orphan checkout with an unpushed sibling branch in an old build", async () => {
+    const { base, git } = await pushedRepository();
+    const root = path.join(base, "phren-ci-builds"), run = path.join(root, "run");
+    await mkdir(run, { recursive: true });
+    await git(run, "init", "-q", "-b", "main");
+    await git(run, "commit", "--allow-empty", "-qm", "local only");
+    await git(run, "switch", "--orphan", "empty");
+    const context = { ...idle, protected: [], rules: [{ id: "phren-ci-builds", root, minAgeDays: 7 }], now: Date.now() + 8 * 86_400_000 };
+    expect(await cacheDecision(run, context)).toMatchObject({
+      verdict: "keep", reason: "git-checkout", blockers: [{ code: "unpushed-commits" }],
+    });
   });
 
   it("keeps a cache entry a process is using, and removes it once free", async () => {
