@@ -44,6 +44,11 @@ it("does not move a Claude chat to a peer whose usage is still being read", asyn
   await expect(checkMovePeer(host(), "repo", { harness: "claude" } as Parameters<typeof checkMovePeer>[2])).resolves.toMatchObject({ account: "default" });
 });
 
+it("says that a peer is busy when it could not list its agents in time", async () => {
+  const peer = { name: "buildbox", request: async () => ({ hasCheckout: true, harnessesPending: true, harnesses: [{ source: "claude", usable: false, accounts: [] }] }) } as unknown as Parameters<typeof checkMovePeer>[0];
+  await expect(checkMovePeer(peer, "repo", { harness: "claude" } as Parameters<typeof checkMovePeer>[2])).rejects.toMatchObject({ status: 409, message: expect.stringContaining("buildbox is busy") });
+});
+
 it("lists every computer while this one's usage is still pending", async () => {
   vi.spyOn(peers, "optionalHookPeers").mockResolvedValue({ peers: [{ name: "buildbox" }] } as Awaited<ReturnType<typeof peers.optionalHookPeers>>);
   let peerAsked = 0;

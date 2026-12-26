@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { clearAccountCaches } from "./claude-accounts.js";
-import { harnessInventory, harnessInventoryWithin, hasUsable } from "./harnesses.js";
+import { capacityHarnesses, harnessInventory, harnessInventoryWithin, hasUsable } from "./harnesses.js";
 import type { ToolVersion } from "./health.js";
 
 let home = "";
@@ -74,7 +74,9 @@ it("answers within its bound while a cold sign-in check is still running", async
   let release!: (value: string) => void;
   const slow = new Promise<string>(resolve => { release = resolve; });
   const started = Date.now();
-  expect(await harnessInventoryWithin(50, { toolVersion: async t => versions[t], authRunner: () => slow })).toBeUndefined();
+  const late = await harnessInventoryWithin(50, { toolVersion: async t => versions[t], authRunner: () => slow });
+  expect(late).toBeUndefined();
+  expect(capacityHarnesses(late)).toEqual({ harnessesPending: true });
   expect(Date.now() - started).toBeLessThan(1_000);
   release('{"loggedIn":true}');
   // The probe kept running and cached its answer for the next request.

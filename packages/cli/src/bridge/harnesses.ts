@@ -90,6 +90,11 @@ export function harnessInventoryWithin(ms: number, deps: HarnessDeps = {}): Prom
   return Promise.race([harnessInventory(deps).catch(() => undefined), late]).finally(() => clearTimeout(timer));
 }
 
+/** What the dispatch capacity answer says of an inventory that may not have been ready: a missing one is pending,
+ * never an empty list, which reads as "nothing is installed here". */
+export const capacityHarnesses = (inventory: HarnessInventory | undefined): { harnesses: HarnessEntry[] } | { harnessesPending: true } =>
+  inventory ? { harnesses: inventory.harnesses } : { harnessesPending: true };
+
 /** `PHREN_LAUNCH_CHECK=off`: no early launch refusal and no `harnesses` advertised to dispatch (tests, or a misreporting computer). */
 export function launchCheckOff(env: NodeJS.ProcessEnv = process.env): boolean {
   return /^(off|0|false|no)$/i.test(env.PHREN_LAUNCH_CHECK?.trim() ?? "");
