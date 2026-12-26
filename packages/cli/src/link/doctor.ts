@@ -14,7 +14,7 @@ import {
   runtimeHealthFile,
 } from "../shared.js";
 import { migrateInvalidProjectNames, formatMigrationSummary } from "../project-migrate.js";
-import { ROOT_MANIFEST_FILENAME } from "../phren-paths.js";
+import { readRootManifest, ROOT_MANIFEST_FILENAME } from "../phren-paths.js";
 import { STORES_FILENAME } from "../store-registry.js";
 import { commandVersion, versionAtLeast, nearestWritableTarget, resolveEntryScript } from "../init/shared.js";
 import { VERSION } from "../package-metadata.js";
@@ -28,7 +28,7 @@ import { validateSkillFrontmatter, validateSkillsDir } from "./skills.js";
 import { verifyFileChecksums, updateFileChecksums } from "./checksums.js";
 import { buildSkillManifest, skillMirrorPath } from "../skill/registry.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
-import { repairPreexistingInstall } from "../init/setup.js";
+import { isStoreGitRoot, repairPreexistingInstall } from "../init/setup.js";
 import { getManagementPreset, resolveManagementCapabilities } from "../init/management-preset.js";
 import {
   getMachineName,
@@ -125,15 +125,7 @@ export function wrapperCheck(tool: string, state: WrapperState): { name: string;
 function gitRemoteStatus(phrenPath: string, syncIntent?: "sync" | "local", reachable = false): { ok: boolean; detail: string } {
   const auth = activeStoreAuthFailure(phrenPath);
   if (auth) return { ok: false, detail: storeAuthDoctorDetail(auth) };
-  try {
-    execFileSync("git", ["-C", phrenPath, "rev-parse", "--is-inside-work-tree"], {
-      env: nonInteractiveGitEnv(),
-      stdio: ["ignore", "ignore", "ignore"],
-      timeout: EXEC_TIMEOUT_QUICK_MS,
-    });
-  } catch {
-    return { ok: false, detail: "phren path is not a git repository" };
-  }
+  if (!isStoreGitRoot(phrenPath)) return { ok: syncIntent !== "sync", detail: "No store repository. Saving files only." };
 
   let remote: string | undefined;
   const remoteName = storeSyncRemote(phrenPath)?.remoteName || "origin";
@@ -206,6 +198,7 @@ function rootConfigStatus(
 
 /** Materialize a tracked-but-excluded root config file by widening sparse-checkout. */
 function materializeRootConfig(phrenPath: string, filename: string): boolean {
+  if (!isStoreGitRoot(phrenPath)) return false;
   try {
     execFileSync("git", ["sparse-checkout", "add", `/${filename}`], {
       env: nonInteractiveGitEnv(),
@@ -431,7 +424,9 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
     });
   }
 
-  if (fix && profile && profileFile) {
+  if (fix && readRootManifest(phrenPath)?.installMode === "project-local") {
+    checks.push({ name: "self-heal", ok: true, detail: "project-local repair skipped home wiring" });
+  } else if (fix && profile && profileFile) {
     await runLink(phrenPath, { machine, profile });
     checks.push({ name: "self-heal", ok: true, detail: "relinked hooks, symlinks, context, memory pointers" });
   } else if (fix) {

@@ -4,7 +4,7 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { buildLifecycleCommands, commandExists, phrenPackageSpec } from "../hooks.js";
+import { buildLifecycleCommands, commandExists, phrenPackageSpec, readCustomHooks, tokenizeCommand } from "../hooks.js";
 import {
   isRecord,
   hookConfigPath,
@@ -22,7 +22,6 @@ import {
 
 import { getMcpEnabledPreference, getHooksEnabledPreference, readInstallPreferences, updateInstallPreferences } from "./preferences.js";
 import { resolveEntryScript, log } from "./shared.js";
-import { readCustomHooks } from "../hooks.js";
 
 export type McpConfigStatus = "installed" | "already_configured" | "disabled" | "already_disabled";
 export type McpRootKey = "mcpServers" | "servers";
@@ -141,6 +140,46 @@ function configureMcpAtPath(
   return status;
 }
 
+// Preserve the original bytes outside this table. A line starting with '['
+// inside a multiline string or an array is data, even if it looks like a header.
+function phrenTomlSection(text: string): { start: number; end: number } | null {
+  let start = -1;
+  let offset = 0;
+  let depth = 0;
+  let quote = "";
+  for (const line of text.split("\n")) {
+    if (!quote && depth === 0 && /^\s*\[/.test(line)) {
+      if (start >= 0) return { start, end: offset };
+      if (/^\s*\[\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*(?:phren|"phren"|'phren')\s*\]\s*(?:#.*)?$/.test(line.trimEnd())) {
+        start = offset;
+      }
+    } else {
+      for (let i = 0; i < line.length; i++) {
+        const char = line[i];
+        if (quote) {
+          if (char === "\\" && quote[0] === '"') i++;
+          else if (line.startsWith(quote, i)) {
+            i += quote.length - 1;
+            // Up to two trailing quotes can be part of a multiline value.
+            if (quote.length === 3) {
+              for (let n = 0; n < 2 && line[i + 1] === quote[0]; n++) i++;
+            }
+            quote = "";
+          }
+        } else if (char === "#") break;
+        else if (char === '"' || char === "'") {
+          quote = line.startsWith(char.repeat(3), i) ? char.repeat(3) : char;
+          i += quote.length - 1;
+        } else if (char === "[") depth++;
+        else if (char === "]") depth--;
+      }
+    }
+    offset += line.length + 1;
+  }
+  if (depth || quote) throw new Error("Incomplete Codex TOML. Left unchanged.");
+  return start < 0 ? null : { start, end: text.length };
+}
+
 /**
  * Read/write a TOML config file to upsert or remove [mcp_servers.phren].
  * Lightweight: preserves all other content, only touches the phren section.
@@ -163,15 +202,14 @@ function patchTomlMcpServer(
   const argsToml = "[" + cfg.args.map((a: string) => `"${escToml(a)}"`).join(", ") + "]";
   const newSection = `[mcp_servers.phren]\ncommand = "${escToml(cfg.command)}"\nargs = ${argsToml}\nstartup_timeout_sec = 30`;
 
-  const sectionRe = /^\[mcp_servers\.phren\]\s*\n(?:(?!\[)[^\n]*\n?)*/m;
-  const hadSection = sectionRe.test(content);
+  const section = phrenTomlSection(content);
+  if (section) {
+    const replacement = mcpEnabled ? newSection + "\n" : "";
+    atomicWriteText(filePath, content.slice(0, section.start) + replacement + content.slice(section.end));
+    return mcpEnabled ? "already_configured" : "disabled";
+  }
 
   if (mcpEnabled) {
-    if (hadSection) {
-      content = content.replace(sectionRe, newSection + "\n");
-      atomicWriteText(filePath, content);
-      return "already_configured";
-    }
     if (!existed) {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
     }
@@ -181,21 +219,11 @@ function patchTomlMcpServer(
     return "installed";
   }
 
-  if (!hadSection) return "already_disabled";
-  content = content.replace(sectionRe, "");
-  content = content.replace(/\n{3,}/g, "\n\n");
-  atomicWriteText(filePath, content);
-  return "disabled";
+  return "already_disabled";
 }
 
 export function removeTomlMcpServer(filePath: string): boolean {
-  if (!fs.existsSync(filePath)) return false;
-  let content = fs.readFileSync(filePath, "utf8");
-  const sectionRe = /^\[mcp_servers\.phren\]\s*\n(?:(?!\[)[^\n]*\n?)*/m;
-  if (!sectionRe.test(content)) return false;
-  content = content.replace(sectionRe, "").replace(/\n{3,}/g, "\n\n");
-  atomicWriteText(filePath, content);
-  return true;
+  return patchTomlMcpServer(filePath, false, "") === "disabled";
 }
 
 export function removeMcpServerAtPath(filePath: string): boolean {
@@ -213,19 +241,46 @@ export function removeMcpServerAtPath(filePath: string): boolean {
   return removed;
 }
 
-export function isPhrenCommand(command: string): boolean {
-  // Detect PHREN_PATH= env var prefix (present in all lifecycle hook commands)
-  if (/\bPHREN_PATH=/.test(command)) return true;
-  // Detect npx phren package references
-  if (command.includes("phren")) return true;
-  // Detect bare "phren" executable segment
-  const segments = command.split(/[/\\\s]+/);
-  if (segments.some(seg => seg === "phren" || seg.startsWith("phren@"))) return true;
-  // Also match commands that include hook subcommands (used when installed via absolute path)
-  const HOOK_MARKERS = ["hook-prompt", "hook-stop", "hook-session-start", "hook-tool"];
-  if (HOOK_MARKERS.some(m => command.includes(m))) return true;
-  return false;
+const lifecycleName = {
+  UserPromptSubmit: "hook-prompt",
+  Stop: "hook-stop",
+  SessionStart: "hook-session-start",
+  PostToolUse: "hook-tool",
+} as const;
+
+export function isPhrenCommand(command: string, event?: HookEventName): boolean {
+  // shellEscape emits a close, escaped apostrophe and reopen in quoted paths.
+  const tokens = tokenizeCommand(command.replaceAll("'\\''", "_"));
+  const action = tokens.pop();
+  if (!action || !Object.values(lifecycleName).some(name => name === action)) return false;
+  if (event && lifecycleName[event] !== action) return false;
+  // Only strip the assignments generated by buildLifecycleCommands (POSIX or cmd).
+  for (const key of ["PHREN_HOOK_TOOL", "PHREN_PATH"]) {
+    if (tokens[0]?.startsWith(key + "=")) tokens.shift();
+    else if (tokens[0] === "set" && tokens[1]?.startsWith(key + "=") && tokens[2] === "&&") tokens.splice(0, 3);
+  }
+  if (tokens.length === 1) return /(?:^|[/\\])phren(?:\.cmd)?$/.test(tokens[0]);
+  if (tokens.length === 2 && tokens[0] === "node") {
+    return /\bPHREN_PATH=/.test(command) && /[/\\]dist[/\\]index\.js$/.test(tokens[1]);
+  }
+  return tokens.length === 3 && tokens[0] === "npx" && tokens[1] === "-y"
+    && /^(?:@phren\/cli|phren)(?:@[\w.+-]+)?$/.test(tokens[2]);
 }
+
+export function removeClaudeLifecycleHooks(map: HookMap): void {
+  for (const event of Object.keys(lifecycleName) as HookEventName[]) {
+    const entries = map[event];
+    if (!Array.isArray(entries)) continue;
+    map[event] = entries.filter(entry => {
+      if (!Array.isArray(entry?.hooks) || !entry.hooks.length) return true;
+      entry.hooks = entry.hooks.filter(hook =>
+        typeof hook?.command !== "string" || !isPhrenCommand(hook.command, event)
+      );
+      return entry.hooks.length > 0;
+    });
+  }
+}
+
 /**
  * Reconcile the set of pre-prompt custom hook commands in `customHooks` with
  * sibling `UserPromptSubmit` entries in Claude Code's settings.json hooks map.
@@ -335,45 +390,19 @@ export function configureClaude(phrenPath: string, opts: { mcpEnabled?: boolean;
 
     const hooksMap = isRecord(data.hooks) ? data.hooks as HookMap : (data.hooks = {} as HookMap);
 
-    const upsertPhrenHook = (eventName: "UserPromptSubmit" | "Stop" | "SessionStart" | "PostToolUse", hookBody: { type: string; command: string; timeout?: number }) => {
+    const upsertPhrenHook = (eventName: HookEventName, hookBody: { type: string; command: string; timeout?: number }) => {
       if (!Array.isArray(hooksMap[eventName])) hooksMap[eventName] = [];
       const eventHooks = hooksMap[eventName] as HookEntry[];
-      const marker = eventName === "UserPromptSubmit" ? "hook-prompt"
-        : eventName === "Stop" ? "hook-stop"
-        : eventName === "PostToolUse" ? "hook-tool"
-        : "hook-session-start";
-      // Find the HookEntry containing a phren hook command
-      const existingEntryIdx = eventHooks.findIndex(
-        (h: HookEntry) => h?.hooks?.some(
-          (hook) =>
-            typeof hook?.command === "string" &&
-            (
-              hook.command.includes(marker) ||
-              isPhrenCommand(hook.command)
-            )
-        )
-      );
-      if (existingEntryIdx >= 0) {
-        // Only rewrite the matching inner hook item; preserve sibling non-phren hooks
-        const entry = eventHooks[existingEntryIdx];
-        const innerIdx = (entry.hooks ?? []).findIndex(
-          (hook) =>
-            typeof hook?.command === "string" &&
-            (
-              hook.command.includes(marker) ||
-              isPhrenCommand(hook.command)
-            )
+      for (const entry of eventHooks) {
+        if (!Array.isArray(entry?.hooks)) continue;
+        const index = entry.hooks.findIndex(hook =>
+          typeof hook?.command === "string" && isPhrenCommand(hook.command, eventName)
         );
-        if (innerIdx >= 0 && entry.hooks) {
-          entry.hooks[innerIdx] = hookBody;
-        } else {
-          // No matching inner hook found; append our hook body
-          if (!entry.hooks) entry.hooks = [];
-          entry.hooks.push(hookBody);
-        }
-      } else {
-        eventHooks.push({ matcher: "", hooks: [hookBody] });
+        if (index < 0) continue;
+        entry.hooks[index] = hookBody;
+        return;
       }
+      eventHooks.push({ matcher: "", hooks: [hookBody] });
     };
 
     const toolHookEnabled = hooksEnabled && isFeatureEnabled("PHREN_FEATURE_TOOL_HOOK", true);
@@ -414,15 +443,7 @@ export function configureClaude(phrenPath: string, opts: { mcpEnabled?: boolean;
         });
       }
     } else {
-      for (const hookEvent of ["UserPromptSubmit", "Stop", "SessionStart", "PostToolUse"] as const) {
-        const hooks = hooksMap[hookEvent] as HookEntry[] | undefined;
-        if (!Array.isArray(hooks)) continue;
-        hooksMap[hookEvent] = hooks.filter(
-          (h: HookEntry) => !h.hooks?.some(
-            (hook) => typeof hook.command === "string" && isPhrenCommand(hook.command)
-          )
-        );
-      }
+      removeClaudeLifecycleHooks(hooksMap);
     }
   });
   return status;

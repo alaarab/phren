@@ -139,6 +139,10 @@ describe("walk-up stores", () => {
     vi.stubEnv("XDG_CONFIG_HOME", undefined);
     vi.stubEnv("PHREN_PATH", undefined);
     vi.stubEnv("PHREN_WALK_UP_TEST", undefined);
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(root, "bridge"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(home, ".claude"));
+    vi.stubEnv("CODEX_HOME", path.join(home, ".codex"));
+    vi.stubEnv("COPILOT_HOME", path.join(home, ".copilot"));
     homeStore = path.join(home, ".phren");
     checkout = path.join(root, "checkout");
     localStore = path.join(checkout, ".phren");
@@ -190,6 +194,87 @@ describe("walk-up stores", () => {
     expect(runCliSpawn(["store", "forget", localStore]).exitCode).toBe(0);
     expect(findPhrenPath()).toBe(homeStore);
   });
+
+  it("keeps agent homes untouched during project-local init, repair and uninstall", async () => {
+    const home = path.dirname(homeStore);
+    fs.mkdirSync(home, { recursive: true });
+    fs.writeFileSync(path.join(checkout, "AGENTS.md"), "# Project\n");
+    const snapshot = () => [".claude", ".codex", ".agents", ".github", ".copilot", ".cursor", ".phren-context.md"]
+      .map(name => fs.lstatSync(path.join(home, name), { throwIfNoEntry: false })?.mode);
+    const before = snapshot();
+    const result = runCliSpawn(["init", "--mode", "project-local", "--yes"]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(snapshot()).toEqual(before);
+    const { repairPreexistingInstall } = await import("./init/setup.js");
+    repairPreexistingInstall(localStore);
+    expect(snapshot()).toEqual(before);
+    const removal = runCliSpawn(["uninstall", "--yes"], { PHREN_PATH: localStore, PATH: "" });
+    expect(removal.exitCode, removal.stderr).toBe(0);
+    expect(fs.existsSync(localStore)).toBe(false);
+    expect(snapshot()).toEqual(before);
+  }, 65_000);
+
+  it("leaves an enclosing checkout and its upstream untouched at stop and background sync", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, {
+      cwd: checkout, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    const remote = path.join(tmp.path, "upstream.git");
+    git("init", "--bare", "--initial-branch=main", remote);
+    git("init", "--initial-branch=main");
+    git("config", "user.name", "Sample");
+    git("config", "user.email", "sample@example.com");
+    const app = path.join(checkout, "app.txt");
+    fs.writeFileSync(app, "base\n");
+    git("add", "app.txt");
+    git("commit", "-m", "base");
+    git("remote", "add", "origin", remote);
+    git("push", "-u", "origin", "main");
+    git("commit", "--allow-empty", "-m", "local only");
+    fs.writeFileSync(app, "staged\n");
+    git("add", "app.txt");
+    fs.appendFileSync(app, "unstaged\n");
+    const state = () => ({
+      index: fs.readFileSync(path.join(checkout, ".git", "index")),
+      head: git("rev-parse", "HEAD"),
+      upstream: git("--git-dir", remote, "rev-parse", "main"),
+      worktree: fs.readFileSync(app, "utf8"),
+    });
+    const before = state();
+    vi.stubEnv("PHREN_PATH", localStore);
+    vi.stubEnv("_PHREN_WALKTHROUGH_OLLAMA_SKIP", "1");
+    const { runInit } = await import("./init/init.js");
+    await runInit({ yes: true, hooks: "on", _walkthroughStorageChoice: "project",
+      _walkthroughStorageRepoRoot: checkout, _walkthroughStoragePath: localStore });
+    const initialMode = readRootManifest(localStore)?.syncMode;
+    // Existing stores may still say managed-git. Check the actual checkout every time.
+    initTestPhrenRoot(localStore);
+    fs.writeFileSync(path.join(localStore, ".runtime", "last-governance.txt"), String(Date.now()));
+    for (const command of ["hook-stop", "background-sync"]) {
+      const result = runCliSpawn([command], {}, "{}");
+      expect(result.exitCode, result.stderr).toBe(0);
+      expect(state()).toEqual(before);
+    }
+    const health = JSON.parse(fs.readFileSync(path.join(localStore, ".runtime", "runtime-health.json"), "utf8"));
+    expect(health.lastAutoSave.status).toBe("saved-local");
+    expect(initialMode).toBe("workspace-git");
+  }, 90_000);
+
+  it.each([true, false])("preserves restored instructions and skills with manifest=%s", (manifest) => {
+    const skill = path.join(homeStore, "global", "skills", "phren", "SKILL.md");
+    const instructions = path.join(homeStore, "global", "AGENTS.md");
+    fs.mkdirSync(path.dirname(skill), { recursive: true });
+    if (manifest) fs.writeFileSync(path.join(homeStore, ROOT_MANIFEST_FILENAME),
+      "version: 1\ninstallMode: shared\nsyncMode: managed-git\n");
+    fs.writeFileSync(instructions, "# Personal instructions  \r\n");
+    fs.writeFileSync(skill, "# Personal skill\n");
+    const result = runCliSpawn(["init", "-y"], {
+      PHREN_PATH: homeStore, _PHREN_WALKTHROUGH_OLLAMA_SKIP: "1",
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    if (manifest) expect(result.stdout).toContain("already exists");
+    expect(fs.readFileSync(instructions, "utf8")).toBe("# Personal instructions  \r\n");
+    expect(fs.readFileSync(skill, "utf8")).toBe("# Personal skill\n");
+  }, 35_000);
 
   it("accepts a newly initialized project-local store without a shared store", () => {
     fs.writeFileSync(path.join(checkout, "AGENTS.md"), "# Project\n");

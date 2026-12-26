@@ -131,7 +131,7 @@ export function isEphemeralNpxPath(p: string): boolean {
 }
 
 /** Split a hook command into tokens, honouring single and double quotes. */
-function tokenizeCommand(command: string): string[] {
+export function tokenizeCommand(command: string): string[] {
   const tokens: string[] = [];
   let current = "";
   let quote: '"' | "'" | null = null;
@@ -359,6 +359,20 @@ function withHookToolLifecycleCommands(
   };
 }
 
+export function isPhrenWrapper(file: string, tool: string): boolean {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > 64 * 1024) return false;
+  const content = fs.readFileSync(file, "utf8");
+  if (tool === "phren") {
+    return /^(?:# |rem )(?:PHREN_CLI_WRAPPER\b|PHREN_PATH wrapper for phren$)/m.test(content);
+  }
+  const lines = content.split(/\r?\n/);
+  if (lines[1] === (process.platform === "win32" ? "rem " : "# ") + "PHREN_SESSION_WRAPPER " + tool) return true;
+  // Wrappers written before the marker, recognised by the lines every version generated.
+  return lines.some(line => /^(?:REAL_BIN=|set "REAL_BIN=)/.test(line)) && content.includes("hook-session-start")
+    && lines.some(line => line === `export PHREN_HOOK_TOOL="${tool}"` || line === `set "PHREN_HOOK_TOOL=${tool}"`);
+}
+
 function installSessionWrapper(tool: string, phrenPath: string): boolean {
   const isWindows = process.platform === "win32";
   const realBinary = resolveToolBinary(tool);
@@ -368,6 +382,15 @@ function installSessionWrapper(tool: string, phrenPath: string): boolean {
 
   const localBinDir = homePath(".local", "bin");
   const wrapperPath = path.join(localBinDir, isWindows ? `${tool}.cmd` : tool);
+  try {
+    if (fs.lstatSync(wrapperPath, { throwIfNoEntry: false }) && !isPhrenWrapper(wrapperPath, tool)) {
+      console.warn(`Kept unrelated launcher: ${wrapperPath}`);
+      return false;
+    }
+  } catch (err) {
+    console.warn(`Kept ${wrapperPath}: ${errorMessage(err)}`);
+    return false;
+  }
 
   const packageSpec = phrenPackageSpec();
 
@@ -383,6 +406,7 @@ function installSessionWrapper(tool: string, phrenPath: string): boolean {
     // hook can never stall the user's real command. The hook command is
     // passed via env var to avoid nested-quote escaping hell in cmd.
     const content = `@echo off\r
+rem PHREN_SESSION_WRAPPER ${tool}\r
 setlocal\r
 set "REAL_BIN=${realBinary}"\r
 if not defined PHREN_PATH set "PHREN_PATH=${phrenPath}"\r
@@ -431,6 +455,7 @@ exit /b 0\r
     ? `env PHREN_PATH="$PHREN_PATH" node "$ENTRY_SCRIPT" hook-stop`
     : `env PHREN_PATH="$PHREN_PATH" npx -y ${packageSpec} hook-stop`;
   const content = `#!/bin/sh
+# PHREN_SESSION_WRAPPER ${tool}
 set -u
 
 REAL_BIN=${shellEscape(realBinary)}
@@ -600,10 +625,13 @@ export function installPhrenCliWrapper(phrenPath: string): boolean {
   const wrapperPath = path.join(localBinDir, isWindows ? "phren.cmd" : "phren");
 
   // Don't overwrite a real global install — only our own wrapper
-  if (fs.existsSync(wrapperPath)) {
+  if (fs.lstatSync(wrapperPath, { throwIfNoEntry: false })) {
     try {
+      if (!isPhrenWrapper(wrapperPath, "phren")) {
+        console.warn(`Kept unrelated launcher: ${wrapperPath}`);
+        return false;
+      }
       const existing = fs.readFileSync(wrapperPath, "utf8");
-      if (!existing.includes("PHREN_CLI_WRAPPER")) return false;
       // A one-off `npx @phren/cli` run must not repoint a wrapper that runs a
       // lasting install (a checkout's build, a global package): the npx copy
       // is older more often than not and its cache can vanish.

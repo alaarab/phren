@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { initTestPhrenRoot, makeTempDir, suppressOutput } from "../test-helpers.js";
 import * as fs from "fs";
 import * as path from "path";
+import { writeContextClean } from "../link/context.js";
 import { generatedRootMemoryPath, removeGeneratedHomeFiles, removeGitExcludes, removePhrenHomeSymlinks, removePhrenWrappers, sweepProjectMirrors } from "./teardown.js";
 
 describe("teardown helpers", () => {
@@ -22,6 +23,51 @@ describe("teardown helpers", () => {
     process.env.HOME = origHome;
     process.env.USERPROFILE = origUserProfile;
     cleanup();
+  });
+
+  it("updates only a complete context block and preserves surrounding bytes", () => {
+    const file = path.join(homeDir, ".phren-context.md");
+    const marker = "<!-- phren-managed -->";
+    const refresh = () => writeContextClean("sample", "default", "", []);
+    for (const content of ["notes\n", marker + "\nnotes\n"]) {
+      fs.writeFileSync(file, content);
+      refresh();
+      expect(fs.readFileSync(file, "utf8")).toBe(content);
+    }
+    const prefix = "heading  \r\n\r\n" + marker;
+    const suffix = marker + "\n\n  notes";
+    fs.writeFileSync(file, prefix + "\nold\n" + suffix);
+    refresh();
+    const updated = fs.readFileSync(file, "utf8");
+    expect(updated.startsWith(prefix)).toBe(true);
+    expect(updated.endsWith(suffix)).toBe(true);
+    expect(updated).toContain("Machine: sample");
+    const target = path.join(homeDir, "notes");
+    fs.renameSync(file, target);
+    fs.symlinkSync(target, file);
+    writeContextClean("other", "default", "", []);
+    expect(fs.readlinkSync(file)).toBe(target);
+    expect(fs.readFileSync(target, "utf8")).toBe(updated);
+  });
+
+  it("preserves personal and other-store instruction links during downgrade", () => {
+    const root = path.join(tmpRoot, "store");
+    const other = path.join(tmpRoot, "other", "global", "AGENTS.md");
+    const personal = path.join(homeDir, "dotfiles", "rules.md");
+    for (const file of [other, personal]) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "rules");
+    }
+    for (const name of [".claude/CLAUDE.md", ".github/copilot-instructions.md"]) {
+      const link = path.join(homeDir, name);
+      fs.mkdirSync(path.dirname(link), { recursive: true });
+      for (const target of [other, personal, path.relative(path.dirname(link), personal)]) {
+        fs.symlinkSync(target, link);
+        removePhrenHomeSymlinks(root);
+        expect(fs.readlinkSync(link)).toBe(target);
+        fs.unlinkSync(link);
+      }
+    }
   });
 
   it("removeGitExcludes strips the phren marker + entries but keeps user lines", () => {
@@ -57,7 +103,7 @@ describe("teardown helpers", () => {
     const userFile = path.join(homeDir, ".github", "copilot-instructions.md");
     fs.writeFileSync(userFile, "my own instructions\n");
 
-    suppressOutput(() => removePhrenHomeSymlinks());
+    suppressOutput(() => removePhrenHomeSymlinks(path.dirname(store)));
 
     expect(fs.existsSync(link)).toBe(false);
     expect(fs.existsSync(userFile)).toBe(true);

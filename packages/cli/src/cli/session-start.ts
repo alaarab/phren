@@ -175,20 +175,21 @@ export async function handleHookSessionStart() {
     return;
   }
 
-  if (manifest?.installMode === "project-local") {
+  const local = manifest?.installMode === "project-local";
+  const gitRepo = local || manifest?.syncMode === "workspace-git" ? undefined : ensureLocalGitRepo(phrenPath);
+  if (!gitRepo || gitRepo.fileOnly) {
     updateRuntimeHealth(phrenPath, {
       lastSessionStartAt: startedAt,
       lastSync: {
         lastPullAt: startedAt,
         lastPullStatus: "ok",
-        lastPullDetail: "project-local mode does not manage git sync",
+        lastPullDetail: local ? "project-local mode does not manage git sync" : "Workspace manages Git. Saved files only.",
       },
     });
     appendAuditLog(phrenPath, "hook_session_start", "status=skipped-local");
     return;
   }
 
-  const gitRepo = ensureLocalGitRepo(phrenPath);
   const remotes = gitRepo.ok ? await runBestEffortGit(["remote"], phrenPath) : { ok: false, error: gitRepo.detail };
   const hasRemote = Boolean(remotes.ok && remotes.output && remotes.output.trim());
   const pull = !gitRepo.ok

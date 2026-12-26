@@ -27,11 +27,12 @@ import {
   removeMcpServerAtPath,
   removeTomlMcpServer,
   isPhrenCommand,
+  removeClaudeLifecycleHooks,
   patchJsonFile,
 } from "./config.js";
-import type { HookEntry, HookMap } from "./config.js";
+import type { HookMap } from "./config.js";
 import { DEFAULT_PHREN_PATH, log } from "./shared.js";
-import { removeGeneratedHomeFiles, sweepProjectMirrors } from "./teardown.js";
+import { removeGeneratedHomeFiles, removePhrenHomeSymlinks, removePhrenWrappers, sweepProjectMirrors } from "./teardown.js";
 
 const PHREN_NPM_PACKAGE_NAME = "@phren/cli";
 
@@ -252,8 +253,27 @@ async function promptUninstallConfirm(phrenPath: string): Promise<boolean> {
   });
 }
 
+// Discovery also accepts partial installs. Recursive removal needs stronger proof.
+function canRemoveStore(root: string): boolean {
+  try {
+    const real = fs.realpathSync.native(root);
+    if (real === path.parse(real).root || !fs.lstatSync(root).isDirectory()) return false;
+    const home = homeDir();
+    if (fs.existsSync(home) && !path.relative(real, fs.realpathSync.native(home))) return false;
+    const file = (name: string) => fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isFile();
+    if (file("phren.root.yaml")) return Boolean(readRootManifest(root));
+    return Boolean(file("machines.yaml") && file("global/AGENTS.md") && file(".runtime/install-preferences.json"));
+  } catch {
+    return false;
+  }
+}
+
 export async function runUninstall(opts: { yes?: boolean } = {}) {
   const phrenPath = findPhrenPath();
+  if (phrenPath && !canRemoveStore(phrenPath)) {
+    log(`  Refusing to remove ${phrenPath}. Cannot verify a safe phren store.`);
+    return;
+  }
   const manifest = phrenPath ? readRootManifest(phrenPath) : null;
   if (manifest?.installMode === "project-local" && phrenPath) {
     log("\nUninstalling project-local phren...\n");
@@ -328,19 +348,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
           log(`  Removed phren MCP server from Claude Code settings`);
         }
 
-        // Remove hooks containing phren references
-        for (const hookEvent of ["UserPromptSubmit", "Stop", "SessionStart", "PostToolUse"] as const) {
-          const hooks = hooksMap[hookEvent] as HookEntry[] | undefined;
-          if (!Array.isArray(hooks)) continue;
-          const before = hooks.length;
-          hooksMap[hookEvent] = hooks.filter(
-            (h: HookEntry) => !h.hooks?.some(
-              (hook) => typeof hook.command === "string" && isPhrenCommand(hook.command)
-            )
-          );
-          const removed = before - (hooksMap[hookEvent] as HookEntry[]).length;
-          if (removed > 0) log(`  Removed ${removed} phren hook(s) from ${hookEvent}`);
-        }
+        removeClaudeLifecycleHooks(hooksMap);
       });
     } catch (e) {
       log(`  Warning: could not update Claude Code settings (${e})`);
@@ -432,21 +440,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
     }
   } catch (err: unknown) { debugLog(`uninstall: cleanup failed for ${codexHooksFile}: ${errorMessage(err)}`); }
 
-  // Remove session wrapper scripts (written by installSessionWrapper) and CLI wrapper
-  const localBinDir = path.join(home, ".local", "bin");
-  for (const tool of ["copilot", "cursor", "codex", "phren"]) {
-    const wrapperPath = path.join(localBinDir, tool);
-    try {
-      if (fs.existsSync(wrapperPath)) {
-        // Only remove if it's a phren wrapper (check for PHREN_PATH marker)
-        const content = fs.readFileSync(wrapperPath, "utf8");
-        if (content.includes("PHREN_PATH") && content.includes("phren")) {
-          fs.unlinkSync(wrapperPath);
-          log(`  Removed ${tool} session wrapper (${wrapperPath})`);
-        }
-      }
-    } catch (err: unknown) { debugLog(`uninstall: cleanup failed for ${wrapperPath}: ${errorMessage(err)}`); }
-  }
+  removePhrenWrappers();
 
   try {
     if (fs.existsSync(machineFile)) {
@@ -457,27 +451,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
 
   removeGeneratedHomeFiles();
 
-  // Remove global AGENTS.md symlink (created by linkGlobal -> ~/.claude/CLAUDE.md)
-  const globalClaudeLink = homePath(".claude", "CLAUDE.md");
-  try {
-    if (fs.lstatSync(globalClaudeLink).isSymbolicLink()) {
-      fs.unlinkSync(globalClaudeLink);
-      log(`  Removed global AGENTS.md symlink (${globalClaudeLink})`);
-    }
-  } catch {
-    // Does not exist or not a symlink — nothing to do
-  }
-
-  // Remove copilot-instructions.md symlink (created by linkGlobal -> ~/.github/copilot-instructions.md)
-  const copilotInstrLink = homePath(".github", "copilot-instructions.md");
-  try {
-    if (fs.lstatSync(copilotInstrLink).isSymbolicLink()) {
-      fs.unlinkSync(copilotInstrLink);
-      log(`  Removed copilot-instructions.md symlink (${copilotInstrLink})`);
-    }
-  } catch {
-    // Does not exist or not a symlink — nothing to do
-  }
+  if (phrenPath) removePhrenHomeSymlinks(phrenPath);
 
   // Sweep agent skill directories for symlinks pointing into the phren store
   if (phrenPath) {

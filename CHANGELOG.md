@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **`phren uninstall`** removes a store only when it can prove the folder is one. A home folder, or any folder that merely contained a similar name, could be deleted whole.
+- **`phren init` keeps your files.** An existing starter file, launcher, linked file or hook that Phren did not write stays as it is. Before, a personal launcher or a hook mentioning "phren" could be replaced or removed.
+- **Codex settings** outside Phren's own table keep every byte, also with multi-line values.
+- **A store inside another Git repository** is saved as files only. Phren could commit and push the surrounding repository.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

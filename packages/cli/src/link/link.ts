@@ -1,3 +1,4 @@
+import { isStoreGitRoot } from "../init/setup.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { reconcileModuleHooks } from "../bridge/install.js";
 import * as fs from "fs";
@@ -188,10 +189,8 @@ async function registerMachine(phrenPath: string): Promise<{ machine: string; pr
 // ── Sparse checkout ─────────────────────────────────────────────────────────
 
 function setupSparseCheckout(phrenPath: string, projects: string[]) {
-  try {
-    execFileSync("git", ["rev-parse", "--git-dir"], { env: nonInteractiveGitEnv(), cwd: phrenPath, stdio: "ignore", timeout: EXEC_TIMEOUT_QUICK_MS });
-  } catch (err: unknown) {
-    logger.debug("link", `setupSparseCheckout notAGitRepo: ${errorMessage(err)}`);
+  if (!isStoreGitRoot(phrenPath)) {
+    log("  No store repository. Skipped sparse checkout and pull.");
     return;
   }
 

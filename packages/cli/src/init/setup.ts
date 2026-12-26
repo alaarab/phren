@@ -33,6 +33,7 @@ import { ROOT, STARTER_DIR, VERSION, resolveEntryScript, commandVersion, version
 import { readInstallPreferences } from "./preferences.js";
 import {
   getManagementPreset,
+  presetCapabilities,
   resolveManagementCapabilities,
   type ManagementCapabilities,
   type ManagementPreset,
@@ -70,6 +71,7 @@ export interface PostInitCheck {
 interface LocalGitRepoStatus {
   ok: boolean;
   initialized: boolean;
+  fileOnly?: boolean;
   detail: string;
 }
 
@@ -172,7 +174,7 @@ export function resolvePreferredHomeDir(phrenPath: string): string {
 
 function ensureGeneratedContextFile(home: string): boolean {
   const contextFile = path.join(home, ".phren-context.md");
-  if (fs.existsSync(contextFile)) return false;
+  if (fs.lstatSync(contextFile, { throwIfNoEntry: false })) return false;
   atomicWriteText(
     contextFile,
     [
@@ -241,8 +243,8 @@ function ensureGlobalStarterAssets(phrenPath: string): string[] {
 
   const starterClaude = path.join(starterGlobal, "AGENTS.md");
   const targetClaude = path.join(targetGlobalDir, "AGENTS.md");
-  if (fs.existsSync(starterClaude) && !fs.existsSync(targetClaude)) {
-    fs.copyFileSync(starterClaude, targetClaude);
+  if (fs.existsSync(starterClaude) && !fs.lstatSync(targetClaude, { throwIfNoEntry: false })) {
+    fs.copyFileSync(starterClaude, targetClaude, fs.constants.COPYFILE_EXCL);
     created.push("global/AGENTS.md");
   }
 
@@ -417,7 +419,9 @@ export function repairPreexistingInstall(
   // Resolve the effective management capabilities. Callers that are applying a
   // not-yet-persisted preset (e.g. init) pass caps explicitly; the every-session
   // self-heal path resolves from stored preferences.
-  const caps = opts?.caps ?? resolveManagementCapabilities(phrenPath);
+  const caps = readRootManifest(phrenPath)?.installMode === "project-local"
+    ? presetCapabilities("manual")
+    : opts?.caps ?? resolveManagementCapabilities(phrenPath);
   const preset = opts?.preset ?? getManagementPreset(phrenPath);
   moduleSnapshot(phrenPath);
   reconcileStarterSkills(phrenPath, STARTER_DIR);
@@ -530,15 +534,7 @@ export function getHookEntrypointCheck(deps: HookEntrypointCheckDeps = {}): Post
 }
 
 function gitRemoteStatus(phrenPath: string, wantSync: boolean): { ok: boolean; detail: string } {
-  try {
-    execFileSync("git", ["-C", phrenPath, "rev-parse", "--is-inside-work-tree"], {
-      env: nonInteractiveGitEnv(),
-      stdio: ["ignore", "ignore", "ignore"],
-      timeout: EXEC_TIMEOUT_QUICK_MS,
-    });
-  } catch {
-    return { ok: false, detail: "phren path is not a git repository" };
-  }
+  if (!isStoreGitRoot(phrenPath)) return { ok: !wantSync, detail: "No store repository. Saving files only." };
   let remote = "";
   try {
     remote = execFileSync("git", ["-C", phrenPath, "remote", "get-url", "origin"], {
@@ -592,8 +588,8 @@ function copyStarterFile(phrenPath: string, src: string, dest: string): string |
   fs.mkdirSync(stagingDir, { recursive: true });
   const currentPath = path.join(stagingDir, `${path.basename(dest)}.current`);
   const stagedPath = path.join(stagingDir, `${path.basename(dest)}.new`);
-  fs.copyFileSync(dest, currentPath);
-  fs.copyFileSync(src, stagedPath);
+  atomicWriteText(currentPath, existing);
+  atomicWriteText(stagedPath, incoming);
   return stagedPath;
 }
 
@@ -737,13 +733,18 @@ export function applyTemplate(projectDir: string, templateName: string, projectN
     for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
       const src = path.join(srcDir, entry.name);
       const dest = path.join(destDir, entry.name);
+      const stat = fs.lstatSync(dest, { throwIfNoEntry: false });
+      if (stat && !(entry.isDirectory() && stat.isDirectory())) {
+        console.warn(`Kept existing template file: ${dest}`);
+        continue;
+      }
       if (entry.isDirectory()) {
         copyTemplateDir(src, dest);
       } else {
         let content = fs.readFileSync(src, "utf8");
         content = content.replace(/\{\{project\}\}/g, projectName);
         content = content.replace(/\{\{date\}\}/g, new Date().toISOString().slice(0, 10));
-        atomicWriteText(dest, content);
+        fs.writeFileSync(dest, content, { flag: "wx" });
       }
     }
   }
@@ -751,33 +752,30 @@ export function applyTemplate(projectDir: string, templateName: string, projectN
   return true;
 }
 
-export function ensureLocalGitRepo(phrenPath: string): LocalGitRepoStatus {
-  // Check if phrenPath already has its own git repo (not just being inside a parent)
+// Git walks up to enclosing repositories. Compare canonical paths, including
+// Windows short names and macOS symlinked temporary directories.
+function gitLocation(store: string): "root" | "nested" | undefined {
   try {
-    const topLevel = execFileSync("git", ["-C", phrenPath, "rev-parse", "--show-toplevel"], {
-      env: nonInteractiveGitEnv(),
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: EXEC_TIMEOUT_QUICK_MS,
-    }).trim();
-    // Normalize both paths: resolve symlinks (macOS /var→/private/var) and
-    // on Windows resolve 8.3 short names (RUNNER~1→runneradmin) + case-insensitive
-    const realpath = process.platform === "win32" ? fs.realpathSync.native : fs.realpathSync;
-    let resolvedTopLevel = realpath(path.resolve(topLevel));
-    let resolvedPhrenPath = realpath(path.resolve(phrenPath));
-    if (process.platform === "win32") {
-      resolvedTopLevel = resolvedTopLevel.toLowerCase();
-      resolvedPhrenPath = resolvedPhrenPath.toLowerCase();
-    }
-    if (resolvedTopLevel === resolvedPhrenPath) {
-      // phrenPath IS the repo root — it has its own git repo
-      return { ok: true, initialized: false, detail: "existing git repo" };
-    }
-    // phrenPath is inside a parent repo — skip nested init
-    logger.warn("init", `Skipping git init: ${resolvedPhrenPath} is inside existing repo ${resolvedTopLevel}`);
-    return { ok: true, initialized: false, detail: `skipped: inside existing repo ${resolvedTopLevel}` };
+    const top = execFileSync("git", ["-C", store, "rev-parse", "--show-toplevel"], {
+      env: nonInteractiveGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: EXEC_TIMEOUT_QUICK_MS,
+    }).trimEnd();
+    const canonical = (file: string) => process.platform === "win32"
+      ? fs.realpathSync.native(file).toLowerCase() : fs.realpathSync(file);
+    return canonical(top) === canonical(store) ? "root" : "nested";
   } catch {
-    // Not inside any git repo — fall through to initialization below.
+    return undefined;
+  }
+}
+
+export function isStoreGitRoot(store: string): boolean {
+  return gitLocation(store) === "root";
+}
+
+export function ensureLocalGitRepo(phrenPath: string): LocalGitRepoStatus {
+  const location = gitLocation(phrenPath);
+  if (location === "root") return { ok: true, initialized: false, detail: "existing git repo" };
+  if (location === "nested") {
+    return { ok: true, initialized: false, fileOnly: true, detail: "skipped: inside existing repo. Saving files only." };
   }
 
   try {
@@ -803,6 +801,7 @@ export function ensureLocalGitRepo(phrenPath: string): LocalGitRepoStatus {
         // Older git versions may not support renaming immediately here.
       }
     }
+    if (!isStoreGitRoot(phrenPath)) return { ok: false, initialized: false, detail: "Cannot verify store repository" };
     return { ok: true, initialized: true, detail: "initialized local git repo" };
   } catch (err: unknown) {
     return { ok: false, initialized: false, detail: `git init failed: ${errorMessage(err)}` };

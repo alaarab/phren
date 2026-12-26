@@ -8,7 +8,8 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { homeDir, homePath, getProjectDirs } from "../phren-paths.js";
+import { findPhrenPath, homeDir, homePath, getProjectDirs } from "../phren-paths.js";
+import { isPhrenWrapper } from "../hooks.js";
 import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
 import { log } from "./shared.js";
@@ -71,11 +72,18 @@ export function removeGeneratedHomeFiles(): string[] {
 }
 
 /** Remove the phren-owned ~/.claude/CLAUDE.md and copilot-instructions.md symlinks. */
-export function removePhrenHomeSymlinks(): string[] {
+export function removePhrenHomeSymlinks(phrenPath = findPhrenPath()): string[] {
+  if (!phrenPath) return [];
   const removed: string[] = [];
   for (const link of [homePath(".claude", "CLAUDE.md"), homePath(".github", "copilot-instructions.md")]) {
     try {
       if (fs.lstatSync(link).isSymbolicLink()) {
+        const target = path.resolve(path.dirname(link), fs.readlinkSync(link));
+        const expected = path.resolve(phrenPath, "global", "AGENTS.md");
+        if (target !== expected) {
+          log(`  Kept unrelated symlink: ${link}`);
+          continue;
+        }
         fs.unlinkSync(link);
         log(`  Removed symlink: ${link}`);
         removed.push(link);
@@ -91,17 +99,20 @@ export function removePhrenHomeSymlinks(): string[] {
 export function removePhrenWrappers(): string[] {
   const removed: string[] = [];
   const localBinDir = path.join(homeDir(), ".local", "bin");
-  for (const tool of ["copilot", "cursor", "codex", "phren"]) {
-    const wrapperPath = path.join(localBinDir, tool);
+  const tools = ["copilot", "cursor", "codex", "phren"];
+  const names = process.platform === "win32" ? [...tools, ...tools.map(tool => tool + ".cmd")] : tools;
+  for (const name of names) {
+    const tool = name.replace(/\.cmd$/, "");
+    const wrapperPath = path.join(localBinDir, name);
     try {
-      if (fs.existsSync(wrapperPath)) {
-        const content = fs.readFileSync(wrapperPath, "utf8");
-        if (content.includes("PHREN_PATH") && content.includes("phren")) {
-          fs.unlinkSync(wrapperPath);
-          log(`  Removed ${tool} wrapper (${wrapperPath})`);
-          removed.push(wrapperPath);
-        }
+      if (!fs.lstatSync(wrapperPath, { throwIfNoEntry: false })) continue;
+      if (!isPhrenWrapper(wrapperPath, tool)) {
+        log(`  Kept unrelated launcher: ${wrapperPath}`);
+        continue;
       }
+      fs.unlinkSync(wrapperPath);
+      log(`  Removed ${tool} wrapper (${wrapperPath})`);
+      removed.push(wrapperPath);
     } catch (err: unknown) {
       debugLog(`removePhrenWrappers: cleanup failed for ${wrapperPath}: ${errorMessage(err)}`);
     }
