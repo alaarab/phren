@@ -84,6 +84,12 @@ describe.skipIf(process.platform === "win32")("a dispatched worker's approval, f
     await rm(bridge, { recursive: true, force: true });
   });
 
+  it("leaves another conversation in a leased worker's old pane alone", async () => {
+    hooks.leaseDispatch([{ ...lease, session: "99999999-1111-4111-8111-111111111111" }]);
+    expect(await ask()).toBe("{}");
+    expect(hooks.workerApproval(target)?.expiresAt).toBeUndefined();
+  });
+
   it("holds a leased pane's ask with no phone and no push, and offers it without its message", async () => {
     hooks.leaseDispatch([lease]);
     const answer = ask();

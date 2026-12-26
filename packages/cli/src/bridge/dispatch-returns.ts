@@ -55,8 +55,20 @@ export const NOTICE_MS = 120_000;
  * failed is tried again. Each failure doubles the wait; any answer resets it. */
 export const PR_RETRY_MS = 30_000;
 export const PR_RETRY_MAX_MS = 10 * 60_000;
-/** Receipts older than this are no longer watched. */
-export const WATCH_MS = 24 * 60 * 60 * 1000;
+/** A receipt nothing has changed on for this long is no longer watched. */
+export const WATCH_MS = 7 * 24 * 60 * 60 * 1000;
+/** A launch whose arrival was not confirmed is asked about for this long. */
+const ARRIVAL_WATCH_MS = 24 * 60 * 60 * 1000;
+/** A gone worker is still asked about this often: a restarted Herdr answers before its panes are back. */
+export const GONE_POLL_MS = 5 * 60_000;
+/** A worker that returned done and whose pane is missing is closed only once it stayed missing this long. */
+export const CLOSE_CONFIRM_MS = 5 * 60_000;
+/** Whether the returns loop still follows a dispatch: `WATCH_MS` from its last change, not from its start, so a
+ * worker that takes hand-offs for days keeps reporting. */
+export function watched(receipt: { createdAt?: unknown; worker?: unknown; returned?: unknown }, now: number): boolean {
+  const last = Math.max(...[receipt.createdAt, object(receipt.worker).since, object(receipt.worker).checkedAt, object(receipt.returned).at].map(at => Date.parse(String(at ?? ""))).filter(Number.isFinite));
+  return now - last < WATCH_MS;
+}
 export const WAIT_UNFINISHED_PREFIX = "Stopped waiting: ";
 export const DRAFT_REASON = "stopped with unsent text in its input box";
 /** How long a stopped worker whose harness still runs background tasks is
@@ -96,6 +108,8 @@ export interface WorkerObservation {
   error?: string;
   /** The state comes from the agent's own turn events, not from how the pane looks. */
   hook?: true;
+  /** The pane is there, but which conversation it shows could not be read: never proof that a gone worker is back. */
+  unidentified?: true;
   /** When the turn's Stop arrived, on the worker's clock; names the turn. */
   endedAt?: string; stopSeq?: number; closeSelf?: true;
   /** Background tasks the harness still runs: waited on while `working`;
@@ -203,7 +217,7 @@ export const workerReaders = (approval: NonNullable<WorkerReaders["approval"]>):
 /** The receiving side of `/v1/dispatch/workers` on a Hook: leases the panes'
  * permission asks for the dispatching Hook's next polls and reads what each
  * worker is waiting on. */
-export function hookWorkers(hooks: { leaseDispatch: (targets: readonly { server: string; pane: string; source: string }[]) => void;
+export function hookWorkers(hooks: { leaseDispatch: (targets: readonly { server: string; pane: string; source: string; session?: string }[]) => void;
   workerApproval: (target: Target) => object | undefined }): (input: unknown) => Promise<{ workers: WorkerObservation[] }> {
   return input => {
     hooks.leaseDispatch(workerRequestSchema.parse(input).targets);
@@ -411,6 +425,7 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       && record.session === (expected ?? current ?? record.session)
       && !(target.dispatch && record.dispatch && target.dispatch !== record.dispatch) ? record : undefined;
     const session = expected ?? current ?? own?.session;
+    const unsure = expected && !current && !own ? { unidentified: true as const } : {};
     const phase = own && turnPhase(own);
     let recovered: FinalTurn | undefined;
     if (target.source === "codex" && session && phase?.phase !== "ended" && !["blocked", "waiting"].includes(status)
@@ -435,7 +450,7 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
     const state = (["working", "idle", "done", "blocked"] as const).find(value => value === status) ?? "unknown";
     if ((state !== "idle" && state !== "done") || !session) {
       const full = targetSchema.safeParse({ ...target, session });
-      return { state, ...(session ? { session } : {}), ...(full.success && state === "working"
+      return { state, ...unsure, ...(session ? { session } : {}), ...(full.success && state === "working"
         ? await stallFields(full.data, pane, liveReader(undefined, target.source, full.data.session, readers), readers) : {}) };
     }
     const turn = recovered ?? await readers.finalTurn(target.source, session).catch(() => undefined);
@@ -447,9 +462,9 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
     const end = turn?.completed ? settled(turn.lastAssistant, runningTasks(undefined, turn, now)) : undefined;
     const live = unrecordedWait(turn, children, now);
     if (live) {
-      return { state: "working", session, completed: true, background: live, ended: true, ...(turn?.error ? { error: turn.error } : {}), ...replyFields(turn?.lastAssistant) };
+      return { state: "working", ...unsure, session, completed: true, background: live, ended: true, ...(turn?.error ? { error: turn.error } : {}), ...replyFields(turn?.lastAssistant) };
     }
-    const seen: WorkerObservation = withClosing({ state, session, completed: turn?.completed === true, ...(end?.background ? { background: end.background } : {}), ...(turn?.error ? { error: turn.error } : {}),
+    const seen: WorkerObservation = withClosing({ state, ...unsure, session, completed: turn?.completed === true, ...(end?.background ? { background: end.background } : {}), ...(turn?.error ? { error: turn.error } : {}),
       ...(turn?.interrupted ? { interrupted: true as const } : {}), ...replyFields(turn?.lastAssistant) }, turn?.lastAssistant);
     return { ...seen, ...await unfinished(seen, paneDirectory(pane), readers, s, pane), ...await limitCheckout(seen, paneDirectory(pane), readers) };
   };
@@ -484,7 +499,7 @@ const observationSchema = z.object({
   session: z.string().max(200).optional(), completed: z.boolean().optional(),
   reply: z.string().max(REPLY_LIMIT).optional(), truncated: z.boolean().optional(), error: z.string().max(500).optional(),
   closeSelf: z.literal(true).optional(), stopSeq: z.number().int().nonnegative().optional(),
-  hook: z.boolean().optional(), endedAt: z.string().max(40).optional(), background: z.number().int().min(0).max(999).optional(),
+  hook: z.boolean().optional(), unidentified: z.boolean().optional(), endedAt: z.string().max(40).optional(), background: z.number().int().min(0).max(999).optional(),
   prs: prsSchema.optional(),
   questions: questionSet.optional(),
   commandId: z.string().max(512).optional(), waitingFor: z.string().max(200).optional(),
@@ -532,6 +547,7 @@ function observeMove(receipt: Receipt, value: unknown, peers: readonly HookPeer[
   delete receipt.accountChoice;
   // The new agent's turns are its own: the old one's state and pending approval are not carried over.
   delete receipt.worker; delete receipt.approval;
+  if (receipt.returned?.state === "gone") delete receipt.returned;
   receipt.moves = [...(receipt.moves ?? []), move].slice(-16);
   return true;
 }
@@ -557,8 +573,12 @@ function turnKey(value: string | undefined): string | undefined {
   return value ? createHash("sha256").update(value).digest("hex").slice(0, 16) : undefined;
 }
 
-/** Apply one observation to a receipt. Returns true when the receipt changed. */
-export function observe(receipt: Receipt, value: unknown, now: number, peers: readonly HookPeer[] = [], self?: { id: string; name: string; verifiedHomeMove?: string }, lastDraftTurn?: string): boolean {
+/** Whether a worker owns a private clone: a close deletes it at once, a gone worker's is kept for seven days. */
+const ownsClone = (receipt: Receipt) => !!(receipt.idempotencyKey || receipt.cloneDir || receipt.agentTokenFile);
+
+/** Apply one observation to a receipt. Returns true when the receipt changed. `beforeGone` is what it said before its
+ * worker went missing, put back when the worker turns out to be there: the same finished turn is not news twice. */
+export function observe(receipt: Receipt, value: unknown, now: number, peers: readonly HookPeer[] = [], self?: { id: string; name: string; verifiedHomeMove?: string }, lastDraftTurn?: string, beforeGone?: Pick<Receipt, "worker" | "returned">): boolean {
   const parsed = observationSchema.safeParse(value);
   if (receipt.closedAt) return false;
   const moved = parsed.success && parsed.data.moved !== undefined && observeMove(receipt, parsed.data.moved, peers, self);
@@ -567,14 +587,19 @@ export function observe(receipt: Receipt, value: unknown, now: number, peers: re
   if (parsed.data.state === "gone" && receipt.brief === "launch" && !receipt.worker?.sawWorking && !receipt.returned
     && now - Date.parse(receipt.createdAt) < LAUNCH_GRACE_MS) return moved;
   // Its finished turn was already returned: a pane that ends after that is a close, not news.
-  // Not with a private clone: a close deletes it at once, a gone worker's is kept for seven days.
-  const ownsClone = !!(receipt.idempotencyKey || receipt.cloneDir || receipt.agentTokenFile);
-  if (parsed.data.state === "gone" && !ownsClone && receipt.worker?.state === "done" && receipt.returned?.state === "done" && !receipt.returned.background) {
+  if (parsed.data.state === "gone" && !ownsClone(receipt) && receipt.worker?.state === "done" && receipt.returned?.state === "done" && !receipt.returned.background) {
     receipt.closedAt = new Date(now).toISOString(); return true;
+  }
+  // Its pane is back with the same conversation: it was never gone, and what it does next is news again.
+  const back = parsed.data.state !== "gone" && receipt.worker?.state === "gone";
+  if (back) {
+    if (parsed.data.unidentified) return moved;
+    if (receipt.returned?.state === "gone") { if (beforeGone?.returned) receipt.returned = beforeGone.returned; else delete receipt.returned; }
+    if (beforeGone?.worker) receipt.worker = { ...beforeGone.worker, checkedAt: new Date(now).toISOString() };
   }
   const asking = approvalObservation.safeParse(parsed.data.approval).success;
   const state = observeState(receipt, asking ? { ...parsed.data, state: "blocked" } : parsed.data, now, lastDraftTurn);
-  return observeApproval(receipt, parsed.data.approval, now) || state || moved;
+  return observeApproval(receipt, parsed.data.approval, now) || state || back || moved;
 }
 
 /** Follow the request the worker is waiting on: a new one is a fresh unread
@@ -714,6 +739,7 @@ function observeState(receipt: Receipt, parsed: z.infer<typeof observationSchema
       if (workingWaitFor) receipt.worker.waitingFor = workingWaitFor; else delete receipt.worker.waitingFor;
       changed = true;
     }
+    if (changed && receipt.worker) receipt.worker.checkedAt = at;
     return changed;
   }
   receipt.worker = { state: next, since: at, checkedAt: at, sawWorking, ...(background ? { background } : {}),
@@ -942,6 +968,10 @@ export class DispatchReturns {
    * the next tick instead of the next poll. */
   private noticesDue = false;
   private running?: Promise<void>;
+  /** When each gone worker was last asked about, and since when a done worker's pane is missing. */
+  private readonly goneAsked = new Map<string, number>();
+  private readonly missingSince = new Map<string, number>();
+  private readonly beforeGone = new Map<string, Pick<Receipt, "worker" | "returned">>();
 
   constructor(options: DispatchReturnsOptions = {}) {
     this.localComputer = options.localComputer;
@@ -1065,7 +1095,7 @@ export class DispatchReturns {
   async confirmArrivals(peers: HookPeer[]): Promise<void> {
     const now = this.now();
     const unconfirmed = (await dispatchStatus()).filter(receipt => receipt.state === "uncertain" && receipt.brief === "launch"
-      && now - Date.parse(receipt.createdAt) < WATCH_MS).slice(0, 64);
+      && now - Date.parse(receipt.createdAt) < ARRIVAL_WATCH_MS).slice(0, 64);
     // Computers side by side, and one that does not answer is not asked again in this round.
     const groups = new Map<string, Receipt[]>();
     for (const receipt of unconfirmed) {
@@ -1095,6 +1125,16 @@ export class DispatchReturns {
     }
   }
 
+  /** A pane that ends after its worker returned done closes the receipt for good, so one look is not enough. */
+  private unconfirmedClose(receipt: Receipt, observation: Json): boolean {
+    if (observation.state !== "gone" || receipt.worker?.state !== "done" || ownsClone(receipt)) { this.missingSince.delete(receipt.id); return false; }
+    const since = this.missingSince.get(receipt.id) ?? this.now();
+    this.missingSince.set(receipt.id, since);
+    if (this.now() - since < CLOSE_CONFIRM_MS) return true;
+    this.missingSince.delete(receipt.id);
+    return false;
+  }
+
   private arrivals?: Promise<void>;
   /** Ask each peer, once, about every open dispatch placed on it. */
   async poll(): Promise<void> {
@@ -1104,9 +1144,16 @@ export class DispatchReturns {
     let waited: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([this.arrivals, new Promise<void>(resolve => { waited = setTimeout(resolve, ARRIVAL_WAIT_MS); })]).finally(() => clearTimeout(waited));
     const now = this.now();
-    const open = (await dispatchStatus()).filter(receipt => (receipt.state === "accepted" || receipt.state === "uncertain")
-      && receipt.target && !receipt.closedAt && receipt.worker?.state !== "gone" && now - Date.parse(receipt.createdAt) < WATCH_MS);
+    const followed = (await dispatchStatus()).filter(receipt => (receipt.state === "accepted" || receipt.state === "uncertain")
+      && receipt.target && !receipt.closedAt && watched(receipt, now));
+    const ids = new Set(followed.map(receipt => receipt.id));
+    for (const map of [this.goneAsked, this.missingSince, this.beforeGone]) for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
+    const open = followed.filter(receipt =>
+      // Without a conversation id, a later agent in the same pane could pass for the worker that is gone.
+      receipt.worker?.state !== "gone" || "session" in receipt.target! && now - (this.goneAsked.get(receipt.id) ?? -Infinity) >= GONE_POLL_MS);
     if (!open.length) return;
+    // Counted from the question, not its answer: a computer that is off is not asked more often.
+    for (const receipt of open) if (receipt.worker?.state === "gone") this.goneAsked.set(receipt.id, now);
     const peers = await this.peers().catch(() => [] as HookPeer[]);
     const identities = new Map<HookPeer, Promise<string | undefined>>();
     const identity = (peer: HookPeer) => {
@@ -1147,6 +1194,7 @@ export class DispatchReturns {
         if (workers.length !== batch.length) continue;
         for (const [index, receipt] of batch.entries()) {
           const observation = workers[index];
+          if (this.unconfirmedClose(receipt, observation)) continue;
           let routingPeers = peers;
           let verifiedHomeMove: string | undefined;
           const relocation = movedSchema.safeParse(observation.moved);
@@ -1175,8 +1223,10 @@ export class DispatchReturns {
           const seen = await this.grantAnswered(receipt, observation);
           let fresh: NonNullable<Receipt["approval"]> | undefined;
           const current = await updateReceipt(receipt.id, value => {
-            const before = value.approval?.actionId, changed = observe(value, seen, this.now(), routingPeers,
-              this.localComputer ? { ...this.localComputer, verifiedHomeMove } : undefined, this.lastDraftTurns.get(value.id));
+            const before = value.approval?.actionId, was = structuredClone({ worker: value.worker, returned: value.returned });
+            const changed = observe(value, seen, this.now(), routingPeers,
+              this.localComputer ? { ...this.localComputer, verifiedHomeMove } : undefined, this.lastDraftTurns.get(value.id), this.beforeGone.get(value.id));
+            if (value.worker?.state === "gone" && was.worker?.state !== "gone") { this.beforeGone.set(value.id, was); this.goneAsked.set(value.id, now); }
             if (value.approval && value.approval.actionId !== before) fresh = value.approval;
             return changed;
           }).catch(() => undefined);
@@ -1399,12 +1449,13 @@ export class DispatchReturns {
   /**
    * Mark one dispatch's return read, leaving every other return untouched:
    * `phren dispatch wait` follows one worker and must not consume a
-   * conductor's returns on the same Hook.
+   * conductor's returns on the same Hook. With `at`, only the return the
+   * caller saw: a newer one is still news.
    */
-  async acknowledgeOne(id: string): Promise<Json> {
+  async acknowledgeOne(id: string, at?: string): Promise<Json> {
     let acknowledged = false;
     await updateReceipt(id, value => {
-      if (!value.returned || value.returned.read) return false;
+      if (!value.returned || value.returned.read || (at !== undefined && value.returned.at !== at)) return false;
       value.returned.read = true;
       scheduleClose(value);
       acknowledged = true;
