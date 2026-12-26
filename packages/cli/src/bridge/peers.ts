@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { startProbe } from "./probe-processes.js";
 import { localHostKeyLine } from "./host-key.js";
 import { localNames } from "./computer-names.js";
+import { matches, names } from "./peer-names.js";
 import { mkdir, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Duplex } from "node:stream";
@@ -34,8 +35,6 @@ const registrySchema = z.object({
 type Registry = z.infer<typeof registrySchema>;
 export type HookPeer = Registry["computers"][number];
 
-const names = (peer: HookPeer) => [peer.name, ...(peer.aliases ?? [])];
-const matches = (peer: HookPeer, name: string) => names(peer).some(n => n.toLowerCase() === name.toLowerCase());
 const registryFile = (store: string) => path.join(store, "computers.yaml");
 const pointer = (root: string) => path.join(root, "computer-store");
 

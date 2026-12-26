@@ -1,5 +1,5 @@
 import { request, type RequestOptions } from "node:http";
-import { hookConnectionError, BridgeError, object, socketPath, type Json } from "./protocol.js";
+import { hookConnectionError, BridgeError, MAX_HOOK_RESPONSE_BYTES, object, socketPath, type Json } from "./protocol.js";
 
 export async function hookRequest(route: string, data?: Json, options: RequestOptions = { socketPath: socketPath() }, timeout = 75_000): Promise<Json> {
   return new Promise((resolve, reject) => {
@@ -10,7 +10,7 @@ export async function hookRequest(route: string, data?: Json, options: RequestOp
       const chunks: Buffer[] = []; let size = 0;
       response.on("data", chunk => {
         size += chunk.length;
-        if (size > 1_048_576) req.destroy(new BridgeError(502, "Hook response is too large."));
+        if (size > MAX_HOOK_RESPONSE_BYTES) req.destroy(new BridgeError(502, "Hook response is too large."));
         else chunks.push(Buffer.from(chunk));
       });
       response.on("error", reject);

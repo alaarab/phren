@@ -8,6 +8,7 @@ import { validateTarget, paneIdentity, paneChatState, paneStartingToken, clearSt
 import { terminalProvider } from "./terminal.js";
 import { claudeComposerState, readClaudeComposerScreen } from "./claude-suggestion.js";
 import { hookPeers, peerRequest } from "./peers.js";
+import { namedPeer } from "./peer-names.js";
 import { isLocalComputer, peerFingerprint } from "./dispatch-hosts.js";
 import { briefArrival, briefId } from "./launch-brief.js";
 import { paneTurn, workerStates, workerTurnKey, type WorkerObservation } from "./dispatch-returns.js";
@@ -210,7 +211,7 @@ export async function closeRemoteDispatch(input: unknown): Promise<Json> {
 
 async function cancelOnPeer(receipt: Receipt, duringPlacement: boolean): Promise<Json> {
   const move = receipt.moves?.slice().reverse().find(row => row.to.computer);
-  const peer = (await hookPeers()).find(row => row.name === receipt.computer);
+  const peer = namedPeer(await hookPeers(), receipt.computer);
   if (!peer || (move && (move.computerFingerprint !== peerFingerprint(peer) || peer.server !== receipt.target?.server)))
     throw new BridgeError(503, "The worker's verified computer is unavailable.");
   const target = receipt.target;
