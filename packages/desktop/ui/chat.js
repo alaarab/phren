@@ -958,12 +958,12 @@ export function openChat(el, computerName, child, opts = {}) {
       while (history.hasMore && history.startLine !== null && history.messages.length < EXPORT_MAX) {
         if (signal.aborted) break;
         progress(history.messages.length);
-        const before = history.startLine;
+        const before = history.startLine, generation = history.generation;
         let read = null;
         try { read = readFrame(await hookGet(computerName, "/v1/transcripts/history", { ...target, beforeLine: String(before) }, { signal })); }
         catch { if (signal.aborted) break; }
-        if (!read) { failed = true; break; }
-        history.receive(read);
+        if (!read || history.generation !== generation) { failed = true; break; }
+        history.receive(read, generation);
         if (history.startLine === before) { failed = true; break; }
       }
     } finally { loadingOlder = false; olderLoad = null; release(); if (!closed) render(); }
@@ -1030,10 +1030,11 @@ export function openChat(el, computerName, child, opts = {}) {
     if (loadingOlder && olderLoad) return olderLoad;   // a page or an export's loads in flight: wait for them
     if (!backlogLoaded || loadingOlder || !history.hasMore || history.startLine === null) return Promise.resolve();
     loadingOlder = true;
+    const generation = history.generation;
     olderLoad = hookGet(computerName, "/v1/transcripts/history", { ...target, beforeLine: String(history.startLine) }, { signal: paneAbort.signal })
       .then((frame) => {
         const read = readFrame(frame);
-        if (read) { history.receive(read); render(); }
+        if (read) { history.receive(read, generation); render(); }
       })
       .catch(() => {})
       .finally(() => { loadingOlder = false; olderLoad = null; });
@@ -1151,7 +1152,11 @@ export function openChat(el, computerName, child, opts = {}) {
 
   // A reconnect asks only for what came after the last line held, as the phone does. Without the cursor the
   // Hook starts over with its opening page, and every older page (with the reader's place in it) is gone.
-  const resumeCursor = () => backlogLoaded && history.totalLines > 0 ? `&afterLine=${history.totalLines - 1}` : "";
+  const resumeCursor = () => {
+    if (!backlogLoaded || !history.totalLines) return "";
+    const revision = history.revision ? "&revision=" + encodeURIComponent(history.revision) : "";
+    return "&afterLine=" + (history.totalLines - 1) + revision;
+  };
   const linkStrip = createLinkStrip({ computer: computerName, onRetry: () => { transcriptSocket.retry(); statusSocket.retry(); } });
   linkStripHost.append(linkStrip.el);
   const linkWatch = createLinkWatch({ onView: (view) => linkStrip.update(view) });

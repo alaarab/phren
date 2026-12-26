@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- A reconnecting phone or desktop gets each message once and in order, also after a conversation was rewritten or the Hook restarted.
+- Very long Codex conversations open without loading everything into memory, continue where they stopped after a Hook restart, and no longer show parts twice.
+- When an agent rewrites its transcript while the phone is away, the phone gets the new history instead of a mix of old and new. Transcript pages carry an optional `revision` for this; a client can send it back when it reconnects.
+- An idle conversation costs the Hook almost nothing to watch, and subagents in very long transcripts are found without reading them again.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

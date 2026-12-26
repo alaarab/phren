@@ -2677,6 +2677,11 @@ phone's Tailscale tunnel out.
   one page per 500 ms poll. Each page's `totalLines` is the line after its
   last row, not the file's length, so a phone that reconnects after
   `totalLines - 1` gets the rest.
+- Every page may carry `revision`, a marker of the file it was read from. Send
+  it back as `revision=` beside `afterLine`: when the transcript was replaced
+  meanwhile, the answer is a full `backlog` with `reset: true` instead of rows
+  of another history. Clients that send none get the same `reset` whenever
+  the Hook cannot prove that their position is still valid.
 - A larger delta, or one of more than 200 entries, is answered with its
   newest page as `type: "backlog"` with `reset: true`. Its `startLine` is the
   cursor for the older pages.

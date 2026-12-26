@@ -48,6 +48,35 @@ describe("ChatScrollMetrics", () => {
 });
 
 describe("AgentChatTests history", () => {
+  it("rejects pages from another revision or a request started before the last reset", () => {
+    const history = new AgentChatHistory();
+    const old = page([1, 2], "older", 10, { revision: "old" });
+    expect(old.revision).toBe("old");
+    history.receive(page([8, 9], "backlog", 10, { reset: true, revision: "old" }));
+    const pending = history.generation;
+    history.receive(page([7, 8], "backlog", 9, { reset: true, revision: "new" }));
+    history.receive(old);
+    history.receive(page([3, 4], "older", 10), pending);
+    expect(history.messages.map(m => m.line)).toEqual([7, 8]);
+    expect(history.revision).toBe("new");
+    const current = history.generation;
+    history.receive(page([9], "append", 10, { revision: "new" }));
+    history.receive(page([5, 6], "older", 9, { revision: "new" }), current);
+    expect(history.messages.map(m => m.line)).toEqual([5, 6, 7, 8, 9]);
+    expect(history.copy().revision).toBe("new");
+  });
+
+  it("invalidates outstanding requests on a reset from an older Hook", () => {
+    const history = new AgentChatHistory();
+    history.receive(page([5], "backlog", 6));
+    const pending = history.generation;
+    history.receive(page([4], "backlog", 5, { reset: true }));
+    history.receive(page([2, 3], "older", 6), pending);
+    expect(history.messages.map(m => m.line)).toEqual([4]);
+    history.receive(page([3], "older", 5), history.generation);
+    expect(history.messages.map(m => m.line)).toEqual([3, 4]);
+  });
+
   it("stream merges older pages and reconnects without duplicates", () => {
     const makePage = (kind: string, lines: number[], total = 12) => page(lines, kind, total);
     const history = new AgentChatHistory();
