@@ -229,6 +229,17 @@ describe("the tmux provider", () => {
     expect(started).toBe(true);
   });
 
+  it("starts an agent in the folder its pane was opened in while tmux still names another", async () => {
+    let started = false;
+    const calls: string[][] = [];
+    restore = setTmuxDeps({ binary: () => "/usr/bin/tmux", version: async () => "tmux 3.3a", sleep: async () => { started = true; },
+      processes: async () => started ? PS : PS.replace("/Users/me/.local/share/claude/versions/2.1.3 --effort high", "-zsh"),
+      run: async (_s, args) => { calls.push(args); return args[0] === "list-panes" ? PANES : ""; } });
+    vi.stubEnv("SHELL", "/bin/sh");
+    await tmuxTerminal.startAgent("tmux-phren", "p1", { name: "worker", kind: "claude", args: [], timeoutMs: 5_000, cwd: "/work" });
+    expect(calls.find(c => c[0] === "respawn-pane")!.slice(0, 6)).toEqual(["respawn-pane", "-k", "-t", "%1", "-c", "/work"]);
+  });
+
   it("starts phren's own agent as `phren agent -i` under the same login shell", async () => {
     let started = false;
     const calls: string[][] = [];

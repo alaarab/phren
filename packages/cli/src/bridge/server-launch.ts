@@ -230,10 +230,11 @@ const SHELL_READY_MS = intervalFromEnv("PHREN_SHELL_READY_MS", 15_000);
  * loaded computer can stretch to seconds (three Devbox dispatches failed
  * this way on 2026-09-27; the same pane took the agent by hand a minute
  * later). Nothing is typed on a refusal, so retry until the shell is up. */
-async function startWhenShellReady(server: string, pane: string, agent: AgentStart): Promise<void> {
+async function startWhenShellReady(server: string, pane: string, agent: AgentStart, beforeStart?: () => Promise<void>): Promise<void> {
   const deadline = Date.now() + SHELL_READY_MS;
   for (;;) {
     try {
+      if (beforeStart) await beforeStart();
       await terminalProvider().startAgent(server, pane, agent);
       if (agent.env?.PHREN_BROWSER_SOCKET) {
         const processes = await terminalProvider().processes(server, pane).catch(() => undefined);
@@ -254,7 +255,7 @@ async function startWhenShellReady(server: string, pane: string, agent: AgentSta
 
 /** Retry only a demonstrated exit, and serialize starters: neither terminal
  * provider supports cancelling a start already submitted to its server. */
-async function startCodex(server: string, pane: string, agent: AgentStart): Promise<void> {
+async function startCodex(server: string, pane: string, agent: AgentStart, beforeStart?: () => Promise<void>): Promise<void> {
   const terminal = terminalProvider();
   const screenText = async () => stripTerminal(await terminal.readScreen?.(server, pane,
     { scope: "pane", source: "recent", lines: 20 }).catch(() => "") ?? "").trim();
@@ -263,7 +264,7 @@ async function startCodex(server: string, pane: string, agent: AgentStart): Prom
     const deadline = Date.now() + agent.timeoutMs;
     let ran = false;
     let result: { error?: unknown } | undefined;
-    const starting = startWhenShellReady(server, pane, agent).then(
+    const starting = startWhenShellReady(server, pane, agent, beforeStart).then(
       () => { result = {}; ran = true; }, error => { result = { error }; });
     try {
       for (;;) {
@@ -334,6 +335,8 @@ export interface LaunchOptions {
    * gives a pane its variables only when it is created, so the caller uses
    * this only where the pane's shell already has what the agent needs. */
   into?: { workspaceId: string; tabId: string; paneId: string };
+  /** Recheck a move's source after queueing and before each terminal start. */
+  beforeStart?: () => Promise<void>;
   /** The `PHREN_DISPATCH_ID` the agent gets when it is not the brief's own id:
    * a moved worker keeps the dispatch it was launched for. */
   dispatchId?: string;
@@ -609,6 +612,8 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   const identityEnv = Object.fromEntries(Object.entries(paneEnv)
     .filter(([key]) => /^(?:HERDR_(?:ENV|SOCKET_PATH|WORKSPACE_ID|TAB_ID|PANE_ID)|TMUX|TMUX_PANE)$/.test(key)));
   const launchEnv = keyedEnv ? { ...keyedEnv, ...identityEnv } : env;
+  // A structured Codex launch can submit its first turn before the TUI starts.
+  if (structured && options.beforeStart) await options.beforeStart();
   const structuredLaunch = structured ? await codexServers.launch({ server, ...place }, { cwd, ...(model ? { model } : {}),
     ...(data.effort === undefined ? {} : { effort }),
     env: keyedEnv ? { ...(launchEnv ?? {}) } : { ...paneEnv, ...(env ?? {}) }, envExact: !!keyedEnv,
@@ -625,6 +630,15 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   // reply may have started it, so it is not offered for typing again.
   let briefTurn: "sent" | "uncertain" | undefined;
   if (appServer?.threadId && brief) {
+    // Thread creation can take time. A failed check here precedes any prompt,
+    // so the unused server can be stopped without risking a submitted turn.
+    if (options.beforeStart) {
+      try { await options.beforeStart(); }
+      catch (error) {
+        await codexServers.stop(appServer).catch(() => undefined);
+        throw error;
+      }
+    }
     try {
       // The thread's first turn carries the mode; the TUI joining it has no flags to set.
       if (permissionMode) codexServers.holdSettings(appServer, { ...CODEX_MODES[permissionMode] });
@@ -642,7 +656,7 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
     ...(kind === "codex" ? ["-c", "check_for_update_on_startup=false"] : [])];
   if (keyedDispatchId) await markSubmitted(keyedDispatchId);
   try {
-    await (kind === "codex" && !appServer?.threadId ? startCodex : startWhenShellReady)(server, created.paneId, { name, kind, args: agentArgs, timeoutMs: timeout, ...(launchEnv ? { env: launchEnv } : {}), ...(keyedEnv ? { envExact: true, freshPane: !options.into } : {}) });
+    await (kind === "codex" && !appServer?.threadId ? startCodex : startWhenShellReady)(server, created.paneId, { name, kind, args: agentArgs, timeoutMs: timeout, ...(options.into ? {} : { cwd }), ...(launchEnv ? { env: launchEnv } : {}), ...(keyedEnv ? { envExact: true, freshPane: !options.into } : {}) }, options.beforeStart);
   } catch (error) {
     // The brief may already be running. A terminal error must not kill
     // the server or cause the caller to send the same work twice.

@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Moving a session to another agent waits for the pane's shell to be ready, so a slow shell profile no longer makes the move fail.
+- Moving a session never starts or closes anything in a pane that got a new terminal or a running program meanwhile.
+- Cancelling a move while its hand-off is being written stops it for good; the move could go on and start the new agent.
+- A dispatched worker without a known conversation yet is matched only by its own launch, so another agent opened in the same pane is no longer reported as that worker.
+- A dispatch interrupted by a Hook restart is followed again, and so is a worker whose pane was missing during the restart, without reporting old work twice.
+- An agent started in tmux always starts in the folder it was given. When tmux was still opening the pane, it could start in the folder the tmux server runs in.
+- A fleet job sent to another computer starts. It used to stop before the launch and vanish from the dispatch list.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.
