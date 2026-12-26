@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { gatewayCommand, knownHostsPath, loadComputers, masterExitArgs, masterKey, parseWslList, sshArgs } from "./hosts.js";
 
@@ -20,6 +20,42 @@ afterEach(async () => { process.env.PHREN_BRIDGE_HOME = previous; await rm(root,
 const peers = (name: string) => `version: 1\ncomputers:\n  - name: ${name}\n    address: box\n    username: me\n    port: 2222\n    hostKey: ${KEY}\n`;
 
 describe("loadComputers", () => {
+  it("makes SSH and ready WSL computers available before Electron's 20 s deadline despite a 25 s probe", async () => {
+    await writeFile(path.join(root, "desktop.yaml"), peers("Desk"));
+    const execFile = vi.fn((_file: string, args: string[], options: { signal?: AbortSignal },
+      done: (error: Error | null, value?: { stdout: Buffer }) => void) => {
+      if (args[0] === "--list") return setTimeout(() => done(null, { stdout: Buffer.from("Ready\nSlow\n") }), 7_000);
+      if (args[1] === "Ready") return done(null);
+      const timer = setTimeout(() => done(null), 25_000);
+      options.signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        done(new Error("Timed out"));
+      }, { once: true });
+    });
+    vi.resetModules();
+    vi.doMock("node:child_process", () => ({ execFile }));
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    vi.stubEnv("PHREN_DESKTOP_WSL", "on");
+    try {
+      const hosts = await import("./hosts.js");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const ready = vi.fn();
+      const loading = hosts.loadComputers().then(ready);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(execFile).toHaveBeenCalledTimes(3);
+      await vi.waitFor(() => expect(ready).toHaveBeenCalledWith([
+        expect.objectContaining({ wsl: "Ready" }), expect.objectContaining({ name: "Desk" }),
+      ]), { timeout: 1000 });
+      await loading;
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.doUnmock("node:child_process");
+      vi.resetModules();
+    }
+  });
+
   it("is only this computer when nothing is linked", async () => {
     expect(await loadComputers()).toEqual([{ name: "This computer", local: true, server: "default" }]);
   });

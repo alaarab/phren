@@ -1,11 +1,16 @@
 import { dump, load } from "js-yaml";
 import { existsSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Computer, HookRequest, HookResponse } from "./contract.js";
 import { blobSha, createMemoryService, safeFolderName, safeStorePath } from "./memory.js";
+
+vi.mock("node:fs/promises", async original => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, copyFile: vi.fn(fs.copyFile) };
+});
 
 const B: Computer = { name: "B", local: false, address: "b", username: "me", port: 22, hostKey: "k", server: "default", keyFile: "/k" };
 
@@ -132,6 +137,48 @@ describe("a store path from another computer", () => {
 });
 
 describe("remote mirror", () => {
+  it("keeps Windows path aliases and missing mirror files out of an unrelated save", async () => {
+    const store = fakeStore({
+      "demo/FINDINGS.md": "# Findings\n",
+      "demo/reference/a\\b.md": "literal backslash",
+      "demo/reference/Guide.md": "first",
+      "demo/reference/guide.md": "second",
+      "demo/reference/Old.md": "renamed",
+      "demo/reference/missing.md": "still on the computer",
+      "demo/truths.md": "- intact\n",
+    });
+    const cache = path.join(dir, "cache");
+    const reference = path.join(cache, safeFolderName(B.name), "demo/reference");
+    let svc;
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    try { svc = service(store, cache); } finally { vi.unstubAllGlobals(); }
+    await svc.projects(B);
+    store.change({ "demo/reference/Old.md": null, "demo/reference/old.md": "renamed" });
+    await svc.projects(B);
+    await rm(path.join(reference, "missing.md"));
+    await writeFile(path.join(reference, "../truths.md"), "- unrelated mirror change\n");
+    await svc.addFinding(B, { project: "demo", text: "The local index uses a separate cache for each project" });
+    expect(store.deletes).toEqual([]);
+    expect(store.posts.map(post => post.path)).toEqual(["demo/FINDINGS.md"]);
+    expect(await readdir(reference)).toEqual(["old.md"]);
+  });
+
+  it("replaces a half-written cached blob before saving a different file", async () => {
+    const content = Buffer.from("The entire reference must survive a restart.\n");
+    const rel = "demo/reference/guide.md";
+    const store = fakeStore({ [rel]: content.toString(), "demo/FINDINGS.md": "# Findings\n" });
+    const cache = path.join(dir, "cache");
+    const blob = path.join(cache, "blobs", blobSha(content));
+    await mkdir(path.dirname(blob), { recursive: true });
+    await writeFile(blob, content.subarray(0, content.length / 2));
+
+    await service(store, cache).addFinding(B, { project: "demo", text: "A refresh fetches missing reference files" });
+
+    expect(store.posts.map(post => post.path)).toEqual(["demo/FINDINGS.md"]);
+    expect(await readFile(blob)).toEqual(content);
+    expect(await readFile(path.join(cache, safeFolderName(B.name), rel))).toEqual(content);
+  });
+
   it("lays out the memory files and counts the projects", async () => {
     const store = fakeStore({
       "proj-a/FINDINGS.md": "# Findings\n\n- alpha\n",
@@ -372,6 +419,34 @@ describe("store writes", () => {
     expect(saved.uploaded).toEqual(["proj-a/FINDINGS.md"]);
     expect(remote.deletes).toEqual([]);
     expect((await svc.notes(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it("requires a successful refresh after EBUSY prevents rolling back a rejected save", async () => {
+    const remote = fakeStore({ "proj-a/FINDINGS.md": "# Findings\n", "proj-b/FINDINGS.md": "# Findings\n" });
+    const cache = path.join(dir, "cache");
+    const file = path.join(cache, safeFolderName(B.name), "proj-a/FINDINGS.md");
+    const busy = Object.assign(new Error("File is busy"), { code: "EBUSY" });
+    let down = true;
+    const svc = createMemoryService({ computers: [B], cacheDir: cache, home,
+      hookRequest: async (computer, method, route, ...rest) => {
+        if (down && route === "/v1/store/file") {
+          vi.mocked(copyFile).mockRejectedValueOnce(busy);
+          return { status: 503, headers: {}, body: Buffer.from("{}") };
+        }
+        return remote.request(computer, method, route, ...rest);
+      } });
+    const other = { project: "proj-b", text: "A different project uses a separate index" };
+    try {
+      await expect(svc.addFinding(B, { project: "proj-a", text: "The rejected change must stay local" })).rejects.toThrow("503");
+      expect(await readFile(file, "utf8")).toContain("rejected change");
+      down = false;
+      vi.mocked(copyFile).mockRejectedValueOnce(busy);
+      await expect(svc.addFinding(B, other)).rejects.toMatchObject({ code: "EBUSY" });
+      expect(remote.posts).toEqual([]);
+      await svc.addFinding(B, other);
+      expect(remote.posts.map(post => post.path)).toEqual(["proj-b/FINDINGS.md"]);
+      expect(await readFile(file, "utf8")).toBe("# Findings\n");
+    } finally { vi.mocked(copyFile).mockClear(); }
   });
 
   it("keeps both findings when one of two saves at once fails", async () => {

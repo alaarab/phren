@@ -50,17 +50,23 @@ export function parseWslList(output: Buffer): string[] {
  * `PHREN_DESKTOP_WSL=off` turns discovery off. */
 async function wslComputers(): Promise<Computer[]> {
   if (!WINDOWS || process.env.PHREN_DESKTOP_WSL === "off") return [];
-  let listed: Buffer;
+  // Electron waits 20 s for the daemon. Listing and all probes share one
+  // deadline so a cold distribution cannot hold up SSH or ready distributions.
+  const controller = new AbortController();
+  const options = { signal: controller.signal, windowsHide: true };
+  const timer = setTimeout(() => controller.abort(), 10_000);
   try {
-    listed = (await exec("wsl.exe", ["--list", "--quiet"], { timeout: 10_000, encoding: "buffer", windowsHide: true })).stdout;
+    const listed = await exec("wsl.exe", ["--list", "--quiet"], { ...options, encoding: "buffer" });
+    const found = await Promise.all(parseWslList(listed.stdout).map(distro =>
+      exec("wsl.exe", ["-d", distro, "--cd", "~", "--exec", "test", "-f", WSL_DISPATCH], options)
+        .then(() => distro, () => undefined)));
+    return found.filter((distro): distro is string => distro !== undefined)
+      .map(distro => ({ name: wslName(distro), local: false, wsl: distro, server: "default" }));
   } catch {
     return [];
+  } finally {
+    clearTimeout(timer);
   }
-  const found = await Promise.all(parseWslList(listed).map(distro =>
-    exec("wsl.exe", ["-d", distro, "--cd", "~", "--exec", "test", "-f", WSL_DISPATCH], { timeout: 30_000, windowsHide: true })
-      .then(() => distro, () => undefined)));
-  return found.filter((distro): distro is string => distro !== undefined)
-    .map(distro => ({ name: wslName(distro), local: false, wsl: distro, server: "default" }));
 }
 
 /** The program and argv that run one Hook gateway command on a remote
