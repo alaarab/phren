@@ -242,7 +242,7 @@ export function autoArchiveToReference(
 
   // Write consolidation marker
   const marker = `<!-- consolidated: ${today} -->`;
-  const markerIdx = cleaned.findIndex(l => l.includes("consolidated:"));
+  const markerIdx = cleaned.findIndex(line => /^\s*<!--\s*consolidated:\s*\d{4}-\d{2}-\d{2}\s*-->\s*$/.test(line));
   if (markerIdx >= 0) {
     cleaned[markerIdx] = marker;
   } else {

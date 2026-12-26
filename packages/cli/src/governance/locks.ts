@@ -7,8 +7,27 @@ import { logger } from "../logger.js";
 /** Another process kept the lock for the whole wait. */
 export class FileLockBusyError extends Error {}
 
-// Acquire the file lock, returning true on success or throwing on timeout.
-function acquireFileLock(lockPath: string): void {
+// Only one contender may compare and unlink a stale owner. A later contender
+// must check the file again after the previous one has dropped the guard.
+export function reclaimFileLock(lockPath: string, observed: string, staleBefore?: number): boolean {
+  // A process can die here too. Use the same recoverable, nonblocking lock
+  // for the guard, so a crash cannot leave a permanent obstruction.
+  const release = tryFileLock(lockPath + ".reclaim");
+  if (!release) return false;
+  try {
+    if (fs.readFileSync(lockPath, "utf8") !== observed) return false;
+    if (staleBefore !== undefined && fs.statSync(lockPath).mtimeMs > staleBefore) return false;
+    fs.unlinkSync(lockPath);
+    return true;
+  } finally { release(); }
+}
+
+function lockOwner(): string {
+  return `${process.pid}\n${Date.now()}\n${Math.random()}`;
+}
+
+function acquireFileLock(lockPath: string): string {
+  const owner = lockOwner();
   const maxWait = Number.parseInt(process.env.PHREN_FILE_LOCK_MAX_WAIT_MS || "5000", 10) || 5000;
   const pollInterval = Number.parseInt((process.env.PHREN_FILE_LOCK_POLL_MS) || "100", 10) || 100;
   const staleThreshold = Number.parseInt((process.env.PHREN_FILE_LOCK_STALE_MS) || "30000", 10) || 30000;
@@ -19,9 +38,10 @@ function acquireFileLock(lockPath: string): void {
   let waited = 0;
   let hasLock = false;
   let held = false;
-  while (waited < maxWait) {
+  const deadline = Date.now() + maxWait;
+  while (waited < maxWait && Date.now() < deadline) {
     try {
-      fs.writeFileSync(lockPath, `${process.pid}\n${Date.now()}`, { flag: "wx" });
+      fs.writeFileSync(lockPath, owner, { flag: "wx" });
       hasLock = true;
       break;
     } catch (err: unknown) {
@@ -34,8 +54,9 @@ function acquireFileLock(lockPath: string): void {
           // owning process is dead.  Legitimate long operations (e.g. index
           // rebuilds) can hold locks beyond the threshold.
           let ownerAlive = false;
+          let content: string | undefined;
           try {
-            const content = fs.readFileSync(lockPath, "utf-8");
+            content = fs.readFileSync(lockPath, "utf-8");
             const pid = Number.parseInt(content.split("\n")[0], 10);
             if (pid > 0 && Number.isFinite(pid)) {
               try {
@@ -50,8 +71,8 @@ function acquireFileLock(lockPath: string): void {
           } catch {
             // Can't read lock file (deleted between stat and read) → retry
           }
-          if (!ownerAlive) {
-            try { fs.unlinkSync(lockPath); continue; } catch (unlinkErr: unknown) {
+          if (!ownerAlive && content !== undefined) {
+            try { if (reclaimFileLock(lockPath, content, Date.now() - staleThreshold)) continue; } catch (unlinkErr: unknown) {
               if ((unlinkErr as NodeJS.ErrnoException).code === "ENOENT") continue;
             }
           }
@@ -78,10 +99,13 @@ function acquireFileLock(lockPath: string): void {
     debugLog(msg);
     throw held ? new FileLockBusyError(msg) : new Error(msg);
   }
+  return owner;
 }
 
-function releaseFileLock(lockPath: string): void {
-  try { fs.unlinkSync(lockPath); } catch (err: unknown) {
+function releaseFileLock(lockPath: string, owner: string): void {
+  try {
+    if (fs.readFileSync(lockPath, "utf8") === owner) fs.rmSync(lockPath, { force: true });
+  } catch (err: unknown) {
     logger.debug("releaseFileLock", `${errorMessage(err)}`);
   }
 }
@@ -89,17 +113,13 @@ function releaseFileLock(lockPath: string): void {
 /** A non-blocking lock for background work. Uses the same files as withFileLock. */
 export function tryFileLock(filePath: string): (() => void) | null {
   const lockPath = filePath + ".lock";
-  const owner = `${process.pid}\n${Date.now()}\n${Math.random()}`;
+  const owner = lockOwner();
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   let refusedWithoutFile = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       fs.writeFileSync(lockPath, owner, { flag: "wx", mode: 0o600 });
-      return () => {
-        try {
-          if (fs.readFileSync(lockPath, "utf8") === owner) fs.unlinkSync(lockPath);
-        } catch { /* already released */ }
-      };
+      return () => releaseFileLock(lockPath, owner);
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
       // Windows refuses to create a lock another process is deleting (still
@@ -127,7 +147,7 @@ export function tryFileLock(filePath: string): (() => void) | null {
         } else if (Date.now() - fs.statSync(lockPath).mtimeMs < 30_000) {
           return null;
         }
-        if (fs.readFileSync(lockPath, "utf8") === contents) fs.unlinkSync(lockPath);
+        if (!reclaimFileLock(lockPath, contents, pid > 0 ? undefined : Date.now() - 30_000)) return null;
       } catch { return null; }
     }
   }
@@ -139,24 +159,25 @@ export function tryFileLock(filePath: string): (() => void) | null {
 // Promise settles — preventing concurrent processes from seeing partial state.
 export function withFileLock<T>(filePath: string, fn: () => T): T extends Promise<infer U> ? Promise<U> : T {
   const lockPath = filePath + ".lock";
-  acquireFileLock(lockPath);
+  const owner = acquireFileLock(lockPath);
+  const release = () => releaseFileLock(lockPath, owner);
   let result: T;
   try {
     result = fn();
   } catch (err) {
-    releaseFileLock(lockPath);
+    release();
     throw err;
   }
 
   // If the callback returned a Promise, hold the lock until it settles.
   if (result instanceof Promise) {
     return result.then(
-      (value) => { releaseFileLock(lockPath); return value; },
-      (err)   => { releaseFileLock(lockPath); throw err; },
+      (value) => { release(); return value; },
+      (err)   => { release(); throw err; },
     ) as T extends Promise<infer U> ? Promise<U> : T;
   }
 
-  releaseFileLock(lockPath);
+  release();
   return result as T extends Promise<infer U> ? Promise<U> : T;
 }
 

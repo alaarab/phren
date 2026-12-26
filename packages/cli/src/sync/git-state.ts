@@ -57,7 +57,8 @@ export async function storeAutoCommitBlocker(
   }
   if (!stagedDiff) return undefined;
   const diff = await stagedDiff();
-  if (diff.ok && diff.output && /^\+<{7}(?: |$)/m.test(diff.output) && /^\+>{7}(?: |$)/m.test(diff.output)) {
+  if (!diff.ok) return "Could not inspect staged store changes, so nothing was committed.";
+  if (diff.output && /^\+<{7}(?: |$)/m.test(diff.output) && /^\+>{7}(?: |$)/m.test(diff.output)) {
     return "Staged store changes contain merge conflict markers, so nothing was committed. Resolve them in the store first.";
   }
   return undefined;

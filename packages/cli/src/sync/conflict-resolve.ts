@@ -56,11 +56,6 @@ function git(cwd: string, args: string[]): string {
   });
 }
 
-/** One index stage of a conflicted path (1 base, 2 local, 3 incoming), or null when that side has no file. */
-function stage(cwd: string, n: 1 | 2 | 3, relFile: string): string | null {
-  try { return git(cwd, ["show", `:${n}:${relFile}`]); } catch { return null; }
-}
-
 function splitBlock(content: string, start: string, end: string): { rest: string; block: string | null } {
   // The whole span, first start to last end, rebuilt as one copy: an earlier
   // union merge may have left two start lines (and two bodies) behind.
@@ -288,9 +283,19 @@ export function resolveStoreConflicts(cwd: string): ConflictResolution {
         resolved.push(relFile);
         continue;
       }
-      const base = stage(cwd, 1, relFile) ?? "";
-      const ours = stage(cwd, 2, relFile);
-      const theirs = stage(cwd, 3, relFile);
+      // Only an absent index stage means deletion. A failed read must leave the conflict open.
+      const entries = git(cwd, ["--literal-pathspecs", "ls-files", "-u", "-z", "--", relFile]);
+      const stages = new Set<string>();
+      for (const entry of entries.split("\0")) {
+        if (!entry) continue;
+        const match = /^[0-7]+ [a-f0-9]+ ([123])\t/.exec(entry);
+        if (!match) throw new Error("Cannot read the unmerged index entry.");
+        stages.add(match[1]);
+      }
+      const stage = (n: 1 | 2 | 3) => stages.has(String(n)) ? git(cwd, ["show", `:${n}:${relFile}`]) : null;
+      const base = stage(1) ?? "";
+      const ours = stage(2);
+      const theirs = stage(3);
       const fullPath = path.join(cwd, relFile);
       if (ours === null && theirs === null) { unresolved.push(relFile); continue; }
       // For notes and truths, deleting the file also removes its entries.

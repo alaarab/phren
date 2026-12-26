@@ -1,5 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
+import { execFile, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../test-helpers.js";
 
@@ -32,6 +34,82 @@ afterEach(() => {
 });
 
 describe("withFileLock", () => {
+  it("does not release a replacement owner's lock", () => {
+    const tmp = makeTempDir("phren-lock-owner-");
+    try {
+      const target = path.join(tmp.path, "truths.md");
+      const replacement = `${process.pid}\n1\nreplacement`;
+      withFileLock(target, () => fs.writeFileSync(target + ".lock", replacement));
+      expect(fs.readFileSync(target + ".lock", "utf8")).toBe(replacement);
+    } finally { tmp.cleanup(); }
+  });
+
+  it("serializes two truth pins that both observed the same dead owner", async () => {
+    const tmp = makeTempDir("phren-lock-pins-");
+    try {
+      const file = path.join(tmp.path, "demo", "truths.md");
+      fs.mkdirSync(path.dirname(file));
+      fs.writeFileSync(file, "# demo Truths\n\n## Truths\n");
+      const exited = spawnSync(process.execPath, ["-e", ""], { timeout: 5_000 });
+      expect(exited.status, exited.error?.message).toBe(0);
+      const stale = `${exited.pid}\n0`;
+      fs.writeFileSync(file + ".lock", stale);
+      fs.utimesSync(file + ".lock", new Date(0), new Date(0));
+      const script = path.join(tmp.path, "pin.mjs");
+      fs.writeFileSync(script, `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        import { upsertCanonical } from ${JSON.stringify(new URL("../content/truths.ts", import.meta.url).href)};
+        const [root, file, name] = process.argv.slice(2);
+        const lock = file + ".lock";
+        const read = fs.readFileSync, write = fs.writeFileSync;
+        const signal = key => write(key, "");
+        function waitFor(key) {
+          const waiter = new Int32Array(new SharedArrayBuffer(4));
+          for (let i = 0; i < 1000; i++) {
+            if (fs.existsSync(key)) return;
+            Atomics.wait(waiter, 0, 0, 10);
+          }
+          throw new Error("Timed out waiting for " + key);
+        }
+        let observed = false;
+        fs.readFileSync = (path, ...args) => {
+          const value = read(path, ...args);
+          if (path === lock && !observed && value === ${JSON.stringify(stale)}) {
+            observed = true;
+            if (name === "first") waitFor("second-observed");
+            else { signal("second-observed"); waitFor("first-inside"); }
+          }
+          if (path === file && name === "first") {
+            signal("first-inside");
+            waitFor("second-retried");
+          }
+          return value;
+        };
+        fs.writeFileSync = (path, ...args) => {
+          if (path !== lock || name !== "second" || !observed || fs.existsSync("second-retried")) return write(path, ...args);
+          // The first writer holds the lock until this attempt finishes. A successful create means overlap.
+          try { write(path, ...args); signal("overlap"); }
+          finally { signal("second-retried"); }
+        };
+        syncBuiltinESMExports();
+        const result = upsertCanonical(root, "demo", "Keep the " + name + " rule");
+        if (!result.ok) throw new Error(result.error);
+      `);
+      const pins = await Promise.allSettled(["first", "second"].map(name => promisify(execFile)(process.execPath,
+        ["--import", import.meta.resolve("tsx"), script, tmp.path, file, name], {
+          cwd: tmp.path, timeout: 20_000, killSignal: "SIGKILL",
+          env: { ...process.env, HOME: tmp.path, USERPROFILE: tmp.path, PHREN_PATH: tmp.path, PHREN_FEDERATION_PATHS: "", PHREN_FILE_LOCK_POLL_MS: "10" },
+        })));
+      for (const pin of pins) if (pin.status === "rejected") throw pin.reason;
+      expect(fs.existsSync(path.join(tmp.path, "second-retried"))).toBe(true);
+      expect(fs.existsSync(path.join(tmp.path, "overlap"))).toBe(false);
+      const saved = fs.readFileSync(file, "utf8");
+      expect(saved).toContain("Keep the first rule");
+      expect(saved).toContain("Keep the second rule");
+    } finally { tmp.cleanup(); }
+  }, 30_000);
+
   it("gives up on a stale lock it may not delete", () => {
     const tmp = makeTempDir("phren-staleloop-");
     try {
@@ -51,6 +129,28 @@ describe("withFileLock", () => {
 });
 
 describe("tryFileLock", () => {
+  it("respects an active reclamation guard and can recover after its owner exits", () => {
+    const tmp = makeTempDir("phren-reclaim-");
+    try {
+      const target = path.join(tmp.path, "index");
+      const guard = target + ".lock.reclaim";
+      const release = tryFileLock(guard);
+      expect(release).toBeTypeOf("function");
+      fs.writeFileSync(target + ".lock", "0\n");
+      fs.utimesSync(target + ".lock", new Date(0), new Date(0));
+      expect(tryFileLock(target)).toBeNull();
+      expect(fs.readFileSync(target + ".lock", "utf8")).toBe("0\n");
+      release!();
+      fs.writeFileSync(guard + ".lock", "0\n");
+      fs.utimesSync(guard + ".lock", new Date(0), new Date(0));
+      const acquired = tryFileLock(target);
+      expect(acquired).toBeTypeOf("function");
+      acquired!();
+      expect(fs.existsSync(target + ".lock")).toBe(false);
+      expect(fs.existsSync(guard + ".lock")).toBe(false);
+    } finally { tmp.cleanup(); }
+  });
+
   it("reports a lock Windows is still deleting as held, not as an error", () => {
     const tmp = makeTempDir("phren-trylock-");
     try {

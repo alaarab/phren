@@ -8,9 +8,10 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { runtimeDir } from "../phren-paths.js";
+import { reclaimFileLock } from "../governance/locks.js";
 import { gitOperationRecovery, inProgressGitOperation } from "./git-state.js";
 import { resolveStoreConflicts } from "./conflict-resolve.js";
-import { BACKUP_REF_PREFIX, stageStoreWrites, type RunStoreGit } from "./store-merge.js";
+import { BACKUP_REF_PREFIX, isTeamStore, stageStoreWrites, TEAM_STORE_PATHSPECS, type RunStoreGit } from "./store-merge.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 
 /** Git state untouched this long is abandoned: no Phren step holds a merge open for minutes. */
@@ -44,10 +45,11 @@ function pidAlive(pid: number): boolean {
  * What a person or a session did to an open merge since Git stopped in it,
  * found by repeating the merge in memory: "resolving" when a conflicted file
  * was changed or staged (or that cannot be ruled out), "edited" when only
- * cleanly merged files have staged changes, "untouched" otherwise. Only the
+ * cleanly merged files have staged changes ("private" for staged changes
+ * outside team paths), "untouched" otherwise. Only the
  * last can be aborted without losing anyone's work.
  */
-function mergeWork(store: string): "untouched" | "edited" | "resolving" {
+function mergeWork(store: string, team?: boolean): "untouched" | "edited" | "resolving" | "private" {
   const run = (args: string[]) => spawnSync("git", args, {
     cwd: store, encoding: "utf8", env: nonInteractiveGitEnv(), timeout: 30_000, maxBuffer: 256 * 1024 * 1024,
   });
@@ -66,9 +68,19 @@ function mergeWork(store: string): "untouched" | "edited" | "resolving" {
     try { current = fs.readFileSync(path.join(store, file), "utf8"); } catch { /* deleted */ }
     if (merged.status === 0 ? current === undefined || plain(current) !== plain(merged.stdout) : current !== undefined) return "resolving";
   }
-  const staged = run(["diff", "--cached", "--name-only", "--no-renames", "-z", tree]);
+  const diff = ["diff", "--cached", "--name-only", "--no-renames", "-z", tree];
+  const staged = run(diff);
   if (staged.status !== 0) return "resolving";
-  return list(staged.stdout).some((file) => !unmerged.has(file)) ? "edited" : "untouched";
+  const edits = list(staged.stdout).filter((file) => !unmerged.has(file));
+  if (!edits.length) return "untouched";
+  // Git cannot limit a merge commit to selected paths. Check before resolving or restaging anything.
+  if (isTeamStore(store, team)) {
+    const shared = run([...diff, "--", ...TEAM_STORE_PATHSPECS]);
+    if (shared.status !== 0) return "resolving";
+    const allowed = new Set(list(shared.stdout));
+    if (edits.some(file => !allowed.has(file))) return "private";
+  }
+  return "edited";
 }
 
 /**
@@ -108,8 +120,10 @@ export async function cleanupStore(store: string, git: RunStoreGit, options: Cle
     if (ages.length && Math.min(...ages) > STALE_GIT_STATE_MS) {
       const hours = Math.round(Math.min(...ages) / 3_600_000);
       const abort = gitOperationRecovery(operation).split(" ").slice(1);
-      const work = mergeWork(store);
-      if (work === "resolving") {
+      const work = mergeWork(store, options.team);
+      if (work === "private") {
+        done.push("Kept the merge open because it has staged edits outside team paths. Resolve it by hand.");
+      } else if (work === "resolving") {
         done.push(`kept a merge left open ${hours} hours ago: its conflicts are being resolved by hand (git status in the store)`);
       } else if (work === "untouched" && (await git(store, abort)).ok) done.push(`aborted a merge abandoned ${hours} hours ago`);
       else {
@@ -153,10 +167,11 @@ export async function cleanupStore(store: string, git: RunStoreGit, options: Cle
     const file = path.join(runtimeDir(store), name);
     const age = ageMs(file, now);
     if (age === undefined || age < STALE_INDEX_LOCK_MS) continue;
-    let pid = Number.NaN;
-    try { pid = Number.parseInt(fs.readFileSync(file, "utf8").split("\n")[0], 10); } catch { continue; }
+    let contents: string;
+    try { contents = fs.readFileSync(file, "utf8"); } catch { continue; }
+    const pid = Number.parseInt(contents.split("\n")[0], 10);
     if (pidAlive(pid)) continue;
-    fs.rmSync(file, { force: true });
+    try { if (!reclaimFileLock(file, contents, now - STALE_INDEX_LOCK_MS)) continue; } catch { continue; }
     done.push(`removed lock ${name} left by a process that has exited`);
   }
   return done;
