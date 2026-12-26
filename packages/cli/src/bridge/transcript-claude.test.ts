@@ -159,6 +159,19 @@ describe("Claude children the parent records without a task launch", () => {
       states: async () => (await claudeChildAgents(file, session)).map(({ session: id, path: label, state }) => ({ id, label, state })) };
   }
 
+  it("drops the old child when a rewritten parent grows past the previous end", async () => {
+    const launch = (agentId: string) => result({ status: "async_launched", agentId, description: agentId });
+    const f = await parent(launch("first"));
+    for (const id of ["first", "replacement"]) await writeFile(path.join(f.directory, "agent-" + id + ".jsonl"), sidechain(id));
+    expect(await f.states()).toMatchObject([{ id: "first" }]);
+    const replacement = JSON.stringify(launch("replacement")) + "\n";
+    await writeFile(f.file, replacement);
+    await writeFile(f.file + ".fresh", replacement);
+    const fresh = await claudeChildAgents(f.file + ".fresh", session);
+    expect(fresh.map(child => child.session)).toEqual(["replacement"]);
+    expect(await claudeChildAgents(f.file, session)).toEqual(fresh);
+  });
+
   it("runs an agent again once SendMessage resumes it, until its next final notification", async () => {
     const f = await parent(result({ status: "async_launched", isAsync: true, agentId: "aworker", description: "Trace the icon" }), notice("aworker"));
     await writeFile(path.join(f.directory, "agent-aworker.jsonl"), sidechain("aworker"));

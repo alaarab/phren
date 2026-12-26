@@ -34,10 +34,15 @@ async function pruneSaved(): Promise<void> {
 
 /** A sparse byte/line index, shared by live readers, history pages, and images.
  * Indexing counts newlines without decoding JSON or retaining transcript text.
- * At the 4 GiB file limit, checkpoints occupy only a few hundred KiB. */
+ * Even at 4 GiB, checkpoints occupy only a few hundred KiB. */
 class TranscriptIndex {
   revision = randomUUID();
   lines = 0;
+  // A line-only resume in a previous revision's range is ambiguous.
+  replacedLines = 0;
+  liveLines = 0;
+  private completeSeal = "";
+  private scannedSeal = "";
   private identity = "";
   private modified = 0;
   private scanned = 0;
@@ -63,15 +68,25 @@ class TranscriptIndex {
 
   private async refresh(handle: FileHandle, signal?: AbortSignal) {
     const meta = await handle.stat();
-    if (!meta.isFile() || meta.size > 4_294_967_296) throw new BridgeError(413, "This conversation exceeds the transcript limit.");
+    if (!meta.isFile()) throw new BridgeError(413, "Invalid transcript file.");
     const identity = `${meta.dev}:${meta.ino}`;
     if (!this.identity && meta.size >= SAVE_BYTES) await this.restore(handle, identity, meta.size, meta.mtimeMs).catch(() => {});
-    if (identity !== this.identity || meta.size < this.scanned || (meta.size === this.scanned && meta.mtimeMs !== this.modified)) {
+    // A writer can truncate and regrow between polls without changing the inode.
+    // Check both the last complete row and any partly scanned row after it.
+    if (identity !== this.identity || meta.size < this.scanned || (meta.size === this.scanned && meta.mtimeMs !== this.modified)
+        || (meta.size > this.scanned && (
+          (this.complete > 0 && this.completeSeal !== await this.seal(handle, this.complete))
+          || (this.scanned > this.complete && this.scannedSeal !== await this.seal(handle, this.scanned))))) {
+      this.replacedLines = Math.max(this.replacedLines, this.lines);
+      this.liveLines = 0;
+      this.completeSeal = this.scannedSeal = "";
       this.identity = identity; this.revision = randomUUID(); this.saved = 0; this.scanned = 0; this.complete = 0; this.lines = 0;
       this.checkpoints = [{ line: 0, offset: 0 }];
     }
     this.modified = meta.mtimeMs;
-    const buffer = Buffer.alloc(Math.min(SCAN_BLOCK, Math.max(1, meta.size - this.scanned)));
+    if (this.scanned === meta.size) return;
+    const previous = this.complete;
+    const buffer = Buffer.alloc(Math.min(SCAN_BLOCK, meta.size - this.scanned));
     while (this.scanned < meta.size) {
       signal?.throwIfAborted();
       const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, meta.size - this.scanned), this.scanned);
@@ -84,7 +99,9 @@ class TranscriptIndex {
       }
       this.scanned += bytesRead;
     }
-    if (this.complete - this.saved >= SAVE_BYTES) { this.saved = this.complete; await this.save(handle).catch(() => {}); }
+    if (this.complete !== previous) this.completeSeal = await this.seal(handle, this.complete);
+    if (this.scanned > this.complete) this.scannedSeal = await this.seal(handle, this.scanned);
+    if (this.complete - this.saved >= SAVE_BYTES) { this.saved = this.complete; this.save(); }
   }
 
   private async seal(handle: FileHandle, end: number): Promise<string> {
@@ -93,8 +110,8 @@ class TranscriptIndex {
     return createHash("sha256").update(buffer.subarray(0, bytesRead)).digest("hex");
   }
 
-  private async save(handle: FileHandle): Promise<void> {
-    const value = { version: 1, identity: this.identity, complete: this.complete, lines: this.lines, seal: await this.seal(handle, this.complete),
+  private save(): void {
+    const value = { version: 1, identity: this.identity, complete: this.complete, lines: this.lines, seal: this.completeSeal,
       checkpoints: this.checkpoints.map(({ line, offset }) => [line, offset]) };
     // The page does not wait for the disk.
     void atomicInPrivateDir(savedPath(this.file), value).then(pruneSaved).catch(() => {});
@@ -107,6 +124,9 @@ class TranscriptIndex {
     const last = saved.checkpoints.at(-1)!;
     if (saved.identity !== identity || saved.complete > size || last[0] > saved.lines || last[1] > saved.complete || await this.seal(handle, saved.complete) !== saved.seal) return;
     this.identity = identity; this.modified = modified; this.lines = saved.lines;
+    this.completeSeal = saved.seal;
+    // The saved rows were just verified, so a phone resuming within them keeps its chat after a Hook restart.
+    this.liveLines = this.lines;
     this.scanned = this.complete = this.saved = saved.complete;
     this.checkpoints = saved.checkpoints.map(([line, offset]) => ({ line, offset }));
   }

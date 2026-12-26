@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { childRows } from "./transcript-child-rows.js";
 import { classifyClaudeInput } from "./input-classification.js";
 import { object, objects, type Json } from "./protocol.js";
 import { claudePromptEntryId } from "./prompt-identity.js";
@@ -142,15 +143,11 @@ export async function claudeChildAgents(file: string, session: string, knownStop
   return claudeChildRelations(file, session, signature, rows, stop);
 }
 
-/** A parent transcript read up to `offset`, with the fold's state there. Claude Code only appends to
- * it, so a grown file is read from `offset` on: a busy session's transcript runs past 100 MB, and
- * reading it whole for every change kept the Hook near a full core. */
 interface ClaudeParentParse {
-  identity: string; offset: number; stops: Map<string, string>; background: Map<string, ClaudeCall>; rows: ClaudeParentRows; reading?: Promise<void>;
+  stops: Map<string, string>; background: Map<string, ClaudeCall>; rows: ClaudeParentRows;
 }
-const claudeParentParses = new Map<string, ClaudeParentParse>();
 
-function newParentParse(identity: string): ClaudeParentParse {
+function newParentParse(): ClaudeParentParse {
   const launches = new Map<string, ClaudeLaunch>();
   const stops = new Map<string, string>();
   // A background skill (`/code-review` run as `@code-review`) is announced in
@@ -167,45 +164,15 @@ function newParentParse(identity: string): ClaudeParentParse {
   // Agent calls by tool_use id: the parent waits on a foreground one until its tool_result; a background one
   // waits here for its launch result, which names its agent (or, when it names none, stays here).
   const foreground = new Map<string, ClaudeCall>(), background = new Map<string, ClaudeCall>(), unidentified = new Map<string, ClaudeCall>();
-  return { identity, offset: 0, stops, background, rows: { launches, skills, workflows, teammates, foreground, unidentified } };
+  return { stops, background, rows: { launches, skills, workflows, teammates, foreground, unidentified } };
 }
+
+const readParentRows = childRows(newParentParse, (parse, line) => {
+  if (concernsChildAgents(parse, line)) applyParentRow(parse, line.toString());
+}, true);
 
 async function claudeParentRows(file: string): Promise<ClaudeParentRows> {
-  // Reads of one file take turns, so no row is applied twice.
-  while (claudeParentParses.get(file)?.reading) await claudeParentParses.get(file)!.reading;
-  const metadata = await stat(file), identity = `${metadata.dev}:${metadata.ino}`;
-  let parse = claudeParentParses.get(file);
-  if (parse?.reading) return claudeParentRows(file);
-  // Replaced or rewritten (shorter than what was read): read from the start.
-  if (!parse || parse.identity !== identity || metadata.size < parse.offset) parse = newParentParse(identity);
-  claudeParentParses.delete(file); claudeParentParses.set(file, parse);
-  while (claudeParentParses.size > 64) claudeParentParses.delete(claudeParentParses.keys().next().value!);
-  if (metadata.size > parse.offset) {
-    const reading = readParentRows(file, parse, metadata.size);
-    parse.reading = reading.catch(() => undefined).finally(() => { parse.reading = undefined; });
-    await reading;
-  }
-  return copyRows(parse.rows);
-}
-
-/** Applies every whole row in [offset, size). A last row with no newline yet counts once it parses; a
- * part-written one is left for the next read. */
-async function readParentRows(file: string, parse: ClaudeParentParse, size: number): Promise<void> {
-  let carry: Buffer = Buffer.alloc(0);
-  for await (const chunk of createReadStream(file, { start: parse.offset, end: size - 1 }) as AsyncIterable<Buffer>) {
-    let data = carry.length ? Buffer.concat([carry, chunk]) : chunk, from = 0;
-    for (let at = data.indexOf(10); at !== -1; at = data.indexOf(10, from)) {
-      const end = at > from && data[at - 1] === 13 ? at - 1 : at;
-      if (concernsChildAgents(parse, data, from, end)) applyParentRow(parse, data.toString("utf8", from, end));
-      parse.offset += at + 1 - from; from = at + 1;
-    }
-    carry = data.subarray(from);
-  }
-  if (!carry.length) return;
-  const line = carry.toString("utf8");
-  try { JSON.parse(line); } catch { return; }
-  applyParentRow(parse, line);
-  parse.offset += carry.length;
+  return copyRows((await readParentRows(file)).rows);
 }
 
 /** What a row that starts, ends, resumes or wakes a child agent carries: these keys, tool names and tags stand
@@ -214,8 +181,8 @@ const CHILD_AGENT_ROW = /"(?:Agent|Task|TaskStop|agentId|agent_id|taskId|task_id
 
 /** Whether applyParentRow could learn anything from this row, told from its bytes. Nearly every row of a long
  * conversation is ordinary tool output and pictures, and parsing hundreds of megabytes of it took seconds. */
-function concernsChildAgents({ stops, background, rows }: ClaudeParentParse, data: Buffer, from: number, end: number): boolean {
-  const line = data.toString("latin1", from, end);
+function concernsChildAgents({ stops, background, rows }: ClaudeParentParse, data: Buffer): boolean {
+  const line = data.toString("latin1");
   if (CHILD_AGENT_ROW.test(line)) return true;
   // The plain result of a call being waited on names only that call.
   for (const waiting of [rows.foreground, background, stops]) for (const id of waiting.keys()) if (line.includes(id)) return true;

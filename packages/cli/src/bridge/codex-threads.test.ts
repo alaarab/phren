@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rename, rm, utimes, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { codexThreadPreview, materializeCodexThread, materializedPath, openCodexThreadStore, queuedQuestion, threadHealth } from "./codex-threads.js";
 import { childAgentTree, TranscriptReader, transcriptPath } from "./transcripts.js";
 import { currentStep } from "./steps.js";
@@ -82,6 +82,70 @@ describe.skipIf(!hasNodeSqlite)("Codex thread store", () => {
       expect(await store.turnSettled(replacementThread, "turn-1")).toBe(true);
       expect(await store.turnSettled(thread, "turn-1")).toBeUndefined();
     } finally { await store.close(); }
+  });
+
+  it("projects each cold item once in bounded writes and resumes a private build byte for byte", async () => {
+    turn("completed", 400);
+    db.exec("begin");
+    for (let i = 1; i <= 400; i++) insert(i, { type: "agentMessage", id: "sample-" + i, text: i + "界".repeat(2200) });
+    db.exec("commit");
+    const file = materializedPath(thread);
+    const probe = await open(path.join(root, "probe"), "w");
+    const handles = Object.getPrototypeOf(probe) as FileHandle;
+    await probe.close();
+    const writes = vi.spyOn(handles, "appendFile");
+    const parses = vi.spyOn(JSON, "parse");
+    try {
+      expect(await materializeCodexThread(thread)).toBe(file);
+      expect(parses.mock.calls.filter(([text]) => typeof text === "string" && text.startsWith('{"type":"agentMessage","id":"sample-'))).toHaveLength(400);
+      const sizes = writes.mock.calls.map(([data]) => Buffer.byteLength(String(data)));
+      expect(sizes.length).toBeGreaterThan(1);
+      expect(Math.max(...sizes)).toBeLessThanOrEqual(1_048_576);
+    } finally { parses.mockRestore(); writes.mockRestore(); }
+    const whole = await readFile(file, "utf8");
+    expect(whole.trim().split("\n")).toHaveLength(402);
+    await rm(file);
+    await rm(file + ".state.json");
+    await materializeCodexThread(thread, Infinity, 90);
+    await expect(readFile(file)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(JSON.parse(await readFile(file + ".building.state.json", "utf8")).scanOrdinal).toBe(90);
+    expect(await materializeCodexThread(thread)).toBe(file);
+    expect(await readFile(file, "utf8")).toBe(whole);
+  });
+
+  it.each([false, true])("rebuilds an uncheckpointed projection once (partial last row %s)", async partial => {
+    insert(1, { type: "agentMessage", id: "reply", text: "Only once" });
+    const file = (await materializeCodexThread(thread))!;
+    const whole = await readFile(file, "utf8");
+    await rm(file + ".state.json");
+    if (partial) await writeFile(file, whole.slice(0, -8));
+    expect(await materializeCodexThread(thread)).toBe(file);
+    const restored = await readFile(file, "utf8");
+    expect(restored).toBe(whole);
+    expect(restored.match(/session_meta/g)).toHaveLength(1);
+  });
+
+  it("skips aggregates and emission maps on idle ticks and detects an in-place WAL update", async () => {
+    db.exec("PRAGMA journal_mode=WAL");
+    turn("inProgress");
+    const command = { type: "commandExecution", id: "exec", command: "pwd", status: "inProgress" };
+    insert(1, command);
+    const file = (await materializeCodexThread(thread))!;
+    const prepare = vi.spyOn(Object.getPrototypeOf(db) as { prepare(sql: string): unknown }, "prepare");
+    const parses = vi.spyOn(JSON, "parse");
+    try {
+      for (let i = 0; i < 5; i++) {
+        expect(await materializeCodexThread(thread)).toBe(file);
+        expect(await threadHealth(thread, "working")).toEqual({ stalled: false });
+      }
+      const states = parses.mock.calls.filter(([text]) => typeof text === "string" && text.includes('"done":{'));
+      expect(states.reduce((sum, [text]) => sum + Buffer.byteLength(text), 0)).toBe(0);
+      expect(states).toHaveLength(0);
+      expect(prepare.mock.calls.filter(([sql]) => /count\(\*\)/i.test(String(sql)))).toHaveLength(0);
+      insert(1, { ...command, status: "completed", aggregatedOutput: "sample output", exitCode: 0 }, 2);
+      expect(await materializeCodexThread(thread)).toBe(file);
+      expect(await readFile(file, "utf8")).toContain("sample output");
+    } finally { prepare.mockRestore(); parses.mockRestore(); }
   });
 
   it("does not repeat rows a crash left behind without their state, and rebuilds a cut file", async () => {

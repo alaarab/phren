@@ -9,6 +9,7 @@ import { atomic, bridgeRoot, object, objects, sessionId, type Json } from "./pro
  * longer writes the rollout file its `state_5.sqlite` still names. The Hook
  * materializes such a thread into a rollout-shaped JSONL of its own, append
  * only, so every reader of Codex transcripts keeps working unchanged. */
+const BATCH_BYTES = 524_288;
 const OUTPUT_TAIL = 4_000;
 const STALLED_AFTER_MS = 10 * 60 * 1_000;
 
@@ -20,7 +21,7 @@ const progressMark = (state: Emitted) => JSON.stringify([state.scanOrdinal, stat
 export function materializedRoot(): string { return path.join(bridgeRoot(), "codex-threads"); }
 export function materializedPath(session: string): string { return path.join(materializedRoot(), `${session}.jsonl`); }
 
-type Db = { prepare(sql: string): { all(...args: unknown[]): unknown[]; get(...args: unknown[]): unknown }; close(): void };
+type Db = { prepare(sql: string): { iterate?(...args: unknown[]): Iterable<unknown>; all(...args: unknown[]): unknown[]; get(...args: unknown[]): unknown }; close(): void };
 const historyFile = (): string => path.join(codexHome(), "thread_history_1.sqlite");
 
 async function openReadOnly(file: string): Promise<Db | undefined> {
@@ -131,30 +132,73 @@ export function openCodexThreadStore(): CodexThreadStore {
   };
 }
 
+type Cursor = Pick<Emitted, "count" | "lastOrdinal" | "maxUpdated" | "turnSignature">;
+interface CachedProjection { database: string; files: string; cursor: Cursor }
+const projections = new Map<string, CachedProjection>();
+
+// Include WAL writes and file replacement. A connection's PRAGMA data_version
+// cannot be compared with the next stream tick's newly opened connection.
+function stamp(file: string): string {
+  const info = statSync(file, { bigint: true, throwIfNoEntry: false });
+  return info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":") : "-";
+}
+
+function databaseStamp(): string {
+  const file = historyFile();
+  return [file, stamp(file), stamp(file + "-wal")].join("|");
+}
+
+function projectionStamp(file: string): string {
+  return stamp(file) + "|" + stamp(file + ".state.json");
+}
+
+function remember(file: string, database: string, { count, lastOrdinal, maxUpdated, turnSignature }: Cursor): void {
+  projections.delete(file);
+  projections.set(file, { database, files: projectionStamp(file), cursor: { count, lastOrdinal, maxUpdated, turnSignature } });
+  if (projections.size > 256) projections.delete(projections.keys().next().value!);
+}
+
+function summaryFor(history: Db, session: string): Json {
+  return object(history.prepare("select count(*) as n, max(rollout_ordinal) as last, max(updated_at_ordinal) as updated from thread_items where thread_id = ?").get(session));
+}
+
+function current(cursor: Cursor, summary: Json): boolean {
+  return cursor.count === Number(summary.n) && cursor.lastOrdinal === Number(summary.last) && cursor.maxUpdated === Number(summary.updated);
+}
+
+async function readState(file: string): Promise<Emitted> {
+  try { return { ...emptyState(), ...object(JSON.parse(await readFile(file, "utf8"))) }; }
+  catch { return emptyState(); }
+}
+
+function emptyState(): Emitted {
+  return { lastOrdinal: -1, maxUpdated: -1, count: 0, done: {} };
+}
+
 /** A working pane whose projection cursor stopped at an unfinished turn can
  * keep accepting input even though none of it will be readable again. */
 export async function threadHealth(session: string, agentStatus: unknown): Promise<{ stalled: boolean; since?: string }> {
   if (!sessionId.safeParse(session).success || !["working", "blocked", "waiting"].includes(String(agentStatus))) return { stalled: false };
-  const stateFile = materializedPath(session) + ".state.json";
-  let cursor: Emitted, cursorMtime: number;
-  try {
-    cursor = { lastOrdinal: -1, maxUpdated: -1, count: 0, done: {}, ...object(JSON.parse(await readFile(stateFile, "utf8"))) } as Emitted;
-    cursorMtime = (await stat(stateFile)).mtimeMs;
-  } catch { return { stalled: false }; }
-  if (Date.now() - cursorMtime < STALLED_AFTER_MS) return { stalled: false };
-  const history = await openReadOnly(path.join(codexHome(), "thread_history_1.sqlite"));
+  const file = materializedPath(session), stateFile = file + ".state.json";
+  const info = await stat(stateFile).catch(() => undefined);
+  if (!info || Date.now() - info.mtimeMs < STALLED_AFTER_MS) return { stalled: false };
+  const history = await openReadOnly(historyFile());
   if (!history) return { stalled: false };
   try {
-    const summary = object(history.prepare("select count(*) as n, max(rollout_ordinal) as last, max(updated_at_ordinal) as updated from thread_items where thread_id = ?").get(session));
+    const cached = projections.get(file);
+    const files = projectionStamp(file);
     // The store may have advanced just before the materializer catches up.
-    if (cursor.count !== Number(summary.n) || cursor.lastOrdinal !== Number(summary.last) || cursor.maxUpdated !== Number(summary.updated)) return { stalled: false };
+    if (!cached || cached.files !== files || cached.database !== databaseStamp()) {
+      const cursor = cached && cached.files === files ? cached.cursor : await readState(stateFile);
+      if (!current(cursor, summaryFor(history, session))) return { stalled: false };
+    }
     const turn = object(history.prepare("select status, rollout_end_ordinal from thread_turns where thread_id = ? order by rollout_ordinal desc limit 1").get(session));
     if (turn.status !== "inProgress" || turn.rollout_end_ordinal !== null) return { stalled: false };
-    return { stalled: true, since: new Date(cursorMtime).toISOString() };
+    return { stalled: true, since: new Date(info.mtimeMs).toISOString() };
   } catch { return { stalled: false }; } finally { history.close(); }
 }
 
-const materializations = new Map<string, Promise<string | undefined>>();
+const materializations = new Map<string, { work: Promise<string | undefined>; bounded: boolean }>();
 
 /** The thread store accumulates agent-message deltas in place. Only text
  * from the newest unfinished message is public; reasoning is never read out. */
@@ -190,78 +234,120 @@ async function runMaterialization(session: string, deadline: number, maxItems: n
   if (!sessionId.safeParse(session).success) return undefined;
   const key = materializedPath(session);
   const pending = materializations.get(key);
-  if (pending) return pending;
+  const bounded = deadline !== Infinity || maxItems !== Infinity;
+  if (pending) {
+    if (bounded || !pending.bounded) return pending.work;
+    // An interactive opening racing a bounded search needs the finished file.
+    await pending.work;
+    return runMaterialization(session, deadline, maxItems, shared);
+  }
   const connections = shared ?? new ReadOnlyConnections();
   const work = materializeThread(session, deadline, maxItems, connections)
     .finally(() => shared ? undefined : connections.close());
-  materializations.set(key, work);
+  materializations.set(key, { work, bounded });
   try { return await work; } finally { materializations.delete(key); }
 }
 
 /** Bring the materialized file up to date with the store. Returns the file
  * when the thread exists there, undefined otherwise. Safe to call often:
- * an unchanged thread costs one aggregate query. */
+ * an unchanged store needs only file stamps. */
 export async function materializeCodexThread(session: string, deadline = Infinity, maxItems = Infinity): Promise<string | undefined> {
   return runMaterialization(session, deadline, maxItems);
 }
 
 async function materializeThread(session: string, deadline: number, maxItems: number, connections: ReadOnlyConnections): Promise<string | undefined> {
   if (!sessionId.safeParse(session).success) return undefined;
-  const history = await connections.get(historyFile());
-  if (!history) return undefined;
+  const file = materializedPath(session), stateFile = file + ".state.json";
   try {
-    const summary = object(history.prepare("select count(*) as n, max(rollout_ordinal) as last, max(updated_at_ordinal) as updated from thread_items where thread_id = ?").get(session));
+    const database = databaseStamp();
+    const cached = projections.get(file);
+    const cursor = cached && cached.files === projectionStamp(file) ? cached.cursor : undefined;
+    if (cursor && cached?.database === database) return file;
+    const history = await connections.get(historyFile());
+    if (!history) return undefined;
+    const summary = summaryFor(history, session);
     if (!Number(summary.n)) return undefined;
-    const file = materializedPath(session), stateFile = file + ".state.json";
-    await mkdir(materializedRoot(), { recursive: true, mode: 0o700 });
-    let state: Emitted = { lastOrdinal: -1, maxUpdated: -1, count: 0, done: {} };
-    try { state = { ...state, ...object(JSON.parse(await readFile(stateFile, "utf8"))) as Partial<Emitted> }; } catch { /* first time */ }
-    // Older projections lack complete turn identities or update cursors. Rebuild the cache
-    // beside the live file, then replace it atomically; the transcript reader
-    // observes the new inode and resets its revision and row numbers together.
-    const upgrading = state.version !== 2 && (state.count > 0 || state.scanOrdinal !== undefined);
-    const outputFile = upgrading ? file + ".building" : file;
-    const progressFile = upgrading ? outputFile + ".state.json" : stateFile;
-    if (upgrading) {
-      if (!state.upgrading) await atomic(stateFile, JSON.stringify({ ...state, upgrading: true }));
-      state = { lastOrdinal: -1, maxUpdated: -1, count: 0, done: {} };
-      try { state = { ...state, ...object(JSON.parse(await readFile(progressFile, "utf8"))) as Partial<Emitted> }; } catch { /* first upgrade batch */ }
-      if (state.version !== 2) {
-        state = { lastOrdinal: -1, maxUpdated: -1, count: 0, done: {} };
-        await rm(outputFile, { force: true });
-      }
-    }
-    // Rows appended before a crash, whose state was never written, would be appended again: the file goes back to
-    // what the state counted. One that is shorter or gone is built anew.
-    if (state.bytes !== undefined && state.bytesFor === progressMark(state)) {
-      const size = await stat(outputFile).then(info => info.size, () => -1);
-      if (size > state.bytes) await truncate(outputFile, state.bytes);
-      else if (size < state.bytes) { state = { lastOrdinal: -1, maxUpdated: -1, count: 0, done: {} }; await rm(outputFile, { force: true }); }
-    }
-    state.version = 2;
-    const fresh = state.count === 0 && state.scanOrdinal === undefined;
     let turn: Json = {};
     try { turn = object(history.prepare("select turn_id, status from thread_turns where thread_id = ? order by rollout_ordinal desc limit 1").get(session)); } catch { /* legacy store without turn metadata */ }
     const turnSignature = JSON.stringify(turn);
+    if (cursor && current(cursor, summary) && cursor.turnSignature === turnSignature) {
+      remember(file, database, cursor);
+      return file;
+    }
+    projections.delete(file);
+    await mkdir(materializedRoot(), { recursive: true, mode: 0o700 });
+    let state = await readState(stateFile);
+    const liveSize = await stat(file).then(info => info.size, () => -1);
+    // Never append to an uncheckpointed live file. Cold opens and upgrades
+    // share a private, resumable build until the entire projection is ready.
+    const building = state.version !== 2 || liveSize < 0 || state.upgrading
+      || (!state.bytes && !state.count && state.scanOrdinal === undefined)
+      || (state.bytes !== undefined && state.bytesFor === progressMark(state) && liveSize < state.bytes);
+    const outputFile = building ? file + ".building" : file;
+    const progressFile = outputFile + ".state.json";
+    if (building) {
+      if (state.count && !state.upgrading) await atomic(stateFile, JSON.stringify({ ...state, upgrading: true }));
+      state = await readState(progressFile);
+    }
+    // Discard an append whose checkpoint did not land. An older Hook may
+    // have preserved the byte count while moving its cursor beyond it.
+    const size = building ? await stat(outputFile).then(info => info.size, () => -1) : liveSize;
+    if (state.version !== 2 || (building && (state.bytes === undefined || size < state.bytes))) {
+      state = emptyState();
+      await rm(progressFile, { force: true });
+      await rm(outputFile, { force: true });
+    } else if (state.bytes !== undefined && state.bytesFor === progressMark(state) && size > state.bytes) {
+      await truncate(outputFile, state.bytes);
+    }
+    state.version = 2;
+    const fresh = state.count === 0 && state.scanOrdinal === undefined && !state.bytes;
     if (Number(summary.last) > (state.scanOrdinal ?? -1)) state.forwardDone = false;
-    if (!upgrading && !Object.keys(state.deferred ?? {}).length && state.forwardDone && state.updateTarget === undefined && !fresh && state.count === Number(summary.n)
-      && state.lastOrdinal === Number(summary.last) && state.maxUpdated === Number(summary.updated) && state.turnSignature === turnSignature) return file;
+    if (!building && !Object.keys(state.deferred ?? {}).length && state.forwardDone && state.updateTarget === undefined
+        && current(state, summary) && state.turnSignature === turnSignature) {
+      remember(file, database, state);
+      return file;
+    }
     let pending: ReturnType<typeof pendingMessage>;
     try { pending = pendingMessage(history, session); } catch { /* legacy store without item turn identities */ }
     state.deferred ??= {};
     const columns = new Set(objects(history.prepare("PRAGMA table_info(thread_items)").all()).map(row => String(row.name)));
     const stamps = new Map<string, number>();
+    let buffered = 0, written = 0;
     const lines: string[] = [];
+    const push = (line: string) => {
+      buffered += Buffer.byteLength(line) + 1;
+      lines.push(line);
+    };
+    const checkpoint = async () => {
+      state.bytes = (await stat(outputFile)).size;
+      state.bytesFor = progressMark(state);
+      await atomic(progressFile, JSON.stringify(state));
+      written = 0;
+    };
+    const flush = async () => {
+      if (!lines.length) return;
+      const handle = await open(outputFile, "a", 0o600);
+      try { await handle.appendFile(lines.join("\n") + "\n"); } finally { await handle.close(); }
+      written += buffered;
+      buffered = 0;
+      lines.length = 0;
+      // Keep the emission map out of the per-page write path.
+      if (written >= 8_388_608) await checkpoint();
+    };
     if (fresh) {
+      // The forward pass already visits all historical items. Only changes
+      // beyond this watermark need a separate update pass on later calls.
+      state.maxUpdated = Number(summary.updated);
       const meta = await threadMeta(session, connections);
-      lines.push(JSON.stringify({ type: "session_meta", payload: { id: session, ...(meta.cwd ? { cwd: meta.cwd } : {}),
+      push(JSON.stringify({ type: "session_meta", payload: { id: session, ...(meta.cwd ? { cwd: meta.cwd } : {}),
         source: meta.spawn ? { subagent: { thread_spawn: meta.spawn } } : "codex-thread-store" } }));
-      if (meta.model) lines.push(JSON.stringify({ type: "turn_context", payload: { model: meta.model } }));
+      if (meta.model) push(JSON.stringify({ type: "turn_context", payload: { model: meta.model } }));
     }
     const emit = (row: Json): void => {
       if (typeof row.turn_id === "string" && !stamps.has(String(row.turn_id))) {
         let turn: Json = {};
         try { turn = object(history.prepare("select started_at from thread_turns where thread_id = ? and turn_id = ?").get(session, row.turn_id)); } catch { /* unavailable in legacy stores */ }
+        if (stamps.size >= 128) stamps.clear();
         stamps.set(String(row.turn_id), epochMs(turn.started_at) ?? 0);
       }
       let item: Json; try { item = object(JSON.parse(String(row.item_json))); } catch { return; }
@@ -273,28 +359,28 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
       // append-only transcript pairs the queued user row with a content-free
       // consumption marker when that same item leaves the queue.
       if (emitted === "queued" && item.type === "userMessage" && item.status !== "queued") {
-        lines.push(JSON.stringify({ type: "phren_queue_consumed", key: queueKey(session, id), phrenTurnId: row.turn_id }));
+        push(JSON.stringify({ type: "phren_queue_consumed", key: queueKey(session, id), phrenTurnId: row.turn_id }));
         state.done[id] = "done";
         return;
       }
       if (!emitted) {
-        if (calls) { for (const call of calls) lines.push(JSON.stringify(call)); state.done[id] = "call"; }
+        if (calls) { for (const call of calls) push(JSON.stringify(call)); state.done[id] = "call"; }
         else if (subAgentRow(item)) {
           // A child Codex agent (spawn, interaction, completion) rides along
           // as the event the rollout carried before 0.155, so the child
           // agent tree keeps finding native subagents.
-          lines.push(JSON.stringify(subAgentRow(item)));
+          push(JSON.stringify(subAgentRow(item)));
           state.done[id] = "done"; return;
         }
         else if (messageRow(item)) {
           const at = rowTime(row, item, stamps);
           const message = { ...messageRow(item)!, phrenTurnId: row.turn_id, ...(at ? { timestamp: at } : {}) };
           const queued = item.type === "userMessage" && item.status === "queued";
-          lines.push(JSON.stringify(queued ? { ...message, phrenQueued: true, phrenQueueKey: queueKey(session, id) } : message));
+          push(JSON.stringify(queued ? { ...message, phrenQueued: true, phrenQueueKey: queueKey(session, id) } : message));
           // A question the agent asked (delivered async) rides along as the
           // same event the rollout would carry, so the pending scan sees it.
           const asked = questionEvent(item);
-          if (asked) lines.push(JSON.stringify(asked));
+          if (asked) push(JSON.stringify(asked));
           state.done[id] = queued ? "queued" : "done"; return;
         }
         else if (isQueuedQuestionItem(item)) {
@@ -302,12 +388,12 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
           // asking sentence; the Hook answers it from the store, not by
           // quoting a reply, so no async event rides along here.
           const title = questionTitle(objects(item.questions));
-          if (title) lines.push(JSON.stringify({ type: "response_item", phrenTurnId: row.turn_id, timestamp: rowTime(row, item, stamps), payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: title }] } }));
+          if (title) push(JSON.stringify({ type: "response_item", phrenTurnId: row.turn_id, timestamp: rowTime(row, item, stamps), payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: title }] } }));
           state.done[id] = "done"; return;
         }
         else return;
       }
-      if (state.done[id] === "call" && output) { lines.push(JSON.stringify(output)); state.done[id] = "done"; }
+      if (state.done[id] === "call" && output) { push(JSON.stringify(output)); state.done[id] = "done"; }
     };
     let processed = 0;
     // Skipped streaming replies are retried independently of forward progress,
@@ -317,6 +403,7 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
       processed++;
       const row = itemById(history, session, columns, item);
       if (row) emit(row); else delete state.deferred[id];
+      if (buffered >= BATCH_BYTES) await flush();
     }
     // Freeze each update pass at its own high watermark. Ongoing writes start
     // another pass afterward; they never rewind the historical forward cursor.
@@ -334,6 +421,7 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
         processed++;
         emit(row);
         state.updateAt = Number(row.updated_at_ordinal); state.updateOrdinal = Number(row.rollout_ordinal); state.updateItem = String(row.item_id);
+        if (buffered >= BATCH_BYTES) await flush();
       }
     }
     while (processed < maxItems && Date.now() < deadline) {
@@ -345,20 +433,20 @@ async function materializeThread(session: string, deadline: number, maxItems: nu
         processed++;
         emit(row);
         state.scanOrdinal = Number(row.rollout_ordinal); state.scanItem = String(row.item_id);
+        if (buffered >= BATCH_BYTES) await flush();
       }
     }
     state.turnSignature = turnSignature;
-    if (lines.length) {
-      const handle = await open(outputFile, "a", 0o600);
-      try { await handle.appendFile(lines.join("\n") + "\n"); } finally { await handle.close(); }
-    }
-    state.bytes = await stat(outputFile).then(info => info.size, () => 0);
-    state.bytesFor = progressMark(state);
-    await atomic(progressFile, JSON.stringify(state));
-    if (upgrading && state.forwardDone && state.updateTarget === undefined) {
+    await flush();
+    await checkpoint();
+    const complete = state.forwardDone && state.updateTarget === undefined;
+    if (building) {
+      if (!complete) return undefined;
       await rename(outputFile, file);
-      await atomic(stateFile, JSON.stringify(state));
-      await rm(progressFile, { force: true });
+      await rename(progressFile, stateFile);
+    }
+    if (complete && current(state, summary) && Object.keys(state.deferred).every(id => id === pending?.id)) {
+      remember(file, database, state);
     }
     return file;
   } catch { return undefined; }
@@ -374,13 +462,27 @@ function itemProjection(columns: Set<string>): { fields: string; key: string } {
 
 function itemRows(history: Db, session: string, columns: Set<string>, state: Emitted, updates: boolean): Json[] {
   const { key, fields } = itemProjection(columns);
-  return objects(updates
-    ? history.prepare(`SELECT ${fields} FROM thread_items WHERE thread_id = ? AND updated_at_ordinal > ? AND updated_at_ordinal <= ?
+  const query = history.prepare(updates
+    ? `SELECT ${fields} FROM thread_items WHERE thread_id = ? AND updated_at_ordinal > ? AND updated_at_ordinal <= ?
         AND (updated_at_ordinal, rollout_ordinal, ${key}) > (?, ?, ?)
-        ORDER BY updated_at_ordinal, rollout_ordinal, ${key} LIMIT 128`)
-      .all(session, state.maxUpdated, state.updateTarget, state.updateAt ?? -1, state.updateOrdinal ?? -1, state.updateItem ?? "")
-    : history.prepare(`SELECT ${fields} FROM thread_items WHERE thread_id = ? AND (rollout_ordinal, ${key}) > (?, ?)
-        ORDER BY rollout_ordinal, ${key} LIMIT 128`).all(session, state.scanOrdinal ?? -1, state.scanItem ?? ""));
+        ORDER BY updated_at_ordinal, rollout_ordinal, ${key} LIMIT 128`
+    : `SELECT ${fields} FROM thread_items WHERE thread_id = ? AND (rollout_ordinal, ${key}) > (?, ?)
+        ORDER BY rollout_ordinal, ${key} LIMIT 128`);
+  const args = updates
+    ? [session, state.maxUpdated, state.updateTarget, state.updateAt ?? -1, state.updateOrdinal ?? -1, state.updateItem ?? ""]
+    : [session, state.scanOrdinal ?? -1, state.scanItem ?? ""];
+  // One large item can span a batch. Release the SQLite cursor before
+  // awaiting disk writes. Older node:sqlite has only the row-limited all().
+  if (!query.iterate) return objects(query.all(...args));
+  const rows: Json[] = [];
+  let bytes = 0;
+  for (const value of query.iterate(...args)) {
+    const row = object(value);
+    rows.push(row);
+    bytes += Buffer.byteLength(String(row.item_json));
+    if (bytes >= BATCH_BYTES) break;
+  }
+  return rows;
 }
 
 function itemById(history: Db, session: string, columns: Set<string>, item: string): Json | undefined {

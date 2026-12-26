@@ -1,4 +1,4 @@
-import { appendFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -66,6 +66,45 @@ describe("a phone resuming the conductor's chat", () => {
       before = page.startLine;
     }
   }
+
+  it.each([100, 101])("replaces the retained chat after an offline rewrite to %i lines", async count => {
+    const history = (length: number, start: number) =>
+      Array.from({ length }, (_, at) => row("reply", start + at)).join("\n") + "\n";
+    await writeFile(file, history(100, 0));
+    const first = await new TranscriptReader(file, "claude").read();
+    expect(first.revision).toEqual(expect.any(String));
+    await writeFile(file + ".new", history(count, 500));
+    await rename(file + ".new", file);
+    for (const revision of [undefined, first.revision]) {
+      const phone = new Phone();
+      phone.receive(first);
+      const page = await new TranscriptReader(file, "claude").readAfter(phone.afterLine, undefined, revision);
+      expect(page.reset).toBe(true);
+      expect(page.revision).not.toBe(first.revision);
+      phone.receive(page);
+      expect([...phone.rows.values()]).toEqual((await new TranscriptReader(file, "claude").read()).entries);
+      expect(JSON.stringify([...phone.rows.values()])).toContain("redacted reply 599");
+      expect(JSON.stringify([...phone.rows.values()])).not.toContain("redacted reply 99");
+    }
+  });
+
+  it("replaces an unverifiable line-only socket cursor after a cold start", async () => {
+    await writeFile(file, row("reply", 10) + "\n" + row("reply", 11) + "\n");
+    const first = await new TranscriptReader(file, "claude").readAfter(0, undefined, null);
+    expect(first).toMatchObject({ reset: true, startLine: 0, totalLines: 2 });
+    await appendFile(file, row("reply", 12) + "\n");
+    const next = await new TranscriptReader(file, "claude").readAfter(1, undefined, null);
+    expect(next).toMatchObject({ reset: false, startLine: 2, totalLines: 3 });
+  });
+
+  it("merges only a matching revision after a normal append", async () => {
+    await writeFile(file, row("reply", 0) + "\n");
+    const first = await new TranscriptReader(file, "claude").read();
+    await appendFile(file, row("reply", 1) + "\n");
+    const resume = (revision?: string) => new TranscriptReader(file, "claude").readAfter(0, undefined, revision);
+    expect(await resume(first.revision)).toMatchObject({ reset: false, revision: first.revision, startLine: 1 });
+    expect(await resume("previous-hook")).toMatchObject({ reset: true, startLine: 0 });
+  });
 
   it("keeps its recent turns when it scrolls up, and a reconnect after that skips nothing", async () => {
     const earlier = Array.from({ length: 12 }, () => EARLIER).flat();

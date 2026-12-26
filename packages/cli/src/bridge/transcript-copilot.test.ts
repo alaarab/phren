@@ -43,7 +43,10 @@ describe("Copilot 1.0.87 transcript projection", () => {
     let page = await reader.read();
     const entries = [...page.entries];
     while (page.hasMore) { page = await reader.read(page.startLine); entries.unshift(...page.entries); }
-    const frame = { ...page, entries, hasMore: false, type: "backlog", source: "copilot", session };
+    // The revision names this one file, so a fixture cannot hold it.
+    const { revision, ...rest } = page;
+    expect(revision).toEqual(expect.any(String));
+    const frame = { ...rest, entries, hasMore: false, type: "backlog", source: "copilot", session };
     if (process.env.PHREN_UPDATE_FIXTURES === "1") writeFileSync(phoneFixture, `${JSON.stringify(frame, null, 1)}\n`);
     expect(frame).toEqual(JSON.parse(readFileSync(phoneFixture, "utf8")));
   });
