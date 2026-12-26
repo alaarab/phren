@@ -2,7 +2,7 @@
 // dedicated modules (data-tasks.ts, profile-store.ts, shell-state-store.ts)
 // and owns finding/queue logic directly.
 import * as fs from "fs";
-import { assertFindingVersions } from "../finding/versions.js";
+import { assertFindingVersions, findingRecordVersion } from "../finding/versions.js";
 import * as path from "path";
 import { renameOverSync } from "../phren-paths.js";
 import * as yaml from "js-yaml";
@@ -572,7 +572,11 @@ export function removeFindings(phrenPath: string, project: string, matches: stri
   });
 }
 
-export function editFinding(phrenPath: string, project: string, oldText: string, newText: string, expectedFindings?: Record<string, string>): PhrenResult<string> {
+export function editFinding(
+  phrenPath: string, project: string, oldText: string, newText: string,
+  expectedFindings?: Record<string, string>,
+  opts: { exactOnly?: boolean; expectedText?: string; version?: string } = {},
+): PhrenResult<string> {
   const ensured = ensureProject(phrenPath, project);
   if (!ensured.ok) return forwardErr(ensured);
 
@@ -590,12 +594,12 @@ export function editFinding(phrenPath: string, project: string, oldText: string,
     const lines = fs.readFileSync(findingsPath, "utf8").split("\n");
     const needle = normalizeFindingText(oldText);
     const bulletLines = collectFindingBulletLines(lines);
-    const activeMatch = findMatchingFindingBullet(bulletLines.filter(({ archived }) => !archived), needle, oldText);
+    const activeMatch = findMatchingFindingBullet(bulletLines.filter(({ archived }) => !archived), needle, oldText, opts.exactOnly);
     if (activeMatch.kind === "ambiguous") {
       return phrenErr(activeMatch.error, PhrenError.AMBIGUOUS_MATCH);
     }
     if (activeMatch.kind === "not_found") {
-      const archivedMatch = findMatchingFindingBullet(bulletLines.filter(({ archived }) => archived), needle, oldText);
+      const archivedMatch = findMatchingFindingBullet(bulletLines.filter(({ archived }) => archived), needle, oldText, opts.exactOnly);
       if (archivedMatch.kind === "ambiguous" || archivedMatch.kind === "found") {
         return phrenErr(`Finding "${oldText}" is archived and read-only. Restore or re-add it before mutating history.`, PhrenError.VALIDATION_ERROR);
       }
@@ -605,6 +609,16 @@ export function editFinding(phrenPath: string, project: string, oldText: string,
 
     // Preserve existing metadata comment (fid, citations, etc.)
     const existing = lines[idx];
+    // Older graph clients sent only the displayed text, without the type tag.
+    if (opts.expectedText !== undefined) {
+      const original = existing.replace(/^-\s+/, "").replace(/\s*<!--.*-->$/, "").trim();
+      const changed = opts.version
+        ? findingRecordVersion(lines, idx) !== opts.version
+        : original !== opts.expectedText && withoutTypeTag(original) !== opts.expectedText;
+      if (changed) {
+        return phrenErr("Edit conflict. This finding changed.", PhrenError.VALIDATION_ERROR);
+      }
+    }
     const metaMatch = existing.match(/(<!--.*?-->)/g);
     const metaSuffix = metaMatch ? " " + metaMatch.join(" ") : "";
     // Preserve the bullet's [tag] prefix: host UIs display (and send back)
@@ -1064,22 +1078,25 @@ export function editQueueItem(phrenPath: string, project: string, lineText: stri
   if (!trimmed) return phrenErr("New text cannot be empty.", PhrenError.EMPTY_INPUT);
 
   const parsed = parseQueueLine(lineText);
+  const fid = parseFindingId(lineText);
 
   const lockResult = withQueueLineOp(phrenPath, project, lineText, (lines, idx, file) => {
     const dateMatch = lines[idx].match(/^- \[(\d{4}-\d{2}-\d{2})\]\s*/);
     lines[idx] = dateMatch ? `- [${dateMatch[1]}] ${trimmed}` : `- ${trimmed}`;
+    if (fid) lines[idx] += ` <!-- fid:${fid} -->`;
     writeQueueLines(file, lines);
     return phrenOk("ok");
   });
   if (!lockResult.ok) return lockResult;
 
   if (parsed.text) {
-    const editResult = editFinding(phrenPath, project, parsed.text, trimmed);
-    if (!editResult.ok) {
-      return phrenOk(`Updated queue item in ${project} (note: corresponding finding not found in FINDINGS.md)`);
-    }
+    const selector = fid ? `fid:${fid}` : parsed.text;
+    const editResult = editFinding(phrenPath, project, selector, trimmed, undefined, {
+      exactOnly: true, expectedText: fid ? undefined : parsed.text,
+    });
+    if (!editResult.ok) return phrenOk("Saved queue item. Matching finding not found or unavailable.");
   }
-  return phrenOk(`Updated queue item in ${project}`);
+  return phrenOk(`Saved queue item in ${project}`);
 }
 
 export function readReviewQueueAcrossProjects(phrenPath: string, profile?: string): PhrenResult<ProjectQueueItem[]> {

@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Web UI sync** commits only store files, leaves other staged work alone, tells you when a push failed and sends the waiting commit on the next try.
+- **Web UI editing**: a slow answer can no longer save a skill, hook or topic over another one you opened meanwhile. A finding that changed in the meantime is not overwritten; your draft stays.
+- **Web UI graph**: actions on several findings apply to the store you filtered by, and to the ones you picked, also after a refresh. All projects are shown.
+- **Web UI notes** you are typing survive a live refresh, and the page no longer keeps the processor busy.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.
