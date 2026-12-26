@@ -5,7 +5,7 @@
 // upload back only the files a mutation changed.
 import { createHash, randomUUID } from "node:crypto";
 import { parseSchedule, readScheduleDocument, withScheduleLock, writeScheduleDocument, type Schedule } from "@phren/cli/client/schedule-format";
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -56,6 +56,12 @@ const MEMORY_PATTERNS = [
 /** The sha git gives these bytes as a blob; the Hook reports the same one. */
 /** A git blob id: 40 (sha1) or 64 (sha256) lowercase hex characters. */
 const BLOB_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+function validText(content: Buffer): boolean {
+  try { decoder.decode(content); return true; }
+  catch { return false; }
+}
 
 export function blobSha(content: Buffer, algorithm: "sha1" | "sha256" = "sha1"): string {
   return createHash(algorithm).update(`blob ${content.length}\0`).update(content).digest("hex");
@@ -159,6 +165,8 @@ async function pruneEmptyDirs(dir: string): Promise<boolean> {
   return remaining.length === 0;
 }
 
+type BeforeWrite = (file: string, deleting?: boolean) => void;
+
 export interface MemoryOptions {
   hookRequest: HookRequest;
   computers: Computer[];
@@ -176,6 +184,8 @@ interface RemoteState {
   syncedAt: number;
   /** mirror-relative path -> blob sha, the previous sha writes must present. */
   blobShas: Map<string, string>;
+  /** Oversized or non-text files must never be treated as new writable files. */
+  unavailable?: Set<string>;
   /** false once the Hook answered 404 to the batch route (an older Hook). */
   batch?: boolean;
 }
@@ -276,7 +286,7 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
   async function validCachedBlob(id: string): Promise<boolean> {
     if (!BLOB_SHA.test(id)) return false;
     const content = await readFile(path.join(blobsDir, id)).catch(() => null);
-    return !!content && blobSha(content, id.length === 64 ? "sha256" : "sha1") === id;
+    return !!content && blobSha(content, id.length === 64 ? "sha256" : "sha1") === id && validText(content);
   }
 
   async function doSync(computer: Computer): Promise<void> {
@@ -322,9 +332,18 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
     await mkdir(blobsDir, { recursive: true, mode: 0o700 });
     await chmod(cacheDir, 0o700).catch(() => {});
     await chmod(blobsDir, 0o700).catch(() => {});
+    // Only files we are about to copy need their cached content validated.
+    const copies = new Map<string, string>();
+    for (const [rel, id] of next) {
+      const dest = mirrorFile(dir, rel);
+      if (!dest) next.delete(rel);
+      else if (state.blobShas.get(rel) !== id || !existsSync(dest)) copies.set(rel, id);
+    }
     const verified = new Set<string>();
+    const excluded = new Set<string>();
+    const unavailable = new Set<string>();
     const missing: string[] = [];
-    for (const id of new Set(next.values())) {
+    for (const id of new Set(copies.values())) {
       if (await validCachedBlob(id)) verified.add(id);
       else missing.push(id);
     }
@@ -333,6 +352,7 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
     const storeBlobFile = async (id: string, content: Buffer) => {
       // Shared by every computer's mirror: a blob is kept only when its bytes hash to its id.
       if (!BLOB_SHA.test(id) || blobSha(content, id.length === 64 ? "sha256" : "sha1") !== id) return;
+      if (!validText(content)) { excluded.add(id); return; }
       const file = path.join(blobsDir, id);
       const temporary = `${file}.${randomUUID()}.tmp`;
       try {
@@ -358,6 +378,7 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
       for (const blob of answer.blobs ?? []) {
         if (typeof blob.sha !== "string" || !chunk.includes(blob.sha)) continue;
         if (typeof blob.content === "string") await storeBlobFile(blob.sha, Buffer.from(blob.content, "base64"));
+        else if (blob.error === "too-large") excluded.add(blob.sha);
         else if (blob.error === "later") later.push(blob.sha);
       }
       queue = [...later, ...queue.slice(chunk.length)];
@@ -370,36 +391,34 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
         const blobSha = single[cursor++];
         const res = await opts.hookRequest(computer, "GET", `/v1/store/blob?sha=${blobSha}`);
         // Over the 4 MiB limit (413) or gone (404): leave that file out of the mirror.
-        if (res.status === 413 || res.status === 404) continue;
+        if (res.status === 413) { excluded.add(blobSha); continue; }
+        if (res.status === 404) continue;
         if (res.status !== 200) throw new MemoryHttpError(502, `This computer's Hook returned ${res.status}.`);
         const blob = JSON.parse(res.body.toString("utf8")) as { content?: unknown };
-        await storeBlobFile(blobSha, Buffer.from(typeof blob.content === "string" ? blob.content : "", "base64"));
+        if (typeof blob.content === "string") await storeBlobFile(blobSha, Buffer.from(blob.content, "base64"));
       }
     };
     await Promise.all(Array.from({ length: Math.min(8, single.length) }, worker));
-    for (const [rel, blobSha] of next) {
-      // Unknown or oversized blobs stay out of the mirror.
-      const cached = existsSync(path.join(blobsDir, blobSha));
-      if (!verified.has(blobSha) || !cached) {
-        // Retry if a verified blob was swept or a corrupt cache entry remains.
-        if (verified.has(blobSha) !== cached) complete = false;
-        next.delete(rel);
-      }
+    for (const [rel, id] of copies) {
+      if (verified.has(id) && existsSync(path.join(blobsDir, id))) continue;
+      // A missing or mismatched answer must be retried even at the same head.
+      if (excluded.has(id)) unavailable.add(rel);
+      else complete = false;
+      next.delete(rel);
+      copies.delete(rel);
     }
     // Remove the old spelling before copying a case-only rename. Overwriting
     // in place can leave the old directory entry on a case-insensitive disk.
     await removeMissing(dir, next);
-    for (const [rel, blobSha] of next) {
-      const dest = mirrorFile(dir, rel);
-      if (!dest) { next.delete(rel); continue; }
-      if (state.blobShas.get(rel) !== blobSha || !existsSync(dest)) {
-        await mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
-        await copyFile(path.join(blobsDir, blobSha), dest);
-        await chmod(dest, 0o600).catch(() => {});
-      }
+    for (const [rel, id] of copies) {
+      const dest = path.join(dir, rel);
+      await mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
+      await copyFile(path.join(blobsDir, id), dest);
+      await chmod(dest, 0o600).catch(() => {});
     }
     state.sha = complete ? sha : null;
     state.blobShas = next;
+    state.unavailable = unavailable;
     state.syncedAt = now();
     void sweepBlobs().catch(() => { /* tried again tomorrow */ });
   }
@@ -422,22 +441,35 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
   /** Change a computer's store. Remote stores are changed in the mirror, one
    * write at a time, and a write that fails in any way leaves the mirror as it
    * was: a leftover would be sent along with the next, unrelated write. */
-  async function writeStore<T>(computer: Computer, change: (dir: string, deleted?: Set<string>) => T | Promise<T>): Promise<{ result: T; uploaded?: string[] }> {
+  async function writeStore<T>(computer: Computer, change: (dir: string, beforeWrite?: BeforeWrite) => T | Promise<T>): Promise<{ result: T; uploaded?: string[] }> {
     if (computer.local) return { result: await change(await storeDir(computer)) };
     const { name } = computer;
     const run = (writing.get(name) ?? Promise.resolve()).then(async () => {
       const dir = await ensureRemote(computer, { writer: true });
       const state = stateFor(name);
       if (state.sha === null) throw new MemoryHttpError(502, "The store could not be refreshed.");
-      // A difference that already existed before this action is not its edit.
-      const before = await changedMirrorFiles(dir, state.blobShas);
-      const deleted = new Set<string>();
+      const pending = new Map<string, "write" | "delete">();
+      const beforeWrite: BeforeWrite = (file, deleting = false) => {
+        const rel = toPosix(path.relative(dir, file));
+        if (!mirrorFile(dir, rel) || !isMemoryPath(rel)) throw new MemoryHttpError(400, "Invalid store path.");
+        const expected = state.blobShas.get(rel);
+        if (state.unavailable?.has(rel)) throw new MemoryHttpError(409, "changed");
+        if (!expected) {
+          if (deleting || existsSync(file)) throw new MemoryHttpError(409, "changed");
+        } else if (!existsSync(file) || blobSha(readFileSync(file), expected.length === 64 ? "sha256" : "sha1") !== expected) {
+          // Recopy this input even when the remote head hasn't moved.
+          state.blobShas.delete(rel);
+          throw new MemoryHttpError(409, "changed");
+        }
+        pending.set(rel, deleting ? "delete" : "write");
+      };
       try {
-        const result = await change(dir, deleted);
-        return { result, uploaded: await uploadChanges(computer, dir, before, deleted) };
+        const changed = change(dir, beforeWrite);
+        const result = changed instanceof Promise ? await changed : changed;
+        return { result, uploaded: await uploadChanges(computer, dir, pending) };
       } catch (error) {
         state.sha = null;
-        try { await restoreMirror(dir, state); }
+        try { await restoreMirror(dir, state, pending.keys()); }
         catch {
           // Restoration may have stopped partway through. Recopy the entire
           // snapshot before another writer can use any of its files.
@@ -453,11 +485,9 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
     return run;
   }
 
-  /** Put the mirror back to what the computer last reported. */
-  async function restoreMirror(dir: string, state: RemoteState): Promise<void> {
-    const wrong = new Set((await changedMirrorFiles(dir, state.blobShas)).keys());
-    for (const rel of state.blobShas.keys()) if (!existsSync(path.join(dir, rel))) wrong.add(rel);
-    for (const rel of wrong) {
+  /** Restore only files that this mutation touched and the Hook hasn't accepted. */
+  async function restoreMirror(dir: string, state: RemoteState, pending: Iterable<string>): Promise<void> {
+    for (const rel of pending) {
       const file = path.join(dir, rel), sha = state.blobShas.get(rel);
       if (sha && await validCachedBlob(sha)) {
         await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -493,54 +523,39 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
       .sort();
   }
 
-
-  async function changedMirrorFiles(dir: string, prev: Map<string, string>): Promise<Map<string, string>> {
-    const changed = new Map<string, string>();
-    for (const file of await walkFiles(dir)) {
-      const rel = toPosix(path.relative(dir, file));
-      if (!isMemoryPath(rel)) continue; // lock and temp files are never store files
-      const previous = prev.get(rel);
-      const sha = blobSha(await readFile(file), previous?.length === 64 ? "sha256" : "sha1");
-      if (previous !== sha) changed.set(rel, sha);
-    }
-    return changed;
-  }
-
-  /** Upload every mirror file a mutation changed, compare-and-swapping on the
-   * sha the last sync reported. A 409 means someone else moved first. */
-  async function uploadChanges(computer: Computer, dir: string, before: Map<string, string>, deleted: Set<string>): Promise<string[]> {
+  /** Capture the writer's bytes once, before yielding to the first Hook request.
+   * Publish archive destinations before the source loses their findings, and
+   * leave queue removal until the finding change has succeeded. */
+  async function uploadChanges(computer: Computer, dir: string, pending: Map<string, "write" | "delete">): Promise<string[]> {
     const state = stateFor(computer.name);
-    const uploaded: string[] = [];
-    for (const [rel, current] of await changedMirrorFiles(dir, state.blobShas)) {
-      if (before.get(rel) === current) continue;
-      const content = await readFile(path.join(dir, rel));
-      const res = await opts.hookRequest(computer, "POST", STORE_FILE_ROUTE, {
-        path: rel,
-        content: content.toString("base64"),
-        sha: state.blobShas.get(rel) ?? null,
-      });
-      if (res.status === 409) throw new MemoryHttpError(409, "changed");
-      if (res.status !== 200) throw new MemoryHttpError(502, `Uploading ${rel} failed with ${res.status}.`);
-      let answer: { content?: { sha?: unknown } } = {};
-      try { answer = JSON.parse(res.body.toString("utf8")) as typeof answer; } catch { /* keep the local sha */ }
-      const sha = answer.content && typeof answer.content.sha === "string" ? answer.content.sha : blobSha(content);
-      state.blobShas.set(rel, sha);
-      uploaded.push(rel);
+    const uploads: Array<{ rel: string; sha: string | null; content: Buffer | null }> = [];
+    for (const [rel, action] of pending) {
+      const sha = state.blobShas.get(rel) ?? null;
+      const file = path.join(dir, rel);
+      if (action === "delete") {
+        if (!sha || existsSync(file)) throw new MemoryHttpError(409, "changed");
+        uploads.push({ rel, sha, content: null });
+      } else {
+        const content = readFileSync(file);
+        if (!validText(content)) throw new MemoryHttpError(409, "changed");
+        if (blobSha(content, sha?.length === 64 ? "sha256" : "sha1") !== sha) uploads.push({ rel, sha, content });
+      }
     }
-    // Only a mutator can request a deletion. A missing mirror file alone
-    // says nothing about what the owner wanted to remove.
-    for (const rel of deleted) {
-      const sha = state.blobShas.get(rel);
-      if (!sha) throw new MemoryHttpError(409, "changed");
-      const res = await opts.hookRequest(computer, "POST", STORE_DELETE_ROUTE, { path: rel, sha });
+    const order = (rel: string) => rel.includes("/reference/topics/") ? 0 : rel.endsWith("/review.md") ? 2 : 1;
+    uploads.sort((a, b) => order(a.rel) - order(b.rel));
+    for (const { rel, sha, content } of uploads) {
+      const res = content === null
+        ? await opts.hookRequest(computer, "POST", STORE_DELETE_ROUTE, { path: rel, sha })
+        : await opts.hookRequest(computer, "POST", STORE_FILE_ROUTE, { path: rel, content: content.toString("base64"), sha });
       if (res.status === 409) throw new MemoryHttpError(409, "changed");
-      if (res.status !== 200) throw new MemoryHttpError(502, `Deleting ${rel} failed with ${res.status}.`);
+      if (res.status !== 200) throw new MemoryHttpError(502, `${content === null ? "Deleting" : "Uploading"} ${rel} failed with ${res.status}.`);
+      // Already accepted. Never roll it back locally or trust the on-disk
+      // file to still contain the bytes we sent. Refresh it from the new head.
+      pending.delete(rel);
       state.blobShas.delete(rel);
-      uploaded.push(rel);
+      state.sha = null;
     }
-    // The store head moved: force the next read to pick it up.
-    if (uploaded.length > 0) state.sha = null;
-    return uploaded;
+    return uploads.map(upload => upload.rel);
   }
 
   return {
@@ -641,12 +656,13 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
       const text = typeof body.text === "string" ? body.text : "";
       if (action === "edit" && !text.trim()) throw new MemoryHttpError(400, "text is required to edit.");
 
-      const { result: message, uploaded } = await writeStore(computer, (dir) => {
+      const { result: message, uploaded } = await writeStore(computer, (dir, beforeWrite) => {
+        beforeWrite?.(path.join(dir, project, "review.md"));
         const result = action === "approve"
-          ? approveQueueItem(dir, project, line)
+          ? approveQueueItem(dir, project, line, beforeWrite)
           : action === "reject"
-            ? rejectQueueItem(dir, project, line)
-            : editQueueItem(dir, project, line, text);
+            ? rejectQueueItem(dir, project, line, beforeWrite)
+            : editQueueItem(dir, project, line, text, beforeWrite);
         if (!result.ok) throw new MemoryHttpError(400, result.error);
         return result.data;
       });
@@ -658,9 +674,8 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
       const text = typeof body.text === "string" ? body.text.replace(/\s+/g, " ").trim() : "";
       if (!project || !text) throw new MemoryHttpError(400, "project and text are required.");
       if (text.length > 4000) throw new MemoryHttpError(413, "That is too long for one finding.");
-      const { uploaded } = await writeStore(computer, (dir) => {
-        // The CLI's own writer: stable id, duplicate check, the file's conventions.
-        const result = addFinding(dir, project, text);
+      const { uploaded } = await writeStore(computer, (dir, beforeWrite) => {
+        const result = addFinding(dir, project, text, beforeWrite);
         if (!result.ok) throw new MemoryHttpError(400, result.error);
       });
       return { ok: true, ...(uploaded ? { uploaded } : {}) };
@@ -672,12 +687,11 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
       const project = typeof body.project === "string" ? body.project.trim() : "";
       const id = typeof body.id === "string" ? body.id.trim() : "";
       if (!project || !id) throw new MemoryHttpError(400, "project and id are required.");
-      const { uploaded } = await writeStore(computer, (dir, deleted) => {
-        const result = removeNote(dir, project, id);
+      const match = /^(?:nid:)?([a-f0-9]{8})$/i.exec(id);
+      if (!match) throw new MemoryHttpError(400, "Invalid note id.");
+      const { uploaded } = await writeStore(computer, (dir, beforeWrite) => {
+        const result = removeNote(dir, project, `nid:${match[1]}`, beforeWrite);
         if (!result.ok) throw new MemoryHttpError(404, result.error);
-        if (deleted && !statSync(result.data.path, { throwIfNoEntry: false })) {
-          deleted.add(toPosix(path.relative(dir, result.data.path)));
-        }
       });
       return { ok: true, ...(uploaded ? { uploaded } : {}) };
     },
@@ -720,10 +734,12 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
       const project = typeof body.project === "string" ? body.project.trim() : "";
       const id = typeof body.id === "string" ? body.id.trim() : "";
       if (!/^[a-z0-9][a-z0-9-]{0,63}$/i.test(project) || !id) throw new MemoryHttpError(400, "project and id are required.");
-      const { uploaded } = await writeStore(computer, (dir) => {
+      const { uploaded } = await writeStore(computer, (dir, beforeWrite) => {
         const projectDir = path.join(dir, project);
-        // The lock the CLI takes too: read, check and write as one step.
-        return withScheduleLock(projectDir, () => saveScheduleFile(projectDir, id, body));
+        return withScheduleLock(projectDir, () => {
+          beforeWrite?.(path.join(projectDir, "schedules.yaml"));
+          return saveScheduleFile(projectDir, id, body);
+        });
       });
       return { ok: true as const, ...(uploaded ? { uploaded } : {}) };
     },

@@ -109,4 +109,14 @@ describe("daily notes", () => {
     expect(removeNote(phrenPath, "sample", "nid:deadbeef").ok).toBe(false);
     expect(getNote(phrenPath, "sample", "Replaces nid").ok).toBe(true);
   });
+
+  it("keeps an exact note selector when rechecking the day under lock", () => {
+    const first = addNote(phrenPath, "sample", "Original", { date: "2026-07-20" });
+    if (!first.ok) throw new Error(first.error);
+    const mention = `See ${first.data.stableId} for details`;
+    expect(addNote(phrenPath, "sample", mention, { date: "2026-07-20" }).ok).toBe(true);
+    expect(removeNote(phrenPath, "sample", first.data.id).ok).toBe(true);
+    const remaining = listNotes(phrenPath, "sample");
+    expect(remaining.ok && remaining.data.map(note => note.text)).toEqual([mention]);
+  });
 });

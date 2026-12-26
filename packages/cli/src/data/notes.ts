@@ -195,17 +195,19 @@ function mutateNote(
   project: string,
   selector: string,
   mutate: (note: NoteItem) => NoteItem | null,
+  beforeWrite?: (file: string, deleting: boolean) => void,
 ): PhrenResult<NoteItem> {
   const found = getNote(phrenPath, project, selector);
   if (!found.ok) return forwardErr(found);
   return withSafeLock(found.data.path, () => {
     const notes = parseDailyFile(found.data.path, project, found.data.date);
-    const current = resolveNote(notes, found.data.stableId);
+    const current = resolveNote(notes, found.data.id);
     if (!current.ok) return forwardErr(current);
     const updated = mutate(current.data);
     const next = updated
       ? notes.map((note) => note.stableId === current.data.stableId ? updated : note)
       : notes.filter((note) => note.stableId !== current.data.stableId);
+    beforeWrite?.(found.data.path, next.length === 0);
     if (next.length === 0) fs.unlinkSync(found.data.path);
     else atomicWriteText(found.data.path, renderDailyFile(project, found.data.date, next));
     return phrenOk(updated ?? current.data);
@@ -218,8 +220,8 @@ export function editNote(phrenPath: string, project: string, selector: string, t
   return mutateNote(phrenPath, project, selector, (note) => ({ ...note, text: normalized.data }));
 }
 
-export function removeNote(phrenPath: string, project: string, selector: string): PhrenResult<NoteItem> {
-  return mutateNote(phrenPath, project, selector, () => null);
+export function removeNote(phrenPath: string, project: string, selector: string, beforeWrite?: (file: string, deleting: boolean) => void): PhrenResult<NoteItem> {
+  return mutateNote(phrenPath, project, selector, () => null, beforeWrite);
 }
 
 export function markNotePromoted(phrenPath: string, project: string, selector: string): PhrenResult<NoteItem> {

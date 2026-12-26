@@ -68,6 +68,7 @@ function defaultFindingIdSource(): string {
 }
 
 interface AddFindingOptions {
+  beforeWrite?: (file: string) => void;
   expectedFindings?: Record<string, string>;
   extraAnnotations?: string[];
   sessionId?: string;
@@ -425,6 +426,7 @@ export function addFindingToFile(
         return phrenOk(duplicateMessage(project, preparedForNewFile.duplicate));
       }
       const newContent = `# ${project} Findings\n\n## ${today}\n\n${preparedForNewFile.finding.bullet}\n${preparedForNewFile.finding.citationComment}\n`;
+      opts?.beforeWrite?.(learningsPath);
       const tmpPath = learningsPath + `.tmp-${crypto.randomUUID()}`;
       fs.writeFileSync(tmpPath, newContent);
       renameOverSync(tmpPath, learningsPath);
@@ -500,6 +502,7 @@ export function addFindingToFile(
       }
     }
 
+    opts?.beforeWrite?.(learningsPath);
     const tmpPath = learningsPath + `.tmp-${crypto.randomUUID()}`;
     fs.writeFileSync(tmpPath, updated);
     renameOverSync(tmpPath, learningsPath);
@@ -546,7 +549,7 @@ export function addFindingToFile(
   const cap = Number.parseInt((process.env.PHREN_FINDINGS_CAP) || "", 10) || DEFAULT_FINDINGS_CAP;
   const activeCount = countActiveFindings(result.data.content);
   if (activeCount > cap) {
-    const archiveResult = autoArchiveToReference(phrenPath, project, cap);
+    const archiveResult = autoArchiveToReference(phrenPath, project, cap, opts?.beforeWrite);
     if (archiveResult.ok && archiveResult.data > 0) {
       debugLog(`Size cap: archived ${archiveResult.data} oldest entries for "${project}" (cap=${cap})`);
     }

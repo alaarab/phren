@@ -20,6 +20,44 @@ afterEach(async () => { process.env.PHREN_BRIDGE_HOME = previous; await rm(root,
 const peers = (name: string) => `version: 1\ncomputers:\n  - name: ${name}\n    address: box\n    username: me\n    port: 2222\n    hostKey: ${KEY}\n`;
 
 describe("loadComputers", () => {
+  it("offers one bounded background reload when a distribution needs another five seconds after a seven-second list", async () => {
+    await writeFile(path.join(root, "desktop.yaml"), peers("Desk"));
+    const execFile = vi.fn((_file: string, args: string[], options: { signal: AbortSignal },
+      done: (error: Error | null, value?: { stdout: Buffer }) => void) => {
+      const listing = args[0] === "--list";
+      const delay = listing ? 7_000 : args[1] === "Cold" ? 5_000 : 90_000;
+      const timer = setTimeout(() => done(null, { stdout: Buffer.from("Cold\nStalled\n") }), delay);
+      options.signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        done(new Error("Timed out"));
+      }, { once: true });
+    });
+    vi.resetModules();
+    vi.doMock("node:child_process", () => ({ execFile }));
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+    vi.stubEnv("PHREN_DESKTOP_WSL", "on");
+    try {
+      const hosts = await import("./hosts.js");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const startup = hosts.loadStartupComputers();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const { computers, retry } = await startup;
+      expect(computers.map(c => c.name)).toEqual(["This computer", "Desk"]);
+      expect(retry).toBeDefined();
+      const reload = retry!();
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect((await reload).map(c => c.name)).toEqual(["WSL: Cold", "Desk"]);
+      expect(execFile).toHaveBeenCalledTimes(6);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      vi.doUnmock("node:child_process");
+      vi.resetModules();
+    }
+  }, 5000);
+
   it("makes SSH and ready WSL computers available before Electron's 20 s deadline despite a 25 s probe", async () => {
     await writeFile(path.join(root, "desktop.yaml"), peers("Desk"));
     const execFile = vi.fn((_file: string, args: string[], options: { signal?: AbortSignal },

@@ -462,13 +462,13 @@ export function readFindingHistory(phrenPath: string, project: string, findingId
   return phrenOk(history);
 }
 
-export function addFinding(phrenPath: string, project: string, learning: string): PhrenResult<AddFindingResult> {
+export function addFinding(phrenPath: string, project: string, learning: string, beforeWrite?: (file: string) => void): PhrenResult<AddFindingResult> {
   if (!isValidProjectName(project)) return phrenErr(`Project name "${project}" is not valid. Use lowercase letters, numbers, and hyphens (e.g. "my-project").`, PhrenError.INVALID_PROJECT_NAME);
   const resolved = safeProjectPath(phrenPath, project);
   if (!resolved) return phrenErr(`Project name "${project}" is not valid. Use lowercase letters, numbers, and hyphens (e.g. "my-project").`, PhrenError.INVALID_PROJECT_NAME);
 
   // addFindingToFile handles its own file lock; no double-wrap
-  return addFindingToFile(phrenPath, project, learning);
+  return addFindingToFile(phrenPath, project, learning, undefined, { beforeWrite });
 }
 
 /**
@@ -476,7 +476,7 @@ export function addFinding(phrenPath: string, project: string, learning: string)
  * holds a finding's full text (review-queue reject) must never delete a
  * different finding that merely contains it.
  */
-export function removeFinding(phrenPath: string, project: string, match: string, opts: { exactOnly?: boolean } = {}): PhrenResult<string> {
+export function removeFinding(phrenPath: string, project: string, match: string, opts: { exactOnly?: boolean; beforeWrite?: (file: string) => void } = {}): PhrenResult<string> {
   const ensured = ensureProject(phrenPath, project);
   if (!ensured.ok) return forwardErr(ensured);
 
@@ -508,6 +508,7 @@ export function removeFinding(phrenPath: string, project: string, match: string,
     const matched = lines[idx];
     lines.splice(idx, removeCount);
     const normalized = lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+    opts.beforeWrite?.(filePath);
     const tmp = filePath + ".tmp." + process.pid;
     fs.writeFileSync(tmp, normalized);
     renameOverSync(tmp, filePath);
@@ -572,7 +573,7 @@ export function removeFindings(phrenPath: string, project: string, matches: stri
   });
 }
 
-export function editFinding(phrenPath: string, project: string, oldText: string, newText: string, expectedFindings?: Record<string, string>): PhrenResult<string> {
+export function editFinding(phrenPath: string, project: string, oldText: string, newText: string, expectedFindings?: Record<string, string>, beforeWrite?: (file: string) => void): PhrenResult<string> {
   const ensured = ensureProject(phrenPath, project);
   if (!ensured.ok) return forwardErr(ensured);
 
@@ -614,6 +615,7 @@ export function editFinding(phrenPath: string, project: string, oldText: string,
     const tagPrefix = existingTag && !/^\[[a-z][a-z0-9_-]*\]/.test(newTextTrimmed) ? `${existingTag} ` : "";
     lines[idx] = `- ${tagPrefix}${newTextTrimmed}${metaSuffix}`;
     const normalized = lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+    beforeWrite?.(findingsPath);
     const tmp = findingsPath + ".tmp." + process.pid;
     fs.writeFileSync(tmp, normalized);
     renameOverSync(tmp, findingsPath);
@@ -880,6 +882,7 @@ export function approveQueueItemDetailed(
   phrenPath: string,
   project: string,
   lineText: string,
+  beforeWrite?: (file: string) => void,
 ): PhrenResult<QueueApproveResult> {
   const located = locateQueueLine(phrenPath, project, lineText);
   if (!located.ok) return forwardErr(located);
@@ -934,6 +937,7 @@ export function approveQueueItemDetailed(
   const extraAnnotations = parsed.date ? [`<!-- phren:queued "${parsed.date}" -->`] : undefined;
 
   const added = addFindingToFile(phrenPath, project, text, citationInput, {
+    beforeWrite,
     ...(parsed.provenance ? { provenance: parsed.provenance } : {}),
     ...(parsed.provenance?.session_id ? { sessionId: parsed.provenance.session_id } : {}),
     ...(extraAnnotations ? { extraAnnotations } : {}),
@@ -949,8 +953,8 @@ export function approveQueueItemDetailed(
 }
 
 /** Remove a queue item's line from review.md, promoting it to a finding when needed. */
-export function approveQueueItem(phrenPath: string, project: string, lineText: string): PhrenResult<string> {
-  const result = approveQueueItemDetailed(phrenPath, project, lineText);
+export function approveQueueItem(phrenPath: string, project: string, lineText: string, beforeWrite?: (file: string) => void): PhrenResult<string> {
+  const result = approveQueueItemDetailed(phrenPath, project, lineText, beforeWrite);
   return result.ok ? phrenOk(result.data.message) : result;
 }
 
@@ -974,6 +978,7 @@ export function rejectQueueItemDetailed(
   phrenPath: string,
   project: string,
   lineText: string,
+  beforeWrite?: (file: string) => void,
 ): PhrenResult<QueueRejectResult> {
   const located = locateQueueLine(phrenPath, project, lineText);
   if (!located.ok) return forwardErr(located);
@@ -990,7 +995,7 @@ export function rejectQueueItemDetailed(
   if (!text) return finish("discarded", `Rejected queue item from ${project} (empty entry)`);
 
   // Only this exact finding: a partial match would delete an unrelated one.
-  const removed = removeFinding(phrenPath, project, text, { exactOnly: true });
+  const removed = removeFinding(phrenPath, project, text, { exactOnly: true, beforeWrite });
   if (removed.ok) {
     return finish("removed", `Rejected and removed finding from ${FINDINGS_FILENAME} in ${project}`);
   }
@@ -1024,6 +1029,7 @@ export function rejectQueueItemDetailed(
   }
 
   const target = matches[0];
+  beforeWrite?.(target.file);
   const purge = rewriteFindingLine(phrenPath, project, target, () => null);
   if (!purge.ok) return forwardErr(purge);
 
@@ -1034,8 +1040,8 @@ export function rejectQueueItemDetailed(
 }
 
 /** Remove a queue item from review.md AND the corresponding finding wherever it lives. */
-export function rejectQueueItem(phrenPath: string, project: string, lineText: string): PhrenResult<string> {
-  const result = rejectQueueItemDetailed(phrenPath, project, lineText);
+export function rejectQueueItem(phrenPath: string, project: string, lineText: string, beforeWrite?: (file: string) => void): PhrenResult<string> {
+  const result = rejectQueueItemDetailed(phrenPath, project, lineText, beforeWrite);
   return result.ok ? phrenOk(result.data.message) : result;
 }
 
@@ -1059,7 +1065,7 @@ export function dequeueQueueItem(phrenPath: string, project: string, lineText: s
 }
 
 /** Edit a queue item's text in review.md and the corresponding finding in FINDINGS.md. */
-export function editQueueItem(phrenPath: string, project: string, lineText: string, newText: string): PhrenResult<string> {
+export function editQueueItem(phrenPath: string, project: string, lineText: string, newText: string, beforeWrite?: (file: string) => void): PhrenResult<string> {
   const trimmed = newText.replace(/[\r\n]+/g, " ").trim();
   if (!trimmed) return phrenErr("New text cannot be empty.", PhrenError.EMPTY_INPUT);
 
@@ -1074,7 +1080,7 @@ export function editQueueItem(phrenPath: string, project: string, lineText: stri
   if (!lockResult.ok) return lockResult;
 
   if (parsed.text) {
-    const editResult = editFinding(phrenPath, project, parsed.text, trimmed);
+    const editResult = editFinding(phrenPath, project, parsed.text, trimmed, undefined, beforeWrite);
     if (!editResult.ok) {
       return phrenOk(`Updated queue item in ${project} (note: corresponding finding not found in FINDINGS.md)`);
     }

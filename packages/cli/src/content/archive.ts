@@ -117,6 +117,7 @@ export function autoArchiveToReference(
   phrenPath: string,
   project: string,
   keepCount: number,
+  beforeWrite?: (file: string) => void,
 ): PhrenResult<number> {
   if (!isValidProjectName(project)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
   const resolvedDir = storeAwareProjectPath(phrenPath, project);
@@ -196,6 +197,9 @@ export function autoArchiveToReference(
     const filePath = topicReferencePath(phrenPath, project, topicSlug);
     const topic = topics.find((item) => item.slug === topicSlug) ?? topics.find((item) => item.slug === "general");
     if (!filePath || !topic) continue;
+    // A mirror conflict must abort the mutation, even though ordinary topic
+    // write failures can leave their entries in FINDINGS.md.
+    beforeWrite?.(filePath);
     try {
       appendArchivedEntriesToTopicDoc(filePath, project, topic, topicEntries);
       successfulTopics.add(topicSlug);
