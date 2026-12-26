@@ -3,7 +3,7 @@ import { findPhrenPath } from "../phren-paths.js";
 import { phrenStoreRoot } from "./transcripts.js";
 import { resolveDispatchIssue } from "./dispatch-issue.js";
 import { ownerInboxSchema } from "./owner-inbox.js";
-import { requireAction, withSession } from "./owner-inbox-actions.js";
+import { acceptAdd } from "./owner-inbox-add.js";
 import { prsSchema } from "./return-contract.js";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -344,12 +344,13 @@ export async function runOwnerInbox(args: string[]): Promise<number> {
     recommend: { type: "string" }, action: { type: "string" }, label: { type: "string" }, reply: { type: "string" }, session: { type: "string" }, url: { type: "string" }, folder: { type: "string" }, confirm: { type: "boolean" }, actions: { type: "boolean" } } });
   const suggest = values.action ? { kind: values.action, label: values.label, ...(values.confirm ? { confirm: true } : {}),
     ...(values.action === "reply" ? { text: values.reply, ...(values.session ? { session: values.session } : {}) } : values.action === "open" ? { url: values.url } : values.folder ? { folder: values.folder } : {}) } : undefined;
-  const input = withSession(ownerInboxSchema.parse({ action, ...(values.computer ? { computer: values.computer === "local" ? undefined : values.computer } : {}),
+  const raw = { action, ...(values.computer ? { computer: values.computer === "local" ? undefined : values.computer } : {}),
     ...(action === "add" ? { title: positionals.join(" "), project: values.project, id: values.id, command: values.command, pr: values.pr, issue: values.issue, key: values.key,
       ...(values.blocks ? { blocks: true } : values["no-blocks"] ? { blocks: false } : {}), ...(values.recommend ? { recommendation: values.recommend } : {}), ...(suggest ? { suggest } : {}) } : {}),
     ...(action === "resolve" ? { id: positionals[0], resolution: values.resolution, ...(values["if-updated-at"] !== undefined ? { ifUpdatedAt: values["if-updated-at"] } : {}) } : {}),
-    ...(values.all ? { includeResolved: true } : {}) }));
-  if (input.action === "add") requireAction(input);
+    ...(values.all ? { includeResolved: true } : {}) };
+  const { input, warnings } = action === "add" ? acceptAdd(raw) : { input: ownerInboxSchema.parse(raw), warnings: [] };
+  for (const warning of warnings) console.error(`Warning: ${warning}`);
   // `issues=1` is a query flag, never a body key: a Hook from before the field
   // existed reads this body with a strict schema.
   console.log(JSON.stringify(await hookRequest(`/v1/owner-inbox?issues=1&rules=1${action === "list" && values.actions ? "&actions=1" : ""}`, input), null, 2)); return 0;
