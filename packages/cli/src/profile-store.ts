@@ -1,3 +1,4 @@
+import { trackStoreWrites } from "./init/store-ownership.js";
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
@@ -361,7 +362,9 @@ function updateProfileProjects(phrenPath: string, profile: string, change: (proj
     const latest = refreshed.data.find((entry) => entry.name === profile);
     if (!latest) return phrenErr(`Profile "${profile}" not found.`, PhrenError.NOT_FOUND);
 
+    const record = trackStoreWrites(phrenPath, latest.file + ".bak");
     writeProfile(latest.file, latest.name, change(latest.projects), latest.description);
+    record();
     return phrenOk(done);
   });
 }

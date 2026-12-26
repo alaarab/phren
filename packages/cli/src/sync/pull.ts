@@ -13,6 +13,7 @@ import { getNonPrimaryStores } from "../store-registry.js";
 import { errorMessage } from "../utils.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { activeStoreAuthFailure, authBackoffActive, storeAuthDetail, withStoreAuthBackoff } from "./auth.js";
+import { managesStoreGit } from "./store-git.js";
 import { inProgressGitOperation } from "./git-state.js";
 import { aheadBehind, appendSyncLog, firstLine, logSyncOutcome } from "./outcome.js";
 import { mergeStoreUpstream, type GitResult, type RunStoreGit } from "./store-merge.js";
@@ -108,6 +109,10 @@ function logPeriodicSync(phrenPath: string, detail: string): void {
 export async function pollStore(phrenPath: string, seconds: number, git: RunGit = runPollGit, now = Date.now(), immediate = false, team?: boolean): Promise<PullResult> {
   const skipped: PullResult = { status: "not-due", detail: "Periodic check not due." };
   if ((!seconds && !immediate) || !periodicPullEnabled(phrenPath) || !fs.existsSync(path.join(phrenPath, ".git"))) return skipped;
+  // A manifest in an application checkout does not make its files the store's to commit.
+  if (fs.existsSync(path.join(phrenPath, "phren.root.yaml")) && !managesStoreGit(phrenPath, team)) {
+    return { status: "deferred", detail: "Workspace or unverified store. Git sync skipped." };
+  }
   const releasePoll = tryFileLock(runtimeFile(phrenPath, "pull-poll"));
   if (!releasePoll) return immediate ? { status: "deferred", detail: "Coordinated pull is running." } : skipped;
   try {

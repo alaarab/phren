@@ -14,7 +14,7 @@ import {
   runtimeHealthFile,
 } from "../shared.js";
 import { migrateInvalidProjectNames, formatMigrationSummary } from "../project-migrate.js";
-import { ROOT_MANIFEST_FILENAME } from "../phren-paths.js";
+import { readRootManifest, ROOT_MANIFEST_FILENAME } from "../phren-paths.js";
 import { STORES_FILENAME } from "../store-registry.js";
 import { commandVersion, versionAtLeast, nearestWritableTarget, resolveEntryScript } from "../init/shared.js";
 import { VERSION } from "../package-metadata.js";
@@ -28,7 +28,7 @@ import { validateSkillFrontmatter, validateSkillsDir } from "./skills.js";
 import { verifyFileChecksums, updateFileChecksums } from "./checksums.js";
 import { buildSkillManifest, skillMirrorPath } from "../skill/registry.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
-import { repairPreexistingInstall } from "../init/setup.js";
+import { isStoreGitRoot, managesStoreGit, repairPreexistingInstall } from "../init/setup.js";
 import { getManagementPreset, resolveManagementCapabilities } from "../init/management-preset.js";
 import {
   getMachineName,
@@ -123,17 +123,10 @@ export function wrapperCheck(tool: string, state: WrapperState): { name: string;
 }
 
 function gitRemoteStatus(phrenPath: string, syncIntent?: "sync" | "local", reachable = false): { ok: boolean; detail: string } {
+  if (readRootManifest(phrenPath)?.syncMode === "workspace-git") return { ok: true, detail: "Workspace manages Git." };
   const auth = activeStoreAuthFailure(phrenPath);
   if (auth) return { ok: false, detail: storeAuthDoctorDetail(auth) };
-  try {
-    execFileSync("git", ["-C", phrenPath, "rev-parse", "--is-inside-work-tree"], {
-      env: nonInteractiveGitEnv(),
-      stdio: ["ignore", "ignore", "ignore"],
-      timeout: EXEC_TIMEOUT_QUICK_MS,
-    });
-  } catch {
-    return { ok: false, detail: "phren path is not a git repository" };
-  }
+  if (!isStoreGitRoot(phrenPath)) return { ok: syncIntent !== "sync", detail: "No store repository. Saving files only." };
 
   let remote: string | undefined;
   const remoteName = storeSyncRemote(phrenPath)?.remoteName || "origin";
@@ -206,6 +199,7 @@ function rootConfigStatus(
 
 /** Materialize a tracked-but-excluded root config file by widening sparse-checkout. */
 function materializeRootConfig(phrenPath: string, filename: string): boolean {
+  if (!isStoreGitRoot(phrenPath)) return false;
   try {
     execFileSync("git", ["sparse-checkout", "add", `/${filename}`], {
       env: nonInteractiveGitEnv(),
@@ -431,7 +425,10 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
     });
   }
 
-  if (fix && profile && profileFile) {
+  const projectLocal = readRootManifest(phrenPath)?.installMode === "project-local";
+  if (fix && projectLocal) {
+    checks.push({ name: "self-heal", ok: true, detail: "project-local repair skipped home wiring" });
+  } else if (fix && profile && profileFile) {
     await runLink(phrenPath, { machine, profile });
     checks.push({ name: "self-heal", ok: true, detail: "relinked hooks, symlinks, context, memory pointers" });
   } else if (fix) {
@@ -679,7 +676,7 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   // Repair stale/ephemeral hook commands before reporting, so `--fix` actually
   // fixes the thing rather than reporting it as OK and doing nothing.
   let hookPathRepaired = false;
-  if (fix && (staleEntrypoints.length > 0 || hooksEphemeral)) {
+  if (fix && !projectLocal && (staleEntrypoints.length > 0 || hooksEphemeral)) {
     try {
       const { configureClaude } = await import("../init/config.js");
       configureClaude(phrenPath);
@@ -803,6 +800,10 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
     const { canPushStore, resolveAllStores } = await import("../store-registry.js");
     const { syncStore, storeSyncState } = await import("../sync/store-sync.js");
     for (const store of resolveAllStores(phrenPath).filter((entry) => entry.available !== false && fs.existsSync(path.join(entry.path, ".git")))) {
+      if (fix && !managesStoreGit(store.path, store.role === "team")) {
+        checks.push({ name: `store-sync:${store.name}`, ok: true, detail: "Git sync skipped. Workspace or unverified store." });
+        continue;
+      }
       let synced = "";
       if (fix) {
         const outcome = await syncStore(store.path, { push: canPushStore(store), team: store.role === "team", source: "doctor" });

@@ -55,14 +55,20 @@ const STORE_NOISE_LINES = [".DS_Store", "*.swp", ".cache/", ".obsidian/"] as con
  * published package, so a store created with `npx @phren/cli init` had none,
  * and `.env` (API keys) and `.runtime/` (credentials) went unignored.
  */
-export function ensureStoreGitignore(storePath: string): string[] {
+export function ensureStoreGitignore(storePath: string, options: { managedOnly?: boolean } = {}): string[] {
   const file = path.join(storePath, ".gitignore");
-  const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  const current = stat?.isFile() ? fs.readFileSync(file, "utf8") : "";
+  if (stat && (!stat.isFile() || (options.managedOnly && !current.startsWith("# phren store:") &&
+    !current.includes("# Feature flags and API keys. `phren init` writes this file itself")))) {
+    console.warn("Kept existing " + file);
+    return [];
+  }
   const present = new Set(current.split(/\r?\n/).map(line => line.trim()));
   const missing = [...STORE_NOISE_LINES, ...STORE_SECRET_GITIGNORE_LINES].filter(line => !present.has(line));
   if (!missing.length) return [];
   const header = current ? "" : "# phren store: never sync secrets, credentials, transcripts or caches\n";
   const separator = current && !current.endsWith("\n") ? "\n" : "";
-  fs.writeFileSync(file, `${current}${separator}${header}${missing.join("\n")}\n`);
+  fs.writeFileSync(file, `${current}${separator}${header}${missing.join("\n")}\n`, { flag: stat ? "w" : "wx" });
   return missing;
 }

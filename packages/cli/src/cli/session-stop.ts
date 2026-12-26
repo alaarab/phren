@@ -28,6 +28,7 @@ import {
   bootstrapPhrenDotEnv,
   appendFindingJournal,
 } from "./hooks-context.js";
+import { managesStoreGit } from "../init/setup.js";
 import { logger } from "../logger.js";
 import {
   runBestEffortGit,
@@ -344,18 +345,19 @@ export async function handleHookStop() {
   const gitOpLockPath = path.join(phrenPath, ".runtime", "git-op");
   await withFileLock(gitOpLockPath, async () => {
 
-  if (manifest?.installMode === "project-local") {
+  const localOnly = (detail: string, pushDetail = detail) => {
     updateRuntimeHealth(phrenPath, {
       lastStopAt: now,
-      lastAutoSave: { at: now, status: "saved-local", detail: "project-local mode writes files only" },
-      lastSync: {
-        lastPushAt: now,
-        lastPushStatus: "saved-local",
-        lastPushDetail: "project-local mode does not manage git sync",
-      },
+      lastAutoSave: { at: now, status: "saved-local", detail },
+      lastSync: { lastPushAt: now, lastPushStatus: "saved-local", lastPushDetail: pushDetail },
     });
     appendAuditLog(phrenPath, "hook_stop", "status=skipped-local");
-    return;
+  };
+  if (manifest?.installMode === "project-local") {
+    return localOnly("project-local mode writes files only", "project-local mode does not manage git sync");
+  }
+  if (manifest?.syncMode === "workspace-git" || (!manifest && !managesStoreGit(phrenPath))) {
+    return localOnly("Workspace or unverified store. Saved files only.");
   }
 
   // Under the manual preset lifecycle automations are off: never auto commit or
@@ -375,6 +377,7 @@ export async function handleHookStop() {
   }
 
   const gitRepo = ensureLocalGitRepo(phrenPath);
+  if (gitRepo.fileOnly) return localOnly(gitRepo.detail);
   if (!gitRepo.ok) {
     updateRuntimeHealth(phrenPath, {
       lastStopAt: now,
@@ -549,6 +552,10 @@ export async function handleBackgroundSync() {
 
   try {
     await withFileLock(runtimeFile(phrenPathLocal, "git-op"), async () => {
+      if (!managesStoreGit(phrenPathLocal)) {
+        appendAuditLog(phrenPathLocal, "background_sync", "Skipped Git sync. Saved files only.");
+        return;
+      }
       const previousSync = getRuntimeHealth(phrenPathLocal).lastSync;
       const record = async (
         autoSaveStatus: AutoSaveStatus,

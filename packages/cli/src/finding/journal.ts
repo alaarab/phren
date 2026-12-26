@@ -1,3 +1,4 @@
+import { trackStoreWrites } from "../init/store-ownership.js";
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
@@ -195,6 +196,7 @@ export function appendTeamJournal(
   const journalPath = path.join(journalDir, journalFile);
 
   try {
+    const record = trackStoreWrites(storePath, journalPath);
     fs.mkdirSync(journalDir, { recursive: true });
     const sourceComment = buildSourceComment({ source: "human", machine, actor: resolvedActor });
     const metadata = [`<!-- fid:${crypto.randomBytes(4).toString("hex")} -->`, `<!-- created: ${date} -->`, scope ? buildScopeComment(scope) : "", sourceComment];
@@ -204,6 +206,7 @@ export function appendTeamJournal(
     } else {
       fs.writeFileSync(journalPath, `## ${date} (${resolvedActor})\n\n${entry}`);
     }
+    record();
     return phrenOk(journalFile);
   } catch (err: unknown) {
     return phrenErr(`Team journal append failed: ${errorMessage(err)}`, PhrenError.PERMISSION_DENIED);

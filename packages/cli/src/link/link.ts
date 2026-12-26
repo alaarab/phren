@@ -1,3 +1,5 @@
+import { phrenRootFromGlobalClaudeLink } from "../init/guard-globals.js";
+import { managesStoreGit } from "../init/setup.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { reconcileModuleHooks } from "../bridge/install.js";
 import * as fs from "fs";
@@ -188,10 +190,8 @@ async function registerMachine(phrenPath: string): Promise<{ machine: string; pr
 // ── Sparse checkout ─────────────────────────────────────────────────────────
 
 function setupSparseCheckout(phrenPath: string, projects: string[]) {
-  try {
-    execFileSync("git", ["rev-parse", "--git-dir"], { env: nonInteractiveGitEnv(), cwd: phrenPath, stdio: "ignore", timeout: EXEC_TIMEOUT_QUICK_MS });
-  } catch (err: unknown) {
-    logger.debug("link", `setupSparseCheckout notAGitRepo: ${errorMessage(err)}`);
+  if (!managesStoreGit(phrenPath)) {
+    log("  No store repository. Skipped sparse checkout and pull.");
     return;
   }
 
@@ -246,13 +246,14 @@ function addGitExcludes(projectDir: string, entries: string[]): void {
 
     const excludePath = path.join(gitDir, "info", "exclude");
     fs.mkdirSync(path.join(gitDir, "info"), { recursive: true });
+    const stat = fs.lstatSync(excludePath, { throwIfNoEntry: false });
+    if (stat && !stat.isFile()) return;
     const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
     const existingLines = new Set(existing.split("\n").map((l) => l.trim()));
     const toAdd = safe.filter((e) => !existingLines.has(e));
     if (toAdd.length === 0) return;
-    const marker = "# phren-managed";
-    const needsMarker = !existingLines.has(marker);
-    const suffix = (needsMarker ? `\n${marker}\n` : "\n") + toAdd.join("\n") + "\n";
+    const separator = existing && !existing.endsWith("\n") ? "\n" : "";
+    const suffix = separator + "# phren-managed\n" + toAdd.join("\n") + "\n# end phren-managed\n";
     fs.appendFileSync(excludePath, suffix);
   } catch {
     // git not available or fs issue — silently skip
@@ -271,7 +272,12 @@ function symlinkFile(src: string, dest: string, managedRoot: string): boolean {
       // that predates the rename.
       const legacyDangling = !fs.existsSync(dest)
         && resolvedTarget.split(path.sep).includes(".cortex");
-      if (!legacyDangling && !isManagedSymlink(dest, managedRoot)) {
+      const globalInstructions = src === path.join(managedRoot, "global", "AGENTS.md");
+      const owner = phrenRootFromGlobalClaudeLink(resolvedTarget);
+      const managed = globalInstructions
+        ? owner === path.resolve(managedRoot) || (legacyDangling && owner === homePath(".cortex"))
+        : legacyDangling || isManagedSymlink(dest, managedRoot);
+      if (!managed) {
         log(`  preserve existing symlink: ${dest}`);
         return false;
       }
@@ -281,7 +287,7 @@ function symlinkFile(src: string, dest: string, managedRoot: string): boolean {
         const existing = stat.isFile() ? fs.readFileSync(dest, "utf8") : "";
         const isOldGeneratedAgents = path.basename(dest) === "AGENTS.md"
           && existing.includes("<!-- phren:generated-agents -->");
-        if (stat.isFile() && (existing === fs.readFileSync(src, "utf8") || isOldGeneratedAgents)) {
+        if (isOldGeneratedAgents) {
           fs.unlinkSync(dest);
         } else {
           const kind = stat.isDirectory() ? "directory" : "file";

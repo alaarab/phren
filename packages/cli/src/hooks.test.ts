@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { commandExists, detectInstalledTools, buildLifecycleCommands, buildSharedLifecycleCommands, configureAllHooks, readCustomHooks, runCustomHooks, runPrePromptHooks, getRegisteredPrePromptSiblingCommands, clearHookPrefsCache } from "./hooks.js";
 import { upsertCustomPrePromptSiblings, type HookMap } from "./init/config.js";
 import { readInstallPreferences } from "./init/preferences.js";
-import { initTestPhrenRoot, makeTempDir } from "./test-helpers.js";
+import { initTestPhrenRoot, makeTempDir, runCliExec } from "./test-helpers.js";
 import { buildRobustFtsQuery, } from "./utils.js";
 import { PhrenError, } from "./shared.js";
 import * as fs from "fs";
@@ -182,6 +182,44 @@ describe("hooks", () => {
       const config = JSON.parse(fs.readFileSync(path.join(cursorDir, "hooks.json"), "utf8"));
       expect(config.customField).toBe("preserved");
       expect(config.version).toBe(1);
+    });
+
+    it("keeps personal launchers and symlinks across setup, repair and uninstall", () => {
+      setupFakeBinaries();
+      const bin = path.dirname(wrapperFor("codex"));
+      fs.mkdirSync(bin, { recursive: true });
+      process.env.PATH = [bin, process.env.PATH].join(path.delimiter);
+      const script = "#!/bin/sh\n# phren PHREN_PATH is optional\nexit 0\n";
+      fs.writeFileSync(wrapperFor("codex"), script, { mode: 0o755 });
+      fs.symlinkSync(wrapperFor("codex"), wrapperFor("cursor"));
+      const check = () => {
+        expect(fs.readFileSync(wrapperFor("codex"), "utf8")).toBe(script);
+        expect(fs.readlinkSync(wrapperFor("cursor"))).toBe(wrapperFor("codex"));
+      };
+      for (const phase of ["init", "repair"]) {
+        configureAllHooks(phrenPath, { tools: new Set(["codex", "cursor", "copilot"]) });
+        check();
+        expect(fs.existsSync(wrapperFor("copilot")), phase).toBe(true);
+      }
+      const result = runCliExec(["uninstall", "--yes"], {
+        PHREN_PATH: phrenPath, HOME: homeDir, USERPROFILE: homeDir, PATH: "",
+        PHREN_BRIDGE_HOME: path.join(tmpRoot, "bridge"), CLAUDE_CONFIG_DIR: path.join(homeDir, ".claude"),
+        CODEX_HOME: path.join(homeDir, ".codex"), COPILOT_HOME: path.join(homeDir, ".copilot"),
+      });
+      expect(result.exitCode).toBe(0);
+      check();
+      expect(fs.existsSync(wrapperFor("copilot"))).toBe(false);
+    }, 35_000);
+
+    it("refreshes a session wrapper written before the ownership marker", () => {
+      setupFakeBinaries();
+      configureAllHooks(phrenPath, { tools: new Set(["codex"]) });
+      const current = fs.readFileSync(wrapperFor("codex"), "utf8");
+      const old = current.replace(/^(?:# |rem )PHREN_SESSION_WRAPPER codex\r?\n/m, "");
+      expect(old).not.toBe(current);
+      fs.writeFileSync(wrapperFor("codex"), old);
+      configureAllHooks(phrenPath, { tools: new Set(["codex"]) });
+      expect(fs.readFileSync(wrapperFor("codex"), "utf8")).toBe(current);
     });
 
     it.skipIf(process.platform === "win32")("delegates through a PATH dispatcher without revisiting the wrapper", () => {
