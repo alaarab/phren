@@ -51,6 +51,10 @@ export function defaultHeadless(platform = process.platform, env: NodeJS.Process
   return !env.DISPLAY && !env.WAYLAND_DISPLAY;
 }
 
+/** The size of a page in points. */
+export const viewportSchema = z.object({ width: z.number().int().min(320).max(1400), height: z.number().int().min(320).max(1400) }).strict();
+export type Viewport = z.infer<typeof viewportSchema>;
+
 export const launchSchema = z.object({
   type: z.literal("launch"),
   profileDir: z.string().min(1),
@@ -58,8 +62,8 @@ export const launchSchema = z.object({
   channel: z.string().optional(),
   executablePath: z.string().optional(),
   acceptDownloads: z.boolean().optional(),
-  /** Size of a browser without a window, in pixels. */
-  size: z.object({ width: z.number().int().min(200).max(4000), height: z.number().int().min(200).max(4000) }).strict().optional(),
+  /** The size of every page of a browser without a window, drawn at twice the points so text stays sharp. */
+  viewport: viewportSchema.optional(),
 }).strict();
 export type LaunchMessage = z.infer<typeof launchSchema>;
 

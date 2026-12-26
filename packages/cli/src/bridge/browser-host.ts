@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { BridgeError } from "./protocol.js";
 import { browserEnv } from "./browser-env.js";
-import { defaultHeadless, hostEventSchema, profileDir, readBrowserConfig, type BrowserConfig, type HostCommand, type HostEvent } from "./browser-host-protocol.js";
+import { defaultHeadless, hostEventSchema, profileDir, readBrowserConfig, type BrowserConfig, type HostCommand, type HostEvent, type Viewport } from "./browser-host-protocol.js";
 
 export type HostState = "stopped" | "starting" | "running" | "stopping";
 export interface HostStatus {
@@ -31,7 +31,7 @@ export interface BrowserHostOptions {
   startTimeoutMs?: number;
   stopTimeoutMs?: number;
   /** Another profile folder and launch settings than the configured ones (the owner's browser). */
-  launch?: { profileDir: string; headless: boolean; acceptDownloads: boolean; size?: { width: number; height: number } };
+  launch?: () => { profileDir: string; headless: boolean; acceptDownloads: boolean; viewport: Viewport };
   /** False when someone else decides when the browser closes. */
   closeWhenIdle?: boolean;
   /** Called when the browser is gone, for whatever reason. */
@@ -201,7 +201,7 @@ export class BrowserHost {
         settle(new BridgeError(503, `The browser could not start: ${this.info.lastError ?? "it exited"}`));
         this.options.onExit?.();
       });
-      child.send({ type: "launch", profileDir: profileDir(config.profile), headless: config.headless ?? defaultHeadless(), ...this.options.launch,
+      child.send({ type: "launch", profileDir: profileDir(config.profile), headless: config.headless ?? defaultHeadless(), ...this.options.launch?.(),
         ...(config.channel ? { channel: config.channel } : {}), ...(config.executablePath ? { executablePath: config.executablePath } : {}) });
     }).catch(error => { if (this.child === child && this.state === "starting") { this.state = "stopped"; this.child = undefined; } throw error; });
   }

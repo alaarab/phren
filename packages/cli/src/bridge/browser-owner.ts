@@ -3,7 +3,7 @@ import { z } from "zod";
 import { appendBrowserAudit } from "./browser-audit.js";
 import { browserEnv } from "./browser-env.js";
 import { BrowserHost, hookEntry, type HostChild, type HostState } from "./browser-host.js";
-import { hostEventSchema, ownerProfileDir, readBrowserConfig, type BrowserConfig } from "./browser-host-protocol.js";
+import { hostEventSchema, ownerProfileDir, readBrowserConfig, viewportSchema, type BrowserConfig, type Viewport } from "./browser-host-protocol.js";
 import { BrowserMessageReader } from "./browser-protocol.js";
 import { BrowserRegistry } from "./browser-registry.js";
 import { streamBrowser } from "./browser-stream.js";
@@ -19,14 +19,16 @@ import type { StreamClient } from "./simulator-stream.js";
  * (owner-proof.ts). Addresses opened in it are written nowhere.
  */
 export const OWNER_IDLE_MINUTES = 10;
-/** Upright like the phone that shows it, and wide enough that sites give their full page. */
-const OWNER_SIZE = { width: 820, height: 1180 };
+/** Upright, and wide enough that sites give their full page; a phone asks for its own size. */
+const DEFAULT_VIEWPORT: Viewport = { width: 820, height: 1180 };
 const READY_TTL_MS = 60_000, MISSING_TTL_MS = 5_000, PROBE_TIMEOUT_MS = 15_000, VIEW_TIMEOUT_MS = 10_000;
 
 export type MissingCode = "module-off" | "restart-needed" | "playwright-missing" | "browser-missing";
 export interface OwnerBrowserStatus {
   ready: boolean; missing: { code: MissingCode; fix: string | null }[];
   state: HostState; startedAt: number | null; closesAt: number | null; idleMinutes: number; lastError: string | null;
+  /** The page size of the running browser. */
+  viewport: Viewport | null;
 }
 export interface Installed { playwright: boolean; browser: boolean }
 export interface OwnerBrowserOptions {
@@ -40,7 +42,7 @@ export interface OwnerBrowserOptions {
 }
 
 function forkOwner(): HostChild {
-  return fork(hookEntry(), ["browser-host"], { env: { ...process.env, ...browserEnv("owner"), PHREN_BROWSER_SOCKET: "ipc", DEBUG: "" }, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "json" }) as ChildProcess & HostChild;
+  return fork(hookEntry(), ["browser-host"], { env: { ...process.env, ...browserEnv("owner"), PHREN_BROWSER_SOCKET: "ipc", PHREN_BROWSER_MAX_SIDE: "1600", DEBUG: "" }, stdio: ["ignore", "ignore", "ignore", "ipc"], serialization: "json" }) as ChildProcess & HostChild;
 }
 
 /** Playwright is loaded in a short-lived child, so asking costs the Hook no memory. */
@@ -67,6 +69,7 @@ export class OwnerBrowser {
   private closesAt: number | null = null;
   private installed?: { until: number; answer: Promise<Installed> };
   private failed = false;
+  private viewport = DEFAULT_VIEWPORT;
   private starting?: Promise<void>;
 
   constructor(private readonly options: OwnerBrowserOptions) {
@@ -77,7 +80,7 @@ export class OwnerBrowser {
       spawn: () => this.watched((options.spawn ?? forkOwner)()),
       // Without a window, in the full browser rather than the reduced headless one.
       config: () => { const own = config(); return own.executablePath || own.channel ? own : { ...own, channel: "chromium" }; },
-      launch: { profileDir: ownerProfileDir(), headless: true, acceptDownloads: false, size: OWNER_SIZE },
+      launch: () => ({ profileDir: ownerProfileDir(), headless: true, acceptDownloads: false, viewport: this.viewport }),
       closeWhenIdle: false, now: options.now, onExit: () => this.gone(),
     });
   }
@@ -125,17 +128,20 @@ export class OwnerBrowser {
     const missing = await this.missing(), { state, startedAt } = this.host.status();
     return { ready: missing.length === 0, missing, state, startedAt, closesAt: this.closesAt, idleMinutes: OWNER_IDLE_MINUTES,
       // Never the browser's own words: they can name an address.
-      lastError: this.failed ? "The browser could not start." : null };
+      lastError: this.failed ? "The browser could not start." : null,
+      viewport: state === "running" ? { ...this.viewport } : null };
   }
 
-  start(): Promise<void> {
-    this.starting ??= this.launch().finally(() => { this.starting = undefined; });
+  /** A running browser keeps its size: another viewer may be using it. */
+  start(viewport: Viewport = DEFAULT_VIEWPORT): Promise<void> {
+    this.starting ??= this.launch(viewport).finally(() => { this.starting = undefined; });
     return this.starting;
   }
-  private async launch(): Promise<void> {
+  private async launch(viewport: Viewport): Promise<void> {
     const [first] = await this.missing();
     if (first) throw new BridgeError(409, "This computer cannot start a browser yet.", { code: first.code });
     const running = this.host.status().state === "running";
+    if (!running) this.viewport = viewport;
     try {
       await this.host.start();
       for (let waited = 0; !this.live() && waited < VIEW_TIMEOUT_MS; waited += 50) await new Promise(done => setTimeout(done, 50));
@@ -173,12 +179,23 @@ export class OwnerBrowser {
   }
 }
 
-const ownerAction = z.object({ action: z.enum(["start", "stop"]) }).strict();
+const ownerAction = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("start"), viewport: z.unknown().optional() }).strict(),
+  z.object({ action: z.literal("stop") }).strict(),
+]);
 
 /** `/v1/browser/owner`: the status, or start and stop once the caller has checked the phone's signature. */
 export async function ownerBrowserRoute(browser: OwnerBrowser | undefined, method: string, owner: boolean, data: Json): Promise<OwnerBrowserStatus> {
   if (!owner) throw new BridgeError(403, "This browser belongs to the owner only.");
   if (!browser) throw new BridgeError(503, "The browser is unavailable.");
-  if (method === "POST") { if (ownerAction.parse(data).action === "start") await browser.start(); else await browser.stop(); }
+  if (method === "POST") {
+    const request = ownerAction.parse(data);
+    if (request.action === "stop") await browser.stop();
+    else {
+      const viewport = viewportSchema.optional().safeParse(request.viewport);
+      if (!viewport.success) throw new BridgeError(400, "The page size must be whole numbers from 320 to 1400.", { code: "bad-viewport" });
+      await browser.start(viewport.data);
+    }
+  }
   return browser.status();
 }

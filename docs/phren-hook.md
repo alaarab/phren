@@ -2369,7 +2369,11 @@ idleMinutes, lastError}`. `code` is `module-off`, `restart-needed`,
 `playwright-missing` or `browser-missing`. `POST /v1/browser/owner` with
 `{"action":"start"}` or `"stop"`, and `WS /v1/browser/owner/stream`, need the
 phone's signature from the first request; the stream's is checked before the
-upgrade. It is the same live view with no `browser` parameter. The capability is
+upgrade. It is the same live view with no `browser` parameter. A start may name the
+page size in points, `"viewport": {"width": 402, "height": 700}`, whole numbers
+from 320 to 1400 (else 400 `bad-viewport`); without it the page is 820 by 1180.
+A running browser keeps its size, which the status names in `viewport`. Its
+pictures have twice the points, at most 1600 pixels per side. The capability is
 `ownerBrowser: 1`. See [browser-agent.md](browser-agent.md#the-owners-own-browser).
 
 ## Lists and chats open from memory

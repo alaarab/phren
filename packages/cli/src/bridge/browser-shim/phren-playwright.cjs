@@ -9,6 +9,8 @@ try {
     const Module = require('node:module');
     const net = require('node:net');
     const { randomUUID } = require('node:crypto');
+    // Pixels per side of a live picture; the owner's browser asks for more, as it is drawn at twice the points.
+    const maxSide = process.env.PHREN_BROWSER_MAX_SIDE === '1600' ? 1600 : 1280;
     const installed = Symbol.for('phren.playwright.preload');
     if (!globalThis[installed]) {
       const browsers = new WeakMap(), contexts = new WeakSet(), pages = new WeakSet(), wrapped = new WeakSet();
@@ -322,7 +324,7 @@ try {
             cdp.on('Page.navigatedWithinDocument', event => { if (event.frameId === mainFrameId) readHistory(); });
             await cdp.send('Page.enable');
             mainFrameId = (await cdp.send('Page.getFrameTree'))?.frameTree?.frame?.id;
-            await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1280 });
+            await cdp.send('Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: maxSide, maxHeight: maxSide });
             attached(); readHistory();
             return;
           } catch { if (cdp) awaitStop(cdp); cdp = undefined; }

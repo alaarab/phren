@@ -17,13 +17,13 @@ const browserId = "browser_own1", pageId = "page_own1";
 const hello = { v: 1, browserId, pid: 1, session: "owner", cwd: "/", engine: "chromium", headless: true, playwright: "", can: ["nav"] };
 class FakeChild extends EventEmitter implements HostChild {
   connected = true; pid = 1; sent: HostCommand[] = []; got: BrowserMessage[] = []; private reader = new BrowserMessageReader();
-  constructor(private readonly works = true) { super(); }
+  constructor(private readonly works = true, private readonly id = browserId) { super(); }
   send(message: HostCommand): boolean {
     this.sent.push(message);
     if (message.type === "watch") this.got.push(...this.reader.push(Buffer.from(message.data, "base64")));
     else if (message.type === "launch") queueMicrotask(() => {
       if (!this.works) { this.emit("message", { type: "failed", error: "could not open https://private.example/secret" }); this.exit(1); return; }
-      this.watch(1, hello); this.watch(2, { browserId, pageId, url: "about:blank", title: "", width: 800, height: 600 });
+      this.watch(1, { ...hello, browserId: this.id }); this.watch(2, { browserId: this.id, pageId, url: "about:blank", title: "", width: 800, height: 600 });
       this.emit("message", { type: "ready", version: "1", engine: "chromium" });
     });
     else if (message.type === "close") queueMicrotask(() => this.exit(0));
@@ -33,9 +33,13 @@ class FakeChild extends EventEmitter implements HostChild {
   exit(code: number): void { this.connected = false; this.emit("exit", code, null); }
   kill(): boolean { this.exit(137); return true; }
 }
+function jpegSize(jpeg: Buffer): [number, number] | undefined {
+  for (let at = 2; at < jpeg.length; at += 2 + jpeg.readUInt16BE(at + 2)) if (jpeg[at + 1] >= 0xc0 && jpeg[at + 1] <= 0xc2) return [jpeg.readUInt16BE(at + 7), jpeg.readUInt16BE(at + 5)];
+  return undefined;
+}
 class Phone extends EventEmitter {
-  readyState = 1; messages: Record<string, unknown>[] = []; closed?: [number | undefined, string | undefined]; frames = 0;
-  send(value: string | Buffer, _options: unknown, done?: (error?: Error) => void): void { if (typeof value === "string") this.messages.push(JSON.parse(value)); else this.frames++; done?.(); }
+  readyState = 1; messages: Record<string, unknown>[] = []; closed?: [number | undefined, string | undefined]; frames = 0; picture?: [number, number];
+  send(value: string | Buffer, _options: unknown, done?: (error?: Error) => void): void { if (typeof value === "string") this.messages.push(JSON.parse(value)); else { this.frames++; this.picture = jpegSize(value); } done?.(); }
   close(code?: number, reason?: string): void { this.closed = [code, reason]; this.readyState = 3; this.emit("close"); }
   tell(message: object): void { this.emit("message", Buffer.from(JSON.stringify(message)), false); }
 }
@@ -43,12 +47,12 @@ let root: string, children: FakeChild[], audit: Record<string, unknown>[];
 beforeEach(() => { mkdirSync(".scratch", { recursive: true }); root = mkdtempSync(path.resolve(".scratch/bo-")); vi.stubEnv("PHREN_BRIDGE_HOME", root); children = []; audit = []; });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
 const make = (options: Partial<OwnerBrowserOptions> = {}, works = true) => new OwnerBrowser({ module: () => ({ active: true, enabled: true }), probe: async () => ({ playwright: true, browser: true }),
-  config: () => browserConfigSchema.parse({ profile: "shopping", headless: false }), audit: row => audit.push(row), spawn: () => { const child = new FakeChild(works); children.push(child); return child; }, ...options });
+  config: () => browserConfigSchema.parse({ profile: "shopping", headless: false }), audit: row => audit.push(row), spawn: () => { const child = new FakeChild(works, children.length ? `browser_own${children.length + 1}` : browserId); children.push(child); return child; }, ...options });
 
 it("says what is missing on this computer, also with the module off", async () => {
   expect(await make({ module: () => ({ active: false, enabled: false }), probe: async () => ({ playwright: false, browser: false }) }).status()).toEqual({
     ready: false, missing: [{ code: "module-off", fix: "phren modules enable browser" }, { code: "playwright-missing", fix: "phren browser install" }],
-    state: "stopped", startedAt: null, closesAt: null, idleMinutes: 10, lastError: null });
+    state: "stopped", startedAt: null, closesAt: null, idleMinutes: 10, lastError: null, viewport: null });
   const waiting = make({ module: () => ({ active: false, enabled: true }), probe: async () => ({ playwright: true, browser: false }) });
   expect((await waiting.status()).missing.map(entry => entry.code)).toEqual(["restart-needed", "browser-missing"]);
   await expect(waiting.start()).rejects.toMatchObject({ status: 409, details: { code: "restart-needed" } });
@@ -60,7 +64,7 @@ it("starts once in its own profile folder without a window, whatever the agents'
   const browser = make();
   await Promise.all([browser.start(), browser.start()]);
   expect(children).toHaveLength(1);
-  expect(children[0].sent[0]).toMatchObject({ type: "launch", profileDir: ownerProfileDir(), headless: true, acceptDownloads: false, channel: "chromium" });
+  expect(children[0].sent[0]).toMatchObject({ type: "launch", profileDir: ownerProfileDir(), headless: true, acceptDownloads: false, channel: "chromium", viewport: { width: 820, height: 1180 } });
   expect(path.relative(path.join(root, "browser", "profiles"), ownerProfileDir())).toMatch(/^\.\./);
   expect(await browser.status()).toMatchObject({ state: "running", ready: true });
   await browser.stop();
@@ -115,6 +119,19 @@ it("ends a browser whose channel says something it may not", async () => {
   await vi.waitFor(async () => expect((await browser.status()).state).toBe("stopped"));
 });
 
+it("takes the phone's page size at a start, and leaves a running browser's alone", async () => {
+  const browser = make(), start = (viewport: unknown) => ownerBrowserRoute(browser, "POST", true, { action: "start", viewport } as never);
+  for (const bad of [{ width: 319, height: 700 }, { width: 402, height: 1401 }, { width: 402.5, height: 700 }, { width: 402 }, { width: "402", height: 700 }, { width: 402, height: 700, scale: 3 }, null, "402x700"]) {
+    await expect(start(bad)).rejects.toMatchObject({ status: 400, details: { code: "bad-viewport" } });
+  }
+  expect(children).toHaveLength(0);
+  expect(await start({ width: 402, height: 700 })).toMatchObject({ state: "running", viewport: { width: 402, height: 700 } });
+  expect(await start({ width: 1400, height: 320 })).toMatchObject({ viewport: { width: 402, height: 700 } });
+  expect(children).toHaveLength(1);
+  expect(await ownerBrowserRoute(browser, "POST", true, { action: "stop" })).toMatchObject({ viewport: null });
+  expect(await ownerBrowserRoute(browser, "POST", true, { action: "start" })).toMatchObject({ viewport: { width: 820, height: 1180 } });
+});
+
 it("answers the owner only", async () => {
   const browser = make();
   await expect(ownerBrowserRoute(browser, "GET", false, {})).rejects.toMatchObject({ status: 403 });
@@ -140,18 +157,22 @@ const entry = fileURLToPath(new URL("../../dist/bridge/hook-main.js", import.met
 const chromiumInstalled = (() => { try { return existsSync((load("@playwright/test") as { chromium: { executablePath(): string } }).chromium.executablePath()); } catch { return false; } })();
 describe.skipIf(!chromiumInstalled || !existsSync(entry))("with Chromium", () => {
   it("runs over its private channel, shows pictures, and writes no address outside its profile", async () => {
-    const server = createServer((_request, response) => { response.setHeader("Content-Type", "text/html"); response.end("<title>Own</title><h1>Own</h1>"); });
+    const server = createServer((_request, response) => { response.setHeader("Content-Type", "text/html"); response.end("<title>Own</title><h1>Own</h1><script>addEventListener('click', event => { location.hash = [innerWidth, innerHeight, devicePixelRatio, event.clientX, event.clientY].join() })</script>"); });
     await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/very-private`;
     const shim = fileURLToPath(new URL("./browser-shim/phren-playwright.cjs", import.meta.url));
     const browser = make({ config: () => browserConfigSchema.parse({}), audit: undefined, spawn: () => fork(entry, ["browser-host"], { stdio: ["ignore", "ignore", "inherit", "ipc"], execArgv: ["--require", shim],
-      env: { ...process.env, NODE_OPTIONS: "", PHREN_BRIDGE_HOME: root, PHREN_BROWSER_SOCKET: "ipc" } }) as unknown as HostChild });
+      env: { ...process.env, NODE_OPTIONS: "", PHREN_BRIDGE_HOME: root, PHREN_BROWSER_SOCKET: "ipc", PHREN_BROWSER_MAX_SIDE: "1600" } }) as unknown as HostChild });
     try {
-      await browser.start();
+      await browser.start({ width: 402, height: 700 });
       const phone = new Phone(); browser.stream(phone as never, new URLSearchParams("ack=0"));
       phone.tell({ type: "control", action: "take" }); phone.tell({ type: "nav", id: "a", action: "open", url });
       await vi.waitFor(() => expect(phone.messages).toContainEqual({ type: "result", id: "a", ok: true }), { timeout: 15_000 });
       await vi.waitFor(() => { expect(phone.messages.filter(message => message.type === "page").at(-1)).toMatchObject({ url, title: "Own", canGoBack: true }); expect(phone.frames).toBeGreaterThan(0); }, { timeout: 15_000 });
+      // Twice the points in the picture, and a tap still lands on the point it was made at.
+      await vi.waitFor(() => expect(phone.picture).toEqual([804, 1400]), { timeout: 5_000 });
+      phone.tell({ type: "input", event: "click", x: 0.5, y: 0.5 });
+      await vi.waitFor(() => expect(phone.messages.filter(message => message.type === "page").at(-1)?.url).toBe(`${url}#402,700,2,201,350`), { timeout: 5_000 });
     } finally { await browser.stop(); server.closeAllConnections(); server.close(); }
     expect(readdirSync(root)).toEqual(["browser"]);
     expect(readdirSync(path.join(root, "browser")).sort()).toEqual(["audit.jsonl", "owner-profile"]);

@@ -4,7 +4,7 @@ import path from "node:path";
 import type { BrowserContext } from "@playwright/test";
 import { BrowserActions } from "./browser-actions.js";
 import { bridgeRoot } from "./protocol.js";
-import { launchSchema, readBrowserConfig, type HostCommand, type HostEvent, type LaunchMessage } from "./browser-host-protocol.js";
+import { launchSchema, readBrowserConfig, type HostCommand, type HostEvent, type LaunchMessage, type Viewport } from "./browser-host-protocol.js";
 
 /** The parts of Playwright the host uses; kept structural so tests and the bundle need no Playwright types. */
 export interface PwPage { url(): string; title(): Promise<string>; isClosed(): boolean }
@@ -13,6 +13,8 @@ export interface PwContext {
   newPage(): Promise<PwPage>;
   close(): Promise<void>;
   on(event: "close", listener: () => void): void;
+  on(event: "page", listener: (page: PwPage) => void): void;
+  newCDPSession(page: PwPage): Promise<{ send(method: string, params: object): Promise<unknown> }>;
 }
 export interface PwChromium {
   launchPersistentContext(dir: string, options: Record<string, unknown>): Promise<PwContext>;
@@ -45,7 +47,7 @@ export async function launchContext(chromium: PwChromium, message: LaunchMessage
   mkdirSync(message.profileDir, { recursive: true, mode: 0o700 });
   const options: Record<string, unknown> = { headless: message.headless, viewport: null, acceptDownloads: message.acceptDownloads ?? true,
     // Playwright's automation flags would mark every page; a person's own profile should look like a person's browser.
-    ignoreDefaultArgs: ["--enable-automation"], args: ["--no-first-run", "--no-default-browser-check", ...(message.size ? [`--window-size=${message.size.width},${message.size.height}`] : [])] };
+    ignoreDefaultArgs: ["--enable-automation"], args: ["--no-first-run", "--no-default-browser-check", ...(message.viewport ? ["--force-device-scale-factor=2", `--window-size=${message.viewport.width},${message.viewport.height}`] : [])] };
   if (message.executablePath) return chromium.launchPersistentContext(message.profileDir, { ...options, executablePath: message.executablePath });
   if (message.channel && message.channel !== "chromium") return chromium.launchPersistentContext(message.profileDir, { ...options, channel: message.channel });
   try { return await chromium.launchPersistentContext(message.profileDir, message.channel ? { ...options, channel: message.channel } : options); }
@@ -54,6 +56,20 @@ export async function launchContext(chromium: PwChromium, message: LaunchMessage
     if (!/Executable doesn't exist|is not found at|browserType\.launchPersistentContext: .*not found/i.test(String((error as Error).message))) throw error;
     return chromium.launchPersistentContext(message.profileDir, { ...options, channel: "chrome" });
   }
+}
+
+/**
+ * Give every page this size. Playwright's own viewport would draw live pictures
+ * at single points; a scale of 0 keeps the browser's own, which launchContext
+ * doubles. The size lasts as long as the page's session, so that stays open.
+ */
+export async function sizePages(context: PwContext, viewport: Viewport): Promise<void> {
+  const size = async (page: PwPage) => {
+    const session = await context.newCDPSession(page);
+    await session.send("Emulation.setDeviceMetricsOverride", { ...viewport, deviceScaleFactor: 0, mobile: false });
+  };
+  context.on("page", page => { size(page).catch(() => { /* closed meanwhile */ }); });
+  await Promise.all(context.pages().map(size));
 }
 
 /** Where Playwright looks for an installed Chrome, the fallback of launchContext. */
@@ -115,6 +131,7 @@ export async function runBrowserHost(channel: Channel = process as unknown as Ch
           context = await launchContext(chromium, message);
           context.on("close", () => { if (!closing) { send({ type: "closed", reason: "The browser window was closed." }); void shutdown(0); } });
           if (!context.pages().length) await context.newPage();
+          if (message.viewport) await sizePages(context, message.viewport);
           send({ type: "ready", version, engine: "chromium" });
         } catch (error) {
           send({ type: "failed", error: error instanceof Error ? error.message.split("\n")[0].slice(0, 2000) : "Could not start the browser." });
