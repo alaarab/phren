@@ -44,6 +44,7 @@ const USAGE_ROUTE = `/v1/usage?${new URLSearchParams({ sources: SOURCES, goPlan:
 export interface AccountWindow {
   id: string;
   name: string;
+  asOf?: string;
   usedPercent?: number;
   leftPercent?: number;
   resetsAt?: string;
@@ -129,6 +130,7 @@ export function accountIdentity(usage: AccountUsage, computer: string): string {
 /** Percent used and left, with a passed reset reported as reset rather than as its old percent. */
 export function settleWindow(window: UsageWindow, now: number): AccountWindow {
   const out: AccountWindow = { id: window.id, name: window.name };
+  if (window.asOf) out.asOf = window.asOf;
   const resetAt = date(window.resetsAt);
   const reset = window.reset === true || Number.isFinite(resetAt) && resetAt <= now;
   const left = windowLeft(window, now);
@@ -259,7 +261,10 @@ export function mergeAccountUsage(reports: readonly ComputerUsage[], now = Date.
     const spend = mergedSpend(source, reporting);
     const withCredits = reporting.filter(item => item.usage.credits);
     const credits = withCredits.length ? withCredits.reduce(newer).usage.credits : undefined;
-    const updated = date(standing.usage.updatedAt);
+    // The oldest retained observation determines whether all the numbers are current.
+    const updated = windows.length
+      ? Math.min(...windows.map(w => date(w.asOf ?? standing.usage.updatedAt)))
+      : date(standing.usage.updatedAt);
     const leftPercent = roomLeft(windows);
     // An account's API credits are one balance, as capacityRoom counts them: a spent credit exhausts the
     // account only when every credit is spent.
@@ -297,7 +302,7 @@ export function mergeAccountUsage(reports: readonly ComputerUsage[], now = Date.
 
 /**
  * One account's windows across computers. Each window is taken from the
- * newest report that has it, so a computer that has only seen the 5-hour
+ * newest observation of it, so a computer that has only seen the 5-hour
  * window never hides the weekly one another computer reported. Between
  * equally new reports the one with a reset time wins. The newest report's
  * order leads; windows only older reports carry follow.
@@ -306,10 +311,15 @@ function mergedWindows(reports: Array<{ usage: AccountUsage }>): UsageWindow[] {
   const sorted = [...reports].sort((a, b) => (date(b.usage.updatedAt) || 0) - (date(a.usage.updatedAt) || 0));
   const chosen = new Map<string, { window: UsageWindow; at: number }>();
   for (const { usage } of sorted) {
-    const at = date(usage.updatedAt) || 0;
     for (const window of usage.windows) {
+      const asOf = window.asOf ?? usage.updatedAt;
+      const observed = date(asOf);
+      const at = Number.isFinite(observed) ? observed : -Infinity;
       const seen = chosen.get(window.id);
-      if (!seen || seen.at === at && !seen.window.resetsAt && window.resetsAt) chosen.set(window.id, { window, at });
+      if (!seen || at > seen.at || seen.at === at && !seen.window.resetsAt && window.resetsAt) {
+        const inherited = asOf && asOf !== sorted[0].usage.updatedAt;
+        chosen.set(window.id, { window: inherited ? { ...window, asOf } : window, at });
+      }
     }
   }
   return [...chosen.values()].map(item => item.window);

@@ -17,6 +17,7 @@ import {
   decodeFiniteNumber,
   rowToDocWithRowid,
   buildIndex,
+  resolveImports,
 } from "./index.js";
 import {
   filterTrustedFindingsDetailed,
@@ -849,9 +850,8 @@ function dropRetiredBullets(content: string): string {
 }
 
 /** Whether the file still says what the index says: a finding removed, reworded or retired since is not injected from an old index. */
-function stillInSource(line: string, bullets: Map<string, SourceBullet>, keepRetired: boolean): boolean {
-  const source = bullets.get(bulletKey(line));
-  return Boolean(source) && bulletKeyText(source!.line) === bulletKeyText(line) && (keepRetired || !isRetired(source!.line));
+function stillInSource(line: string, source: SourceBullet | undefined, keepRetired: boolean): boolean {
+  return !!source && bulletKeyText(source.line) === bulletKeyText(line) && (keepRetired || !isRetired(source.line));
 }
 
 /**
@@ -878,7 +878,7 @@ export function isInjectableDocType(type: string): boolean {
 
 export type TrustFilterQueueItem = { project: string; section: "Stale" | "Conflicts"; items: string[] };
 
-export type TrustFilterResult = { rows: DocRow[]; queueItems: TrustFilterQueueItem[]; auditEntries: string[] };
+export type TrustFilterResult = { rows: DocRow[]; queueItems: TrustFilterQueueItem[]; auditEntries: string[]; citationStates?: CitationStates };
 
 // A bullet's key in its source file and in the index alike: its fid, else the citation-state key text.
 const bulletKey = (line: string) => /<!--\s*fid:([a-z0-9]{8})/i.exec(line)?.[1] ?? bulletKeyText(line);
@@ -889,12 +889,13 @@ export type SourceBullet = { line: string; date?: string; citationLine?: string 
 const isTopicArchive = (file: string) => /(?:^|[\\/])reference[\\/]topics[\\/][^\\/]+\.md$/.test(file);
 const DATED_HEADING = /^## (?:Archived )?(\d{4}-\d{2}-\d{2})(?:\s|$)/;
 
-/** The bullets of a row's source file by key, or undefined when they cannot be checked: no readable file, or one that imports others. */
-export function readSourceBullets(sourceFile: string | undefined): Map<string, SourceBullet> | undefined {
+/** No source (undefined) is distinct from an unavailable store file (null).
+ * Expand imports before parsing so the source comments stripped by indexing still govern visibility. */
+export function readSourceBullets(sourceFile: string | undefined, phrenPath?: string): Map<string, SourceBullet> | null | undefined {
   if (!sourceFile) return undefined;
   let content: string;
-  try { content = fs.readFileSync(sourceFile, "utf8"); } catch { return undefined; }
-  if (/^@import\s/m.test(content)) return undefined;
+  try { content = fs.readFileSync(sourceFile, "utf8"); } catch { return phrenPath ? null : undefined; }
+  if (phrenPath && content.includes("@import")) content = resolveImports(content, phrenPath);
   const bullets = new Map<string, SourceBullet>();
   const source = content.split(/\r?\n/);
   let headingDate: string | undefined;
@@ -930,11 +931,16 @@ export function holdsFindings(row: Pick<DocRow, "type" | "path">): boolean {
  * Rows with only the findings `keep` accepts, each judged by its line in the source file. A row left without
  * any of its findings goes; rows that hold no findings pass unchanged.
  */
-export function filterFindings<T extends DocRow>(rows: T[], keep: (bullet: SourceBullet) => boolean): T[] {
+export function filterFindings<T extends DocRow>(rows: T[], keep: (bullet: SourceBullet) => boolean, phrenPath?: string): T[] {
   return rows.flatMap((row) => {
     if (!holdsFindings(row)) return [row];
-    const source = readSourceBullets(row.path);
-    const content = filterBullets(row.content, (line) => keep(source?.get(bulletKey(line)) ?? { line }));
+    const source = readSourceBullets(row.path, phrenPath);
+    if (source === null) return [];
+    const content = filterBullets(row.content, (line) => {
+      const bullet = source?.get(bulletKey(line));
+      if (phrenPath && source && !bullet) return false;
+      return keep(bullet ?? { line });
+    });
     if (content === row.content) return [row];
     return /^- /m.test(content) ? [{ ...row, content }] : [];
   });
@@ -965,7 +971,7 @@ export function applyTrustFilter(
   minConfidence: number,
   decay: Partial<RetentionPolicy["decay"]>,
   phrenPath?: string,
-  search: { explicit?: boolean; keepRetired?: boolean } = {},
+  search: { explicit?: boolean; keepRetired?: boolean; activeScope?: string } = {},
 ): TrustFilterResult {
   const queueItems: TrustFilterQueueItem[] = [];
   const auditEntries: string[] = [];
@@ -984,8 +990,15 @@ export function applyTrustFilter(
     .map((doc) => {
       if (!TRUST_FILTERED_TYPES.has(doc.type)) return doc;
       const archived = doc.type === "reference" && isTopicArchive(doc.path);
-      const bullets = readSourceBullets(doc.path);
-      const current = bullets ? filterBullets(doc.content, (line) => stillInSource(line, bullets, Boolean(search.keepRetired))) : doc.content;
+      const bullets = readSourceBullets(doc.path, phrenPath);
+      if (bullets === null) return { ...doc, content: "" };
+      const scope = holdsFindings(doc) ? search.activeScope : undefined;
+      const current = bullets || scope ? filterBullets(doc.content, (line) => {
+        const source = bullets?.get(bulletKey(line));
+        if (bullets && !stillInSource(line, source, Boolean(search.keepRetired))) return false;
+        return !scope || findingVisibleInScope(source?.line ?? line, scope);
+      }) : doc.content;
+      if (scope && current !== doc.content && !/^- /m.test(current)) return { ...doc, content: "" };
       const trust = filterTrustedFindingsDetailed(search.keepRetired ? current : dropRetiredBullets(current), {
         ttlDays,
         minConfidence,
@@ -1009,7 +1022,7 @@ export function applyTrustFilter(
       return !TRUST_FILTERED_TYPES.has(doc.type) || Boolean(doc.content.trim());
     });
 
-  return { rows: filtered, queueItems, auditEntries };
+  return { rows: filtered, queueItems, auditEntries, citationStates: recorded };
 }
 
 // ── Ranking ──────────────────────────────────────────────────────────────────
@@ -1262,7 +1275,11 @@ export interface SelectedSnippet {
 
 /** Mark snippet lines with stale citations (cited file missing or line content changed).
  * @internal Exported for tests. */
-export function markStaleCitations(snippet: string, opts: CitationFreshnessOptions = {}): string {
+export function markStaleCitations(
+  snippet: string,
+  opts: CitationFreshnessOptions = {},
+  recorded?: { file: string; states?: CitationStates },
+): string {
   const lines = snippet.split("\n");
   const result: string[] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -1272,7 +1289,14 @@ export function markStaleCitations(snippet: string, opts: CitationFreshnessOptio
     if (nextLine) {
       const citation = parseCitationComment(nextLine);
       if (citation && citation.file) {
-        line += citationFreshnessAnnotation(citation, cachedCitationFreshness(citation, opts));
+        const freshness = citationFreshnessAnnotation(citation, cachedCitationFreshness(citation, opts));
+        // The prompt already filtered broken citations. A missing sweep result is unverifiable.
+        if (recorded) {
+          const state = recorded.states?.[citationStateKey(recorded.file, line)]?.state;
+          result.push(line + (state === "drifted" ? " [citation stale]" : "") + freshness);
+          continue;
+        }
+        line += freshness;
         const resolvedFile = citation.repo
           ? path.resolve(citation.repo, citation.file)
           : (path.isAbsolute(citation.file) ? citation.file : null);
@@ -1393,6 +1417,7 @@ export function selectSnippets(
   rarity?: Map<string, number>,
   /** Bullet hashes injected recently in this session; those rows give their slot to the next. */
   recentlyInjected?: ReadonlySet<string>,
+  citationStates?: CitationStates,
 ): { selected: SelectedSnippet[]; usedTokens: number; suppressedRepeats: number } {
   const selected: SelectedSnippet[] = [];
   let usedTokens = 36;
@@ -1433,7 +1458,7 @@ export function selectSnippets(
         opts = root ? { phrenPath: root, projectRemote: getProjectRemote(root, doc.project, readProjectConfig(root, doc.project)) } : {};
         citationOptions.set(optionsKey, opts);
       }
-      annotated = markStaleCitations(source, opts);
+      annotated = markStaleCitations(source, opts, { file: doc.path, states: citationStates });
     }
     let snippet = compactSnippet(annotated, lineBudget, charBudget);
     if (!snippet.trim()) continue;

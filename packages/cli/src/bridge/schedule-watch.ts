@@ -47,7 +47,7 @@ interface StartupWatch {
   /** The prompt went to a session that was already idle, whose transcript
    * looked like this beforehand. Idle ends the run only once the pane was
    * seen busy or the transcript moved; otherwise it is the turn not started. */
-  continued?: { transcript?: { size: number; mtimeMs: number } };
+  continued?: { transcript?: { size: number; mtimeMs: number }; confirmed?: () => Promise<boolean> };
 }
 
 /** How long a continued session may sit idle without taking up the prompt. */
@@ -374,23 +374,33 @@ export async function watchHerdrRun(server: string, target: { workspaceId: strin
   let recordedBlock = false;
   let paneReads = 0;
   let turnStarted = !startup.continued;
+  let before = startup.continued?.transcript, confirmed = startup.continued?.confirmed;
+  const missed = { status: "failed" as const, reason: "The session this schedule continues never took up the prompt." };
   while (!signal.aborted) {
     await pause(1000);
     if (signal.aborted) break;
     try {
+      // Inspect the receipt first, so a confirmation arriving during a pane
+      // read cannot turn an earlier snapshot into this delivery's activity.
+      if (confirmed && await confirmed()) confirmed = undefined;
       const pane = findPane({ panes: await listPanes(server) }, { workspace: target.workspaceId, tab: target.tabId, pane: target.paneId });
       if (!pane) return { status: "failed", reason: "The Herdr pane closed before the scheduled prompt finished." };
       const status = String(pane.agent_status);
+      // Until this particular hand-off lands, activity belongs to another turn.
+      if (confirmed) {
+        if (now() - startup.startedAt > CONTINUED_TURN_START_MS) return missed;
+        before = await transcriptStamp(startup.source, sessionId) ?? before;
+        continue;
+      }
       // Herdr reports a finished turn as idle, or as done until someone looks
       // at the pane. Either one is the agent stopping on its own.
       if (status === "idle" || status === "done") {
         if (!sessionId) sessionId = await resolveSession(server, pane);
         if (!turnStarted) {
           const moved = await transcriptStamp(startup.source, sessionId);
-          const before = startup.continued?.transcript;
           turnStarted = !!moved && (!before || moved.size !== before.size || moved.mtimeMs !== before.mtimeMs);
           if (!turnStarted) {
-            if (now() - startup.startedAt > CONTINUED_TURN_START_MS) return { status: "failed", reason: "The session this schedule continues never took up the prompt." };
+            if (now() - startup.startedAt > CONTINUED_TURN_START_MS) return missed;
             continue;
           }
         }

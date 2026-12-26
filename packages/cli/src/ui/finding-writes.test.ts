@@ -53,6 +53,50 @@ describe("web graph finding writes", () => {
   }
   const fields = (n: GraphNode) => ({ store: n.store ?? "", fid: n.stableId ?? "", score_key: n.scoreKey ?? "" });
 
+  it("rejects a second edit of the same version and keeps the first edit", async () => {
+    const target = await node((n) => n.store === "primary" && n.fullLabel === SAME);
+    const edit = { ...fields(target), old_text: SAME, version: target.version! };
+    expect((await send("PUT", { ...edit, new_text: "First replacement" })).ok).toBe(true);
+    expect(await send("PUT", { ...edit, new_text: "Second replacement" })).toMatchObject({
+      ok: false, error: expect.stringMatching(/changed/i),
+    });
+    expect(read(primary)).toContain("First replacement");
+    expect(read(primary)).not.toContain("Second replacement");
+    expect(read(team)).toContain(SAME);
+  });
+
+  it("detects a changed record even when the displayed text is unchanged", async () => {
+    const target = await node((n) => n.store === "primary" && n.fullLabel === SAME);
+    const changed = read(primary).replace("<!-- fid:cccc3333 -->", "<!-- fid:cccc3333 --> <!-- scope:local -->");
+    fs.writeFileSync(path.join(primary, "app", "FINDINGS.md"), changed);
+    const result = await send("PUT", { ...fields(target), old_text: SAME, version: target.version!, new_text: "Stale edit" });
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/changed/i) });
+    expect(read(primary)).toBe(changed);
+  });
+
+  it("also checks the original text for clients without a version", async () => {
+    const result = await send("PUT", {
+      store: "primary", fid: "cccc3333", old_text: SAME.toUpperCase(), new_text: "Stale edit",
+    });
+    expect(result.ok).toBe(false);
+    expect(read(primary)).toContain(SAME);
+  });
+
+  it("only edits the queue when a longer finding remains", async () => {
+    const line = "- [2026-12-01] Use WAL for writes";
+    const queue = path.join(primary, "app", "review.md");
+    fs.writeFileSync(queue, `## Review\n\n${line}\n`);
+    const live = "- Use WAL for writes on replicas <!-- fid:dddd4444 -->\n";
+    fs.writeFileSync(path.join(primary, "app", "FINDINGS.md"), live);
+    const response = await fetch(`${base}/api/edit`, {
+      method: "POST", signal: AbortSignal.timeout(5000),
+      body: new URLSearchParams({ project: "app", line, new_text: "Updated queue entry" }),
+    });
+    expect(await response.json()).toMatchObject({ ok: true, message: expect.stringMatching(/finding not found/i) });
+    expect(fs.readFileSync(queue, "utf8")).toContain("Updated queue entry");
+    expect(read(primary)).toBe(live);
+  });
+
   it("deletes the team store's finding, not the same one in the primary store, and restores it exactly", async () => {
     const before = [read(primary), read(team)];
     const target = await node((n) => n.store === "work" && n.fullLabel === SAME);

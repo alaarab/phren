@@ -171,7 +171,19 @@ function harnesses(accounts: unknown, now: number): HarnessUsage[] {
       ? "No OpenRouter key is configured on this computer." : NOT_REPORTED });
 }
 
-const fresher = (a: HarnessUsage, b: HarnessUsage) => Date.parse(b.updatedAt ?? "") > Date.parse(a.updatedAt ?? "") ? b : a;
+function observedAt(report: HarnessUsage): number {
+  const reported = Date.parse(report.updatedAt ?? "");
+  if (!report.windows.length) return Number.isFinite(reported) ? reported : -Infinity;
+  return report.windows.reduce((latest, window) => {
+    const at = window.asOf ? Date.parse(window.asOf) : reported;
+    return Number.isFinite(at) ? Math.max(latest, at) : latest;
+  }, -Infinity);
+}
+
+function fresher(a: HarnessUsage, b: HarnessUsage): HarnessUsage {
+  const first = observedAt(a), second = observedAt(b);
+  return second > first || second === first && b.windows.length > a.windows.length ? b : a;
+}
 
 /**
  * Account limits are the same account seen from each computer, so the

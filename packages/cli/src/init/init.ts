@@ -1,4 +1,6 @@
+import { readInitManifest, trackInitFiles } from "./store-ownership.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
+import { EXCLUDE_STORE_LOCKS } from "../sync/git-state.js";
 import { migrateInstalledModules, } from "../modules/runtime.js";
 import { initializeModules } from "../modules/config.js";
 import { skillEnabled } from "../modules/provision.js";
@@ -13,11 +15,11 @@ import * as path from "path";
 import { execFileSync } from "child_process";
 import { getMachineName, persistMachineName } from "../machine-identity.js";
 import {
-  atomicWriteText,
   debugLog,
   expandHomePath,
   homePath,
   projectSlugFromPath,
+  readRootManifest,
   writeRootManifest,
   type InstallMode,
 } from "../shared.js";
@@ -111,6 +113,7 @@ import {
   applyTemplate,
   ensureProjectScaffold,
   ensureLocalGitRepo,
+  managesStoreGit,
   bootstrapFromExisting,
   updateMachinesYaml,
   detectProjectDir,
@@ -239,15 +242,15 @@ export interface InitOptions {
 
 function hasGitRemote(phrenPath: string): boolean {
   try {
-    return execFileSync("git", ["-C", phrenPath, "remote"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: nonInteractiveGitEnv() }).trim() !== "";
+    return execFileSync("git", ["-C", phrenPath, "remote"], { timeout: 10_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: nonInteractiveGitEnv() }).trim() !== "";
   } catch { return false; }
 }
 
 /** Commit the new store and publish it as a private repo with gh. Returns whether it is now synced. */
 async function createGithubStore(phrenPath: string, username: string, repo: string): Promise<boolean> {
-  const git = (args: string[]) => execFileSync("git", ["-C", phrenPath, ...args], { stdio: ["ignore", "pipe", "pipe"], env: nonInteractiveGitEnv() });
+  const git = (args: string[]) => execFileSync("git", ["-C", phrenPath, ...args], { timeout: 30_000, stdio: ["ignore", "pipe", "pipe"], env: nonInteractiveGitEnv() });
   try {
-    git(["add", "-A"]);
+    git(["add", "-A", "--", ".", EXCLUDE_STORE_LOCKS]);
     try { git(["commit", "-q", "-m", "Initial phren setup"]); } catch { /* nothing new to commit */ }
     log(`\nCreating private repo ${username}/${repo} and pushing your memory…`);
     execFileSync("gh", ["repo", "create", `${username}/${repo}`, "--private", `--source=${phrenPath}`, "--remote=origin", "--push"],
@@ -275,6 +278,7 @@ export function getPendingBootstrapTarget(phrenPath: string, _opts: InitOptions)
 }
 
 function hasInstallMarkers(phrenPath: string): boolean {
+  if (readRootManifest(phrenPath)) return true;
   // Require at least two markers to consider this a real install.
   // A partial clone or failed init may create one directory but not finish.
   if (!fs.existsSync(phrenPath)) return false;
@@ -308,6 +312,7 @@ export async function runInit(opts: InitOptions = {}) {
   const cliOwnershipExplicit = opts.projectOwnershipDefault !== undefined;
 
   if (!dryRun) {
+    readInitManifest(phrenPath);
     assertNoGlobalWiringConflict(phrenPath, Boolean(opts.force));
   }
 
@@ -403,7 +408,7 @@ export async function runInit(opts: InitOptions = {}) {
 
   // If the walkthrough provided a clone URL, clone it and treat as existing install
   if (opts._walkthroughCloneUrl) {
-    log(`\nCloning existing phren from ${opts._walkthroughCloneUrl}...`);
+    log("\nCloning existing phren...");
     try {
       execFileSync("git", ["clone", opts._walkthroughCloneUrl, phrenPath], {
         env: nonInteractiveGitEnv(),
@@ -413,8 +418,9 @@ export async function runInit(opts: InitOptions = {}) {
       log(`  Cloned to ${phrenPath}`);
       // Re-check: the cloned repo should now be treated as an existing install
       hasExistingInstall = true;
-    } catch (e: unknown) {
-      log(`  Clone failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      // Git errors can echo both the credential-bearing command and URL.
+      log("  Clone failed. Check the repository URL and access.");
       log("");
       log("  ┌──────────────────────────────────────────────────────────────────┐");
       log("  │  WARNING: Sync is NOT configured. Your phren data is local-only. │");
@@ -568,26 +574,48 @@ export async function runInit(opts: InitOptions = {}) {
     }
   }
 
+  const manifest = readInitManifest(phrenPath);
+  if (manifest?.installMode === "project-local") {
+    throw new Error("Use phren init --mode project-local in this workspace.");
+  }
+  const emptyStore = !fs.existsSync(phrenPath) || fs.readdirSync(phrenPath).every(name => name === ".git");
+  const recordInitFiles = trackInitFiles(phrenPath, emptyStore);
+  const hadMachines = fs.lstatSync(path.join(phrenPath, "machines.yaml"), { throwIfNoEntry: false });
   if (hasExistingInstall) migrateInstalledModules(phrenPath);
   else {
     initializeModules(phrenPath);
     log("Memory only. Enable what you need with phren modules enable <name>.");
   }
 
+  const localGitRepo = manifest?.syncMode === "workspace-git" || (!manifest && !emptyStore && !managesStoreGit(phrenPath))
+    ? { ok: true, fileOnly: true, detail: "Existing content. Saving files only." }
+    : ensureLocalGitRepo(phrenPath, emptyStore && !manifest);
+  if (!manifest) {
+    writeRootManifest(phrenPath, {
+      version: 1,
+      installMode: "shared",
+      syncMode: localGitRepo.fileOnly ? "workspace-git" : "managed-git",
+    });
+  }
+
   if (hasExistingInstall) {
-      writeRootManifest(phrenPath, {
-        version: 1,
-        installMode: "shared",
-        syncMode: "managed-git",
-      });
+      const machines = path.join(phrenPath, "machines.yaml");
+      const profile = path.join(phrenPath, "profiles", "default.yaml");
+      if (!fs.lstatSync(profile, { throwIfNoEntry: false })) {
+        fs.mkdirSync(path.dirname(profile), { recursive: true });
+        fs.writeFileSync(profile, "name: default\nprojects:\n  - global\n", { flag: "wx" });
+      }
+      if (!hadMachines) {
+        fs.writeFileSync(machines, "", { flag: "wx" });
+        updateMachinesYaml(phrenPath, opts.machine || getMachineName(), "default");
+      }
       ensureGovernanceFiles(phrenPath);
       // Persist the preset before repair so the every-session self-heal and any
       // caps resolution see the intended value.
       setManagementPresetPreference(phrenPath, managementPreset);
       const repaired = repairPreexistingInstall(phrenPath, { caps: managementCaps, preset: managementPreset });
-      ensureStoreGitignore(phrenPath);
+      ensureStoreGitignore(phrenPath, { managedOnly: true });
       applyOnboardingPreferences(phrenPath, opts);
-      const existingGitRepo = ensureLocalGitRepo(phrenPath);
       log(`\nphren already exists at ${phrenPath}`);
       log(`Updating configuration...\n`);
       log(`  Management preset: ${managementPreset} — ${presetSummaryLines(managementPreset)}`);
@@ -595,7 +623,7 @@ export async function runInit(opts: InitOptions = {}) {
       log(`  Hooks mode: ${hooksLabel}`);
       log(`  Clanker mode: ${clanker ? "on" : "off"} (phren config clanker on|off)`);
       log(`  Default project ownership: ${ownershipDefault}`);
-      log(`  Git repo: ${existingGitRepo.detail}`);
+      log(`  Git repo: ${localGitRepo.detail}`);
 
       // Always reconfigure MCP and hooks (picks up new features on upgrade)
       configureMcpTargets(phrenPath, { mcpEnabled, hooksEnabled, caps: managementCaps }, "Updated");
@@ -610,10 +638,9 @@ export async function runInit(opts: InitOptions = {}) {
       }
       if (opts.applyStarterUpdate) {
         const updated = applyStarterTemplateUpdates(phrenPath);
-        if (updated.length) {
-          log(`  Applied starter template updates (${updated.length} file${updated.length === 1 ? "" : "s"}).`);
-        } else {
-          log(`  No starter template updates were applied (starter files not found).`);
+        if (!updated.length) log("  No starter changes.");
+        for (const file of updated) {
+          log(file.endsWith(".new") ? `  Review starter update: ${file}` : `  Added starter file: ${file}`);
         }
       }
       writeInstallPreferences(phrenPath, { mcpEnabled, hooksEnabled, skillsScope, installedVersion: VERSION, syncIntent, clanker });
@@ -655,6 +682,7 @@ export async function runInit(opts: InitOptions = {}) {
         printSelfWiringSnippet(phrenPath, managementPreset);
       }
 
+      recordInitFiles();
       log(`\n\x1b[95m◆\x1b[0m phren updated successfully`);
       log(`\nNext steps:`);
       log(`  1. Start a new Claude session in your project directory — phren injects context automatically`);
@@ -691,6 +719,12 @@ export async function runInit(opts: InitOptions = {}) {
   const firstProjectName = walkthroughProject || "my-first-project";
   const firstProjectDomain: InitProjectDomain = opts._walkthroughDomain ?? "software";
 
+  // A pre-manifest store can have just the legacy instructions.
+  if (fs.existsSync(path.join(phrenPath, "global", "CLAUDE.md"))) {
+    const { migrateLegacyAgentInstructions } = await import("../agent-instructions.js");
+    migrateLegacyAgentInstructions(path.join(phrenPath, "global"));
+  }
+
   // Copy bundled starter to ~/.phren.
   //
   // Note: packages/cli/starter/ no longer ships my-api/my-frontend/
@@ -705,10 +739,13 @@ export async function runInit(opts: InitOptions = {}) {
       if (path.basename(src) === "skills" && !skillEnabled(phrenPath, entry.name)) continue;
       const srcPath = path.join(src, entry.name);
       const destPath = path.join(dest, entry.name);
-      if (entry.isDirectory()) {
+      const existing = fs.lstatSync(destPath, { throwIfNoEntry: false });
+      if (entry.isDirectory() && (!existing || existing.isDirectory())) {
         copyDir(srcPath, destPath);
+      } else if (existing) {
+        log(`  Kept existing starter file: ${destPath}`);
       } else {
-        fs.copyFileSync(srcPath, destPath);
+        fs.copyFileSync(srcPath, destPath, fs.constants.COPYFILE_EXCL);
       }
     }
   }
@@ -716,12 +753,7 @@ export async function runInit(opts: InitOptions = {}) {
   if (fs.existsSync(STARTER_DIR)) {
     copyDir(STARTER_DIR, phrenPath);
     // The packaged starter has no .gitignore (npm drops them), so write it from code.
-    ensureStoreGitignore(phrenPath);
-    writeRootManifest(phrenPath, {
-      version: 1,
-      installMode: "shared",
-      syncMode: "managed-git",
-    });
+    ensureStoreGitignore(phrenPath, { managedOnly: true });
     if (useTemplateProject) {
       const targetProject = walkthroughProject || firstProjectName;
       const projectDir = path.join(phrenPath, targetProject);
@@ -745,14 +777,13 @@ export async function runInit(opts: InitOptions = {}) {
     log(`  Created phren v${VERSION} \u2192 ${phrenPath}`);
   } else {
     log(`  Starter not found in package, creating minimal structure...`);
-    writeRootManifest(phrenPath, {
-      version: 1,
-      installMode: "shared",
-      syncMode: "managed-git",
-    });
     fs.mkdirSync(path.join(phrenPath, "global", "skills"), { recursive: true });
     fs.mkdirSync(path.join(phrenPath, "profiles"), { recursive: true });
-    atomicWriteText(
+    const seed = (file: string, content: string) => {
+      if (fs.lstatSync(file, { throwIfNoEntry: false })) log(`  Kept existing starter file: ${file}`);
+      else fs.writeFileSync(file, content, { flag: "wx" });
+    };
+    seed(
       path.join(phrenPath, "global", "AGENTS.md"),
       `# Global Context\n\nThis file is loaded in every project.\n\n## General preferences\n\n<!-- Your coding style, preferred tools, things Claude should always know -->\n`
     );
@@ -767,7 +798,7 @@ export async function runInit(opts: InitOptions = {}) {
     const profileProjects = useTemplateProject
       ? `  - global\n  - ${firstProjectName}`
       : `  - global`;
-    atomicWriteText(
+    seed(
       path.join(phrenPath, "profiles", `${profileName}.yaml`),
       `name: ${profileName}\ndescription: Default profile\nprojects:\n${profileProjects}\n`
     );
@@ -776,7 +807,7 @@ export async function runInit(opts: InitOptions = {}) {
   // Persist the local machine alias and map it to the selected profile.
   const effectiveMachine = opts.machine?.trim() || getMachineName();
   persistMachineName(effectiveMachine);
-  updateMachinesYaml(phrenPath, effectiveMachine, opts.profile || "default");
+  if (!hadMachines) updateMachinesYaml(phrenPath, effectiveMachine, opts.profile || "default");
 
   // If CWD is a project dir, bootstrap it now when onboarding or defaults allow it.
   if (cwdProjectPath && shouldBootstrapCurrentProject) {
@@ -796,10 +827,9 @@ export async function runInit(opts: InitOptions = {}) {
   ensureGovernanceFiles(phrenPath);
   setManagementPresetPreference(phrenPath, managementPreset);
   const repaired = repairPreexistingInstall(phrenPath, { caps: managementCaps, preset: managementPreset });
-  ensureStoreGitignore(phrenPath);
+  ensureStoreGitignore(phrenPath, { managedOnly: true });
   applyOnboardingPreferences(phrenPath, opts);
-  const localGitRepo = ensureLocalGitRepo(phrenPath);
-  log(`  Updated machines.yaml with machine "${effectiveMachine}"`);
+  if (!hadMachines) log(`  Updated machines.yaml with machine "${effectiveMachine}"`);
   log(`  Management preset: ${managementPreset} — ${presetSummaryLines(managementPreset)}`);
   log(`  MCP mode: ${mcpLabel}`);
   log(`  Hooks mode: ${hooksLabel}`);
@@ -878,8 +908,9 @@ export async function runInit(opts: InitOptions = {}) {
   log(`\n\x1b[95m◆\x1b[0m phren initialized`);
 
   const gh = opts._walkthroughGithub;
-  let synced = hasGitRemote(phrenPath);
-  if (!synced && gh?.create && gh.username) synced = await createGithubStore(phrenPath, gh.username, gh.repo);
+  const canSync = localGitRepo.ok && !localGitRepo.fileOnly && managesStoreGit(phrenPath);
+  let synced = canSync && hasGitRemote(phrenPath);
+  if (canSync && !synced && gh?.create && gh.username) synced = await createGithubStore(phrenPath, gh.username, gh.repo);
   let paired = false;
   if (opts._walkthroughPair) {
     const { enableHookForPhone } = await import("../modules/config.js");
@@ -897,11 +928,12 @@ export async function runInit(opts: InitOptions = {}) {
     ? `     Or use phren's own coding agent: phren agent -i`
     : `     phren's own coding agent is optional: npm install -g @phren/agent, then phren agent -i`);
   if (!paired) log(`  ${step++}. Connect your phone any time: phren pair`);
-  if (!synced) {
+  if (canSync && !synced) {
     const repo = gh ? `${gh.username ? `${gh.username}/` : ""}${gh.repo}` : "my-phren";
     log(`  ${step++}. Sync across computers: cd ${phrenPath} && gh repo create ${repo} --private --source=. --push`);
   }
   if (!mcpEnabled) log(`  ${step++}. Turn MCP on: phren mcp-mode on`);
+  recordInitFiles();
   log(`  Settings: phren config · Health check: phren doctor`);
 
   log(``);

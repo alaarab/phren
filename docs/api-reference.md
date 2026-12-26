@@ -982,13 +982,15 @@ as, once the Hook has found it:
 - a Codex rollout writes each turn twice, as a user item and then a
   `user_message` event the stream doesn't show, so `line` is the user item's.
 
-A phone matches its pending send to that row rather than to the row's text.
+A phone matches its pending send to that row. The Hook counts from the nearest
+available transcript checkpoint. Without cached checkpoints, the first lookup
+may read the whole transcript. The Hook checks the row again after a restart
+or a transcript change.
 `landed` is absent:
 
 - until the row is found (a message its hook settled waits up to 30 seconds
   for its row);
-- when its line can't be counted: the transcript was made again and the row no
-  longer starts where it was claimed, or a Claude row is over 2 MiB;
+- while the Hook verifies the row or if the claimed row has changed or moved;
 - for a message settled inside a joined prompt, which has no row of its own;
 - for a Claude message without a native prompt ID whose hook settled it just
   before a Hook restart;
@@ -2677,6 +2679,11 @@ phone's Tailscale tunnel out.
   one page per 500 ms poll. Each page's `totalLines` is the line after its
   last row, not the file's length, so a phone that reconnects after
   `totalLines - 1` gets the rest.
+- Every page may carry `revision`, a marker of the file it was read from. Send
+  it back as `revision=` beside `afterLine`: when the transcript was replaced
+  meanwhile, the answer is a full `backlog` with `reset: true` instead of rows
+  of another history. Clients that send none get the same `reset` whenever
+  the Hook cannot prove that their position is still valid.
 - A larger delta, or one of more than 200 entries, is answered with its
   newest page as `type: "backlog"` with `reset: true`. Its `startLine` is the
   cursor for the older pages.

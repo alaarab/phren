@@ -171,7 +171,7 @@ export function transcriptStreams(ctx: StreamContext) {
             const resumingClaude = first && conversation.source === "claude" && resumeAfterLine !== undefined;
             let page = resumeAfterLine === undefined
               ? await reader.read(undefined, abort.signal)
-              : await reader.readAfter(resumeAfterLine, abort.signal);
+              : await reader.readAfter(resumeAfterLine, abort.signal, url.searchParams.get("revision"));
             resumeAfterLine = undefined;
             const ambiguous = reader.ambiguousPromptIds;
             if (!page.reset && ambiguous.size && (resumingClaude || [...sentPromptIds].some(id => ambiguous.has(id)))) {

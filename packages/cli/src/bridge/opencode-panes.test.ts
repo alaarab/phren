@@ -339,6 +339,27 @@ describe("asks", () => {
     expect(hooks.servedQuestion(target)).toBeUndefined();
   });
 
+  it.each(["1", "Escape"])("refuses stale %s before the next served form has a status frame", async key => {
+    registerPaneServer(paneServersDir(), entry());
+    const hooks = new AgentHooks();
+    const available = { assertAvailable() {} };
+    const ctx = { agentHooks: hooks, modelSwitcher: available, settingsSwitcher: available, permissionModeSwitcher: available, sideQuestions: available } as never;
+    const show = (id: string) => hooks.servedAsks(entry(), server.client, asks({ questions: [{ ...question, id }] }));
+    const send = (promptId: string | undefined) => paneRoute(ctx, new URL("http://phren.local/v1/keys"), { target, keys: [key], promptId }, {} as never);
+    try {
+      await show("frm_first");
+      const first = hooks.promptId(target, { prompt: hooks.servedQuestion(target) });
+      expect(first).toBeDefined();
+      await show("frm_next");
+      await expect(send(first)).rejects.toMatchObject({ status: 409, details: { code: "prompt-changed" } });
+      expect(server.state.answers).toEqual([]);
+      expect(server.state.rejected).toEqual([]);
+      const current = hooks.promptId(target, { prompt: hooks.servedQuestion(target) });
+      expect(await send(current)).toEqual({ ok: true });
+      expect(key === "1" ? server.state.answers[0][0] : server.state.rejected[0]).toBe("frm_next");
+    } finally { hooks.close(); }
+  });
+
   it("maps Esc and digits to the API: decline a question, abort a working turn, pick an answer", async () => {
     registerPaneServer(paneServersDir(), entry());
     const hooks = new AgentHooks();

@@ -7,9 +7,127 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- On Windows, an Inbox command with quotes in it runs instead of failing at once.
+- A hand-off is no longer reported as failed when its text is in the conversation: two messages that went out as one line, or the same message sent twice, are found there. When Phren only could not check, it says "uncertain", and only after three minutes, as a compacting agent takes messages late.
+- Moving a session to another agent waits for the pane's shell to be ready, so a slow shell profile no longer makes the move fail.
+- Moving a session never starts or closes anything in a pane that got a new terminal or a running program meanwhile.
+- Cancelling a move while its hand-off is being written stops it for good; the move could go on and start the new agent.
+- A dispatched worker without a known conversation yet is matched only by its own launch, so another agent opened in the same pane is no longer reported as that worker.
+- A dispatch interrupted by a Hook restart is followed again, and so is a worker whose pane was missing during the restart, without reporting old work twice.
+- An agent started in tmux always starts in the folder it was given. When tmux was still opening the pane, it could start in the folder the tmux server runs in.
+- A fleet job sent to another computer starts. It used to stop before the launch and vanish from the dispatch list.
+- Two launches at the same moment with the same label each get their own pane.
+- A schedule that continues an old session only closes older panes it can prove are its own and finished.
+- A schedule that runs once stays done after its history is trimmed, and runs again when you give it a new time.
+- Cron days work as in cron itself: with a step such as `*/2` for the day of the month or the week, both day fields must match.
+- A stuck lock beside Claude's settings no longer blocks a launch without end.
+- A tap or a key for a simulator reaches the one you chose. With "iPhone 17" and "iPhone 17 Pro" open, the first window that matched got it.
+- Turning off code search for a project really removes its index, also while it is being built.
+- What changed today no longer counts yesterday's edits of a conversation that goes on, and a Git failure is shown as one instead of as "nothing changed".
+- Asking for fresh data from another computer is no longer answered by a request that was already on its way.
+- Playing back a long browser recording reads its index once, not for every frame.
+- `phren agent`: `/rewind` stops when it could not save the current state first, and keeps what you had staged. It went on and could delete files.
+- `phren agent`: a worker's own folder and branch are removed only when everything in them is saved and merged. A failed check counted as "nothing to lose". When the folder cannot be made, the worker does not start; it used to work in your checkout.
+- `phren agent`: a patch that cannot be written completely changes nothing, files that are not UTF-8 are refused instead of damaged, and an edit of an empty line no longer hangs.
+- `phren agent`: stopping a background task also stops the programs it started, and says so when it cannot be sure.
+- `phren agent`: after `/fork` the model reads the new conversation. It went on reading the old one.
+- `phren agent`: a conversation stays readable after a failed write, also one that already has a gap, and `--resume` skips empty ones.
+- `phren agent`: a broken connection to Codex no longer runs the edits of the attempt it gave up, and a ping from an MCP server is not taken for a tool's answer.
+- `phren agent`: resuming with `--input-format stream-json` waits for your first message.
+- **`phren` shell editor** no longer overwrites a file that changed on disk while you were editing. Your draft stays open.
+- **New skills in the shell** are created in the store the project belongs to and linked at once.
+- **Dispatched workers**: receipts and briefs written by older versions are read again, a renamed computer keeps its workers, and unread returns that do not fit one answer stay unread for the next.
+- **A worker's closing question** is found in replies of any length, so a worker that asks is not reported as done.
+- **`phren dispatch wait`** keeps its time limit while a computer answers slowly, and no longer reports an earlier turn's result while the worker is on a newer one.
+- **Links you made between findings** survive a search in a profile that hides one side.
+- **Feedback on injected findings** is not lost when two sessions save at once or the score file cannot be read.
+- **Search and recall** no longer show a finding after its store is switched off, or skip its visibility when a file imports others. A file that changes during indexing cannot leave a half-built index.
+- **A prompt never waits** for another process to finish its bookkeeping.
+- **Read-only shared stores** are no longer committed to when a session starts.
+- **Projects at another path on this computer** are linked and repaired there, not at the path another computer recorded.
+- **Text piped into an agent** reaches the agent. The start hook could swallow it.
+- **Recall at prompt time** answers sooner: checks of cited files come from the last sweep, embeddings have one time limit, and only what was really shown counts as shown.
+- **Code index**: untracked files no longer cost a Git call each.
+- **Web UI sync** commits only store files, leaves other staged work alone, tells you when a push failed and sends the waiting commit on the next try.
+- **Web UI editing**: a slow answer can no longer save a skill, hook or topic over another one you opened meanwhile. A finding that changed in the meantime is not overwritten; your draft stays.
+- **Web UI graph**: actions on several findings apply to the store you filtered by, and to the ones you picked, also after a refresh. All projects are shown.
+- **Web UI notes** you are typing survive a live refresh, and the page no longer keeps the processor busy.
+- **Shared stores**: finishing an interrupted merge no longer publishes files you had staged outside the team folders, and a side that cannot be read is no longer taken for deleted.
+- **Findings** that mention "consolidated:" keep their id and source when older ones are archived. New findings land outside archived blocks, and replacing one marks exactly the finding you meant.
+- **Two processes** can no longer hold the same store lock after one of them crashed.
+- **Moving `stores.yaml`** to its newer form waits until the whole file can be read.
+- **Windows**: hook settings saved with a byte order mark are kept instead of replaced, launchers return after a `.cmd` program and are removed on uninstall, the MCP server starts without a shell, and `phren heavy` and `phren fanout` start programs with spaces and quotes in their arguments.
+- **A store used from Windows and WSL at once** no longer takes the other side's lock for a dead one.
+- **Files with Windows line endings** can be saved from the phone and desktop app without a false "changed on this computer", and notes merge without doubling.
+- **Renaming a project with an invalid name** puts it back when the second step fails.
+- Uninstall removes only what Phren wrote and names every file it leaves. Git settings, ignore rules, hooks and MCP entries of your own stay as they are.
+- Phren commits and pushes only in its own store, never in an application checkout that merely holds one.
+- **`phren uninstall`** removes a store only when it can prove the folder is one. A home folder, or any folder that merely contained a similar name, could be deleted whole.
+- **`phren init` keeps your files.** An existing starter file, launcher, linked file or hook that Phren did not write stays as it is. Before, a personal launcher or a hook mentioning "phren" could be replaced or removed.
+- **Codex settings** outside Phren's own table keep every byte, also with multi-line values.
+- **A store inside another Git repository** is saved as files only. Phren could commit and push the surrounding repository.
+- Only one install, update, rollback or uninstall of the Hook runs at a time. If an update fails, every step of going back is tried, and a copy that could not be put back is kept and named.
+- Uninstall says so when the Hook could not be stopped, instead of reporting success.
+- Turning hooks off also removes Phren's callbacks from Copilot and Cursor, and leaves other commands there alone.
+- **A failed Hook update or rollback** puts the working version back completely, with its service file, launchers and store, starts it and checks that it answers. Before, the computer could be left without a Hook.
+- **Presets without launchers** (`assisted`, `manual`) no longer point agents at a launcher that is removed, or at a temporary npx folder.
+- Usage snapshots and the cost list of a Claude account no longer share a file name, so an account named `cost` cannot overwrite the other. Existing files are taken over.
+- After a new sign-in, the usage of the previous login is not shown for the new one.
+- An account's usage shows the newest reading of each window with its age, and a credit counts as used up only when no money is left.
+- A model is checked against the list of the Claude account that runs in the pane.
+- A scheduled prompt for a session that is already open counts as run only once that session took it, also after a restart. Turning a schedule off while an event is being handled keeps it from running.
+- Saving a file in the editor reports a conflict when another program replaced the file at the same moment, instead of overwriting it with the next save.
+- A store file sent with damaged content is refused and the old file stays.
+- A scheduled run that is reported as failed is also taken out of the queue, so it cannot start hours later, and a worker that did start is followed even if its status could not be written.
+- An event waits for a retry when schedules cannot be read at that moment. A project with a broken schedule file no longer matters for the others.
+- Reading many store files either gives all of them or an error, never a part.
+- A message waiting for a tmux pane checks once more, right before it is typed, that the same conversation is still there.
+- Keys pressed for an OpenCode question that has been replaced meanwhile are refused instead of answering the new one.
+- A message from the phone reaches the agent it was written for. Two Codex or OpenCode sessions started close together, or with the same title in two projects, could be mixed up, and two messages sent at the same moment to tmux panes could be swapped. When Phren cannot tell, it asks you to try again.
+- Permission requests and questions of OpenCode 2 can be answered from the phone again.
+- OpenCode conversations of more than 20,000 messages are shown completely, and opening one shows the newest part at once.
+- A reconnecting phone or desktop gets each message once and in order, also after a conversation was rewritten or the Hook restarted.
+- Very long Codex conversations open without loading everything into memory, continue where they stopped after a Hook restart, and no longer show parts twice.
+- When an agent rewrites its transcript while the phone is away, the phone gets the new history instead of a mix of old and new. Transcript pages carry an optional `revision` for this; a client can send it back when it reconnects.
+- An idle conversation costs the Hook almost nothing to watch, and subagents in very long transcripts are found without reading them again.
+- An answer from the inbox that arrived late after all can not be sent a second time. An answer or approval that could not be sent keeps its row, so it can be tried again.
+- An inbox command that starts something in the background succeeds and says that it is still running.
+- An inbox entry and its buttons are written together, also when the Hook stops halfway. Entries added by hand are never dropped to make room.
+- An answer from the inbox stays open until the agent has it. If it does not arrive, the entry says so and can be answered again, and a second tap never sends it twice.
+- A command started from the inbox that runs past its time limit is ended with everything it started, or the inbox says that this could not be confirmed.
+- The inbox never drops its buttons or closes blocking entries because a file could not be read, and two questions in a row show as two.
+- **Inbox**: an action that finishes late no longer closes a newer request with the same name. The new one stays open with its own button.
+- **Scheduled prompts** that clean up an earlier run leave a pane alone when another conversation has started in it.
+- Search in conversations finds OpenCode 2 chats, and finds the right text after an agent rewrites a transcript.
+- A search interrupted halfway no longer leaves messages out or lists them twice.
+- A later phone message with the same words no longer confirms a failed send after a Hook restart. Delivery receipts reuse saved line positions when available. The first lookup in a long chat may still read the whole transcript.
+- The MCP tool **`hand_off`** checks the account of an exact target before sending, including in split tabs.
+- Housekeeping keeps a folder that holds another repository, a commit only a local tag points to, or files the project tracks. It ends only the exact programs it showed, and closes a session only when that is known to be finished and its input is empty.
+- Housekeeping no longer offers a folder for removal when a checkout inside it, also one inside `node_modules` or on a branch without commits, has work that is nowhere else.
+- Housekeeping closes a pane only while it still shows the same conversation, and ends a process only after every terminal has said which processes are its own.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.
+- Pruning refuses an impossible retention time instead of deleting by it: `retentionDays=-1` removed every finding. It takes 30 to 3650 whole days, checked on every way to set it and again before the first deletion. A smaller number set by hand in the policy file now stops pruning until it is corrected.
+- Consolidating leaves a file alone when it holds findings written as headings, which it used to drop.
+- Moving old findings to the archive no longer removes one that only looks archived: a similar line in a reference document of yours, or a finding that mentions "consolidated:".
+- Sync no longer overwrites a note or finding saved while it was merging, and leaves a conflict open when it cannot read one side of it instead of taking that side as deleted.
+- A dream leaves a finding alone that was edited while the dream ran, and moves a truth of several lines as a whole.
+- Editing or rejecting a review entry acts on its own finding only, not on another with similar or the same words. Approving one saves the finding again if it was pruned meanwhile.
+- Two first entries of a day in a team journal, and one written while the journal is processed, are all kept.
+- Removing a note by its ID never removes another note that mentions that ID.
+- A note that says the opposite of a saved finding is saved when you promote it. A note is only marked promoted when its words are saved.
+- Changing two access settings at the same moment keeps both changes.
+- A job waiting in `phren heavy` or `phren fanout run` follows a changed `budget.yaml` at its next check. It kept the limits it started waiting with.
+- Finishing an old merge in a team store never commits other files that were staged there.
+- Pruning a team project follows that store's retention time, and the profile this computer uses.
+- Lock files that phren left behind after a crash are cleaned up and never synced to other computers.
+- Cleaning up never deletes a folder that holds a repository with commits or stashes that are nowhere else, also on other branches, under local tags, in submodules (deinitialized ones too) and inside `node_modules`. A `node_modules` with changed files that Git tracks stays as well.
+- Closing a finished worker keeps its checkout when a file was changed after its last check.
+- Approving "Close" in the inventory closes only the session you chose, not another one that took its pane meanwhile.
+- Two saves of one file at the same moment can no longer overwrite each other when its name is written in two ways, and a saved file keeps its permissions.
+- A search result says which version of the file it was read from only when that is certain, so a replace never works on a file that changed in between.
+- A large video that arrives damaged can be sent again without starting over, and old unfinished uploads make room first.
 
 ## [0.4.12] - 2026-12-25
 

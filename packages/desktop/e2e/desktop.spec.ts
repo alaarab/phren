@@ -453,9 +453,14 @@ test("Enter on a focused Deny denies (it never approves)", async ({ page }) => {
     const host = document.createElement("div");
     host.id = "card-probe";
     document.body.append(host);
-    renderInteractions(host, { status: "blocked", pendingApproval: { actionId: "a1", toolName: "Bash", title: "Bash", summary: "rm -rf build" } },
+    renderInteractions(host, { status: "blocked", pendingApproval: { actionId: "a1", toolName: "Bash", title: "Bash", summary: "rm -rf build", details: "Inspect the command" } },
       { computer: "This computer", target: { server: "default", workspace: "1", tab: "1", pane: "1", source: "claude", session: "s" }, onAnswered() {} });
   });
+  const summary = page.locator("#card-probe summary");
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#card-probe details")).toHaveJSProperty("open", true);
+  expect(decisions).toEqual([]);
   const deny = page.locator("#card-probe button", { hasText: /^Deny$/ });
   await deny.focus();
   await page.keyboard.press("Enter");
@@ -1219,8 +1224,21 @@ test("Home replies to an agent that is waiting on you", async ({ page }) => {
   await box.fill("Yes, open it as a draft");
   await page.waitForTimeout(200);
   await needs.screenshot({ path: test.info().outputPath("desktop-home-reply.png") });
+  let release: (() => Promise<void>) | undefined;
+  let requests = 0;
+  await page.route("**/v1/prompt", route => {
+    requests++;
+    if (requests === 1) release = () => route.continue();
+    else return route.continue();
+  });
   await box.press("Enter");
+  await expect.poll(() => requests).toBe(1);
+  try {
+    await box.press("Enter");
+    await box.evaluate(el => (el as HTMLInputElement).form!.requestSubmit());
+  } finally { await release!(); }
   await expect(needs.locator(".home-reply-note")).toHaveText("Sent");
+  expect(requests).toBe(1);
   await expect.poll(() => hook.calls.filter((c) => c.path === "/v1/prompt").length).toBe(before + 1);
   expect(hook.calls.filter((c) => c.path === "/v1/prompt").at(-1)!.body).toMatchObject({ text: "Yes, open it as a draft", target: { session: "sess-fix-login" } });
 });

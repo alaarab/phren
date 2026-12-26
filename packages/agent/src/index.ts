@@ -361,7 +361,7 @@ export async function runAgentCli(raw: string[]) {
   }
   // The agent's tools. A quick chat starts with none and gets them on /promote.
   let mcpCleanup: (() => void) | undefined;
-  const registerAgentTools = async () => {
+  const registerAgentTools = async (activeSessionId = sessionId) => {
     registry.register(readFileTool);
     registry.register(writeFileTool);
     registry.register(editFileTool);
@@ -379,7 +379,7 @@ export async function runAgentCli(raw: string[]) {
 
     if (phrenCtx) {
       registry.register(createPhrenSearchTool(phrenCtx));
-      registry.register(createPhrenFindingTool(phrenCtx, sessionId));
+      registry.register(createPhrenFindingTool(phrenCtx, activeSessionId));
       registry.register(createSkillTool(phrenCtx));
     }
 
@@ -498,22 +498,22 @@ export async function runAgentCli(raw: string[]) {
         : findLatestEventLog(sessionRoot, undefined, process.cwd());
     }
     if (latest) {
+      let parent: SessionLog | undefined;
       try {
-        const parent = restoreSessionLog(sessionRoot, latest);
-        if (parent.length > 0) {
-          if (args.verbose) {
-            process.stderr.write(
-              `Resuming session ${parent.header.sessionId.slice(0, 8)} (${parent.header.project ?? "global"}) with ${parent.getMessages().length} messages from its event log\n`,
-            );
-          }
-          // This run gets its own forked log file, seeded with the parent's
-          // full history and linked via parentSession.
-          return persistFork(sessionRoot, parent, logSessionId);
-        }
+        parent = restoreSessionLog(sessionRoot, latest);
       } catch (err: unknown) {
         process.stderr.write(
           `Cannot resume from event log (${err instanceof Error ? err.message : String(err)}); trying legacy snapshot\n`,
         );
+      }
+      if (parent?.length) {
+        if (args.verbose) {
+          process.stderr.write(
+            `Resuming session ${parent.header.sessionId.slice(0, 8)} (${parent.header.project ?? "global"}) with ${parent.getMessages().length} messages from its event log\n`,
+          );
+        }
+        // A failure to write the child must not select a different conversation.
+        return persistFork(sessionRoot, parent, logSessionId, streamInput);
       }
     }
     if (args.resumeId || !phrenCtx) return undefined; // a named session never falls back to another one
@@ -524,9 +524,11 @@ export async function runAgentCli(raw: string[]) {
           `Resuming session ${priorSnapshot.sessionId.slice(0, 8)} (${priorSnapshot.project ?? "global"}) with ${priorSnapshot.messages.length} messages from a v1 snapshot\n`,
         );
       }
-      const log = makePersistedLog();
+      const log = streamInput
+        ? new SessionLog({ sessionId: priorSnapshot.sessionId, project: priorSnapshot.project, cwd, createdAt: priorSnapshot.savedAt })
+        : makePersistedLog();
       seedFromMessages(log, priorSnapshot.messages as LlmMessage[]);
-      return log;
+      return streamInput ? persistFork(sessionRoot, log, logSessionId, true) : log;
     }
     return undefined;
   };
@@ -574,7 +576,7 @@ export async function runAgentCli(raw: string[]) {
       if (agentConfig.mode !== "chat") return "Already an agent session.";
       const before = new Set(registry.toolNames());
       try {
-        await registerAgentTools();
+        await registerAgentTools(agentConfig.sessionId);
         registerSpawnerTools?.();
         let snippet = phrenCtx ? await buildContextSnippet(phrenCtx, "") : buildProjectInstructions();
         const projectCtx = phrenCtx ? loadProjectContext(phrenCtx) : null;
@@ -650,6 +652,8 @@ export async function runAgentCli(raw: string[]) {
       await spawner.shutdown();
     }
 
+    // /fork can change the store record that owns the final snapshot.
+    sessionId = agentConfig.sessionId ?? null;
     // Flush anti-patterns at session end. A chat that stayed one ran no
     // tools and gets no reflection call.
     if (phrenCtx && agentConfig.mode !== "chat") {
@@ -750,13 +754,12 @@ export async function runAgentCli(raw: string[]) {
     const session = createSession(contextLimit, { log: resumedLog ?? agentConfig.sessionLog });
     // One turn for the task, or one per user message with --input-format
     // stream-json, all on the same session; each gets its own result line.
-    const taskGiven = !!args.task;
     async function* prompts(): AsyncGenerator<string> {
       if (!streamInput) {
         yield prompt;
         return;
       }
-      if (taskGiven) yield prompt;
+      if (userTask) yield prompt;
       for await (const line of readLines(process.stdin)) {
         const parsed = parseStreamJsonInput(line);
         if ("error" in parsed) {
@@ -838,20 +841,15 @@ export async function runAgentCli(raw: string[]) {
       const summary = result.finalText.slice(0, 500);
       endSession(phrenCtx, sessionId, summary);
 
-      // Save messages for resume
-      saveSessionMessages(phrenCtx.phrenPath, sessionId, result.messages, phrenCtx.project ?? undefined);
-
-      if (!chat) {
-        // Flush anti-patterns (interactive mode does this too; one-shot was missing it)
-        try { await result.session.antiPatterns.flushAntiPatterns(phrenCtx, sessionId); } catch { /* best effort */ }
-
-        // Evolve project context via lightweight LLM reflection (also routes
-        // extracted knowledge through the graduated confidence pipeline)
-        try { await evolveProjectContext(phrenCtx, provider, result.messages, { sessionId }); } catch { /* best effort */ }
+      // An idle stream has not started a new conversation.
+      if (!streamInput || session.turns > 0) {
+        saveSessionMessages(phrenCtx.phrenPath, sessionId, result.messages, phrenCtx.project ?? undefined);
+        if (!chat) {
+          try { await result.session.antiPatterns.flushAntiPatterns(phrenCtx, sessionId); } catch { /* best effort */ }
+          try { await evolveProjectContext(phrenCtx, provider, result.messages, { sessionId }); } catch { /* best effort */ }
+        }
+        writeSessionNote(phrenCtx, { sessionId, task: args.task, outcome: result.finalText });
       }
-
-      // Mirror the session into a searchable (non-injectable) note
-      writeSessionNote(phrenCtx, { sessionId, task: args.task, outcome: result.finalText });
     }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);

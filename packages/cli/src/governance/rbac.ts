@@ -21,7 +21,9 @@ import * as fs from "fs";
 import * as path from "path";
 import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
-import { readProjectConfig, writeProjectConfig, type ProjectAccessControl } from "../project-config.js";
+import { readProjectConfig, setProjectConfigField, type ProjectAccessControl } from "../project-config.js";
+import { atomicWriteText } from "../phren-paths.js";
+import { withFileLock } from "./locks.js";
 
 type RbacAction =
   | "add_finding"
@@ -105,28 +107,33 @@ export function setAccessRoles(
   // Bootstrapping still works: with no ACL configured anywhere, checkPermission
   // returns open mode, so the first `setAccessRoles` that creates the ACL is
   // always allowed.
-  const denied = permissionDeniedError(phrenPath, "manage_config", project);
-  if (denied) throw new Error(`${denied} ${ACL_LOCKOUT_HINT}`);
+  function checkAdmin(access: AccessControl | null): void {
+    const denied = denialForAccess(access, "manage_config", project);
+    if (denied) throw new Error(`${denied} ${ACL_LOCKOUT_HINT}`);
+  }
 
   const clean: AccessControl = {};
   for (const key of ACCESS_ROLE_KEYS) {
     if (patch[key] !== undefined) clean[key] = normalizeStringArray(patch[key]);
   }
 
+  let written: AccessControl;
   if (project) {
-    const current = readProjectConfig(phrenPath, project).access ?? {};
-    writeProjectConfig(phrenPath, project, { access: { ...current, ...clean } });
+    written = setProjectConfigField(phrenPath, project, "access", (current) => {
+      checkAdmin(mergeAccessControl(readGlobalAccessControl(phrenPath), current));
+      return { ...current, ...clean };
+    }).access ?? {};
   } else {
-    const current = readGlobalAccessControl(phrenPath) ?? {};
-    const next = { ...current, ...clean };
-    const dir = configDir(phrenPath);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "access-control.json"), JSON.stringify(next, null, 2) + "\n");
+    const file = path.join(configDir(phrenPath), "access-control.json");
+    written = withFileLock(file, () => {
+      const current = readGlobalAccessControl(phrenPath);
+      checkAdmin(current);
+      const next = { ...current, ...clean };
+      atomicWriteText(file, JSON.stringify(next, null, 2) + "\n");
+      return next;
+    });
   }
 
-  const written: AccessControl = project
-    ? (readProjectConfig(phrenPath, project).access ?? {})
-    : (readGlobalAccessControl(phrenPath) ?? {});
   return {
     admins: normalizeStringArray(written.admins),
     contributors: normalizeStringArray(written.contributors),
@@ -194,24 +201,16 @@ interface PermissionResult {
 }
 
 /**
- * Check whether the current actor (from PHREN_ACTOR env var) is permitted to
- * perform `action`. When `project` is provided, merges global + per-project ACL.
+ * Check the current actor against the same snapshot the writer is patching.
  *
  * Returns `{ allowed: true }` when permitted, `{ allowed: false, reason }` when denied.
  */
 function checkPermission(
-  phrenPath: string,
+  effectiveAc: AccessControl | null,
   action: RbacAction,
   project?: string | null,
 ): PermissionResult {
   const actor = (process.env.PHREN_ACTOR ?? "").trim() || null;
-
-  const globalAc = readGlobalAccessControl(phrenPath);
-  const projectAccess = project
-    ? readProjectConfig(phrenPath, project).access
-    : undefined;
-
-  const effectiveAc = mergeAccessControl(globalAc, projectAccess);
 
   // Open mode: no access control configured at any level
   if (!effectiveAc) {
@@ -257,7 +256,13 @@ export function permissionDeniedError(
   action: RbacAction,
   project?: string | null,
 ): string | null {
-  const result = checkPermission(phrenPath, action, project);
+  const global = readGlobalAccessControl(phrenPath);
+  const local = project ? readProjectConfig(phrenPath, project).access : undefined;
+  return denialForAccess(mergeAccessControl(global, local), action, project);
+}
+
+function denialForAccess(access: AccessControl | null, action: RbacAction, project?: string | null): string | null {
+  const result = checkPermission(access, action, project);
   if (result.allowed) return null;
   return `Permission denied: ${result.reason ?? `actor "${result.actor}" cannot perform "${action}".`}`;
 }

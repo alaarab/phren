@@ -58,18 +58,9 @@ export interface FindingDateGroupNode {
   count: number;
 }
 
-export interface FindingNode {
+export interface FindingNode extends FindingSummary {
   kind: "finding";
   projectName: string;
-  id: string;
-  date: string;
-  text: string;
-  type?: string;
-  confidence?: number;
-  supersededBy?: string;
-  supersedes?: string;
-  contradicts?: string[];
-  potentialDuplicates?: string[];
 }
 
 export interface NoteDateGroupNode {
@@ -250,6 +241,7 @@ export interface ProjectSummary {
 
 export interface FindingSummary {
   id: string;
+  stableId?: string;
   date: string;
   text: string;
   type?: string;

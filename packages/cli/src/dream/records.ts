@@ -1,5 +1,6 @@
 // Stored dream runs and append-only decisions on structured proposals.
 import * as crypto from "crypto";
+import { trackStoreWrites } from "../init/store-ownership.js";
 import * as fs from "fs";
 import * as path from "path";
 import { withFileLock } from "../governance/locks.js";
@@ -78,12 +79,14 @@ export function recordDream(phrenPath: string, project: string, record: DreamRec
   record = sanitizeDream(record);
   const file = dreamRecordFile(phrenPath, project, record.changeset.runId);
   if (fs.existsSync(file)) throw new Error("Dream run is already recorded.");
+  const save = trackStoreWrites(phrenPath, file, journalFile(phrenPath, project));
   atomicWriteText(file, `${JSON.stringify(record, null, 2)}\n`);
   const counts = countOutcomes(record.outcomes, record.dropped);
   const notes = clean(record.changeset.notes, 160);
   const line = `- ${record.changeset.startedAt} ${record.changeset.runId} ${record.mode}: ${counts.applied} applied, ${counts.proposed} proposed, `
     + `${counts.skipped} skipped, ${counts.deferred ? `${counts.deferred} deferred (review queue over budget), ` : ""}${counts.failed} failed, ${counts.dropped} dropped (${record.changeset.inputs.transcripts} sessions)${notes ? ` — ${notes}` : ""}${record.warnings?.length ? ` — ${record.warnings.join("; ")}` : ""}`;
   appendJournal(journalFile(phrenPath, project), project, `${line}\n`);
+  save();
   return file;
 }
 
@@ -99,7 +102,10 @@ function appendJournal(journal: string, project: string, line: string): void {
 export interface DreamLastRun { at: string; trigger: "manual" | "scheduled"; runId: string; startedAt: string; finishedAt: string; to: string; mode: DreamMode; status: string; counts?: DreamCounts }
 
 export function writeLastRun(phrenPath: string, project: string, marker: Omit<DreamLastRun, "at">): void {
-  atomicWriteText(lastRunFile(phrenPath, project), `${JSON.stringify({ ...marker, at: marker.finishedAt }, null, 2)}\n`);
+  const file = lastRunFile(phrenPath, project);
+  const save = trackStoreWrites(phrenPath, file);
+  atomicWriteText(file, `${JSON.stringify({ ...marker, at: marker.finishedAt }, null, 2)}\n`);
+  save();
 }
 
 export function readLastRun(phrenPath: string, project: string): DreamLastRun | undefined {
@@ -157,8 +163,11 @@ function appendDreamDecision(phrenPath: string, project: string, { id, ...decisi
   const file = path.join(decisionsDir(phrenPath, project, decision.runId), `${decision.index}-${id}.json`);
   const contents = `${JSON.stringify(decision, null, 2)}\n`;
   const existing = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (!existing) atomicWriteText(file, contents);
-  else if (!existing.isFile() || fs.readFileSync(file, "utf8") !== contents) throw new Error("Dream decision already exists with different contents.");
+  if (!existing) {
+    const save = trackStoreWrites(phrenPath, file);
+    atomicWriteText(file, contents);
+    save();
+  } else if (!existing.isFile() || fs.readFileSync(file, "utf8") !== contents) throw new Error("Dream decision already exists with different contents.");
 }
 
 function newDreamDecision(input: DecisionInput): StoredDreamDecision {

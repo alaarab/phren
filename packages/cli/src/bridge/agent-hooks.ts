@@ -474,7 +474,7 @@ export class AgentHooks {
     // OpenCode 2 keeps an "always" answer itself (its saved permissions); its config has no such block to write.
     if (decision === "allow-everywhere" && servedPane(served.server, served.pane)?.api !== 2) await allowOpencodeToolEverywhere(held.request.type);
     try { await client.replyPermission(id, reply); }
-    catch { throw new BridgeError(409, "This approval is no longer pending."); }
+    catch { throw new BridgeError(409, "Could not send the approval. Try again."); }
     this.opencode.delete(id); this.pushBindings.dropAction(id);
   }
   /** The phone's answers to a served pane's question: the labels it chose
@@ -486,7 +486,7 @@ export class AgentHooks {
     const [id, held] = found;
     // The same words can be asked again: an answer that names its question answers only that one. A phone that
     // read the conversation sends the tool call's id instead, which says nothing here.
-    if (questionId?.startsWith("que") && questionId !== id) throw new BridgeError(409, "This question is no longer pending.");
+    if (questionId && /^(?:que|frm_)/.test(questionId) && questionId !== id) throw new BridgeError(409, "This question is no longer pending.");
     const same = held.questions.length === questions.length && held.questions.every((question, index) =>
       question.question === questions[index].question.trim()
       && question.options.length === questions[index].options.length
@@ -504,8 +504,9 @@ export class AgentHooks {
    * single-question, single-choice set. False leaves the keys to the pane.
    * With `abortTurn` (a move's "stop and hand off now"), Esc on a pending question declines it and then
    * stops the turn too: a declined question alone lets the turn carry on. True only once the abort went. */
-  async servedKeys(target: Target, keys: readonly string[], status: string, options: { abortTurn?: boolean } = {}): Promise<boolean> {
+  async servedKeys(target: Target, keys: readonly string[], status: string, options: { abortTurn?: boolean; promptId?: string } = {}): Promise<boolean> {
     if (target.source !== "opencode") return false;
+    if (options.promptId) this.checkServedPrompt(target, options.promptId);
     const entry = servedPane(target.server, target.pane);
     if (!entry) return false;
     const client = paneClient(entry), key = targetKey(target);
@@ -672,6 +673,10 @@ export class AgentHooks {
     if (typeof shown.approval?.actionId === "string") return shown.approval.actionId;
     const key = targetKey(target), entry = this.terminalPrompts.get(key);
     const asked = Array.isArray(shown.questions) && shown.questions.length ? shown.questions : undefined;
+    if (target.source === "opencode" && typeof shown.prompt?.actionId === "string") {
+      const id = shown.prompt.actionId;
+      return this.promptIds.note(key, { ...callIdentity(id), servedQuestionId: id });
+    }
     const password = shown.password && !shown.prompt ? this.passwords.get(key) : undefined;
     return this.promptIds.note(key, password
       ?? (typeof shown.prompt?.actionId === "string" ? callIdentity(shown.prompt.actionId)
@@ -682,6 +687,14 @@ export class AgentHooks {
         : shown.prompt ? dialogIdentity(object(shown.prompt).choice as TerminalChoice | undefined, String(shown.prompt.message ?? ""))
         : asked ? callIdentity(JSON.stringify(asked)) : undefined));
   }
+  /** The watcher can replace a form before the next status frame is sent. */
+  private checkServedPrompt(target: Target, id: string): void {
+    const shown = this.promptIds.current(targetKey(target));
+    const pending = this.servedQuestion(target)?.actionId;
+    if ((shown?.servedQuestionId || pending) && (shown?.id !== id || shown?.servedQuestionId !== pending)) {
+      throw new BridgeError(409, "The question changed. Refresh and try again.", { code: "prompt-changed" });
+    }
+  }
   /** Refuses an answer meant for another prompt than the one on screen now.
    * Called right before input is sent: a dialog or password is read again from
    * the terminal, since the last frame can be older than the prompt. */
@@ -690,6 +703,7 @@ export class AgentHooks {
     const changed = () => new BridgeError(409, "The prompt in the terminal has changed. Nothing was sent; check what it asks now.", { code: "prompt-changed" });
     const key = targetKey(target), approval = this.approval(target);
     if (approval) { if (approval.actionId !== promptId) throw changed(); return; }
+    if (target.source === "opencode") this.checkServedPrompt(target, promptId);
     if (this.promptIds.current(key)?.id !== promptId) throw changed();
     const prompt = this.promptIds.current(key)!, entry = this.terminalPrompts.get(key);
     // Only choices read from the screen can be compared with it. A question's own walk reads
@@ -1153,7 +1167,7 @@ export class AgentHooks {
       return;
     }
     const entry = this.pending.get(id);
-    if (!entry || targetKey(entry.target) !== targetKey(target)) throw new BridgeError(409, "This approval is no longer pending.");
+    if (!entry || targetKey(entry.target) !== targetKey(target)) throw new BridgeError(409, "This approval is no longer pending.", { code: "approval-expired" });
     const grantAnswer = entry.conductor && (decision === "allow-project" || decision === "allow-everywhere") ? decision : undefined;
     if (grantAnswer && !entry.conductor) throw new BridgeError(400, "Only a conductor dispatch or hand-off can write a grant.");
     const effective = grantAnswer ? "approve" : decision;
@@ -1162,7 +1176,7 @@ export class AgentHooks {
     const answered = updatedInput === undefined ? undefined : answeredQuestionInput(entry.tool, entry.input, updatedInput);
     // The parked RPC is bound to the full target above and resolves without a terminal.
     if (!entry.appServer) await validateTarget(target, false, true);
-    if (this.pending.get(id) !== entry || entry.response.destroyed) throw new BridgeError(409, "This approval is no longer pending.");
+    if (this.pending.get(id) !== entry || entry.response.destroyed) throw new BridgeError(409, "This approval is no longer pending.", { code: "approval-expired" });
     if (grantAnswer) {
       const conductor = entry.conductor!;
       if (grantAnswer === "allow-project" && !conductor.project) throw new BridgeError(400, "This call has no project to scope a grant to.");
@@ -1601,7 +1615,7 @@ export class AgentHooks {
           if (target.source !== "codex") throw new Error("Invalid callback");
           const placed = await paneForCodexSession(target.server, target.session, typeof body.cwd === "string" && path.isAbsolute(body.cwd) ? body.cwd : undefined);
           if (!placed) { res.end("{}"); return; }
-          target = targetSchema.parse({ ...target, workspace: placed.workspace_id, tab: placed.tab_id, pane: placed.pane_id });
+          target = targetSchema.parse({ ...target, server: placed.server ?? target.server, workspace: placed.workspace_id, tab: placed.tab_id, pane: placed.pane_id });
         }
         const s = await snapshot(target.server);
         const pane = findPane(s, { workspace: target.workspace, tab: target.tab, pane: target.pane });

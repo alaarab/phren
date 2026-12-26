@@ -101,6 +101,7 @@ export interface ReadFrameOptions extends ReadOptions {
 
 /** One normalized frame, with the same fields the Kotlin `read` returns. */
 export interface TranscriptFrame {
+  revision?: string;
   kind: TranscriptKind;
   messages: TranscriptMessage[];
   hasMore: boolean;
@@ -925,6 +926,7 @@ function makeFrame(fields: Partial<TranscriptFrame> & Pick<TranscriptFrame, "kin
   const totalLines = fields.totalLines ?? 0;
   const reset = fields.reset ?? false;
   return {
+    ...(fields.revision !== undefined ? { revision: fields.revision } : {}),
     kind: fields.kind, source: fields.source, messages, hasMore: fields.hasMore ?? false, totalLines, startLine: fields.startLine ?? null,
     reset, questionEvents: fields.questionEvents ?? [], progressEvents: fields.progressEvents ?? [], queueEvents: fields.queueEvents ?? [],
     context: fields.context ?? emptySessionContext(), preview: fields.preview ?? null, updatesPreview: fields.updatesPreview ?? false,
@@ -965,7 +967,7 @@ export function readTranscriptFrame(frame: unknown, source: ChatSource, options:
   const read = readTranscriptRows(source, rows, { sidechain: options.sidechain });
   const ordered = [...read.messages].sort((a, b) => a.line - b.line);
   return makeFrame({
-    kind, source, messages: collapsedCompactions(ordered),
+    kind, source, revision: str(f.revision), messages: collapsedCompactions(ordered),
     hasMore: bool(f.hasMore) ?? false, totalLines: int(f.totalLines) ?? 0,
     startLine: int(f.startLine) ?? minEntryLine(entries), reset: bool(f.reset) ?? false,
     questionEvents: read.questionEvents, progressEvents: read.progressEvents, queueEvents: read.queueEvents, context: read.context,

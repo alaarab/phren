@@ -4,6 +4,7 @@ import { el } from "./dom.js";
 import { renderComputerCount } from "./shell/titlebar.js";
 import { installKeys } from "./keys.js";
 import { hookPost } from "./api.js";
+import { confirmEditorQuit } from "./editor.js";
 import { connectStore, store } from "./shell/store.js";
 import { canGoBack, canGoForward, currentSection, goBack, goForward, installSections, onSectionChange, onTrailChange, registerSection, sectionHandle, sectionLabel, setSectionBadge, showPillAt, showSection } from "./shell/sections.js";
 import { openLaunchSheet } from "./shell/launch.js";
@@ -44,6 +45,7 @@ import { startWarm } from "./shell/warm.js";
 
 // The Electron shell exposes window.phrenDesktop; in a browser it is absent.
 const shell = window.phrenDesktop;
+shell?.onBeforeQuit?.(confirmEditorQuit);
 void initTheme();
 if (shell) document.documentElement.classList.add("electron", `platform-${shell.platform}`);
 

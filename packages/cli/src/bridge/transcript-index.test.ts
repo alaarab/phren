@@ -88,6 +88,19 @@ describe("indexed transcript pages", () => {
     expect(following.entries.map(entry => entry.line)).toEqual([3009]);
   });
 
+  it("recounts a longer in-place rewrite from zero and replaces the live page", async () => {
+    await writeFile(file, row("Old") + "\n" + row("Gone") + "\n");
+    const live = new TranscriptReader(file, "codex");
+    const before = await live.read();
+    const replacement = row("Replacement ".repeat(100)) + "\n";
+    await writeFile(file, replacement);
+    await writeFile(file + ".fresh", replacement);
+    const page = await live.read();
+    expect(page).toMatchObject({ reset: true, totalLines: 1, startLine: 0 });
+    expect(page.revision).not.toBe(before.revision);
+    expect(page.entries).toEqual((await new TranscriptReader(file + ".fresh", "codex").read()).entries);
+  });
+
   it("invalidates cached indexes on replacement, truncation, and same-size rewrite", async () => {
     await writeFile(file, row("Before") + "\n");
     const reader = new TranscriptReader(file, "codex");

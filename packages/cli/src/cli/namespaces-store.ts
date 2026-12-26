@@ -1,3 +1,4 @@
+import { managesStoreGit } from "../sync/store-git.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import * as fs from "fs";
 import * as path from "path";
@@ -370,6 +371,10 @@ export async function handleStoreNamespace(args: string[]) {
         continue;
       }
 
+      if (!managesStoreGit(store.path, store.role === "team")) {
+        console.log(`  ${store.name}: SKIP (workspace or unverified store)`);
+        continue;
+      }
       const result = await mergeStoreUpstream(store.path, { git, team: store.role === "team" });
       if (result.status === "busy") {
         console.log(`  ${store.name}: SKIP (${result.detail})`);

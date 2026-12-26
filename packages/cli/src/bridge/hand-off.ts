@@ -65,8 +65,19 @@ async function findInOverview(request: Request, match: (target: Target) => boole
   return undefined;
 }
 
-async function targetFromOverview(request: Request, session: string, server?: string, account?: string): Promise<{ target: Target; label?: string }> {
-  const found = await findInOverview(request, target => target.session === session, server);
+async function targetFromOverview(request: Request, wanted: string | Target, server?: string, account?: string): Promise<{ target: Target; label?: string }> {
+  let found = await findInOverview(request, target => typeof wanted === "string" ? target.session === wanted
+    : target.server === wanted.server && target.workspace === wanted.workspace && target.tab === wanted.tab
+      && target.pane === wanted.pane && target.source === wanted.source && target.session === wanted.session, server);
+  // A split tab has no single target in the overview. Its pane list has each conversation and account.
+  if (!found && typeof wanted !== "string") {
+    const query = new URLSearchParams({ server: wanted.server, groupId: wanted.workspace, childId: wanted.tab });
+    const tab = await request(`/v1/workspaces/panes?${query}`);
+    const pane = objects(tab.panes).find(item => item.id === wanted.pane && item.agent === wanted.source && item.sessionId === wanted.session);
+    if (tab.groupId === wanted.workspace && tab.childId === wanted.tab && pane) {
+      found = { target: wanted, label: labelOf(tab, pane), account: accountOf(pane) };
+    }
+  }
   if (!found) throw new BridgeError(404, "No live session with that id appears in the workspace overview.");
   if (account && found.account !== account) throw new BridgeError(409, `That session runs under account ${found.account}, not ${account}.`, { code: "account_mismatch" });
   return found;
@@ -96,9 +107,10 @@ export async function handOff(input: unknown, options: { deliveryId?: string; no
     if (here) return await hookRequest("/v1/conductor/call", { action: "hand_off", data, origin: here }) as unknown as Awaited<ReturnType<typeof handOff>>;
   }
   const { request, peer } = await hookFor(data.computer);
-  const resolved = data.target ? undefined : await targetFromOverview(request, data.session!, peer?.server, data.account);
+  let resolved = data.target ? undefined : await targetFromOverview(request, data.session!, peer?.server, data.account);
   const target = data.target ?? resolved!.target;
   if (peer && target.server !== peer.server) throw new BridgeError(400, "The target belongs to a different Herdr server on that computer.");
+  if (data.target && data.account && !data.status) resolved = await targetFromOverview(request, target, target.server, data.account);
   const grant = await findGrant({ action: "hand_off", project: data.project, computer: data.computer });
   let origin: Target | undefined;
   if (!data.status && options.notifySender !== false) {
@@ -120,8 +132,7 @@ export async function handOff(input: unknown, options: { deliveryId?: string; no
   // A bare ok only acknowledges typing. Even an unchanged, busy Codex pane
   // may have kept the text in its composer instead of submitting a turn.
   const delivered = handOffSubmitted(result);
-  // A session id was resolved from the overview already; an explicit target
-  // is looked up once more, best effort, for its label.
+  // Reuse the label from session resolution or the account check when available.
   const label = resolved ? resolved.label
     : await findInOverview(request, found => found.pane === target.pane && found.session === target.session, peer?.server)
       .then(found => found?.label, () => undefined);

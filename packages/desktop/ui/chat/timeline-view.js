@@ -233,7 +233,7 @@ export function createTimelineView(container, ctx = {}) {
 
   function updateJump() {
     atBottom = reader.following && !reader.touching;
-    jump.hidden = atBottom || (pressTimer !== 0 && jump.hidden);
+    jump.hidden = (atBottom && !ctx.hasNewer?.()) || (pressTimer !== 0 && jump.hidden);
   }
   // The pill sits over the last rows. Shown while the pointer is still down on one, it took the release,
   // and the click on that row was lost: it waits for the press to end.
@@ -286,7 +286,7 @@ export function createTimelineView(container, ctx = {}) {
   scroll.addEventListener("wheel", (event) => {
     readerIntent = true;
     if (event.deltaY < 0) reader = followState(reader, { type: "leave" });
-    else if (event.deltaY > 0 && distanceFromBottom() <= 1) reader = followState(reader, { type: "reader-scroll", distance: distanceFromBottom() });
+    else if (event.deltaY > 0 && distanceFromBottom() <= 1) readerScrolled();
     updateJump();
   }, { passive: true });
   scroll.addEventListener("pointerdown", () => {
@@ -305,6 +305,10 @@ export function createTimelineView(container, ctx = {}) {
       reader = followState(reader, { type: "leave" }); updateJump();
     }
   });
+  function readerScrolled() {
+    reader = followState(reader, { type: "reader-scroll", distance: distanceFromBottom() });
+    if (reader.following) ctx.loadLatest?.();
+  }
   scroll.addEventListener("scroll", () => {
     if (detached) {
       // Landing is decided by the scroll settling, not by position: the view is not "at the bottom" mid-jump.
@@ -316,7 +320,7 @@ export function createTimelineView(container, ctx = {}) {
     // lastTop synchronously, so their later scroll events cannot detach us.
     // Only an explicit gesture may rejoin the tail after content shrinks.
     if (scroll.scrollTop !== lastTop && (readerIntent || distanceFromBottom() > 1)) {
-      reader = followState(reader, { type: "reader-scroll", distance: distanceFromBottom() });
+      readerScrolled();
     }
     lastTop = scroll.scrollTop;
     updateJump();
@@ -329,6 +333,7 @@ export function createTimelineView(container, ctx = {}) {
     }
   });
   function followLatest() {
+    ctx.loadLatest?.();
     reader = followState(reader, { type: "latest" }); readerIntent = false;
     detached = false; clearTimeout(detachTimer); clearTimeout(jumpCap); scrollToBottom(); updateJump();
   }

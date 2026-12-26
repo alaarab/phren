@@ -3,7 +3,7 @@
  */
 import { debugLog, findPhrenPath, readRootManifest } from "../shared.js";
 import { errorMessage } from "../utils.js";
-import { configureAllHooks } from "../hooks.js";
+import { configureAllHooks, removeProviderHooks } from "../hooks.js";
 import { configureClaude } from "./config.js";
 import type { ToolStatus } from "./config.js";
 import {
@@ -48,7 +48,8 @@ export async function runHooksMode(modeArg?: string) {
       if (hooked.length) log(`Updated hooks: ${hooked.join(", ")}`);
     } catch (err: unknown) { debugLog(`hooks-mode: configureAllHooks failed: ${errorMessage(err)}`); }
   } else {
-    log("Hooks will no-op immediately via preference and Claude hooks are removed.");
+    removeProviderHooks(phrenPath);
+    log("Disabled lifecycle hooks.");
   }
 
   // Persist preference only after config writes have been attempted

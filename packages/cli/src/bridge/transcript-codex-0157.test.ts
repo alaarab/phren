@@ -150,7 +150,10 @@ describe("Codex 0.157.1 code-mode items", () => {
     let page = await reader.read();
     const entries = [...page.entries];
     while (page.hasMore) { page = await reader.read(page.startLine); entries.unshift(...page.entries); }
-    const frame = { ...page, entries, hasMore: false, type: "backlog", source: "codex", session: "01a0aaaa-0000-7000-8000-000000000001" };
+    // The revision names this one file, so a fixture cannot hold it.
+    const { revision, ...rest } = page;
+    expect(revision).toEqual(expect.any(String));
+    const frame = { ...rest, entries, hasMore: false, type: "backlog", source: "codex", session: "01a0aaaa-0000-7000-8000-000000000001" };
     const phoneFixture = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../fixtures/conformance/codex-0.157.1-backlog.json");
     if (process.env.PHREN_UPDATE_FIXTURES === "1") writeFileSync(phoneFixture, `${JSON.stringify(frame, null, 1)}\n`);
     expect(frame).toEqual(JSON.parse(readFileSync(phoneFixture, "utf8")));

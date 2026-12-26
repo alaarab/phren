@@ -1,7 +1,8 @@
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as protocol from "./protocol.js";
 import { claudeGlobalConfigFile, claudeProjectKey, codexTrustedText, ensureClaudeFolderTrusted, ensureCodexDirTrusted, ensureCopilotFolderTrusted, pretrustEnabled, pretrustFolder } from "./folder-trust.js";
 
 describe("folder trust", () => {
@@ -88,6 +89,49 @@ describe("folder trust", () => {
     await expect(ensureClaudeFolderTrusted(other, env)).rejects.toThrow(/held by another process/);
     expect(JSON.parse(await readFile(claudeFile, "utf8")).projects[claudeProjectKey(other)]).toBeUndefined();
   });
+
+  it("keeps both trust entries when launches encounter the same stale lock", async () => {
+    const { env, claudeFile, project } = await sandbox();
+    const lock = `${claudeFile}.lock`, old = new Date(Date.now() - 60_000);
+    await writeFile(claudeFile, "{}");
+    await mkdir(lock);
+    await utimes(lock, old, old);
+    const folders = [project, path.join(project, "other")];
+    await Promise.all(folders.map(folder => ensureClaudeFolderTrusted(folder, env)));
+    const config = JSON.parse(await readFile(claudeFile, "utf8"));
+    for (const folder of folders) expect(config.projects[claudeProjectKey(folder)].hasTrustDialogAccepted).toBe(true);
+  }, 4000);
+
+  it("leaves a replacement lock alone when a Claude write finishes", async () => {
+    const { env, claudeFile, project } = await sandbox();
+    const lock = `${claudeFile}.lock`, atomic = protocol.atomic;
+    await writeFile(claudeFile, "{}");
+    const write = vi.spyOn(protocol, "atomic").mockImplementationOnce(async (...args) => {
+      await atomic(...args);
+      await rename(lock, `${lock}.old`);
+      await mkdir(lock);
+    });
+    try {
+      await ensureClaudeFolderTrusted(project, env);
+      expect((await stat(lock)).isDirectory()).toBe(true);
+    } finally { write.mockRestore(); }
+  }, 4000);
+
+  it.each(["file", "nonempty directory"])("reports a stale Claude lock that is a %s", async shape => {
+    const { env, claudeFile, project } = await sandbox();
+    await writeFile(claudeFile, "{}");
+    const lock = `${claudeFile}.lock`;
+    if (shape === "nonempty directory") await mkdir(lock);
+    const retained = shape === "file" ? lock : path.join(lock, "keep");
+    await writeFile(retained, "keep");
+    const old = new Date(Date.now() - 60_000);
+    await utimes(lock, old, old);
+    await expect(ensureClaudeFolderTrusted(project, env)).rejects.toSatisfy((error: NodeJS.ErrnoException) =>
+      // Windows calls a file that rmdir is given "not found", so the lock counts as held there.
+      error.syscall === "rmdir" || (process.platform === "win32" && shape === "file" && /is held by another process/.test(error.message)));
+    expect(await readFile(retained, "utf8")).toBe("keep");
+    expect(await readFile(claudeFile, "utf8")).toBe("{}");
+  }, 8000);
 
   it("writes a quoted trusted-project entry for a dotted Codex project directory", async () => {
     const { home, env, codexFile } = await sandbox();

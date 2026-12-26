@@ -5,8 +5,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getRuntimeHealth } from "../governance/policy.js";
 import { makeTempDir, writeFile } from "../test-helpers.js";
 import { claimMaintenanceWriter, MAINTENANCE_LEASE_MS } from "./maintenance-writer.js";
-import { BACKUP_REF_PREFIX } from "./store-merge.js";
+import { runPollGit } from "./pull.js";
+import { BACKUP_REF_PREFIX, STAGED_DIFF } from "./store-merge.js";
 import { storeSyncState, syncStore } from "./store-sync.js";
+
+const stageRead = vi.hoisted(() => ({ fail: false, failed: false }));
+vi.mock("child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("child_process")>();
+  return {
+    ...actual,
+    execFileSync(command: string, args: string[], options: object) {
+      if (stageRead.fail && command === "git" && args[0] === "show" && args[1] === ":2:demo/review.md") {
+        stageRead.failed = true;
+        throw Object.assign(new Error("stage read timed out"), { code: "ETIMEDOUT" });
+      }
+      return actual.execFileSync(command, args, options);
+    },
+  };
+});
 
 const windows = process.platform === "win32";
 vi.setConfig({ testTimeout: windows ? 60_000 : 20_000 });
@@ -62,6 +78,85 @@ function commitAll(repo: string, message: string): void {
 }
 
 describe("syncStore with real Git clones", () => {
+  function divergentReviews() {
+    const clones = stores();
+    const { mini, macbook } = clones;
+    writeFile(path.join(mini, "demo/review.md"), "# Review\n- Base item\n");
+    commitAll(mini, "base queue");
+    git(mini, "push", "--quiet");
+    git(macbook, "pull", "--ff-only");
+    for (const [dir, item] of [[mini, "Incoming"], [macbook, "Local"]]) {
+      fs.appendFileSync(path.join(dir, "demo/review.md"), "- " + item + " item\n");
+      commitAll(dir, item);
+    }
+    git(mini, "push", "--quiet");
+    git(macbook, "fetch", "--quiet");
+    return clones;
+  }
+
+  it("leaves an abandoned team merge and unrelated staged contents for manual resolution", async () => {
+    const { macbook, remote } = divergentReviews();
+    expect(() => git(macbook, "merge", "origin/main")).toThrow();
+    writeFile(path.join(macbook, "private-notes.txt"), "staged draft\n");
+    git(macbook, "add", "private-notes.txt");
+    writeFile(path.join(macbook, "private-notes.txt"), "later draft\n");
+    const tip = git(remote, "rev-parse", "main");
+    const outcome = await syncStore(macbook, { team: true, now: Date.now() + 7_200_000 });
+    expect(outcome.status).toBe("busy");
+    expect(git(remote, "rev-parse", "main")).toBe(tip);
+    expect(git(remote, "ls-tree", "-r", "--name-only", "main")).not.toContain("private-notes.txt");
+    expect(git(macbook, "show", ":private-notes.txt")).toBe("staged draft");
+    expect(fs.readFileSync(path.join(macbook, "private-notes.txt"), "utf8")).toBe("later draft\n");
+    expect(git(macbook, "ls-files", "-u")).toContain("demo/review.md");
+  });
+
+  it("finishes an abandoned team merge with only shared edits staged and leaves private files alone", async () => {
+    const { macbook, remote } = divergentReviews();
+    expect(() => git(macbook, "merge", "origin/main")).toThrow();
+    writeFile(path.join(macbook, "demo/truths.md"), "- Keep both items\n");
+    git(macbook, "add", "demo/truths.md");
+    writeFile(path.join(macbook, "private-notes.txt"), "private draft\n");
+    const outcome = await syncStore(macbook, { team: true, now: Date.now() + 7_200_000 });
+    expect(outcome.status).toBe("pushed");
+    expect(git(remote, "show", "main:demo/truths.md")).toContain("Keep both items");
+    expect(git(remote, "ls-tree", "-r", "--name-only", "main")).not.toContain("private-notes.txt");
+    expect(git(macbook, "status", "--porcelain")).toContain("?? private-notes.txt");
+  });
+
+  it("aborts without committing or pushing when the local review stage cannot be read", async () => {
+    const { macbook, remote } = divergentReviews();
+    const head = git(macbook, "rev-parse", "HEAD");
+    const tip = git(remote, "rev-parse", "main");
+    stageRead.fail = true;
+    try {
+      const outcome = await syncStore(macbook);
+      expect(stageRead.failed).toBe(true);
+      expect(outcome.status).toBe("conflict");
+      expect(outcome.detail).toContain("demo/review.md");
+      expect(git(macbook, "rev-parse", "HEAD")).toBe(head);
+      expect(git(remote, "rev-parse", "main")).toBe(tip);
+      expect(git(macbook, "show", "HEAD:demo/review.md")).toContain("Local item");
+    } finally { stageRead.fail = false; }
+  });
+
+  it("blocks the commit and push when only the staged patch inspection fails", async () => {
+    const { macbook, remote } = stores();
+    const head = git(macbook, "rev-parse", "HEAD");
+    writeFile(path.join(macbook, "demo/review.md"), "<<<<<<< HEAD\nlocal\n=======\nincoming\n>>>>>>> main\n");
+    git(macbook, "add", "demo/review.md");
+    let inspected = false;
+    const outcome = await syncStore(macbook, { git: (cwd, args) => {
+      if (args.join("\0") !== STAGED_DIFF.join("\0")) return runPollGit(cwd, args);
+      inspected = true;
+      return Promise.resolve({ ok: false, output: "", error: "maxBuffer exceeded" });
+    } });
+    expect(inspected).toBe(true);
+    expect(outcome.status).toBe("error");
+    expect(git(macbook, "rev-parse", "HEAD")).toBe(head);
+    expect(git(remote, "rev-parse", "main")).toBe(head);
+    expect(git(macbook, "show", ":demo/review.md")).toContain("<<<<<<< HEAD");
+  });
+
   it("reconciles diverged history without losing either side and reports it", async () => {
     const { mini, macbook } = stores();
     fs.appendFileSync(path.join(mini, "demo", "FINDINGS.md"), "- Mini finding <!-- fid:f0000002 -->\n");

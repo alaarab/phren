@@ -18,7 +18,7 @@ import { scanForSecrets } from "../content/secrets.js";
 export const changedFileSchema = z.object({ root: z.string(), path: z.string(), status: z.string(), patch: z.string(),
   added: z.number().int().nonnegative(), removed: z.number().int().nonnegative(), redacted: z.boolean().optional(), binary: z.boolean().optional(), truncated: z.boolean().optional() });
 export type ChangedFile = z.infer<typeof changedFileSchema>;
-const changeRowSchema = z.object({ toolUseId: z.string(), files: z.array(changedFileSchema) });
+const changeRowSchema = z.object({ toolUseId: z.string(), at: z.number().optional(), files: z.array(changedFileSchema) });
 export const secretName = (file: string): boolean => /^(?:\.env(?:\..*)?|.*\.env|.*\.(?:pem|key|p8|p12|pfx|jks|keystore|keychain-db|tfstate|tfvars|ovpn)|id_(?:rsa|dsa|ecdsa|ed25519)(?:[_.].*)?|(?:.*\.)?credentials(?:\.json)?|\.credentials|\.git-credentials|\.netrc|\.npmrc|\.pypirc|\.pgpass|kubeconfig)$/i.test(path.basename(file));
 /** A patch that holds anything credential-shaped (a key block, a known token
  * format, a password assignment) is withheld whole, as the Hook's logs are:
@@ -574,12 +574,13 @@ export class ToolChanges {
     return entry;
   }
   private async record(conversation: string, toolUseId: string, files: ChangedFile[]) {
+    const at = Date.now();
     (await this.load(conversation)).files.set(toolUseId, files);
     if (!files.length) return;
     const file = this.file(conversation);
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const size = (await stat(file).catch(() => undefined))?.size ?? 0;
-    const line = JSON.stringify({ toolUseId, files }) + "\n";
+    const line = JSON.stringify({ toolUseId, at, files }) + "\n";
     if (size + Buffer.byteLength(line) <= 16_777_216) await appendFile(file, line, { mode: 0o600 });
     this.onRecord?.(files);
   }

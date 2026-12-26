@@ -123,7 +123,7 @@ export function createSession(_contextLimit?: number, options?: { log?: SessionL
   return {
     log,
     get messages() {
-      return log.getMessages();
+      return this.log.getMessages();
     },
     turns: 0,
     toolCalls: 0,

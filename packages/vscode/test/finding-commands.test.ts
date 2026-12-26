@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as vscode from "vscode";
 import { registerFindingCommands } from "../src/commands/finding-commands";
+import { TreeDataSource } from "../src/providers/tree-data";
 import { fakeClient, fakeExtensionContext, ok } from "./test-helpers";
+
+vi.mock("../src/previewPanel", () => ({ showPreview: vi.fn(), closePreview: vi.fn() }));
+import { showPreview, closePreview } from "../src/previewPanel";
 
 vi.mock("../src/findingViewer", () => ({ showFindingDetail: vi.fn() }));
 import { showFindingDetail } from "../src/findingViewer";
@@ -181,6 +185,47 @@ describe("finding-commands: openFinding", () => {
 });
 
 describe("finding-commands: removeFinding", () => {
+  it("keeps a longer finding when the selected one disappears during confirmation", async () => {
+    const first = { id: "L1", stableId: "abcd1234", date: "2026-01-01", text: "Use WAL for writes" };
+    const second = { ...first, id: "L2", stableId: "efgh5678", text: "Use WAL for writes on replicas" };
+    const live = [first, second];
+    const client = fakeClient({
+      getFindings: async () => ok({ findings: live }),
+      removeFinding: vi.fn(async (_project: string, selector: string) => {
+        const index = live.findIndex((item) => selector === `fid:${item.stableId}` || item.text.includes(selector));
+        if (index < 0) throw new Error("Finding missing.");
+        live.splice(index, 1);
+      }),
+    });
+    const [selected] = await new TreeDataSource(client, "/store").getFindingsForDate("app", first.date, undefined);
+    registerFindingCommands(fakeExtensionContext({ phrenClient: client }));
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce("Remove");
+    const pending = handlerFor("phren.removeFinding")(selected);
+    expect(vscode.window.showWarningMessage).toHaveBeenCalled();
+    live.shift();
+    await pending;
+
+    expect(live).toEqual([second]);
+    expect(client.removeFinding).toHaveBeenCalledWith("app", "fid:abcd1234");
+    expect(vscode.window.showErrorMessage).toHaveBeenCalled();
+    expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
+  });
+
+  it("keeps the viewer open when its selected id is gone", async () => {
+    const viewer = await vi.importActual<typeof import("../src/findingViewer")>("../src/findingViewer");
+    const client = fakeClient({ removeFinding: vi.fn().mockRejectedValue(new Error("Finding missing.")) });
+    const refresh = vi.fn();
+    viewer.showFindingDetail(client, {
+      projectName: "app", id: "L1", stableId: "abcd1234", date: "2026-01-01", text: "Use WAL for writes",
+    }, refresh);
+    await vi.mocked(showPreview).mock.calls[0][0].onMessage!({ type: "delete" });
+
+    expect(client.removeFinding).toHaveBeenCalledWith("app", "fid:abcd1234");
+    expect(vscode.window.showErrorMessage).toHaveBeenCalled();
+    expect(closePreview).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
   it("from the tree (finding arg given): does nothing unless the modal confirmation is exactly Remove", async () => {
     const client = fakeClient();
     const ctx = fakeExtensionContext({ phrenClient: client });

@@ -7,6 +7,7 @@ import * as os from "os";
 import * as crypto from "crypto";
 import { globSync } from "glob";
 import {
+  atomicWriteText,
   debugLog,
   appendIndexEvent,
   getProjectDirs,
@@ -39,7 +40,7 @@ import { tryFileLock } from "../governance/locks.js";
 import { isInactiveFindingLine } from "../finding/lifecycle.js";
 import { invalidateDfCache } from "./search-fallback.js";
 import { errorMessage } from "../utils.js";
-import { getNonPrimaryStores, getStoreProjectDirs } from "../store-registry.js";
+import { getNonPrimaryStores, getStoreProjectDirs, resolveAllStores } from "../store-registry.js";
 import { logger } from "../logger.js";
 import { formatActorAttribution, parseSourceComment } from "../content/citation.js";
 import {
@@ -285,7 +286,7 @@ export function resolveImports(
 // mtimes + a re-hash of the recorded file list), and a content write already
 // changes the file's own mtime, so the stat-hash invalidates on its own.
 
-function computePhrenHash(phrenPath: string, profile?: string, preGlobbed?: string[]): string {
+function computePhrenHash(phrenPath: string, profile?: string, preGlobbed?: string[], meta?: Record<string, FileStatMeta>): string {
   const policy = getIndexPolicy(phrenPath);
   const hash = crypto.createHash("sha1");
   const topicConfigEntries = getAllStoreProjectDirs(phrenPath, profile)
@@ -296,8 +297,10 @@ function computePhrenHash(phrenPath: string, profile?: string, preGlobbed?: stri
     for (const f of preGlobbed) {
       try {
         const stat = fs.statSync(f);
+        if (meta) meta[f] = fileRevision(stat);
         hash.update(`${f}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}:${stat.ino}`);
       } catch (err: unknown) {
+        if (meta) throw new IncompleteIndexError(`Cannot stat ${f}: ${errorMessage(err)}`);
         logger.debug("computePhrenHash skip", errorMessage(err));
       }
     }
@@ -424,22 +427,17 @@ interface IndexSnapshot {
   topics: Record<string, string>;
 }
 
-function snapshotPath(cacheDir: string, hash: string): string { return path.join(cacheDir, `${hash}.json`); }
-
-function writeIndexSnapshot(cacheDir: string, hash: string, snapshot: Omit<IndexSnapshot, "version">): void {
-  try {
-    const file = snapshotPath(cacheDir, hash), tmp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: INDEX_SCHEMA_VERSION, ...snapshot }));
-    fs.renameSync(tmp, file);
-  } catch (err: unknown) {
-    logger.debug("writeIndexSnapshot", errorMessage(err));
-  }
+/** Publish complete files only. The database becomes visible last, before pruning older snapshots. */
+function writeIndexSnapshot(cacheDir: string, hash: string, db: SqlJsDatabase, snapshot: Omit<IndexSnapshot, "version">): void {
+  const bytes = db.export();
+  atomicWriteText(path.join(cacheDir, `${hash}.json`), JSON.stringify({ version: INDEX_SCHEMA_VERSION, ...snapshot }));
+  atomicWriteText(path.join(cacheDir, `${hash}.db`), bytes);
 }
 
 /** The newest cached database whose snapshot has the same inputs key, to update in place of a full rebuild. */
-function findIncrementalBase(cacheDir: string, inputs: string): { dbFile: string; snapshot: IndexSnapshot } | undefined {
+function findIncrementalBase(cacheDir: string, inputs: string, exactHash?: string): { dbFile: string; snapshot: IndexSnapshot } | undefined {
   let names: string[];
-  try { names = fs.readdirSync(cacheDir); } catch { return undefined; }
+  try { names = exactHash ? [`${exactHash}.json`] : fs.readdirSync(cacheDir); } catch { return undefined; }
   const candidates: Array<{ dbFile: string; jsonFile: string; mtimeMs: number }> = [];
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
@@ -570,6 +568,27 @@ interface FileStatMeta {
   ctimeMs?: number;
   ino?: number;
   size: number;
+}
+
+class IncompleteIndexError extends Error {}
+
+function fileRevision({ mtimeMs, ctimeMs, ino, size }: fs.Stats): FileStatMeta {
+  return { mtimeMs, ctimeMs, ino, size };
+}
+
+function sameRevision(a: FileStatMeta | undefined, b: FileStatMeta): boolean {
+  return !!a && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.ino === b.ino && a.size === b.size;
+}
+
+/** Compare with the stat that named this database, including on a second read after cache eviction. */
+function readIndexFile(file: string, revision: FileStatMeta): string {
+  try {
+    const raw = fs.readFileSync(file, "utf-8");
+    if (!sameRevision(revision, fs.statSync(file))) throw new Error("file changed while indexing");
+    return raw;
+  } catch (err: unknown) {
+    throw new IncompleteIndexError(`Cannot index ${file}: ${errorMessage(err)}`);
+  }
 }
 
 function loadHashMap(phrenPath: string): { version?: number; hashes: Record<string, string>; meta?: Record<string, FileStatMeta> } {
@@ -1118,7 +1137,6 @@ export async function captureIndexInputs(phrenPath: string, profile?: string): P
       throw error;
     }
   };
-  const { resolveAllStores } = await import("../store-registry.js");
   const projectDirs = getAllStoreProjectDirs(phrenPath, profile);
   const globalDir = path.join(phrenPath, "global");
   // runtimeFile may create .runtime on a new store; do that before the baseline.
@@ -1238,10 +1256,11 @@ function globAndSealSentinel(
   phrenPath: string,
   profile: string | undefined,
   projectDirs: string[],
+  meta?: Record<string, FileStatMeta>,
 ): { globResult: { filePaths: string[]; entries: FileEntry[] }; hash: string } {
   const dirs = snapshotContentDirs(phrenPath, projectDirs);
   const globResult = globAllFiles(phrenPath, profile);
-  const hash = computePhrenHash(phrenPath, profile, globResult.filePaths);
+  const hash = computePhrenHash(phrenPath, profile, globResult.filePaths, meta);
   writeIndexSentinel(phrenPath, { hash, profile, projectDirs, files: globResult.filePaths, dirs });
   return { globResult, hash };
 }
@@ -1340,6 +1359,31 @@ function loadCachedEntityGraph(db: SqlJsDatabase, graphPath: string, allFiles: F
   return false;
 }
 
+/** Only an unfiltered inventory can establish that a linked project is gone.
+ * Keep links to files omitted by policy, and leave everything alone if any store is unavailable. */
+function pruneDeletedProjectLinks(phrenPath: string): void {
+  const file = runtimeFile(phrenPath, "manual-links.json");
+  if (!fs.existsSync(file)) return;
+  try {
+    const release = tryFileLock(file);
+    if (!release) return;
+    try {
+      const stores = resolveAllStores(phrenPath, { requireComplete: true });
+      if (stores.some(store => !store.available || store.projects?.length)) return;
+      const projects = new Set(stores.flatMap(store => fs.readdirSync(store.path)));
+      const links: Array<{ sourceDoc: string }> = JSON.parse(fs.readFileSync(file, "utf8"));
+      const kept = links.filter(link => {
+        if (link.sourceDoc.startsWith("native:") || /\/MEMORY-.*\.md$/i.test(link.sourceDoc)) return true;
+        const project = /^([^/]+)\//.exec(link.sourceDoc)?.[1];
+        return !project || projects.has(project);
+      });
+      if (kept.length !== links.length) atomicWriteText(file, JSON.stringify(kept, null, 2));
+    } finally { release(); }
+  } catch (err: unknown) {
+    logger.debug("manualLinks inventory", errorMessage(err));
+  }
+}
+
 /** Merge manual fragment links (written by link_findings tool) into the live DB. Always runs on
  * every build so hand-authored links survive a full index rebuild. */
 function mergeManualLinks(db: SqlJsDatabase, phrenPath: string, allowedSources?: ReadonlySet<string>): void {
@@ -1371,19 +1415,10 @@ function mergeManualLinks(db: SqlJsDatabase, phrenPath: string, allowedSources?:
       }
     }
 
-    let pruned = false;
-    const validLinks: typeof manualLinks = [];
     for (const link of manualLinks) {
       try {
-        // A scoped graph read leaves links outside its scope alone.
-        if (!validSourceKeys.has(link.sourceDoc)) {
-          if (!allowedSources) {
-            logger.debug("manualLinks", `pruning stale link to "${link.sourceDoc}"`);
-            pruned = true;
-          }
-          continue;
-        }
-        validLinks.push(link);
+        // A profile or subscription can hide a document without deleting it.
+        if (!validSourceKeys.has(link.sourceDoc)) continue;
 
         db.run("INSERT OR IGNORE INTO entities (name, type, first_seen_at) VALUES (?, ?, ?)", [link.entity, link.entityType, new Date().toISOString().slice(0, 10)]);
         db.run("INSERT OR IGNORE INTO entities (name, type, first_seen_at) VALUES (?, ?, ?)", [link.sourceDoc, "document", new Date().toISOString().slice(0, 10)]);
@@ -1411,18 +1446,6 @@ function mergeManualLinks(db: SqlJsDatabase, phrenPath: string, allowedSources?:
         }
       } catch (err: unknown) {
         logger.debug("manualLinks entry", errorMessage(err));
-      }
-    }
-    // Rewrite manual-links.json if stale entries were pruned
-    if (pruned) {
-      try {
-        withFileLock(manualLinksPath, () => {
-          const tmpPath = manualLinksPath + `.tmp-${crypto.randomUUID()}`;
-          fs.writeFileSync(tmpPath, JSON.stringify(validLinks, null, 2));
-          fs.renameSync(tmpPath, manualLinksPath);
-        });
-      } catch (err: unknown) {
-        logger.debug("manualLinks prune write", errorMessage(err));
       }
     }
   } catch (err: unknown) {
@@ -1495,41 +1518,16 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
   try {
 
   // ── Cache dir + hash sentinel ─────────────────────────────────────────────
-  pruneFtsCacheRoot(storeCacheKey(phrenPath, profile));
-  const cacheDir = ftsCacheDir(phrenPath, profile);
-
-  // Fast path: if the sentinel is fresh, skip the expensive glob computation.
-  let hash: string;
-  let globResult: { filePaths: string[]; entries: FileEntry[] } | null = null;
-  const sentinelHash = hashFromFreshSentinel(phrenPath, profile, projectDirs);
-  if (sentinelHash && fs.existsSync(path.join(cacheDir, `${sentinelHash}.db`))) {
-    // Sentinel cache hit — defer glob; only load it if incremental path needs it
-    hash = sentinelHash;
-  } else {
-    // Sentinel stale, content changed, or the cache file was cleaned up.
-    const sealed = globAndSealSentinel(phrenPath, profile, projectDirs);
-    globResult = sealed.globResult;
-    hash = sealed.hash;
-  }
-  const cacheFile = path.join(cacheDir, `${hash}.db`);
+  const cacheKey = storeCacheKey(phrenPath, profile, projectDirs);
+  pruneFtsCacheRoot(cacheKey);
+  const cacheDir = path.join(ftsCacheRoot(), cacheKey);
 
   const SQL = await bootstrapSqlJs() as SqlJsStatic;
-
-  // ── Incremental update (cache hit path) ───────────────────────────────────
-  // Load saved per-file hashes for incremental updates
-  const savedHashData = loadHashMap(phrenPath);
-  let savedHashes = savedHashData.hashes;
-  const schemaChanged = savedHashData.version !== INDEX_SCHEMA_VERSION;
-  const inputs = indexInputsKey(phrenPath, profile, projectDirs);
-  // No database for this hash (something changed): start from the last one when its inputs match.
-  const base = fs.existsSync(cacheFile) ? undefined : findIncrementalBase(cacheDir, inputs);
-  const sourceFile = base?.dbFile ?? (!schemaChanged && fs.existsSync(cacheFile) ? cacheFile : undefined);
-  if (base) savedHashes = base.snapshot.hashes;
-
-  // Try loading cached DB for incremental update
-  if (sourceFile) {
-    // Pure sentinel hit: glob was skipped, return DB without computing file diffs
-    if (!globResult) {
+  const sentinelHash = hashFromFreshSentinel(phrenPath, profile, projectDirs);
+  if (sentinelHash) {
+    const hash = sentinelHash;
+    const cacheFile = path.join(cacheDir, `${hash}.db`);
+    if (fs.existsSync(cacheFile)) {
       try {
         const cached = fs.readFileSync(cacheFile);
         const db = new SQL.Database(cached);
@@ -1558,13 +1556,24 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
       } catch (err: unknown) {
         debugLog(`sentinel-hit DB load failed, falling back to full rebuild: ${errorMessage(err)}`);
       }
-      // Need glob for rebuild
-      const sealed = globAndSealSentinel(phrenPath, profile, projectDirs);
-      globResult = sealed.globResult;
-      hash = sealed.hash;
     }
+  }
+
+  // Record the revision of every input at the same time as the cache key.
+  const currentMeta: Record<string, FileStatMeta> = {};
+  const { globResult, hash } = globAndSealSentinel(phrenPath, profile, projectDirs, currentMeta);
+  const cacheFile = path.join(cacheDir, `${hash}.db`);
+  const inputs = indexInputsKey(phrenPath, profile, projectDirs);
+  // Even an exact hit after a sentinel miss must diff against that database's
+  // own snapshot. Another profile or a live MCP write can replace index-hashes.json.
+  const exact = fs.existsSync(cacheFile);
+  const source = findIncrementalBase(cacheDir, inputs, exact ? hash : undefined);
+  const base = exact ? undefined : source;
+  const savedHashes = source?.snapshot.hashes ?? {};
+
+  if (source) {
     try {
-      const cached = fs.readFileSync(sourceFile);
+      const cached = fs.readFileSync(source.dbFile);
       let db: SqlJsDatabase | undefined;
       let shouldCloseDb = true;
       try {
@@ -1590,40 +1599,23 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
         // skipping a read+SHA256 per file; the content hash stays the source of
         // truth whenever the stat changed.
         const allFiles = globResult.entries;
-        const savedMeta = base?.snapshot.meta ?? savedHashData.meta ?? {};
+        const savedMeta = source.snapshot.meta;
         const currentHashes: Record<string, string> = {};
-        const currentMeta: Record<string, FileStatMeta> = {};
         const changedFiles: FileEntry[] = [];
         const newFiles: FileEntry[] = [];
 
         for (const entry of allFiles) {
-          try {
-            const stat = fs.statSync(entry.fullPath);
-            const prevHash = savedHashes[entry.fullPath];
-            const prevMeta = savedMeta[entry.fullPath];
-            const statUnchanged = prevHash !== undefined && prevMeta !== undefined
-              && prevMeta.mtimeMs === stat.mtimeMs && prevMeta.size === stat.size
-              && prevMeta.ctimeMs === stat.ctimeMs && prevMeta.ino === stat.ino;
-            let fileHash: string;
-            if (statUnchanged) {
-              fileHash = prevHash;
-            } else {
-              // The only read of this file in this rebuild: hand the bytes to the
-              // insert pass below instead of letting it read them again.
-              const raw = fs.readFileSync(entry.fullPath, "utf-8");
-              fileHash = hashContent(raw);
-              contentCache.put(entry.fullPath, raw);
-            }
-            currentHashes[entry.fullPath] = fileHash;
-            currentMeta[entry.fullPath] = { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, size: stat.size };
-            if (!(entry.fullPath in savedHashes)) {
-              newFiles.push(entry);
-            } else if (savedHashes[entry.fullPath] !== fileHash) {
-              changedFiles.push(entry);
-            }
-          } catch (err: unknown) {
-            logger.debug("buildIndex hashFile", errorMessage(err));
+          const file = entry.fullPath;
+          const prevHash = savedHashes[file];
+          if (prevHash !== undefined && sameRevision(savedMeta[file], currentMeta[file])) {
+            currentHashes[file] = prevHash;
+            continue;
           }
+          const raw = readIndexFile(file, currentMeta[file]);
+          currentHashes[file] = hashContent(raw);
+          contentCache.put(file, raw);
+          if (prevHash === undefined) newFiles.push(entry);
+          else if (prevHash !== currentHashes[file]) changedFiles.push(entry);
         }
 
         // Check for files missing from the index (deleted files)
@@ -1677,22 +1669,11 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
           // Incremental update: apply each file change atomically to avoid losing docs on crash.
           const changedPaths = new Set(changedFiles.map(entry => entry.fullPath));
           db.run("BEGIN");
-          try {
-            for (const missingPath of missingFromIndex) {
-              try { deleteEntityLinksForDocPath(db, phrenPath, missingPath); } catch (err: unknown) {
-                logger.debug("buildIndex deleteEntityLinksForMissing", errorMessage(err));
-              }
-              try { db.run("DELETE FROM docs WHERE path = ?", [missingPath]); } catch (err: unknown) {
-                logger.debug("buildIndex deleteDocForMissing", errorMessage(err));
-              }
-            }
-            db.run("COMMIT");
-          } catch (err: unknown) {
-            logger.debug("buildIndex incrementalDeleteCommit", errorMessage(err));
-            try { db.run("ROLLBACK"); } catch (e2: unknown) {
-              logger.debug("buildIndex incrementalDeleteRollback", e2 instanceof Error ? e2.message : String(e2));
-            }
+          for (const missingPath of missingFromIndex) {
+            deleteEntityLinksForDocPath(db, phrenPath, missingPath);
+            db.run("DELETE FROM docs WHERE path = ?", [missingPath]);
           }
+          db.run("COMMIT");
 
           let updatedCount = 0;
           for (const entry of [...changedFiles, ...newFiles]) {
@@ -1712,14 +1693,15 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
               // Reuse the bytes read during hashing; only fall back to disk when
               // the carry cache declined the file (budget) or never saw it.
               const carried = contentCache.take(entry.fullPath);
-              const raw = carried ?? readFileOrNull(entry.fullPath);
-              if (raw !== null && insertFileIntoIndex(db, entry, phrenPath, { scheduleEmbeddings: true, content: raw })) {
-                updatedCount++;
-                if (entry.type === "findings" || entry.type === "reference") {
-                  try {
-                    extractAndLinkFragments(db, raw, getEntrySourceDocKey(entry, phrenPath), phrenPath, entry.type === "reference");
-                  } catch (err: unknown) { debugLog(`fragment extraction failed: ${errorMessage(err)}`); }
-                }
+              const raw = carried ?? readIndexFile(entry.fullPath, currentMeta[entry.fullPath]);
+              if (!insertFileIntoIndex(db, entry, phrenPath, { scheduleEmbeddings: true, content: raw })) {
+                throw new IncompleteIndexError(`Cannot insert ${entry.fullPath}`);
+              }
+              updatedCount++;
+              if (entry.type === "findings" || entry.type === "reference") {
+                try {
+                  extractAndLinkFragments(db, raw, getEntrySourceDocKey(entry, phrenPath), phrenPath, entry.type === "reference");
+                } catch (err: unknown) { debugLog(`fragment extraction failed: ${errorMessage(err)}`); }
               }
 
               db.run("COMMIT");
@@ -1736,10 +1718,8 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
 
           // Save updated cache
           try {
-            fs.mkdirSync(cacheDir, { recursive: true });
-            fs.writeFileSync(cacheFile, db.export());
-            writeIndexSnapshot(cacheDir, hash, { inputs, hashes: currentHashes, meta: currentMeta,
-              topics: { ...base?.snapshot.topics, ...builtTopicDigests() } });
+            writeIndexSnapshot(cacheDir, hash, db, { inputs, hashes: currentHashes, meta: currentMeta,
+              topics: { ...source.snapshot.topics, ...builtTopicDigests() } });
             if (base) pruneIndexCache(cacheDir, hash);
           } catch (err: unknown) {
             logger.debug("buildIndex incrementalCacheSave", errorMessage(err));
@@ -1766,39 +1746,21 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
         }
       }
     } catch (err: unknown) {
+      if (err instanceof IncompleteIndexError) throw err;
       debugLog(`Cache load failed, rebuilding index: ${errorMessage(err)}`);
     }
   }
 
   // ── Full rebuild ──────────────────────────────────────────────────────────
-  // Ensure glob data is available for full rebuild (may be null from sentinel fast-path fallback)
-  if (!globResult) {
-    const sealed = globAndSealSentinel(phrenPath, profile, projectDirs);
-    globResult = sealed.globResult;
-    hash = sealed.hash;
-  }
-  const db = new SQL.Database();
-  db.run(`
-    CREATE VIRTUAL TABLE docs USING fts5(
-      project, filename, type, content, path,
-      tokenize = "porter unicode61"
-    );
-  `);
-
-  // Fragment graph tables for lightweight reference graph
-  db.run(`CREATE TABLE IF NOT EXISTS entities (id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, first_seen_at TEXT, UNIQUE(name, type))`);
-  db.run(`CREATE TABLE IF NOT EXISTS entity_links (source_id INTEGER REFERENCES entities(id), target_id INTEGER REFERENCES entities(id), rel_type TEXT NOT NULL, source_doc TEXT, PRIMARY KEY (source_id, target_id, rel_type))`);
-  // Q20: Cross-project fragment index
-  ensureGlobalEntitiesTable(db);
-
+  const db = createEmptyIndexDb(SQL);
   const allFiles = globResult.entries;
   const newHashes: Record<string, string> = {};
-  const newMeta: Record<string, FileStatMeta> = {};
   let fileCount = 0;
 
   // A new file may carry a timestamp older than the cached graph.
   const graphPath = runtimeFile(phrenPath, 'entity-graph.json');
-  const entityGraphLoaded = allFiles.every(entry => Object.hasOwn(savedHashes, entry.fullPath))
+  const graphHashes = loadHashMap(phrenPath).hashes;
+  const entityGraphLoaded = allFiles.every(entry => Object.hasOwn(graphHashes, entry.fullPath))
     && loadCachedEntityGraph(db, graphPath, allFiles, phrenPath);
 
   // One read per file: the bytes feed the content hash, the FTS insert and
@@ -1808,22 +1770,16 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
   let fullRebuildCommitted = false;
   try {
     for (const entry of allFiles) {
-      const raw = readFileOrNull(entry.fullPath);
-      if (raw === null) continue;
-      try {
-        newHashes[entry.fullPath] = hashContent(raw);
-        const stat = fs.statSync(entry.fullPath);
-        newMeta[entry.fullPath] = { mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, ino: stat.ino, size: stat.size };
-      } catch (err: unknown) {
-        logger.debug("buildIndex statFile", errorMessage(err));
+      const raw = readIndexFile(entry.fullPath, currentMeta[entry.fullPath]);
+      newHashes[entry.fullPath] = hashContent(raw);
+      if (!insertFileIntoIndex(db, entry, phrenPath, { scheduleEmbeddings: true, content: raw })) {
+        throw new IncompleteIndexError(`Cannot insert ${entry.fullPath}`);
       }
-      if (insertFileIntoIndex(db, entry, phrenPath, { scheduleEmbeddings: true, content: raw })) {
-        fileCount++;
-        if (!entityGraphLoaded && (entry.type === "findings" || entry.type === "reference")) {
-          try {
-            extractAndLinkFragments(db, raw, getEntrySourceDocKey(entry, phrenPath), phrenPath, entry.type === "reference");
-          } catch (err: unknown) { debugLog(`fragment extraction failed: ${errorMessage(err)}`); }
-        }
+      fileCount++;
+      if (!entityGraphLoaded && (entry.type === "findings" || entry.type === "reference")) {
+        try {
+          extractAndLinkFragments(db, raw, getEntrySourceDocKey(entry, phrenPath), phrenPath, entry.type === "reference");
+        } catch (err: unknown) { debugLog(`fragment extraction failed: ${errorMessage(err)}`); }
       }
     }
     db.run("COMMIT");
@@ -1833,6 +1789,7 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
       try { db.run("ROLLBACK"); } catch (err: unknown) {
         logger.debug("buildIndex fullRebuildRollback", errorMessage(err));
       }
+      db.close();
     }
   }
 
@@ -1850,11 +1807,12 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
     }
   }
 
-  // Always merge manual links (survive rebuild)
+  // The graph merge is read-only. Orphan cleanup uses the full store inventory.
   mergeManualLinks(db, phrenPath);
+  if (!profile) pruneDeletedProjectLinks(phrenPath);
 
   // ── Finalize: persist hashes, save cache, log ─────────────────────────────
-  saveHashMap(phrenPath, newHashes, new Set(Object.keys(newHashes)), newMeta);
+  saveHashMap(phrenPath, newHashes, new Set(Object.keys(newHashes)), currentMeta);
   invalidateDfCache();
 
   const buildMs = Date.now() - t0;
@@ -1871,9 +1829,7 @@ async function buildIndexImpl(phrenPath: string, profile?: string): Promise<SqlJ
   });
 
   try {
-    fs.mkdirSync(cacheDir, { recursive: true });
-    fs.writeFileSync(cacheFile, db.export());
-    writeIndexSnapshot(cacheDir, hash, { inputs, hashes: newHashes, meta: newMeta, topics: builtTopicDigests() });
+    writeIndexSnapshot(cacheDir, hash, db, { inputs, hashes: newHashes, meta: currentMeta, topics: builtTopicDigests() });
     pruneIndexCache(cacheDir, hash);
     debugLog(`Saved FTS index cache (${hash.slice(0, 8)}) — total ${Date.now() - t0}ms`);
   } catch (err: unknown) {
@@ -2042,7 +1998,15 @@ export async function buildIndex(phrenPath: string, profile?: string, options: {
   const result = buildLock.then(() => _buildIndexGuarded(phrenPath, profile, options.requireFresh));
   // Update the lock chain; swallow rejections so the chain doesn't stall
   buildLock = result.catch(() => null);
-  const db = await result;
+  let db: SqlJsDatabase;
+  try {
+    db = await result;
+  } catch (err: unknown) {
+    if (options.requireFresh || !(err instanceof IncompleteIndexError)) throw err;
+    // Leave the last complete snapshot intact and retry on the next call, without debouncing.
+    debugLog(err.message);
+    return loadIndexSnapshotOrEmpty(phrenPath, profile);
+  }
   _lastBuiltDb = db;
   _lastBuildTimestamp = Date.now();
   _lastBuildKey = buildKey;
@@ -2067,11 +2031,11 @@ function ftsCacheRoot(): string {
  * current one — there is no way to recognise your own stale caches by hash.
  * Identity therefore has to live in the path.
  */
-function storeCacheKey(phrenPath: string, profile?: string): string {
-  const generations = [...new Set([phrenPath, ...getAllStoreProjectDirs(phrenPath, profile).map(dir => path.dirname(dir))])]
+function storeCacheKey(phrenPath: string, profile?: string, projectDirs = getAllStoreProjectDirs(phrenPath, profile)): string {
+  const generations = [...new Set([phrenPath, ...projectDirs.map(dir => path.dirname(dir))])]
     .sort().map(store => moduleSnapshot(store, profile).generation).join("|");
   return crypto.createHash("sha1")
-    .update(`${path.resolve(phrenPath)}|${profile ?? ""}|${generations}`)
+    .update(JSON.stringify([INDEX_SCHEMA_VERSION, path.resolve(phrenPath), profile ?? "", generations, [...projectDirs].sort(), nativeMemoryEnabled()]))
     .digest("hex")
     .slice(0, 16);
 }
@@ -2169,12 +2133,13 @@ function pruneFtsCacheRoot(keepKey: string): void {
  * misses → a rebuild is scheduled → the following prompt hits the new cache.
  */
 export async function loadIndexForHook(phrenPath: string, profile?: string): Promise<SqlJsDatabase> {
-  pruneFtsCacheRoot(storeCacheKey(phrenPath, profile));
-  const cacheDir = ftsCacheDir(phrenPath, profile);
   // Resolve team stores the same way buildIndex does. Without this the hook's
   // file set (and therefore its hash) can never match the one buildIndex sealed,
   // so every prompt would miss the cache and spawn a redundant reindex.
   const projectDirs = getAllStoreProjectDirs(phrenPath, profile);
+  const cacheKey = storeCacheKey(phrenPath, profile, projectDirs);
+  pruneFtsCacheRoot(cacheKey);
+  const cacheDir = path.join(ftsCacheRoot(), cacheKey);
   // Skip the glob when the sentinel proves nothing changed (see the sentinel
   // block above): ~20x cheaper than re-globbing, and yields the same hash.
   // On a miss, seal a new sentinel from the glob: a directory touched without

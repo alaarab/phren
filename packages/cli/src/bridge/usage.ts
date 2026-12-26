@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { lstat, open, readFile, readdir } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { claudeConfigDir, codexHome } from "../home-paths.js";
 import path from "node:path";
@@ -13,7 +13,7 @@ import { readSpeechKey } from "./speech-key.js";
 import { resolveSpeechRegion, SPEECH_REGIONS } from "./speech-voice.js";
 import { accountWindows } from "./account-choice.js";
 import { unwrapStatusLine } from "./status-line-fast.js";
-import { CODEX_ACCOUNT, claudeAccountSubscription, claudeAccountEmail, claudeAccountRef, claudeAuthStatus, claudeHomeOfEnv, claudeHomes, claudePlanUnknown, type AccountRef, type AuthStatus, type ClaudeHome } from "./claude-accounts.js";
+import { CODEX_ACCOUNT, claudeAccountSubscription, claudeAccountEmail, claudeAccountRef, claudeAuthStatus, claudeHomeOfEnv, claudeHomes, claudeLoginFingerprint, claudePlanUnknown, type AccountRef, type AuthStatus, type ClaudeHome } from "./claude-accounts.js";
 import { claudeCredits, creditSummary, creditWindows, homeSessionCosts, recordSessionCost } from "./claude-credits.js";
 
 import { claudePlan, planName, subscriptionDate, type Subscription } from "./subscription.js";
@@ -77,8 +77,7 @@ export interface AccountUsage {
   /** Which account this row is: a Claude home, or Codex's single one. Older phones ignore it. */
   account?: AccountRef;
 }
-/** The status-line snapshot: `usage/claude.json` for the default home, `usage/claude-<id>.json` for others. */
-const claudeFile = (home?: ClaudeHome) => path.join(bridgeRoot(), "usage", home && !home.isDefault ? `claude-${home.id}.json` : "claude.json");
+const claudeFile = (home: ClaudeHome) => path.join(bridgeRoot(), "usage", "snapshots", home.isDefault ? "claude.json" : `claude-${home.id}.json`);
 const safeText = (v: unknown) => typeof v === "string" ? v.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 100) : undefined;
 function window(id: string, name: string, percent: unknown, reset: unknown): UsageWindow | undefined {
   if (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0 || percent > 100) return;
@@ -683,11 +682,16 @@ export async function readCopilotUsage(now = new Date(), run: (file: string, arg
 /** Under this much left on any window, an account is near its limit: information for the owner, never a reason to avoid it. */
 export const NEAR_LIMIT_LEFT = 20;
 
-/** No quota on this window now: at 100% or refused by the service, and its reset not yet passed. */
+/** A credit's displayed percentage can round to 100 while money remains. */
 export function windowExhausted(window: UsageWindow, now: number): boolean {
   const reset = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
   if (window.reset || Number.isFinite(reset) && reset <= now) return false;
-  return window.limited === true || typeof window.usedPercent === "number" && window.usedPercent >= 100;
+  if (window.limited) return true;
+  if (isCreditWindow(window)) {
+    if (typeof window.remainingUSD === "number") return window.remainingUSD <= 0;
+    if (typeof window.usedUSD === "number" && typeof window.limitUSD === "number") return window.usedUSD >= window.limitUSD;
+  }
+  return typeof window.usedPercent === "number" && window.usedPercent >= 100;
 }
 
 /** Percent left on a window at `now`: none once its reset passed or with no percent, 0 while the service refuses requests. */
@@ -704,7 +708,10 @@ const isCreditWindow = (window: UsageWindow): boolean => window.id.startsWith("c
 /** The room in one account's API credits: the grants fund one balance together, so their limits and spend sum.
  *  A credit that expired is not live so it cannot exhaust the pool, and an exhausted pool has no reset to name. */
 function creditPoolRoom(windows: readonly UsageWindow[], now: number): { left?: number; exhausted: boolean } {
-  const live = windows.filter(window => isCreditWindow(window) && windowLeft(window, now) !== undefined);
+  const live = windows.filter(window => isCreditWindow(window) && !window.reset
+    && !(Date.parse(window.expiresAt ?? window.resetsAt ?? "") <= now)
+    && (window.usedPercent !== undefined || window.limited || window.remainingUSD !== undefined
+      || window.usedUSD !== undefined && window.limitUSD !== undefined));
   if (!live.length) return { exhausted: false };
   const exhausted = live.every(window => windowExhausted(window, now));
   const numbered = live.filter((window): window is UsageWindow & { usedUSD: number; limitUSD: number } =>
@@ -780,8 +787,8 @@ const unanswered = (source: AccountUsage["source"], name: string): AccountUsage 
 export class AccountUsageReader {
   private cached?: { at: number; value: AccountUsage };
   private pending?: Promise<AccountUsage>;
-  private claudeCached = new Map<string, { at: number; value?: AccountUsage }>();
-  private claudePending = new Map<string, Promise<AccountUsage | undefined>>();
+  private claudeCached = new Map<string, { at: number; fingerprint?: string; value: Promise<AccountUsage | undefined> }>();
+  private scopedLogins = new Map<string, { asOf?: string; fingerprint?: string }>();
   private spendingCached = new Map<string, { at: number; value: AccountUsage[] }>();
   private spendingPending = new Map<string, Promise<AccountUsage[]>>();
   private openCodeCached?: { at: number; value: AccountUsage };
@@ -812,14 +819,18 @@ export class AccountUsageReader {
     const homes = allAccounts ? claudeHomes() : claudeHomes().slice(0, 1);
     const claudeRow = async (home: ClaudeHome): Promise<AccountUsage> => {
       const now = new Date(this.now());
+      const fingerprint = claudeLoginFingerprint(home);
       const email = claudeAccountEmail(home);
       const credits = claudeCredits(home.id);
       // Claude Code's own answer only when the profile can't name the plan, or a credit asks whether this is a Console login.
       const auth = credits.length || claudePlanUnknown(home) ? await bounded(this.readAuth(home).catch(() => undefined), () => undefined) : undefined;
       const fallback = auth?.console ? "Console" : auth?.plan ? claudePlan({ subscriptionType: auth.plan }) : undefined;
       const subscription = claudeAccountSubscription(home, now, fallback);
-      const usage = settleClaudeUsage(await this.claude(home), this.now());
-      const credit = credits.length ? creditWindows(credits, homeSessionCosts(home), now) : [];
+      const usage = settleClaudeUsage(await this.claude(home, fingerprint), this.now());
+      const credit = credits.length ? creditWindows(credits, await homeSessionCosts(home), now) : [];
+      if (fingerprint !== claudeLoginFingerprint(home)) {
+        return { source: "claude", account: claudeAccountRef(home), windows: [], message: "Claude login changed. Refresh usage." };
+      }
       const apiCredit = creditSummary(credit);
       const withCredit = credit.length ? { ...usage, windows: [...usage.windows, ...credit], ...(apiCredit ? { apiCredit } : {}), message: undefined, updatedAt: usage.updatedAt ?? now.toISOString() } : usage;
       return { ...withCredit, ...(subscription ? { subscription } : {}), account: { ...claudeAccountRef(home), ...(email ? { email } : {}) } };
@@ -860,32 +871,44 @@ export class AccountUsageReader {
    *  even when Claude Code is not running; the local snapshot is the backup.
    *  Off macOS a non-default home reads its own credentials file; on macOS it
    *  has no live read (the keychain item name for custom homes is unverified). */
-  private async claude(home: ClaudeHome): Promise<AccountUsage> {
+  private async claude(home: ClaudeHome, fingerprint: string | undefined): Promise<AccountUsage> {
     if (home.isDefault || this.platform !== "darwin") {
-      const cached = this.claudeCached.get(home.dir);
-      if (!cached || this.now() - cached.at >= 60_000) {
+      let cached = this.claudeCached.get(home.dir);
+      if (!cached || cached.fingerprint !== fingerprint || this.now() - cached.at >= 60_000) {
         const at = this.now();
-        if (!this.claudePending.has(home.dir)) this.claudePending.set(home.dir, bounded(this.readClaudeLive(new Date(at), home), () => undefined)
-          .then(value => { this.claudeCached.set(home.dir, { at, value }); return value; })
-          .catch(() => { this.claudeCached.set(home.dir, { at, value: undefined }); return undefined; })
-          .finally(() => { this.claudePending.delete(home.dir); }));
+        const value = bounded(this.readClaudeLive(new Date(at), home), () => undefined).catch(() => undefined);
+        cached = { at, fingerprint, value };
+        this.claudeCached.set(home.dir, cached);
       }
-      const pending = this.claudePending.get(home.dir);
-      const live = pending ? await pending : this.claudeCached.get(home.dir)?.value;
+      const live = await cached.value;
       if (live?.windows.length) return live;
     }
-    return this.snapshotClaude(home);
+    return this.snapshotClaude(home, fingerprint);
   }
-  private async snapshotClaude(home: ClaudeHome): Promise<AccountUsage> {
+  private async snapshotClaude(home: ClaudeHome, fingerprint: string | undefined): Promise<AccountUsage> {
     let claude: AccountUsage = { source: "claude", windows: [], message: "Usage appears after Claude Code replies on this computer. Run phren bridge install if usage reporting is not set up yet." };
     try {
-      const handle = await open(claudeFile(home), "r");
+      const file = claudeFile(home);
+      let legacy = false;
+      const handle = await open(file, "r").catch(error => {
+        if (error.code !== "ENOENT") throw error;
+        legacy = true;
+        return open(path.join(bridgeRoot(), "usage", path.basename(file)), "r");
+      });
       try {
         const stat = await handle.stat();
         if (!stat.isFile() || stat.size > 16_384) throw new Error("Invalid usage snapshot");
         const saved = object(JSON.parse(await handle.readFile("utf8")));
+        if (!saved.rate_limits || typeof saved.rate_limits !== "object" || saved.sessions) throw new Error("Invalid usage snapshot");
         const date = new Date(String(saved.updatedAt));
         if (!Number.isFinite(date.getTime()) || date.getTime() > this.now() + 60_000) throw new Error("Invalid usage timestamp");
+        // An old snapshot had no login. Bind it on first import without replacing a newer report.
+        if (legacy && saved.fingerprint === undefined) saved.fingerprint = fingerprint ?? null;
+        if (saved.fingerprint !== (fingerprint ?? null)) return claude;
+        if (legacy) {
+          await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+          await writeFile(file, JSON.stringify(saved), { flag: "wx", mode: 0o600 }).catch(() => undefined);
+        }
         claude = claudeUsage(saved, date);
       } finally { await handle.close(); }
     } catch { /* No status-line report yet. Keep unavailable explicit. */ }
@@ -894,9 +917,14 @@ export class AccountUsageReader {
       try {
         const stat = await handle.stat();
         if (!stat.isFile() || stat.size > 16_777_216) throw new Error("Invalid Claude config");
-        const scoped = claudeScopedWindows(JSON.parse(await handle.readFile("utf8")), new Date(this.now()))
-          .filter(entry => !claude.windows.some(existing => existing.id === entry.id));
-        if (scoped.length) claude = { ...claude, windows: [...claude.windows, ...scoped], message: undefined };
+        const readings = claudeScopedWindows(JSON.parse(await handle.readFile("utf8")), new Date(this.now()));
+        if (!readings.length || fingerprint !== claudeLoginFingerprint(home)) return claude;
+        // Claude can leave the same fetchedAtMs in its config across a sign-in.
+        const asOf = readings[0].asOf, previous = this.scopedLogins.get(home.dir);
+        if (previous && previous.asOf === asOf && previous.fingerprint !== fingerprint) return claude;
+        this.scopedLogins.set(home.dir, { asOf, fingerprint });
+        const scoped = readings.filter(entry => !claude.windows.some(existing => existing.id === entry.id));
+        if (scoped.length) claude = { ...claude, updatedAt: claude.updatedAt ?? scoped[0].asOf, windows: [...claude.windows, ...scoped], message: undefined };
       } finally { await handle.close(); }
     } catch { /* No snapshot from Claude Code; the status-line windows stand alone. */ }
     return claude;
@@ -932,9 +960,10 @@ export async function recordClaudeStatusLine(payload: unknown, configDir: string
   const rate_limits = Object.fromEntries(snapshot.windows.map(w => [w.id, {
     used_percentage: w.usedPercent, resets_at: w.resetsAt ? Date.parse(w.resetsAt) / 1000 : undefined,
   }]));
-  const file = claudeFile(home), limits = JSON.stringify(rate_limits), last = statusLineWrites.get(file);
+  const fingerprint = claudeLoginFingerprint(home) ?? null;
+  const file = claudeFile(home), limits = JSON.stringify({ rate_limits, fingerprint }), last = statusLineWrites.get(file);
   if (!last || last.limits !== limits || now - last.at >= STATUS_LINE_REWRITE_MS) {
-    await atomicInPrivateDir(file, JSON.stringify({ rate_limits, updatedAt: snapshot.updatedAt }));
+    await atomicInPrivateDir(file, JSON.stringify({ rate_limits, updatedAt: snapshot.updatedAt, fingerprint }));
     statusLineWrites.set(file, { limits, at: now });
   }
   const value = object(payload), session = `${home.id}\0${String(value.session_id)}`, cost = object(value.cost).total_cost_usd;

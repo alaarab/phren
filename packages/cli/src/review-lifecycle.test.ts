@@ -5,12 +5,13 @@
  * in FINDINGS.md, which made approve a silent discard and reject a no-op that
  * claimed success. Each case pins one reality a queue line can point at.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import {
   approveQueueItem,
   approveQueueItemDetailed,
+  editQueueItem,
   rejectQueueItem,
   rejectQueueItemDetailed,
   dequeueQueueItem,
@@ -23,6 +24,7 @@ import { buildQueueProvenanceMeta } from "./cli/extract.js";
 import { applyTrustFilter, isInjectableDocType, selectSnippets } from "./shared/retrieval.js";
 import { classifyFile } from "./shared/index.js";
 import { PhrenError } from "./shared.js";
+import * as dataUtils from "./shared/data-utils.js";
 import { grantAdmin, makeTempDir } from "./test-helpers.js";
 
 const PROJECT = "testproject";
@@ -620,7 +622,191 @@ describe("review-queue content is never injected", () => {
   });
 });
 
+describe("editQueueItem", () => {
+  it("edits a candidate without rewriting a warning containing its text", () => {
+    writeFindings(["- Never use Redis in production <!-- fid:aaaabbbb --> <!-- created: 2026-01-01 -->"]);
+    const before = findingsContent();
+    const line = "- [2026-03-01] Use Redis";
+    writeQueue([line]);
+
+    expect(editQueueItem(tmpDir, PROJECT, line, "Use SQLite").ok).toBe(true);
+    expect(readQueueFile()).toContain("Use SQLite");
+    expect(findingsContent()).toBe(before);
+  });
+
+  it("requires a unique whole finding when a candidate has no id", () => {
+    writeFindings(["- Use Redis <!-- fid:aaaa1111 -->", "- Use Redis <!-- fid:bbbb2222 -->"]);
+    const before = findingsContent();
+    const line = "- [2026-03-01] Use Redis";
+    writeQueue([line]);
+    expect(editQueueItem(tmpDir, PROJECT, line, "Use SQLite").ok).toBe(true);
+    expect(findingsContent()).toBe(before);
+  });
+
+  it("edits only the queued id and keeps it for the next review", () => {
+    writeFindings(["- Use Redis <!-- fid:aaaa1111 -->", "- Use Redis <!-- fid:bbbb2222 -->"]);
+    const line = "- [2026-03-01] Use Redis <!-- fid:bbbb2222 -->";
+    writeQueue([line]);
+    // The desktop checks and uploads every file it is told about before the write.
+    const told: string[] = [];
+    expect(editQueueItem(tmpDir, PROJECT, line, "Use SQLite", file => told.push(path.basename(file))).ok).toBe(true);
+    expect(told).toEqual(["FINDINGS.md"]);
+    expect(findingsContent()).toContain("- Use Redis <!-- fid:aaaa1111 -->\n- Use SQLite <!-- fid:bbbb2222 -->");
+    expect(readQueueFile()).toContain("Use SQLite <!-- fid:bbbb2222 -->");
+  });
+});
+
 describe("review of a finding past its time to live", () => {
+  const QUEUED = "- [2026-03-01] Deploys need the VPN <!-- fid:aaaa1111 -->";
+
+  it("restores a pruned finding even if another finding contains the words", () => {
+    const line = "- [2026-03-01] Enable production caching <!-- fid:aaaa1111 -->";
+    writeQueue([line]);
+    writeFindings(["- Do not enable production caching <!-- fid:bbbb2222 -->"]);
+    expect(approveQueueItemDetailed(tmpDir, PROJECT, line)).toMatchObject({ ok: true, data: { outcome: "promoted" } });
+    expect(findingsContent()).toContain("Enable production caching");
+    expect(findingsContent()).toContain("Do not enable production caching");
+  });
+
+  it("keeps the only copy in review when fuzzy dedup skips the write", () => {
+    const line = "- [2026-03-01] Enable production caching after approval <!-- fid:aaaa1111 -->";
+    writeQueue([line]);
+    writeFindings(["- Enable production caching <!-- fid:bbbb2222 -->"]);
+    expect(approveQueueItemDetailed(tmpDir, PROJECT, line).ok).toBe(false);
+    expect(readQueueFile()).toContain(line);
+  });
+
+  it("does not count an inactive archived copy as a replacement", () => {
+    writeQueue([QUEUED]);
+    writeTopicDoc("deploys", ['- Deploys need the VPN <!-- fid:bbbb2222 --> <!-- phren:status "retracted" -->']);
+    expect(approveQueueItemDetailed(tmpDir, PROJECT, QUEUED)).toMatchObject({ ok: true, data: { outcome: "promoted" } });
+    expect(findingsContent()).toContain("Deploys need the VPN");
+  });
+
+  it("edits the identified archive record before approval", () => {
+    writeQueue([QUEUED]);
+    const archive = writeTopicDoc("deploys", ["- Deploys need the VPN <!-- fid:aaaa1111 -->"]);
+    expect(editQueueItem(tmpDir, PROJECT, QUEUED, "Deploys need approval").ok).toBe(true);
+    const updated = QUEUED.replace("the VPN", "approval");
+    expect(approveQueueItemDetailed(tmpDir, PROJECT, updated)).toMatchObject({ ok: true, data: { outcome: "already_archived" } });
+    expect(fs.readFileSync(archive, "utf8")).toContain("Deploys need approval <!-- fid:aaaa1111 -->");
+  });
+
+  it("detaches a queue-only revision from a missing finding", () => {
+    writeQueue([QUEUED]);
+    const revision = "Publish release notes before restarting workers";
+    expect(editQueueItem(tmpDir, PROJECT, QUEUED, revision).ok).toBe(true);
+    expect(readQueueFile()).not.toContain("fid:aaaa1111");
+    writeFindings(["- Deploys need the VPN <!-- fid:aaaa1111 -->"]);
+    expect(approveQueueItem(tmpDir, PROJECT, `- [2026-03-01] ${revision}`).ok).toBe(true);
+    expect(findingsContent()).toContain(revision);
+  });
+
+  it("rejects a dated finding from a CRLF queue by ID", () => {
+    writeQueue([QUEUED]);
+    fs.writeFileSync(path.join(projectDir, "review.md"), readQueueFile().replace(/\n/g, "\r\n"));
+    writeFindings(["- Deploys need the VPN <!-- fid:aaaa1111 -->"]);
+    expect(rejectQueueItemDetailed(tmpDir, PROJECT, QUEUED)).toMatchObject({ ok: true, data: { outcome: "removed" } });
+    expect(findingsContent()).not.toContain("fid:aaaa1111");
+  });
+
+  it("approve saves a finding again that was pruned while it waited", () => {
+    writeQueue([QUEUED]);
+    writeFindings([]);
+    const result = approveQueueItemDetailed(tmpDir, PROJECT, QUEUED);
+    expect(result.ok && result.data.outcome).toBe("promoted");
+    expect(findingsContent()).toContain("Deploys need the VPN");
+    expect(readQueueFile()).not.toContain("Deploys need the VPN");
+  });
+
+  it.each([
+    ["the same text is back under a new id", "- Deploys need the VPN <!-- fid:bbbb2222 -->"],
+    ["the finding was edited meanwhile", "- Deploys need approval <!-- fid:aaaa1111 -->"],
+  ])("approve leaves the findings alone when %s", (_label, finding) => {
+    writeQueue([QUEUED]);
+    writeFindings([finding]);
+    const before = findingsContent();
+    const result = approveQueueItemDetailed(tmpDir, PROJECT, QUEUED);
+    expect(result.ok && result.data.outcome).toBe("already_present");
+    expect(findingsContent()).toBe(before);
+    expect(readQueueFile()).not.toContain("fid:aaaa1111");
+  });
+
+  it("approve does not save the cut start of a pruned finding as the whole", () => {
+    const line = "- [2026-03-01] Deploys need the VPN and… <!-- fid:aaaa1111 -->";
+    writeQueue([line]);
+    writeFindings([]);
+    expect(approveQueueItemDetailed(tmpDir, PROJECT, line)).toMatchObject({ ok: false, code: PhrenError.NOT_FOUND });
+    expect(findingsContent()).not.toContain("Deploys");
+    expect(readQueueFile()).toContain(line);
+  });
+
+  it("does not reject a replacement with the same text and a new id", () => {
+    writeFindings(["- Deploys need the VPN <!-- fid:aaaa1111 --> <!-- created: 2020-01-01 -->"]);
+    expect(pruneDeadMemories(tmpDir, PROJECT).ok).toBe(true);
+    const queue = readReviewQueue(tmpDir, PROJECT);
+    if (!queue.ok) throw new Error(queue.error);
+    const line = queue.data[0].line;
+    expect(line).toContain("fid:aaaa1111");
+    writeFindings([`- Deploys need the VPN <!-- fid:bbbb2222 --> <!-- created: ${TODAY} -->`]);
+    const before = findingsContent();
+    const result = rejectQueueItemDetailed(tmpDir, PROJECT, line);
+    expect(result.ok && result.data.outcome).toBe("discarded");
+    expect(findingsContent()).toBe(before);
+    expect(readQueueFile()).not.toContain("fid:aaaa1111");
+  });
+
+  it("keeps the review open when the queued id has changed text", () => {
+    const line = "- [2026-03-01] Deploys need the VPN <!-- fid:aaaa1111 -->";
+    writeQueue([line]);
+    writeFindings(["- Deploys need approval <!-- fid:aaaa1111 -->", "- Deploys need the VPN <!-- fid:bbbb2222 -->"]);
+    const before = findingsContent();
+    expect(rejectQueueItemDetailed(tmpDir, PROJECT, line).ok).toBe(false);
+    expect(findingsContent()).toBe(before);
+    expect(readQueueFile()).toContain(line);
+  });
+
+  it("follows a queued id into the topic archive even when the live text matches", () => {
+    const line = "- [2026-03-01] Deploys need the VPN <!-- fid:aaaa1111 -->";
+    writeQueue([line]);
+    const archive = writeTopicDoc("deploys", ["- Deploys need the VPN <!-- fid:aaaa1111 -->"]);
+    writeFindings(["- Deploys need the VPN <!-- fid:bbbb2222 -->"]);
+    const before = findingsContent();
+    const result = rejectQueueItemDetailed(tmpDir, PROJECT, line);
+    expect(result.ok && result.data.outcome).toBe("removed_from_archive");
+    expect(findingsContent()).toBe(before);
+    expect(fs.readFileSync(archive, "utf8")).not.toContain("fid:aaaa1111");
+  });
+
+  it("rechecks the id and text after taking the findings lock", () => {
+    const line = "- [2026-03-01] Deploys need the VPN <!-- fid:aaaa1111 -->";
+    writeQueue([line]);
+    writeFindings(["- Deploys need the VPN <!-- fid:aaaa1111 -->"]);
+    const lock = dataUtils.withSafeLock;
+    const spy = vi.spyOn(dataUtils, "withSafeLock").mockImplementationOnce((file, op) => {
+      expect(file).toBe(path.join(projectDir, FINDINGS_FILENAME));
+      writeFindings(["- Deploys need approval <!-- fid:aaaa1111 -->", "- Deploys need the VPN <!-- fid:bbbb2222 -->"]);
+      return lock(file, op);
+    });
+    try {
+      expect(rejectQueueItemDetailed(tmpDir, PROJECT, line).ok).toBe(false);
+      expect(findingsContent()).toContain("Deploys need approval <!-- fid:aaaa1111 -->");
+      expect(findingsContent()).toContain("Deploys need the VPN <!-- fid:bbbb2222 -->");
+      expect(readQueueFile()).toContain(line);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("does not treat a literal ellipsis as a truncated queue entry", () => {
+    const line = "- [2026-03-01] Deploys need… <!-- fid:aaaa1111 -->";
+    writeQueue([line]);
+    writeFindings(["- Deploys need approval <!-- fid:aaaa1111 -->"]);
+    const before = findingsContent();
+    expect(rejectQueueItemDetailed(tmpDir, PROJECT, line).ok).toBe(false);
+    expect(findingsContent()).toBe(before);
+  });
+
   it.each([
     ["short", "Deploys need the VPN"],
     ["longer than a queue line", `Deploys need the VPN ${"and the staging gateway ".repeat(30)}first`],

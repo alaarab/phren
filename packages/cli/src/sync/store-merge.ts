@@ -1,11 +1,12 @@
 import * as fs from "fs";
 import * as path from "path";
+import { tryFileLock } from "../governance/locks.js";
 import { getRuntimeHealth, updateRuntimeHealth } from "../governance/policy.js";
 import { storeCommitMessage } from "../machine-identity.js";
 import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
 import { conflictStrategy, resolveStoreConflicts } from "./conflict-resolve.js";
-import { gitOperationRecovery, inProgressGitOperation, storeAutoCommitBlocker } from "./git-state.js";
+import { EXCLUDE_STORE_LOCKS, gitOperationRecovery, inProgressGitOperation, storeAutoCommitBlocker } from "./git-state.js";
 import { appendSyncLog, firstLine } from "./outcome.js";
 
 export interface GitResult { ok: boolean; output: string; error?: string; stderr?: string }
@@ -64,17 +65,51 @@ export const TEAM_STORE_PATHSPECS = [
 ] as const;
 
 /** A checkout with a team bootstrap file is shared, whoever is asking. */
-function isTeamStore(cwd: string, team?: boolean): boolean {
+export function isTeamStore(cwd: string, team?: boolean): boolean {
   return team ?? fs.existsSync(path.join(cwd, ".phren-team.yaml"));
+}
+
+const LIST_STAGED = ["diff", "--cached", "--name-only", "--no-renames", "-z"];
+const STORE_EXCLUSIONS = [EXCLUDE_STORE_LOCKS, ...SENSITIVE_STORE_PATHSPECS.map(spec => `:(exclude)${spec}`)];
+
+/** A merge commit always takes the entire index. Ask Git to apply the same pathspecs as add. */
+export async function canCommitStoreIndex(cwd: string, git: RunStoreGit, team?: boolean): Promise<boolean> {
+  const all = await git(cwd, LIST_STAGED);
+  if (!all.ok) return false;
+  const specs = isTeamStore(cwd, team) ? TEAM_STORE_PATHSPECS : ["."];
+  const allowed = await git(cwd, [...LIST_STAGED, "--", ...specs, ...STORE_EXCLUSIONS]);
+  return allowed.ok && allowed.output === all.output;
+}
+
+// withFileLock writes PID and time. tryFileLock adds a random ownership token.
+const LOCK_CONTENT = /^\d+\n\d+(?:\n\d+(?:\.\d+)?(?:e-\d+)?(?:\nenv=[^\n]*)?)?$/;
+const INCOMPLETE_LOCK = /^(?:\d+\n)?$/;
+
+/** Only inspect untracked lock candidates Git could add. Never follow a symlink
+ * or reclaim an unrelated lockfile. tryFileLock checks for a live owner. */
+async function recoverStoreLocks(cwd: string, git: RunStoreGit): Promise<void> {
+  const locks = await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z", "--", "*.lock"]);
+  if (!locks.ok) return;
+  for (const file of locks.output.split("\0").filter(Boolean)) {
+    const lock = path.join(cwd, file);
+    try {
+      const stat = fs.lstatSync(lock);
+      if (!stat.isFile() || stat.size > 128) continue;
+      const contents = fs.readFileSync(lock, "utf8");
+      if (!LOCK_CONTENT.test(contents) && !(file.endsWith(".md.lock") && INCOMPLETE_LOCK.test(contents))) continue;
+      tryFileLock(lock.slice(0, -5))?.();
+    } catch { /* A writer can release its lock during the scan. Add still excludes it. */ }
+  }
 }
 
 /** Stage what phren may commit: everything in a personal store, only the shared paths in a team store. */
 export async function stageStoreWrites(cwd: string, git: RunStoreGit, team?: boolean): Promise<GitResult> {
+  await recoverStoreLocks(cwd, git);
   if (isTeamStore(cwd, team)) {
     // One at a time: a single pathspec that matches nothing would abort the whole add.
-    for (const spec of TEAM_STORE_PATHSPECS) await git(cwd, ["add", "--sparse", "--", spec]);
+    for (const spec of TEAM_STORE_PATHSPECS) await git(cwd, ["add", "--sparse", "--", spec, EXCLUDE_STORE_LOCKS]);
   } else {
-    const add = await git(cwd, ["add", "--sparse", "-A"]);
+    const add = await git(cwd, ["add", "--sparse", "-A", "--", ".", EXCLUDE_STORE_LOCKS]);
     if (!add.ok) return add;
   }
   await git(cwd, ["reset", "HEAD", "--", ...SENSITIVE_STORE_PATHSPECS]);
@@ -87,14 +122,14 @@ export async function commitLocalStoreWrites(cwd: string, git: RunStoreGit, mess
   if (busy) return { committed: false, error: busy };
   const add = await stageStoreWrites(cwd, git, team);
   if (!add.ok) return { committed: false, error: add.error || "git add failed" };
-  const listStaged = ["diff", "--cached", "--name-only", "--no-renames", "-z"];
-  const staged = await git(cwd, listStaged);
+  const staged = await git(cwd, LIST_STAGED);
   if (!staged.ok) return { committed: false, error: staged.error || "git diff failed" };
   let files = staged.output.split("\0").filter(Boolean);
   let only: string[] = [];
-  if (isTeamStore(cwd, team)) {
+  if (isTeamStore(cwd, team) || files.some(file => /\.[^/]*\.lock$/i.test(file))) {
     // Something else may already be staged in the shared checkout: leave it staged and out of the commit.
-    const shared = await git(cwd, [...listStaged, "--", ...TEAM_STORE_PATHSPECS]);
+    const specs = isTeamStore(cwd, team) ? TEAM_STORE_PATHSPECS : ["."];
+    const shared = await git(cwd, [...LIST_STAGED, "--", ...specs, ...STORE_EXCLUSIONS]);
     if (!shared.ok) return { committed: false, error: shared.error || "git diff failed" };
     const allowed = shared.output.split("\0").filter(Boolean);
     if (allowed.length < files.length) only = ["--only", "--", ...allowed.map((file) => `:(literal)${file}`)];
@@ -132,6 +167,71 @@ async function abortMerge(cwd: string, git: RunStoreGit): Promise<boolean> {
   if (aborted.ok) return true;
   const reset = await git(cwd, ["reset", "--merge", "ORIG_HEAD"]);
   return reset.ok && inProgressGitOperation(cwd) !== "merge";
+}
+
+/** Our lock kept Git from removing the folder of a deleted file. Empty, it would pass for a project. */
+function removeEmptyFolders(cwd: string, file: string): void {
+  if (fs.existsSync(path.join(cwd, file))) return;
+  for (let folder = path.dirname(file); folder !== "."; folder = path.dirname(folder)) {
+    try { fs.rmdirSync(path.join(cwd, folder)); } catch { return; }
+  }
+}
+
+/**
+ * The store Git lock serializes syncs, but a content writer takes only its
+ * file's lock. Take the affected locks before Git checks or changes the
+ * worktree, through resolution and any abort. Never wait for a writer while
+ * holding another lock. For abandoned merges the index already lists the
+ * paths Git may restore. Disable rename detection to cover both names.
+ */
+export async function lockMergeFiles(cwd: string, git: RunStoreGit, target?: string) {
+  const changes = await git(cwd, ["diff", "--no-renames", "--name-status", "-z",
+    ...(target ? ["HEAD", target] : ["--cached", "HEAD"]), "--"]);
+  if (!changes.ok) throw new Error("Cannot list the files Git may change. Retry sync.");
+  // With renames off, each status is followed by exactly one literal path.
+  const files = changes.output.split("\0").filter((_, i) => i % 2 === 1).sort();
+  const releases: (() => void)[] = [];
+  const held = new Set<string>();
+  const release = () => {
+    for (const unlock of releases.reverse()) unlock();
+    for (const file of files) removeEmptyFolders(cwd, file);
+  };
+  try {
+    for (const file of files) {
+      // Incoming paths may not exist here yet. Never create their locks
+      // through a symlink or let stale-lock cleanup remove unrelated data.
+      let parent = cwd;
+      for (const part of file.split("/").slice(0, -1)) {
+        parent = path.join(parent, part);
+        if (fs.lstatSync(parent, { throwIfNoEntry: false })?.isSymbolicLink()) {
+          throw new Error(`Cannot lock ${file} through a symlink. Check the store and retry.`);
+        }
+      }
+      const fullPath = path.join(cwd, file);
+      const lock = fullPath + ".lock";
+      const stat = fs.lstatSync(lock, { bigint: true, throwIfNoEntry: false });
+      if (stat) {
+        // The other spelling of a case-only rename may be our own lock.
+        if (held.has(`${stat.dev}:${stat.ino}`)) continue;
+        const contents = stat.isFile() && stat.size <= 128 ? fs.readFileSync(lock, "utf8") : undefined;
+        if (contents === undefined || (!INCOMPLETE_LOCK.test(contents) && !LOCK_CONTENT.test(contents))) {
+          throw new Error(`Cannot use ${file}.lock as a lock. Check the file and retry.`);
+        }
+      }
+      const unlock = tryFileLock(fullPath);
+      if (!unlock) {
+        release();
+        return undefined;
+      }
+      releases.push(unlock);
+      const owned = fs.lstatSync(lock, { bigint: true });
+      held.add(`${owned.dev}:${owned.ino}`);
+    }
+    return release;
+  } catch (err) {
+    release();
+    throw err;
+  }
 }
 
 /**
@@ -199,9 +299,20 @@ export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions
     }
     backupRef = ref;
   }
+  let release;
+  try { release = await lockMergeFiles(cwd, git, target.output); }
+  catch (err) { return { status: "error", detail: errorMessage(err), committedLocalWrites }; }
+  if (!release) return { status: "busy", detail: "A store file is being written. Retry sync.", committedLocalWrites };
+  try {
+    return await integrateStore(cwd, git, target.output, committedLocalWrites, backupRef);
+  } finally { release(); }
+}
+
+async function integrateStore(cwd: string, git: RunStoreGit, target: string, committedLocalWrites: boolean, backupRef?: string): Promise<StoreMergeResult> {
+  const canFastForward = !backupRef;
   const merged = await git(cwd, canFastForward
-    ? ["merge", "--ff-only", target.output]
-    : ["-c", "commit.gpgsign=false", "merge", "--no-edit", target.output]);
+    ? ["merge", "--ff-only", target]
+    : ["-c", "commit.gpgsign=false", "merge", "--no-edit", target]);
   if (merged.ok) {
     recordMergeConflicts(cwd);
     return {
@@ -221,7 +332,12 @@ export async function mergeStoreUpstream(cwd: string, options: StoreMergeOptions
     };
   }
   let mergeError = merged.error;
-  if (initialConflicts.length > 0 && resolveStoreConflicts(cwd).unresolved.length === 0) {
+  let resolved = false;
+  if (initialConflicts.length > 0) {
+    try { resolved = resolveStoreConflicts(cwd).unresolved.length === 0; }
+    catch (err) { mergeError = errorMessage(err); }
+  }
+  if (resolved) {
     const commit = await git(cwd, ["-c", "commit.gpgsign=false", "commit", "--no-edit"]);
     if (commit.ok) {
       recordMergeConflicts(cwd);

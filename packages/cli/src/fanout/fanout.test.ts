@@ -163,11 +163,14 @@ it("finalizes a zero-exit refused worker as failed and captures its session", as
   temp = makeTempDir("fanout-refused-");
   const bin = path.join(temp.path, "bin");
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, "codex"), `#!/bin/sh
-cat > /dev/null
-printf '%s\\n' '{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000002"}'
-printf '%s\\n' 'permission requested: external_directory (/tmp/work); auto-rejecting' >&2
-`, { mode: 0o700 });
+  const provider = path.join(bin, "provider.cjs");
+  fs.writeFileSync(provider, `process.stdin.resume().on("end", () => {
+  console.log('{"type":"thread.started","thread_id":"00000000-0000-4000-8000-000000000002"}');
+  console.error("permission requested: external_directory (/tmp/work); auto-rejecting");
+});
+`);
+  if (process.platform === "win32") fs.writeFileSync(path.join(bin, "codex.cmd"), `@"${process.execPath}" "${provider}"\r\n`);
+  else fs.writeFileSync(path.join(bin, "codex"), `#!/bin/sh\nexec "${process.execPath}" "${provider}"\n`, { mode: 0o700 });
   vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH}`);
   const options = { store: temp.path, provider: "codex" as const, model: "gpt-5.6-terra", label: "refusal", worktree: temp.path, prompt: "brief", reason: "eligible" };
   const reservation = createJob(options);

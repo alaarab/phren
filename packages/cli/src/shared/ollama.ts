@@ -49,19 +49,18 @@ function getCloudEmbeddingKey(): string | null {
 }
 
 /** Embed text via OpenAI-compatible /embeddings endpoint. */
-async function embedTextCloud(input: string, baseUrl: string, model: string, apiKey: string | null): Promise<number[] | null> {
+async function embedTextCloud(input: string, baseUrl: string, model: string, apiKey: string | null, timeoutMs = CLOUD_EMBEDDING_TIMEOUT_MS): Promise<number[] | null> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const controller = new AbortController();
-    const id = setTimeout(() => controller.abort(), CLOUD_EMBEDDING_TIMEOUT_MS);
     const res = await fetch(`${baseUrl}/embeddings`, {
       method: "POST",
       headers,
       body: JSON.stringify({ model, input }),
       signal: controller.signal,
     });
-    clearTimeout(id);
     if (!res.ok) {
       debugLog(`embedTextCloud: API returned ${res.status}`);
       return null;
@@ -71,6 +70,8 @@ async function embedTextCloud(input: string, baseUrl: string, model: string, api
   } catch (e) {
     debugLog(`embedTextCloud error: ${e instanceof Error ? e.message : String(e)}`);
     return null;
+  } finally {
+    clearTimeout(id);
   }
 }
 
@@ -216,21 +217,20 @@ export async function embedText(text: string, model?: string, url?: string, time
   // Cloud embedding takes priority when PHREN_EMBEDDING_API_URL is set
   const cloudUrl = url ? null : getCloudEmbeddingUrl();
   if (cloudUrl) {
-    return embedTextCloud(input, cloudUrl, modelName, getCloudEmbeddingKey());
+    return embedTextCloud(input, cloudUrl, modelName, getCloudEmbeddingKey(), timeoutMs);
   }
 
   const baseUrl = url ?? getOllamaUrl();
   if (!baseUrl) return null;
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), timeoutMs ?? OLLAMA_EMBEDDING_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const id = setTimeout(() => controller.abort(), timeoutMs ?? OLLAMA_EMBEDDING_TIMEOUT_MS);
     const res = await fetch(`${baseUrl}/api/embed`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: modelName, input }),
       signal: controller.signal,
     });
-    clearTimeout(id);
     if (!res.ok) {
       debugLog(`embedText: Ollama returned ${res.status}`);
       return null;
@@ -240,6 +240,8 @@ export async function embedText(text: string, model?: string, url?: string, time
   } catch (e) {
     debugLog(`embedText error: ${e instanceof Error ? e.message : String(e)}`);
     return null;
+  } finally {
+    clearTimeout(id);
   }
 }
 

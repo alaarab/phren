@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open, realpath, rename, rm } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { lstat, open, realpath, rename, rm, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileVersion, MAX_FILE_RANGE } from "./file-range.js";
 import { isGitDirName } from "./git-dir-name.js";
@@ -28,23 +28,26 @@ async function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
 }
 
 export async function writeRepoFile(root: string, requested: string, content: string, expectedVersion?: string) {
-  // `f.txt` and `./f.txt` name one file, so they must share one lock.
-  const name = typeof requested === "string" ? path.posix.normalize(requested) : requested;
-  const key = `${await realpath(root).catch(() => root)}\u0000${name}`;
-  return serialized(key, () => writeRepoFileNow(root, requested, content, expectedVersion));
-}
-
-async function writeRepoFileNow(root: string, requested: string, content: string, expectedVersion?: string) {
   if (typeof requested !== "string" || !requested || requested.length > 4096 || path.isAbsolute(requested)
       || /[\x00-\x1f\x7f\\]/.test(requested) || requested.split("/").some(part => part === ".." || isGitDirName(part) || part === "")) {
     throw new BridgeError(400, "Invalid file path.");
   }
+  const base = await realpath(root);
+  // Some case-insensitive volumes preserve the caller's spelling in realpath.
+  // Use file identity when available and revalidate the path inside the lock.
+  const file = path.join(base, requested);
+  const info = await lstat(file).catch(() => undefined);
+  const key = info?.ino ? `${info.dev}:${info.ino}`
+    : await realpath(file).catch(() => `${base}\u0000${path.posix.normalize(requested)}`);
+  return serialized(key, () => writeRepoFileNow(base, requested, content, expectedVersion));
+}
+
+async function writeRepoFileNow(base: string, requested: string, content: string, expectedVersion?: string) {
   if (typeof content !== "string") throw new BridgeError(400, "Supply the file's text.");
   const bytes = Buffer.from(content, "utf8");
   if (bytes.length > MAX_FILE_RANGE) throw new BridgeError(413, "Files over 4 MiB cannot be saved from here.");
   if (expectedVersion !== undefined && (typeof expectedVersion !== "string" || expectedVersion.length > 200)) throw new BridgeError(400, "Invalid file version.");
 
-  const base = await realpath(root);
   const parts = requested.split("/");
   let directory = base;
   for (const part of parts.slice(0, -1)) {
@@ -65,6 +68,30 @@ async function writeRepoFileNow(root: string, requested: string, content: string
   if (existing?.isSymbolicLink()) throw new BridgeError(403, "Symbolic links cannot be written through.");
   if (existing && !existing.isFile()) throw new BridgeError(400, "Only regular files can be saved.");
 
+  // Windows can omit the volume from a path stat. Use the handle's device,
+  // just as the range reader does when it issues the editor's version.
+  function pathVersion(metadata: Stats, opened: Stats) {
+    return fileVersion(metadata, process.platform === "win32" && metadata.dev === 0 ? opened.dev : metadata.dev);
+  }
+  async function unchanged(metadata: Stats) {
+    if (process.platform !== "win32" || metadata.dev !== 0) return fileVersion(metadata) === expectedVersion;
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const opened = await handle.stat();
+      return fileVersion(opened) === expectedVersion && pathVersion(metadata, opened) === expectedVersion;
+    } finally { await handle.close(); }
+  }
+  async function savedFile(handle: FileHandle, before?: Stats) {
+    const written = await handle.stat();
+    const saved = await lstat(file).catch(() => undefined);
+    // Rename can change ctime, but must leave the written size and mtime intact.
+    if (!saved?.isFile() || pathVersion(saved, written) !== fileVersion(written) || written.size !== bytes.length
+        || (before && (written.size !== before.size || written.mtimeMs !== before.mtimeMs))) {
+      throw new BridgeError(409, "The file changed while saving.", { code: "file-changed" });
+    }
+    return { path: requested, version: fileVersion(written), size: written.size, created: !before };
+  }
+
   if (expectedVersion === undefined) {
     if (existing) throw new BridgeError(409, "A file with that name already exists.", { code: "file-exists" });
     // Exclusive create: a file that appears in between is never overwritten.
@@ -72,26 +99,30 @@ async function writeRepoFileNow(root: string, requested: string, content: string
       if (error.code === "EEXIST") throw new BridgeError(409, "A file with that name already exists.", { code: "file-exists" });
       throw error;
     });
-    try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
-    const created = await lstat(file);
-    return { path: requested, version: fileVersion(created), size: created.size, created: true };
+    try {
+      await handle.writeFile(bytes);
+      await handle.sync();
+      return await savedFile(handle);
+    } finally { await handle.close(); }
   }
 
   if (!existing) throw new BridgeError(409, "The file is gone. It changed since you opened it.", { code: "file-changed" });
-  if (fileVersion(existing) !== expectedVersion) throw new BridgeError(409, "The file changed since you opened it.", { code: "file-changed" });
+  if (!await unchanged(existing)) throw new BridgeError(409, "The file changed since you opened it.", { code: "file-changed" });
   const temporary = path.join(directory, `.${parts[parts.length - 1]}.phren-${randomBytes(6).toString("hex")}.tmp`);
+  const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, existing.mode & 0o777);
   try {
-    const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, existing.mode & 0o777);
-    try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
+    await handle.writeFile(bytes);
+    await handle.chmod(existing.mode & 0o777); // Creation mode is filtered by the Hook's umask.
+    await handle.sync();
+    const before = await handle.stat();
     // Recheck right before the swap so a write that landed meanwhile is not lost.
     const current = await lstat(file).catch(() => undefined);
-    if (!current || current.isSymbolicLink() || fileVersion(current) !== expectedVersion) {
+    if (!current?.isFile() || !await unchanged(current)) {
       throw new BridgeError(409, "The file changed since you opened it.", { code: "file-changed" });
     }
     await rename(temporary, file);
+    return await savedFile(handle, before);
   } finally {
-    await rm(temporary, { force: true });
+    try { await handle.close(); } finally { await rm(temporary, { force: true }); }
   }
-  const saved = await lstat(file);
-  return { path: requested, version: fileVersion(saved), size: saved.size, created: false };
 }

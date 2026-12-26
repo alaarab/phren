@@ -522,11 +522,14 @@ export async function completionEntry(file: string, source: Provider, promptAt: 
   });
 }
 
+export interface TranscriptPage { entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean; revision?: string }
+
 /** Parse only the requested page; shared byte indexes make reopening and
  * backward pagination independent of the amount of already-read history. */
 export class TranscriptReader {
   private revision?: string;
   private nextLine = 0;
+  private pendingReset = false;
   private ambiguous = new Set<string>();
   private questionBoundary?: number;
   private resolvedQuestionIds = "";
@@ -539,20 +542,21 @@ export class TranscriptReader {
   get ambiguousPromptIds(): ReadonlySet<string> { return this.ambiguous; }
   /** A fresh opening page with the same reader options, for a reset after an
    * identity already delivered by this stream became ambiguous. */
-  snapshot(signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean }> {
+  snapshot(signal?: AbortSignal): Promise<TranscriptPage> {
     const reader = new TranscriptReader(this.file, this.source, this.imageLine, this.changes, this.includeSidechain, this.cwd, this.queueBindings);
     reader.resolveClaudeQuestionsThrough(this.questionBoundary);
     return reader.read(undefined, signal);
   }
-  async read(before?: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean }> {
+  async read(before?: number, signal?: AbortSignal): Promise<TranscriptPage> {
     return this.readPage(before, undefined, signal);
   }
-  /** Resume a fresh live reader after the last raw line the client retained. */
-  async readAfter(afterLine: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean }> {
+  /** A socket passes its revision query, null for a legacy phone. Local
+   * callers can still request a raw line range without a client cursor. */
+  async readAfter(afterLine: number, signal?: AbortSignal, revision?: string | null): Promise<TranscriptPage> {
     if (!Number.isSafeInteger(afterLine) || afterLine < 0) throw new BridgeError(400, "Invalid transcript cursor.");
-    return this.readPage(undefined, afterLine, signal);
+    return this.readPage(undefined, afterLine, signal, revision);
   }
-  private async readPage(before?: number, afterLine?: number, signal?: AbortSignal): Promise<{ entries: Entry[]; totalLines: number; startLine: number; hasMore: boolean; reset: boolean }> {
+  private async readPage(before?: number, afterLine?: number, signal?: AbortSignal, revision?: string | null): Promise<TranscriptPage> {
     const resolvedQuestions = this.source === "claude" && !this.includeSidechain
       ? await claudeQuestionResolutions(this.file, this.questionBoundary, signal) : NO_QUESTION_RESOLUTIONS;
     const identities = JSON.stringify([...resolvedQuestions.resolved]);
@@ -563,22 +567,23 @@ export class TranscriptReader {
       this.resolvedQuestionIds = identities;
     }
     return withTranscriptIndex(this.file, async (handle, index) => {
+      if (before === undefined) await index.restoreCursor(handle).catch(() => {});
       const reset = this.revision !== index.revision;
       const end = Math.min(before ?? index.lines, index.lines);
       const resuming = before === undefined && afterLine !== undefined && this.revision === undefined;
-      // The phone's cursor can sit past the end after the file was replaced
-      // (compaction, a rewritten thread). A resume into that gap is a full
-      // snapshot of the new file, flagged as the replacement it is; an
-      // in-range resume is only a delta and never claims a replacement.
-      const pastEnd = resuming && afterLine >= index.lines;
-      const lower = this.imageLine ?? (pastEnd ? 0
+      // A legacy cursor can belong to any revision the index has seen.
+      // A revision-aware client can resume unambiguously even after a rewrite.
+      const replace = resuming && (afterLine >= index.lines
+        || (revision === null && !index.canResume(afterLine + 1))
+        || (typeof revision === "string" ? revision !== index.revision : afterLine < index.replacedLines));
+      const lower = this.imageLine ?? (replace ? 0
         : resuming ? Math.min(afterLine + 1, index.lines)
         : reset || before !== undefined ? 0 : this.nextLine);
       const entries: Entry[] = [];
       // The first page of a conversation is what the phone parses and lays
       // out before anything shows; keep it light and let scrolling fetch the
       // rest in fuller pages. A live tail (nextLine known) stays small too.
-      const opening = before === undefined && (pastEnd || (!resuming && (reset || this.nextLine === 0)));
+      const opening = before === undefined && (replace || (!resuming && (reset || this.nextLine === 0)));
       const entryBudget = opening ? 60 : 200;
       // A delta continues what the phone holds (a reconnect from its cursor,
       // the live tail). It is collected up to DELTA_BYTES so that one larger
@@ -700,15 +705,26 @@ export class TranscriptReader {
       } else if (reset) this.ambiguous.clear();
       // Only a completed read (including the fallible identity scan) advances
       // the live cursor, so a retry rereads the same rows.
-      if (before === undefined) { this.revision = index.revision; this.nextLine = held ?? index.lines; }
+      let replacePage = (resuming && !replace ? false : reset) || skippedLiveLines;
+      if (before === undefined) {
+        this.revision = index.revision;
+        this.nextLine = held ?? index.lines;
+        // Older apps keep their messages through an empty placeholder.
+        // Repeat the reset once there is a real backlog to replace them.
+        if (this.nextLine > 0) {
+          replacePage ||= this.pendingReset;
+          this.pendingReset = false;
+          await index.recordCursor(this.nextLine).catch(() => {});
+        } else if (replacePage) this.pendingReset = true;
+      }
       // The phone resumes after `totalLines - 1`, so a live page does not
       // count a held row or what follows it: those are still owed. An older
       // page is never a replacement. The history route reads with a fresh
       // reader, and a reset there made the phone drop every recent row it
       // held and keep only the older page.
-      return { entries: entries.reverse(), totalLines: held ?? index.lines,
+      return { entries: entries.reverse(), totalLines: held ?? index.lines, revision: index.revision,
         startLine: cursor, hasMore: cursor > 0,
-        reset: before !== undefined ? false : (resuming && !pastEnd ? false : reset) || skippedLiveLines };
+        reset: before === undefined && replacePage };
     }, signal);
   }
 }

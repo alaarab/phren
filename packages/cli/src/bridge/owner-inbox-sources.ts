@@ -7,14 +7,14 @@ import type { AgentHooks } from "./agent-hooks.js";
 import { dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
 import { isLocalComputer } from "./dispatch-hosts.js";
 import { DRAFT_REASON, watched, workerReaders, workerStates } from "./dispatch-returns.js";
-import { paneChatState, recentServers, snapshot } from "./herdr.js";
+import { paneChatState, recentServers, serversStrict, snapshot } from "./herdr.js";
 import { storeSyncAuthFinding } from "./machine-health.js";
-import { inboxQuestion, questionTitle } from "./inbox-question.js";
+import { inboxQuestion, questionSource, questionTitle } from "./inbox-question.js";
 import { inboxTargetSchema, type InboxItem, type InboxSnapshot, type InboxSource } from "./owner-inbox.js";
 import type { CodexQuestions } from "./questions.js";
 import { hookPeers, peerRequest, type HookPeer } from "./peers.js";
 import { ownerQuestion } from "./schedule-watch.js";
-import { objects, object, targetSchema, type Json, type Target } from "./protocol.js";
+import { BridgeError, objects, object, targetSchema, type Json, type Target } from "./protocol.js";
 
 const clean = (text: unknown) => String(text).replace(/[\x00-\x1f\x7f]+/g, " ").trim().slice(0, 500);
 
@@ -88,15 +88,21 @@ export function storeSyncInboxSources(primary: string, now = Date.now()): InboxS
 
 /** The pane a conversation on this computer runs in now. */
 export async function liveSession(session: string): Promise<Target | undefined> {
-  for (const server of await recentServers()) {
+  let incomplete = false;
+  for (const server of await serversStrict()) {
     const name = String(server.session), state = await snapshot(name);
+    if (!Array.isArray(state.panes)) incomplete = true;
     for (const pane of objects(state.panes)) {
-      const chat = await paneChatState(name, pane, { tokenWhenIdentified: false });
+      if (!pane.agent) continue;
+      const chat = await paneChatState(name, pane, { tokenWhenIdentified: false, fresh: true });
+      if (typeof chat.sessionId !== "string") { incomplete = true; continue; }
       if (chat.sessionId !== session) continue;
       const parsed = targetSchema.safeParse({ server: name, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, source: pane.agent, session });
       if (parsed.success) return parsed.data;
+      incomplete = true;
     }
   }
+  if (incomplete) throw new BridgeError(503, "Could not check every conversation. Try again.");
   return undefined;
 }
 
@@ -104,6 +110,7 @@ export async function liveSession(session: string): Promise<Target | undefined> 
  * Called on reads and on the Hook's five-second activity tick. */
 export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQuestions, "availableFor" | "pending">): Promise<InboxSnapshot> {
   const sources: InboxSource[] = [], unavailableDispatches: string[] = [];
+  const unavailableQuestions: Target[] = [];
   for (const server of await recentServers()) {
     const name = String(server.session), state = await snapshot(name);
     for (const pane of objects(state.panes)) {
@@ -120,12 +127,13 @@ export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQue
       const approval = "session" in target ? hooks.workerApproval(target) : undefined;
       const question = "session" in target ? hooks.servedQuestion(target) : undefined;
       const terminal = waiting && "session" in target ? hooks.terminalPrompt(target) : undefined;
-      const asked = "session" in target && (waiting || approval || question) ? await inboxQuestion(hooks, target, codex) : undefined;
+      const asked = "session" in target && (waiting || approval || question)
+        ? await inboxQuestion(hooks, target, codex, () => unavailableQuestions.push(target)) : undefined;
       const request = approval?.request ?? question?.message ?? terminal?.request ?? terminal?.message ?? (asked ? questionTitle(asked) : undefined)
         ?? (waiting ? `${pane.agent} needs terminal input.` : undefined);
       if (!request) continue;
       const actionId = approval?.actionId ?? (typeof question?.actionId === "string" ? question.actionId : undefined);
-      sources.push({ source: `prompt:${JSON.stringify(target)}:${actionId ?? "waiting"}`, kind: "blocked", title: clean(request), target,
+      sources.push({ source: asked && !actionId ? questionSource("prompt", asked) : `prompt:${JSON.stringify(target)}:${actionId ?? "waiting"}`, kind: "blocked", title: clean(request), target,
         ...(actionId ? { actionId } : {}), ...(asked ? { question: asked } : {}) });
     }
   }
@@ -161,7 +169,8 @@ export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQue
     // the dispatch's project/receipt metadata as well as its live target.
     const prompt = computer ? -1 : sources.findIndex(row => JSON.stringify(row.target) === JSON.stringify(source.target) && !row.computer);
     const asked = prompt >= 0 ? sources.splice(prompt, 1)[0].question : undefined;
-    sources.push(asked ? { ...source, question: asked, ...(object(seen.approval).request ? {} : { title: clean(questionTitle(asked)) }) } : source);
+    sources.push(asked ? { ...source, question: asked, ...(!source.actionId ? { source: questionSource(`dispatch:${receipt.id}`, asked) } : {}),
+      ...(object(seen.approval).request ? {} : { title: clean(questionTitle(asked)) }) } : source);
   };
   for (let offset = 0; offset < local.length; offset += 64) {
     const batch = local.slice(offset, offset + 64);
@@ -179,7 +188,7 @@ export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQue
       for (const receipt of receipts) await answered(receipt, seen?.get(receipt.id), computer);
     }
   }
-  return { sources, unavailableDispatches };
+  return { sources, unavailableDispatches, ...(unavailableQuestions.length ? { unavailableQuestions } : {}) };
 }
 
 /** A live worker observation as an inbox row: an approval it waits on, blocked, or stopped with a question. */

@@ -12,6 +12,7 @@ import { getRuntimeHealth, updateRuntimeHealth, type SyncStatus } from "../gover
 import { runtimeFile } from "../phren-paths.js";
 import { isGitAuthFailure, withStoreAuthBackoff } from "./auth.js";
 import { aheadBehind, firstLine, logSyncOutcome, syncConflictSummary, type AheadBehind } from "./outcome.js";
+import { managesStoreGit } from "./store-git.js";
 import { periodicPullEnabled, runGitWithin, runPollGit } from "./pull.js";
 import { canPushStore, resolveAllStores } from "../store-registry.js";
 import { debugLog } from "../shared.js";
@@ -129,6 +130,7 @@ export async function syncAllStores(primary: string, options: Omit<StoreSyncOpti
   if (!periodicPullEnabled(primary)) return [];
   const results: Array<{ name: string; outcome: StoreSyncOutcome }> = [];
   for (const entry of resolveAllStores(primary).filter((store) => store.available !== false).slice(0, 16)) {
+    if (!managesStoreGit(entry.path, entry.role === "team")) continue;
     results.push({ name: entry.name, outcome: await syncStore(entry.path, { ...options, push: canPushStore(entry), team: entry.role === "team" }) });
   }
   return results;

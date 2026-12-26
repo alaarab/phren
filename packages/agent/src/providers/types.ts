@@ -133,6 +133,7 @@ export interface LlmProvider {
     messages: LlmMessage[],
     tools: AgentToolDef[],
     signal?: AbortSignal,
+    retry?: boolean,
   ): AsyncIterable<StreamDelta>;
 }
 

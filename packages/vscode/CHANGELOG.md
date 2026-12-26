@@ -7,6 +7,7 @@ changelog is at the repository root. The Marketplace listing shows this file.
 
 ### Fixed
 
+- Removing a finding from the tree or its detail view removes exactly that finding, also when another contains the same words.
 - Merging two findings in the graph happens in one step: it either saves the merged finding or changes nothing. Before, a merged text over the length limit lost both. Merging needs a Phren CLI that has this step; with an older one the graph says so and leaves your findings alone.
 - Undo in the graph brings back the original findings with their ids, dates and citations, and says how many could be restored.
 - Editing or deleting a finding in the graph always changes the one you picked, also when another starts with the same words.

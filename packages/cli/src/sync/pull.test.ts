@@ -47,6 +47,7 @@ function fixture() {
     git(repo, "config", "user.email", "poll-test@example.com");
     git(repo, "config", "user.name", "Poll test");
   }
+  initTestPhrenRoot(writer);
   writeFile(path.join(writer, ".gitignore"), ".runtime/\n.sessions/\n");
   writeFile(path.join(writer, "project", "config.yaml"), "original\n");
   git(writer, "add", ".");
@@ -134,6 +135,19 @@ describe("store polling with real Git repositories", () => {
     finally { release(); }
     expect((await pollStore(reader, 0, runPollGit, 101_000, true)).status).toBe("updated");
     expect(git(reader, "rev-parse", "HEAD")).toBe(remoteHead);
+  });
+
+  it("does not auto-commit application files during a periodic pull", async () => {
+    const { reader, publish } = fixture();
+    publish();
+    const head = git(reader, "rev-parse", "HEAD");
+    writeFile(path.join(reader, "phren.root.yaml"), "version: 1\ninstallMode: shared\nsyncMode: workspace-git\n");
+    writeFile(path.join(reader, "app.ts"), "export {};\n");
+    git(reader, "add", "app.ts");
+    const staged = git(reader, "diff", "--cached");
+    await pollStore(reader, 60);
+    expect(git(reader, "rev-parse", "HEAD")).toBe(head);
+    expect(git(reader, "diff", "--cached")).toBe(staged);
   });
 
   it("commits uncommitted store writes before pulling instead of deferring them", async () => {

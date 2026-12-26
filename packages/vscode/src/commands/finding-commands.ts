@@ -2,6 +2,8 @@ import { FINDING_MAX_CHARS, buildCitation, truncateToOneLine, workspaceFolderPat
 import * as vscode from "vscode";
 import { type ExtensionContext, toErrorMessage, asRecord, asArraySafe } from "../extensionContext";
 import { showFindingDetail } from "../findingViewer";
+import { findingRemovalSelector } from "../phrenClient";
+import type { FindingNode } from "../providers/tree-types";
 
 export function registerFindingCommands(ctx: ExtensionContext): vscode.Disposable[] {
   const { phrenClient, statusBar, treeDataProvider } = ctx;
@@ -62,26 +64,26 @@ export function registerFindingCommands(ctx: ExtensionContext): vscode.Disposabl
 
   const openFinding = vscode.commands.registerCommand(
     "phren.openFinding",
-    (finding: { projectName: string; id: string; date: string; text: string; type?: string; confidence?: number }) => {
+    (finding: FindingNode) => {
       showFindingDetail(phrenClient, finding, refreshTree);
     },
   );
 
   const removeFinding = vscode.commands.registerCommand(
     "phren.removeFinding",
-    async (finding?: { projectName: string; id: string; text: string }) => {
+    async (finding?: Pick<FindingNode, "projectName" | "id" | "stableId" | "text">) => {
       if (finding) {
-        // Called from tree view context menu
+        const { projectName, id, text, stableId } = finding;
         const confirmed = await vscode.window.showWarningMessage(
-          `Remove finding "${finding.id}"?`,
+          `Remove finding "${id}"?`,
           { modal: true },
           "Remove",
         );
         if (confirmed !== "Remove") return;
         try {
-          await phrenClient.removeFinding(finding.projectName, finding.text);
+          await phrenClient.removeFinding(projectName, findingRemovalSelector({ stableId, text }));
           treeDataProvider.refresh();
-          await vscode.window.showInformationMessage(`Finding "${finding.id}" removed.`);
+          await vscode.window.showInformationMessage(`Finding "${id}" removed.`);
         } catch (error) {
           await vscode.window.showErrorMessage(`Failed to remove finding: ${toErrorMessage(error)}`);
         }
@@ -105,7 +107,7 @@ export function registerFindingCommands(ctx: ExtensionContext): vscode.Disposabl
         const findingText = await vscode.window.showInputBox({ prompt: "Enter exact finding text to remove" });
         if (!findingText?.trim()) return;
         try {
-          await phrenClient.removeFinding(project, findingText.trim());
+          await phrenClient.removeFinding(project, findingRemovalSelector({ text: findingText.trim() }));
           treeDataProvider.refresh();
           await vscode.window.showInformationMessage("Finding removed.");
         } catch (error) {

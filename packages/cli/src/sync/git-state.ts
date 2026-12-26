@@ -1,6 +1,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+/** Phren's own locks (`FINDINGS.md.lock`), at every depth and without a .gitignore rule. `Cargo.lock` and the like are files to keep. */
+export const EXCLUDE_STORE_LOCKS = ":(exclude,glob,icase)**/*.*.lock";
+
 export type GitOperation = "rebase" | "merge" | "cherry-pick" | "revert" | "sequencer" | "index lock";
 
 function gitDirectory(store: string): string | undefined {
@@ -57,7 +60,8 @@ export async function storeAutoCommitBlocker(
   }
   if (!stagedDiff) return undefined;
   const diff = await stagedDiff();
-  if (diff.ok && diff.output && /^\+<{7}(?: |$)/m.test(diff.output) && /^\+>{7}(?: |$)/m.test(diff.output)) {
+  if (!diff.ok) return "Could not inspect staged store changes, so nothing was committed.";
+  if (diff.output && /^\+<{7}(?: |$)/m.test(diff.output) && /^\+>{7}(?: |$)/m.test(diff.output)) {
     return "Staged store changes contain merge conflict markers, so nothing was committed. Resolve them in the store first.";
   }
   return undefined;

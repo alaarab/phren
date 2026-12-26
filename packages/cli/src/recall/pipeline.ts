@@ -9,8 +9,6 @@ import {
   applyTrustFilter,
   DEFAULT_MIN_QUERY_RELEVANCE,
   detectTaskIntent,
-  filterFindings,
-  findingVisibleInScope,
   promptRarity,
   rankResults,
   searchDocumentsAsync,
@@ -81,7 +79,6 @@ export async function runPromptPipeline(input: RecallPipelineInput): Promise<Rec
 
   // Only PHREN_SCOPE: a prompt hook cannot tell which agent session started with a scope is its own.
   const activeScope = normalizeMemoryScope(process.env.PHREN_SCOPE);
-  if (activeScope) rows = filterFindings(rows, ({ line }) => findingVisibleInScope(line, activeScope));
 
   const policy = mergeConfig(phrenPath, detectedProject ?? undefined).retentionPolicy;
   const tTrust0 = Date.now();
@@ -92,7 +89,7 @@ export async function runPromptPipeline(input: RecallPipelineInput): Promise<Rec
     rows,
     Number.isNaN(memoryTtlDays) ? policy.ttlDays : memoryTtlDays,
     policy.minInjectConfidence, policy.decay,
-    phrenPath
+    phrenPath, { activeScope }
   );
   rows = trustResult.rows;
   // Notes are intentionally available to explicit search, but are personal scratch
@@ -141,7 +138,9 @@ export async function runPromptPipeline(input: RecallPipelineInput): Promise<Rec
   result.tokenBudget = tokenBudget;
 
   const tSelect0 = Date.now();
-  const { selected, usedTokens, suppressedRepeats } = selectSnippets(rows, keywords, tokenBudget, lineBudget, charBudget, rarity, input.recentlyInjected);
+  const { selected, usedTokens, suppressedRepeats } = selectSnippets(
+    rows, keywords, tokenBudget, lineBudget, charBudget, rarity, input.recentlyInjected, trustResult.citationStates,
+  );
   result.stageMs.selectMs = Date.now() - tSelect0;
   result.usedTokens = usedTokens;
   result.suppressedRepeats = suppressedRepeats;

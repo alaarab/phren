@@ -1141,6 +1141,108 @@ test.describe.serial("graph visualization e2e", () => {
     expect(stored()).toBe(original);
   });
 
+  test("bulk deletion only sends findings in the selected store", async ({ page }) => {
+    const stores: string[] = [];
+    const remaining = new Set(["primary", "team"]);
+    await page.route("**/api/findings/app*", (route) => {
+      const store = new URLSearchParams(route.request().postData()!).get("store")!;
+      stores.push(store);
+      remaining.delete(store);
+      return route.fulfill({ json: { ok: true, undo: "example" } });
+    });
+    await openGraphTab(page);
+    await page.evaluate(() => {
+      const graph = (window as any).phrenGraph;
+      graph.mount({
+        nodes: [
+          { id: "app", project: "app", label: "app", group: "project", store: "primary" },
+          ...["primary", "team"].map((store) => ({
+            id: store, store, label: store, project: "app", group: "topic:general", stableId: "aaabbb12",
+          })),
+        ],
+        links: ["primary", "team"].map((target) => ({ source: "app", target })),
+      });
+      graph.selectNode("app");
+    });
+    await page.locator("[data-pp-select]").click();
+    await page.locator("[data-pp-bulk-all]").click();
+    await page.locator("[data-store-filter]").evaluate((select: HTMLSelectElement) => {
+      select.value = "primary";
+      select.dispatchEvent(new Event("change"));
+    });
+    await expect(page.locator(".phren-pp-row")).toHaveCount(1);
+    await expect(page.locator("[data-pp-bulk-count]")).toHaveText("1 selected");
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("[data-pp-bulk-delete]").click();
+    await expect(page.locator(".toast").filter({ hasText: "Finding deleted" })).toBeVisible();
+    expect(stores).toEqual(["primary"]);
+    expect([...remaining]).toEqual(["team"]);
+  });
+
+  test("a surviving finding cannot inherit a pending deletion by graph ID", async ({ page }) => {
+    await openGraphTab(page);
+    const shared = "Same text ".repeat(21);
+    const first = { id: "finding:key", group: "topic:general", project: "app", store: "primary",
+      scoreKey: "key", label: shared, fullLabel: shared + "first", stableId: "aaaa1111" };
+    const second = { ...first, id: "finding:key-2", fullLabel: shared + "second", stableId: "bbbb2222" };
+    const mount = (items: typeof first[]) => page.evaluate((items) => {
+      const graph = (window as any).phrenGraph;
+      graph.mount({
+        nodes: [{ id: "app", project: "app", group: "project", label: "app" }, ...items],
+        links: items.map(({ id }) => ({ source: "app", target: id })),
+      });
+    }, items);
+    await mount([first, second]);
+    await page.evaluate(() => (window as any).phrenGraph.selectNode("app"));
+    await page.locator("[data-pp-select]").click();
+    await page.locator('[data-node-id="finding:key"].phren-pp-row').click();
+    await expect(page.locator("[data-pp-bulk-count]")).toHaveText("1 selected");
+    await mount([{ ...second, id: first.id }]);
+    await expect(page.locator(".phren-pp-row.picked")).toHaveCount(0);
+    await expect(page.locator("[data-pp-bulk-delete]")).toBeDisabled();
+  });
+
+  test("graph loading preserves all 40 projects and their health scores across display limits", async ({ page }) => {
+    const projects = Array.from({ length: 40 }, (_, i) => "sample-" + i);
+    const findings = projects.flatMap((project) => Array.from({ length: 200 }, (_, i) => ({
+      id: project + "-" + i, project, group: "topic:general", label: "Finding " + i, scoreKey: project + "-" + i,
+    })));
+    const lastUsedAt = new Date(Date.now() - 90 * 86400000).toISOString();
+    await page.route(/\/api\/graph(?:\?|$)/, (route) => route.fulfill({ json: {
+      nodes: [...projects.map((project) => ({ id: project, label: project, project, group: "project" })), ...findings],
+      links: findings.map(({ project, id }) => ({ source: project, target: id })),
+      scores: Object.fromEntries(projects.map((name) => [name + "-0", { lastUsedAt }])),
+    } }));
+    await openGraphTab(page);
+    for (const limit of [100, 200]) {
+      const result = await page.evaluate(({ projects, limit }) => {
+        const graph = (window as any).phrenGraph;
+        const input = document.querySelector<HTMLInputElement>("[data-limit-input]")!;
+        input.value = String(limit);
+        input.dispatchEvent(new Event("change"));
+        return {
+          total: graph.getData().total,
+          health: projects.map((name) => graph.getNodeDetail(name + "-0")?.health),
+        };
+      }, { projects, limit });
+      expect(result.total).toBe(8040);
+      expect(result.health).toEqual(projects.map(() => "decaying"));
+    }
+  });
+
+  test("a rejected inline edit leaves the draft in its editor", async ({ page }) => {
+    await openGraphTab(page);
+    await selectNodeOfKind(page, "project");
+    const row = page.locator(".phren-pp-row").first();
+    await row.hover();
+    await row.locator("[data-pp-edit]").click();
+    await row.locator("[data-pp-text]").fill("Draft after a conflict");
+    await page.route("**/api/findings/**", (route) => route.fulfill({ json: { ok: false, error: "Finding changed" } }));
+    await row.locator("[data-pp-save]").click();
+    await expect(page.locator(".toast").filter({ hasText: "Finding changed" })).toBeVisible();
+    await expect(row.locator("[data-pp-text]")).toHaveValue("Draft after a conflict");
+  });
+
   test("contents pane multi-select shows a bulk delete bar", async ({ page }) => {
     await openGraphTab(page);
     const projectId = await selectNodeOfKind(page, "project");

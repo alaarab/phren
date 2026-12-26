@@ -330,6 +330,33 @@ describe("owner inbox push delivery", () => {
       p: { version: 1, kind: "ownerInbox", host: hostID, id } });
   });
 
+  it("keeps a replacement registration when the previous relay answers 410 late", async () => {
+    const root = await bridgeHome();
+    const push = new ApprovalPushService(), replacement = relay("b");
+    const phone = { deviceID, hostID, environment: "production", kinds: ["ownerInbox"] };
+    await push.start();
+    await push.register({ ...phone, relay: relay("a") });
+    // Hold A's response until B is durably registered for the same device.
+    const fetcher = vi.fn().mockImplementationOnce(async () => {
+      await push.register({ ...phone, relay: replacement });
+      return new Response("{}", { status: 410 });
+    }).mockResolvedValue(new Response("{}"));
+    vi.stubGlobal("fetch", fetcher);
+    expect(await push.notifyOwnerInbox(item, deviceID)).toBe(false);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(JSON.parse(await readFile(path.join(root, "push-devices.json"), "utf8"))).toMatchObject([{ deviceID, relay: replacement }]);
+    const check = async (service: ApprovalPushService) => {
+      expect(await service.notifyOwnerInbox(item, deviceID)).toBe(true);
+      expect(fetcher.mock.lastCall![1].headers["x-phren-relay"]).toBe(replacement.relayId);
+    };
+    await check(push);
+    if (process.platform !== "win32") {
+      const restarted = new ApprovalPushService();
+      await restarted.start();
+      await check(restarted);
+    }
+  });
+
   it("re-checks the device at send time and never reaches another phone", async () => {
     await bridgeHome();
     const push = new ApprovalPushService();

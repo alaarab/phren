@@ -2,8 +2,27 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import { blobSha, deleteStoreFile, githubStoreRepository, putStoreFile, storeBlob, storeBlobs, storeHead, storeTree } from "./memory-store.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { blobSha, deleteStoreFile, githubStoreRepository, putStoreFile, storeBlob, storeBlobs, storeHead, storeRoute, storeTree } from "./memory-store.js";
+
+const batchFault = vi.hoisted(() => ({ mode: "", fault: "" }));
+vi.mock("node:child_process", async original => {
+  const actual = await original<typeof import("node:child_process")>();
+  return { ...actual, spawn: (file: string, args: string[], options: import("node:child_process").SpawnOptions) => {
+    if (file === "git" && args[2] === "cat-file" && args[3] === batchFault.mode) {
+      const bounded = { ...options, timeout: 3000 };
+      if (batchFault.fault === "exit") {
+        // A complete response must still fail solely because git exited nonzero.
+        return actual.spawn(process.execPath, ["-e",
+          "process.stdin.once('data', data => { process.stdout.write(data.toString().trim() + ' blob 8\\n'); process.exitCode = 1; })"], bounded);
+      }
+      const script = batchFault.fault === "empty" ? "" :
+        "process.stdin.once('data', data => process.stdout.write(data.toString().trim() + ' blob 8\\nshort'))";
+      return actual.spawn(process.execPath, ["-e", script], bounded);
+    }
+    return actual.spawn(file, args, options);
+  } };
+});
 
 let root: string, store: string, index: string;
 beforeEach(async () => {
@@ -40,6 +59,7 @@ it("only identifies GitHub remotes, preserving distinct hosts and local stores",
 });
 
 it("serves the working tree, uncommitted edits included, without ignored files", async () => {
+  await writeFile(path.join(store, "demo", "FINDINGS.md.lock"), `${process.pid}\n${Date.now()}`);
   await writeFile(path.join(store, "demo", "summary.md"), "# summary\n");
   await mkdir(path.join(store, ".runtime")); await writeFile(path.join(store, ".runtime", "secret.json"), "{}");
   await writeFile(path.join(store, "demo", "tasks.md"), "# legacy data\n");
@@ -51,6 +71,39 @@ it("serves the working tree, uncommitted edits included, without ignored files",
   expect(Buffer.from((await storeBlob(store, entry.sha)).content as string, "base64").toString()).toBe("# summary\n");
   await rm(path.join(store, "demo", "summary.md"));
   expect(await paths((await storeHead(store, index)).sha)).not.toContain("demo/summary.md");
+});
+
+it("uses Git's cleaned SHA for CRLF writes and deletes and still rejects concurrent edits", async () => {
+  execFileSync("git", ["-C", store, "config", "core.autocrlf", "true"], { timeout: 5000 });
+  const rel = "demo/FINDINGS.md";
+  const file = path.join(store, rel);
+  const snapshot = async () => {
+    const head = await storeHead(store, index);
+    const tree = (await storeTree(store, head.sha)).tree as { path: string; sha: string }[];
+    return tree.find(entry => entry.path === rel)?.sha;
+  };
+  await writeFile(file, "# demo\r\n- one\r\n");
+  const sha = await snapshot();
+  expect(sha).toBe(blobSha(Buffer.from("# demo\n- one\n")));
+  const content = Buffer.from("# demo\r\n- two\r\n").toString("base64");
+  const put = await putStoreFile(store, { path: rel, sha, content });
+  const next = await snapshot();
+  expect(next).toBe(blobSha(Buffer.from("# demo\n- two\n")));
+  expect(put).toMatchObject({ content: { sha: next }, commit: { sha: next } });
+  await writeFile(file, "# concurrent\r\n");
+  await expect(putStoreFile(store, { path: rel, sha: next, content })).rejects.toMatchObject({ status: 409 });
+  await expect(deleteStoreFile(store, { path: rel, sha: next })).rejects.toMatchObject({ status: 409 });
+  await deleteStoreFile(store, { path: rel, sha: await snapshot() });
+  expect(await snapshot()).toBeUndefined();
+}, 30_000);
+
+it("rejects malformed base64 without replacing the current findings", async () => {
+  const file = path.join(store, "demo", "FINDINGS.md"), before = await readFile(file);
+  for (const content of ["!!!!", "e=A=", "eA===", "eA=", "eA", "e", "eB=="]) {
+    await expect(storeRoute(store, "POST", new URL("http://hook/v1/store/file"),
+      { path: "demo/FINDINGS.md", content, sha: blobSha(before) })).rejects.toMatchObject({ status: 400 });
+    expect(await readFile(file)).toEqual(before);
+  }
 });
 
 it("writes only over the sha the phone last saw", async () => {
@@ -105,6 +158,31 @@ it("refuses paths outside the store, into .git, or through symlinks", async () =
   }
   await expect(storeBlob(store, "not-a-sha")).rejects.toMatchObject({ status: 400 });
   await expect(storeTree(store, "0".repeat(40))).rejects.toMatchObject({ status: 404 });
+});
+
+it.each([
+  ["--batch-check", "exit"],
+  ["--batch-check", "empty"],
+  ["--batch", "truncated"],
+])("fails a broken %s read so the mirror can retry the same head (%s)", async (mode, fault) => {
+  const file = path.join(store, "demo", "FINDINGS.md");
+  const mirror = path.join(root, "mirror.md"), previous = await readFile(file);
+  await writeFile(mirror, previous);
+  const changed = Buffer.from("changed\n");
+  await writeFile(file, changed);
+  const head = await storeHead(store, index);
+  const sync = async () => {
+    const { blobs } = await storeBlobs(store, { shas: [blobSha(changed)] }) as { blobs: { content?: string }[] };
+    if (blobs[0].content === undefined) await rm(mirror);
+    else await writeFile(mirror, Buffer.from(blobs[0].content, "base64"));
+  };
+  Object.assign(batchFault, { mode, fault });
+  try { await expect(sync()).rejects.toMatchObject({ status: 500 }); }
+  finally { batchFault.mode = ""; }
+  expect(await readFile(mirror)).toEqual(previous);
+  expect(await storeHead(store, index)).toEqual(head);
+  await sync();
+  expect(await readFile(mirror)).toEqual(changed);
 });
 
 it("serves many blobs in one batch and marks unknown ones", async () => {

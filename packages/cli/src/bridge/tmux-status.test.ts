@@ -430,6 +430,9 @@ describe("tmux sockets, the pane a process runs in, health and the canary", () =
       sessionPaths: { leftover: [leaked, path.join("/tmp", "phren-tmux-scroll-x1")], scratch: [leaked, "/home/me/repo"], work: ["/home/me/work"] },
     }));
     expect((await tmuxServers()).map(server => server.session)).toEqual(["tmux", "tmux-scratch", "tmux-work", "tmux-phren"]);
+    expect((await tmuxServersStrict()).map(server => server.session)).toEqual(expect.arrayContaining([
+      "tmux-phren-test-273881", "tmux-phren-scroll-test-3337436", "tmux-sugg-test", "tmux-leftover",
+    ]));
   });
 
   // tmux runs on Unix only, and Windows refuses a Unix socket at a file path.

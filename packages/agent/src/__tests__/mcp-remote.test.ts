@@ -28,6 +28,40 @@ const resultFor = (method: string) => method === "initialize"
   : method === "resources/list" ? { resources: [{ uri: "fixture://readme", name: "Readme" }] }
   : { content: [{ type: "text", text: "tool failed" }], isError: true };
 
+it("keeps a tool call pending when the POST answering a ping fails", async () => {
+  let reply: unknown;
+  let complete: () => void;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+    if (init?.method === "GET") return new Response(null, { status: 405 });
+    const msg = JSON.parse(String(init?.body));
+    if (msg.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (!msg.method) {
+      reply = msg;
+      setImmediate(complete);
+      return new Response("unavailable", { status: 503 });
+    }
+    const envelope = { jsonrpc: "2.0", id: msg.id };
+    if (msg.method !== "tools/call") return Response.json({ ...envelope, result: resultFor(msg.method) });
+    return new Response(new ReadableStream({
+      start(controller) {
+        const send = (data: object) => controller.enqueue(new TextEncoder().encode(
+          `event: message\ndata: ${JSON.stringify({ ...envelope, ...data })}\n\n`,
+        ));
+        complete = () => {
+          send({ result: { content: [{ type: "text", text: "completed" }] } });
+          controller.close();
+        };
+        send({ method: "ping" });
+      },
+    }), { headers: { "content-type": "text/event-stream" } });
+  });
+  const connection = await connectMcpServers({ ping: { url: "https://example.test/mcp" } });
+  cleanups.push(connection.cleanup);
+  const result = await connection.tools[0].execute({}, AbortSignal.timeout(2_000));
+  expect(reply).toMatchObject({ result: {} });
+  expect(result).toEqual({ output: "completed" });
+}, 5_000);
+
 it("receives accepted requests on a separate SSE stream and propagates tool errors", async () => {
   let stream: ServerResponse | undefined;
   const queued: string[] = [];

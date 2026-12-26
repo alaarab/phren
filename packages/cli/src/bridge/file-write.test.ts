@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,13 +6,31 @@ import { fileVersion } from "./file-range.js";
 import { writeRepoFile } from "./file-write.js";
 
 // Lets a test hold the final rename open, so two saves overlap at the swap.
-const slowRename = vi.hoisted(() => ({ ms: 0 }));
+const slowRename = vi.hoisted(() => ({ ms: 0, foldCase: false, preserveSpelling: false, replacement: "", rewrite: "", omitDevice: false }));
 vi.mock("node:fs/promises", async original => {
   const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, rename: async (...args: Parameters<typeof actual.rename>) => {
-    if (slowRename.ms) await new Promise(resolve => setTimeout(resolve, slowRename.ms));
-    return actual.rename(...args);
-  } };
+  // Emulate a case-insensitive volume when the test host has distinct paths.
+  const resolve = (file: string) => slowRename.foldCase && path.basename(file) === "app.ts"
+    ? path.join(path.dirname(file), "App.ts") : file;
+  return {
+    ...actual,
+    realpath: (file: string) => slowRename.preserveSpelling && path.basename(file) === "app.ts"
+      ? Promise.resolve(file) : actual.realpath(resolve(file)),
+    lstat: async (file: string) => {
+      const metadata = await actual.lstat(resolve(file));
+      if (slowRename.omitDevice) metadata.dev = 0;
+      return metadata;
+    },
+    rename: async (from: string, to: string) => {
+      if (slowRename.ms) await new Promise(resolve => setTimeout(resolve, slowRename.ms));
+      await actual.rename(from, resolve(to));
+      if (slowRename.replacement) await actual.rename(slowRename.replacement, resolve(to));
+      if (slowRename.rewrite) {
+        await actual.writeFile(to, slowRename.rewrite);
+        await actual.utimes(to, 1, 1);
+      }
+    },
+  };
 });
 
 let root: string;
@@ -23,14 +41,57 @@ const versionOf = async (file: string) => fileVersion(await lstat(path.join(root
 const code = (promise: Promise<unknown>) => promise.then(() => "ok", error => `${error.status}:${error.details?.code ?? ""}`);
 
 describe("writeRepoFile", () => {
-  it("saves over the version the editor read, keeps the mode, and returns the new version", async () => {
+  it.each(["longer edit", "edit"])("rejects an in-place rewrite after publication (%s)", async rewrite => {
+    const first = await writeRepoFile(root, "src/a.ts", "old");
+    slowRename.rewrite = rewrite;
+    try {
+      expect(await code(writeRepoFile(root, "src/a.ts", "mine", first.version))).toBe("409:file-changed");
+      expect(await readFile(path.join(root, "src/a.ts"), "utf8")).toBe(rewrite);
+    } finally { slowRename.rewrite = ""; }
+  });
+
+  it("uses the handle's volume on Windows for create and subsequent updates", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    slowRename.omitDevice = true;
+    try {
+      const created = await writeRepoFile(root, "src/a.ts", "first");
+      const handle = await open(path.join(root, "src/a.ts"), "r");
+      try { expect(created.version).toBe(fileVersion(await handle.stat())); }
+      finally { await handle.close(); }
+      const saved = await writeRepoFile(root, "src/a.ts", "next", created.version);
+      expect(saved.created).toBe(false);
+      expect(await code(writeRepoFile(root, "src/a.ts", "stale", created.version))).toBe("409:file-changed");
+    } finally {
+      slowRename.omitDevice = false;
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
+  it.each([0o755, 0o644])("saves over the version the editor read, keeps mode %i under the Hook umask, and returns the new version", async mode => {
     await writeFile(path.join(root, "src/a.ts"), "old\n");
-    await chmod(path.join(root, "src/a.ts"), 0o755);
-    const saved = await writeRepoFile(root, "src/a.ts", "new\n", await versionOf("src/a.ts"));
+    await chmod(path.join(root, "src/a.ts"), mode);
+    const previous = process.umask(0o077);
+    let saved;
+    try { saved = await writeRepoFile(root, "src/a.ts", "new\n", await versionOf("src/a.ts")); }
+    finally { process.umask(previous); }
     expect(await readFile(path.join(root, "src/a.ts"), "utf8")).toBe("new\n");
     // Windows has no POSIX mode bits to keep.
-    if (process.platform !== "win32") expect((await stat(path.join(root, "src/a.ts"))).mode & 0o777).toBe(0o755);
+    if (process.platform !== "win32") expect((await stat(path.join(root, "src/a.ts"))).mode & 0o777).toBe(mode);
     expect(saved).toMatchObject({ path: "src/a.ts", size: 4, created: false, version: await versionOf("src/a.ts") });
+  });
+
+  it("rejects a replacement immediately after rename instead of returning its version", async () => {
+    const first = await writeRepoFile(root, "src/a.ts", "old");
+    const replacement = path.join(root, "other");
+    await writeFile(replacement, "external");
+    slowRename.replacement = replacement;
+    try {
+      const result = await code(writeRepoFile(root, "src/a.ts", "mine", first.version));
+      // Windows refuses to replace the file while the save still holds it open.
+      expect(result).toBe(process.platform === "win32" ? "undefined:" : "409:file-changed");
+      expect(await readFile(path.join(root, "src/a.ts"), "utf8")).toBe(process.platform === "win32" ? "mine" : "external");
+    } finally { slowRename.replacement = ""; }
   });
 
   it("refuses a stale version and leaves the file alone", async () => {
@@ -77,14 +138,25 @@ it("lets only one of two concurrent saves of the same version succeed", async ()
   expect(results.filter(r => r.status === "rejected")).toHaveLength(1);
 });
 
-it("serializes saves that name one file through different spellings", async () => {
-  const first = await writeRepoFile(root, "src/alias.ts", "a\n");
+it.each([
+  { file: "src/alias.ts", alias: "./src/alias.ts", preserveSpelling: false },
+  { file: "src/App.ts", alias: "src/app.ts", preserveSpelling: false },
+  { file: "src/App.ts", alias: "src/app.ts", preserveSpelling: true },
+])("serializes saves through $file and $alias (realpath preserves spelling: $preserveSpelling)", async ({ file, alias, preserveSpelling }) => {
+  const first = await writeRepoFile(root, file, "a\n");
+  slowRename.foldCase = await lstat(path.join(root, alias)).then(() => false, () => true);
+  slowRename.preserveSpelling = preserveSpelling;
   slowRename.ms = 50;
   const results = await Promise.allSettled([
-    writeRepoFile(root, "src/alias.ts", "b\n", first.version),
-    writeRepoFile(root, "./src/alias.ts", "c\n", first.version),
-  ]).finally(() => { slowRename.ms = 0; });
+    writeRepoFile(root, file, "b\n", first.version),
+    writeRepoFile(root, alias, "c\n", first.version),
+  ]).finally(() => {
+    slowRename.ms = 0;
+    slowRename.foldCase = false;
+    slowRename.preserveSpelling = false;
+  });
   expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
   expect(results.filter(r => r.status === "rejected")).toHaveLength(1);
+  expect(results).toContainEqual({ status: "rejected", reason: expect.objectContaining({ status: 409, details: { code: "file-changed" } }) });
 });
 

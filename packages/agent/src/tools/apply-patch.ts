@@ -21,12 +21,15 @@
  * to ASCII (the same fallbacks Codex uses).
  */
 import * as fs from "fs";
+import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import * as path from "path";
 import type { AgentTool } from "./types.js";
 import { checkSensitivePath, checkSensitiveTarget, validatePath } from "../permissions/sandbox.js";
 import { describeNotFound } from "./edit-engine.js";
 import { forgetFileState, recordFileState, staleFileError } from "./file-state.js";
 import { syntaxCheckNote } from "./syntax-check.js";
+import { replaceFile } from "./replace-file.js";
 
 export interface PatchChunk {
   /** Text after `@@ `, used to seek before matching the chunk. */
@@ -209,8 +212,9 @@ function splitFile(content: string): string[] {
 
 /** Apply the chunks of one Update File to its current content. */
 export function applyChunks(content: string, chunks: PatchChunk[], filePath: string): string {
+  const bom = content.startsWith("\uFEFF") ? "\uFEFF" : "";
   const crlf = content.includes("\r\n");
-  const lines = splitFile(content);
+  const lines = splitFile(content.slice(bom.length));
   const replacements: Array<{ at: number; remove: number; insert: string[] }> = [];
   let cursor = 0;
   chunks.forEach((chunk, n) => {
@@ -257,7 +261,7 @@ export function applyChunks(content: string, chunks: PatchChunk[], filePath: str
   });
   const out = [...lines];
   for (const r of [...replacements].sort((a, b) => b.at - a.at)) out.splice(r.at, r.remove, ...r.insert);
-  const joined = `${out.join("\n")}\n`;
+  const joined = `${out[0]?.startsWith("\uFEFF") ? "" : bom}${out.join("\n")}\n`;
   return crlf ? joined.replace(/\n/g, "\r\n") : joined;
 }
 
@@ -265,9 +269,12 @@ export interface PlannedWrite {
   path: string;
   /** Where the write lands on disk. */
   abs: string;
-  /** null deletes. */
+  /** null deletes. A binary move carries the original bytes separately. */
   content: string | null;
+  bytes?: Buffer;
   before: string | null;
+  beforeBytes?: Buffer;
+  mode?: number;
   status: "A" | "M" | "D";
 }
 
@@ -281,23 +288,37 @@ export function planPatch(
   cwd: string,
   resolve: (p: string) => string = (p) => path.resolve(cwd, p),
 ): PlannedWrite[] {
-  const state = new Map<string, string | null>();
-  const read = (p: string): string | null => {
+  type Contents = string | Buffer | null;
+  const state = new Map<string, { content: Contents; mode?: number }>();
+  const read = (p: string): Contents => {
     const abs = resolve(p);
-    if (state.has(abs)) return state.get(abs)!;
-    if (!fs.existsSync(abs)) return null;
-    if (fs.statSync(abs).isDirectory()) throw new PatchError(`${p} is a directory.`);
-    return fs.readFileSync(abs, "utf-8");
+    const planned = state.get(abs);
+    if (planned) return planned.content;
+    const stat = fs.statSync(abs, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (stat.isDirectory()) throw new PatchError(`${p} is a directory.`);
+    if (!stat.isFile()) throw new PatchError(`${p} is not a regular file.`);
+    const bytes = fs.readFileSync(abs);
+    const content = isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : bytes;
+    state.set(abs, { content, mode: stat.mode });
+    return content;
   };
   const writes: PlannedWrite[] = [];
-  const record = (p: string, content: string | null, before: string | null, status: PlannedWrite["status"]) => {
+  const record = (p: string, content: Contents, before: Contents, status: PlannedWrite["status"], mode?: number) => {
     const abs = resolve(p);
-    state.set(abs, content);
-    writes.push({ path: p, abs, content, before, status });
+    mode ??= state.get(abs)?.mode;
+    state.set(abs, { content, mode });
+    writes.push({
+      path: p, abs, status, mode,
+      before: typeof before === "string" ? before : null,
+      ...(Buffer.isBuffer(before) ? { beforeBytes: before } : {}),
+      ...(Buffer.isBuffer(content) ? { content: "", bytes: content } : { content }),
+    });
   };
   for (const op of ops) {
     if (op.kind === "add") {
       const before = read(op.path);
+      if (Buffer.isBuffer(before)) throw new PatchError(`${op.path} looks binary or is not valid UTF-8.`);
       record(op.path, op.lines.length > 0 ? `${op.lines.join("\n")}\n` : "", before, before === null ? "A" : "M");
     } else if (op.kind === "delete") {
       const before = read(op.path);
@@ -306,16 +327,100 @@ export function planPatch(
     } else {
       const before = read(op.path);
       if (before === null) throw new PatchError(`Update File ${op.path}: file does not exist. Use '*** Add File:' to create it.`);
-      const after = op.chunks.length > 0 ? applyChunks(before, op.chunks, op.path) : before;
+      let after = before;
+      if (op.chunks.length > 0) {
+        if (Buffer.isBuffer(before)) throw new PatchError(`${op.path} looks binary or is not valid UTF-8.`);
+        after = applyChunks(before, op.chunks, op.path);
+      }
       if (op.moveTo) {
+        if (resolve(op.path) === resolve(op.moveTo)) throw new PatchError("Move source and destination are the same file.");
+        const mode = state.get(resolve(op.path))?.mode;
+        record(op.moveTo, after, read(op.moveTo), "A", mode);
         record(op.path, null, before, "D");
-        record(op.moveTo, after, read(op.moveTo), "A");
       } else {
         record(op.path, after, before, "M");
       }
     }
   }
   return writes;
+}
+
+/** Compare actual bytes, including binary moves and files created earlier in
+ * this patch. A missing entry and an empty file are different states. */
+function checkBytes(target: string, expected: string | Buffer | null, linkTarget?: string): void {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat && expected === null) return;
+  const link = stat?.isSymbolicLink() && linkTarget && fs.realpathSync.native(target) === linkTarget;
+  const bytes = typeof expected === "string" ? Buffer.from(expected) : expected;
+  if (bytes !== null && (stat?.isFile() || link) && fs.readFileSync(target).equals(bytes)) return;
+  throw new PatchError(`${target} changed on disk. Read it again before patching.`);
+}
+
+/** Keep originals until every operation succeeds. Never roll back over a
+ * concurrent save, even on a path already installed by this patch. */
+function installPatch(writes: PlannedWrite[], entries: Map<string, string>): string[] {
+  const undo: Array<() => void> = [];
+  const backups: string[] = [];
+  const warnings: string[] = [];
+  try {
+    for (const w of writes) {
+      const target = w.content === null ? entries.get(w.path)! : w.abs;
+      const dir = path.dirname(target);
+      const before = w.beforeBytes ?? w.before;
+      const after = w.bytes ?? w.content;
+      let installed = false;
+      const prepare = (inPlace: boolean) => {
+        checkBytes(target, before, after === null ? w.abs : undefined);
+        if (inPlace) {
+          undo.push(() => {
+            if (!installed || before === null) return;
+            checkBytes(target, after);
+            replaceFile(target, before);
+          });
+        } else if (before === null) {
+          undo.push(() => {
+            if (!installed) return;
+            checkBytes(target, after);
+            fs.unlinkSync(target);
+          });
+        } else {
+          const backup = path.join(dir, `.phren-patch-${randomUUID()}.old`);
+          fs.renameSync(target, backup);
+          backups.push(backup);
+          undo.push(() => {
+            try {
+              checkBytes(target, installed ? after : null);
+              fs.renameSync(backup, target);
+            } catch (err) {
+              throw new PatchError(`Original for ${target} kept at ${backup}. ${err}`);
+            }
+          });
+        }
+      };
+      if (after === null) {
+        prepare(false);
+      } else {
+        const created = fs.mkdirSync(dir, { recursive: true });
+        if (created) {
+          undo.push(() => {
+            for (let folder = dir; folder.startsWith(created + path.sep); folder = path.dirname(folder)) fs.rmdirSync(folder);
+            fs.rmdirSync(created);
+          });
+        }
+        replaceFile(target, after, w.mode, prepare);
+      }
+      installed = true;
+    }
+  } catch (err) {
+    for (const restore of undo.reverse()) {
+      try { restore(); } catch (failure) { warnings.push(`Rollback failed. ${failure}`); }
+    }
+    throw new PatchError([String(err), ...warnings].join("\n"));
+  }
+  for (const backup of backups) {
+    try { fs.unlinkSync(backup); } catch { warnings.push(`Backup kept at ${backup}.`); }
+  }
+  return warnings;
 }
 
 export const applyPatchTool: AgentTool = {
@@ -348,6 +453,7 @@ export const applyPatchTool: AgentTool = {
       // Validation follows links and `..` on disk; everything after it uses
       // that canonical path, never a lexical fold of the patch's path.
       const canonical = new Map<string, string>();
+      const names = new Map<string, string>();
       const removed = new Set(ops.flatMap((op) => op.kind === "delete" || (op.kind === "update" && op.moveTo) ? [op.path] : []));
       for (const p of patchPaths(ops)) {
         const sensitive = checkSensitivePath(path.resolve(cwd, p));
@@ -359,15 +465,32 @@ export const applyPatchTool: AgentTool = {
         canonical.set(p, sandbox.resolved);
         const base = path.basename(p);
         const parent = base === "." || base === ".." ? null : validatePath(path.dirname(p), cwd, []);
-        if (parent?.ok) entries.set(p, path.join(parent.resolved, base));
-        else if (removed.has(p)) {
+        if (parent?.ok) {
+          const entry = path.join(parent.resolved, base);
+          entries.set(p, entry);
+          for (const name of [entry, sandbox.resolved]) {
+            const folded = name.toLowerCase();
+            const previous = names.get(folded);
+            if (previous && previous !== name) throw new PatchError(`Paths differ only by case: ${previous} and ${name}.`);
+            names.set(folded, name);
+          }
+        } else if (removed.has(p)) {
           // The entry itself lives outside the project (a link's real parent),
           // even if what it points at is inside: never delete the target instead.
           return { output: `Path outside sandbox: ${p}: its folder is outside the project.`, is_error: true };
         }
       }
       const resolve = (p: string): string => canonical.get(p)!;
+      const removedLinks = new Set<string>();
       for (const op of ops) {
+        for (const p of patchPaths([op])) {
+          const entry = entries.get(p);
+          if (entry && removedLinks.has(entry)) throw new PatchError(`Cannot reuse deleted symlink ${p} in the same patch.`);
+        }
+        if (op.kind === "delete" || (op.kind === "update" && op.moveTo)) {
+          const entry = entries.get(op.path)!;
+          if (fs.lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink()) removedLinks.add(entry);
+        }
         // Add File over an existing file is a whole-file overwrite, and so is
         // a move onto an existing file.
         const stale = staleFileError(resolve(op.path), { requireRead: op.kind === "add" })
@@ -379,23 +502,22 @@ export const applyPatchTool: AgentTool = {
       const msg = err instanceof Error ? err.message : String(err);
       return { output: `apply_patch failed; no files were changed.\n${msg}`, is_error: true };
     }
+    let warnings: string[];
+    try {
+      warnings = installPatch(writes, entries);
+    } catch (err) {
+      return { output: `apply_patch failed. ${err}`, is_error: true };
+    }
     for (const w of writes) {
-      const abs = w.abs;
-      if (w.content === null) {
-        const entry = entries.get(w.path);
-        if (entry && fs.lstatSync(entry, { throwIfNoEntry: false })) fs.rmSync(entry);
-        forgetFileState(abs);
-      } else {
-        fs.mkdirSync(path.dirname(abs), { recursive: true });
-        fs.writeFileSync(abs, w.content);
-        recordFileState(abs);
-      }
+      if (w.content === null) forgetFileState(w.abs);
+      else recordFileState(w.abs);
     }
     const summary = writes.map((w) => `${w.status} ${w.path}`).join("\n");
     const notes = writes.flatMap((w) => {
-      const note = w.content === null ? null : syntaxCheckNote(w.path, w.before, w.content);
+      const note = w.content === null || w.bytes ? null : syntaxCheckNote(w.path, w.before, w.content);
       return note ? [note] : [];
     });
+    notes.push(...warnings);
     return { output: `Success. Updated the following files:\n${summary}${notes.length > 0 ? `\n\n${notes.join("\n\n")}` : ""}` };
   },
 };

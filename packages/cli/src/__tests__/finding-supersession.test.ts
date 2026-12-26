@@ -30,6 +30,38 @@ afterEach(() => {
 });
 
 describe("finding supersession annotations", () => {
+  const shared = "The warehouse exports daily inventory snapshots using the configured delivery channel";
+  const first = shared + " for local reports";
+  const second = shared + " for regional reports";
+  const replacement = "Ship regional reports through a dedicated queue";
+  function seedSimilar() {
+    const content = `# Findings\n\n## 2020-01-01\n\n- ${first} <!-- fid:aaaa0001 -->\n- ${second} <!-- fid:aaaa0002 -->\n`;
+    fs.writeFileSync(findingsPath(), content);
+    return content;
+  }
+
+  it("links only the requested old ID and the new ID when the first 60 characters match", () => {
+    seedSimilar();
+    const result = addFindingToFile(tmp.path, PROJECT, replacement, { supersedes: second }, { idSource: () => "aaaa0003" });
+    expect(result).toMatchObject({ ok: true, data: { status: "added" } });
+    const rows = readFindings(tmp.path, PROJECT);
+    if (!rows.ok) throw new Error(rows.error);
+    const byId = (id: string) => rows.data.find(row => row.stableId === id);
+    expect(byId("aaaa0001")).toMatchObject({ text: first, status: "active", supersededBy: undefined, supersedes: undefined });
+    expect(byId("aaaa0002")).toMatchObject({ text: second, status: "superseded", supersededBy: replacement, supersedes: undefined });
+    expect(byId("aaaa0003")).toMatchObject({
+      text: replacement, status: "active", supersedes: second.slice(0, 60), supersededBy: undefined,
+      citationData: { supersedes: second },
+    });
+  });
+
+  it("does not change either candidate or add a replacement for an ambiguous prefix", () => {
+    const original = seedSimilar();
+    const result = addFindingToFile(tmp.path, PROJECT, replacement, { supersedes: shared.slice(0, 60) });
+    expect(result.ok).toBe(false);
+    expect(fs.readFileSync(findingsPath(), "utf8")).toBe(original);
+  });
+
   it("adds phren:superseded_by annotation to the old finding", () => {
     addFindingToFile(tmp.path, PROJECT, "Use SQLite WAL mode for concurrent readers");
     addFindingToFile(tmp.path, PROJECT, "Use SQLite WAL mode plus connection pooling for concurrent readers", {

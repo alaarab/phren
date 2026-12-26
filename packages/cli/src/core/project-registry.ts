@@ -4,6 +4,7 @@
  * agent-hooks installer and the skill/provision machinery so the Hook does not
  * have to bundle `phren init`.
  */
+import { trackProjectRegistration } from "../init/store-ownership.js";
 import * as fs from "fs";
 import * as path from "path";
 import {
@@ -610,6 +611,7 @@ export function bootstrapFromExisting(
     );
   }
   const projDir = path.join(phrenPath, projectName);
+  const record = trackProjectRegistration(phrenPath, projDir);
   fs.mkdirSync(projDir, { recursive: true });
   const inferredScaffold = inferInitScaffoldFromRepo(sourceRoot);
   const existingConfig = readProjectConfig(phrenPath, projectName);
@@ -691,6 +693,7 @@ export function bootstrapFromExisting(
   }
 
   recordProjectSourcePath(phrenPath, projectName, sourceRoot, { ownership });
+  record();
 
   return {
     project: projectName,

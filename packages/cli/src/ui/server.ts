@@ -50,6 +50,7 @@ import {
   writeProjectTopics,
 } from "../project-topics.js";
 import { getWorkflowPolicy, updateWorkflowPolicy, updateRetentionPolicy, mergeConfig, getRetentionPolicy, getProjectConfigOverrides, getIndexPolicy, updateIndexPolicy } from "../governance/policy.js";
+import { isValidRetentionDays, RETENTION_DAYS_ERROR } from "../governance/policy-constants.js";
 import { listProfiles, setMachineProfile, getDefaultMachineAlias } from "../profile-store.js";
 import { setAccessRoles, ACCESS_ROLE_KEYS, permissionDeniedError, type AccessRolePatch } from "../governance/rbac.js";
 import { readProjectConfig, updateProjectConfigOverrides } from "../project-config.js";
@@ -732,33 +733,23 @@ function handlePostSync(req: Req, res: Res, url: string, ctx: RouteCtx): void {
     try {
       const EXEC_TIMEOUT = 15_000;
       const runGit = (args: string[]) =>
-        execFileSync("git", args, { env: nonInteractiveGitEnv(), cwd: ctx.phrenPath, encoding: "utf8", timeout: EXEC_TIMEOUT }).trim();
-      const status = runGit(["status", "--porcelain"]);
-      if (!status) return jsonOk(res, { ok: true, message: "Nothing to sync — working tree clean." });
-      // Stage each extension separately: `git add` exits 128 as soon as ONE
-      // pathspec matches nothing, and a normal store has no tracked .yml,
-      // .jsonl or .txt (.runtime/*.jsonl is gitignored, and gitignored files do
-      // not satisfy a pathspec). One combined add therefore failed on every
-      // non-clean store and the user saw a raw git fatal instead of a sync.
-      for (const spec of ["*.md", "*.json", "*.yaml", "*.yml", "*.jsonl", "*.txt"]) {
-        try {
-          execFileSync("git", ["add", "--", spec], {
-            env: nonInteractiveGitEnv(),
-            cwd: ctx.phrenPath,
-            encoding: "utf8",
-            timeout: EXEC_TIMEOUT,
-            // A non-matching pathspec is expected here; don't print git's fatal.
-            stdio: ["ignore", "ignore", "ignore"],
-          });
-        } catch { /* no file with this extension */ }
+        execFileSync("git", args, { env: nonInteractiveGitEnv(), cwd: ctx.phrenPath, encoding: "utf8", timeout: EXEC_TIMEOUT });
+      const specs = ["*.md", "*.json", "*.yaml", "*.yml", "*.jsonl", "*.txt"];
+      // Keep unrelated index entries intact. Treat Git's NUL-delimited names
+      // literally, even when a filename itself contains a wildcard.
+      const paths = (args: string[]) => runGit([...args, "-z", "--", ...specs]).split("\0").filter(Boolean);
+      const changed = paths(["ls-files", "--modified", "--others", "--exclude-standard"]);
+      if (changed.length) runGit(["--literal-pathspecs", "add", "-A", "--", ...changed]);
+      const staged = paths(["diff", "--cached", "--name-only", "--no-renames"]);
+      if (staged.length) runGit(["--literal-pathspecs", "commit", "-m", storeCommitMessage(message), "--only", "--", ...staged]);
+
+      // A failed push leaves a clean worktree and a local commit to retry.
+      if (runGit(["remote"]).trim()) {
+        try { runGit(["push"]); }
+        catch { return jsonErr(res, "Push failed. Changes are still local."); }
+        return jsonOk(res, { ok: true, message: "Pushed to remote." });
       }
-      const stagedFiles = runGit(["diff", "--cached", "--name-only"]);
-      if (!stagedFiles) return jsonOk(res, { ok: true, message: "Nothing to sync — no matching files to commit." });
-      runGit(["commit", "-m", storeCommitMessage(message), "--only", "--", ...stagedFiles.split("\n").filter(Boolean)]);
-      let pushed = false;
-      try { if (runGit(["remote"])) { runGit(["push"]); pushed = true; } } catch { /* no remote or push failed */ }
-      const changedFiles = status.split("\n").filter(Boolean).length;
-      jsonOk(res, { ok: true, message: `Synced ${changedFiles} file(s).${pushed ? " Pushed to remote." : " No remote, saved locally."}` });
+      jsonOk(res, { ok: true, message: staged.length ? "No remote, saved locally." : "Nothing to sync." });
     } catch (err: unknown) {
       jsonErr(res, errorMessage(err));
     }
@@ -801,7 +792,7 @@ function handlePostEdit(req: Req, res: Res, url: string, ctx: RouteCtx): void {
     if (!project || !isValidProjectName(project) || !line || !newText) return jsonErr(res, "Missing project, line, or new_text");
     try {
       const result = editQueueItem(ctx.phrenPath, project, line, newText);
-      jsonOk(res, { ok: result.ok, error: result.ok ? undefined : result.error });
+      jsonOk(res, result.ok ? { ok: true, message: result.data } : { ok: false, error: result.error });
     } catch (err: unknown) {
       jsonErr(res, errorMessage(err));
     }
@@ -1045,6 +1036,9 @@ function handlePostSettingsProjectOverrides(req: Req, res: Res, url: string, ctx
     const clearField = String(parsed.clear || "") === "true";
     const NUMERIC_RETENTION_FIELDS = ["ttlDays", "retentionDays", "autoAcceptThreshold", "minInjectConfidence"];
     const NUMERIC_WORKFLOW_FIELDS = ["lowConfidenceThreshold"];
+    if (field === "retentionDays" && !clearField && !isValidRetentionDays(Number(value))) {
+      return jsonErr(res, RETENTION_DAYS_ERROR, 400);
+    }
 
     // Handle global retention/workflow policy updates
     if (globalUpdate) {
@@ -1052,7 +1046,7 @@ function handlePostSettingsProjectOverrides(req: Req, res: Res, url: string, ctx
         if (NUMERIC_RETENTION_FIELDS.includes(field)) {
           let updateData: Record<string, unknown> = {};
           if (!clearField) {
-            const num = parseFloat(value);
+            const num = field === "retentionDays" ? Number(value) : parseFloat(value);
             if (!Number.isFinite(num) || num < 0) throw new Error("Invalid numeric value for " + field);
             updateData[field] = num;
           }
@@ -1115,7 +1109,7 @@ function handlePostSettingsProjectOverrides(req: Req, res: Res, url: string, ctx
           if (!VALID_FIELDS[field].includes(value)) throw new Error(`Invalid value "${value}" for ${field}`);
           (next as Record<string, unknown>)[field] = value;
         } else if (NUMERIC_RETENTION_FIELDS.includes(field)) {
-          const num = parseFloat(value);
+          const num = field === "retentionDays" ? Number(value) : parseFloat(value);
           if (!Number.isFinite(num) || num < 0) throw new Error(`Invalid numeric value for ${field}`);
           next.retentionPolicy = { ...next.retentionPolicy, [field]: num };
         } else if (field.startsWith("decay.")) {
@@ -1186,7 +1180,9 @@ function handleFindingsWrite(req: Req, res: Res, url: string, pathname: string, 
       const newText = String(parsed.new_text || "");
       if (!oldText || !newText) return jsonErr(res, "old_text and new_text are required");
       const selector = findingSelector(target.projectDir, findingRef(parsed, oldText));
-      const result = selector.ok ? editFinding(target.storePath, project, selector.data, newText) : selector;
+      const result = selector.ok ? editFinding(target.storePath, project, selector.data, newText, undefined, {
+        exactOnly: true, expectedText: oldText, version: String(parsed.version || ""),
+      }) : selector;
       return jsonOk(res, { ok: result.ok, error: result.ok ? undefined : result.error });
     }
     if (action === "undo") {

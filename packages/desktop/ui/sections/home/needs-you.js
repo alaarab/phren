@@ -25,6 +25,7 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
   // Reply boxes under rows that simply wait: drafts survive re-renders, and the
   // block does not redraw while one is focused (it redraws on blur).
   const drafts = new Map(); // conversation -> text
+  const sendingReplies = new Map();
   const replyNotes = new Map(); // conversation -> { text, error } after a send
   let needsDirty = false;
   function typingReply() {
@@ -117,18 +118,30 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
       note.textContent = text;
       note.classList.toggle("error", error);
     };
+    // A redraw can replace the form while the same conversation is sending.
+    const view = { input, say };
+    if (sendingReplies.has(key)) {
+      input.readOnly = true;
+      sendingReplies.set(key, view);
+    }
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || sendingReplies.has(key)) return;
+      sendingReplies.set(key, view);
       input.readOnly = true;
       say("Sending…");
-      const error = await sendReply(row.key, text, { expected });
-      input.readOnly = false;
-      if (error) { say(error, true); return; }
-      drafts.delete(key);
-      input.value = "";
-      say("Sent");
+      try {
+        const error = await sendReply(row.key, text, { expected });
+        const current = sendingReplies.get(key);
+        if (error) { current.say(error, true); return; }
+        drafts.delete(key);
+        current.input.value = "";
+        current.say("Sent");
+      } finally {
+        sendingReplies.get(key).input.readOnly = false;
+        sendingReplies.delete(key);
+      }
     });
     return form;
   }
@@ -189,11 +202,9 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
     // control (a section pill, a sidebar row) must do that control's job, never approve.
     const active = document.activeElement;
     const free = !active || active === document.body || active === document.documentElement;
-    if (!free && !root.contains(active)) return;
-    const tag = (active?.tagName || "").toUpperCase();
-    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || active?.isContentEditable) return;
-    // A focused button or link inside Home keeps Enter for itself.
-    if (event.key === "Enter" && !free && (tag === "BUTTON" || tag === "A")) return;
+    if (!free && (!root.contains(active) || active.isContentEditable ||
+      ["INPUT", "SELECT", "TEXTAREA", "BUTTON", "A", "SUMMARY"].includes(active.tagName) ||
+      active.closest?.('[role="button"], [role="link"], [role="menuitem"], [role="textbox"]'))) return;
     const rows = needsYou(state.merged);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       if (!rows.length) return;
@@ -203,6 +214,7 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
       event.preventDefault();
       return;
     }
+    if (event.repeat || event.defaultPrevented || event.isComposing) return;
     const row = rows[selected];
     if (!row) return;
     const has = !!approvals.approval(row.key);

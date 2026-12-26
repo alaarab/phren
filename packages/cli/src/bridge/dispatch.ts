@@ -3,8 +3,8 @@ import { dispatchIssueSchema, resolveDispatchIssue, issueBriefBlock, writeDispat
 import type { ContinuationLaunch } from "./continuation-launch.js";
 import { redactPeerHandoff } from "./peer-handoff.js";
 import { integratorSchema, prsSchema } from "./return-contract.js";
-import { randomBytes, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { lstat, mkdir, readFile, readdir, realpath, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { questionSet } from "./questions.js";
@@ -28,7 +28,7 @@ import { isAccountSlug } from "./claude-accounts.js";
 import { hasUsable, type HarnessInventory } from "./harnesses.js";
 import { limitedBy, limitKey, readAccountLimits, type AccountRoom, type WindowRoom } from "./account-choice.js";
 import { allowedRooms, choosePolicyAccount, computerRule, openRoom, policyApplies, poolRefusal, projectRule, withPolicy, type PolicyRoom, type PoolRule } from "./account-policy.js";
-import { arrivalSchema, briefArrival, type BriefArrival } from "./launch-brief.js";
+import { arrivalSchema, briefArrival, legacyTaskIdentity, type BriefArrival } from "./launch-brief.js";
 import { worktreeBranch } from "./launch-worktree.js";
 import { dispatchClonePaths, removeDispatchClone, removeDispatchSecrets, type DispatchClonePaths } from "./dispatch-clone.js";
 import { launchInProgress, markSubmitted, removeWorkerFile, workerAlive } from "./worker-identity.js";
@@ -84,7 +84,7 @@ export type OriginPane = z.infer<typeof originPaneSchema>;
 export const workerStates = ["working", "waiting", "done", "needs-you", "failed", "blocked", "stalled", "gone"] as const;
 export type WorkerState = typeof workerStates[number];
 const timestamp = z.string().datetime();
-const receiptSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
+const receiptBaseSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
   id: z.string().uuid(), createdAt: z.string().datetime(), updatedAt: z.string().datetime(),
   computerId: z.string().uuid().optional(),
   state: z.enum(["launching", "sending", "accepted", "uncertain", "failed"]),
@@ -155,7 +155,15 @@ const receiptSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
     expiresAt: z.string().max(40).optional(), at: timestamp, pushed: z.boolean().optional(),
   }).strict().optional().describe("A permission request the worker is waiting on, forwarded by its Hook; answer it with dispatch_approve."),
 });
+const beforeGoneSchema = receiptBaseSchema.pick({ worker: true, returned: true });
+const receiptSchema = receiptBaseSchema.extend({ beforeGone: beforeGoneSchema.optional() });
 export type Receipt = z.infer<typeof receiptSchema>;
+// Receipts of earlier versions name a task or include the launch reservation.
+const storedReceiptSchema = receiptSchema.extend({ task: legacyTaskIdentity.optional(), fleet: reservationSchema.optional() });
+function parseStoredReceipt(text: string): Receipt {
+  const { task: _task, fleet: _fleet, ...receipt } = storedReceiptSchema.parse(JSON.parse(text));
+  return receipt;
+}
 type Skipped = { computer: string; reason: string };
 
 /** Where a checkout usually sits when the store names none for this computer. */
@@ -222,14 +230,53 @@ async function persistReceipt(receipt: Receipt, originWindow: DispatchOriginWind
   if (updated) Object.assign(receipt, updated);
 }
 
-async function saveReceipt(receipt: Receipt): Promise<void> {
+const snapshotFile = (id: string) => path.join(bridgeRoot(), "dispatches", `${id}.before-gone`);
+
+const MAX_RECEIPT_BYTES = 65_536;
+// Eight questions, each with a title and up to twelve 4000-character options, even when escaped.
+const MAX_QUESTION_BYTES = 3 * 1024 * 1024;
+
+/** The action id is opaque. A later request may reuse it, so bind the file to its timestamp too. */
+function questionFile(id: string, approval: NonNullable<Receipt["approval"]>): string {
+  const key = createHash("sha256").update(JSON.stringify([approval.actionId, approval.at])).digest("hex");
+  return path.join(bridgeRoot(), "dispatch-questions", `${id}-${key}.json`);
+}
+
+async function decodeReceipt(file: string): Promise<Receipt> {
+  const receipt = parseStoredReceipt(await readFile(file, "utf8"));
+  const approval = receipt.approval;
+  if (approval && !approval.questions) {
+    const questions = questionFile(receipt.id, approval);
+    const info = await lstat(questions).catch(() => undefined);
+    if (info?.isFile() && info.size <= MAX_QUESTION_BYTES) {
+      try { approval.questions = questionSet.parse(JSON.parse(await readFile(questions, "utf8"))); }
+      catch { /* A damaged question list must not hide the worker. */ }
+    }
+  }
+  return receipt;
+}
+
+async function saveReceipt({ beforeGone, ...receipt }: Receipt): Promise<void> {
   const root = path.join(bridgeRoot(), "dispatches");
+  const approval = receipt.approval;
+  const payload = JSON.stringify(approval?.questions
+    ? { ...receipt, approval: { ...approval, questions: undefined } } : receipt);
+  if (Buffer.byteLength(payload) > MAX_RECEIPT_BYTES) throw new BridgeError(413, "Dispatch receipt is too large.");
+  // Publish the questions first. Until the atomic receipt replacement the old action still resolves.
+  if (approval?.questions) {
+    const file = questionFile(receipt.id, approval);
+    const questions = JSON.stringify(approval.questions);
+    if (Buffer.byteLength(questions) > MAX_QUESTION_BYTES) throw new BridgeError(413, "Dispatch questions are too large.");
+    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    await atomic(file, questions);
+  }
   await mkdir(root, { recursive: true, mode: 0o700 });
-  await atomic(path.join(root, `${receipt.id}.json`), receipt);
+  // Publish the snapshot first. Older Hooks only open the strict .json file.
+  if (beforeGone && !receipt.closedAt && receipt.worker?.state === "gone") await atomic(snapshotFile(receipt.id), beforeGone);
+  await atomic(path.join(root, `${receipt.id}.json`), payload);
 }
 
 const IGNORED_MODE = "The receiving Hook is older and ignored permissionMode; the worker runs in that computer's default mode. Update its Hook.";
-const MAX_RECEIPT_BYTES = 65_536;
 let receiptUpdates: Promise<unknown> = Promise.resolve();
 
 /**
@@ -260,16 +307,34 @@ async function readReceipt(receiptID: string): Promise<Receipt | undefined> {
     return undefined;
   });
   if (!info?.isFile() || info.isSymbolicLink() || info.size > MAX_RECEIPT_BYTES) return undefined;
-  return receiptSchema.parse(JSON.parse(await readFile(file, "utf8")));
+  return decodeReceipt(file);
 }
 
 /** Caller holds receiptUpdates; ordinary polling never edits a placing receipt. */
 async function changeReceipt(receiptID: string, change: (receipt: Receipt) => boolean, duringPlacement = false): Promise<Receipt | undefined> {
   const receipt = await readReceipt(receiptID);
   if (!receipt || (!duringPlacement && ["launching", "sending"].includes(receipt.state))) return undefined;
-  if (!change(receipt)) return receipt;
-  receipt.updatedAt = new Date().toISOString();
-  await saveReceipt(receiptSchema.parse(receipt));
+  const previous = receipt.approval?.questions && questionFile(receipt.id, receipt.approval);
+  const wasGone = receipt.worker?.state === "gone";
+  if (wasGone && !receipt.beforeGone) {
+    const file = snapshotFile(receipt.id);
+    const info = await lstat(file).catch(() => undefined);
+    if (info?.isFile() && info.size <= MAX_RECEIPT_BYTES) {
+      receipt.beforeGone = await readFile(file, "utf8").then(text => beforeGoneSchema.parse(JSON.parse(text))).catch(() => undefined);
+    }
+  }
+  if (change(receipt)) {
+    receipt.updatedAt = new Date().toISOString();
+    await saveReceipt(receiptSchema.parse(receipt));
+    if (previous && (!receipt.approval?.questions || previous !== questionFile(receipt.id, receipt.approval))) {
+      await unlink(previous).catch(() => undefined);
+    }
+    if (wasGone && (receipt.closedAt || receipt.worker?.state !== "gone")) {
+      // A later ledger scan also drops stale snapshots if cleanup fails.
+      await rm(snapshotFile(receipt.id), { force: true }).catch(() => undefined);
+    }
+  }
+  delete receipt.beforeGone;
   return receipt;
 }
 
@@ -328,7 +393,16 @@ export function repointDispatchOrigins(from: Pick<ConductorRecord, "server" | "p
 }
 
 /** No ledger yet is normal; any other read failure is logged before it reads as empty. */
-async function receiptNames(root: string): Promise<string[]> {
+async function receiptNames(root: string, strict = false): Promise<string[]> {
+  if (strict) {
+    const info = await lstat(root).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (!info) return [];
+    if (!info.isDirectory()) throw new Error("Could not check the dispatch folder.");
+    return readdir(root);
+  }
   try { return await readdir(root); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") logger.warn("dispatch", `Could not list dispatch receipts: ${failureReason(error)}`);
     return [];
@@ -837,9 +911,32 @@ export async function reconcileIdempotencyRecord(record: IdempotencyRecord): Pro
   await updateIdempotencyPhase(record.key, record.owner, "failed").catch(() => undefined);
 }
 
-/** Reconcile every live reservation; called on Hook start. */
+/** Only on Hook start, before any new placement can be in progress. */
 export async function reconcileInterruptedDispatches(): Promise<void> {
-  for (const record of await listIdempotencyRecords()) {
+  const records = await listIdempotencyRecords();
+  const launched = new Map(records.filter(record => record.phase === "launched").map(record => [record.dispatchId, record.key]));
+  // Status already presents interrupted placements as uncertain. Persist that
+  // state so the ordinary arrival and return writers can settle them.
+  for (const receipt of await dispatchStatus()) {
+    if (receipt.state !== "uncertain") continue;
+    await updateReceipt(receipt.id, current => {
+      if (current.idempotencyKey && launched.get(current.id) !== current.idempotencyKey) return false;
+      if (current.state !== "launching" && current.state !== "sending") return false;
+      current.state = "uncertain";
+      current.error = "The Hook restarted. Brief delivery is not confirmed.";
+      return true;
+    }, { duringPlacement: true }).catch(error => logger.warn("dispatch", `Could not reconcile dispatch ${receipt.id}: ${failureReason(error)}`));
+  }
+  await reconcileReservations(records);
+}
+
+/** Status can maintain settled workers, but must never recover a live placement. */
+export async function reconcileSettledDispatches(): Promise<void> {
+  await reconcileReservations((await listIdempotencyRecords()).filter(record => record.phase !== "reserved" && record.phase !== "launching"));
+}
+
+async function reconcileReservations(records: IdempotencyRecord[]): Promise<void> {
+  for (const record of records) {
     await reconcileIdempotencyRecord(record).catch(error => logger.warn("dispatch", `Could not reconcile idempotency key ${record.key}: ${failureReason(error)}`));
   }
 }
@@ -852,7 +949,12 @@ export async function reconcileIdempotencyKey(key: string): Promise<IdempotencyR
 }
 
 export function dispatchStatus(): Promise<Receipt[]> {
-  return serializeReceiptUpdate(readDispatchStatus);
+  return serializeReceiptUpdate(() => readDispatchStatus());
+}
+
+/** A partial ledger cannot establish that a pane has no unread return. */
+export function dispatchStatusStrict(): Promise<Receipt[]> {
+  return serializeReceiptUpdate(() => readDispatchStatus(true));
 }
 
 /** Receipts `GET /v1/dispatch` lists when the caller names no `limit`. */
@@ -881,6 +983,11 @@ export function recentDispatches(receipts: Receipt[], limit = DISPATCH_LIST_DEFA
   return { dispatches: receipts.filter(receipt => kept.has(receipt)), total: receipts.length, truncated: kept.size < receipts.length };
 }
 
+export function workingAfterReturn(worker: { state?: unknown; since?: unknown } | undefined, at: unknown): boolean {
+  return worker?.state === "working" && typeof worker.since === "string" && typeof at === "string"
+    && Date.parse(worker.since) > Date.parse(at);
+}
+
 /** One word for clients that do not fold the receipt's states themselves
  * (the phone's dispatch rows, `dispatch_returns` rows). The latest return
  * decides unless the worker is back at work after it. A stalled return is
@@ -892,8 +999,7 @@ export function dispatchPhase(receipt: Receipt): "working" | "waiting" | "needs-
     : state === "needs-you" || state === "blocked" || state === "failed" || state === "gone" ? "needs-owner"
     : "working";
   const returned = receipt.returned;
-  const workingAgain = receipt.worker?.state === "working" && returned !== undefined && Date.parse(receipt.worker.since) > Date.parse(returned.at);
-  if (returned && !workingAgain) return fold(returned.state);
+  if (returned && !workingAfterReturn(receipt.worker, returned.at)) return fold(returned.state);
   if (receipt.worker) return receipt.worker.state === "working" && receipt.worker.waitingOn ? "waiting" : fold(receipt.worker.state);
   if (receipt.state === "failed") return "needs-owner";
   if (receipt.closedAt) return "done";
@@ -908,29 +1014,50 @@ export function dispatchPhase(receipt: Receipt): "working" | "waiting" | "needs-
 const parsedReceipts = new Map<string, { identity: string; receipt: Receipt }>();
 
 /** Caller holds receiptUpdates, including for the entire routing snapshot. */
-async function readDispatchStatus(): Promise<Receipt[]> {
+async function readDispatchStatus(strict = false): Promise<Receipt[]> {
   const root = path.join(bridgeRoot(), "dispatches");
-  const names = (await receiptNames(root)).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).slice(0, 1024);
+  const files = await receiptNames(root, strict);
+  const candidates = files.filter(name => strict ? name.endsWith(".json") : /^[a-f0-9-]{36}\.json$/.test(name));
+  if (strict && candidates.length > 1024) throw new Error("Too many dispatch receipts to check.");
+  const names = candidates.slice(0, 1024);
+  // An older Hook or an archive operation can remove a receipt on its own.
+  const listed = new Set(files);
+  for (const name of files) {
+    if (/^[a-f0-9-]{36}\.before-gone$/.test(name) && !listed.has(`${name.slice(0, 36)}.json`)) {
+      await rm(path.join(root, name), { force: true }).catch(() => undefined);
+    }
+  }
   const receipts: Receipt[] = [];
   const seen = new Set<string>();
   for (const name of names) {
     try {
       const file = path.join(root, name);
       const info = await lstat(file);
-      if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_RECEIPT_BYTES) continue;
+      if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_RECEIPT_BYTES) {
+        if (strict) throw new Error("Could not check a dispatch receipt.");
+        continue;
+      }
       const identity = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
       seen.add(file);
       let cached = parsedReceipts.get(file);
       if (cached?.identity !== identity) {
-        cached = { identity, receipt: receiptSchema.parse(JSON.parse(await readFile(file, "utf8"))) };
+        cached = { identity, receipt: await decodeReceipt(file) };
         parsedReceipts.set(file, cached);
       }
       // Callers edit what they are given.
       const receipt = structuredClone(cached.receipt);
+      if (strict && name !== receipt.id + ".json") throw new Error("A dispatch receipt has the wrong id.");
+      delete receipt.beforeGone;
+      if (listed.has(`${receipt.id}.before-gone`) && (receipt.closedAt || receipt.worker?.state !== "gone")) {
+        await rm(snapshotFile(receipt.id), { force: true }).catch(() => undefined);
+      }
       // A service restart cannot prove whether an in-flight mutation arrived.
       if (["launching", "sending"].includes(receipt.state)) receipt.state = "uncertain";
       receipts.push(receipt);
-    } catch { /* Interrupted or old receipts do not become live dispatches. */ }
+    } catch (error) {
+      if (strict) throw error;
+      // Interrupted or old receipts do not become live dispatches.
+    }
   }
   for (const file of parsedReceipts.keys()) if (!seen.has(file)) parsedReceipts.delete(file);
   return receipts.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -1307,7 +1434,7 @@ export class DispatchService {
         if (!this.identity) throw new BridgeError(503, "This Hook cannot validate a dispatch parent.");
         await validateDispatchParent(data, this.identity.computerID, this.identity.validateParentTarget);
       }
-      if ((await receiptNames(path.join(bridgeRoot(), "dispatches"))).length >= 1024) throw new BridgeError(429, "Dispatch history is full. Archive old receipts before dispatching again.");
+      if ((await receiptNames(path.join(bridgeRoot(), "dispatches"))).filter(name => !name.endsWith(".before-gone")).length >= 1024) throw new BridgeError(429, "Dispatch history is full. Archive old receipts before dispatching again.");
       // This computer needs no hooks.yaml entry, so a missing file only
       // matters when the dispatch names another computer.
       const here = this.local();
@@ -1431,7 +1558,7 @@ export class DispatchService {
       const authority = checked?.authority ?? await readAuthority().then(policy => projectAuthority(policy, data.project)).catch(() => undefined);
       const origin = await this.origin(originValue);
       // Prompts are sent over the pipe, never stored in the dispatch ledger.
-      const { prompt: originalPrompt, issue, ...metadata } = data;
+      const { prompt: originalPrompt, issue, fleet, ...metadata } = data;
       const body = peer.local ? originalPrompt : redactPeerHandoff(originalPrompt);
       const issueBlock = issue ? await issueBriefBlock(issue) : undefined;
       const prompt = issueBlock ? `${body.trimEnd()}\n\n${issueBlock}` : body;
@@ -1507,7 +1634,7 @@ export class DispatchService {
         // The brief goes with the launch: a Hook that can start the harness
         // with it says so, and any other types it below.
         const launched = await peer.request(`/v1/workspaces/launch?server=${encodeURIComponent(peer.server)}`,
-          { ...(data.fleet ? { fleet: data.fleet } : {}), project: data.project, kind: data.harness, model: data.model, ...(data.effort ? { effort: data.effort } : {}), ...(data.account ?? policyChoice?.account ? { account: data.account ?? policyChoice!.account } : {}), ...(data.permissionMode ? { permissionMode: data.permissionMode } : {}), ...(worktree ? { worktree: { branch: worktree } } : {}), startingToken, ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey, dispatchId: receipt.id, ...(keyed?.paths ? { phrenPaths: keyed.paths } : {}) } : {}), label: peer.local ? data.label : redactPeerHandoff(data.label), brief: { id: receipt.id, text: prompt }, ...(issue ? { issue } : {}) });
+          { ...(fleet ? { fleet } : {}), project: data.project, kind: data.harness, model: data.model, ...(data.effort ? { effort: data.effort } : {}), ...(data.account ?? policyChoice?.account ? { account: data.account ?? policyChoice!.account } : {}), ...(data.permissionMode ? { permissionMode: data.permissionMode } : {}), ...(worktree ? { worktree: { branch: worktree } } : {}), startingToken, ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey, dispatchId: receipt.id, ...(keyed?.paths ? { phrenPaths: keyed.paths } : {}) } : {}), label: peer.local ? data.label : redactPeerHandoff(data.label), brief: { id: receipt.id, text: prompt }, ...(issue ? { issue } : {}) });
         const parsedLaunched = remoteTarget.safeParse(launched.target);
         if (typeof launched.cloneDir === "string") receipt.cloneDir = launched.cloneDir;
         if (typeof launched.gitConfigFile === "string") receipt.gitConfigFile = launched.gitConfigFile;

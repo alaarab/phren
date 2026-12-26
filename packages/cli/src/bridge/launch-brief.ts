@@ -23,10 +23,17 @@ import { atomic, BridgeError, bridgeRoot, targetSchema, type Target } from "./pr
 
 /** A dispatch receipt id or a scheduled run id: what `PHREN_DISPATCH_ID` carries. */
 export const briefId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
+/** Retired in 0.4.0. Accept the exact old identity on input only. */
+export const legacyTaskIdentity = z.object({
+  storeId: z.string().regex(/^[a-f0-9]{8}$/),
+  project: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/),
+  stableId: z.string().regex(/^[a-f0-9]{8}$/),
+}).strict();
 export const launchBriefSchema = z.object({
   id: briefId,
+  task: legacyTaskIdentity.optional(),
   text: z.string().min(1).max(32768).refine(value => !!value.trim() && !/[\x00-\x08\x0b-\x1f\x7f]/.test(value)),
-}).strict();
+}).strict().transform(({ task: _task, ...brief }) => brief);
 export type LaunchBrief = z.infer<typeof launchBriefSchema>;
 
 /** The variable a launched agent's hooks read its brief id from. */

@@ -8,10 +8,30 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
+- Approving, rejecting or deleting in the memory view checks the finding it rests on, writes in an order that never loses the only copy, and refuses a note that somebody changed meanwhile.
+- A delete that was open when you switched computers can no longer hit the other computer. Schedules whose folder is missing can be deleted again.
+- A WSL computer stays in the list when a check takes too long.
 - **File tree by keyboard**: arrow keys, Home, End and Enter move through the files and open them. Closing Quick Open returns to where you were.
 
 ### Fixed
 
+- **Replace all** is offered only when every match is shown. With more than 500 matches it replaced only the ones listed.
+- **Commit messages and review notes** you had not finished come back when you reopen Changes.
+- **Quitting asks first.** Closing the window, quitting or restarting for an update asks once to save, discard or cancel when files have unsaved edits, also in hidden tabs. If the window does not answer, the app asks too.
+- **When the background service stops**, the window stays open so you can copy unsaved text. It was replaced by an error page before.
+- **The same file open in two sessions** shares its saved version, so saving one can no longer overwrite a newer version with the other's.
+- **Files with % or spaces in their names** open and save as themselves.
+- **Reload after a conflict** keeps what you typed while it loaded. Closed tabs release their files and code index.
+- **Send now** on a waiting message delivers it even when you close the tab right away, and reopening the chat shows its state.
+- **A tab whose session was replaced** shows the new conversation with its own draft. It kept the old chat and could send your text to the new one.
+- **Large pasted text** stays in the draft when you close and reopen a chat.
+- **Jump to latest** after reading far back loads the newest messages. Before, newer ones could be missing.
+- **Markdown export** contains the whole chat, however long, and no longer moves what you are reading.
+- **Home by keyboard**: Enter on a button presses that button, and a key held down answers one request only.
+- **Stage and unstage** wait until the side you switched to is shown.
+- **Many open chats and terminals** no longer keep ordinary requests waiting.
+- **Memory** sends only what you changed. A file whose name Windows cannot hold, a download cut off halfway or an undo that failed could delete or overwrite a file on the other computer.
+- **A slow WSL distribution** no longer keeps the app from starting.
 - **Memory** no longer sends a change that failed to reach a computer along with your next, unrelated one. A note whose removal failed comes back in the list.
 - **Two computers with similar names**, such as "WSL: Ubuntu" and "WSL_Ubuntu", no longer share one copy of the store. The copy is downloaded once more after this update.
 - **Open file** and **side-by-side diff** in another worktree open that worktree's file, and saving writes there. Before, they opened and changed your own checkout.
@@ -26,6 +46,7 @@ GitHub release notes, and the app shows them when that version is available.
 - **Home replies** stay with the conversation you started typing in when a terminal tab gets a new agent.
 - **Replace in files** skips binary files and files with no matches, and keeps the UTF-8 byte order mark.
 - **Your settings survive a restart.** The theme, drafts, open tabs, mutes, snoozes and other choices were lost each time the app started, because it opened on a new local port every time. It now keeps its port.
+- **Drafts and settings follow you to another port.** When another program held the app's usual port, it opened with empty drafts, tabs and settings. They now come along, and what you change there is kept for the next start.
 - **Replace in files** uses the search the results came from. Editing the query while a replace ran could write the wrong text.
 - **Approve and Deny** appear on sidebar rows that wait for an approval, and their tooltip says what is asked.
 - **Chat** no longer loses the bottom while you type a long prompt, closes a tool card you opened, folds away the turn you are reading, or drops older messages after a reconnect.

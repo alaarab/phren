@@ -686,6 +686,24 @@ describe("PhrenClient: large stores", () => {
   });
 });
 
+describe("PhrenClient: legacy finding removal", () => {
+  it("uses the whole-text operation for a finding without a stable id", async () => {
+    const { client, proc } = await readyClient();
+    await client.removeFinding("app", "Use WAL for writes");
+    expect(requestsSent(proc).at(-1)?.params).toMatchObject({
+      name: "change_findings",
+      arguments: { project: "app", operation: "remove", findings: ["Use WAL for writes"] },
+    });
+  });
+
+  it("refuses to fall back to substring matching on an older CLI", async () => {
+    const { client, proc } = await readyClient();
+    vi.spyOn(client, "changeFindings").mockResolvedValue(undefined);
+    await expect(client.removeFinding("app", "Use WAL for writes")).rejects.toThrow(/exact/i);
+    expect(requestsSent(proc).some((request) => request.params?.name === "remove_finding")).toBe(false);
+  });
+});
+
 describe("PhrenClient: tools an older CLI lacks", () => {
   it.each([
     ["a tool error", { result: { isError: true, content: [{ type: "text", text: "MCP error -32602: Tool change_findings not found" }] } }],

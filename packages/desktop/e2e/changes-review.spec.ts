@@ -49,3 +49,67 @@ test('notes from both sides of a diff go to the agent in one prompt', async ({pa
   expect(body.text).toContain('`src/app.ts:1 (new side)`');
   await expect(page.locator('.chg-notes-tray')).toBeEmpty();
 });
+
+test('commit and review drafts survive a reload only in their session and checkout', async ({page}) => {
+  h = await startHarness('review-draft', { routes: {
+    'POST /v1/git/status': () => ({ json: { repository: '/repo', branch: 'feature', files: [
+      { path: 'a.ts', status: 'M', staged: true, additions: 1, deletions: 1 },
+    ] } }),
+    'POST /v1/diff': () => ({ json: { root: '/repo', files: [
+      { path: 'a.ts', status: 'M', sections: [{ kind: 'staged', patch: '@@ -1 +1 @@\n-old\n+new\n' }] },
+    ] } }),
+    'POST /v1/git/worktrees': () => ({ json: { root: '/repo', worktrees: [{ id: 'wt1', branch: 'worker', path: '/worker' }] } }),
+    'POST /v1/git/commit': () => ({ json: { ok: true, short: 'abc' } }),
+  } });
+  await page.goto(h.url, { waitUntil: 'domcontentloaded' });
+  await page.locator('.section-pill[data-section="agents"]').click();
+  await page.locator('.sb-row', { hasText: 'Fix login' }).click();
+  const commit = page.locator('.chg-msg');
+  await commit.fill('Keep this commit');
+  await page.locator('.chg-row', { hasText: 'a.ts' }).first().hover();
+  await page.getByTitle('Preview diff and add notes').first().click();
+  const editor = page.getByRole('dialog', { name: 'Note on diff line' });
+  await page.getByRole('button', { name: 'Add note on a.ts:1 (old side)' }).click();
+  await editor.getByRole('textbox').fill('First note');
+  await editor.getByRole('button', { name: 'Save note' }).click();
+  await page.getByRole('button', { name: 'Add note on a.ts:1 (new side)' }).click();
+  await editor.getByRole('textbox').fill('Still writing');
+  await page.reload();
+  await expect(commit).toHaveValue('Keep this commit');
+  await expect(editor.getByRole('textbox')).toHaveValue('Still writing');
+  await editor.getByRole('button', { name: 'Save note' }).click();
+  const tray = page.locator('.chg-notes-tray');
+  await expect(tray).toContainText('First note');
+  await expect(tray).toContainText('Still writing');
+  // A new session in the same pane must not inherit either draft.
+  await page.evaluate(async () => {
+    const { store } = await import('/shell/store.js' as string);
+    const { openChanges } = await import('/changes.js' as string);
+    const { computer, child } = store.sessions().find((row: any) => row.child.target?.session === 'sess-fix-login');
+    const el = document.createElement('div');
+    el.id = 'second';
+    document.body.append(el);
+    (window as any).secondPane = openChanges(el, { computer, child: { ...child, target: { ...child.target, session: 'second' } } });
+  });
+  await expect(page.locator('#second .chg-msg')).toHaveValue('');
+  await expect(page.locator('#second .chg-notes-tray')).toBeEmpty();
+  await page.evaluate(() => { (window as any).secondPane.close(); document.getElementById('second')?.remove(); });
+  await page.locator('.chg [data-view="worktrees"]').click();
+  await page.locator('.chg-wt-row').click();
+  await expect(commit).toHaveValue('');
+  await expect(tray).toBeEmpty();
+  await commit.fill('Worker commit');
+  await page.reload();
+  await expect(commit).toHaveValue('Keep this commit');
+  await expect(tray).toContainText('First note');
+  await tray.getByRole('button', { name: '2 notes · Send to agent' }).click();
+  await expect(tray).toBeEmpty();
+  await page.locator('.chg-btn.commit').click();
+  await expect(commit).toHaveValue('');
+  await page.reload();
+  await expect(commit).toHaveValue('');
+  await expect(tray).toBeEmpty();
+  await page.locator('.chg [data-view="worktrees"]').click();
+  await page.locator('.chg-wt-row').click();
+  await expect(commit).toHaveValue('Worker commit');
+});

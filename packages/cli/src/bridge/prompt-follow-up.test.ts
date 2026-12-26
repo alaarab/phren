@@ -32,6 +32,8 @@ beforeEach(() => {
   restore = setTerminalProvider({ prompt, sendKeys, readScreen } as unknown as TerminalProvider);
 });
 afterEach(() => { restore(); vi.clearAllTimers(); vi.useRealTimers(); vi.resetAllMocks(); });
+/** A failure is stored only after the transcripts were read, which no fake clock waits for. */
+const settled = () => vi.waitFor(() => expect(store.status(id, target).state).not.toBe("queued"), { timeout: 5_000 });
 async function send() {
   const reply = paneRoute(context, new URL("http://phren.local/v1/prompt"), { target, text, deliveryId: id }, {} as never);
   await vi.advanceTimersByTimeAsync(1_500);
@@ -43,6 +45,7 @@ describe("queued phone delivery recovery", () => {
   it.each(["/login", "", "another draft", `${text} extra`, `${text} `, `\x1b[2m${text}\x1b[0m`])("does not submit changed or ambiguous input %j", async value => {
     await send(); pane.agent_status = "idle"; readScreen.mockResolvedValue(input(value));
     await vi.advanceTimersByTimeAsync(40_000);
+    await settled();
     expect(sendKeys).not.toHaveBeenCalled();
     expect(store.status(id, target)).toMatchObject({ state: "failed", reason: expect.any(String) });
   });
@@ -57,6 +60,7 @@ describe("queued phone delivery recovery", () => {
     else if (change === "screen failure") readScreen.mockRejectedValue(new Error("unavailable"));
     else pane.agent_status = change;
     await vi.advanceTimersByTimeAsync(40_000);
+    await settled();
     expect(sendKeys).not.toHaveBeenCalled();
     expect(store.status(id, target)).toMatchObject({ state: "failed", reason: expect.any(String) });
   });
@@ -71,6 +75,7 @@ describe("queued phone delivery recovery", () => {
       return observed;
     });
     await vi.advanceTimersByTimeAsync(40_000);
+    await settled();
     expect(current).toBe(input("/login"));
     expect(sendKeys).not.toHaveBeenCalled();
     expect(store.status(id, target)).toMatchObject({ state: "failed", reason: expect.any(String) });
@@ -78,6 +83,7 @@ describe("queued phone delivery recovery", () => {
   it("reports unchanged visible text for manual submission when atomic submission is unavailable", async () => {
     await send(); pane.agent_status = "done";
     await vi.advanceTimersByTimeAsync(40_000);
+    await settled();
     expect(sendKeys).not.toHaveBeenCalled();
     expect(store.status(id, target)).toMatchObject({ state: "failed", reason: expect.stringContaining("cannot be safely resubmitted") });
   });
@@ -101,6 +107,7 @@ describe("queued phone delivery recovery", () => {
       return input(text);
     });
     await vi.advanceTimersByTimeAsync(40_000);
+    await settled();
     expect(sendKeys).not.toHaveBeenCalled();
     expect(store.status(id, target)).toMatchObject({ state: "failed", reason: expect.any(String) });
   });
@@ -115,6 +122,7 @@ describe("queued phone delivery recovery", () => {
   it("accepts a late submission after recovery stopped on login", async () => {
     await send(); pane.agent_status = "idle"; readScreen.mockResolvedValue(input("/login"));
     await vi.advanceTimersByTimeAsync(40_000);
+    await settled();
     expect(store.status(id, target).state).toBe("failed");
     await store.submitted(target, text);
     expect(store.status(id, target).state).toBe("delivered");
@@ -131,6 +139,7 @@ describe("queued phone delivery recovery", () => {
     expect(await reply).toMatchObject({ queued: true });
     pane.agent_status = "idle"; readScreen.mockResolvedValue(input(shown));
     await vi.advanceTimersByTimeAsync(40_000);
+    await settled();
     expect(store.status(id, target)).toMatchObject({ state: "failed", reason: expect.stringContaining("full message cannot be verified") });
     expect(sendKeys).not.toHaveBeenCalled();
     expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, words);
@@ -144,6 +153,7 @@ describe("queued phone delivery recovery", () => {
     await vi.advanceTimersByTimeAsync(29_000);
     expect(store.status(id, target).state).toBe("queued");
     await vi.advanceTimersByTimeAsync(5_000);
+    await settled();
     expect(sendKeys).not.toHaveBeenCalled();
     expect(store.status(id, target)).toMatchObject({ state: "failed", reason: expect.any(String) });
   });

@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { Readable } from "node:stream";
+import { SessionLog, seedFromMessages } from "../session/log.js";
+import { fileSink } from "../session/persist.js";
 import type { AgentToolDef, LlmMessage, StreamDelta } from "../providers/types.js";
 import type { AgentConfig } from "../agent-loop.js";
 import { parseArgs } from "../config.js";
@@ -15,6 +18,7 @@ import { livePreview, PREVIEW_WRITE_MS } from "../session/preview.js";
 
 interface Call { system: string; messages: LlmMessage[]; tools: AgentToolDef[]; preview?: unknown }
 const calls: Call[] = [];
+const batchCalls = vi.fn();
 const resolved: unknown[][] = [];
 let previewFile: string | undefined;
 
@@ -26,7 +30,7 @@ vi.mock("../providers/resolve.js", () => ({
       name: "openai-codex",
       model: "gpt-5.4",
       contextWindow: 200_000,
-      async chat() { throw new Error("chat mode streams"); },
+      async chat(system: string) { batchCalls(system); throw new Error("chat mode streams"); },
       async *chatStream(system: string, messages: LlmMessage[], tools: AgentToolDef[]): AsyncIterable<StreamDelta> {
         const call: Call = { system, messages: structuredClone(messages), tools };
         calls.push(call);
@@ -63,6 +67,7 @@ describe("quick chat", () => {
   let stdout: string;
 
   beforeEach(() => {
+    batchCalls.mockClear();
     calls.length = 0; resolved.length = 0; captured = undefined; previewFile = undefined; stdout = "";
     home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "phren-chat-home-")));
     store = path.join(home, ".phren");
@@ -93,6 +98,27 @@ describe("quick chat", () => {
     vi.restoreAllMocks();
     process.env = { ...saved };
     fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it.each([0, 1])("counts model requests when resuming a project stream with %i prompts", async (count) => {
+    const { runAgentCli } = await import("../index.js");
+    const log = new SessionLog(
+      { sessionId: "recorded", project: "app", cwd: source, createdAt: "t" }, fileSink(store, "recorded"),
+    );
+    seedFromMessages(log, [{ role: "user", content: "first" }, { role: "assistant", content: "answer" }]);
+    const line = JSON.stringify({ type: "user", message: { role: "user", content: "next" } }) + "\n";
+    process.env.PHREN_AGENT_REPLAY = "recorded"; // Skip discovery. The recording provider above handles both calls.
+    const stdin = Readable.from(count ? [line] : []);
+    vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as typeof process.stdin);
+    await runAgentCli(["--project", "app", "--session", "recorded", "--strict-mcp-config", "--no-subagents",
+      "--provider", "openai-codex", "--input-format", "stream-json", "--output-format", "stream-json"]);
+    expect(calls).toHaveLength(count);
+    // A completed project turn also makes one non-streaming reflection request.
+    expect(batchCalls).toHaveBeenCalledTimes(count);
+    if (count) {
+      expect(calls[0].messages.at(-1)?.content).toBe("next");
+      expect(batchCalls).toHaveBeenCalledWith(expect.stringContaining("note-taker"));
+    }
   });
 
   it("parses --mode, refusing anything but agent or chat", () => {

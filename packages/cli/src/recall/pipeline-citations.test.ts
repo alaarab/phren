@@ -1,7 +1,8 @@
-import * as fs from "node:fs";
+import * as fs from "fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { buildHookOutput } from "../cli/hooks-output.js";
 import { buildIndex, type SqlJsDatabase } from "../shared/index.js";
 import { queryDocRows } from "../index-query.js";
 import { applyTrustFilter } from "../shared/retrieval.js";
@@ -9,6 +10,11 @@ import { citationGitCallCount } from "../content/citation.js";
 import { sweepCitationStates } from "../content/citation-states.js";
 import { initTestPhrenRoot, makeTempDir } from "../test-helpers.js";
 import { runPromptPipeline } from "./pipeline.js";
+
+vi.mock("fs", async original => {
+  const actual = await original<typeof import("fs")>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 
 // The index strips citation comments from findings, so this goes through a real index and the prompt pipeline.
 describe("recorded citation states on the indexed prompt path", () => {
@@ -247,6 +253,39 @@ describe("legacy repo citations on the indexed prompt path", () => {
     const rows = queryDocRows(db, "SELECT project, filename, type, content, path FROM docs WHERE project = ? AND filename = ?", ["widgets", "FINDINGS.md"]) ?? [];
     const conflicts = applyTrustFilter(rows, 120, 0, {}, store).queueItems.filter(item => item.section === "Conflicts").flatMap(item => item.items);
     expect(conflicts).toEqual([expect.stringContaining("skips zebrafish archives")]);
+  });
+
+  it("renders legacy citations from recorded states without Git or reading the cited files", async () => {
+    vi.stubEnv("PHREN_CLANKER", "off");
+    vi.stubEnv("PHREN_CONTEXT_SNIPPET_CHARS", "1600");
+    vi.stubEnv("PHREN_OLLAMA_URL", "off");
+    vi.stubEnv("PHREN_EMBEDDING_API_URL", "off");
+    const reads = vi.mocked(fs.readFileSync);
+    reads.mockClear();
+    const before = citationGitCallCount();
+    try {
+      const render = async (prompt: string) => {
+        const result = await runPromptPipeline({ prompt, phrenPath: store, db, detectedProject: "widgets" });
+        return buildHookOutput(result.selectedRows, result.usedTokens, result.intent, null, "widgets",
+          { ...result.stageMs }, result.tokenBudget, store).join("\n");
+      };
+      const unchecked = await render("quokka exporter batches zebrafish reports hourly");
+      expect(unchecked).toContain("batches zebrafish reports hourly");
+      expect(unchecked).toContain('"file":"src/quokka.ts"');
+      expect(unchecked).not.toContain("[citation stale]");
+      const drifted = await render("quokka exporter retries zebrafish uploads twice");
+      expect(drifted).toContain("retries zebrafish uploads twice");
+      expect(drifted).toContain("[citation stale]");
+      vi.stubEnv("PHREN_CLANKER", "on");
+      const compact = await render("quokka exporter retries zebrafish uploads twice");
+      expect(compact).toContain("fid:feed0103");
+      expect(compact).toContain("[citation stale]");
+      expect(citationGitCallCount() - before).toBe(0);
+      const src = path.join(tmp.path, "checkout", "src");
+      expect(reads.mock.calls.filter(([file]) => path.dirname(String(file)) === src)).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("does not count a cited finding as uncited: at 0.9 confidence only valid and unrecorded citations pass", async () => {

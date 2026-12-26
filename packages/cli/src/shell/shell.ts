@@ -17,8 +17,10 @@ import {
 } from "./types.js";
 import { logger } from "../logger.js";
 import { atomicWriteText } from "../phren-paths.js";
-import { phrenErr, PhrenError, phrenOk, type PhrenResult } from "../phren-core.js";
+import { phrenErr, PhrenError, phrenOk, type PhrenResult, withoutPhrenErrorCode } from "../phren-core.js";
 import { withSafeLock } from "../shared/data-utils.js";
+import { withFileLock } from "../governance/locks.js";
+import { resolveProjectForWrite } from "../store-routing.js";
 export type { ShellView, ShellDeps } from "./types.js";
 import {
   resultMsg,
@@ -44,7 +46,7 @@ import { errorMessage } from "../utils.js";
 import type { ShellStartup } from "./startup.js";
 import { GraphController } from "./graph/controller.js";
 import { applyEditorKey, createEditorState, editorText, type EditorState } from "../editor/buffer.js";
-import { saveEditedFile, type EditKind } from "../editor/save.js";
+import { saveEditedFile, type EditKind, type SaveResult } from "../editor/save.js";
 import { renderEditor } from "./editor-view.js";
 import { syncSkillLinksForScope } from "../skill/files.js";
 
@@ -66,6 +68,16 @@ function dropLastCharacter(s: string): string {
   chars.pop();
   while (chars.length && /\p{M}/u.test(chars[chars.length - 1]!)) chars.pop();
   return chars.join("");
+}
+
+/** An absent file and an existing empty file are different editor versions. */
+function readEditorFile(file: string): string | undefined {
+  return fs.lstatSync(file, { throwIfNoEntry: false }) ? fs.readFileSync(file, "utf8") : undefined;
+}
+
+function syncSkillLinks(storePath: string, scope: string): void {
+  try { syncSkillLinksForScope(storePath, scope); }
+  catch (err: unknown) { logger.debug("shell", `skill re-sync: ${errorMessage(err)}`); }
 }
 
 /** Put a file back as it was before a save, unless somebody changed it since. */
@@ -91,7 +103,7 @@ export class PhrenShell {
   private undoStack: UndoEntry[] = [];
 
   private navMode: "navigate" | "input" | "editor" = "navigate";
-  private editor?: { state: EditorState; kind: EditKind; scope?: string };
+  private editor?: { state: EditorState; kind: EditKind; scope?: string; storePath: string; original?: string };
   private inputBuf = "";
   private inputCtx = "";
   inputMqId = "";
@@ -273,13 +285,21 @@ export class PhrenShell {
         if (!p) return;
         const name = buf.trim().replace(/\.md$/i, "").replace(/[^a-zA-Z0-9_-]/g, "-");
         if (!name) { this.setMessage("  No name entered."); return; }
-        const destDir = path.join(this.phrenPath, p, "skills");
-        fs.mkdirSync(destDir, { recursive: true });
-        const dest = path.join(destDir, `${name}.md`);
-        if (fs.existsSync(dest)) { this.setMessage(`  Skill "${name}" already exists.`); return; }
-        const template = `# ${name}\n\nDescribe what this skill does.\n\n## Usage\n\n\`\`\`\nExample usage here\n\`\`\`\n`;
-        fs.writeFileSync(dest, template, "utf8");
-        this.setMessage(`  Created skill "${name}" — edit ${dest}`);
+        try {
+          const { store, projectDir, projectName } = resolveProjectForWrite(this.phrenPath, p);
+          const destDir = path.join(projectDir, "skills");
+          fs.mkdirSync(destDir, { recursive: true });
+          const dest = path.join(destDir, `${name}.md`);
+          const template = `# ${name}\n\nDescribe what this skill does.\n\n## Usage\n\n\`\`\`\nExample usage here\n\`\`\`\n`;
+          fs.writeFileSync(dest, template, { flag: "wx" });
+          syncSkillLinks(store.path, projectName);
+          this.setMessage(`  Created skill "${name}" — edit ${dest}`);
+        } catch (err: unknown) {
+          this.startInput(ctx, buf);
+          this.setMessage((err as NodeJS.ErrnoException).code === "EEXIST"
+            ? `  Skill "${name}" already exists.`
+            : `  Could not create skill: ${withoutPhrenErrorCode(errorMessage(err))}`);
+        }
         break;
       }
     }
@@ -288,15 +308,15 @@ export class PhrenShell {
   // ── Modal editor ───────────────────────────────────────────────────────
 
   /** Open a file in the built-in editor. Returns false if it cannot be read. */
-  openEditor(filePath: string, label: string, kind: EditKind, scope?: string): boolean {
-    let content = "";
+  openEditor(filePath: string, label: string, kind: EditKind, scope?: string, storePath = this.phrenPath): boolean {
+    let original: string | undefined;
     try {
-      content = fs.existsSync(filePath) ? fs.readFileSync(filePath, "utf8") : "";
+      original = readEditorFile(filePath);
     } catch (err: unknown) {
       this.setMessage(`  Could not open ${label}: ${errorMessage(err)}`);
       return false;
     }
-    this.editor = { state: createEditorState(filePath, label, content), kind, scope };
+    this.editor = { state: createEditorState(filePath, label, original ?? ""), kind, scope, storePath, original };
     this.navMode = "editor";
     return true;
   }
@@ -312,19 +332,28 @@ export class PhrenShell {
     if (!open) return false;
     const file = open.state.path;
     const saved = editorText(open.state);
-    const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined;
-    const result = saveEditedFile(file, saved, open.kind);
+    const before = open.original;
+    let result: SaveResult;
+    try {
+      result = withFileLock(file, () => {
+        if (readEditorFile(file) !== before) {
+          return { ok: false, error: "File changed on disk. Draft kept." };
+        }
+        return saveEditedFile(file, saved, open.kind);
+      });
+    } catch (err: unknown) {
+      open.state = { ...open.state, message: errorMessage(err) };
+      return false;
+    }
     if (!result.ok) {
       open.state = { ...open.state, message: result.error ?? "could not save" };
       return false;
     }
+    open.original = saved;
     // The same undo stack :undo uses, so a bad save is recoverable.
     if (before !== undefined) this.pushUndo({ label: `edit ${open.state.label}`, undo: () => restoreFile(file, before, saved) });
     // Only a frontmatter change moves what the manifests contain.
-    if (result.frontmatterChanged && open.scope) {
-      try { syncSkillLinksForScope(this.phrenPath, open.scope); }
-      catch (err: unknown) { logger.debug("shell", `skill re-sync: ${errorMessage(err)}`); }
-    }
+    if (result.frontmatterChanged && open.scope) syncSkillLinks(open.storePath, open.scope);
     open.state = { ...open.state, dirty: false, message: `written  ${open.state.label}` };
     return true;
   }
@@ -438,7 +467,7 @@ export class PhrenShell {
       startInput: (ctx, initial) => this.startInput(ctx, initial),
       graph: () => this.graph(),
       suspend: (fn) => this.suspend(fn),
-      openEditor: (filePath, label, kind, scope) => this.openEditor(filePath, label, kind, scope),
+      openEditor: (filePath, label, kind, scope, storePath) => this.openEditor(filePath, label, kind, scope, storePath),
     };
   }
 

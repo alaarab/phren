@@ -34,6 +34,7 @@ export function lineOfOffset(content: string, offset: number): number {
 }
 
 function occurrences(content: string, needle: string): number[] {
+  if (needle.length === 0) return [];
   const out: number[] = [];
   let at = content.indexOf(needle);
   while (at !== -1) {
@@ -216,7 +217,7 @@ function applyLF(content: string, spec: EditSpec): EditOutcome {
 
   // 2. read_file line-number prefixes pasted into old_string.
   const strippedOld = stripLinePrefixes(oldStr);
-  if (strippedOld !== null && strippedOld !== oldStr) {
+  if (strippedOld && strippedOld !== oldStr) {
     const strippedNew = stripLinePrefixes(newStr) ?? newStr;
     const retry = applyLF(content, { old_string: strippedOld, new_string: strippedNew, replace_all: all });
     if (retry.ok) return { ...retry, note: "removed read_file line-number prefixes from old_string" };
@@ -270,17 +271,18 @@ export function applyEdit(content: string, spec: EditSpec): EditOutcome {
   if (spec.old_string === spec.new_string) {
     return { ok: false, error: "old_string and new_string are identical; nothing would change." };
   }
+  const bom = content.startsWith("\uFEFF") && !spec.old_string.startsWith("\uFEFF") ? "\uFEFF" : "";
+  content = content.slice(bom.length);
   // Edit CRLF files in LF form (models almost always send \n), then restore.
   const crlf = content.includes("\r\n") && !/(^|[^\r])\n/.test(content);
-  if (!crlf) return applyLF(content, spec);
   const toLF = (s: string) => s.replace(/\r\n/g, "\n");
-  const result = applyLF(toLF(content), {
+  const result = crlf ? applyLF(toLF(content), {
     old_string: toLF(spec.old_string),
     new_string: toLF(spec.new_string),
     replace_all: spec.replace_all,
-  });
+  }) : applyLF(content, spec);
   if (!result.ok) return result;
-  return { ...result, content: result.content.replace(/\n/g, "\r\n") };
+  return { ...result, content: bom + (crlf ? result.content.replace(/\n/g, "\r\n") : result.content) };
 }
 
 /** Apply edits in order, all or nothing. */

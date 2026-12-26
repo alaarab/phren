@@ -20,6 +20,7 @@ import {
   filterTrustedFindingsDetailed,
 } from "../shared/content.js";
 import { isLowValueFinding } from "../content/quality.js";
+import { METADATA_REGEX } from "../content/metadata.js";
 import * as fs from "fs";
 import * as path from "path";
 import { handleExtractMemories } from "./extract.js";
@@ -201,9 +202,10 @@ async function governTargets(projects: MaintenanceTarget[], silent: boolean, dry
     summary.reviewCount += lowValue.length;
 
     if (!dryRun) {
-      appendReviewQueue(storePath, project, "Stale", stale, { origin: "machine" });
-      appendReviewQueue(storePath, project, "Conflicts", conflicts, { origin: "machine" });
-      appendReviewQueue(storePath, project, "Review", lowValue, { origin: "machine" });
+      const entry = (text: string) => ({ text, meta: text.match(METADATA_REGEX.findingId)?.[0] });
+      appendReviewQueue(storePath, project, "Stale", stale.map(entry), { origin: "machine" });
+      appendReviewQueue(storePath, project, "Conflicts", conflicts.map(entry), { origin: "machine" });
+      appendReviewQueue(storePath, project, "Review", lowValue.map(entry), { origin: "machine" });
     }
   }
 

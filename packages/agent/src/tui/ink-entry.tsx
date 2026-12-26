@@ -7,7 +7,7 @@ import React from "react";
 import { render } from "ink";
 import type { AgentConfig } from "../agent-loop.js";
 import { createSession, runTurn, type AgentSession, type TurnHooks } from "../agent-loop.js";
-import { emitHerdrHook, setHerdrHookSession } from "../herdr-hooks.js";
+import { emitHerdrHook } from "../herdr-hooks.js";
 import type { InputMode } from "../repl.js";
 import { useSlashCommands } from "./hooks/useSlashCommands.js";
 import { resolveSkillGesture, resolveCustomCommand } from "../commands.js";
@@ -28,8 +28,7 @@ import { App, type AppState, type ActiveToolInfo, type CompletedMessage } from "
 import type { ToolCallProps } from "./components/ToolCall.js";
 import type { AgentTab } from "./components/InputArea.js";
 import { createRequire } from "node:module";
-import { randomUUID } from "node:crypto";
-import { persistFork } from "../session/persist.js";
+import { forkSession } from "../session/fork.js";
 import { getTheme, THEME_NAMES, type Theme } from "./themes.js";
 import { discoverAvailableModels, type PickerResult } from "../multi/model-picker.js";
 import type { ModelPickerState } from "./components/ModelPicker.js";
@@ -230,7 +229,7 @@ export async function startInkTui(config: AgentConfig, spawner?: AgentSpawner): 
   let rerender: ((node: React.ReactElement) => void) | null = null;
 
   // Ink app instance — set after render(), used by closures for clear()
-  let appInstance: { clear: () => void } | null = null;
+  let appInstance: { clear: () => void; unmount: () => void } | null = null;
 
   // Batched update for high-frequency events (streaming deltas)
   let updateScheduled = false;
@@ -437,22 +436,15 @@ export async function startInkTui(config: AgentConfig, spawner?: AgentSpawner): 
       provider: config.provider,
       systemPrompt: config.systemPrompt,
       spawner,
-      sessionId: config.sessionId,
+      get sessionId() { return config.sessionId; },
       startTime,
       phrenPath: config.phrenCtx?.phrenPath,
       phrenCtx: config.phrenCtx,
-      forkSession: () => {
-        if (!config.phrenCtx?.phrenPath || !config.sessionId) return { ok: false, message: "Fork needs a phren store." };
-        try {
-          const childId = randomUUID();
-          const child = persistFork(config.phrenCtx.phrenPath, session.log, childId);
-          session.log = child;
-          config.sessionId = childId;
-          setHerdrHookSession(childId);
-          return { ok: true, sessionId: childId, message: `Forked to ${childId.slice(0, 8)}` };
-        } catch (err) {
-          return { ok: false, message: err instanceof Error ? err.message : String(err) };
-        }
+      forkSession: () => forkSession(session, config),
+      get turnRunning() { return running; },
+      onExit: () => {
+        rerender = null;
+        appInstance?.unmount();
       },
       onModelChange: async (result) => {
         // A failure (no key for that provider, an unknown name) is reported

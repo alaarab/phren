@@ -11,6 +11,8 @@ import { codexScreen, recoverCodexEnd, paneRecord, type EffectiveStatusInput } f
 import { turnPhase, type TurnRecord } from "./turn-records.js";
 const CHILD_ACTIVITY_CACHE_MS = 5_000;
 const CHILD_ACTIVITY_PENDING_MS = 30_000;
+// The visible pane read alone can take 500 ms before the rollout is consulted.
+export const OVERVIEW_CODEX_RECOVERY_MS = 1_500;
 /** `runningChildren`: the agents working now. `openChildren` adds the workers
  * queued for a slot, which keep their lead's row working; it stays here. */
 export interface ChildActivity { workers?: LiveWorker[]; runningChildren: number; openChildren: number; childProviders: Provider[] }

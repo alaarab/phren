@@ -49,15 +49,20 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
   if (flags.priority && !(flags.priority in PRIORITIES)) throw new Error("Choose priority release, normal or low.");
   const waitMinutes = flags.wait === undefined ? 120 : Number(flags.wait);
   if (!Number.isFinite(waitMinutes) || waitMinutes < 0) throw new Error("--wait takes minutes (0 to fail at once when the computer is full).");
-  const { budget, explicitWorkers } = readBudgetSettings((await readPressure()).totalBytes);
-  const slots = workerCap(policy, budget.workers, explicitWorkers);
-  const workerBudget = { workers: budget.workers, explicitWorkers };
+  const { totalBytes } = await readPressure();
+  let slots = 0, workerBudget = { workers: 0, explicitWorkers: false };
+  const limits = () => {
+    const { budget, explicitWorkers } = readBudgetSettings(totalBytes);
+    workerBudget = { workers: budget.workers, explicitWorkers };
+    slots = workerCap(policy, budget.workers, explicitWorkers);
+    return { slots, budget: { ...budget, workers: slots } };
+  };
   let held: Held | number;
   try {
     const worker = workerTag([], process.env, () => nearestAgent(), { provider: flags.provider ?? previous?.provider, model: flags.model ?? previous?.model });
     const redeem = process.env.PHREN_FLEET_TICKET;
     if (redeem) delete process.env.PHREN_FLEET_TICKET;
-    const admission: AcquireOptions = { redeem, pool: "workers", slots, priority: PRIORITIES[(flags.priority ?? "normal") as PriorityName], label, budget: { ...budget, workers: slots },
+    const admission: AcquireOptions = { redeem, pool: "workers", ...limits(), limits, priority: PRIORITIES[(flags.priority ?? "normal") as PriorityName], label,
       pressure: () => readPressure(), timeoutMs: waitMinutes * 60_000, report: message => console.error(`phren fanout: ${message} (worker budget ${slots} on this computer)`),
       ...(worker ? { worker } : {}) };
     const remote = Object.entries(flags).flatMap(([key, value]) => ["--" + key, key === "worktree" ? "." : value]);

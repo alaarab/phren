@@ -1,8 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { makeTempDir, suppressOutput } from "../test-helpers.js";
 import * as fs from "fs";
 import * as path from "path";
 import { runInit } from "./init.js";
+import * as shared from "./shared.js";
+import { configureAllHooks, phrenPackageSpec } from "../hooks.js";
+import { hookConfigPath } from "../provider-adapters.js";
+import { removePhrenWrappers } from "./teardown.js";
 import { repairPreexistingInstall } from "./setup.js";
 import {
   readInstallPreferences,
@@ -58,6 +62,43 @@ describe("management preset init integration", () => {
     expect(fs.readFileSync(ownerSkill, "utf8")).toBe("# Owner skill\n");
     setSkillEnabledAndSync(phrenPath, "global", "phren-discover", true);
     expect(fs.existsSync(path.join(nativeSkill, "SKILL.md"))).toBe(true);
+  });
+
+  it.each(["assisted", "manual", "downgrade"] as const)("keeps commands usable without a wrapper after %s", async scenario => {
+    const phrenPath = path.join(tmpRoot, "store");
+    process.env.PHREN_PATH = phrenPath;
+    const cached = path.join(tmpRoot, "_npx", "sample", "node_modules", "@phren", "cli", "dist", "index.js");
+    fs.mkdirSync(path.dirname(cached), { recursive: true });
+    fs.writeFileSync(cached, "");
+    const entry = vi.spyOn(shared, "resolveEntryScript").mockReturnValue(cached);
+    const wrapper = path.join(homeDir, ".local", "bin", process.platform === "win32" ? "phren.cmd" : "phren");
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(tmpRoot, "bridge"));
+    try {
+      if (scenario === "downgrade") {
+        await suppressOutput(() => runInit({ yes: true, managementPreset: "managed" }));
+        fs.mkdirSync(path.dirname(wrapper), { recursive: true });
+        fs.writeFileSync(wrapper, "#!/bin/sh\n# PHREN_PATH wrapper for phren\n# PHREN_CLI_WRAPPER\n", { mode: 0o755 });
+        const { runPreset } = await import("./init-preset.js");
+        await suppressOutput(() => runPreset("assisted", { yes: true }));
+      } else {
+        await suppressOutput(() => runInit({ yes: true, managementPreset: scenario }));
+      }
+    } finally {
+      entry.mockRestore();
+      vi.unstubAllEnvs();
+    }
+    fs.unlinkSync(cached);
+    expect(fs.existsSync(wrapper)).toBe(false);
+    const settings = JSON.parse(fs.readFileSync(path.join(homeDir, ".claude", "settings.json"), "utf8"));
+    expect(settings.mcpServers.phren).toEqual(process.platform === "win32"
+      ? { command: process.execPath, args: [expect.stringMatching(/npx-cli\.js$/), "-y", phrenPackageSpec(), phrenPath] }
+      : { command: "npx", args: ["-y", phrenPackageSpec(), phrenPath] });
+    if (scenario !== "manual") {
+      const command = settings.hooks.Stop[0].hooks[0].command;
+      expect(command).not.toContain("_npx");
+      expect(command).not.toContain(wrapper);
+      expect(command).toMatch(/ (?:node .+|npx -y @phren\/cli@\S+) hook-stop$/);
+    }
   });
 
   it("assisted init does not write into ~/.claude but keeps hooks", async () => {
@@ -275,6 +316,46 @@ describe("management preset init integration", () => {
 
     expect(fs.lstatSync(homeClaude).isSymbolicLink()).toBe(false);
     expect(fs.readFileSync(homeClaude, "utf8")).toBe("# my own global context\n");
+  });
+
+  it("removes managed .cmd wrappers on Windows and leaves extensionless files alone", () => {
+    const bin = path.join(homeDir, ".local", "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    for (const name of ["phren", "phren.cmd"]) {
+      fs.writeFileSync(path.join(bin, name), "REM PHREN_CLI_WRAPPER\nset PHREN_PATH=sample\nREM phren\n");
+    }
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      expect(removePhrenWrappers()).toEqual([path.join(bin, "phren.cmd")]);
+      expect(fs.existsSync(path.join(bin, "phren"))).toBe(true);
+    } finally { platform.mockRestore(); }
+  });
+
+  it.each(["manual", "off"])("removes only generated Copilot and Cursor callbacks when switching to %s", async mode => {
+    const store = path.join(tmpRoot, "managed");
+    process.env.PHREN_PATH = store;
+    await suppressOutput(() => runInit({ yes: true, managementPreset: "managed" }));
+    const wrapper = path.join(homeDir, ".local", "bin", process.platform === "win32" ? "phren.cmd" : "phren");
+    fs.mkdirSync(path.dirname(wrapper), { recursive: true });
+    fs.writeFileSync(wrapper, "# PHREN_CLI_WRAPPER\n# PHREN_PATH wrapper for phren\n", { mode: 0o755 });
+    configureAllHooks(store, { tools: new Set(["cursor", "copilot"]), installWrappers: true });
+    const copilot = hookConfigPath("copilot", store), cursor = hookConfigPath("cursor", store);
+    const cli = JSON.parse(fs.readFileSync(copilot, "utf8")), editor = JSON.parse(fs.readFileSync(cursor, "utf8"));
+    const own = { type: "command", bash: "/tools/hook-stop-reporter" };
+    cli.hooks.sessionEnd.push(own);
+    editor.stop = { command: "/tools/phren-report hook-stop" };
+    fs.writeFileSync(copilot, JSON.stringify(cli));
+    fs.writeFileSync(cursor, JSON.stringify(editor));
+    if (mode === "manual") {
+      const { runPreset } = await import("./init-preset.js");
+      await suppressOutput(() => runPreset("manual", { yes: true }));
+      expect(fs.existsSync(wrapper)).toBe(false);
+    } else {
+      const { runHooksMode } = await import("./init-hooks-mode.js");
+      await suppressOutput(() => runHooksMode("off"));
+    }
+    expect(JSON.parse(fs.readFileSync(copilot, "utf8"))).toEqual({ version: 1, hooks: { sessionEnd: [own] } });
+    expect(JSON.parse(fs.readFileSync(cursor, "utf8"))).toEqual({ version: 1, stop: editor.stop });
   });
 
   it("phren preset manual disables hooks", async () => {

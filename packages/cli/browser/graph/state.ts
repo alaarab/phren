@@ -58,7 +58,7 @@ export const state = {
   selectionClearCallbacks: [] as ClearCallback[],
   rightClickCallbacks: [] as Array<(node: NodeDetail, x: number, y: number) => void>,
   /** Host handlers for row actions (e.g. delete) fired from the contents pane. */
-  itemActionCallbacks: [] as Array<(node: NodeDetail | NodeDetail[], action: string) => void>,
+  itemActionCallbacks: [] as Array<(node: NodeDetail | NodeDetail[], action: string) => void | Promise<void | boolean>>,
   filterTypes: {
     project: true,
     finding: true,

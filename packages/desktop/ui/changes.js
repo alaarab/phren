@@ -1,5 +1,5 @@
 import { createLedger, reviewItem } from './changes/review.js';
-import { noteDraft, notesTray } from './changes/notes.js';
+import { changeDraftKey, noteDraft, notesTray } from './changes/notes.js';
 import { watchChanges } from './changes/live.js';
 import { openWorktreeSessions, removalSheet } from './changes/worktrees.js';
 // Changes workbench pane: working tree, history, branches, pull requests and
@@ -56,9 +56,32 @@ export function openChanges(el, ctx) {
   let diffTruncated = false;
   // `run` numbers the reads: a tab or worktree change starts its own and drops the one before.
   let loading = false, queued = false, run = 0;
-  const notes = noteDraft(computer, target);
+  let notes = noteDraft(computer, target);
+  let commitKey;
+  const onNotes = () => { if (visible && !typing()) render(); };
+  let stopNotes = notes.subscribe(onNotes);
+
+  function bindDrafts() {
+    const repository = state.status?.repository;
+    const key = changeDraftKey("commit", computer, target, state.worktree, repository);
+    if (key === commitKey) return;
+    commitKey = key;
+    state.draft = "";
+    try { state.draft = localStorage.getItem(key) || ""; } catch { /* storage unavailable */ }
+    stopNotes();
+    notes = noteDraft(computer, target, state.worktree, repository);
+    stopNotes = notes.subscribe(onNotes);
+  }
+
+  function setDraft(text) {
+    state.draft = text;
+    try {
+      if (text) localStorage.setItem(commitKey, text);
+      else localStorage.removeItem(commitKey);
+    } catch { /* keep the in-memory draft */ }
+  }
+
   const reviewCheckout = (repository = state.status?.repository) => (store.merged?.computers?.find(c => c.computer === computer)?.overview?.phren?.computer?.id || computer) + "\x01" + (repository || state.worktree || JSON.stringify(target));
-  const stopNotes = notes.subscribe(() => { if (visible && !typing()) render(); });
   let timer = null;
   let commitBtn = null;
   let toastTimer = null;
@@ -230,6 +253,7 @@ export function openChanges(el, ctx) {
     state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {}; items = []; diffTruncated = false;
     state.log = null; state.branches = null; state.pulls = null; state.worktrees = null;
     state.error = ""; pullsRequested = false;
+    bindDrafts();
   }
 
   function openWorktree(wt) {
@@ -309,7 +333,7 @@ export function openChanges(el, ctx) {
     const text = open && isAdded(open) && !hasHunks(diffs[open.path]) ? await readAdded(open) : undefined;
     if (!current()) throw SUPERSEDED;
     // One step, so nothing drawn meanwhile pairs new rows with old patches.
-    state.status = res; state.diffs = diffs; diffTruncated = truncated; items = reviewed;
+    state.status = res; bindDrafts(); state.diffs = diffs; diffTruncated = truncated; items = reviewed;
     if (text !== undefined) state.addedText[open.path] = text;
     if (state.expanded && !(res.files || []).some((x) => x.path === state.expanded.path && !!x.staged === state.expanded.staged)) state.expanded = null;
     loadPullsQuiet();
@@ -339,7 +363,7 @@ export function openChanges(el, ctx) {
 
   // The branch bar shows on every view; other views read status quietly.
   async function loadStatusQuiet() {
-    try { state.status = await reader()("/v1/git/status"); } catch { /* the bar just hides */ }
+    try { state.status = await reader()("/v1/git/status"); bindDrafts(); } catch { /* the bar just hides */ }
   }
 
   async function loadCommit(sha) {
@@ -407,10 +431,16 @@ export function openChanges(el, ctx) {
   async function doCommit() {
     if (state.busy) return;
     state.busy = "commit";
+    const key = commitKey, submitted = state.draft;
     try {
-      const res = await hookPost(computer, "/v1/git/commit", scopeBody({ message: state.draft.trim(), expectedRepository: repo() }));
+      const res = await hookPost(computer, "/v1/git/commit", scopeBody({ message: submitted.trim(), expectedRepository: repo() }));
       if (res && res.ok === false) { state.notice = { title: "The commit was refused", message: res.output || "git commit failed." }; }
-      else { state.draft = ""; state.landed = `Committed ${res.short || ""} ${res.subject || ""}`.trim(); }
+      else {
+        // A late commit must not clear another checkout's message or a new edit.
+        if (key === commitKey && state.draft === submitted) state.draft = "";
+        try { if (localStorage.getItem(key) === submitted) localStorage.removeItem(key); } catch { /* storage unavailable */ }
+        state.landed = `Committed ${res.short || ""} ${res.subject || ""}`.trim();
+      }
       state.error = ""; state.confirm = null;
       await refresh();
     } catch (e) { state.notice = { title: "Could not commit", message: e.message || String(e) }; }
@@ -901,7 +931,7 @@ export function openChanges(el, ctx) {
       const ta = document.createElement("textarea");
       renderRefs.commit = ta;
       ta.className = "chg-msg"; ta.placeholder = "Commit message"; ta.rows = 1; ta.value = state.draft;
-      ta.addEventListener("input", () => { state.draft = ta.value; autosize(ta); updateCommitBtn(); });
+      ta.addEventListener("input", () => { setDraft(ta.value); autosize(ta); updateCommitBtn(); });
       ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && state.draft.trim()) { e.preventDefault(); doCommit(); } });
       row.appendChild(ta);
       commitBtn = button("✓ Commit", "chg-btn commit", doCommit);

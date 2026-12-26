@@ -159,7 +159,7 @@ describe("mcp mode configuration", () => {
       JSON.stringify(
         {
           servers: {
-            phren: { command: "npx", args: ["-y", "phren", "/old/path"] },
+            phren: { command: "npx", args: ["-y", "phren", phrenPath] },
           },
         },
         null,
@@ -215,7 +215,7 @@ describe("mcp mode configuration", () => {
       JSON.stringify(
         {
           mcpServers: {
-            phren: { command: "npx", args: ["-y", "phren", "/old/path"] },
+            phren: { command: "npx", args: ["-y", "phren", phrenPath] },
           },
         },
         null,
@@ -257,7 +257,7 @@ describe("mcp mode configuration", () => {
       JSON.stringify(
         {
           mcpServers: {
-            phren: { command: "npx", args: ["-y", "phren", "/old/path"] },
+            phren: { command: "npx", args: ["-y", "phren", phrenPath] },
           },
         },
         null,
@@ -286,7 +286,7 @@ describe("mcp mode configuration", () => {
       JSON.stringify(
         {
           mcpServers: {
-            phren: { command: "npx", args: ["-y", "phren", "/old/path"] },
+            phren: { command: "npx", args: ["-y", "phren", phrenPath] },
           },
         },
         null,
@@ -394,7 +394,7 @@ describe("mcp mode configuration", () => {
         {
           hooks: { Stop: [{ type: "command", command: "echo keep" }] },
           mcpServers: {
-            phren: { command: "npx", args: ["-y", "phren", "/old/path"] },
+            phren: { command: "npx", args: ["-y", "phren", phrenPath] },
           },
         },
         null,

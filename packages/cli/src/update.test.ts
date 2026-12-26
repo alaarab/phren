@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
+import * as os from "node:os";
 
 const { mockExistsSync } = vi.hoisted(() => ({
   mockExistsSync: vi.fn(),
@@ -188,6 +189,39 @@ describe("runPhrenUpdate", () => {
     expect(result.message).toBe(
       `Global update failed: network down. Try manually: npm install -g ${PACKAGE_SPEC}`
     );
+  });
+
+  it("reports fresh and older pending starter comparisons without deleting either", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "phren-refresh-"));
+    try {
+      vi.stubEnv("PHREN_PATH", root);
+      const actual = await vi.importActual<typeof import("fs")>("fs");
+      mockExistsSync.mockImplementation(actual.existsSync);
+      const dir = path.join(root, ".runtime", "starter-updates", "global");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(path.join(root, "global"));
+      const instructions = path.join(root, "global", "AGENTS.md");
+      fs.writeFileSync(instructions, "custom");
+      const pending = path.join(dir, "older.md.new");
+      fs.writeFileSync(pending, "pending");
+      mockExecFileSync.mockImplementation((_cmd: string, args: string[]) => {
+        if (args[1] === "init") {
+          fs.copyFileSync(instructions, path.join(dir, "AGENTS.md.current"));
+          fs.writeFileSync(path.join(dir, "AGENTS.md.new"), "incoming");
+        }
+        return "";
+      });
+      const result = await runPhrenUpdate({ refreshStarter: true });
+      expect(result.ok).toBe(true);
+      expect(fs.readFileSync(instructions, "utf8")).toBe("custom");
+      for (const [name, value] of [["older.md.new", "pending"], ["AGENTS.md.current", "custom"], ["AGENTS.md.new", "incoming"]]) {
+        expect(fs.readFileSync(path.join(dir, name), "utf8")).toBe(value);
+        expect(result.message).toContain(path.join(dir, name));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("can refresh starter assets as part of update", async () => {

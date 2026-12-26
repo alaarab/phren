@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { homePath } from "../shared.js";
+import { atomicWriteText, homePath, isRecord } from "../shared.js";
 import { findProjectDir } from "../project-locator.js";
 import { buildSkillManifest, skillMirrorPath, type SkillManifest } from "./registry.js";
 import { setSkillEnabled } from "./state.js";
@@ -18,7 +18,7 @@ function normalizeSkillRemovalTarget(skillPath: string): string {
 }
 
 /** Every store root whose skills phren links, so a link into a team store counts as phren's own. */
-function managedSkillRoots(phrenPath: string): string[] {
+export function managedSkillRoots(phrenPath: string): string[] {
   return [phrenPath, ...getNonPrimaryStores(phrenPath).map((store) => store.path)];
 }
 
@@ -57,7 +57,7 @@ function isManagedSkillFolder(dest: string, managedRoots: string[]): boolean {
   }
 }
 
-function removeManagedSkillLink(dest: string, managedRoots: string[]): void {
+export function removeManagedSkillLink(dest: string, managedRoots: string[]): void {
   try {
     if (isManagedSkillFolder(dest, managedRoots)) {
       fs.unlinkSync(path.join(dest, "SKILL.md"));
@@ -71,20 +71,56 @@ function removeManagedSkillLink(dest: string, managedRoots: string[]): void {
   }
 }
 
-function writeSkillArtifacts(destDir: string, manifest: SkillManifest): void {
-  const parentDir = path.dirname(destDir);
-  fs.mkdirSync(parentDir, { recursive: true });
-  fs.writeFileSync(path.join(parentDir, "skill-manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-  fs.writeFileSync(
-    path.join(parentDir, "skill-commands.json"),
-    `${JSON.stringify({
-      scope: manifest.scope,
-      project: manifest.project,
-      generatedAt: manifest.generatedAt,
-      commands: manifest.commands.filter((command) => command.registered),
-      problems: manifest.problems,
-    }, null, 2)}\n`,
-  );
+function ownsArtifact(file: string, store: string): boolean {
+  try {
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+    const data: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!isRecord(data) || !Array.isArray(data.commands) || !Array.isArray(data.problems) ||
+        typeof data.generatedAt !== "string" || typeof data.scope !== "string") return false;
+    if ("phrenStore" in data) return data.phrenStore === path.resolve(store);
+    // Older manifests carry the source paths. The companion command list
+    // was generated at exactly the same time and contains the registered subset.
+    if (path.basename(file) === "skill-manifest.json") {
+      return Array.isArray(data.skills) && data.skills.some(skill =>
+        isRecord(skill) && typeof skill.root === "string" && skill.root.startsWith(path.resolve(store) + path.sep));
+    }
+    const companion = path.join(path.dirname(file), "skill-manifest.json");
+    if (!ownsArtifact(companion, store)) return false;
+    const manifest: SkillManifest = JSON.parse(fs.readFileSync(companion, "utf8"));
+    return data.generatedAt === manifest.generatedAt && data.scope === manifest.scope &&
+      JSON.stringify(data.commands) === JSON.stringify(manifest.commands.filter(command => command.registered));
+  } catch {
+    return false;
+  }
+}
+
+export function removeSkillArtifacts(store: string, dir: string): void {
+  for (const name of ["skill-commands.json", "skill-manifest.json"]) {
+    const file = path.join(path.dirname(dir), name);
+    if (ownsArtifact(file, store)) fs.unlinkSync(file);
+  }
+}
+
+function writeSkillArtifacts(store: string, destDir: string, manifest: SkillManifest): void {
+  const write = (name: string, content: object) => {
+    const file = path.join(path.dirname(destDir), name);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && !ownsArtifact(file, store)) {
+      console.warn(`Kept existing skill metadata: ${file}`);
+      return;
+    }
+    const text = JSON.stringify({ ...content, phrenStore: path.resolve(store) }, null, 2) + "\n";
+    if (stat) atomicWriteText(file, text, { mode: stat.mode & 0o777 });
+    else fs.writeFileSync(file, text, { flag: "wx" });
+  };
+  write("skill-commands.json", {
+    scope: manifest.scope,
+    project: manifest.project,
+    generatedAt: manifest.generatedAt,
+    commands: manifest.commands.filter(command => command.registered),
+    problems: manifest.problems,
+  });
+  write("skill-manifest.json", manifest);
 }
 
 export function syncScopeSkillsToDir(phrenPath: string, scope: string, destDir: string): SkillManifest {
@@ -112,7 +148,7 @@ export function syncScopeSkillsToDir(phrenPath: string, scope: string, destDir: 
     removeManagedSkillLink(path.join(destDir, entry), managedRoots);
   }
 
-  writeSkillArtifacts(destDir, manifest);
+  writeSkillArtifacts(phrenPath, destDir, manifest);
   return manifest;
 }
 

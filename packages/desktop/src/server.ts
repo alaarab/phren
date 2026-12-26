@@ -763,7 +763,7 @@ export const startServer: StartServer = async (o) => {
         } else if (sub === "findings" && req.method === "POST") {
           sendJson(res, await memory.addFinding(computer, (await readJson(req)) as { project?: unknown; text?: unknown }));
         } else if (sub === "notes/remove" && req.method === "POST") {
-          sendJson(res, await memory.removeNote(computer, (await readJson(req)) as { project?: unknown; id?: unknown }));
+          sendJson(res, await memory.removeNote(computer, (await readJson(req)) as { project?: unknown; id?: unknown; original?: unknown }));
         } else if (sub === "delete" && req.method === "POST") {
           const body = (await readJson(req)) as { path?: unknown; sha?: unknown };
           sendJson(res, await memory.deleteStoreFile(computer,

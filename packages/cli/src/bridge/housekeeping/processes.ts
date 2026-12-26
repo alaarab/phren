@@ -107,6 +107,11 @@ const short = (text: string, max = 200) => text.length > max ? `${text.slice(0, 
 
 /** The largest programs by memory and swap, plus anything busy on the CPU, each with its end action. */
 export async function listProcesses(sources: ProcessSources): Promise<InventoryProcess[]> {
+  return (await inspectProcesses(sources)).map(entry => entry.item);
+}
+
+/** Keep exact process identities local to the inspection that approved the group. */
+async function inspectProcesses(sources: ProcessSources) {
   const rows = await sources.rows();
   const byPid = new Map(rows.map(row => [row.pid, row]));
   const groups = processGroups(rows);
@@ -127,7 +132,7 @@ export async function listProcesses(sources: ProcessSources): Promise<InventoryP
   const byMemory = [...totals].sort((a, b) => (b.memoryBytes + b.swapBytes) - (a.memoryBytes + a.swapBytes)).slice(0, limit);
   const busy = totals.filter(t => t.cpuPercent >= 50 && !byMemory.includes(t)).sort((a, b) => b.cpuPercent - a.cpuPercent).slice(0, 5);
   const picked = [...byMemory, ...busy].filter(t => t.memoryBytes + t.swapBytes >= 50 * 1024 ** 2 || t.cpuPercent >= 50);
-  const pids = picked.map(t => t.root);
+  const pids = picked.flatMap(t => t.members.map(member => member.pid));
   const selfChain = new Set<number>();
   for (let at = byPid.get(sources.selfPid ?? process.pid), hops = 0; at && hops < 64; at = byPid.get(at.ppid), hops++) selfChain.add(at.pid);
   // A failed lookup leaves ownership unknown: a partial answer must never look complete.
@@ -147,13 +152,18 @@ export async function listProcesses(sources: ProcessSources): Promise<InventoryP
   return picked.map(({ root, members, memoryBytes, swapBytes, cpuPercent }) => {
     const row = byPid.get(root)!;
     const pane = paneOf(root);
-    const conductor = pane ? conductors.has(`${pane.server}/${pane.pane}`) : false;
-    const block = ownershipKnown ? endBlock(row, { uid, ownerUid: uids.get(root), selfChain, pane, conductor, paneProcess: owners.has(root) })
-      : "couldn't verify which panes own this process; try again";
-    const start = starts.get(root) ?? "";
+    const identities = members.map(({ pid }) => [pid, starts.get(pid)] as const).sort(([a], [b]) => a - b);
+    let block = ownershipKnown ? undefined : "couldn't verify which panes own this process; try again";
+    for (const member of members) {
+      if (block) break;
+      const owner = paneOf(member.pid);
+      const conductor = !!owner && (owner.conductor === true || conductors.has(`${owner.server}/${owner.pane}`));
+      block = endBlock(member, { uid, ownerUid: uids.get(member.pid), selfChain, pane: owner, conductor, paneProcess: owners.has(member.pid) });
+      if (!block && !starts.get(member.pid)) block = "Phren couldn't verify when a process started.";
+    }
     const name = base(row);
-    const id = actionId("end-process", `${root}`, [name, start]);
-    return {
+    const id = actionId("end-process", `${root}`, [name, identities]);
+    const item: InventoryProcess = {
       id, name, pid: root, processes: members.length, cpuPercent: Math.round(cpuPercent), memoryBytes,
       ...(swapBytes ? { swapBytes } : {}), ...(row.startedAt ? { startedAt: new Date(row.startedAt).toISOString() } : {}),
       // Command lines can carry tokens and passwords (--token=, URLs with credentials); the list goes to phones and linked computers.
@@ -162,20 +172,37 @@ export async function listProcesses(sources: ProcessSources): Promise<InventoryP
       action: { id, kind: "end-process", label: members.length > 1 ? `End ${name} (${members.length} processes)` : `End ${name}`, allowed: !block,
         ...(block ? { reason: block } : { confirm: `Asks ${name} to quit, then forces it after 5 seconds. Unsaved work in it is lost.` }) },
     };
+    return { item, identities };
   });
 }
 
 /** Ends the row the owner approved: re-reads it, re-checks the rules, sends TERM, then KILL to whatever of it is left after 5 seconds. */
 export async function endProcess(id: string, sources: ProcessSources, wait = (ms: number) => new Promise(done => setTimeout(done, ms))): Promise<{ status: "done"; freedBytes: number } | { status: "refused" | "gone"; reason: string }> {
-  const rows = await listProcesses({ ...sources, limit: 200 });
-  const row = rows.find(item => item.id === id);
-  if (!row) return { status: "gone", reason: "It has already ended or changed." };
+  const rows = await inspectProcesses({ ...sources, limit: 200 });
+  const found = rows.find(entry => entry.item.id === id);
+  if (!found) return { status: "gone", reason: "It has already ended or changed." };
+  const { item: row, identities } = found;
   if (!row.action.allowed) return { status: "refused", reason: row.action.reason ?? "Phren won't end it." };
-  const members = processGroups(await sources.rows()).get(row.pid)?.map(member => member.pid) ?? [row.pid];
-  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  try { process.kill(row.pid, "SIGTERM"); } catch { return { status: "gone", reason: "It has already ended." }; }
+  const starts = sources.starts ?? exactStarts(sources.platform ?? process.platform);
+  const unchanged = async (members: typeof identities) => {
+    const current = await starts(members.map(([pid]) => pid)).catch(() => undefined);
+    return members.every(([pid, start]) => !!start && current?.get(pid) === start);
+  };
+  const changed = { status: "refused" as const, reason: "A process changed or could not be verified." };
+  if (!await unchanged(identities)) return changed;
+  const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; } };
+  try { process.kill(row.pid, "SIGTERM"); }
+  catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH" ? { status: "gone", reason: "It has already ended." }
+      : { status: "refused", reason: "Phren couldn't end the process." };
+  }
   for (let waited = 0; waited < 5_000 && alive(row.pid); waited += 250) await wait(250);
-  for (const pid of members) if (alive(pid)) { try { process.kill(pid, "SIGKILL"); } catch { /* ended meanwhile */ } }
+  const remaining = identities.filter(([pid]) => alive(pid));
+  if (remaining.length && !await unchanged(remaining)) return changed;
+  for (const [pid] of remaining) {
+    try { process.kill(pid, "SIGKILL"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return { status: "refused", reason: "Phren couldn't end the process." }; }
+  }
   return { status: "done", freedBytes: row.memoryBytes };
 }
 

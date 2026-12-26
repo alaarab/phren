@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { execFileSync } from "node:child_process";
 import { applyEdit, applyEdits, closestRegion, describeNotFound } from "../tools/edit-engine.js";
 import { editFileTool, multiEditTool } from "../tools/edit-file.js";
 import { modelVisibleOutput } from "../agent-loop/stream.js";
@@ -140,6 +141,52 @@ describe("edit tools on disk", () => {
   afterEach(() => {
     process.chdir(cwd);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("returns a normal error within two seconds for an empty numbered line", () => {
+    const content = "a\nb\nc\nd\ne\nf\n\n";
+    fs.writeFileSync("lines.txt", content);
+    const moduleUrl = new URL("../tools/edit-file.ts", import.meta.url).href;
+    const source = `
+      import { editFileTool } from ${JSON.stringify(moduleUrl)};
+      const result = await editFileTool.execute({ path: "lines.txt", old_string: "7\\t", new_string: "filled" });
+      console.log(JSON.stringify(result));
+    `;
+    const output = execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", source],
+      { cwd: dir, encoding: "utf8", timeout: 2_000, killSignal: "SIGKILL" });
+    expect(JSON.parse(output)).toMatchObject({ is_error: true, output: expect.stringContaining("old_string") });
+    expect(fs.readFileSync("lines.txt", "utf8")).toBe(content);
+  });
+
+  it("refuses Latin-1 before an edit or multi-edit can change its bytes", async () => {
+    const bytes = Buffer.from("caf\xe9\nx\n", "latin1");
+    fs.writeFileSync("latin.txt", bytes);
+    const edit = { old_string: "x", new_string: "y" };
+    for (const tool of [editFileTool, multiEditTool]) {
+      const result = await tool.execute({ path: "latin.txt", ...edit, edits: [edit] });
+      expect(result.is_error).toBe(true);
+      expect(result.output).toMatch(/UTF-8/);
+      expect(fs.readFileSync("latin.txt")).toEqual(bytes);
+    }
+  });
+
+  it("refuses NUL-containing text even when the bytes form valid UTF-8", async () => {
+    const bytes = Buffer.from([120, 0]);
+    fs.writeFileSync("nul.txt", bytes);
+    const edit = { old_string: "x", new_string: "AB" };
+    for (const tool of [editFileTool, multiEditTool]) {
+      const result = await tool.execute({ path: "nul.txt", ...edit, edits: [edit] });
+      expect(result.is_error).toBe(true);
+      expect(result.output).toMatch(/binary|NUL/);
+      expect(fs.readFileSync("nul.txt")).toEqual(bytes);
+    }
+  });
+
+  it.each(["café", "café "])("keeps the UTF-8 BOM when editing the first line with %j", async (old_string) => {
+    fs.writeFileSync("bom.txt", "\uFEFFcafé\n");
+    const result = await editFileTool.execute({ path: "bom.txt", old_string, new_string: "tea" });
+    expect(result.is_error).toBeFalsy();
+    expect(fs.readFileSync("bom.txt", "utf8")).toBe("\uFEFFtea\n");
   });
 
   it("edit_file returns a numbered excerpt, and the diff payload is not model-visible", async () => {

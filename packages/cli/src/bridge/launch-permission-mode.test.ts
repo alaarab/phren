@@ -186,6 +186,23 @@ describe("launching in a permission mode", () => {
     expect(starts[0].args).toEqual([]);
   });
 
+  it("stops an unused Codex server if the move's pane gets busy during thread creation", async () => {
+    mocks.structured = true;
+    const entry = { id: "s1", threadId: "thread-1" };
+    mocks.launch.mockResolvedValue({ entry, args: ["resume", "thread-1"] });
+    mocks.stop.mockResolvedValue(undefined);
+    const beforeStart = async () => {
+      if (mocks.launch.mock.calls.length) throw new BridgeError(409, "The pane is busy.");
+    };
+    await expect(launchSession("default", { cwd, label: "Moved", kind: "codex",
+      brief: { id: "40000000-0000-4000-8000-000000000001", text: "Continue." } },
+    { into: { workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p1" }, beforeStart }))
+      .rejects.toMatchObject({ status: 409, message: "The pane is busy." });
+    expect(mocks.stop).toHaveBeenCalledWith(entry);
+    expect(mocks.prompt).not.toHaveBeenCalled();
+    expect(starts).toEqual([]);
+  });
+
   it("holds the mode for the app-server thread's first turn, before the brief is sent", async () => {
     mocks.structured = true;
     const order: string[] = [];

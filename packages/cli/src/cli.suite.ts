@@ -1429,9 +1429,8 @@ describe("CLI integration: uninstall", () => {
   }, 30_000);
 
   it("removes the shared phren root and machine alias", () => {
-    const projDir = path.join(phrenDir, "test-proj");
-    fs.mkdirSync(projDir, { recursive: true });
-    fs.writeFileSync(path.join(projDir, "FINDINGS.md"), "# Findings\n- test insight");
+    const project = path.join(homeDir, "test-proj");
+    fs.mkdirSync(path.join(project, ".git"), { recursive: true });
     const machineFile = path.join(homeDir, ".phren", ".machine-id");
 
     runCli(
@@ -1440,6 +1439,13 @@ describe("CLI integration: uninstall", () => {
     );
     fs.mkdirSync(path.dirname(machineFile), { recursive: true });
     fs.writeFileSync(machineFile, "uninstall-box\n");
+    const added = runCli(["add", project], {
+      PHREN_PATH: phrenDir, HOME: homeDir, USERPROFILE: homeDir, PHREN_ACTOR: "cli-test", PHREN_PROFILE: "default",
+    });
+    expect(added.exitCode).toBe(0);
+    const projDir = path.join(phrenDir, "test-proj");
+    expect(fs.existsSync(path.join(projDir, "phren.project.yaml"))).toBe(true);
+    fs.writeFileSync(path.join(projDir, "FINDINGS.md"), "# Findings\n- test insight");
 
     const { exitCode, stdout } = runCli(
       ["uninstall", "-y"],
@@ -1518,8 +1524,9 @@ describe("CLI integration: uninstall", () => {
       { PHREN_PATH: phrenDir, HOME: homeDir, USERPROFILE: homeDir }
     );
     expect(exitCode).toBe(0);
-    expect(stdout).toContain("Removed global AGENTS.md symlink");
-    expect(stdout).toContain("Removed copilot-instructions.md symlink");
+    expect(stdout).toContain("installed data removed");
+    expect(fs.lstatSync(path.join(claudeDir, "CLAUDE.md"), { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.lstatSync(path.join(githubDir, "copilot-instructions.md"), { throwIfNoEntry: false })).toBeUndefined();
     expect(fs.existsSync(path.join(claudeDir, "CLAUDE.md"))).toBe(false);
     expect(fs.existsSync(path.join(githubDir, "copilot-instructions.md"))).toBe(false);
   });

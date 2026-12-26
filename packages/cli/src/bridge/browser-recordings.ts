@@ -19,12 +19,14 @@ export interface RecordingMeta {
 export const RECORDING_LIMITS = { url: 1024, title: 200, reason: 1024, navigations: 500, navigationsPerSecond: 10, pages: 100, handoffs: 500, saveEveryMs: 1000 } as const;
 interface Active { meta: RecordingMeta; last: Map<string, { t: number; jpeg: Buffer }>; savedAt: number; timer?: NodeJS.Timeout; second: number; inSecond: number }
 interface IndexFrame { t: number; pageId: string; offset: number; length: number; width: number; height: number }
+const MAX_CACHED_INDEXES = 4;
 export function browserId(value: string | null): string {
   if (!value || !BROWSER_ID.test(value)) throw new BridgeError(400, "Invalid browser identifier.");
   return value;
 }
 export class BrowserRecordings {
   private active = new Map<string, Active>();
+  private readonly indexes = new Map<string, IndexFrame[]>();
   constructor(readonly root: string) { fs.mkdirSync(root, { recursive: true, mode: 0o700 }); }
   private dir(id: string): string { return path.join(this.root, browserId(id)); }
   private save(meta: RecordingMeta): void {
@@ -77,6 +79,9 @@ export class BrowserRecordings {
     }
     this.saveNow(state);
   }
+  closePage(id: string, pageId: string): void {
+    this.active.get(id)?.last.delete(pageId);
+  }
   frame(info: FrameInfo, jpeg: Buffer): void {
     const state = this.active.get(info.browserId); if (!state) return;
     const last = state.last.get(info.pageId);
@@ -87,6 +92,8 @@ export class BrowserRecordings {
     const row: IndexFrame = { t: info.t, pageId: info.pageId, offset: state.meta.bytes, length: jpeg.length, width: info.width, height: info.height };
     fs.appendFileSync(path.join(dir, "frames.bin"), jpeg);
     fs.appendFileSync(path.join(dir, "index.jsonl"), JSON.stringify(row) + "\n");
+    // Only this writer appends to a live recording. Keep an open replay current.
+    this.indexes.get(info.browserId)?.push(row);
     state.meta.bytes += jpeg.length; state.meta.frames++;
     state.last.set(info.pageId, { t: info.t, jpeg }); this.saveSoon(state);
   }
@@ -105,22 +112,40 @@ export class BrowserRecordings {
       try { return [JSON.parse(fs.readFileSync(path.join(this.dir(id), "meta.json"), "utf8")) as RecordingMeta]; } catch { return []; }
     }).sort((a, b) => b.startedAt - a.startedAt);
   }
+  private frames(id: string): IndexFrame[] {
+    const cached = this.indexes.get(id);
+    if (cached) {
+      this.indexes.delete(id);
+      this.indexes.set(id, cached);
+      return cached;
+    }
+    const file = path.join(this.dir(id), "index.jsonl");
+    const frames: IndexFrame[] = [];
+    try {
+      for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+        if (!line) continue;
+        try { frames.push(JSON.parse(line)); } catch { /* A crash can leave a torn last row. */ }
+      }
+    } catch { throw new BridgeError(404, "Recording not found."); }
+    if (this.indexes.size >= MAX_CACHED_INDEXES) this.indexes.delete(this.indexes.keys().next().value!);
+    this.indexes.set(id, frames);
+    return frames;
+  }
   index(id: string): { meta: RecordingMeta; frames: IndexFrame[] } {
     const dir = this.dir(id);
     try {
-      return { meta: JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8")), 
-        // A crash during an append leaves a torn last line; the complete rows before it still play.
-        frames: fs.readFileSync(path.join(dir, "index.jsonl"), "utf8").split("\n").filter(Boolean).flatMap(line => { try { return [JSON.parse(line) as IndexFrame]; } catch { return []; } }) };
+      return { meta: JSON.parse(fs.readFileSync(path.join(dir, "meta.json"), "utf8")), frames: this.frames(id) };
     } catch { throw new BridgeError(404, "Recording not found."); }
   }
   frameAt(id: string, n: number): Buffer {
-    const row = this.index(id).frames[n]; if (!row) throw new BridgeError(404, "Frame not found.");
+    const row = this.frames(id)[n]; if (!row) throw new BridgeError(404, "Frame not found.");
     const fd = fs.openSync(path.join(this.dir(id), "frames.bin"), "r");
     try { const bytes = Buffer.alloc(row.length); if (fs.readSync(fd, bytes, 0, bytes.length, row.offset) !== bytes.length) throw new BridgeError(404, "Frame unavailable."); return bytes; } finally { fs.closeSync(fd); }
   }
   remove(id: string): void {
     browserId(id);
     if (this.active.has(id)) throw new BridgeError(409, "Browser is still recording.");
+    this.indexes.delete(id);
     fs.rmSync(this.dir(id), { recursive: true, force: true });
   }
   /** Recover archives left open by a Hook crash before accepting new producers. */

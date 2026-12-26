@@ -5,7 +5,7 @@ import { z } from "zod";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, type Target, targetSchema, computerName } from "./protocol.js";
 import { deliveryIdSchema } from "./prompt-once.js";
 import { agentNotReady } from "./terminal.js";
-import type { DeliveryStatus } from "./prompt-deliveries.js";
+import { unverifiedReason, type DeliveryStatus } from "./prompt-deliveries.js";
 import { ciDigest, ciFailureSchema, type CiFailure } from "./ci-failure-contract.js";
 
 export const queuedHandOffSchema = z.object({
@@ -35,6 +35,9 @@ export interface QueueOptions {
   /** What became of the message typed under `deliveryId` (prompt-deliveries.ts): an agent whose
    * UserPromptSubmit comes after the send returned settles it there, later. */
   delivery?: (target: Target, deliveryId: string) => DeliveryStatus;
+  /** Whether the words themselves are in the target's conversation since they were typed, asked before a sender
+   * hears that a message went wrong. */
+  arrived?: (target: Target, deliveryId: string, text: string) => Promise<boolean>;
   /** Verify uncertain Codex input against the recorded transcript position before closing. */
   confirmCodex?: (target: Target, deliveryId: string, terminal: string) => Promise<void>;
   /** Whether text typed into the target's pane is still waiting to be taken. Nothing more is typed
@@ -54,6 +57,10 @@ export interface QueueOptions {
   root?: string;
 }
 const DAY = 86_400_000;
+/** A compacting agent takes a message minutes late: a sender hears "uncertain" only after this long. */
+export const UNVERIFIED_NOTICE_MS = 3 * 60_000;
+/** The state a sender is told: a typed message the Hook only could not check has not failed. */
+const toldState = (row: Row): Row["state"] => row.state === "failed" && unverifiedReason(row.error) ? "uncertain" : row.state;
 const MAX_QUEUED_CI_FAILURES = 32;
 /** Settled rows (and notice tombstones) are kept this long, so a late retry of
  * an old delivery id still replays instead of typing again. */
@@ -91,7 +98,7 @@ const oneLine = (text: string, max: number) => {
  * message and why, since an id alone says nothing to whoever sent a dozen. One line. */
 function notice(row: Row, label?: string): string {
   const first = oneLine(row.text.trimStart().split("\n", 1)[0], 120);
-  return `Hand-off ${row.deliveryId}: ${row.interruptedAt ? "interrupted, then " : ""}${row.state}. ${label ? `To ${label}` : "Message"}: "${first}"${row.error ? ` (${oneLine(row.error, 300)})` : ""}`;
+  return `Hand-off ${row.deliveryId}: ${row.interruptedAt ? "interrupted, then " : ""}${toldState(row)}. ${label ? `To ${label}` : "Message"}: "${first}"${row.error ? ` (${oneLine(row.error, 300)})` : ""}`;
 }
 const NOTICE_ID = /^handoff-notice-[a-f0-9]{40}$/;
 /** An older Hook still announces deliveries. The word starts a turn in the sender's chat, so it is taken and dropped. */
@@ -106,6 +113,8 @@ export class HandOffQueue {
   private pending: Promise<unknown> = Promise.resolve();
   private root: string;
   private now: () => number;
+  /** The terminal each local sender of an unverified message had, until it is told. */
+  private readonly senderTerminals = new Map<string, string>();
   private lastPrune = -Infinity;
   private ticking?: Promise<void>;
   constructor(private options: QueueOptions) { this.root = options.root ?? path.join(bridgeRoot(), "hand-offs"); this.now = options.now ?? Date.now; }
@@ -147,8 +156,15 @@ export class HandOffQueue {
     const known = this.options.delivery(row.target, row.deliveryId);
     if (known.state === "delivered") { row.state = "delivered"; delete row.error; await this.save(row); }
     else if (known.state === "failed" && row.state === "uncertain") {
+      if (await this.reached(row)) return;
       row.state = "failed"; row.error = (known.reason ?? "The agent did not take the message.").slice(0, 500); await this.save(row);
     }
+  }
+  /** Settles a row whose words are in the conversation after all. */
+  private async reached(row: Row): Promise<boolean> {
+    if (!await this.options.arrived?.(row.target, row.deliveryId, row.text).catch(() => false)) return false;
+    row.state = "delivered"; delete row.error; await this.save(row);
+    return true;
   }
   /** Uncertain only while the agent may still take it: its typed message is held, not yet settled, and
    * in a pane whose hooks will settle it or typed only moments ago. Past that the sender hears "uncertain". */
@@ -182,9 +198,9 @@ export class HandOffQueue {
   private reply(row: Row): Json {
     const typed = this.stillHeld(row) && this.options.delivery?.(row.target, row.deliveryId).state === "queued";
     return { submitted: row.state === "delivered", ok: row.state === "delivered" || row.state === "queued", delivered: row.state === "delivered", queued: row.state === "queued",
-      deliveryId: row.deliveryId, state: typed ? "typed" : row.interruptedAt && row.state === "queued" ? "interrupted" : row.state, target: row.target,
+      deliveryId: row.deliveryId, state: typed ? "typed" : row.interruptedAt && row.state === "queued" ? "interrupted" : toldState(row), target: row.target,
       ...(row.interruptedAt ? { interrupted: true, interruptedAt: row.interruptedAt } : {}),
-      ...(row.state === "uncertain" ? { deliveryUncertain: true } : {}), ...(row.error ? { error: row.error } : {}) };
+      ...(toldState(row) === "uncertain" ? { deliveryUncertain: true } : {}), ...(row.error ? { error: row.error } : {}) };
   }
   /** `followPane`: a Hook's own notice is for the pane that asked, whichever conversation it shows by then. Anyone
    * else named a conversation, and a pane that shows another one refuses the message instead of handing it on. */
@@ -277,10 +293,11 @@ export class HandOffQueue {
    * old agent). Answers the row's state after: `failed` once withdrawn, else what it already came to
    * (`delivered`: the agent took it), or undefined when there is no such row.
    */
-  withdraw(id: string, target: Target, reason: string): Promise<Row["state"] | undefined> {
+  withdraw(id: string, target: Target | undefined, reason: string): Promise<Row["state"] | undefined> {
     return this.serial(async () => {
       const row = await this.read(id);
-      if (!row || !samePane(row.target, target)) return undefined;
+      // A restarted scheduler may have only the reservation's run ID.
+      if (!row || (target ? !samePane(row.target, target) : !id.startsWith("schedule-"))) return undefined;
       if (row.state === "queued") { row.state = "failed"; row.error = reason.slice(0, 500); await this.save(row); }
       return row.state;
     });
@@ -386,6 +403,17 @@ export class HandOffQueue {
         // The agent can take a message this sweep typed at any moment, which ends "held": read its outcome now.
         await this.follow(row);
         if (this.stillHeld(row)) continue;
+        if (row.state === "failed" && unverifiedReason(row.error)) {
+          if (this.now() - Date.parse(row.updatedAt) < UNVERIFIED_NOTICE_MS) {
+            // The sender may start another conversation meanwhile: its terminal is what the notice follows.
+            if (!row.originComputer && !this.senderTerminals.has(row.deliveryId)) {
+              const terminal = (await this.options.validate(row.origin).catch(() => undefined))?.terminal_id;
+              if (typeof terminal === "string") this.senderTerminals.set(row.deliveryId, terminal);
+            }
+            continue;
+          }
+          await this.reached(row);
+        }
         if (row.state === "delivered") { row.notified = true; await this.save(row); continue; }
         const text = await this.noticeOf(row);
         if (row.originComputer) { remote.push(row); continue; }
@@ -397,12 +425,18 @@ export class HandOffQueue {
         // A notice is itself an idempotent queued hand-off, without an origin.
         const id = this.noticeId(row);
         if (!await this.read(id)) {
-          const pane = await this.options.validate(row.origin).catch(() => undefined);
+          let origin = row.origin, pane = await this.options.validate(origin).catch(() => undefined);
+          const terminal = this.senderTerminals.get(row.deliveryId);
+          if (!pane && terminal) {
+            const now = await this.options.current?.(origin).catch(() => undefined);
+            if (now?.terminal === terminal) { origin = { ...origin, session: now.session }; pane = await this.options.validate(origin).catch(() => undefined); }
+          }
           if (!pane || typeof pane.terminal_id !== "string") continue;
           const at = new Date(this.now()).toISOString();
-          await this.save({ deliveryId: id, target: row.origin, text, terminal: pane.terminal_id,
+          await this.save({ deliveryId: id, target: origin, text, terminal: pane.terminal_id,
             state: "queued", createdAt: at, updatedAt: at });
         }
+        this.senderTerminals.delete(row.deliveryId);
         row.notified = true; await this.save(row);
       }
       return remote;

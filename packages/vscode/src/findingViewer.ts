@@ -1,10 +1,11 @@
 import * as vscode from "vscode";
-import { PhrenClient } from "./phrenClient";
+import { findingRemovalSelector, PhrenClient } from "./phrenClient";
 import { showPreview, closePreview } from "./previewPanel";
 
 interface FindingData {
   projectName: string;
   id: string;
+  stableId?: string;
   date: string;
   text: string;
   type?: string;
@@ -32,7 +33,7 @@ export function showFindingDetail(client: PhrenClient, finding: FindingData, onR
       }
       if (msg.type === "delete") {
         try {
-          await client.removeFinding(finding.projectName, finding.text);
+          await client.removeFinding(finding.projectName, findingRemovalSelector(finding));
           vscode.window.showInformationMessage(`Finding "${finding.id}" removed.`);
           closePreview();
           onRefresh();

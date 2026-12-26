@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { makeTempDir, initTestPhrenRoot } from "../test-helpers.js";
 import { permissionDeniedError, setAccessRoles } from "../governance/rbac.js";
 import { readProjectConfig } from "../project-config.js";
@@ -73,6 +75,39 @@ describe("readGlobalAccessControl edge cases", () => {
 // ── setAccessRoles (shared writer for CLI + MCP set_config) ──────────────────
 
 describe("setAccessRoles", () => {
+  it.each([undefined, "demo"])("merges disjoint patches while another writer holds the lock for %s", async (project) => {
+    process.env.PHREN_ACTOR = "owner";
+    setAccessRoles(phrenPath, { admins: ["owner"] }, project);
+    const file = project ? path.join(phrenPath, project, "phren.project.yaml")
+      : path.join(phrenPath, ".config", "access-control.json");
+    // JSON is also valid YAML. Hold the same lock while the reader patch starts.
+    const writer = spawn(process.execPath, ["-e", `
+      const fs = require("node:fs");
+      const file = process.argv[1];
+      fs.writeFileSync(file + ".lock", String(process.pid), { flag: "wx" });
+      process.send("locked");
+      process.once("message", () => setTimeout(() => {
+        const access = { admins: ["owner"], contributors: ["builder"] };
+        fs.writeFileSync(file, JSON.stringify(file.endsWith(".yaml") ? { access } : access));
+        fs.unlinkSync(file + ".lock");
+        process.disconnect();
+      }, 250));
+    `, file], { stdio: ["ignore", "ignore", "inherit", "ipc"], timeout: 5000 });
+    const signal = AbortSignal.timeout(6000);
+    try {
+      await once(writer, "message", { signal });
+      const exited = once(writer, "exit", { signal });
+      writer.send("write");
+      const written = setAccessRoles(phrenPath, { readers: ["viewer"] }, project);
+      expect((await exited)[0]).toBe(0);
+      const expected = { admins: ["owner"], contributors: ["builder"], readers: ["viewer"] };
+      expect(written).toEqual(expected);
+      expect(project ? readProjectConfig(phrenPath, project).access : readGlobal()).toEqual(expected);
+    } finally {
+      if (writer.exitCode === null) writer.kill();
+    }
+  }, 8000);
+
   function readGlobal(): Record<string, unknown> {
     const file = path.join(phrenPath, ".config", "access-control.json");
     return JSON.parse(fs.readFileSync(file, "utf8"));

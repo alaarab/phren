@@ -32,6 +32,17 @@ function admin() {
 }
 
 describe("set_config retention budgets", () => {
+  it.each([undefined, "demo"])("rejects invalid retention days for scope %s before writing", async (project) => {
+    const call = admin();
+    for (const retentionDays of [-1, 29, 3651, 30.5, "90", null]) {
+      const result = await call({ project, settings: { ttlDays: 40, retentionDays } });
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/retentionDays.*30.*3650/);
+    }
+    expect(fs.existsSync(path.join(store.path, ".config", "retention-policy.json"))).toBe(false);
+    expect(readProjectConfig(store.path, "demo").config).toBeUndefined();
+  });
+
   it.each([
     [{ budgets: { reviewEntries: "0" } }, "budgets.reviewEntries"],
     [{ budgets: { reviewEntries: -3 } }, "budgets.reviewEntries"],

@@ -99,6 +99,21 @@ afterEach(() => {
 
 
 describe("config retention policy", () => {
+  it.each([
+    ["--retentionDays=-1"],
+    ["--retentionDays=3651", "--project", "demo"],
+    ["--retentionDays=30.5", "--project", "demo"],
+  ])("rejects %s without saving any of the patch", async (...args) => {
+    const { handleRetentionPolicy } = await importPolicy();
+    const output = captureConsole();
+    mockExit();
+    const exit = await expectExit(() => handleRetentionPolicy(["set", "--ttlDays=40", ...args]));
+    expect(exit.code).toBe(1);
+    expect(output.errors.join(" ")).toMatch(/retentionDays.*30.*3650/);
+    expect(fs.existsSync(path.join(phrenDir, ".config", "retention-policy.json"))).toBe(false);
+    expect(fs.existsSync(path.join(phrenDir, "demo", "phren.project.yaml"))).toBe(false);
+  });
+
   it("prints the defaults with the dedup and conflict-detection guidance", async () => {
     const { handleRetentionPolicy } = await importPolicy();
     const output = captureConsole();

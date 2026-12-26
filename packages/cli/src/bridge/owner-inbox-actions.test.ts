@@ -91,12 +91,12 @@ async function add(fields: Json): Promise<{ id: string; updatedAt: string; title
 }
 const stored = async () => (await inbox.run({ action: "list", includeResolved: true })).items as Json[];
 
-function newActions() {
+function newActions(quickMs = 20) {
   return new InboxActions(inbox, {
     reply: async (session, text, id) => { if (!live) return false; replies.push([session, text, id]); return true; },
     approve: async row => { if (!live) throw new BridgeError(409, "This approval is no longer pending."); approved.push(row.actionId!); },
     run: (command, folder) => { ran.push(`${folder ?? "~"} ${command}`); return new Promise(resolve => { finish = resolve; }); },
-  }, 20);
+  }, quickMs);
 }
 const reply = { kind: "reply", label: "Merge", text: "Yes, merge it.", session: SESSION };
 const waiting: InboxSource = { source: "prompt:x", kind: "blocked", title: "Run git status", actionId: "ask-1",
@@ -146,6 +146,119 @@ describe("one-tap actions", () => {
     expect(replies).toHaveLength(1);
   });
 
+  it.each(["queued", "uncertain"])("keeps a %s reply open until its delivery settles", async state => {
+    const row = await add({ title: TITLE, suggest: reply }), tap = randomUUID();
+    const target = { server: "default", workspace: "w", tab: "t", pane: "p", source: "claude" as const, session: SESSION };
+    let status = "queued";
+    const delivery = vi.fn(() => ({ state: status }));
+    const send = vi.fn(async () => state === "queued" ? { state: "queued" } : { deliveryUncertain: true });
+    const deps = { replyTarget: async () => target, delivery, reply: send, approve: async () => {} };
+    actions = new InboxActions(inbox, deps);
+    expect((await act(row, { tap })).data.state).toBe("running");
+    expect(await listed()).toMatchObject([{ id: row.id, state: "open", actionState: "running" }]);
+    expect((await act(row)).status).toBe(409);
+    inbox = new OwnerInbox(async () => [], path.join(root, "owner-inbox.json"));
+    actions = new InboxActions(inbox, deps);
+    expect((await act(row, { tap })).data.state).toBe("running");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(delivery).toHaveBeenCalledWith(`inbox-${tap}`, target, `Re: ${TITLE}\n${reply.text}`);
+    status = "failed";
+    expect(await listed()).toMatchObject([{ id: row.id, state: "open", actionState: "failed" }]);
+    expect((await act(row, { tap })).data.state).toBe("failed");
+    status = "queued";
+    expect((await act(row)).data.state).toBe("running");
+    expect(send).toHaveBeenCalledTimes(2);
+    status = "delivered";
+    expect(await listed()).toEqual([]);
+    expect(await stored()).toMatchObject([{ id: row.id, resolution: "done from the phone" }]);
+  });
+
+  it.each(["queued", "failed"])("checks a %s reply for late delivery before a new tap", async initial => {
+    const row = await add({ title: TITLE, suggest: reply }), tap = randomUUID();
+    const target = { server: "default", workspace: "w", tab: "t", pane: "p", source: "claude" as const, session: SESSION };
+    let status = initial;
+    const send = vi.fn(async () => ({ state: initial }));
+    const deps = { replyTarget: async () => target, reply: send, delivery: () => ({ state: status }), approve: async () => {} };
+    actions = new InboxActions(inbox, deps);
+    expect((await act(row, { tap })).status).toBe(initial === "failed" ? 502 : 200);
+    status = "failed";
+    expect(await listed()).toMatchObject([{ id: row.id, actionState: "failed" }]);
+    expect((await act(row, { tap })).data.state).toBe("failed");
+    status = "delivered";
+    const request = { id: row.id, ifUpdatedAt: row.updatedAt, action: reply };
+    expect((await actions.act({ ...request, tap })).state).toBe("done");
+    await expect(actions.act({ ...request, tap: randomUUID() })).rejects.toMatchObject({ status: 409 });
+    expect(send).toHaveBeenCalledOnce();
+    expect(await listed()).toEqual([]);
+  });
+
+  it("releases a reservation left before the sender ran when the Hook restarts", async () => {
+    const row = await add({ title: TITLE, suggest: reply }), tap = randomUUID();
+    const target = { server: "default", workspace: "w", tab: "t", pane: "p", source: "claude" as const, session: SESSION };
+    const send = vi.fn(async () => true);
+    const deps = { replyTarget: async () => target, reply: send, delivery: () => undefined, approve: async () => {} };
+    actions = new InboxActions(inbox, deps);
+    actions.subscribe(() => { throw new Error("Hook stopped before send"); });
+    await expect(actions.act({ id: row.id, ifUpdatedAt: row.updatedAt, tap, action: reply })).rejects.toThrow("Hook stopped");
+    expect(send).not.toHaveBeenCalled();
+    inbox = new OwnerInbox(async () => [], path.join(root, "owner-inbox.json"));
+    actions = new InboxActions(inbox, deps);
+    expect(await listed()).toMatchObject([{ id: row.id, state: "open", actionState: "failed" }]);
+    expect((await act(row)).data.state).toBe("done");
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it("retains a pending permission after a temporary 409", async () => {
+    sources = [waiting];
+    const [row] = await listed() as { id: string; updatedAt: string }[];
+    const approve = vi.fn().mockRejectedValueOnce(new BridgeError(409, "This approval is no longer pending.")).mockResolvedValue(undefined);
+    actions = new InboxActions(inbox, { approve, reply: async () => false });
+    expect((await act(row)).status).toBe(409);
+    expect(await listed()).toMatchObject([{ id: row.id, action: { kind: "approve" } }]);
+    expect((await act(row)).data.state).toBe("done");
+  });
+
+  it("withdraws an approval when the Hook confirms it expired", async () => {
+    sources = [waiting];
+    const [row] = await listed() as { id: string; updatedAt: string }[];
+    actions = new InboxActions(inbox, { reply: async () => false,
+      approve: async () => { throw new BridgeError(409, "Expired", { code: "approval-expired" }); } });
+    expect(await act(row)).toMatchObject({ status: 409, data: { code: "no-longer-waiting" } });
+    expect(await listed()).toEqual([]);
+  });
+
+  it("keeps the answer button when the session cannot be checked", async () => {
+    const row = await add({ title: TITLE, suggest: reply });
+    const send = vi.fn(async () => true);
+    actions = new InboxActions(inbox, { reply: send, approve: async () => {},
+      replyTarget: async () => { throw new BridgeError(503, "Discovery unavailable"); } });
+    expect((await act(row)).status).toBe(503);
+    expect(send).not.toHaveBeenCalled();
+    expect(await listed()).toMatchObject([{ id: row.id, state: "open", action: reply }]);
+  });
+
+  it("checks the saved delivery instead of typing twice after a completion write fails", async () => {
+    const row = await add({ title: TITLE, suggest: reply }), tap = randomUUID();
+    const target = { server: "default", workspace: "w", tab: "t", pane: "p", source: "claude" as const, session: SESSION };
+    const send = vi.fn(async () => true);
+    const delivery = vi.fn(() => ({ state: "delivered" }));
+    const deps = { replyTarget: async () => target, delivery, reply: send, approve: async () => {} };
+    actions = new InboxActions(inbox, deps);
+    const record = inbox.acted.bind(inbox);
+    vi.spyOn(inbox, "acted").mockImplementation((...args) => {
+      if (args[1].state === "done") throw new Error("Write failed");
+      return record(...args);
+    });
+    const request = { id: row.id, ifUpdatedAt: row.updatedAt, tap, action: reply };
+    await expect(actions.act(request)).rejects.toThrow("Write failed");
+    inbox = new OwnerInbox(async () => [], path.join(root, "owner-inbox.json"));
+    actions = new InboxActions(inbox, deps);
+    expect(await actions.act(request)).toEqual({ ok: true, state: "done" });
+    expect(delivery).toHaveBeenCalledWith(`inbox-${tap}`, target, `Re: ${TITLE}\n${reply.text}`);
+    expect(send).toHaveBeenCalledOnce();
+    expect(await listed()).toEqual([]);
+  });
+
   it("needs the paired phone's signature, never a peer's or an agent's word", async () => {
     const row = await add({ title: TITLE, recommendation: "Merge it.", suggest: reply });
     const body = { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), action: reply };
@@ -167,6 +280,56 @@ describe("one-tap actions", () => {
     const command = "systemctl --user restart preview";
     const suggest = { kind: "run", label: "Restart", folder: "~/app" };
     const addRun = () => add({ id: ID, title: "Restart the preview", command, recommendation: "Restart it.", suggest });
+
+    it("settles a command even when only the running marker fits in metadata", async () => {
+      const row = await addRun();
+      const file = path.join(root, "owner-inbox.json"), metaFile = file + ".meta";
+      const rows = JSON.parse(await readFile(file, "utf8")), meta = JSON.parse(await readFile(metaFile, "utf8"));
+      const entry = { action: { ...reply, text: "界".repeat(1_700) } };
+      const bytes = Buffer.byteLength(JSON.stringify({ [ID]: entry })) - 1;
+      const count = Math.floor((2 * 1024 * 1024 - Buffer.byteLength(JSON.stringify(meta)) - 300) / bytes);
+      for (let i = 0; i < count; i++) {
+        const id = randomUUID();
+        rows.push({ ...rows[0], id });
+        meta[id] = entry;
+      }
+      await writeFile(file, JSON.stringify(rows));
+      await writeFile(metaFile, JSON.stringify(meta));
+      actions = new InboxActions(inbox, { reply: async () => false, approve: async () => {},
+        run: async () => ({ ok: true, output: "界".repeat(2_000) }) });
+      const action = (await listed()).find(item => item.id === row.id)!.action as Json;
+      const request = { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), action };
+      expect((await actions.act(request)).state).toBe("done");
+      expect((await stored()).find(item => item.id === row.id)).toMatchObject({ state: "resolved" });
+      const saved = (await inbox.claim(row.id, row.updatedAt, request.tap)).acted;
+      expect(saved?.state).toBe("done");
+      expect(saved?.result?.length).toBeLessThan(2_000);
+    });
+
+    it("leaves a revised request actionable when the previous command finishes", async () => {
+      actions = newActions(4_000);
+      const frames: unknown[] = [];
+      actions.subscribe(rows => frames.push(...rows));
+      const row = await add({ key: "preview", title: "Restart the preview", command, recommendation: "Restart it.", suggest });
+      const pending = act(row);
+      await vi.waitFor(() => expect(finish).toBeDefined(), { timeout: 1_000 });
+      const next = await add({ key: "preview", title: "Check the preview", command: "git status", recommendation: "Check the changes.",
+        suggest: { ...suggest, label: "Check" } });
+      expect(next.id).toBe(row.id);
+      expect(next.updatedAt).not.toBe(row.updatedAt);
+      const finishFirst = finish!;
+      finishFirst({ ok: true, output: "Restarted." });
+      expect((await pending).data.state).toBe("done");
+      expect(frames).toMatchObject([{ actionState: "running" }]);
+      const [current] = await listed();
+      expect(current).toMatchObject({ id: row.id, state: "open", action: { command: "git status" } });
+      expect(current).not.toHaveProperty("actionState");
+      const retry = act(next);
+      await vi.waitFor(() => expect(finish).not.toBe(finishFirst), { timeout: 1_000 });
+      finish!({ ok: true, output: "" });
+      expect((await retry).data.state).toBe("done");
+      expect(ran).toEqual([`~/app ${command}`, "~/app git status"]);
+    });
 
     it("never runs on an agent's, a peer's or an unpaired phone's call", async () => {
       const row = await addRun(), body = { id: row.id, ifUpdatedAt: row.updatedAt, tap: randomUUID(), confirmed: true, action: (await listed())[0].action };
@@ -304,6 +467,39 @@ describe("what an action may be", () => {
     expect(() => requireAction({ recommendation: "Do it.", suggest: { kind: "run", label: "Run" } })).toThrow(/--command/);
     expect(() => requireAction({ recommendation: "Do it.", suggest: { kind: "reply", label: "Yes", text: "Yes." } })).toThrow(/session/);
     expect(withSession({ suggest: { kind: "reply", label: "Yes", text: "Yes." } }, { CLAUDE_CODE_SESSION_ID: SESSION }).suggest).toMatchObject({ session: SESSION });
+  });
+
+  it.runIf(process.platform !== "win32")("keeps a successful background launch and reports the remaining process", async () => {
+    vi.stubEnv("HOME", state.home);
+    vi.stubEnv("SHELL", "/bin/sh");
+    try {
+      const result = await runCommand("sleep 2 >/dev/null 2>&1 & echo $! > child.pid", state.home, 1_000);
+      expect(result).toMatchObject({ ok: true, output: expect.stringContaining("still running") });
+      expect(process.kill(Number(await readFile(path.join(state.home, "child.pid"), "utf8")), 0)).toBe(true);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each(process.platform === "win32" ? [true] : [true, false])("stops a stubborn command group and reports whether the stop was confirmed (%s)", async confirmed => {
+    vi.stubEnv("HOME", state.home);
+    vi.stubEnv("SHELL", "/bin/sh");
+    const kill = process.kill.bind(process);
+    // Still send both signals. Simulate a group that remains visible to every final check.
+    const signals = vi.spyOn(process, "kill").mockImplementation((pid, signal) =>
+      !confirmed && pid < 0 && signal === 0 ? true : kill(pid, signal));
+    try {
+      const command = process.platform === "win32" ? `"${process.execPath}" -e "setTimeout(()=>{},5000)"` : "trap '' TERM; echo $$; exec sleep 5";
+      const result = await runCommand(command, state.home, 300);
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain(confirmed ? "Stopped after" : "Could not confirm");
+      if (confirmed) expect(result.output).toContain("Could not confirm");
+      if (process.platform !== "win32") {
+        const pid = Number(result.output.split("\n")[0]);
+        expect(pid).toBeGreaterThan(0);
+        expect(signals).toHaveBeenCalledWith(-pid, "SIGTERM");
+        expect(signals).toHaveBeenCalledWith(-pid, "SIGKILL");
+        expect(() => kill(-pid, 0)).toThrow();
+      }
+    } finally { signals.mockRestore(); vi.unstubAllEnvs(); }
   });
 
   it.skipIf(process.platform === "win32")("runs a command in its folder and keeps what it said", async () => {

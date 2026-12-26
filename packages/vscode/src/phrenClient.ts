@@ -59,6 +59,13 @@ export interface FindingCitation {
   repo?: string;
 }
 
+/** Never interpret a legacy finding's literal text as another record's id. */
+export function findingRemovalSelector({ stableId, text }: { stableId?: string; text: string }): string {
+  if (stableId && /^[a-z0-9]{8}$/.test(stableId)) return `fid:${stableId}`;
+  if (stableId || /^fid:[a-z0-9]{8}$/.test(text.trim())) throw new Error("Cannot identify this finding safely.");
+  return text;
+}
+
 export interface SessionHistoryOptions {
   limit?: number;
   sessionId?: string;
@@ -346,8 +353,14 @@ export class PhrenClient {
     return this.callTool("edit_finding", { project, old_text: oldText, new_text: newText });
   }
 
-  async removeFinding(project: string, text: string): Promise<unknown> {
-    return this.callTool("remove_finding", { project, finding: text });
+  async removeFinding(project: string, selector: string): Promise<unknown> {
+    if (/^fid:[a-z0-9]{8}$/.test(selector)) {
+      return this.callTool("remove_finding", { project, finding: selector });
+    }
+    // remove_finding also accepts substrings. Only change_findings requires the whole text.
+    const result = await this.changeFindings(project, "remove", { findings: [selector] });
+    if (!result) throw new Error("Update Phren to remove findings by exact text.");
+    return result;
   }
 
   /**

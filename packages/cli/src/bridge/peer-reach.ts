@@ -30,7 +30,8 @@ interface Offline {
 }
 
 const offline = new Map<string, Offline>();
-const classifying = new Set<string>();
+const classifying = new Map<string, number>();
+export let peerReachGeneration = 0;
 
 /** Reachability is the host and port's; two entries for one address share it. */
 const endpoint = (peer: Pick<HookPeer, "address" | "port">) => `${peer.address.toLowerCase()}:${peer.port}`;
@@ -66,10 +67,11 @@ export function peerAnswered(peer: HookPeer): void { offline.delete(endpoint(pee
 export function peerTimedOut(peer: HookPeer, offlineError: () => BridgeError): void {
   const key = endpoint(peer), seen = offline.get(key);
   if (classifying.has(key) || (seen && !seen.open && Date.now() < seen.retryAt)) return;
-  classifying.add(key);
+  const generation = peerReachGeneration;
+  classifying.set(key, generation);
   void tcpReachable(peer.address, peer.port, RECHECK_TIMEOUT_MS).then(reachable => {
-    if (!reachable) peerDidNotAnswer(peer, offlineError());
-  }, () => undefined).finally(() => { classifying.delete(key); });
+    if (!reachable && generation === peerReachGeneration) peerDidNotAnswer(peer, offlineError());
+  }, () => undefined).finally(() => { if (classifying.get(key) === generation) classifying.delete(key); });
 }
 
 /**
@@ -98,4 +100,4 @@ export async function knownOffline(peer: HookPeer, now = Date.now()): Promise<Br
 }
 
 /** An explicit refresh: every peer is dialed again on its next read. */
-export function forgetOfflinePeers(): void { offline.clear(); }
+export function forgetOfflinePeers(): void { peerReachGeneration++; offline.clear(); classifying.clear(); }

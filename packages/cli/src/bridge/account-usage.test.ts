@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { accountIdentity, formatAccountUsage, mergeAccountUsage, placeholderTarget, readAccountUsage, settleWindow, usageSummary, type ComputerUsage } from "./account-usage.js";
 import { BridgeError } from "./protocol.js";
+import { creditWindows } from "./claude-credits.js";
 import { capacityRoom, type AccountUsage } from "./usage.js";
 import { outOfQuota, roomFor } from "./dispatch.js";
 
@@ -19,6 +20,38 @@ const codex = (used: number, updatedAt = at(1)): AccountUsage => ({ source: "cod
   windows: [{ id: "codex:secondary", name: "7-day limit", usedPercent: used, resetsAt: later(90) }] });
 
 describe("account usage merged by account", () => {
+  it("uses each model's observation time for selection and freshness", () => {
+    const local = claude("claude:shared", "default", at(0), 20);
+    const model = { id: "seven_day_fable", name: "7-day, Fable", usedPercent: 10, asOf: at(1440) };
+    local.windows.push(model);
+    const peer = claude("claude:shared", "work", at(1), 30);
+    peer.windows.push({ id: model.id, name: model.name, usedPercent: 90 });
+    const desk = { computer: "Desk", accounts: [local] };
+    const laptop = { computer: "Laptop", accounts: [peer] };
+    for (const reports of [[desk, laptop], [laptop, desk]]) {
+      const [row] = mergeAccountUsage(reports, now).accounts;
+      expect(row.windows.find(w => w.id === model.id)).toMatchObject({ usedPercent: 90, asOf: at(1) });
+      expect(row.stale).toBe(false);
+    }
+    expect(mergeAccountUsage([desk], now).accounts[0]).toMatchObject({ stale: true, age: "1d 0h" });
+    const [only] = mergeAccountUsage([{ computer: "Desk", accounts: [{ ...local, windows: [model] }] }], now).accounts;
+    expect(only).toMatchObject({ stale: true, windows: [{ asOf: at(1440) }] });
+  });
+
+  it.each([99.60, 100])("checks the credit balance after spending $%s even when usage rounds to 100%%", used => {
+    const windows = creditWindows([{ id: "grant", amountUSD: 100, since: at(60) }],
+      { session: { costUSD: used, startedAt: at(5) } }, new Date(now));
+    expect(windows[0]).toMatchObject({ usedPercent: 100, remainingUSD: used === 100 ? 0 : 0.40 });
+    for (const remainingUSD of [windows[0].remainingUSD, undefined]) {
+      const usage = claude("claude:shared", "api", at(0), 0, { windows: [{ ...windows[0], remainingUSD }] });
+      const [row] = mergeAccountUsage([{ computer: "Desk", accounts: [usage] }], now).accounts;
+      expect(row.exhausted).toBe(used === 100);
+      expect(Boolean(capacityRoom([usage], now)[0].exhausted)).toBe(used === 100);
+      const dollarsOnly = { ...usage, windows: [{ ...usage.windows[0], usedPercent: undefined }] };
+      expect(Boolean(capacityRoom([dollarsOnly], now)[0].exhausted)).toBe(used === 100);
+    }
+  });
+
   it("merges one login across computers, takes each window from the newest report, and names the account id per computer", () => {
     const reports: ComputerUsage[] = [
       { computer: "Desk", accounts: [claude("claude:48e1529451f8", "default", at(10), 40)] },

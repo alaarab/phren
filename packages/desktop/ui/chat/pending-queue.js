@@ -68,7 +68,7 @@ export function createPendingQueue({ computer, target, sendNow, editDraft, onIte
           // cancellation never risks delivering the same words twice.
           const reply = await post("cancel", { id: item.id });
           if (reply.item?.state !== "cancelled") throw new Error("The computer did not confirm cancellation. Check the queue before sending.");
-          await sendNow(item.text);
+          await sendNow(reply.item.text ?? item.text);
         }), button("Edit", async () => { editID = item.id; editText = item.text; }), button("Cancel", () => post("cancel", { id: item.id })));
       }
       list.append(row);

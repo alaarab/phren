@@ -214,6 +214,33 @@ export function permissionModeLabel(mode) {
   return MODE_LABELS[mode] || String(mode || "Mode");
 }
 
+// Large pastes can exceed localStorage's quota. Keep those drafts across tab
+// closes in this window too, and show the normal save error for persistence.
+const unsavedPastes = new Map();
+const unsavedText = new Map();
+const enqueueAttempts = new Map();
+
+function saveValue(key, value, fallback) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    fallback.delete(key);
+    return true;
+  } catch {
+    fallback.set(key, value);
+    return false;
+  }
+}
+
+function savedValue(key, fallback) {
+  if (fallback.has(key)) return fallback.get(key);
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+
+// The request belongs to the conversation. A remounted composer observes
+// the same upload, prompt and delivery id, never a second submission.
+const submissions = new Map();
+const submissionListeners = new Set();
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
 function ensureStyles() {
@@ -321,8 +348,10 @@ export function createComposer({ computer, target, provider, branch, project, on
   // ---- state ----
   let status = {};
   let working = false;
-  let submitting = false;
-  let enqueueAttempt = null;
+  const conversation = draftKey(target, computer);
+  const pasteKey = `phren.composer.pastes.${conversation}`;
+  let enqueueAttempt = enqueueAttempts.get(conversation);
+  let submitting = !!enqueueAttempt?.pending;
   let attachments = [];
   let backgroundJobs = [];
   let counts = { agents: 0, workers: 0 };
@@ -341,12 +370,34 @@ export function createComposer({ computer, target, provider, branch, project, on
   let slashIndex = -1;
   let destroyed = false;
 
+  function trackSubmission(id, job) {
+    if (job.key !== conversation || pendings.has(id)) return;
+    setPending(id, job.text || "[image]", "pending");
+    void deliver(id, job);
+  }
+
+  function startSubmission(id, text, sending, fromQueue = false) {
+    const job = { key: conversation, text, sending, paths: null, refusals: 1, uncertain: 0 };
+    job.request = postSubmission(id, job);
+    if (fromQueue || sending.some(a => a.pastedText) || pasteBecomesAttachment(text)) {
+      submissions.set(id, job);
+      for (const listen of submissionListeners) listen(id, job);
+    } else trackSubmission(id, job);
+    return job.request.catch(() => {}); // recovery runs in the current or next composer
+  }
+
+  async function postSubmission(id, job) {
+    if (!job.paths) job.paths = await uploadAll(job.sending);
+    const body = withAttachments(job.text, job.paths) + (job.paths.length ? "\n" : "");
+    const reply = await hookPost(computer, "/v1/prompt", promptBody(target, body, id));
+    if (reply?.delivered || reply?.state === "delivered") submissions.delete(id);
+    return reply;
+  }
+
   const heldQueue = createPendingQueue({ computer, target,
-    sendNow: async (text) => {
-      const id = crypto.randomUUID();
-      setPending(id, text, "pending");
+    sendNow: (text) => {
       followSent();
-      await deliver(id, text, [], 1);
+      return startSubmission(crypto.randomUUID(), text, [], true);
     },
     onItems: (items) => {
       const attempt = enqueueAttempt;
@@ -360,21 +411,25 @@ export function createComposer({ computer, target, provider, branch, project, on
   }
 
   // ---- draft persistence ----
-  try {
-    const key = draftKey(target, computer);
-    let saved = localStorage.getItem(key);
-    const legacy = draftKey(target);
-    if (saved === null) {
-      saved = localStorage.getItem(legacy);
-      if (saved !== null) {
-        input.value = saved;
-        localStorage.setItem(key, saved);
-        localStorage.removeItem(legacy);
-        window.dispatchEvent(new CustomEvent("phren:draft", { detail: { key, value: saved } }));
-      }
+  // Keep the original plain-text draft readable by older versions.
+  function savePastes() {
+    const texts = attachments.filter(a => a.pastedText).map(a => a.text);
+    if (!saveValue(pasteKey, texts.length ? JSON.stringify(texts) : null, unsavedPastes)) {
+      draftError.textContent = "Couldn't save this draft on this computer.";
     }
-    if (saved) input.value = saved;
-  } catch { /* storage unavailable */ }
+  }
+  const saved = savedValue(conversation, unsavedText);
+  if (saved !== null) input.value = saved;
+  else {
+    const legacy = draftKey(target);
+    try {
+      const text = localStorage.getItem(legacy);
+      if (text !== null) {
+        input.value = text;
+        if (saveValue(conversation, text, unsavedText)) localStorage.removeItem(legacy);
+      }
+    } catch { /* storage unavailable */ }
+  }
 
   // ---- prompt history (ArrowUp in an empty draft) ----
   const historyStore = historyKey(draftKey(target, computer));
@@ -382,13 +437,15 @@ export function createComposer({ computer, target, provider, branch, project, on
   try { const raw = JSON.parse(localStorage.getItem(historyStore) ?? "[]"); if (Array.isArray(raw)) sent = raw.filter((t) => typeof t === "string"); } catch { /* storage unavailable */ }
   const promptHistory = createPromptHistory(sent);
 
+  function storeText(value) {
+    const saved = saveValue(conversation, value, unsavedText);
+    globalThis.window?.dispatchEvent?.(new CustomEvent("phren:draft", { detail: { key: conversation, value } }));
+    return saved;
+  }
+
   function saveDraft() {
-    try {
-      const key = draftKey(target, computer);
-      localStorage.setItem(key, input.value);
-      draftError.textContent = "";
-      window.dispatchEvent(new CustomEvent("phren:draft", { detail: { key, value: input.value } }));
-    } catch { draftError.textContent = "Couldn't save this draft on this computer."; }
+    draftError.textContent = storeText(input.value) && !unsavedPastes.has(pasteKey)
+      ? "" : "Couldn't save this draft on this computer.";
   }
 
   // ---- delivery ----
@@ -447,6 +504,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     if (!entry) return;
     // Removing the UI does not cancel delivery. Keep its FIFO reservation
     // and receipt polling so its row cannot settle a later identical send.
+    submissions.delete(id);
     entry.hidden = true;
     renderPending();
     updateGhost();
@@ -490,7 +548,7 @@ export function createComposer({ computer, target, provider, branch, project, on
         inline.setAttribute("aria-label", `Keep ${att.name} inline`);
         inline.addEventListener("click", () => {
           input.value = [input.value, att.text].filter(Boolean).join("\n\n");
-          attachments = attachments.filter(a => a !== att); renderAttachments(); onInput(); input.focus();
+          attachments = attachments.filter(a => a !== att); savePastes(); renderAttachments(); onInput(); input.focus();
         }); chip.append(inline);
       }
       const x = node("button", "pc-attach-x", "\u00d7");
@@ -498,6 +556,7 @@ export function createComposer({ computer, target, provider, branch, project, on
       x.setAttribute("aria-label", x.title);
       x.addEventListener("click", () => {
         attachments = attachments.filter((a) => a.id !== att.id);
+        if (att.pastedText) savePastes();
         renderAttachments();
         updateFooter();
       });
@@ -529,6 +588,15 @@ export function createComposer({ computer, target, provider, branch, project, on
   }
 
   input.addEventListener("input", onInput);
+  function addPaste(text) {
+    const token = { id: crypto.randomUUID(), name: PASTE_ATTACHMENT_NAME, pastedText: true, text, base64: null };
+    attachments.push(token);
+    // FileReader preserves the exact UTF-8 bytes, including non-ASCII text.
+    readBase64(new File([text], PASTE_ATTACHMENT_NAME, { type: "text/plain" }))
+      .then(base64 => { if (!destroyed) { token.base64 = base64; updateFooter(); } })
+      .catch(error => { if (!destroyed && attachments.includes(token)) draftError.textContent = error.message; });
+  }
+
   input.addEventListener("paste", (event) => {
     const pasted = event.clipboardData?.getData?.("text/plain") || "";
     if (pasteBecomesAttachment(pasted)) {
@@ -536,12 +604,8 @@ export function createComposer({ computer, target, provider, branch, project, on
       if (new TextEncoder().encode(pasted).length > MAX_IMAGE_BYTES) {
         draftError.textContent = "Choose a file under 8 MB."; return;
       }
-      // FileReader preserves the exact UTF-8 bytes, including non-ASCII text.
-      const file = new File([pasted], PASTE_ATTACHMENT_NAME, { type: "text/plain" });
-      const token = { id: crypto.randomUUID(), name: PASTE_ATTACHMENT_NAME, pastedText: true, text: pasted, base64: null };
-      attachments.push(token); renderAttachments(); updateFooter();
-      readBase64(file).then(base64 => { if (!destroyed) { token.base64 = base64; updateFooter(); } })
-        .catch(error => { if (!destroyed) { attachments = attachments.filter(a => a !== token); draftError.textContent = error.message; renderAttachments(); updateFooter(); } });
+      addPaste(pasted);
+      savePastes(); renderAttachments(); updateFooter();
       return;
     }
     const items = event.clipboardData ? event.clipboardData.items : null;
@@ -657,61 +721,95 @@ export function createComposer({ computer, target, provider, branch, project, on
     try { localStorage.setItem(historyStore, JSON.stringify(promptHistory.list)); } catch { /* storage unavailable */ }
     input.value = "";
     attachments = [];
+    if (sending.some(a => a.pastedText)) savePastes();
     slashEl.hidden = true;
     renderAttachments();
     grow(); saveDraft(); updateSlash(); updateFooter(); updateGhost(); recall.update();
-    setPending(id, text || "[image]", "pending");
-    await deliver(id, text, sending, 1);
+    await startSubmission(id, text, sending);
   }
 
   function consumeQueuedDraft(attempt) {
-    if (destroyed || enqueueAttempt !== attempt) return;
-    if (input.value === attempt.text) input.value = "";
-    attachments = attachments.filter(a => !attempt.sending.includes(a));
-    enqueueAttempt = null; notice.textContent = ""; followSent(); renderAttachments(); onInput();
+    if (enqueueAttempts.get(conversation) !== attempt) return;
+    enqueueAttempts.delete(conversation);
+    if (attempt.view) {
+      attempt.view(true);
+      return;
+    }
+    // No tab is open. Clear only the content still belonging to this attempt.
+    if (savedValue(conversation, unsavedText) === attempt.text) storeText("");
+    const saved = attempt.onClose || [];
+    if (saved.length && savedValue(pasteKey, unsavedPastes) === JSON.stringify(saved.map(a => a.text))) {
+      const rest = saved.filter(a => !attempt.sending.includes(a)).map(a => a.text);
+      saveValue(pasteKey, rest.length ? JSON.stringify(rest) : null, unsavedPastes);
+    }
+  }
+
+  function finishEnqueue(accepted, error) {
+    submitting = false;
+    if (accepted) {
+      if (input.value === enqueueAttempt.text) input.value = "";
+      attachments = attachments.filter(a => !enqueueAttempt.sending.includes(a));
+      if (enqueueAttempt.sending.some(a => a.pastedText)) savePastes();
+      enqueueAttempt = null;
+      notice.textContent = "";
+      followSent(); renderAttachments(); onInput();
+    } else {
+      notice.textContent = error.message;
+      updateFooter();
+    }
   }
 
   async function enqueueDraft() {
     if (!heldQueue.capable()) return;
     submitting = true; updateFooter(); closePopover();
     const text = input.value, sending = attachments.slice();
+    const files = sending.map(a => a.id).join(",");
     // A lost response retains both the id and uploaded paths for a safe retry.
-    if (!enqueueAttempt || enqueueAttempt.text !== text || enqueueAttempt.files !== sending.map(a => a.id).join(",")) {
-      enqueueAttempt = { id: crypto.randomUUID(), text, sending, files: sending.map(a => a.id).join(","), paths: null };
+    if (!enqueueAttempt || enqueueAttempt.text !== text || enqueueAttempt.files !== files) {
+      enqueueAttempt = { id: crypto.randomUUID(), text, sending, files, paths: null };
+      enqueueAttempts.set(conversation, enqueueAttempt);
     }
     const attempt = enqueueAttempt;
+    attempt.pending = true;
+    attempt.view = finishEnqueue;
     try {
       if (!attempt.paths) attempt.paths = await uploadAll(sending);
       await heldQueue.enqueue(attempt.id, withAttachments(text, attempt.paths) + (attempt.paths.length ? "\n" : ""));
-      if (destroyed) return;
       consumeQueuedDraft(attempt);
-    } catch (error) { if (!destroyed) notice.textContent = error.message; }
-    finally { submitting = false; if (!destroyed) updateFooter(); }
+    } catch (error) {
+      attempt.pending = false;
+      if (enqueueAttempts.get(conversation) === attempt) attempt.view?.(false, error);
+    }
   }
 
   // Attachments upload once; every retry sends the same paths under the same
   // id, so the Hook (which types one id once) can recognize it.
-  async function deliver(id, text, sending, refusals, uploaded = null, uncertain = 0) {
+  async function deliver(id, job) {
     if (destroyed || !pendings.has(id)) return;
-    let paths = uploaded;
+    const { text, sending, refusals, uncertain } = job;
+    function retryNow(nextRefusals, nextUncertain) {
+      if (destroyed || !pendings.has(id)) return;
+      job.refusals = nextRefusals;
+      job.uncertain = nextUncertain;
+      job.request = postSubmission(id, job);
+      void deliver(id, job);
+    }
     try {
-      if (!paths) paths = await uploadAll(sending);
-      const res = await hookPost(computer, "/v1/prompt", promptBody(target, withAttachments(text, paths) + (paths.length ? "\n" : ""), id));
-      applyPromptReply(id, res);
+      applyPromptReply(id, await job.request);
     } catch (error) {
       if (!pendings.has(id) || deliveryIsFinal(pendings.get(id).state)) return;
-      const reason = (error && error.body && error.body.error) || (error && error.message);
-      const status = error && error.status;
+      const reason = error?.body?.error || error?.message;
+      const status = error?.status;
       const retry = (seconds, nextUncertain) => {
         setPending(id, text || "[image]", "queued");
         const entry = pendings.get(id);
-        if (entry) entry.timer = setTimeout(() => { entry.timer = null; deliver(id, text, sending, refusals + 1, paths, nextUncertain); }, seconds * 1000);
+        if (entry) entry.timer = setTimeout(() => { entry.timer = null; retryNow(refusals + 1, nextUncertain); }, seconds * 1000);
       };
-      if (isBusyRefusal(status, reason)) { retry(busyRetryDelay(refusals), uncertain); return; }
+      if (job.paths && isBusyRefusal(status, reason)) { retry(busyRetryDelay(refusals), uncertain); return; }
       // Not a refusal: the Hook may have taken it. Ask again under the same id
       // rather than restoring the draft for a resend that would type it twice.
-      if (isUncertainFailure(status) && uncertain < UNCERTAIN_RETRIES) { retry(busyRetryDelay(uncertain + 1), uncertain + 1); return; }
-      if (isUncertainFailure(status)) {
+      if (job.paths && isUncertainFailure(status) && uncertain < UNCERTAIN_RETRIES) { retry(busyRetryDelay(uncertain + 1), uncertain + 1); return; }
+      if (job.paths && isUncertainFailure(status)) {
         // Still no answer: it may have landed. Keep asking the Hook about this
         // id, never hand it back as a draft (a resend would get a new id and
         // could type it twice); Retry sends it again under the same id.
@@ -724,15 +822,19 @@ export function createComposer({ computer, target, provider, branch, project, on
             if (entry.timer) clearTimeout(entry.timer);
             entry.timer = null;
             setPending(id, text || "[image]", "pending");
-            deliver(id, text, sending, 1, paths, 0);
+            retryNow(1, 0);
           };
         }
         setPending(id, text || "[image]", "unknown", reason || "The Hook did not answer");
         pollStatus(id);
         return;
       }
+      if (submissions.has(id)) {
+        applyDelivery({ deliveryId: id, state: "failed", reason: reason || "Send failed" });
+        return;
+      }
       setPending(id, text || "[image]", "failed", reason || "Send failed");
-      if (sending.length) { attachments.push(...sending.filter(att => !attachments.includes(att))); renderAttachments(); updateFooter(); }
+      if (sending.length) { attachments.push(...sending.filter(att => !attachments.includes(att))); savePastes(); renderAttachments(); updateFooter(); }
       if (!input.value && text) { input.value = text; onInput(); }
     }
   }
@@ -751,7 +853,22 @@ export function createComposer({ computer, target, provider, branch, project, on
     if (entry.timer) clearTimeout(entry.timer);
     entry.timer = null;
     setPending(deliveryId, entry.text, state, reason);
+    if (state === "failed" && submissions.has(deliveryId)) {
+      const job = submissions.get(deliveryId);
+      if (hasDraft()) {
+        // Never attach a failed paste to an unrelated draft. Keep the failure
+        // for a later empty composer without replaying a rejected request.
+        job.request = Promise.resolve({ state, reason });
+      } else {
+        input.value = job.text;
+        attachments.push(...job.sending);
+        if (job.sending.length) { savePastes(); renderAttachments(); }
+        onInput();
+        submissions.delete(deliveryId);
+      }
+    }
     if (state === "delivered") {
+      submissions.delete(deliveryId);
       entry.timer = setTimeout(() => removePending(deliveryId), 1200);
     } else if (!deliveryIsFinal(state)) pollStatus(deliveryId);
   }
@@ -781,7 +898,7 @@ export function createComposer({ computer, target, provider, branch, project, on
     entry.timer = null;
     // Keep a delivered receipt as a reservation until its user row lands,
     // so that row cannot settle another identical submission.
-    if (matched) pendings.delete(id);
+    if (matched) { submissions.delete(id); pendings.delete(id); }
     else entry.hidden = true;
     renderPending();
     updateGhost();
@@ -1167,8 +1284,22 @@ export function createComposer({ computer, target, provider, branch, project, on
   }
 
   // ---- public API ----
+  try {
+    const texts = JSON.parse(savedValue(pasteKey, unsavedPastes) ?? "[]");
+    if (Array.isArray(texts)) texts.forEach((text, index) => {
+      if (typeof text !== "string" || !text) return;
+      const previous = enqueueAttempt?.onClose?.[index];
+      if (previous?.text === text && previous.base64) attachments.push(previous);
+      else addPaste(text);
+    });
+    if (attachments.length) renderAttachments();
+    if (unsavedPastes.has(pasteKey)) savePastes();
+  } catch { /* storage unavailable */ }
+  if (enqueueAttempt) enqueueAttempt.view = finishEnqueue;
   onInput();
   renderBackground();
+  submissionListeners.add(trackSubmission);
+  for (const [id, job] of submissions) trackSubmission(id, job);
 
   return {
     el: wrap,
@@ -1211,6 +1342,11 @@ export function createComposer({ computer, target, provider, branch, project, on
     },
     destroy() {
       destroyed = true;
+      submissionListeners.delete(trackSubmission);
+      if (enqueueAttempt?.view === finishEnqueue) {
+        enqueueAttempt.view = null;
+        enqueueAttempt.onClose = attachments.filter(a => a.pastedText);
+      }
       recall.destroy();
       heldQueue.destroy();
       for (const entry of pendings.values()) if (entry.timer) clearTimeout(entry.timer);

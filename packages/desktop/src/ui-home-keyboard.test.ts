@@ -16,6 +16,8 @@ vi.mock("../ui/shell/quota-warn-sheet.js", () => ({ openQuotaSwitch: vi.fn() }))
 vi.mock("../ui/shell/needs-notify.js", () => ({ sendReply: vi.fn() }));
 // @ts-expect-error plain ESM without declarations
 import { mountHome } from "../ui/sections/home.js";
+// @ts-expect-error plain ESM without declarations
+import { createNeeds } from "../ui/sections/home/needs-you.js";
 
 // Home's mount and empty background lists need only these DOM operations.
 class Node {
@@ -36,6 +38,32 @@ class Node {
 }
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); vi.clearAllMocks(); hooks.summary = null; });
+
+it.each(["Enter", "p", "d"])("leaves the Snoozed disclosure alone and never repeats %s on the next approval", key => {
+  const body = new Node();
+  const root = new Node();
+  const summary = Object.assign(new Node(), { tagName: "SUMMARY" });
+  root.append(summary);
+  const doc = { body, activeElement: summary as Node, querySelector: () => null };
+  vi.stubGlobal("document", doc);
+  const { onKeydown } = createNeeds({ root, state: {}, isVisible: () => true });
+  const preventDefault = vi.fn();
+  onKeydown({ key, preventDefault });
+  expect(preventDefault).not.toHaveBeenCalled();
+  expect(hooks.answer).not.toHaveBeenCalled();
+
+  doc.activeElement = body;
+  const first = hooks.needs[0];
+  try {
+    onKeydown({ key, preventDefault });
+    hooks.needs[0] = { ...first, key: "Desk/second" };
+    onKeydown({ key, repeat: true, preventDefault });
+    expect(hooks.answer).toHaveBeenCalledOnce();
+    expect(hooks.answer.mock.calls[0][0]).toBe(first.key);
+    onKeydown({ key, preventDefault });
+    expect(hooks.answer.mock.calls[1][0]).toBe("Desk/second");
+  } finally { hooks.needs[0] = first; }
+});
 
 it.each([".launch-backdrop", '[role="dialog"]', "dialog[open]"])("pauses Home approval keys behind %s and resumes after close", async (modal) => {
   vi.useFakeTimers();

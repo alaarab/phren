@@ -4,6 +4,7 @@ import * as path from "path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type McpContext, mcpResponse, resolveStoreForProject } from "./types.js";
 import { z } from "zod";
+import { isValidRetentionDays, RETENTION_DAYS_ERROR } from "../governance/policy-constants.js";
 import {
   getRetentionPolicy,
   updateRetentionPolicy,
@@ -372,6 +373,9 @@ async function handleSetConfig(
     case "retention": {
       const { ttlDays, retentionDays, autoAcceptThreshold, minInjectConfidence, decay, budgets } =
         settings as RetentionPolicyPatch;
+      if (retentionDays !== undefined && !isValidRetentionDays(retentionDays)) {
+        return mcpResponse({ ok: false, error: RETENTION_DAYS_ERROR });
+      }
       // A budget that is not a valid value is refused and nothing is written.
       const refusedBudget = budgets !== undefined ? budgetsPatchError(budgets, project ? "project" : "global") : null;
       if (refusedBudget) return mcpResponse({ ok: false, error: refusedBudget });

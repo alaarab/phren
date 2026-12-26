@@ -100,6 +100,16 @@ describe("CLI schedule session mode", () => {
 });
 
 describe("Hook schedule updates", () => {
+  it("records the legacy one-time date before the first edit changes it", async () => {
+    const once = "2026-03-12T09:00:00", later = "2026-03-13T09:00:00";
+    await writeScheduleDocument(project, [{ ...original, every: "once", once, enabled: false }]);
+    await writeFile(runsFile, JSON.stringify({ id: "early", scheduleId: original.id, project: "demo",
+      startedAt: new Date(2026, 2, 12, 8).toISOString(), status: "finished", launch: { mode: "headless" } }) + "\n");
+    expect((await post(input({ once: later, enabled: true }))).status).toBe(200);
+    expect(await readFile(runsFile, "utf8")).toContain(JSON.stringify(once));
+    expect((await makeScheduler().statuses()).schedules[0].nextRun).toBe(new Date(2026, 2, 13, 9).toISOString());
+  });
+
   it("merges edits, removes optional fields, and preserves unknown fields and sibling bytes", async () => {
     const before = await readFile(file, "utf8"), sibling = before.slice(before.indexOf("  - id: abcdef12"));
     const result = await post(input({ name: "Edited", model: null }));

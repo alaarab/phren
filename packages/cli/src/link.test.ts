@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { initTestPhrenRoot, makeTempDir } from "./test-helpers.js";
 import * as fs from "fs";
 import * as path from "path";
@@ -259,7 +259,7 @@ describe("link", () => {
       expect(settings.mcpServers?.["phren__mcp-project__local"]?.args).toEqual(["server.js"]);
     });
 
-    it("replaces identical managed file content with a symlink", async () => {
+    it.each([true, false])("requires a generated marker before replacing identical instructions (marked=%s)", async (marked) => {
       setupProfile(["identical-project"]);
 
       const projectDir = path.join(tmpRoot, "projects", "identical-project");
@@ -268,15 +268,21 @@ describe("link", () => {
 
       const phrenProject = path.join(phrenPath, "identical-project");
       fs.mkdirSync(phrenProject, { recursive: true });
-      fs.writeFileSync(path.join(phrenProject, "AGENTS.md"), "# Same content");
+      const content = (marked ? "<!-- phren:generated-agents -->\n" : "") + "# Same content";
+      fs.writeFileSync(path.join(phrenProject, "AGENTS.md"), content);
 
       const destClaude = path.join(projectDir, "AGENTS.md");
-      fs.writeFileSync(destClaude, "# Same content");
+      fs.writeFileSync(destClaude, content);
 
       await runLink(phrenPath, { machine: "test-machine", profile: "test" });
 
-      expect(fs.lstatSync(destClaude).isSymbolicLink()).toBe(true);
-      expect(fs.readFileSync(destClaude, "utf8")).toBe("# Same content");
+      expect(fs.lstatSync(destClaude).isSymbolicLink()).toBe(marked);
+      expect(fs.readFileSync(destClaude, "utf8")).toBe(content);
+      if (!marked) {
+        const { sweepProjectMirrors } = await import("./init/teardown.js");
+        sweepProjectMirrors(phrenPath);
+        expect(fs.readFileSync(destClaude, "utf8")).toBe(content);
+      }
     });
 
     it("skips repo mirrors for detached projects", async () => {
@@ -811,6 +817,37 @@ describe("link", () => {
       expect(repairedProfile).not.toContain("my-frontend");
       expect(fs.existsSync(path.join(phrenPath, ".runtime"))).toBe(true);
       expect(fs.existsSync(path.join(phrenPath, ".config"))).toBe(true);
+    });
+
+    it("links, diagnoses and repairs only the machine's checkout", async ({ onTestFinished }) => {
+      vi.stubEnv("PHREN_PATH", phrenPath);
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      const old = path.join(tmpRoot, "old");
+      const current = path.join(tmpRoot, "current");
+      const source = path.join(phrenPath, "demo");
+      const machine = getMachineName();
+      for (const dir of [old, current, path.join(source, "skills"), path.join(phrenPath, "profiles")]) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      fs.writeFileSync(path.join(phrenPath, "profiles/test.yaml"), yaml.dump({ name: "test", projects: ["demo"] }));
+      fs.writeFileSync(path.join(phrenPath, "machines.yaml"), yaml.dump({ [machine]: "test" }));
+      fs.writeFileSync(path.join(source, "phren.project.yaml"), yaml.dump({
+        ownership: "phren-managed", sourcePath: old, sourcePaths: { [machine]: current },
+      }));
+      fs.writeFileSync(path.join(source, "AGENTS.md"), "# Demo");
+      fs.writeFileSync(path.join(source, "FINDINGS.md"), "# Findings");
+      fs.writeFileSync(path.join(source, "skills/verify.md"), "---\nname: verify\ndescription: local\n---\nbody\n");
+      await runLink(phrenPath, { machine, profile: "test" });
+      for (const file of ["AGENTS.md", "FINDINGS.md"]) fs.unlinkSync(path.join(current, file));
+      fs.rmSync(path.join(current, ".claude"), { recursive: true });
+      const check = async () => (await runDoctor(phrenPath)).checks.find(c => c.name === "symlink:demo/FINDINGS.md");
+      expect((await check())?.ok).toBe(false);
+      repairMissingRepoLinks(phrenPath);
+      expect((await check())?.ok).toBe(true);
+      for (const file of ["AGENTS.md", "FINDINGS.md", ".claude/skills/verify/SKILL.md"]) {
+        expect(fs.lstatSync(path.join(current, file)).isSymbolicLink()).toBe(true);
+      }
+      expect(fs.readdirSync(old)).toEqual([]);
     });
 
     it("doctor --fix restores deleted repo links and reports the repaired state", async () => {

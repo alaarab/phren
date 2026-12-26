@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { readFileRange } from "./file-range.js";
+import { MAX_FILE_RANGE, readFileRange } from "./file-range.js";
 import { git } from "./projects.js";
 import { BridgeError } from "./protocol.js";
 
@@ -18,6 +18,32 @@ export type FileSearch = z.infer<typeof fileSearchSchema>;
 
 const MAX_PER_FILE = 50;
 const MAX_TEXT = 300;
+type SearchLine = { line: number; column: number; text: string };
+
+// Compare whole grep lines against the same snapshot that supplies the version.
+// Grep returns lines in order, so scan once without splitting a large file.
+async function replacementVersion(root: string, file: string, lines: SearchLine[]) {
+  const snapshot = await readFileRange(root, file, 0, MAX_FILE_RANGE).catch(() => null);
+  if (!snapshot?.eof) return null;
+  const text = Buffer.from(snapshot.data, "base64").toString("utf8");
+  let line = 1, start = 0;
+  for (const match of lines) {
+    for (; line < match.line; line++) {
+      const end = text.indexOf("\n", start);
+      if (end < 0) return null;
+      start = end + 1;
+    }
+    const end = text.indexOf("\n", start);
+    if (text.slice(start, end < 0 ? text.length : end) !== match.text) return null;
+  }
+  return snapshot.version;
+}
+
+function previewLine({ line, column, text }: SearchLine) {
+  // Keep the match in view when a line is long: start a little before it.
+  const start = text.length > MAX_TEXT ? Math.max(0, Math.min(column - 1 - 40, text.length - MAX_TEXT)) : 0;
+  return { line, column, text: text.slice(start, start + MAX_TEXT), ...(start ? { offset: start } : {}) };
+}
 
 /**
  * Find in files for the desktop editor: `git grep` over tracked and untracked
@@ -28,7 +54,7 @@ const MAX_TEXT = 300;
 export async function searchRepository(root: string, input: FileSearch) {
   const limit = input.limit ?? 300;
   const args = ["grep", "-n", "--column", "-I", "--untracked", "--no-color", "--full-name", "-z",
-    `--max-count=${MAX_PER_FILE}`, input.regex ? "-E" : "-F"];
+    `--max-count=${MAX_PER_FILE + 1}`, input.regex ? "-E" : "-F"];
   if (!input.caseSensitive) args.push("-i");
   if (input.wholeWord) args.push("-w");
   args.push("-e", input.query, "--");
@@ -51,7 +77,7 @@ export async function searchRepository(root: string, input: FileSearch) {
     }
     throw error;
   }
-  const groups = new Map<string, Array<{ line: number; column: number; text: string }>>();
+  const groups = new Map<string, SearchLine[]>();
   let total = 0;
   let truncated = false;
   for (const row of output.split("\n")) {
@@ -60,29 +86,25 @@ export async function searchRepository(root: string, input: FileSearch) {
     const text = rest.join("\0");
     if (!file || !line || !column) continue;
     if (total >= limit) { truncated = true; break; }
-    total += 1;
-    const col = Number(column);
-    // Keep the match in view when a line is long: start a little before it.
-    const start = text.length > MAX_TEXT ? Math.max(0, Math.min(col - 1 - 40, text.length - MAX_TEXT)) : 0;
-    const shown = text.slice(start, start + MAX_TEXT);
-    const entry = { line: Number(line), column: col, text: shown, ...(start ? { offset: start } : {}) };
     const list = groups.get(file) ?? [];
-    list.push(entry);
+    if (list.length >= MAX_PER_FILE) { truncated = true; continue; }
+    total += 1;
+    list.push({ line: Number(line), column: Number(column), text });
     groups.set(file, list);
   }
-  // Only replacement clients need the extra metadata reads. Bound open file
-  // handles and keep a file searchable if it disappeared during grep.
-  const matches = [...groups].map(([file, lines]) => ({ file, lines }));
+  // Only replacement clients need the extra reads. Withhold versions on
+  // partial results for desktops that still offer Replace all on them.
+  const matches: { file: string; lines: SearchLine[]; version?: string | null }[] =
+    [...groups].map(([file, lines]) => ({ file, lines }));
   if (input.versions) {
     for (let i = 0; i < matches.length; i += 8) {
       await Promise.all(matches.slice(i, i + 8).map(async group => {
-        const meta = await readFileRange(root, group.file, 0, 0).catch(() => null);
-        Object.assign(group, { version: meta?.version ?? null });
+        group.version = truncated ? null : await replacementVersion(root, group.file, group.lines);
       }));
     }
   }
   return {
-    matches,
+    matches: matches.map(group => ({ ...group, lines: group.lines.map(previewLine) })),
     files: groups.size, total, truncated,
   };
 }

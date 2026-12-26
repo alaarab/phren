@@ -5,6 +5,7 @@ import { servedPane } from "./opencode-panes.js";
 import { switchOpencodeModel } from "./opencode-service.js";
 import { terminalProvider } from "./terminal.js";
 import { ModelCatalog, type AgentModel } from "./models.js";
+import { paneAccount, paneAccountKey } from "./pane-accounts.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
 import { sideQuestionText } from "./side-questions.js";
 import { stripTerminal } from "../terminal-text.js";
@@ -219,7 +220,9 @@ export class ModelSwitcher {
       terminal = (await validate(true)).terminal_id;
       if (target.source === "opencode") throw new BridgeError(422, "OpenCode uses an interactive /models picker. Open terminal to switch models; remote selection cannot yet be verified.");
       if (!["codex", "claude"].includes(target.source)) throw new BridgeError(422, "Model switching is not supported for this harness. Open terminal to choose a model.");
-      const models = await this.catalog.list(target.source);
+      const account = target.source === "claude"
+        ? paneAccount(paneAccountKey(target.server, target.pane), String(terminal ?? ""))?.id : undefined;
+      const models = await this.catalog.list(target.source, account);
       const model = models.find(model => model.id === id) ?? (target.source === "claude"
         ? models.find(model => id === "default" ? model.isDefault : ["opus", "sonnet", "haiku", "fable"].includes(id) && model.id.startsWith(`claude-${id}-`) && !model.id.endsWith("[1m]")) : undefined);
       if (!model) throw new BridgeError(422, "That model is not in the computer's catalogue. Refresh the model list.");

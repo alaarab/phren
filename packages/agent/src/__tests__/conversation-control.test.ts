@@ -1,4 +1,4 @@
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import type { LlmMessage } from "../providers/types.js";
 import { createSession } from "../agent-loop.js";
 import { undoCommand, clearCommand } from "../commands/info.js";
-import type { CommandContext } from "../commands.js";
+import { handleCommand, type CommandContext } from "../commands.js";
 import { updatePlanTool, getPlan, clearPlan } from "../tools/update-plan.js";
 import { buildContextSnippet } from "../memory/context.js";
 import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "../checkpoint.js";
@@ -137,6 +137,30 @@ describe("AGENTS.md injection", () => {
 });
 
 describe("/fork persistence", () => {
+  it("refuses to fork between a tool call and its result", () => {
+    const session = createSession();
+    session.log.append("assistant/message", {
+      message: { role: "assistant", content: [{ type: "tool_use", id: "edit", name: "edit_file", input: {} }] },
+      turn: 0, stop_reason: "tool_use",
+    });
+    const forkSession = vi.fn(() => ({ ok: true, message: "Forked" }));
+    const ctx = { session, contextLimit: 200_000, undoStack: [], forkSession, turnRunning: true };
+    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    try {
+      expect(handleCommand("/fork", ctx)).toBe(true);
+      expect(forkSession).not.toHaveBeenCalled();
+      expect(stderr).toHaveBeenCalledWith(expect.stringMatching(/turn/i));
+      session.log.append("tool/results", {
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "edit", content: "done" }] }, turn: 0,
+      });
+      ctx.turnRunning = false;
+      handleCommand("/fork", ctx);
+      expect(forkSession).toHaveBeenCalledOnce();
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("seeds a child log with the parent's history and links the parent", () => {
     const phrenPath = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "phren-fork-")));
     try {

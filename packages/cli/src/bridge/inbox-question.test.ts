@@ -76,6 +76,33 @@ it("puts a waiting question's choices on its row, from the conversation alone, f
   expect((await compact())[0]).not.toHaveProperty("question");
 });
 
+it("dismisses only the current transcript question even when no idle tick separates two asks", async () => {
+  await write(ask("toolu_1"));
+  const [first] = await inbox.tick();
+  await inbox.close(first.id, first.updatedAt, "dismiss");
+  expect(await inbox.tick()).toEqual([]);
+  await write(ask("toolu_1"), answered("toolu_1"), ask("toolu_2"));
+  const [next] = await inbox.tick();
+  expect(next).toMatchObject({ state: "open", firstOpen: true, live: true });
+  expect(next.id).not.toBe(first.id);
+  expect(next).not.toHaveProperty("actionId");
+  const [row] = await compact();
+  expect(row).toMatchObject({ id: next.id, question: question("toolu_2") });
+  expect(row).not.toHaveProperty("action");
+});
+
+it("keeps a dismissed wait through an unreadable transcript tick", async () => {
+  await write(ask("toolu_1"));
+  const [first] = await inbox.tick();
+  await inbox.close(first.id, first.updatedAt, "dismiss");
+  vi.mocked(transcripts.targetTranscriptPath).mockRejectedValueOnce(new Error("Read failed"));
+  expect(await inbox.tick()).toEqual([]);
+  expect(await inbox.tick()).toEqual([]);
+  expect((await inbox.run({ includeResolved: true })).items).toMatchObject([{ id: first.id, live: true }]);
+  await write(ask("toolu_1"), answered("toolu_1"), ask("toolu_2"));
+  expect(await inbox.tick()).toMatchObject([{ firstOpen: true, state: "open" }]);
+});
+
 it("answers a question the Hook holds once, and never offers to allow it", async () => {
   const sent = hold("AskUserQuestion", input);
   const [row] = await compact();

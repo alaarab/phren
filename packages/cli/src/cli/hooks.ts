@@ -34,7 +34,7 @@ import { logger } from "../logger.js";
 import { isToolHookEnabled, runPrePromptHooks } from "../hooks.js";
 import { handleExtractMemories } from "./extract.js";
 import { appendAuditLog } from "../shared.js";
-import { updateRuntimeHealth } from "../shared/governance.js";
+import { recordPromptHealth } from "../shared/governance.js";
 import { getProactivityLevel, getProactivityLevelForFindings } from "../proactivity.js";
 import { FINDING_SENSITIVITY_CONFIG } from "./config-policy.js";
 import * as fs from "fs";
@@ -85,8 +85,7 @@ import { runPromptPipeline } from "../recall/pipeline.js";
 import { isMachinePrompt } from "../recall/prompt-source.js";
 import { recordRecallTrace, skippedTraceEntry, traceEntryFromResult } from "../recall/trace.js";
 import { readRecallSeen, recentlyInjected, writeRecallSeen } from "../recall/repeat.js";
-import { buildHookOutput, compactRowId, COMPACT_INDEX_ROWS } from "./hooks-output.js";
-import { clankerEnabled } from "../clanker.js";
+import { renderHookOutput, compactRowId } from "./hooks-output.js";
 import { getGitContextAsync } from "./session-git.js";
 import { trackSessionMetrics } from "./session-metrics.js";
 import { approximateTokens, SNIPPET_OVERHEAD_TOKENS } from "../shared/retrieval.js";
@@ -163,7 +162,7 @@ export async function handleHookPrompt() {
     process.exit(0);
   }
 
-  updateRuntimeHealth(getPhrenPath(), { lastPromptAt: new Date().toISOString() });
+  recordPromptHealth(getPhrenPath());
 
   const detectedProject = cwd ? detectProject(getPhrenPath(), cwd, profile) : null;
   if (detectedProject) debugLog(`Detected project: ${detectedProject}`);
@@ -267,6 +266,7 @@ export async function handleHookPrompt() {
     // Once per session per project: the "What phren knows" paragraph from
     // summary.md, so the agent gets the shape of a project's archive before
     // individual bullets. Written by `phren maintain summarize`; absent until then.
+    let pendingKnowsMarker: string | undefined;
     if (detectedProject && sessionId) {
       const knowsMarker = sessionMarker(getPhrenPath(), `knows-${sessionId}-${detectedProject}`);
       if (!fs.existsSync(knowsMarker)) {
@@ -275,16 +275,14 @@ export async function handleHookPrompt() {
           const text = knows.text.length > 520 ? `${knows.text.slice(0, 519)}…` : knows.text;
           selected = [{ doc: { project: detectedProject, filename: "summary.md", type: "summary", content: knows.text, path: knows.path }, snippet: text, key: `knows:${detectedProject}` }, ...selected.filter((s) => s.key !== `knows:${detectedProject}`)];
           usedTokens += approximateTokens(text) + SNIPPET_OVERHEAD_TOKENS;
-          try { fs.writeFileSync(knowsMarker, ""); } catch (err: unknown) { debugLog(`knows marker: ${errorMessage(err)}`); }
+          pendingKnowsMarker = knowsMarker;
         }
       }
     }
 
     // Injection budget: cap total injected tokens across all content
     const maxInjectTokens = clampInt(process.env.PHREN_MAX_INJECT_TOKENS, 2000, 200, 20000);
-    let budgetSelected = selected;
-    let budgetUsedTokens = usedTokens;
-    if (budgetUsedTokens > maxInjectTokens) {
+    if (usedTokens > maxInjectTokens) {
       const priorityOrder = (s: SelectedSnippet): number => {
         if (s.doc.type === "findings") return 0;
         if (s.doc.type === "canonical") return 1;
@@ -292,7 +290,7 @@ export async function handleHookPrompt() {
         if (s.doc.type === "reference") return 4;
         return 3;
       };
-      const sorted = [...budgetSelected].sort((a, b) => priorityOrder(a) - priorityOrder(b));
+      const sorted = [...selected].sort((a, b) => priorityOrder(a) - priorityOrder(b));
       const kept: SelectedSnippet[] = [];
       let runningTokens = 36;
       for (const s of sorted) {
@@ -302,16 +300,22 @@ export async function handleHookPrompt() {
           runningTokens += est;
         }
       }
-      budgetSelected = kept;
-      budgetUsedTokens = runningTokens;
+      usedTokens = runningTokens;
       debugLog(`injection-budget: trimmed ${selected.length} -> ${kept.length} snippets to fit ${maxInjectTokens} token budget`);
+      selected = kept;
+    }
+
+    const { parts, selected: budgetSelected, usedTokens: budgetUsedTokens, clanker } = renderHookOutput(
+      selected, usedTokens, intent, gitCtx, detectedProject, stage, result.tokenBudget, getPhrenPath(), sessionId, keywords,
+    );
+    if (pendingKnowsMarker && budgetSelected.some(row => row.key === `knows:${detectedProject}`)) {
+      try { fs.writeFileSync(pendingKnowsMarker, ""); } catch (err: unknown) { debugLog(`knows marker: ${errorMessage(err)}`); }
     }
 
     // Clanker mode prints an id per index row; the trace keeps it so opens can be matched to injections.
-    const clanker = clankerEnabled(getPhrenPath());
-    recordRecallTrace(getPhrenPath(), traceEntryFromResult(getPhrenPath(), prompt, result,
-      budgetSelected.map((s, i) => ({ project: s.doc.project, filename: s.doc.filename, type: s.doc.type, path: s.doc.path, key: s.key,
-        ...(clanker && i < COMPACT_INDEX_ROWS ? { id: compactRowId(s, getPhrenPath()) } : {}) })),
+    recordRecallTrace(getPhrenPath(), traceEntryFromResult(getPhrenPath(), prompt, { ...result, usedTokens: budgetUsedTokens },
+      budgetSelected.map((s) => ({ project: s.doc.project, filename: s.doc.filename, type: s.doc.type, path: s.doc.path, key: s.key,
+        ...(clanker ? { id: compactRowId(s, getPhrenPath()) } : {}) })),
       { session: sessionId, indexMs }));
 
     // Live activity: what a prompt pulled in is a recall as much as a search
@@ -342,8 +346,6 @@ export async function handleHookPrompt() {
     } catch (err: unknown) {
       debugLog(`hook-prompt lookup-events: ${errorMessage(err)}`);
     }
-
-    const parts = buildHookOutput(budgetSelected, budgetUsedTokens, intent, gitCtx, detectedProject, stage, result.tokenBudget, getPhrenPath(), sessionId, keywords);
 
     // Inject finding sensitivity agent instruction
     try {

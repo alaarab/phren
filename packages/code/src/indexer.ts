@@ -89,6 +89,7 @@ function runGit(repoRoot: string, args: string[], encoding: "utf8" | "buffer" = 
   return execFileSync("git", ["-C", repoRoot, ...args], {
     env: nonInteractiveGitEnv(),
     encoding,
+    timeout: 10_000,
     maxBuffer: 256 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
   }) as string | Buffer;
@@ -96,9 +97,14 @@ function runGit(repoRoot: string, args: string[], encoding: "utf8" | "buffer" = 
 
 export const isGitRepository = projectConfig.isGitRepository ?? ((dir: string) => fs.existsSync(path.join(dir, ".git")));
 
-export function gitSourceFiles(repoRoot: string): string[] {
-  const output = runGit(repoRoot, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], "buffer") as Buffer;
-  return output.toString("utf8").split("\0").filter(Boolean);
+export function gitSourceFiles(repoRoot: string, untracked?: Set<string>): string[] {
+  const output = runGit(repoRoot, ["ls-files", "-t", "-z", "--cached", "--others", "--exclude-standard"], "buffer") as Buffer;
+  // -t prefixes each path with a status and a space. '?' has no history to look up.
+  return output.toString("utf8").split("\0").filter(Boolean).map(entry => {
+    const file = entry.slice(2);
+    if (entry.startsWith("? ")) untracked?.add(file);
+    return file;
+  });
 }
 
 function hasBinaryByte(buffer: Buffer): boolean {
@@ -231,8 +237,7 @@ export function defaultProjectForCwd(cwd: string = process.cwd()): string {
   return projectSlugFromPath(cwd) || "project";
 }
 
-function blameForFile(repoRoot: string, file: string, symbols: SymbolInput[], cached?: BlameInfo): BlameInput[] {
-  const info = cached ?? collectFileLastCommit(repoRoot, file);
+function blameForFile(symbols: SymbolInput[], info?: BlameInfo): BlameInput[] {
   if (!info) return [];
   return symbols.map(symbol => ({ line: symbol.line, authorHash: info.authorHash, at: info.at }));
 }
@@ -272,11 +277,12 @@ async function indexProjectLocked(store: string, project: string, options: Index
       existing = new Map();
     }
 
-    const tracked = gitSourceFiles(repoRoot).filter(shouldIndex);
+    const untracked = new Set<string>();
+    const files = gitSourceFiles(repoRoot, untracked).filter(shouldIndex);
     const currentPaths = new Set<string>();
     const pending: Array<{ file: string; hash: string; language: string; mtime: number; source: string }> = [];
 
-    for (const file of tracked) {
+    for (const file of files) {
       const full = path.join(repoRoot, file);
       let stat: fs.Stats;
       try {
@@ -303,7 +309,7 @@ async function indexProjectLocked(store: string, project: string, options: Index
     }
 
     const vanished = [...existing.keys()].filter(file => !currentPaths.has(file));
-    const changed = pending.map(entry => entry.file);
+    const changed = pending.map(entry => entry.file).filter(file => !untracked.has(file));
     const blame = new Map<string, BlameInfo>();
     if (changed.length > 0 && changed.length <= 24) {
       for (const file of changed) {
@@ -336,7 +342,7 @@ async function indexProjectLocked(store: string, project: string, options: Index
           parent: symbol.parent,
           exported: symbol.exported,
         }));
-        replaceFileSymbols(db, entry.file, symbols, blameForFile(repoRoot, entry.file, symbols, blame.get(entry.file)), entry.source);
+        replaceFileSymbols(db, entry.file, symbols, blameForFile(symbols, blame.get(entry.file)), entry.source);
         replaceReferenceNames(db, entry.file, result.references);
         upsertFileRow(db, { path: entry.file, hash: entry.hash, language: entry.language, mtime: entry.mtime });
         parsedCount += 1;

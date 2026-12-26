@@ -109,7 +109,9 @@ export interface RegistryReadResult {
 
 export function readStoreRegistryDetailed(phrenPath: string, options: { migrateAttachments?: boolean; strictSubscriptions?: boolean } = {}): RegistryReadResult {
   const synced = readSyncedRegistry(phrenPath, options.strictSubscriptions);
-  const attached = readAttachedStores(phrenPath, synced.registry, options.migrateAttachments !== false, options.strictSubscriptions);
+  // An attachment file marks migration complete. Keep partial reads in memory so a repaired file is retried.
+  const migrate = options.migrateAttachments !== false && !synced.lossy;
+  const attached = readAttachedStores(phrenPath, synced.registry, migrate, options.strictSubscriptions);
   const problems = [...synced.problems, ...attached.problems];
   const lossy = synced.lossy || attached.lossy;
   if (!synced.registry && attached.stores.length === 0) return { registry: null, problems, lossy };

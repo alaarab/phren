@@ -2,7 +2,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import * as scheduleFormat from "./schedule-format.js";
+import { HandOffQueue } from "./hand-off-queue.js";
 import {
   Scheduler,
   STARTUP_BLOCK_WINDOW_MS,
@@ -32,8 +34,8 @@ import {
   type StartupWatchEnv,
 } from "./schedules.js";
 import type { SchedulePush } from "./push.js";
-import { continueSession, headlessEnv, type ContinueEnv, type ScheduleDeliver } from "./schedule-launch.js";
-import type { Json, Target } from "./protocol.js";
+import { continueSession, createScheduleLauncher, headlessEnv, type ContinueEnv, type ScheduleDeliver } from "./schedule-launch.js";
+import { BridgeError, type Json, type Target } from "./protocol.js";
 
 const originalTimezone = process.env.TZ;
 const temporary: string[] = [];
@@ -90,6 +92,70 @@ async function waitForBlockNotified(scheduler: Scheduler): Promise<void> {
   throw new Error("The blocked-at-startup push result was not recorded.");
 }
 
+it("keeps a launched worker reserved and follows it after the running write fails once", async () => {
+  const item = schedule({ notify: ["failure"] }), fixture = await storeFixture(item);
+  let finish!: (result: ScheduleRunOutcome) => void;
+  const completion = new Promise<ScheduleRunOutcome>(resolve => { finish = resolve; });
+  const launch = vi.fn(async () => ({ launch: { mode: "headless" as const, jobDir: fixture.project }, completion }));
+  const scheduler = new Scheduler({ store: fixture.store, runsFile: fixture.runs, computer: "desk", now: () => new Date(), launch });
+  const persist = scheduleFormat.writeScheduleRuns;
+  const write = vi.spyOn(scheduleFormat, "writeScheduleRuns")
+    .mockImplementationOnce(persist)
+    .mockRejectedValueOnce(Object.assign(new Error("history unavailable"), { code: "EIO" }));
+  try {
+    const [run] = await scheduler.launchNow("demo", item.id);
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(run.status).toBe("running");
+    expect((await scheduler.history())[0]).toMatchObject({ status: "running", launch: { jobDir: fixture.project } });
+    await expect(scheduler.launchNow("demo", item.id)).rejects.toMatchObject({ status: 409 });
+    expect(launch).toHaveBeenCalledOnce();
+  } finally {
+    write.mockRestore();
+    finish({ status: "finished" });
+  }
+  expect(await waitForStatus(scheduler, "finished")).toMatchObject({ launch: { jobDir: fixture.project } });
+});
+
+it.each(["skipped", "finished"] as const)("retries a failed %s history write without relaunching", async status => {
+  const item = schedule({ notify: [] }), fixture = await storeFixture(item);
+  const launch = vi.fn(async () => ({ launch: { mode: "headless" as const }, ...(status === "skipped"
+    ? { skipped: "Busy" } : { completion: Promise.resolve({ status: "finished" as const }) }) }));
+  const scheduler = new Scheduler({ store: fixture.store, runsFile: fixture.runs, computer: "Desk", now: () => new Date(), launch });
+  const persist = scheduleFormat.writeScheduleRuns;
+  let failed = false;
+  const write = vi.spyOn(scheduleFormat, "writeScheduleRuns").mockImplementation(async (file, runs) => {
+    if (!failed && runs.at(-1)?.status === status) { failed = true; throw new Error("Disk busy"); }
+    return persist(file, runs);
+  });
+  try {
+    await scheduler.launchNow("demo", item.id);
+    await waitForStatus(scheduler, status);
+    expect(failed).toBe(true);
+    expect(launch).toHaveBeenCalledOnce();
+    expect((await scheduler.statuses()).schedules[0].running).toBe(false);
+  } finally { write.mockRestore(); }
+});
+
+it("reconciles an exhausted terminal write on the next tick without starting another worker", async () => {
+  const item = schedule({ enabled: false, notify: [] }), fixture = await storeFixture(item);
+  const launch = vi.fn(async () => ({ launch: { mode: "headless" as const }, skipped: "Busy" }));
+  const scheduler = new Scheduler({ store: fixture.store, runsFile: fixture.runs, computer: "Desk", now: () => new Date(), launch });
+  const persist = scheduleFormat.writeScheduleRuns;
+  let failed = 0;
+  const write = vi.spyOn(scheduleFormat, "writeScheduleRuns").mockImplementation(async (file, runs) => {
+    if (runs.at(-1)?.status === "skipped") { failed++; throw new Error("Disk busy"); }
+    return persist(file, runs);
+  });
+  try {
+    await scheduler.launchNow("demo", item.id);
+    expect(failed).toBe(3);
+    expect((await scheduler.history())[0].status).toBe("launched");
+  } finally { write.mockRestore(); }
+  await scheduler.tick();
+  expect((await scheduler.history())[0]).toMatchObject({ status: "skipped", reason: "Busy" });
+  expect(launch).toHaveBeenCalledOnce();
+});
+
 const promptLines = [
   "\x1b[?25lAllow external CLAUDE.md file imports?",
   "This project's CLAUDE.md imports files outside the current working directory.",
@@ -138,6 +204,26 @@ async function driveWatch(options: {
 }
 
 describe("scheduled prompt timing", () => {
+  it("finds the next leap Sunday beyond eight years and rejects impossible month days", () => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "cron", cron: "0 9 29 2 */7", createdAt: "2032-02-29T09:00:00.000Z" });
+    expect(nextRun(item)?.toISOString()).toBe("2060-02-29T09:00:00.000Z");
+    expect(nextRun({ ...item, cron: "0 9 30 2 *" })).toBeNull();
+    expect(nextRun({ ...item, cron: "0 9 30 2 1" })?.toISOString()).toBe("2033-02-07T09:00:00.000Z");
+  });
+
+  it.each([
+    ["0 9 */2 * *", "2026-01-03"],
+    ["0 9 * * */2", "2026-01-03"],
+    ["0 9 */2 * 5", "2026-01-09"],
+    ["0 9 2 * */2", "2026-04-02"],
+    ["0 9 3 * 5", "2026-01-02"],
+  ])("matches cron day fields in %s", (cron, date) => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "cron", cron, createdAt: "2026-01-01T09:00:00.000Z" });
+    expect(nextRun(item)?.toISOString()).toBe(`${date}T09:00:00.000Z`);
+  });
+
   it("computes all five schedule forms in the computer's local timezone across DST", () => {
     process.env.TZ = "America/Los_Angeles";
     expect(nextRun(schedule({ every: "interval", at: undefined, interval: "6h" }))?.toISOString()).toBe("2026-03-07T22:00:00.000Z");
@@ -391,6 +477,102 @@ describe("blocked-at-startup watch loop", () => {
 });
 
 describe("Scheduler", () => {
+  it("reads the documented JSONL example as one real run and its one-time occurrence", async () => {
+    const doc = await readFile(new URL("../../../../docs/schedules.md", import.meta.url), "utf8");
+    const example = doc.replaceAll("\r\n", "\n").match(/```jsonl\n([^`]*"consumed"[^`]*)```/)?.[1];
+    expect(example).toBeDefined();
+    const fixture = await storeFixture(schedule());
+    await writeFile(fixture.runs, example!);
+    const runs = await readScheduleRuns(fixture.runs);
+    expect(runs).toHaveLength(1);
+    await writeScheduleRuns(fixture.runs, runs);
+    expect(await readFile(fixture.runs, "utf8")).toBe(example);
+  });
+
+  it("remembers Monday's firing after 2001 unrelated minute runs and a restart", async () => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "weekly", days: ["mon"], notify: [] });
+    const fixture = await storeFixture(item);
+    let now = new Date("2026-03-09T07:30:00Z"), launches = 0;
+    const restart = () => new Scheduler({ now: () => now, store: fixture.store, runsFile: fixture.runs, computer: "Desk",
+      launch: async () => { launches++; return { launch: { mode: "headless" }, completion: Promise.resolve({ status: "finished" as const }) }; } });
+    const first = restart();
+    await first.tick();
+    const weekly = await waitForStatus(first, "finished");
+    const minutes = Array.from({ length: 2001 }, (_, i): ScheduleRun => ({
+      id: `minute-${i}`, scheduleId: item.id, project: "other", status: "finished", launch: { mode: "headless" },
+      startedAt: new Date(now.getTime() + (i + 1) * 60_000).toISOString(),
+    }));
+    await writeScheduleRuns(fixture.runs, [weekly, ...minutes]);
+    now = new Date(minutes.at(-1)!.startedAt);
+    const resumed = restart();
+    expect(await resumed.history({ project: "demo" })).toEqual([weekly]);
+    const rows = (await readFile(fixture.runs, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(rows).toHaveLength(2001);
+    expect(rows.every(row => row.id && row.launch && row.status)).toBe(true);
+    expect(rows[0]).toEqual(weekly);
+    await resumed.tick();
+    expect(launches).toBe(1);
+    expect((await resumed.statuses()).schedules[0].nextRun).toBe("2026-03-16T07:30:00.000Z");
+    now = new Date("2026-03-16T07:30:00Z");
+    await resumed.tick();
+    expect(launches).toBe(2);
+    await waitForStatus(resumed, "finished");
+  });
+
+  it("pins an early legacy run to the first observed time before any later edit", async () => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "once", once: "2026-09-20T09:00:00", updatedAt: "2026-09-20T08:30:00Z" });
+    const fixture = await storeFixture(item);
+    const legacy = { id: "old", scheduleId: item.id, project: "demo", status: "finished",
+      startedAt: "2026-09-20T08:00:00Z", launch: { mode: "headless" } };
+    await writeFile(fixture.runs, JSON.stringify(legacy) + "\n");
+    let launches = 0;
+    const restart = () => new Scheduler({ now: () => new Date("2026-09-20T09:00:00Z"), store: fixture.store, runsFile: fixture.runs,
+      computer: "Desk", launch: async () => { launches++; return { launch: { mode: "headless" } }; } });
+    expect((await restart().statuses()).schedules[0].nextRun).toBeNull();
+    const rows = (await readFile(fixture.runs, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    expect(rows).toEqual([legacy, { consumed: `demo/${item.id}`, startedAt: legacy.startedAt, once: item.once }]);
+    await restart().tick();
+    expect(launches).toBe(0);
+    // An older Hook rewrites only the lines it recognizes as runs.
+    await writeFile(fixture.runs, JSON.stringify(legacy) + "\n");
+    const later = "2026-09-21T10:00:00";
+    await writeScheduleDocument(fixture.project, [{ ...item, once: later }]);
+    expect((await restart().statuses()).schedules[0].nextRun).toBe(`${later}.000Z`);
+  });
+
+  it.each(["early", "late"])("consumes only the scheduled time of a one-time run when it runs %s", async timing => {
+    process.env.TZ = "UTC";
+    const item = schedule({ every: "once", once: "2026-09-20T09:00:00", notify: [] });
+    const fixture = await storeFixture(item);
+    let now = new Date(timing === "early" ? "2026-09-20T08:00:00Z" : "2026-09-20T10:00:00Z");
+    const fired: string[] = [];
+    const scheduler = new Scheduler({ now: () => now, store: fixture.store, runsFile: fixture.runs, computer: "Desk",
+      launch: async ({ schedule }) => {
+        fired.push(schedule.once!);
+        return { launch: { mode: "headless" }, completion: Promise.resolve({ status: "finished" as const }) };
+      } });
+    if (timing === "early") await scheduler.launchNow("demo", item.id);
+    else await scheduler.tick();
+    await waitForStatus(scheduler, "finished");
+    now = new Date("2026-09-20T10:01:00Z");
+    const enabled = { ...item, enabled: true, updatedAt: now.toISOString() };
+    await writeScheduleDocument(fixture.project, [enabled]);
+    await scheduler.tick();
+    expect(fired).toEqual([item.once]);
+    const later = "2026-09-21T09:00:00";
+    now = new Date("2026-09-20T10:02:00Z");
+    await writeScheduleDocument(fixture.project, [{ ...enabled, once: later, updatedAt: now.toISOString() }]);
+    await scheduler.tick();
+    expect(fired).toHaveLength(1);
+    expect((await scheduler.statuses()).schedules[0].nextRun).toBe(`${later}.000Z`);
+    now = new Date(`${later}Z`);
+    await scheduler.tick();
+    expect(fired).toEqual([item.once, later]);
+    await waitForStatus(scheduler, "finished");
+  });
+
   it("does not launch a schedule with a running record", async () => {
     const fixture = await storeFixture(schedule({ every: "interval", at: undefined, interval: "30m", createdAt: "2026-09-20T08:00:00.000Z" }));
     const running: ScheduleRun = { id: "run-one", scheduleId: "7f3a2c1d", project: "demo", startedAt: "2026-09-20T08:30:00.000Z",
@@ -1024,6 +1206,7 @@ describe("a schedule that continues its session", () => {
       launch: async context => {
         const continued = context.reuse && await continueSession(context, context.reuse, deliver, controller.signal, {
           screen: async () => "", keys: async () => {}, close: async (_server, pane) => { closed.push(String(pane.pane_id)); },
+          identity: async (_server, pane) => (pane.agent_session as { value?: string } | undefined)?.value,
           panes: view, transcriptStamp: async () => ({ size: transcript, mtimeMs: 1 }),
           watch: (server, target, signal, startup) => watchHerdrRun(server, target, signal, startup, {
             pause: async () => {}, panes: view, transcriptStamp: async () => ({ size: transcript, mtimeMs: 1 }), finalTurn: async () => undefined }), ...extra.env });
@@ -1034,6 +1217,132 @@ describe("a schedule that continues its session", () => {
     await scheduler.tick();
     return { scheduler, deliveries, fresh, closed, looks: () => look };
   }
+
+  async function queuedFixture() {
+    const item = schedule({ session: "reuse", notify: [] }), fixture = await storeFixture(item);
+    const target: Target = { server: "default", workspace: "w1", tab: "w1:t1", pane: "w1:p1", source: "codex", session };
+    const context = { schedule: item, project: "demo", cwd: fixture.project, projectDir: fixture.project, runId: "test1234" };
+    const root = path.join(fixture.store, "queue"), idle = { ...pane("idle"), terminal_id: "term" };
+    let ready = false;
+    const send = vi.fn(async () => ({ delivered: true }));
+    const makeQueue = () => new HandOffQueue({ root, validate: async () => idle, ready: async () => ready, send });
+    const queue = makeQueue();
+    const deliver: ScheduleDeliver = (where, text, deliveryId) => queue.enqueue({ target: where, text, deliveryId });
+    const env = { handOffs: queue, panes: async () => [idle], transcriptStamp: async () => ({ size: 10, mtimeMs: 1 }) };
+    return { fixture, target, context, env, queue, deliver, send, makeQueue, ready: () => { ready = true; } };
+  }
+
+  it("withdraws a durable queue entry when enqueue fails after saving it", async () => {
+    const f = await queuedFixture();
+    const deliver: ScheduleDeliver = async (...args) => {
+      await f.deliver(...args);
+      throw new Error("Queue read failed");
+    };
+    await expect(continueSession(f.context, [earlier.launch], deliver, new AbortController().signal, f.env)).rejects.toThrow("Queue read failed");
+    f.ready();
+    await f.queue.tick();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it("does not count an earlier hand-off's turn as the queued schedule's turn", async () => {
+    const f = await queuedFixture();
+    await f.deliver(f.target, "Earlier prompt", "earlier-1234");
+    let tick = 0;
+    const result = await continueSession(f.context, [earlier.launch], f.deliver, new AbortController().signal, {
+      ...f.env, watch: (server, target, signal, startup) => watchHerdrRun(server, target, signal, startup, {
+        now: () => startup.startedAt + tick * 40_000, pause: async () => {
+          if (++tick > 5) throw new Error("Watcher timed out.");
+          if (tick === 1) { f.ready(); await f.queue.tick(); }
+        },
+        panes: async () => [pane(tick === 1 ? "working" : "idle")],
+        transcriptStamp: async () => ({ size: 100, mtimeMs: 2 }), finalTurn: async () => undefined,
+      }),
+    });
+    expect(await result?.completion).toMatchObject({ status: "failed", reason: expect.stringContaining("never took") });
+    await f.queue.tick();
+    expect(f.send).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts only the turn after the schedule's queued delivery is confirmed", async () => {
+    const f = await queuedFixture();
+    let tick = 0;
+    const result = await continueSession(f.context, [earlier.launch], f.deliver, new AbortController().signal, {
+      ...f.env, watch: (server, target, signal, startup) => watchHerdrRun(server, target, signal, startup, {
+        now: () => startup.startedAt + tick * 1000, pause: async () => {
+          if (++tick > 5) throw new Error("Watcher timed out.");
+          if (tick === 3) { f.ready(); await f.queue.tick(); }
+        },
+        panes: async () => [pane(tick % 2 ? "working" : "idle")],
+        transcriptStamp: async () => ({ size: tick * 100, mtimeMs: tick }),
+        finalTurn: async () => undefined,
+      }),
+    });
+    expect(await result?.completion).toMatchObject({ status: "finished" });
+    expect(tick).toBe(4);
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+
+  it("withdraws an unaddressed reservation when the launcher resumes it directly", async () => {
+    const f = await queuedFixture();
+    await f.deliver(f.target, "Queued", "schedule-test1234");
+    const queue = f.makeQueue();
+    const launch = createScheduleLauncher(async () => { throw new Error("Unexpected launch"); }, f.fixture.store, f.deliver, queue);
+    try {
+      expect(await launch.resume!({ ...earlier, id: f.context.runId, status: "launched", launch: { mode: "headless" } },
+        f.context.schedule)).toMatchObject({ status: "failed" });
+      f.ready();
+      await queue.tick();
+      expect(f.send).not.toHaveBeenCalled();
+    } finally { launch.close?.(); }
+  });
+
+  it.each(["launched", "running", "removed"] as const)("withdraws reuse after restart (%s)", async state => {
+    const f = await queuedFixture();
+    await f.deliver(f.target, "Queued", "schedule-test1234");
+    await writeScheduleRuns(f.fixture.runs, [{ ...earlier, id: f.context.runId, finishedAt: undefined,
+      status: state === "running" ? "running" : "launched", scheduleId: state === "removed" ? "gone" : earlier.scheduleId,
+      launch: state === "running" ? { ...earlier.launch, reused: true } : { mode: "headless" } }]);
+    const queue = f.makeQueue();
+    const launch = createScheduleLauncher(async () => { throw new Error("Unexpected launch"); }, f.fixture.store, f.deliver, queue);
+    const scheduler = new Scheduler({ store: f.fixture.store, runsFile: f.fixture.runs, computer: "desk", now: () => new Date(), launch });
+    try {
+      await scheduler.recoverOpenRuns();
+      await waitForStatus(scheduler, "failed");
+      f.ready();
+      await queue.tick();
+      expect(f.send).not.toHaveBeenCalled();
+    } finally { scheduler.close(); }
+  });
+
+  it("withdraws an expired reuse prompt before a later queue sweep can send it", async () => {
+    const item = schedule({ session: "reuse" }), fixture = await storeFixture(item);
+    let now = Date.now(), ready = false, delivered = 0;
+    const idle = { ...pane("idle"), terminal_id: "terminal" };
+    const queue = new HandOffQueue({ root: path.join(fixture.store, "queue"), now: () => now, validate: async () => idle,
+      send: async (_target, _text, _id, typing) => {
+        await typing();
+        if (!ready) throw new BridgeError(409, "Not ready", { herdrCode: "agent_not_ready" });
+        delivered++;
+        return { delivered: true };
+      } });
+    const panes = async () => [idle], transcriptStamp = async () => ({ size: 10, mtimeMs: 1 });
+    const result = await continueSession({ schedule: item, project: "demo", cwd: fixture.project, projectDir: fixture.project, runId: "test1234" },
+      [earlier.launch], (target, text, deliveryId) => queue.enqueue({ target, text, deliveryId }), new AbortController().signal, {
+        panes, transcriptStamp, handOffs: queue,
+        watch: (server, target, signal, startup) => watchHerdrRun(server, target, signal, startup, {
+          panes, transcriptStamp, now: () => now, pause: async () => {
+            now += 65_000;
+            if (now > startup.startedAt + 200_000) throw new Error("Watcher timed out.");
+            await queue.tick();
+          },
+        }),
+      });
+    expect(await result?.completion).toMatchObject({ status: "failed", reason: expect.stringContaining("never took") });
+    ready = true;
+    now += 3600_000;
+    await queue.tick();
+    expect(delivered).toBe(0);
+  });
 
   it("types the next firing into the live idle session and follows that turn to its end", async () => {
     // Herdr still shows the old turn's idle right after the send, then the new turn working, then idle again.
@@ -1069,16 +1378,54 @@ describe("a schedule that continues its session", () => {
   });
 
   const open = { watch: (() => new Promise<never>(() => {})) as ContinueEnv["watch"] };
-  const at = (id: number, status: string, agent = "codex") => ({ workspace_id: "w1", tab_id: "w1:t1", pane_id: `w1:p${id}`, agent, agent_status: status });
+  const conversation = (id: number) => `${id}`.repeat(8) + "-1111-4111-8111-111111111111";
+  const at = (id: number, status: string, agent = "codex") => ({ workspace_id: "w1", tab_id: "w1:t1", pane_id: `w1:p${id}`,
+    terminal_id: `term-${id}`, agent, agent_status: status, agent_session: { kind: "id", agent, value: conversation(id) } });
   const ranIn = (id: number, day: number): ScheduleRun => ({ ...earlier, id: `run-${id}`, batchId: `b${id}`, startedAt: `2026-09-${day}T08:00:00.000Z`,
-    launch: { ...earlier.launch, paneId: `w1:p${id}`, sessionId: `${id}`.repeat(8) + "-1111-4111-8111-111111111111" } });
+    launch: { ...earlier.launch, paneId: `w1:p${id}`, terminalId: `term-${id}`, sessionId: conversation(id) } });
+
+  it.each(["replaced conversation", "replaced terminal", "working", "missing identity", "legacy record"])("keeps an older pane after delivery with %s", async change => {
+    const older = at(1, "idle"), newest = at(2, "idle");
+    const first = ranIn(1, 19);
+    if (change === "legacy record") delete first.launch.terminalId;
+    const current = { ...older };
+    if (change === "replaced conversation") current.agent_session = at(3, "idle").agent_session;
+    if (change === "replaced terminal") current.terminal_id = "other";
+    if (change === "working") current.agent_status = "working";
+    const run = await fire([[older, newest], [current, newest]], undefined, {
+      earlier: [first, ranIn(2, 20)],
+      env: { watch: async () => ({ status: "finished" }), ...(change === "missing identity" ? { identity: async () => undefined } : {}) },
+    });
+    expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
+    expect(run.closed).toEqual([]);
+    expect((await waitForStatus(run.scheduler, "finished")).launch.terminalId).toBe("term-2");
+  });
 
   it("continues the newest live pane of the schedule and closes its older finished panes", async () => {
     // Three panes from three firings; the newest closed on its own, so the middle one is the newest live.
-    const run = await fire([[at(1, "done"), at(2, "idle")]], undefined, { earlier: [ranIn(1, 18), ranIn(2, 19), ranIn(3, 20)], env: open });
+    const older = ranIn(1, 18);
+    const run = await fire([[at(1, "done"), at(2, "idle")]], undefined, { earlier: [older, ranIn(2, 19), ranIn(3, 20)],
+      env: { ...open, identity: async () => older.launch.sessionId } });
     expect(run.fresh).toEqual([]);
     expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
     expect(run.closed).toEqual(["w1:p1"]);
+  });
+
+  it("keeps an older idle pane whose conversation changed during delivery", async () => {
+    const older = ranIn(1, 19);
+    const before = { ...at(1, "idle"), session: older.launch.sessionId };
+    const run = await fire([[before, at(2, "idle")], [{ ...before, session }, at(2, "working")]], undefined,
+      { earlier: [older, ranIn(2, 20)], env: { ...open, identity: async (_, pane) => String(pane.session) } });
+    expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
+    expect(run.closed).toEqual([]);
+  });
+
+  it("keeps an older pane whose run never recorded a conversation", async () => {
+    const older = ranIn(1, 19); delete older.launch.sessionId;
+    const run = await fire([[at(1, "idle"), at(2, "idle")]], undefined,
+      { earlier: [older, ranIn(2, 20)], env: { ...open, identity: async () => session } });
+    expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
+    expect(run.closed).toEqual([]);
   });
 
   it("keeps older panes that are still working when the newest takes the firing", async () => {
@@ -1102,6 +1449,17 @@ describe("a schedule that continues its session", () => {
     expect(run.fresh).toEqual([]);
     expect(run.deliveries).toHaveLength(1);
   });
+
+  it("keeps the newer pane with an unresolved dialog when an older one accepts", async () => {
+    const run = await fire([[at(1, "idle", "claude"), at(2, "idle", "claude"), at(3, "idle", "claude")]], undefined, {
+      earlier: [ranIn(1, 18), ranIn(2, 19), ranIn(3, 20)], harness: "claude",
+      env: { watch: async () => ({ status: "finished" }), screen: async (_server, pane) => pane === "w1:p3"
+        ? "Teach auto mode about your environment?\n❯ 1. Yes\n  2. No\nEsc to cancel" : "" },
+    });
+    expect(run.deliveries.map(item => item.target.pane)).toEqual(["w1:p2"]);
+    expect(run.closed).toEqual(["w1:p1"]);
+    await waitForStatus(run.scheduler, "finished");
+  }, 5000);
 
   it("starts a new session when the dialog will not dismiss and no other pane can take the firing", async () => {
     const run = await fire([[at(1, "idle", "claude")]], undefined, { earlier: [ranIn(1, 20)], harness: "claude", env: { ...open,

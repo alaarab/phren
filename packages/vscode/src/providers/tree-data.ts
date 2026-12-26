@@ -172,15 +172,7 @@ export class TreeDataSource {
         .map((finding) => ({
           kind: "finding" as const,
           projectName,
-          id: finding.id,
-          date: finding.date,
-          text: finding.text,
-          type: finding.type,
-          confidence: finding.confidence,
-          supersededBy: finding.supersededBy,
-          supersedes: finding.supersedes,
-          contradicts: finding.contradicts,
-          potentialDuplicates: finding.potentialDuplicates,
+          ...finding,
         }));
     } catch (error) {
       return [this.errorNode("Failed to load findings", error)];
@@ -438,15 +430,7 @@ export class TreeDataSource {
         return artifacts.findings.map((finding) => ({
           kind: "finding" as const,
           projectName: bucket.projectName,
-          id: finding.id,
-          date: finding.date,
-          text: finding.text,
-          type: finding.type,
-          confidence: finding.confidence,
-          supersededBy: finding.supersededBy,
-          supersedes: finding.supersedes,
-          contradicts: finding.contradicts,
-          potentialDuplicates: finding.potentialDuplicates,
+          ...finding,
         }));
     } catch (error) {
       return [this.errorNode("Failed to load session artifacts", error)];
@@ -908,6 +892,7 @@ export class TreeDataSource {
           : undefined;
         parsed.push({
           id,
+          stableId: asString(record?.stableId),
           date: asString(record?.date) ?? "unknown",
           text,
           type: asString(record?.type),
@@ -1106,6 +1091,7 @@ export class TreeDataSource {
         }
         findings.push({
           id,
+          stableId: asString(record?.stableId),
           date,
           text,
           supersededBy: asString(record?.supersededBy),

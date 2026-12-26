@@ -8,9 +8,10 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { runtimeDir } from "../phren-paths.js";
+import { lockOwnerAlive, reclaimFileLock } from "../governance/locks.js";
 import { gitOperationRecovery, inProgressGitOperation } from "./git-state.js";
 import { resolveStoreConflicts } from "./conflict-resolve.js";
-import { BACKUP_REF_PREFIX, stageStoreWrites, type RunStoreGit } from "./store-merge.js";
+import { BACKUP_REF_PREFIX, canCommitStoreIndex, isTeamStore, lockMergeFiles, stageStoreWrites, TEAM_STORE_PATHSPECS, type RunStoreGit } from "./store-merge.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 
 /** Git state untouched this long is abandoned: no Phren step holds a merge open for minutes. */
@@ -34,20 +35,15 @@ function ageMs(file: string, now: number): number | undefined {
   try { return now - fs.statSync(file).mtimeMs; } catch { return undefined; }
 }
 
-function pidAlive(pid: number): boolean {
-  if (!(pid > 0)) return false;
-  try { process.kill(pid, 0); return true; }
-  catch (error: unknown) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
-}
-
 /**
  * What a person or a session did to an open merge since Git stopped in it,
  * found by repeating the merge in memory: "resolving" when a conflicted file
  * was changed or staged (or that cannot be ruled out), "edited" when only
- * cleanly merged files have staged changes, "untouched" otherwise. Only the
+ * cleanly merged files have staged changes ("private" for staged changes
+ * outside team paths), "untouched" otherwise. Only the
  * last can be aborted without losing anyone's work.
  */
-function mergeWork(store: string): "untouched" | "edited" | "resolving" {
+function mergeWork(store: string, team?: boolean): "untouched" | "edited" | "resolving" | "private" {
   const run = (args: string[]) => spawnSync("git", args, {
     cwd: store, encoding: "utf8", env: nonInteractiveGitEnv(), timeout: 30_000, maxBuffer: 256 * 1024 * 1024,
   });
@@ -66,25 +62,46 @@ function mergeWork(store: string): "untouched" | "edited" | "resolving" {
     try { current = fs.readFileSync(path.join(store, file), "utf8"); } catch { /* deleted */ }
     if (merged.status === 0 ? current === undefined || plain(current) !== plain(merged.stdout) : current !== undefined) return "resolving";
   }
-  const staged = run(["diff", "--cached", "--name-only", "--no-renames", "-z", tree]);
+  const diff = ["diff", "--cached", "--name-only", "--no-renames", "-z", tree];
+  const staged = run(diff);
   if (staged.status !== 0) return "resolving";
-  return list(staged.stdout).some((file) => !unmerged.has(file)) ? "edited" : "untouched";
+  const edits = list(staged.stdout).filter((file) => !unmerged.has(file));
+  if (!edits.length) return "untouched";
+  // Git cannot limit a merge commit to selected paths. Check before resolving or restaging anything.
+  if (isTeamStore(store, team)) {
+    const shared = run([...diff, "--", ...TEAM_STORE_PATHSPECS]);
+    if (shared.status !== 0) return "resolving";
+    const allowed = new Set(list(shared.stdout));
+    if (edits.some(file => !allowed.has(file))) return "private";
+  }
+  return "edited";
 }
 
-/**
- * Finish an abandoned merge that `git merge --abort` refused (worktree files
- * written after the merge staged them). Resolve what conflict-resolve.ts can,
- * stage the worktree so no local edit is lost, and commit the merge. Returns
- * false when a conflict still needs a person or the commit fails, so the
- * caller can say the merge is stuck rather than silently claim success.
- */
-async function finishAbandonedMerge(store: string, git: RunStoreGit, team?: boolean): Promise<boolean> {
+/** Keep the worktree stable from the check for edits through abort or resolution. */
+async function recoverAbandonedMerge(store: string, git: RunStoreGit, hours: number, team?: boolean): Promise<string> {
+  const stuck = `a merge abandoned ${hours} hours ago could not be aborted or finished; resolve it by hand (git status in the store)`;
+  const refused = "Kept the open merge. Check the staged files in the store before retrying.";
   try {
-    if (resolveStoreConflicts(store).unresolved.length > 0) return false;
-    if (!(await stageStoreWrites(store, git, team)).ok) return false;
+    if (!await canCommitStoreIndex(store, git, team)) return refused;
+    const release = await lockMergeFiles(store, git);
+    if (!release) return "A store file is being written. Retry sync.";
+    try {
+      const work = mergeWork(store, team);
+      if (work === "private") return "Kept the merge open because it has staged edits outside team paths. Resolve it by hand.";
+      if (work === "resolving") return `kept a merge left open ${hours} hours ago: its conflicts are being resolved by hand (git status in the store)`;
+      const abort = gitOperationRecovery("merge").split(" ").slice(1);
+      if (work === "untouched" && (await git(store, abort)).ok) return `aborted a merge abandoned ${hours} hours ago`;
+      // A session may have changed a cleanly merged file, blocking abort.
+      // Finish the merge with that edit instead.
+      if (resolveStoreConflicts(store).unresolved.length > 0) return stuck;
+    } finally { release(); }
+    if (!(await stageStoreWrites(store, git, team)).ok) return stuck;
+    if (!await canCommitStoreIndex(store, git, team)) return refused;
     const commit = await git(store, ["-c", "commit.gpgsign=false", "commit", "--no-edit"]);
-    return commit.ok && inProgressGitOperation(store) !== "merge";
-  } catch { return false; }
+    return commit.ok && inProgressGitOperation(store) !== "merge"
+      ? `finished a merge abandoned ${hours} hours ago that could not be aborted, keeping local edits`
+      : stuck;
+  } catch { return stuck; }
 }
 
 /** Removes abandoned sync leftovers and says what it removed, one line each. */
@@ -107,23 +124,7 @@ export async function cleanupStore(store: string, git: RunStoreGit, options: Cle
     const ages = [ageMs(path.join(dir, "MERGE_HEAD"), now), ageMs(path.join(dir, "index"), now)].filter((age): age is number => age !== undefined);
     if (ages.length && Math.min(...ages) > STALE_GIT_STATE_MS) {
       const hours = Math.round(Math.min(...ages) / 3_600_000);
-      const abort = gitOperationRecovery(operation).split(" ").slice(1);
-      const work = mergeWork(store);
-      if (work === "resolving") {
-        done.push(`kept a merge left open ${hours} hours ago: its conflicts are being resolved by hand (git status in the store)`);
-      } else if (work === "untouched" && (await git(store, abort)).ok) done.push(`aborted a merge abandoned ${hours} hours ago`);
-      else {
-        // `git merge --abort` refuses with "Entry ... not uptodate" once a
-        // session has written to a file the merge staged, and would drop an
-        // edit that was staged too. Leaving the merge open makes every later
-        // sync abort, so finish it instead of aborting:
-        // resolve what conflict-resolve.ts can, keep the local edits, commit.
-        // Report the outcome either way so the stuck state is never silent.
-        const finished = await finishAbandonedMerge(store, git, options.team);
-        done.push(finished
-          ? `finished a merge abandoned ${hours} hours ago that could not be aborted, keeping local edits`
-          : `a merge abandoned ${hours} hours ago could not be aborted or finished; resolve it by hand (git status in the store)`);
-      }
+      done.push(await recoverAbandonedMerge(store, git, hours, options.team));
     }
   }
 
@@ -153,10 +154,10 @@ export async function cleanupStore(store: string, git: RunStoreGit, options: Cle
     const file = path.join(runtimeDir(store), name);
     const age = ageMs(file, now);
     if (age === undefined || age < STALE_INDEX_LOCK_MS) continue;
-    let pid = Number.NaN;
-    try { pid = Number.parseInt(fs.readFileSync(file, "utf8").split("\n")[0], 10); } catch { continue; }
-    if (pidAlive(pid)) continue;
-    fs.rmSync(file, { force: true });
+    let contents: string;
+    try { contents = fs.readFileSync(file, "utf8"); } catch { continue; }
+    if (lockOwnerAlive(contents)) continue;
+    try { if (!reclaimFileLock(file, contents, now - STALE_INDEX_LOCK_MS)) continue; } catch { continue; }
     done.push(`removed lock ${name} left by a process that has exited`);
   }
   return done;

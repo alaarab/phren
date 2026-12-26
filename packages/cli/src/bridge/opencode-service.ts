@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { execProbe } from "./probe-processes.js";
-import { appendFile, mkdir, readFile, stat, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import path from "node:path";
 import { promisify } from "node:util";
 import { homeDir } from "../home-paths.js";
@@ -57,21 +59,35 @@ export async function opencodeService(): Promise<OpencodeService | undefined> {
   } catch { return known = undefined; }
 }
 
-async function get(live: OpencodeService, route: string, timeoutMs = 2_000): Promise<Json | undefined> {
+async function get(live: OpencodeService, route: string, timeoutMs = 2_000, onFailure?: (status: number) => void): Promise<Json | undefined> {
   try {
     const response = await fetch(new URL(route, live.url), { headers: { Authorization: live.authorization }, signal: AbortSignal.timeout(timeoutMs) });
-    return response.ok ? object(await response.json()) : undefined;
+    if (!response.ok) { onFailure?.(response.status); return undefined; }
+    return object(await response.json());
   } catch { return undefined; }
 }
 
-/** The service's newest root sessions, in one folder or in all of them; one
- * listing serves every pane asking the same for two seconds. */
-const listings = new Map<string, { at: number; sessions: Promise<Json[]> }>();
-function rootSessions(directory = ""): Promise<Json[]> {
+/** Only a complete listing can establish that a title is unique. */
+const listings = new Map<string, { at: number; sessions: Promise<Json[] | undefined> }>();
+function rootSessions(directory: string): Promise<Json[] | undefined> {
   const cached = listings.get(directory);
   if (cached && Date.now() - cached.at < 2_000) return cached.sessions;
-  const sessions = opencodeService().then(async live => live
-    ? objects((await get(live, `/api/session?parentID=null&limit=100${directory ? `&directory=${encodeURIComponent(directory)}` : ""}`))?.data) : []);
+  const sessions = opencodeService().then(async live => {
+    if (!live) return undefined;
+    const route = `/api/session?parentID=null&limit=100&directory=${encodeURIComponent(directory)}`;
+    const roots: Json[] = [];
+    let cursor = "";
+    for (let page = 0; page < 10; page++) {
+      const body = await get(live, route + cursor);
+      if (!Array.isArray(body?.data)) return undefined;
+      roots.push(...objects(body.data));
+      const next = object(body.cursor).next;
+      if (!next) return roots;
+      if (typeof next !== "string") return undefined;
+      cursor = `&cursor=${encodeURIComponent(next)}`;
+    }
+    return undefined;
+  });
   listings.delete(directory); listings.set(directory, { at: Date.now(), sessions });
   while (listings.size > 32) listings.delete(listings.keys().next().value!);
   return sessions;
@@ -86,7 +102,12 @@ export function commandSession(command: string): string | undefined {
 }
 
 /** What each OpenCode 2 pane was last seen showing, by server and pane. */
-const bound = new Map<string, { session: string; directory: string; at: number; launched?: true }>();
+interface LaunchInstance { terminal?: string; pid?: number }
+const instance = (pane: Json): LaunchInstance => ({
+  terminal: typeof pane.terminal_id === "string" ? pane.terminal_id : undefined,
+  pid: typeof pane.agent_pid === "number" ? pane.agent_pid : undefined,
+});
+const bound = new Map<string, { session: string; directory: string; at: number; launch?: LaunchInstance }>();
 const BOUND_MS = 1_800_000;
 const boundKey = (server: string, pane: string) => `${server}\u0000${pane}`;
 
@@ -99,13 +120,16 @@ const boundKey = (server: string, pane: string) => `${server}\u0000${pane}`;
  * pane stays without a conversation. */
 export async function opencodeServiceSession(server: string, pane: Json, commands: () => Promise<string[]> = async () => []): Promise<string | undefined> {
   const key = boundKey(server, String(pane.pane_id)), previous = bound.get(key);
-  // A pane the Hook started on a conversation keeps it until its title names one.
-  const session = await shownSession(pane, commands).catch(() => undefined)
-    ?? (previous?.launched && !TITLE.test(paneTitle(pane)) ? previous.session : undefined);
   const cwd = pane.foreground_cwd ?? pane.cwd;
+  const current = instance(pane), launch = previous?.launch;
+  const sameLaunch = previous && launch && previous.directory === cwd && Date.now() - previous.at <= BOUND_MS
+    && (launch.terminal === undefined || current.terminal === undefined || current.terminal === launch.terminal)
+    && (launch.pid === undefined || current.pid === undefined || current.pid === launch.pid);
+  const session = await shownSession(pane, commands, sameLaunch ? previous.session : undefined).catch(() => undefined);
   if (session && typeof cwd === "string" && cwd) {
     bound.delete(key);
-    bound.set(key, { session, directory: cwd, at: Date.now(), ...(previous?.launched && previous.session === session ? { launched: true as const } : {}) });
+    bound.set(key, { session, directory: cwd, at: Date.now(), ...(sameLaunch && previous.session === session
+      ? { launch: { terminal: launch.terminal ?? current.terminal, pid: launch.pid ?? current.pid } } : {}) });
     while (bound.size > 128) bound.delete(bound.keys().next().value!);
   } else bound.delete(key);
   return session;
@@ -114,23 +138,38 @@ export async function opencodeServiceSession(server: string, pane: Json, command
 const TITLE = /^OC \| (.+)$/;
 const paneTitle = (pane: Json) => String(pane.terminal_title_stripped ?? pane.terminal_title ?? pane.title ?? "");
 
-async function shownSession(pane: Json, commands: () => Promise<string[]>): Promise<string | undefined> {
+/** A titled service conversation that could not be identified isn't a new pane. */
+export function unresolvedServiceTitle(pane: Json): boolean {
+  return !!known && TITLE.test(paneTitle(pane));
+}
+
+async function shownSession(pane: Json, commands: () => Promise<string[]>, launched?: string): Promise<string | undefined> {
   const shown = TITLE.exec(paneTitle(pane))?.[1];
-  const named = (sessions: Json[]) => shown ? sessions.filter(session => {
+  const named = (session: Json) => {
     const title = String(session.title ?? "");
     return (title.length > 40 ? `${title.slice(0, 37)}…` : title) === shown;
-  }) : [];
-  const valid = (sessions: Json[]) => sessions.filter(session => SESSION.test(String(session.id)));
+  };
   const cwd = pane.foreground_cwd ?? pane.cwd;
-  // The pane's own folder first: a busy service holds more conversations than one listing.
-  const here = typeof cwd === "string" && cwd ? named(valid(await rootSessions(cwd))) : [];
-  const sessions = here.length === 1 ? [] : valid(await rootSessions());
-  const found = here.length ? here : named(sessions);
-  if (found.length === 1) return String(found[0].id);
-  const started = (await commands().catch(() => [] as string[])).map(commandSession).find(Boolean);
-  if (!started) return undefined;
-  const known = found.length ? found : shown ? [] : [...(typeof cwd === "string" && cwd ? valid(await rootSessions(cwd)) : []), ...sessions];
-  return known.some(session => session.id === started) ? started : undefined;
+  if (typeof cwd !== "string" || !cwd) return undefined;
+  const here = (session: Json) => !session.parentID && object(session.location).directory === cwd && SESSION.test(String(session.id));
+  const launches = new Set((await commands().catch(() => [] as string[])).map(commandSession).filter(Boolean));
+  if (launches.size > 1) return undefined;
+  const [started] = launches;
+  if (started) {
+    // A new launch may share a cached title, or be beyond the listing limit.
+    // Check it directly. If the TUI has since switched, use a fresh listing.
+    const live = await opencodeService();
+    if (!live) return undefined;
+    const launch = object((await get(live, `/api/session/${started}`))?.data);
+    listings.delete(cwd);
+    if (launch.id !== started || !here(launch)) return undefined;
+    if (!shown || named(launch)) return started;
+  }
+  if (!shown && launched) return launched;
+  const listing = await rootSessions(cwd);
+  if (!listing || !shown) return undefined;
+  const found = listing.filter(session => here(session) && named(session));
+  return found.length === 1 ? String(found[0].id) : undefined;
 }
 
 /** The pane's entry in the shape a served 1.x pane has, when the Hook last
@@ -214,8 +253,8 @@ export async function createServiceSession(live: OpencodeService, directory: str
 
 /** Records that the pane the Hook just started shows `session`, before its
  * terminal title can say so. */
-export function bindServicePane(server: string, pane: string, session: string, directory: string): PaneServerEntry | undefined {
-  bound.set(boundKey(server, pane), { session, directory, at: Date.now(), launched: true });
+export function bindServicePane(server: string, pane: string, session: string, directory: string, started: Json = {}): PaneServerEntry | undefined {
+  bound.set(boundKey(server, pane), { session, directory, at: Date.now(), launch: instance(started) });
   return servicePane(server, pane);
 }
 
@@ -362,6 +401,9 @@ export function openServiceClient(entry: PaneServerEntry, fetchImpl: typeof fetc
       });
     },
     async replyPermission(id, reply, message) {
+      // AgentHooks can answer on a fresh client. Recheck ownership and recover
+      // the asking session (possibly a child) from this pane's pending list.
+      if (!askers.has(id)) await this.permissions();
       const from = asker(id);
       await json("POST", `/api/session/${from.session}/permission/${encodeURIComponent(id)}/reply`, { decision: reply, ...(message === undefined ? {} : { message }) });
       askers.delete(id);
@@ -376,6 +418,7 @@ export function openServiceClient(entry: PaneServerEntry, fetchImpl: typeof fetc
       });
     },
     async replyQuestion(id, answers) {
+      if (!askers.has(id)) await this.questions();
       const from = asker(id), answer: Json = {};
       (from.fields ?? []).forEach((field, index) => {
         // An option answers by its value; anything else is the owner's own text.
@@ -390,6 +433,7 @@ export function openServiceClient(entry: PaneServerEntry, fetchImpl: typeof fetc
       askers.delete(id);
     },
     async rejectQuestion(id) {
+      if (!askers.has(id)) await this.questions();
       const from = asker(id);
       await json("DELETE", `/api/session/${from.session}/form/${encodeURIComponent(id)}`);
       askers.delete(id);
@@ -476,7 +520,7 @@ const toolOutput = (state: Json): string => {
 function eventLines(messages: Json[]): string[] {
   const lines: string[] = [];
   const emit = (type: string, data: Json, created: unknown) => {
-    lines.push(JSON.stringify({ seq: lines.length, time: new Date(Number(created) || Date.now()).toISOString(), type, data }));
+    lines.push(JSON.stringify({ time: new Date(Number(created) || Date.now()).toISOString(), type, data }));
   };
   for (const message of messages) {
     const time = object(message.time);
@@ -504,10 +548,67 @@ function eventLines(messages: Json[]): string[] {
   return lines;
 }
 
-const sessions = new Map<string, { stamp: string; messages: Map<string, Json>; lines: string[] }>();
+const sessions = new Map<string, string>();
 const running = new Map<string, Promise<string | undefined>>();
-/** The rows one message gives, without their place in the log. */
-const rowsOf = (message: Json | undefined) => message ? JSON.stringify(eventLines([message])) : "[]";
+
+/** The service pages backwards. Stage just the projected events on disk so
+ * the final pass can number them forwards, even across a Hook restart. */
+function* eventChunks(db: DatabaseSync): Generator<Buffer> {
+  let seq = 0, chunk = "", created: SQLOutputValue = Number.MIN_SAFE_INTEGER, id: SQLOutputValue = "";
+  // In steps of complete reads: an open iterator does not survive the awaits
+  // between chunks, because its statement can be collected meanwhile.
+  for (;;) {
+    const rows: Record<string, SQLOutputValue>[] = db.prepare("SELECT id, created, events FROM messages WHERE events != '' AND (created, id) > (?, ?) ORDER BY created, id LIMIT 50").all(created, id);
+    if (!rows.length) break;
+    for (const row of rows) {
+      ({ created, id } = row);
+      for (const line of String(row.events).split("\n")) {
+        chunk += `{"seq":${seq++},${line.slice(1)}\n`;
+        if (chunk.length >= 64 * 1024) {
+          yield Buffer.from(chunk);
+          chunk = "";
+        }
+      }
+    }
+  }
+  if (chunk) yield Buffer.from(chunk);
+}
+
+/** Preserve the inode for an ordinary append. A revert or a newly fetched
+ * prefix needs a complete replacement, visible only after the last write. */
+async function publishEvents(db: DatabaseSync, file: string): Promise<void> {
+  const previous = await open(file, "r").catch(() => undefined);
+  if (previous) {
+    try {
+      const { size } = await previous.stat();
+      let offset = 0;
+      let append: Awaited<ReturnType<typeof open>> | undefined;
+      try {
+        for (const chunk of eventChunks(db)) {
+          const shared = Math.min(size - offset, chunk.length);
+          if (shared > 0) {
+            const old = Buffer.allocUnsafe(shared);
+            const { bytesRead } = await previous.read(old, 0, shared, offset);
+            if (bytesRead !== shared || !old.equals(chunk.subarray(0, shared))) break;
+            offset += shared;
+          }
+          if (shared < chunk.length) {
+            append ??= await open(file, "a");
+            await append.writeFile(chunk.subarray(shared));
+          }
+        }
+        if (offset === size) return;
+      } finally { await append?.close(); }
+    } finally { await previous.close(); }
+  }
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    const output = await open(temporary, "wx", 0o600);
+    try { for (const chunk of eventChunks(db)) await output.writeFile(chunk); }
+    finally { await output.close(); }
+    await rename(temporary, file);
+  } finally { await unlink(temporary).catch(() => {}); }
+}
 
 /** Brings a session's event log up to date with the service and returns the
  * file, or undefined when the service does not know the session. Safe to call
@@ -533,49 +634,87 @@ async function materialize(session: string): Promise<string | undefined> {
   if (typeof time.created !== "number") return written();
   const stamp = JSON.stringify(time), known = sessions.get(session);
   const working = Number(time.busy ?? 0) > Number(time.idle ?? 0);
-  if (known?.stamp === stamp && !working && await written()) return file;
-  // At work only the newest messages change: stop at the first page that brings nothing new.
-  // A copy: pages read before a request failed must still count as new the next time.
-  const messages = new Map<string, Json>(working && known ? known.messages : []);
-  let route = `/api/session/${session}/message?limit=50`, changed = !(working && known), rows = changed;
-  for (let page = 0; page < 400; page++) {
-    const body = await get(live, route, 10_000);
-    if (!body) return written();
-    let fresh = false;
-    for (const message of objects(body.data)) {
-      const id = String(message.id);
-      if (JSON.stringify(messages.get(id)) !== JSON.stringify(message)) {
-        fresh = true;
-        // An answer still being written gives the log no row yet: only the preview changes.
-        rows ||= rowsOf(messages.get(id)) !== rowsOf(message);
-      }
-      messages.set(id, message);
-    }
-    changed ||= fresh;
-    const next = object(body.cursor).next;
-    if (typeof next !== "string" || (working && known && !fresh)) break;
-    route = `/api/session/${session}/message?limit=50&cursor=${encodeURIComponent(next)}`;
-  }
-  if (!changed && await written()) return file;
-  const ordered = [...messages.values()].sort((a, b) => Number(object(a.time).created ?? 0) - Number(object(b.time).created ?? 0) || String(a.id).localeCompare(String(b.id)));
+  const existing = await written();
+  if (known === stamp && !working && existing) return file;
   await mkdir(opencodeSessionsRoot(), { recursive: true, mode: 0o700 });
-  let lines = known?.lines ?? [];
-  if (rows || !known || !await written()) {
-    const next = eventLines(ordered), shared = lines.length;
-    // Finished rows are added at the end; the whole log is written again only when an earlier row changed.
-    if (known && shared && next.length >= shared && lines.every((line, index) => line === next[index]) && await written()) {
-      if (next.length > shared) await appendFile(file, `${next.slice(shared).join("\n")}\n`);
-    } else await atomic(file, next.length ? `${next.join("\n")}\n` : "");
-    lines = next;
+  const staging = `${file}.pages.sqlite`;
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(staging);
+  let finished = false;
+  try {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS messages(id TEXT PRIMARY KEY, created INTEGER, user INTEGER, events TEXT);
+      CREATE INDEX IF NOT EXISTS chronological ON messages(created, id);
+      CREATE TABLE IF NOT EXISTS progress(singleton INTEGER PRIMARY KEY, stamp TEXT, cursor TEXT, preview TEXT);
+    `);
+    const progress = db.prepare("SELECT * FROM progress").get();
+    let cursor = typeof progress?.cursor === "string" ? progress.cursor : undefined;
+    let incremental = working && !!existing && !!known && !!progress && !cursor;
+    let initialStamp = cursor ? String(progress?.stamp) : stamp;
+    let preview = cursor ? String(progress?.preview ?? "") : "";
+    // A stopped turn may have removed messages. Rebuild separately from
+    // the published log and only resume the scan that owns the cursor.
+    sessions.delete(session);
+    if (!cursor && !incremental) db.exec("DELETE FROM messages; DELETE FROM progress");
+    const save = db.prepare(`INSERT INTO messages VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET
+      created=excluded.created, user=excluded.user, events=excluded.events
+      WHERE created != excluded.created OR user != excluded.user OR events != excluded.events`);
+    const checkpoint = db.prepare("INSERT OR REPLACE INTO progress VALUES (1, ?, ?, ?)");
+    let changed = !incremental, restarted = false;
+    const deadline = Date.now() + 2_000;
+    for (let page = 0; page < 64; page++) {
+      const route = `/api/session/${session}/message?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+      let invalid = false;
+      const body = await get(live, route, REQUEST_TIMEOUT_MS, status => { invalid = [400, 404, 410, 422].includes(status); });
+      if (cursor && invalid) {
+        // A rejected cursor cannot advance. Keep the published file, discard
+        // only this scan, and retry from the newest page once per refresh.
+        db.exec("BEGIN; DELETE FROM messages; DELETE FROM progress; COMMIT");
+        if (restarted || page === 63 || Date.now() >= deadline) return existing;
+        restarted = true;
+        incremental = false;
+        cursor = undefined;
+        initialStamp = stamp;
+        changed = true;
+        continue;
+      }
+      if (!Array.isArray(body?.data)) {
+        if (!existing && cursor) await publishEvents(db, file);
+        return written();
+      }
+      const messages = objects(body.data);
+      if (!cursor) {
+        const latest = messages[0];
+        preview = working && latest?.type === "assistant" && !object(latest.time).completed && !latest.finish
+          ? objects(latest.content).filter(part => part.type === "text").map(part => String(part.text ?? "")).join("\n").slice(0, 32_768) : "";
+      }
+      let fresh = false;
+      db.exec("BEGIN");
+      for (const message of messages) {
+        const result = save.run(String(message.id), Number(object(message.time).created ?? 0), Number(message.type === "user"), eventLines([message]).join("\n"));
+        if (result.changes) fresh = true;
+      }
+      changed ||= fresh;
+      const next = object(body.cursor).next;
+      cursor = typeof next === "string" && next && !(incremental && !fresh) ? next : undefined;
+      checkpoint.run(initialStamp, cursor ?? null, preview);
+      db.exec("COMMIT");
+      if (!cursor || Date.now() >= deadline) break;
+    }
+    // A cold open can show its newest pages now. Never replace an existing
+    // log with an unfinished scan or mark that scan current.
+    if (!existing || (!cursor && changed)) await publishEvents(db, file);
+    const user = preview && db.prepare("SELECT created FROM messages WHERE user = 1 ORDER BY created DESC LIMIT 1").get();
+    if (preview && user) await atomic(`${file}.preview.json`, { turnStartedAt: new Date(Number(user.created)).toISOString(), text: preview });
+    else await unlink(`${file}.preview.json`).catch(() => {});
+    if (!cursor) {
+      sessions.set(session, initialStamp);
+      if (sessions.size > 8) sessions.delete(sessions.keys().next().value!);
+      finished = !working;
+    }
+    return file;
+  } finally {
+    db.close();
+    if (finished) await unlink(staging).catch(() => {});
   }
-  // An answer still being written is the live preview, as the plugin wrote it.
-  const latest = ordered.at(-1), user = [...ordered].reverse().find(message => message.type === "user");
-  const streaming = working && latest?.type === "assistant" && !object(latest.time).completed && !latest.finish
-    ? objects(latest.content).filter(part => part.type === "text").map(part => String(part.text ?? "")).join("\n").slice(0, 32_768) : "";
-  if (streaming && user) await atomic(`${file}.preview.json`, { turnStartedAt: new Date(Number(object(user.time).created)).toISOString(), text: streaming });
-  else await unlink(`${file}.preview.json`).catch(() => {});
-  sessions.delete(session);
-  sessions.set(session, { stamp, messages, lines });
-  if (sessions.size > 8) sessions.delete(sessions.keys().next().value!);
-  return file;
 }

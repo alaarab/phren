@@ -24,7 +24,7 @@ import { runGitOrThrow } from "../utils.js";
 import { iterateProjectFindings } from "../finding/locate.js";
 import { isDuplicateFinding, scanForSecrets, normalizeObservationTags, resolveCoref } from "./dedup.js";
 import { validateFindingsFormat, validateFinding } from "./validate.js";
-import { countActiveFindings, autoArchiveToReference } from "./archive.js";
+import { countActiveFindings, autoArchiveToReference, type FindingFileCheck } from "./archive.js";
 import {
   buildLifecycleComments,
   extractFindingType,
@@ -34,9 +34,14 @@ import {
 } from "../finding/lifecycle.js";
 import {
   METADATA_REGEX,
+  addMetadata,
+  isArchiveEnd,
+  isArchiveStart,
   normalizeFindingText,
-  singleLineFinding,
+  parseFindingId,
+  sameFindingText,
   withoutTypeTag,
+  singleLineFinding,
 } from "./metadata.js";
 import { FINDINGS_FILENAME } from "../data/access.js";
 
@@ -68,7 +73,9 @@ function defaultFindingIdSource(): string {
 }
 
 interface AddFindingOptions {
+  beforeWrite?: FindingFileCheck;
   expectedFindings?: Record<string, string>;
+  supersedesId?: string;
   extraAnnotations?: string[];
   sessionId?: string;
   scope?: string;
@@ -237,6 +244,25 @@ export function autoDetectFindingType(text: string): FindingTag | null {
   return null;
 }
 
+/** One lazy pass in file order. A single add can still stop at the first match. */
+function archiveLookup(phrenPath: string, project: string, batch = false) {
+  const findings = iterateProjectFindings(phrenPath, project);
+  const byText = batch ? new Map<string, ArchivedDuplicate>() : undefined;
+  return (needle: string): ArchivedDuplicate | undefined => {
+    if (!needle || byText?.has(needle)) return byText?.get(needle);
+    for (let next = findings.next(); !next.done; next = findings.next()) {
+      const existing = next.value;
+      if (existing.tier === "active" || existing.status !== "active") continue;
+      const key = withoutTypeTag(normalizeFindingText(existing.line));
+      if (!key || byText?.has(key)) continue;
+      const duplicate = { fid: existing.fid, file: existing.file };
+      byText?.set(key, duplicate);
+      if (key === needle) return duplicate;
+    }
+    return undefined;
+  };
+}
+
 interface PrepareFindingOpts {
   finding: string;
   project: string;
@@ -247,7 +273,7 @@ interface PrepareFindingOpts {
   provenance?: FindingProvenance;
   nowIso?: string;
   citationRepo: CitationRepo;
-  phrenPath?: string;
+  archived: ReturnType<typeof archiveLookup>;
   idSource?: () => string;
 }
 
@@ -288,15 +314,8 @@ function prepareFinding(
     return { status: "duplicate" };
   }
 
-  if (opts.phrenPath) {
-    const needle = withoutTypeTag(normalizeFindingText(bullet));
-    for (const existing of iterateProjectFindings(opts.phrenPath, project)) {
-      if (existing.tier === "active" || existing.status !== "active") continue;
-      if (needle && withoutTypeTag(normalizeFindingText(existing.line)) === needle) {
-        return { status: "duplicate", duplicate: { fid: existing.fid, file: existing.file } };
-      }
-    }
-  }
+  const duplicate = opts.archived(withoutTypeTag(normalizeFindingText(bullet)));
+  if (duplicate) return { status: "duplicate", duplicate };
 
   // NOTE: heuristic contradiction detection is intentionally NOT done here. The lexical
   // heuristic (shared entity + opposing polarity) produces false positives, so it must
@@ -347,29 +366,47 @@ function prepareFinding(
   };
 }
 
+function* activeLineIndexes(lines: string[]) {
+  let archived = false;
+  for (const [i, line] of lines.entries()) {
+    if (isArchiveStart(line)) archived = true;
+    else if (isArchiveEnd(line)) archived = false;
+    else if (!archived) yield i;
+  }
+}
+
 function insertFindingIntoContent(content: string, today: string, bullet: string, citationComment: string): string {
+  const lines = content.split("\n");
   const todayHeader = `## ${today}`;
-  // Use positional insertion (not String.replace) to avoid: (1) special $& replacement patterns
-  // if bullet contains $ chars, and (2) inserting inside an archived <details> block when a
-  // duplicate date header exists from a prior consolidation run.
-  // Search for todayHeader only after the last </details> close tag so we never
-  // insert into an archived block whose date happens to match today.
-  const lastDetailsClose = content.lastIndexOf("</details>");
-  const searchFrom = lastDetailsClose >= 0 ? lastDetailsClose : 0;
-  const idx = content.indexOf(todayHeader, searchFrom);
-  if (idx !== -1) {
-    const insertAt = idx + todayHeader.length;
-    return content.slice(0, insertAt) + `\n\n${bullet}\n${citationComment}` + content.slice(insertAt);
+  let firstDate: number | undefined;
+  for (const i of activeLineIndexes(lines)) {
+    if (lines[i].trimEnd() === todayHeader) {
+      lines.splice(i + 1, 0, "", bullet, citationComment);
+      return lines.join("\n");
+    }
+    if (/^## \d{4}-\d{2}-\d{2}/.test(lines[i])) firstDate ??= i;
   }
-  const firstHeadingMatch = content.match(/^## \d{4}-\d{2}-\d{2}/m);
-  if (firstHeadingMatch?.index != null) {
-    return (
-      content.slice(0, firstHeadingMatch.index) +
-      `${todayHeader}\n\n${bullet}\n${citationComment}\n\n` +
-      content.slice(firstHeadingMatch.index)
-    );
+  const before = firstDate ?? lines.findIndex(isArchiveStart);
+  if (before < 0) return content.trimEnd() + `\n\n${todayHeader}\n\n${bullet}\n${citationComment}\n`;
+  lines.splice(before, 0, todayHeader, "", bullet, citationComment, "");
+  return lines.join("\n");
+}
+
+/** Prefer full text. Older callers supply just the first 60 characters. */
+function supersessionTarget(lines: string[], reference: string): PhrenResult<number | undefined> {
+  const needle = withoutTypeTag(normalizeFindingText(reference));
+  if (!needle) return phrenOk(undefined);
+  const exact: number[] = [];
+  const prefixes: number[] = [];
+  for (const i of activeLineIndexes(lines)) {
+    if (!lines[i].startsWith("- ") || parseFindingLifecycle(lines[i]).status !== "active") continue;
+    const text = withoutTypeTag(normalizeFindingText(lines[i]));
+    if (text === needle) exact.push(i);
+    else if (reference.length === 60 && text.startsWith(needle)) prefixes.push(i);
   }
-  return content.trimEnd() + `\n\n## ${today}\n\n${bullet}\n${citationComment}\n`;
+  const matches = exact.length ? exact : prefixes;
+  if (matches.length > 1) return phrenErr("Multiple findings match. Supply the full finding text.", PhrenError.AMBIGUOUS_MATCH);
+  return phrenOk(matches[0]);
 }
 
 export { upsertCanonical } from "./truths.js";
@@ -412,19 +449,23 @@ export function addFindingToFile(
 
   const result: PhrenResult<AddFindingWriteResult | string> = withFileLock(learningsPath, () => {
     assertFindingVersions(learningsPath, opts?.expectedFindings);
+    const archived = archiveLookup(phrenPath, project);
     if (!fs.existsSync(learningsPath)) {
+      if (opts?.supersedesId) return phrenErr("The finding is missing.", PhrenError.NOT_FOUND);
       const preparedForNewFile = prepareFinding({
         finding: learning, project, fullHistory: "", extraAnnotations: opts?.extraAnnotations,
-        citationInput: resolvedCitationInput, scope, provenance: opts?.provenance, nowIso, citationRepo, phrenPath,
+        citationInput: resolvedCitationInput, scope, provenance: opts?.provenance, nowIso, citationRepo, archived,
         idSource: opts?.idSource,
       });
       if (preparedForNewFile.status === "rejected") {
         return phrenErr(`Rejected: finding appears to contain a secret (${preparedForNewFile.reason.replace(/^Contains /, "")}). Strip credentials before saving.`, PhrenError.VALIDATION_ERROR);
       }
       if (preparedForNewFile.status === "duplicate") {
+        opts?.beforeWrite?.(preparedForNewFile.duplicate?.file ?? learningsPath, "read");
         return phrenOk(duplicateMessage(project, preparedForNewFile.duplicate));
       }
       const newContent = `# ${project} Findings\n\n## ${today}\n\n${preparedForNewFile.finding.bullet}\n${preparedForNewFile.finding.citationComment}\n`;
+      opts?.beforeWrite?.(learningsPath);
       const tmpPath = learningsPath + `.tmp-${crypto.randomUUID()}`;
       fs.writeFileSync(tmpPath, newContent);
       renameOverSync(tmpPath, learningsPath);
@@ -438,24 +479,33 @@ export function addFindingToFile(
     }
 
     const content = fs.readFileSync(learningsPath, "utf8");
-    // When superseding, strip the old finding from history so dedup doesn't block the intentionally similar replacement.
-    // Skip the strip if new finding is identical to the superseded one (self-supersession should still be blocked by dedup).
-    const isSelfSupersession = supersedesText &&
-      learning.trim().toLowerCase().slice(0, 60) === supersedesText.trim().toLowerCase().slice(0, 60);
-    const historyForDedup = (supersedesText && !isSelfSupersession)
-      ? content.split("\n")
-          .filter(line => !line.startsWith("- ") || !line.toLowerCase().includes(supersedesText.slice(0, 40).toLowerCase()))
-          .join("\n")
+    const lines = supersedesText ? content.split("\n") : [];
+    let target: PhrenResult<number | undefined>;
+    if (opts?.supersedesId) {
+      // A dream names one record. Check its identity and wording under the same
+      // lock as the version check, before writing either side of the replacement.
+      const matches = lines.flatMap((line, i) => line.startsWith("- ") && parseFindingId(line) === opts.supersedesId ? [i] : []);
+      if (matches.length !== 1 || !supersedesText || !sameFindingText(lines[matches[0]], supersedesText)) {
+        return phrenErr("The finding changed. Review it and retry.", PhrenError.VALIDATION_ERROR);
+      }
+      target = phrenOk(matches[0]);
+    } else target = supersedesText ? supersessionTarget(lines, supersedesText) : phrenOk(undefined);
+    if (!target.ok) return target;
+    const oldIndex = target.data;
+    // Exclude only the intended replacement target. A self-replacement still goes through dedup.
+    const historyForDedup = oldIndex !== undefined && !sameFindingText(lines[oldIndex], learning)
+      ? lines.filter((_, i) => i !== oldIndex).join("\n")
       : content;
     const prepared = prepareFinding({
       finding: learning, project, fullHistory: historyForDedup, extraAnnotations: opts?.extraAnnotations,
-      citationInput: resolvedCitationInput, scope, provenance: opts?.provenance, nowIso, citationRepo, phrenPath,
+      citationInput: resolvedCitationInput, scope, provenance: opts?.provenance, nowIso, citationRepo, archived,
       idSource: opts?.idSource,
     });
     if (prepared.status === "rejected") {
       return phrenErr(`Rejected: finding appears to contain a secret (${prepared.reason.replace(/^Contains /, "")}). Strip credentials before saving.`, PhrenError.VALIDATION_ERROR);
     }
     if (prepared.status === "duplicate") {
+      opts?.beforeWrite?.(prepared.duplicate?.file ?? learningsPath, "read");
       debugLog(`add_finding: skipped duplicate for "${project}": ${learning.slice(0, 80)}`);
       return phrenOk(duplicateMessage(project, prepared.duplicate));
     }
@@ -465,41 +515,22 @@ export function addFindingToFile(
       debugLog(`FINDINGS.md format warnings for "${project}": ${issues.join("; ")}`);
     }
 
-    let updated = insertFindingIntoContent(content, today, prepared.finding.bullet, prepared.finding.citationComment);
-    if (supersedesText && normalizedForSupersedes) {
-      const lines = updated.split("\n");
-      const needle = supersedesText.slice(0, 60).toLowerCase().replace(/\s+/g, " ").trim();
-      for (let i = 0; i < lines.length; i++) {
-        if (!lines[i].startsWith("- ")) continue;
-        const lineText = lines[i].replace(/<!--.*?-->/g, "").replace(/^-\s+/, "").replace(/^\[[^\]]+\]\s+/, "").slice(0, 60).toLowerCase().replace(/\s+/g, " ").trim();
-        if (lineText === needle) {
-          // Remove any legacy and normalized lifecycle supersession metadata before re-appending.
-          lines[i] = lines[i].replace(METADATA_REGEX.stripSupersededByLegacy, "");
-          lines[i] = lines[i].replace(METADATA_REGEX.stripSupersededBy, "");
-          lines[i] = stripLifecycleComments(lines[i]);
-          const newFirst60 = normalizedForSupersedes.replace(/^-\s+/, "").slice(0, 60);
-          lines[i] =
-            `${lines[i]} <!-- phren:superseded_by "${newFirst60}" ${today} --> ` +
-            `${buildLifecycleComments({ status: "superseded", status_updated: today, status_reason: "superseded_by", status_ref: newFirst60 }, today)}`;
-          updated = lines.join("\n");
-          break;
-        }
-      }
-      // Also annotate the new finding bullet with phren:supersedes
-      const newLines = updated.split("\n");
-      for (let i = 0; i < newLines.length; i++) {
-        if (!newLines[i].startsWith("- ")) continue;
-        if (newLines[i].includes(prepared.finding.bullet.slice(0, 40))) {
-          if (!newLines[i].includes("phren:supersedes")) {
-            const supersedesFirst60 = supersedesText.slice(0, 60);
-            newLines[i] = `${newLines[i]} <!-- phren:supersedes "${supersedesFirst60}" -->`;
-          }
-          updated = newLines.join("\n");
-          break;
-        }
-      }
+    // Attach the relation to the freshly generated bullet (including its fid) before insertion.
+    let bullet = prepared.finding.bullet;
+    if (oldIndex !== undefined && supersedesText && normalizedForSupersedes) {
+      const ref = singleLineFinding(normalizedForSupersedes).replace(/^-\s+/, "").slice(0, 60);
+      const old = stripLifecycleComments(lines[oldIndex]
+        .replace(METADATA_REGEX.stripSupersededByLegacy, "")
+        .replace(METADATA_REGEX.stripSupersededBy, ""));
+      const lifecycle = buildLifecycleComments({
+        status: "superseded", status_updated: today, status_reason: "superseded_by", status_ref: ref,
+      }, today);
+      lines[oldIndex] = `${old} ${addMetadata("superseded_by", ref, today)} ${lifecycle}`;
+      if (!METADATA_REGEX.supersedes.test(bullet)) bullet += " " + addMetadata("supersedes", singleLineFinding(supersedesText).slice(0, 60));
     }
+    const updated = insertFindingIntoContent(oldIndex === undefined ? content : lines.join("\n"), today, bullet, prepared.finding.citationComment);
 
+    opts?.beforeWrite?.(learningsPath);
     const tmpPath = learningsPath + `.tmp-${crypto.randomUUID()}`;
     fs.writeFileSync(tmpPath, updated);
     renameOverSync(tmpPath, learningsPath);
@@ -508,7 +539,7 @@ export function addFindingToFile(
       citation: prepared.finding.citation,
       tagWarning: prepared.finding.tagWarning,
       created: false,
-      bullet: prepared.finding.bullet,
+      bullet,
     });
   });
 
@@ -546,7 +577,7 @@ export function addFindingToFile(
   const cap = Number.parseInt((process.env.PHREN_FINDINGS_CAP) || "", 10) || DEFAULT_FINDINGS_CAP;
   const activeCount = countActiveFindings(result.data.content);
   if (activeCount > cap) {
-    const archiveResult = autoArchiveToReference(phrenPath, project, cap);
+    const archiveResult = autoArchiveToReference(phrenPath, project, cap, opts?.beforeWrite);
     if (archiveResult.ok && archiveResult.data > 0) {
       debugLog(`Size cap: archived ${archiveResult.data} oldest entries for "${project}" (cap=${cap})`);
     }
@@ -594,6 +625,7 @@ export function addFindingsToFile(
   if (!fs.existsSync(resolvedDir)) return phrenErr(`Project "${project}" not found in phren.`, PhrenError.PROJECT_NOT_FOUND);
 
   const contentResult: PhrenResult<AddFindingsWriteResult> = withFileLock(learningsPath, () => {
+    const archived = archiveLookup(phrenPath, project, true);
     if (!fs.existsSync(learningsPath)) {
       let content = `# ${project} Findings\n\n## ${today}\n`;
       for (const [index, learning] of learnings.entries()) {
@@ -605,7 +637,7 @@ export function addFindingsToFile(
         }
         const prepared = prepareFinding({
           finding: learning, project, fullHistory: content, extraAnnotations,
-          scope, provenance: opts?.provenance, nowIso, citationRepo, phrenPath,
+          scope, provenance: opts?.provenance, nowIso, citationRepo, archived,
         });
         if (prepared.status === "rejected") {
           rejected.push({ text: learning, reason: prepared.reason });
@@ -641,7 +673,7 @@ export function addFindingsToFile(
       }
       const prepared = prepareFinding({
         finding: learning, project, fullHistory: content, extraAnnotations,
-        scope, provenance: opts?.provenance, nowIso, citationRepo, phrenPath,
+        scope, provenance: opts?.provenance, nowIso, citationRepo, archived,
       });
       if (prepared.status === "rejected") {
         rejected.push({ text: learning, reason: prepared.reason });

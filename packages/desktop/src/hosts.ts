@@ -21,15 +21,25 @@ const LOCAL: Computer = { name: "This computer", local: true, server: "default" 
  * desktop.yaml's computers (desktop key), else the hooks.yaml peers with the
  * dispatch key (phase 0 fallback). On Windows the Hook runs inside WSL, so
  * "This computer" is left out when WSL has one and Windows itself does not. */
-export const loadComputers: LoadComputers = async () => {
+export const loadComputers = (previous: Computer[] = []): Promise<Computer[]> => discoverComputers(previous);
+
+/** Start serving with the computers already found. Only a timed-out startup
+ * gets a second pass, with time for WSL to finish starting a distribution. */
+export async function loadStartupComputers(): Promise<{ computers: Computer[]; retry?: LoadComputers }> {
+  let timedOut = false;
+  const computers = await discoverComputers([], 10_000, () => { timedOut = true; });
+  return timedOut ? { computers, retry: () => discoverComputers(computers, 40_000) } : { computers };
+}
+
+async function discoverComputers(previous: Computer[], timeoutMs = 10_000, onTimeout?: () => void): Promise<Computer[]> {
   const root = bridgeRoot();
-  const wsl = await wslComputers();
+  const wsl = await wslComputers(previous.filter(c => c.wsl), timeoutMs, onTimeout);
   const local = wsl.length > 0 && !existsSync(path.join(root, "hook.sock")) ? wsl : [LOCAL, ...wsl];
   const desktop = await readPeers(path.join(root, "desktop.yaml"));
   if (desktop) return [...local, ...parseComputers(desktop.doc, desktop.file, desktopKeyPath())];
   const hooks = await readPeers(path.join(root, "hooks.yaml"));
   return hooks ? [...local, ...parseComputers(hooks.doc, hooks.file, path.join(root, "id_ed25519_dispatch"))] : local;
-};
+}
 
 /** The Hook gateway inside a WSL distribution, relative to its user's home.
  * It reads the command from SSH_ORIGINAL_COMMAND, as under sshd. */
@@ -48,19 +58,30 @@ export function parseWslList(output: Buffer): string[] {
 
 /** WSL distributions on this Windows computer whose Hook is installed.
  * `PHREN_DESKTOP_WSL=off` turns discovery off. */
-async function wslComputers(): Promise<Computer[]> {
+async function wslComputers(previous: Computer[], timeoutMs: number, onTimeout?: () => void): Promise<Computer[]> {
   if (!WINDOWS || process.env.PHREN_DESKTOP_WSL === "off") return [];
-  let listed: Buffer;
+  // Electron waits 20 s for the daemon. Listing and all probes share one
+  // deadline so a cold distribution cannot hold up SSH or ready distributions.
+  const controller = new AbortController();
+  const options = { signal: controller.signal, windowsHide: true };
+  const timer = setTimeout(() => {
+    controller.abort();
+    onTimeout?.();
+  }, timeoutMs);
   try {
-    listed = (await exec("wsl.exe", ["--list", "--quiet"], { timeout: 10_000, encoding: "buffer", windowsHide: true })).stdout;
+    const listed = await exec("wsl.exe", ["--list", "--quiet"], { ...options, encoding: "buffer" });
+    // A timeout leaves the previous result in force. A completed list or
+    // probe can still tell us a distribution or its Hook was removed.
+    const found = await Promise.all(parseWslList(listed.stdout).map(distro =>
+      exec("wsl.exe", ["-d", distro, "--cd", "~", "--exec", "test", "-f", WSL_DISPATCH], options)
+        .then(() => distro, () => controller.signal.aborted && previous.some(c => c.wsl === distro) ? distro : undefined)));
+    return found.filter((distro): distro is string => distro !== undefined)
+      .map(distro => ({ name: wslName(distro), local: false, wsl: distro, server: "default" }));
   } catch {
-    return [];
+    return controller.signal.aborted ? previous : [];
+  } finally {
+    clearTimeout(timer);
   }
-  const found = await Promise.all(parseWslList(listed).map(distro =>
-    exec("wsl.exe", ["-d", distro, "--cd", "~", "--exec", "test", "-f", WSL_DISPATCH], { timeout: 30_000, windowsHide: true })
-      .then(() => distro, () => undefined)));
-  return found.filter((distro): distro is string => distro !== undefined)
-    .map(distro => ({ name: wslName(distro), local: false, wsl: distro, server: "default" }));
 }
 
 /** The program and argv that run one Hook gateway command on a remote

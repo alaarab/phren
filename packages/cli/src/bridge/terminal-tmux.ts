@@ -13,6 +13,7 @@ import { browserEnv } from "./browser-env.js";
 // argument array: text from the phone reaches tmux as an argument or on
 // stdin, never through a shell.
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { startProbe } from "./probe-processes.js";
 import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
@@ -89,7 +90,7 @@ function tmuxEnvironment(): NodeJS.ProcessEnv {
 function tmuxError(stderr: string, error: { name: string; code?: string | number | null; killed?: boolean; signal?: string | null }): BridgeError {
   const said = stderr.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 200);
   if (error.name === "AbortError") return new BridgeError(499, "Request cancelled.");
-  if (error.killed || error.signal === "SIGTERM") return new BridgeError(504, "tmux did not answer. Refresh before trying again.");
+  if (error.killed || error.signal === "SIGTERM" || error.signal === "SIGKILL") return new BridgeError(504, "tmux did not answer. Refresh before trying again.");
   if (error.code === "ENOENT") return new BridgeError(503, "tmux is not installed on this computer.");
   if (/no server running/i.test(said)
     || /error connecting to .*\((?:no such file or directory|connection refused)\)/i.test(said)) {
@@ -130,7 +131,7 @@ export async function tmuxSocketsIn(folder: string, strict = false): Promise<str
   if (!strict) names = names.slice(0, 256);
   const found: { name: string; at: number }[] = [];
   for (const name of names) {
-    if (!tmuxServerName(name)) continue;
+    if (!strict && !tmuxServerName(name)) continue;
     const info = await lstat(path.join(folder, name)).catch(error => {
       if (!strict || (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       throw new BridgeError(503, "Could not inspect this computer's tmux servers.", { code: "tmux-discovery-failed" });
@@ -153,13 +154,13 @@ const defaultDeps: TmuxDeps = {
     if (!binary) { reject(new BridgeError(503, "tmux is not installed on this computer.")); return; }
     // -u: without a UTF-8 locale (launchd and systemd services often have
     // none) tmux 3.7 prints a format's tabs as "_" and no pane parses.
-    const child = startProbe(() => execFile(binary, ["-u", ...socketFlags(socket), ...args], { timeout: options.timeoutMs ?? 5_000, maxBuffer: 4_194_304, env: tmuxEnvironment(), signal: options.signal },
+    const child = startProbe(() => execFile(binary, ["-u", ...socketFlags(socket), ...args], { timeout: options.timeoutMs ?? 5_000, killSignal: "SIGKILL", maxBuffer: 4_194_304, env: tmuxEnvironment(), signal: options.signal },
       (error, stdout, stderr) => { if (error) reject(tmuxError(String(stderr), error)); else resolve(String(stdout)); }));
     if (options.input !== undefined) child.stdin?.end(options.input); else child.stdin?.end();
   }),
-  processes: () => new Promise(resolve => {
+  processes: () => new Promise((resolve, reject) => {
     startProbe(() => execFile("ps", ["-A", "-o", "pid=,pgid=,tpgid=,tty=,args="], { timeout: 3_000, maxBuffer: 8_388_608, env: { ...process.env, LC_ALL: "C" } },
-      (error, stdout) => resolve(error ? "" : String(stdout))));
+      (error, stdout) => error ? reject(error) : resolve(String(stdout))));
   }),
   version: () => new Promise(resolve => {
     const binary = tmuxBinary();
@@ -178,8 +179,9 @@ let deps: TmuxDeps = defaultDeps;
 /** For tests: replace how tmux and ps run; the returned function restores them. */
 export function setTmuxDeps(replacement: Partial<TmuxDeps>): () => void {
   const previous = deps;
+  bufferSweeps.clear();
   deps = { ...deps, ...replacement };
-  return () => { deps = previous; };
+  return () => { deps = previous; bufferSweeps.clear(); };
 }
 
 function socketOf(server: string): string {
@@ -283,7 +285,14 @@ export function parsePanes(text: string): Row[] {
 
 /** Both answer for every pane, so panes asked about together share them. */
 const readPanes = sharedReads(async server => parsePanes(await tmux(server, ["list-panes", "-a", "-F", FORMAT])));
-const readProcesses = sharedReads(async () => parseProcesses(await deps.processes()));
+const readProcesses = sharedReads(async mode => {
+  const pending = deps.processes();
+  const text = await (mode === "strict" ? pending : pending.catch(() => ""));
+  const processes = parseProcesses(text);
+  if (mode === "strict" && processes.length !== text.split("\n").filter(line => line.trim()).length)
+    throw new BridgeError(503, "Could not read the complete process list.");
+  return processes;
+});
 
 async function listRows(server: string): Promise<Row[]> {
   try { return await readPanes(server); }
@@ -314,6 +323,7 @@ const STATUS_RANK = ["blocked", "waiting", "working", "done", "idle"];
  * windows, panes panes. */
 export async function tmuxSnapshot(server: string): Promise<Json> {
   const rows = await listRows(server);
+  await sweepBuffers(server);
   const processes = rows.length ? await readProcesses("") : [];
   const host = hostname(), short = host.split(".")[0];
   const workspaces = new Map<string, Json>(), tabs = new Map<string, Json>();
@@ -338,6 +348,7 @@ export async function tmuxSnapshot(server: string): Promise<Json> {
     const entry: Json = { pane_id: pane, tab_id: tab, workspace_id: workspace, terminal_id: terminal, cwd: row.pane_current_path || undefined,
       foreground_cwd: row.pane_current_path || undefined, title, ...(row["@phren_label"] ? { label: row["@phren_label"] } : {}),
       ...(agent ? { agent, agent_pid: running.find(p => agentFromCommand(p.args) === agent)?.pid, agent_status: status?.status ?? (hooked ? "unknown" : "idle"), ...(status?.seq ? { state_change_seq: status.seq } : {}) } : {}),
+      ...(agent && !status ? { agent_status_verified: false } : {}),
       ...(agent && name ? { agent_name: name } : {}) };
     noteForeground(entry, running.map(p => p.pid));
     panes.push(entry);
@@ -421,6 +432,86 @@ async function paneRow(server: string, pane: string): Promise<Row | undefined> {
   return (await readPanes(server)).find(row => row.pane_id === pane);
 }
 
+const bufferSweeps = new Map<string, Promise<void>>();
+function promptBuffer(name: string, created: number): boolean {
+  if (/^phren-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(name)) return true;
+  // Old names encoded the PID and Date.now() just before the five-second
+  // load-buffer call. Ordinary words can also look like base-36 numbers.
+  const legacy = /^phren-[1-9]\d{0,6}-([1-9a-z][0-9a-z]{7})$/.exec(name);
+  if (!legacy) return false;
+  const age = created - Math.floor(Number.parseInt(legacy[1], 36) / 1000);
+  return age >= 0 && age <= 5;
+}
+/** Once at the first snapshot or paste, inspect names and timestamps only. A live
+ * delivery has a shorter deadline than the one-minute grace period. */
+function sweepBuffers(server: string): Promise<void> {
+  const running = bufferSweeps.get(server);
+  if (running) return running;
+  const cutoff = Math.floor(Date.now() / 1000) - 60;
+  const controller = new AbortController();
+  const options = { timeoutMs: 1000, signal: controller.signal };
+  const work = tmux(server, ["list-buffers", "-F", "#{buffer_created}\t#{buffer_name}"], options).then(async listing => {
+    const remove: string[] = [];
+    for (const row of listing.split("\n")) {
+      const match = /^(\d+)\t(.+)$/.exec(row);
+      if (!match || Number(match[1]) >= cutoff || !promptBuffer(match[2], Number(match[1]))) continue;
+      if (remove.length) remove.push(";");
+      remove.push("delete-buffer", "-b", match[2]);
+      if (remove.length >= 255) break;
+    }
+    if (remove.length && !controller.signal.aborted) await tmux(server, remove, options);
+  }).catch(() => {});
+  let timer: ReturnType<typeof setTimeout>;
+  const timeout = new Promise<void>(resolve => { timer = setTimeout(() => { controller.abort(); resolve(); }, 2_000); });
+  const sweep = Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+  bufferSweeps.set(server, sweep);
+  return sweep;
+}
+
+const submissions = new Map<string, Promise<void>>();
+/** Don't let another paste enter the composer before this prompt's submit.
+ * A caller that times out in the queue must never run its paste later. */
+async function submitInOrder(server: string, pane: string, signal: AbortSignal | undefined, send: (signal: AbortSignal, pasting: () => void) => Promise<void>): Promise<void> {
+  const key = JSON.stringify([server, pane]), previous = submissions.get(key);
+  const deadline = new AbortController();
+  const cancel = signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal;
+  const expires = Date.now() + 20_000;
+  let started = false;
+  const expired = () => started ? new BridgeError(504, "tmux timed out. Check the pane before trying again.")
+    : new BridgeError(504, "The message timed out before pasting. Try again.", { promptNotSent: true });
+  const check = () => {
+    if (deadline.signal.aborted || Date.now() >= expires) throw expired();
+    if (cancel.aborted) throw new BridgeError(499, "Request cancelled.", { promptNotSent: true });
+  };
+  const work = (async () => {
+    await sweepBuffers(server);
+    if (previous) await previous;
+    check();
+    await send(cancel, () => { check(); started = true; });
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(expired());
+      deadline.abort();
+    }, 20_000);
+  });
+  // Bound the tail too. A stalled child cannot keep every later send waiting,
+  // and a late completion must pass check() again before it can paste.
+  const result = Promise.race([work, timeout]);
+  const tail = result.catch(() => {});
+  submissions.set(key, tail);
+  try { await result; }
+  catch (error) {
+    if (started) throw error;
+    if (error instanceof BridgeError) throw new BridgeError(error.status, error.message, { ...error.details, promptNotSent: true });
+    throw new BridgeError(409, "Could not confirm this pane. Refresh and try again.", { promptNotSent: true });
+  } finally {
+    clearTimeout(timer);
+    if (submissions.get(key) === tail) submissions.delete(key);
+  }
+}
+
 export const tmuxTerminal: TerminalProvider = {
   kind: "tmux",
   async ping(server) {
@@ -430,10 +521,12 @@ export const tmuxTerminal: TerminalProvider = {
   },
   snapshot: tmuxSnapshot,
   async listPanes(server): Promise<TerminalPane[]> { return herdrPanes(server, await tmuxSnapshot(server)); },
-  async processes(server, pane) {
+  async processes(server, pane, strict = false) {
     const row = await paneRow(server, toTmuxId(pane, "p"));
     if (!row) throw new BridgeError(409, "This tmux pane changed. Refresh the computer.");
-    return { shellPid: Number(row.pane_pid), foregroundPids: foreground(await readProcesses(""), row.pane_tty).map(p => p.pid) };
+    const foregroundPids = foreground(await readProcesses(strict ? "strict" : ""), row.pane_tty).map(p => p.pid);
+    if (strict && !foregroundPids.length) throw new BridgeError(503, "Could not check the foreground processes.");
+    return { shellPid: Number(row.pane_pid), foregroundPids };
   },
   async readScreen(server, pane, read) {
     const lines = Math.max(1, Math.min(10_000, Math.floor(read.lines)));
@@ -449,15 +542,25 @@ export const tmuxTerminal: TerminalProvider = {
     for (const call of sendKeysCalls(target, keys)) await tmux(server, call);
   },
   async shellCommand(server, pane, command) { await tmuxTerminal.prompt(server, pane, command); },
-  async prompt(server, pane, text, signal, submit) {
-    const target = toTmuxId(pane, "p"), buffer = `phren-${process.pid}-${Date.now().toString(36)}`;
-    // The text reaches tmux on stdin and the pane as one bracketed paste
-    // (-p), newlines kept (-r), then Enter submits it.
-    await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
-    await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
-    await deps.sleep(submit === "Enter" ? 350 : 150, signal);
-    if (submit === "Enter") await pasteShown(() => tmuxTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, ms => deps.sleep(ms, signal));
-    await tmux(server, ["send-keys", "-t", target, submit ?? "Enter"], { signal });
+  async prompt(server, pane, text, request, submit, beforePaste) {
+    const target = toTmuxId(pane, "p"), buffer = `phren-${randomUUID()}`;
+    return submitInOrder(server, pane, request, async (signal, pasting) => {
+      try {
+        await tmux(server, ["load-buffer", "-b", buffer, "-"], { input: text, signal });
+        if (!signal.aborted) await beforePaste?.();
+        pasting();
+        await tmux(server, ["paste-buffer", "-d", "-p", "-r", "-b", buffer, "-t", target], { signal });
+      } catch (error) {
+        // A cancelled paste can leave the loaded prompt on the server.
+        await tmux(server, ["delete-buffer", "-b", buffer], { timeoutMs: 1000 }).catch(() => {});
+        throw error;
+      }
+      if (signal.aborted) throw new BridgeError(499, "Request cancelled.");
+      await deps.sleep(submit === "Enter" ? 350 : 150, signal);
+      if (submit === "Enter") await pasteShown(() => tmuxTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, ms => deps.sleep(ms, signal));
+      if (signal.aborted) throw new BridgeError(499, "Request cancelled.");
+      await tmux(server, ["send-keys", "-t", target, submit ?? "Enter"], { signal });
+    });
   },
   async create(server, { workspace, label, cwd }) {
     const directory = cwd && path.isAbsolute(cwd) ? ["-c", tmuxLiteral(cwd)] : [];
@@ -472,7 +575,7 @@ export const tmuxTerminal: TerminalProvider = {
     const taken = new Set((await tmux(server, ["list-sessions", "-F", "#{session_name}"]).catch(() => "")).split("\n").filter(Boolean));
     return created(await tmux(server, ["new-session", "-d", ...printed, "-s", tmuxLiteral(sessionName(label, taken)), "-x", "200", "-y", "50", ...directory, ...name]));
   },
-  async startAgent(server, pane, { name, kind, args, timeoutMs, env, envExact }) {
+  async startAgent(server, pane, { name, kind, args, timeoutMs, env, envExact, cwd }) {
     if (!["claude", "codex", "copilot", "opencode", "phren"].includes(kind)) throw new BridgeError(400, "This agent cannot be started in tmux.");
     await requireDirectExec();
     const target = toTmuxId(pane, "p"), row = await paneRow(server, target);
@@ -484,14 +587,15 @@ export const tmuxTerminal: TerminalProvider = {
     // arguments are the script's positional parameters, never script text.
     const shell = loginShell();
     const attach = codexAttach(kind, args);
+    const folder = cwd ?? row.pane_current_path, directory = folder ? ["-c", tmuxLiteral(folder)] : [];
     const variables = Object.entries(envExact ? {} : env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
     if (envExact || attach) {
       const command = envExact ? explicitAgentCommand(kind, args, env ?? {}) : `exec ${attach!.map(shellQuote).join(" ")}`;
-      await tmux(server, ["respawn-pane", "-k", "-t", target, ...(row.pane_current_path ? ["-c", tmuxLiteral(row.pane_current_path)] : []), ...variables,
+      await tmux(server, ["respawn-pane", "-k", "-t", target, ...directory, ...variables,
         "--", shell, "-l", "-c", command]);
     } else {
       // Variables for the agent alone (a dispatch id) ride on the respawn.
-      await tmux(server, ["respawn-pane", "-k", "-t", target, ...(row.pane_current_path ? ["-c", tmuxLiteral(row.pane_current_path)] : []), ...variables,
+      await tmux(server, ["respawn-pane", "-k", "-t", target, ...directory, ...variables,
         "--", shell, "-l", "-c", 'shell="$1"; shift; "$@"; exec "$shell" -l', "phren", shell, kind, ...args]);
     }
     // Started once the harness is the pane's foreground program.
@@ -593,13 +697,17 @@ function tmuxServerStopped(error: unknown): boolean {
  * instead of quietly dropping that server; a stopped one is simply absent. */
 export async function tmuxServersStrict(): Promise<Json[]> {
   if (!deps.binary()) return [];
-  const sockets = [...new Set(["default", ...await deps.sockets(true)])]
-    .filter(socket => socket !== "phren" && !isTestName(socket));
-  const names = sockets.flatMap(socket => tmuxServerName(socket) ?? []);
+  // Display filters must never hide a live pane from a safety check.
+  const sockets = [...new Set(["default", ...await deps.sockets(true)])].filter(socket => socket !== "phren");
+  const names = sockets.map(socket => {
+    const name = tmuxServerName(socket);
+    if (!name) throw new BridgeError(503, "Could not check a tmux server.");
+    return name;
+  });
   const running = await Promise.all(names.map(async name => {
     try {
-      const text = await tmux(name, ["list-sessions", "-F", "#{session_path}"], { timeoutMs: 3_000 });
-      return !isTestServer(text.split("\n").filter(Boolean));
+      await tmux(name, ["list-sessions", "-F", "#{session_id}"], { timeoutMs: 3_000 });
+      return true;
     } catch (error) {
       if (tmuxServerStopped(error)) return false;
       throw error;

@@ -228,3 +228,50 @@ test("Clear finished resets even when a different worker replaces the finished o
   }, { timeout: 15_000, intervals: [1000] }).toBe(0);
   await expect(page.getByRole("button", { name: "Clear finished" })).toBeVisible();
 });
+
+test("Latest returns from beyond the history limit, follows replies and exports every page", async ({ page, context }) => {
+  test.setTimeout(90_000);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const all = Array.from({ length: 5000 }, (_, i) => i % 2 ? reply(i + 1, `Answer ${i + 1}.`) : user(i + 1, `Question ${i + 1}.`));
+  const sockets: string[] = [];
+  page.on("websocket", socket => { if (socket.url().includes("/v1/transcripts?")) sockets.push(socket.url()); });
+  await page.routeWebSocket("**/v1/status?**", socket => {
+    socket.send(JSON.stringify({ agentStatus: { status: "idle" } }));
+  });
+  await start(page, all, "Answer 5000.", { transcriptPageSize: 2000 });
+  const column = page.locator(".ct-column");
+  await page.locator(".ct-fold").click();
+  const scroll = page.locator(".ct-scroll");
+  for (const first of [1001, 1]) {
+    // Let the scroll handler leave the top edge before reaching it again.
+    await scroll.evaluate(el => { el.scrollTop = 100; el.dispatchEvent(new Event("scroll")); });
+    await scroll.evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event("scroll")); });
+    await expect(column).toContainText(`Question ${first}.`, { timeout: 20_000 });
+  }
+  await expect(column).not.toContainText("Answer 5000.");
+  const copy = async (count: number) => {
+    await page.locator(".chat-more").click();
+    await page.getByRole("menuitem", { name: "Copy as Markdown" }).click();
+    await expect(page.locator(".pt-toast", { hasText: new RegExp(`Copied ${count} messages`) })).toBeVisible({ timeout: 15_000 });
+    const markdown = await page.evaluate(() => navigator.clipboard.readText());
+    expect(markdown).toContain("Question 1.");
+    expect(markdown).toContain("Answer 5000.");
+    expect(markdown).not.toContain("Earlier messages not included");
+    return markdown;
+  };
+  await copy(5000);
+  await expect(column).not.toContainText("Answer 5000.");
+  await page.locator(".ct-jump").click();
+  await expect(column).toContainText("Answer 5000.", { timeout: 15_000 });
+  expect(sockets).toHaveLength(2);
+  expect(new URL(sockets[1]).searchParams.has("afterLine")).toBe(false);
+  await page.locator(".pc-input").fill("One more question");
+  await page.locator(".pc-input").press("Enter");
+  await expect.poll(() => h!.hook.calls.some(c => c.path === "/v1/prompt")).toBe(true);
+  const added = [user(5001, "One more question"), reply(5002, "One more answer")];
+  all.push(...added);
+  push(added);
+  await expect(column).toContainText("One more answer");
+  await expect(page.locator(".ct-jump")).toBeHidden();
+  expect(await copy(5002)).toContain("One more answer");
+});

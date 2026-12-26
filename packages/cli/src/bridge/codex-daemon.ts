@@ -199,18 +199,19 @@ export async function sameDirectory(a: unknown, b: unknown): Promise<boolean> {
  *
  * With no other Codex pane in the folder, the pane shows the most recently
  * active conversation begun since its TUI started, so a later /new or
- * /resume follows. With several, the latest-started pane chooses first (ties
- * by pane key), each taking the earliest conversation begun after it started.
+ * /resume follows. With several, each launch has until the next launch to
+ * start its conversation. Never borrow from another launch's window.
  */
 export interface CodexPaneStart { key: string; start: number; resumed?: string }
 export function assignDaemonConversation(here: DaemonRollout[], self: CodexPaneStart, claimed: Set<string>, rivals: CodexPaneStart[], now = Date.now()): string | undefined {
-  const open = here.filter(r => !claimed.has(r.id) && r.startedAt <= now + 60_000);
-  const after = (from: number) => open.filter(r => r.startedAt >= from - START_SLACK_MS);
+  const open = [...new Map(here.filter(r => !claimed.has(r.id) && r.startedAt <= now + 60_000).map(r => [r.id, r])).values()];
+  const after = open.filter(r => r.startedAt >= self.start);
+  const rounded = open.filter(r => r.startedAt < self.start && r.startedAt >= self.start - START_SLACK_MS);
   if (!rivals.length) {
-    const pool = after(self.start);
-    const held = pool.filter(r => r.held);
-    const current = (held.length ? held : pool).sort((a, b) => b.activeAt - a.activeAt)[0]?.id;
-    if (current) return current;
+    const held = after.filter(r => r.held);
+    const pool = (held.length ? held : after).sort((a, b) => b.activeAt - a.activeAt || b.startedAt - a.startedAt);
+    if (pool.length) return pool[0].activeAt === pool[1]?.activeAt && pool[0].startedAt === pool[1].startedAt ? undefined : pool[0].id;
+    if (rounded.length === 1) return rounded[0].id;
     // An explicit resume may name a conversation older than this TUI. Only
     // use it when the daemon holds exactly one unclaimed conversation that
     // has advanced since launch, and no other pane in this folder competes.
@@ -218,12 +219,19 @@ export function assignDaemonConversation(here: DaemonRollout[], self: CodexPaneS
     const resumed = open.filter(r => r.held && r.activeAt >= self.start && r.activeAt <= now + 60_000);
     return resumed.length === 1 && resumed[0].id === self.resumed ? self.resumed : undefined;
   }
-  const order = [...rivals, self].sort((a, b) => b.start - a.start || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
-  const taken = new Set<string>();
-  for (const pane of order) {
-    const pick = after(pane.start).filter(r => !taken.has(r.id)).sort((a, b) => a.startedAt - b.startedAt)[0];
-    if (pane === self) return pick?.id;
-    if (pick) taken.add(pick.id);
+  const next = Math.min(...rivals.filter(p => p.start > self.start).map(p => p.start));
+  if (rivals.some(p => p.start === self.start)) return undefined;
+  const candidates = after.filter(r => r.startedAt < next);
+  if (candidates.length === 1) {
+    // A nearby launch without a rollout of its own may still be starting.
+    // Its first rollout can land just after the next TUI starts.
+    for (const earlier of rivals) {
+      if (earlier.start >= self.start || self.start - earlier.start > START_SLACK_MS) continue;
+      const end = Math.min(self.start, ...rivals.filter(p => p.start > earlier.start).map(p => p.start));
+      if (open.filter(r => r.startedAt >= earlier.start && r.startedAt < end).length !== 1) return undefined;
+    }
+    return candidates[0].id;
   }
-  return undefined;
+  if (candidates.length || rounded.length !== 1) return undefined;
+  return rivals.some(p => rounded[0].startedAt >= p.start - START_SLACK_MS) ? undefined : rounded[0].id;
 }

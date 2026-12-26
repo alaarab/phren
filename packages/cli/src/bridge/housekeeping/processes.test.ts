@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
-import { describe, expect, it } from "vitest";
-import type { PaneRef, ProcessRow } from "../resources.js";
+import { describe, expect, it, vi } from "vitest";
+import * as herdr from "../herdr.js";
+import { paneOwners, type PaneRef, type ProcessRow } from "../resources.js";
+import { terminalProvider } from "../terminal.js";
 import { endProcess, listProcesses, processGroups, type ProcessSources } from "./processes.js";
 
 const MB = 1024 ** 2;
@@ -75,6 +77,62 @@ describe("processes", () => {
     // The same applies when pane ownership itself fails.
     const stalledOwners = sources(table, { owners: async () => { throw new Error("snapshot stalled"); }, conductors: async () => new Set() });
     expect((await listProcesses(stalledOwners)).every(row => !row.action.allowed)).toBe(true);
+  });
+
+  it.each([
+    { scenario: "the conductor is in pane 65", count: 65, fails: false, incomplete: false },
+    { scenario: "one pane lookup fails", count: 2, fails: true, incomplete: false },
+    { scenario: "a provider returns only a shell pid", count: 2, fails: false, incomplete: true },
+  ])("refuses to signal a conductor when $scenario", async ({ count, fails, incomplete }) => {
+    const panes = Array.from({ length: count }, (_, i) => ({ pane_id: `p${i + 1}` }));
+    const servers = [{ session: "default" }];
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    const recent = vi.spyOn(herdr, "recentServers").mockResolvedValue(servers);
+    const strict = vi.spyOn(herdr, "serversStrict").mockResolvedValue(servers);
+    const shared = vi.spyOn(herdr, "sharedSnapshot").mockResolvedValue({ panes });
+    const snapshot = vi.spyOn(herdr, "snapshot").mockResolvedValue({ panes });
+    const lookup = vi.spyOn(terminalProvider(), "processes").mockImplementation(async (_server, pane) => {
+      const conductor = pane === `p${count}`;
+      if (conductor && fails) throw new Error("pane unavailable");
+      const shellPid = conductor && !incomplete ? 900 : 1000 + Number(pane.slice(1));
+      return { shellPid, foregroundPids: conductor && incomplete ? [] : [shellPid] };
+    });
+    try {
+      const src = sources(table, { owners: () => paneOwners("complete", async () => panes[count - 1]) });
+      const conductor = (await listProcesses(src)).find(r => r.pid === 901)!;
+      const result = await endProcess(conductor.id, src, async () => {});
+      expect(kill).not.toHaveBeenCalled();
+      expect(result.status).toBe("refused");
+      expect(conductor.action.allowed).toBe(false);
+      expect(strict).toHaveBeenCalledTimes(2);
+      expect(snapshot).toHaveBeenCalledTimes(2);
+      if (fails || incomplete) expect(conductor.action.reason).toContain("couldn't verify");
+      else expect(conductor.action.reason).toBe("It is the conductor.");
+    } finally {
+      for (const spy of [kill, recent, strict, shared, snapshot, lookup]) spy.mockRestore();
+    }
+  });
+
+  it.each(["missing", "reused", "root changed"])("never signals an unverified process group member (%s)", async scenario => {
+    let grace = false, reads = 0;
+    const src = sources([row(50, 1, "browser", 300), row(51, 50, "browser", 200)], {
+      starts: async pids => {
+        reads++;
+        return new Map(pids.filter(pid => scenario !== "missing" || pid !== 51).map(pid => [
+          pid, (scenario === "root changed" && pid === 50 && reads >= 3) || (grace && pid === 51) ? "new" : "original",
+        ]));
+      },
+    });
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    try {
+      const [item] = await listProcesses(src);
+      const result = await endProcess(item.id, src, async () => { grace = true; });
+      expect(result.status).toBe("refused");
+      if (scenario === "missing") expect(item.action.allowed).toBe(false);
+      if (scenario !== "reused") expect(kill).not.toHaveBeenCalled();
+      else expect(kill).toHaveBeenCalledWith(50, "SIGTERM");
+      expect(kill).not.toHaveBeenCalledWith(51, "SIGKILL");
+    } finally { kill.mockRestore(); }
   });
 
   it("ends the approved program, and refuses one that is gone or protected", async () => {

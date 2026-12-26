@@ -104,7 +104,8 @@ export function renderFindingCaptureEnhancementScript(): string {
     if (!container || !tab || !tab.classList.contains('active')) return;
 
     container.querySelectorAll('.finding-detail-card summary').forEach(function(summary) {
-      summary.textContent = (summary.textContent || '').replace(/\\s*<!--.*?-->\\s*/g, ' ').trim();
+      var cleaned = (summary.textContent || '').replace(/\\s*<!--.*?-->\\s*/g, ' ').trim();
+      if (summary.textContent !== cleaned) summary.textContent = cleaned;
     });
 
     var input = document.getElementById('finding-add-input');
@@ -244,9 +245,11 @@ export function renderNotesEnhancementScript(): string {
     var container = document.getElementById('project-content');
     if (!project || !container) return;
     container.innerHTML = '<div class="project-detail-empty">Loading notes...</div>';
+    var loading = container.firstChild;
     fetch(authUrl('/api/notes/' + encodeURIComponent(project)))
       .then(function(r) { return r.json(); })
       .then(function(data) {
+        if (!container.isConnected || container.firstChild !== loading || selectedProject() !== project) return;
         if (!data.ok) throw new Error(data.error || 'Failed to load notes');
         renderNotes(project, (data.data && data.data.notes) || []);
         if (focusCapture) {
@@ -254,7 +257,7 @@ export function renderNotesEnhancementScript(): string {
           if (input) input.focus();
         }
       }).catch(function(err) {
-        container.innerHTML = '<div class="project-detail-empty">' + esc(err.message || err) + '</div>';
+        if (container.firstChild === loading) container.innerHTML = '<div class="project-detail-empty">' + esc(err.message || err) + '</div>';
       });
   }
 
@@ -399,12 +402,14 @@ export function renderSkillUiEnhancementScript(_authToken: string): string {
     window.phrenSelectSkill = function(filePath, name, source, enabled, el) {
       if (_skillEditing && !confirm('Discard unsaved changes?')) return;
       _skillEditing = false;
-      _skillCurrent = { path: filePath, name: name, source: source, enabled: enabled };
+      var selection = { path: filePath, name: name, source: source, enabled: enabled };
+      _skillCurrent = selection;
       document.querySelectorAll('#skills-list .split-item').forEach(function(i) { i.classList.remove('selected'); });
       if (el) el.classList.add('selected');
       var reader = document.getElementById('skills-reader');
       if (reader) reader.innerHTML = '<div class="reader-empty">Loading...</div>';
       fetch(authUrl('/api/skill-content?path=' + encodeURIComponent(filePath))).then(function(r) { return r.json(); }).then(function(data) {
+        if (_skillCurrent !== selection) return;
         if (!data.ok) {
           if (reader) reader.innerHTML = '<div class="reader-empty">' + esc(data.error || 'Error loading file') + '</div>';
           return;
@@ -434,13 +439,17 @@ export function renderSkillUiEnhancementScript(_authToken: string): string {
     window.phrenSaveSkill = function() {
       var ta = document.getElementById('skill-textarea');
       if (!ta || !_skillCurrent) return;
+      var selection = _skillCurrent;
+      var content = ta.value;
+      var body = authBody('path=' + encodeURIComponent(selection.path) + '&content=' + encodeURIComponent(content));
       fetchCsrfToken(function(csrfToken) {
         var csrfPart = csrfToken ? '&_csrf=' + encodeURIComponent(csrfToken) : '';
         fetch('/api/skill-save', {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: authBody('path=' + encodeURIComponent(_skillCurrent.path) + '&content=' + encodeURIComponent(ta.value)) + csrfPart,
+          body: body + csrfPart,
         }).then(function(r) { return r.json(); }).then(function(data) {
+          if (_skillCurrent !== selection || !ta.isConnected || ta.value !== content) return;
           var status = document.getElementById('skill-status');
           if (status) {
             status.textContent = data.ok ? 'Saved' : (data.error || 'Save failed');
@@ -448,7 +457,7 @@ export function renderSkillUiEnhancementScript(_authToken: string): string {
           }
           if (data.ok) {
             _skillEditing = false;
-            renderSkillReader(ta.value);
+            renderSkillReader(content);
           }
         });
       });
@@ -594,7 +603,7 @@ export function renderProjectReferenceEnhancementScript(_authToken: string): str
       reader.innerHTML = readerToolbar(topic.label, doc.file, actions) + '<div class="reader-content"><div class="reader-empty">Loading...</div></div>';
       loadJson('/api/project-reference-content?project=' + encodeURIComponent(_referenceState.project) + '&file=' + encodeURIComponent(doc.file)).then(function(data) {
         var liveReader = document.getElementById('reference-reader');
-        if (!liveReader) return;
+        if (liveReader !== reader) return;
         if (!data.ok) {
           liveReader.innerHTML = readerToolbar(topic.label, doc.file, actions) + '<div class="reader-empty">' + esc(data.error || 'File not found') + '</div>';
           return;
@@ -609,7 +618,7 @@ export function renderProjectReferenceEnhancementScript(_authToken: string): str
       reader.innerHTML = readerToolbar(file.title || file.file, file.file, actions) + '<div class="reader-content"><div class="reader-empty">Loading...</div></div>';
       loadJson('/api/project-reference-content?project=' + encodeURIComponent(_referenceState.project) + '&file=' + encodeURIComponent(file.file)).then(function(data) {
         var liveReader = document.getElementById('reference-reader');
-        if (!liveReader) return;
+        if (liveReader !== reader) return;
         if (!data.ok) {
           liveReader.innerHTML = readerToolbar(file.title || file.file, file.file, actions) + '<div class="reader-empty">' + esc(data.error || 'File not found') + '</div>';
           return;
@@ -688,17 +697,24 @@ export function renderProjectReferenceEnhancementScript(_authToken: string): str
       }
       renderReferenceHome();
     }
+    var referenceLoad = 0;
     function loadReferenceState(nextType, nextKey) {
       var project = currentProject();
       if (!project) return;
-      _referenceState.project = project;
+      var load = ++referenceLoad;
+      function active() {
+        return load === referenceLoad && currentProject() === project &&
+          document.querySelector('.project-detail-tab.active[data-file="reference:browser"]');
+      }
       loadJson('/api/project-topics?project=' + encodeURIComponent(project)).then(function(topicsData) {
         if (!topicsData.ok) throw new Error(topicsData.error || 'Failed to load topics');
         return Promise.all([topicsData, loadJson('/api/project-reference-list?project=' + encodeURIComponent(project))]);
       }).then(function(results) {
+        if (!active()) return;
         var topicsData = results[0];
         var referenceData = results[1];
         if (!referenceData.ok) throw new Error(referenceData.error || 'Failed to load reference docs');
+        _referenceState.project = project;
         _referenceState.topicsData = topicsData;
         _referenceState.referenceData = referenceData;
         if (nextType) _referenceState.selectedType = nextType;
@@ -706,18 +722,20 @@ export function renderProjectReferenceEnhancementScript(_authToken: string): str
         renderReferenceSidebar();
       }).catch(function(err) {
         var container = document.getElementById('project-content');
-        if (container) container.innerHTML = '<div class="project-detail-empty">' + esc(err && err.message ? err.message : 'Failed to load reference data') + '</div>';
+        if (active() && container) container.innerHTML = '<div class="project-detail-empty">' + esc(err && err.message ? err.message : 'Failed to load reference data') + '</div>';
       });
     }
     function saveTopics(nextTopics, onDone) {
+      var reader = document.getElementById('reference-reader');
+      var body = 'project=' + encodeURIComponent(_referenceState.project) + '&topics=' + encodeURIComponent(JSON.stringify(nextTopics));
       fetchCsrfToken(function(csrfToken) {
-        var body = 'project=' + encodeURIComponent(_referenceState.project) + '&topics=' + encodeURIComponent(JSON.stringify(nextTopics));
         if (csrfToken) body += '&_csrf=' + encodeURIComponent(csrfToken);
         fetch('/api/project-topics/save', {
           method: 'POST',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: authBody(body)
         }).then(function(r) { return r.json(); }).then(function(data) {
+          if (!reader || !reader.isConnected) return;
           if (!data.ok) {
             setStatus(data.error || 'Save failed', 'err');
             return;
@@ -726,7 +744,7 @@ export function renderProjectReferenceEnhancementScript(_authToken: string): str
           _referenceState.editor = null;
           loadReferenceState('topic', onDone || _referenceState.selectedKey || 'general');
           setStatus('Saved', 'ok');
-        }).catch(function() { setStatus('Save failed', 'err'); });
+        }).catch(function() { if (reader && reader.isConnected) setStatus('Save failed', 'err'); });
       });
     }
     function collectEditorTopic() {
@@ -2255,11 +2273,12 @@ export function renderGraphHostScript(): string {
     return true;
   }
 
-  function reloadGraph(match) {
+  function reloadGraph(match, editor, submitted) {
     return fetch(authUrl('/api/graph')).then(function(r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function(data) {
+      if (editor && (!editor.isConnected || editor.value.trim() !== submitted)) return false;
       var api = graphApi();
       if (!api || !api.mount) return;
       api.mount(data);
@@ -2292,15 +2311,16 @@ export function renderGraphHostScript(): string {
     }
     graphRequest('/api/findings/' + encodeURIComponent(currentNode.projectName), 'PUT', {
       old_text: currentNode.tooltipLabel || currentNode.fullLabel || '',
+      version: currentNode.version || '',
       new_text: nextText,
       score_key: currentNode.scoreKey || '',
       fid: currentNode.stableId || '',
       store: currentNode.store || ''
     }).then(function(result) {
       if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Save failed');
+      if (!editor.isConnected || editor.value.trim() !== nextText || !currentNode) return;
       graphToast('Finding updated', 'ok');
-      editMode = null;
-      return reloadGraph({ kind: 'finding', projectName: currentNode.projectName, tooltipLabel: nextText });
+      return reloadGraph({ kind: 'finding', projectName: currentNode.projectName, tooltipLabel: nextText }, editor, nextText);
     }).catch(function(err) {
       graphToast('Update failed: ' + err.message, 'err');
     });
@@ -2406,23 +2426,24 @@ export function renderGraphHostScript(): string {
   // editor; the host only performs the mutation and updates the rendered node.
   function saveInlineFromPane(node) {
     if (!node || (node.kind !== 'finding')) return;
+    var editor = document.querySelector('[data-pp-text]');
     var nextText = (node.editedText || '').trim();
     if (!nextText) return;
-    if (node.kind === 'finding') {
-      graphRequest('/api/findings/' + encodeURIComponent(node.projectName), 'PUT', {
-        old_text: node.tooltipLabel || node.fullLabel || '',
-        new_text: nextText,
-        score_key: node.scoreKey || '',
-        fid: node.stableId || '',
-        store: node.store || ''
-      }).then(function(result) {
-        if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Save failed');
-        var api = graphApi();
-        if (api && api.updateNode) api.updateNode(node.id, { text: nextText });
-        graphToast('Finding updated', 'ok');
-      }).catch(function(err) { graphToast('Update failed: ' + err.message, 'err'); });
-      return;
-    }
+    return graphRequest('/api/findings/' + encodeURIComponent(node.projectName), 'PUT', {
+      old_text: node.tooltipLabel || node.fullLabel || '',
+      version: node.version || '',
+      new_text: nextText,
+      score_key: node.scoreKey || '',
+      fid: node.stableId || '',
+      store: node.store || ''
+    }).then(function(result) {
+      if (!result || !result.ok) throw new Error(result && result.error ? result.error : 'Save failed');
+      graphToast('Finding updated', 'ok');
+      return reloadGraph(null, editor, nextText);
+    }).catch(function(err) {
+      graphToast('Update failed: ' + err.message, 'err');
+      return false;
+    });
   }
 
   function bindPopoverActions() {
@@ -2507,7 +2528,7 @@ export function renderGraphHostScript(): string {
       api.onItemAction(function(payload, action) {
         if (action === 'delete') deleteNode(payload);
         else if (action === 'delete-batch') deleteNodes(payload);
-        else if (action === 'save-inline') saveInlineFromPane(payload);
+        else if (action === 'save-inline') return saveInlineFromPane(payload);
         else if (action === 'merge') mergeNodes(payload);
       });
     }

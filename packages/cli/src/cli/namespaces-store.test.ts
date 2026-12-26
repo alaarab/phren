@@ -68,6 +68,7 @@ function fixture(rel: string, initial: string) {
   git(tmp.path, "init", "--bare", "--initial-branch=main", remote);
   git(tmp.path, "clone", ...LF_CHECKOUT, remote, writer);
   configure(writer);
+  write(writer, "phren.root.yaml", "version: 1\ninstallMode: shared\nsyncMode: managed-git\n");
   write(writer, ".gitignore", ".runtime/\n.sessions/\n");
   write(writer, rel, initial);
   git(writer, "add", ".");
@@ -88,6 +89,15 @@ async function syncOutput(): Promise<string> {
 }
 
 describe("phren store sync with real Git repositories", () => {
+  it("does not sync a workspace-owned checkout", async () => {
+    const { local } = fixture("project/FINDINGS.md", "# Findings\n");
+    write(local, "phren.root.yaml", "version: 1\ninstallMode: shared\nsyncMode: workspace-git\n");
+    write(local, "project/FINDINGS.md", "local\n");
+    const before = git(local, "rev-parse", "HEAD");
+    expect(await syncOutput()).toContain("SKIP");
+    expect(git(local, "rev-parse", "HEAD")).toBe(before);
+  });
+
   it("merges divergent FINDINGS.md commits with both bullets and a clean tree", async () => {
     const rel = "project/FINDINGS.md";
     const base = "# Project Findings\n\n## 2026-01-01\n\n- Base bullet\n";

@@ -1,8 +1,12 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { afterEach, describe, expect, it } from "vitest";
-import { resolveTopLevelInvocation } from "./entrypoint.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveTopLevelInvocation, runTopLevelCommand } from "./entrypoint.js";
+import * as shared from "./shared.js";
+import { runBridge } from "./bridge/command.js";
+
+vi.mock("./bridge/command.js", () => ({ runBridge: vi.fn() }));
 
 const tempDirs: string[] = [];
 
@@ -20,6 +24,33 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(["update", "rollback"])("allows bridge %s only with an installed Hook on a storeless computer", async action => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "phren-standalone-"));
+  tempDirs.push(home);
+  const store = path.join(home, "store"), bridge = path.join(home, "bridge");
+  const exit = process.exitCode;
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("PHREN_PATH", store);
+  vi.stubEnv("PHREN_BRIDGE_HOME", bridge);
+  vi.spyOn(shared, "findPhrenPath").mockReturnValue(null);
+  vi.spyOn(shared, "ensureFtsCacheRootPrivate").mockReturnValue(home);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(runBridge).mockClear();
+  try {
+    await runTopLevelCommand(["bridge", action]);
+    expect(runBridge).not.toHaveBeenCalled();
+    fs.mkdirSync(bridge, { recursive: true });
+    fs.writeFileSync(path.join(bridge, "installed.json"), '{"version":"0.2.13"}');
+    await runTopLevelCommand(["bridge", action]);
+    expect(runBridge).toHaveBeenCalledWith([action], expect.any(String));
+    expect(fs.existsSync(path.join(store, ".config"))).toBe(false);
+  } finally {
+    process.exitCode = exit;
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   }
 });
 

@@ -599,6 +599,26 @@ stores:
       expect(getUnavailableStores(other)).toEqual([]);
     });
 
+    it("retries legacy attachment migration after a skipped entry is repaired", () => {
+      const work = team("work", "bbb22222");
+      const docs = team("docs", "ccc33333");
+      fs.mkdirSync(work.path);
+      fs.mkdirSync(docs.path);
+      const complete = syncedYaml(primary(), work, docs);
+      const partial = complete.replace("role: team", "role: invalid");
+      fs.writeFileSync(storesFilePath(phrenDir), partial);
+      const read = readStoreRegistryDetailed(phrenDir);
+      expect(read.lossy).toBe(true);
+      expect(read.registry?.stores.map(s => s.name)).toEqual(["personal", "docs"]);
+      expect(fs.existsSync(attachedStoresFilePath(phrenDir))).toBe(false);
+      expect(fs.readFileSync(storesFilePath(phrenDir), "utf8")).toBe(partial);
+
+      fs.writeFileSync(storesFilePath(phrenDir), complete);
+      expect(resolveAllStores(phrenDir).map(s => s.name)).toEqual(["personal", "work", "docs"]);
+      expect(fs.readFileSync(attachedStoresFilePath(phrenDir), "utf8")).toContain(work.id);
+      expect(fs.readFileSync(storesFilePath(phrenDir), "utf8")).toBe(complete);
+    });
+
     it("moves synced team entries into attached-stores.yaml once, keeping only those cloned here", () => {
       fs.mkdirSync(path.join(tmp.path, "work"));
       const synced = syncedYaml(primary(), team("work", "bbb22222"), team("elsewhere", "ccc33333"));

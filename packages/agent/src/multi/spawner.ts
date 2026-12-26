@@ -26,7 +26,7 @@ import type { SandboxMode } from "../permissions/kernel-sandbox.js";
 import type { CostTracker } from "../cost.js";
 import type { LlmProvider } from "../providers/types.js";
 import { scopedModelOverrides } from "../model-overrides.js";
-import { createWorktree, hasWorktreeChanges, removeWorktree, } from "./worktree.js";
+import { createWorktree, removeWorktree } from "./worktree.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -202,15 +202,22 @@ export class AgentSpawner extends EventEmitter {
       rules: defaults?.rules,
     };
 
+    // Isolation must succeed before registering a worker or dispatching its task.
+    const parentCwd = payload.cwd;
+    const worktree = opts.isolation === "worktree" ? createWorktree(parentCwd, agentId) : undefined;
+    if (worktree) {
+      payload.cwd = worktree.path;
+      payload.worktreePath = worktree.path;
+    }
     const entry: AgentEntry = {
       id: agentId,
+      worktree,
       task: opts.task,
       cwd: payload.cwd,
       displayName: opts.displayName,
       status: "starting",
       startedAt: Date.now(),
     };
-    this.agents.set(agentId, entry);
 
     // Fork the child process
     const child = fork(CHILD_ENTRY, [], {
@@ -219,21 +226,10 @@ export class AgentSpawner extends EventEmitter {
       cwd: payload.cwd,
     });
 
+    this.agents.set(agentId, entry);
     this.processes.set(agentId, child);
     entry.pid = child.pid;
     entry.status = "running";
-
-    // If worktree isolation requested, create a worktree and redirect cwd
-    if (opts.isolation === "worktree") {
-      try {
-        const wt = createWorktree(payload.cwd, agentId);
-        entry.worktree = wt;
-        payload.cwd = wt.path;
-        payload.worktreePath = wt.path;
-      } catch (err) {
-        this.emit("status", agentId, `Worktree creation failed: ${err}`);
-      }
-    }
 
     // Send the spawn payload
     child.send(payload);
@@ -253,14 +249,13 @@ export class AgentSpawner extends EventEmitter {
           agent.error = `Process exited with code ${code}`;
         }
       }
-      // Clean up worktree if no uncommitted changes remain
       if (agent?.worktree) {
         const wt = agent.worktree;
-        if (!hasWorktreeChanges(wt.path)) {
-          removeWorktree(opts.cwd ?? process.cwd(), wt.path, wt.branch);
+        try {
+          removeWorktree(parentCwd, wt.path, wt.branch);
           agent.worktree = undefined;
-        } else {
-          this.emit("status", agentId, `Worktree preserved with changes: ${wt.path} (branch: ${wt.branch})`);
+        } catch (err) {
+          this.emit("status", agentId, `Cleanup stopped for ${wt.path} (branch ${wt.branch}). ${err}`);
         }
       }
       this.processes.delete(agentId);

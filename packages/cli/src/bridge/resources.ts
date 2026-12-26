@@ -6,10 +6,10 @@ import { execProbe as exec } from "./probe-processes.js";
 import { agentBudget, type AgentBudget } from "../heavy/budget-status.js";
 import type { Pressure } from "../heavy/budget.js";
 import { homeDir } from "../home-paths.js";
-import { recentServers, sharedSnapshot } from "./herdr.js";
+import { recentServers, serversStrict, sharedSnapshot, snapshot } from "./herdr.js";
 import { JobRegistry, jobPgids, paneKey, type CleanupReport, type JobSource, type ProcessLike, type TrackedJob } from "./job-registry.js";
 import { intervalFromEnv } from "./limits.js";
-import { objects } from "./protocol.js";
+import { type Json, objects } from "./protocol.js";
 import { MachineHealth, type HealthFinding } from "./machine-health.js";
 import { PlatformProbes } from "./machine-probes.js";
 
@@ -34,7 +34,7 @@ const GB = 1024 ** 3;
 
 export type HeavyKind = "simulator" | "emulator" | "xcodebuild" | "gradle" | "java" | "codex" | "opencode" | "claude" | "busy";
 
-export interface PaneRef { server: string; workspace?: string; pane: string; agent?: string; label?: string }
+export interface PaneRef { server: string; workspace?: string; pane: string; agent?: string; label?: string; conductor?: boolean }
 
 export interface HeavyProcess {
   kind: HeavyKind;
@@ -432,25 +432,38 @@ export async function livePanes(): Promise<{ panes: Set<string>; servers: Set<st
   return { panes, servers };
 }
 
-/** Every pid a Herdr or tmux pane holds (its shell and foreground), for naming a job's pane.
- * A server whose snapshot fails rejects: callers must treat ownership as unknown, never partial. */
-export async function paneOwners(): Promise<Map<number, PaneRef>> {
+/** Job labels can use a capped, best-effort listing. Ending a process requires
+ * every server and pane to answer, with fresh snapshots and no display caps. */
+export async function paneOwners(mode: "display" | "complete" = "display",
+  conductorPane?: (server: string, snapshot: Json) => Promise<Json | undefined>): Promise<Map<number, PaneRef>> {
   const owners = new Map<number, PaneRef>();
   const { terminalProvider } = await import("./terminal.js");
   const provider = terminalProvider();
-  for (const server of (await recentServers()).slice(0, 8)) {
+  const complete = mode === "complete";
+  const servers = complete ? await serversStrict() : (await recentServers()).slice(0, 8);
+  for (const server of servers) {
     const name = String(server.session);
-    const s = await sharedSnapshot(name, RESOURCES_MAX_AGE_MS);
+    const s = complete ? await snapshot(name) : await sharedSnapshot(name, RESOURCES_MAX_AGE_MS);
+    if (complete && !Array.isArray(s.panes)) throw new Error("Missing pane list.");
+    const conductor = await conductorPane?.(name, s);
     const workspaces = new Map(objects(s.workspaces).map(w => [String(w.workspace_id), typeof w.label === "string" ? w.label : undefined]));
-    await Promise.all(objects(s.panes).slice(0, 64).map(async pane => {
-      const processes = await provider.processes(name, String(pane.pane_id)).catch(() => undefined);
-      if (!processes) return;
+    const panes = objects(s.panes);
+    const lookup = async (pane: typeof panes[number]) => {
+      if (complete && !pane.pane_id) throw new Error("Missing pane id.");
+      const pending = provider.processes(name, String(pane.pane_id), complete);
+      const processes = complete ? await pending : await pending.catch(() => undefined);
+      const pids = processes ? [processes.shellPid, ...processes.foregroundPids].filter((pid): pid is number => pid !== undefined) : [];
+      if (complete && (!processes?.shellPid || !processes.foregroundPids.length || pids.some(pid => !Number.isSafeInteger(pid) || pid <= 0)))
+        throw new Error("Invalid pane processes.");
       const ref: PaneRef = { server: name, pane: String(pane.pane_id),
+        ...(conductor && conductor.pane_id === pane.pane_id ? { conductor: true } : {}),
         ...(workspaces.get(String(pane.workspace_id)) ? { workspace: workspaces.get(String(pane.workspace_id)) } : {}),
         ...(typeof pane.agent === "string" ? { agent: pane.agent } : {}),
         ...(typeof pane.label === "string" && pane.label ? { label: pane.label } : {}) };
-      for (const pid of [processes.shellPid, ...processes.foregroundPids]) if (typeof pid === "number" && pid > 0) owners.set(pid, ref);
-    }));
+      for (const pid of pids) if (pid > 0) owners.set(pid, ref);
+    };
+    const limit = complete ? panes.length : Math.min(64, panes.length);
+    for (let i = 0; i < limit; i += 64) await Promise.all(panes.slice(i, i + 64).map(lookup));
   }
   return owners;
 }

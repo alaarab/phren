@@ -6,12 +6,10 @@ import { debugLog, runtimeFile, phrenOk, phrenErr, PhrenError, appendAuditLog, t
 import { isValidProjectName, errorMessage } from "../utils.js";
 import { storeAwareProjectPath } from "../store-routing.js";
 import { withFileLock } from "../governance/locks.js";
-import { walkDirectory } from "../shared/data-utils.js";
 import { appendArchivedEntriesToTopicDoc, classifyTopicForText, readProjectTopics, topicReferencePath } from "../project-topics.js";
-import { isCitationLine, isArchiveStart, isArchiveEnd, stripComments } from "./metadata.js";
+import { isCitationLine, isArchiveStart, isArchiveEnd } from "./metadata.js";
 import { logger } from "../logger.js";
 import { FINDINGS_FILENAME } from "../filenames.js";
-import { isInactiveFindingLine } from "../finding/lifecycle.js";
 
 /**
  * Count active (non-archived) finding entries in FINDINGS.md content.
@@ -76,37 +74,38 @@ function parseActiveEntries(content: string): ParsedEntry[] {
   return entries;
 }
 
-/**
- * Check whether a bullet already exists in a reference file (already archived).
- */
-/** An archived copy stands in for a finding only while both are live, or both retired: a retracted copy is not recalled. */
-function archiveKey(bullet: string): string {
-  const text = stripComments(bullet).replace(/^-\s+/, "").trim().toLowerCase();
-  return text && `${isInactiveFindingLine(bullet) ? "retired" : "active"} ${text}`;
+// Only a complete copy can replace a finding, including its ID, annotations and citation.
+function archiveKey(bullet: string, citation?: string): string {
+  return `${bullet.trimEnd()}\n${citation?.trim() ?? ""}`;
 }
 
-/** Build a Set of archive keys from all .md files in referenceDir. */
-function buildArchivedBulletSet(referenceDir: string): Set<string> {
-  const bulletSet = new Set<string>();
+/** Keep the file that proves each duplicate so a mirror can verify it.
+ * Only archived sections of files searched by locateFinding, including .older.md. */
+function archivedBulletFiles(referenceDir: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const topicsDir = path.join(referenceDir, "topics");
+  if (!fs.existsSync(topicsDir)) return files;
   try {
-    for (const filePath of walkDirectory(referenceDir)) {
-      const content = fs.readFileSync(filePath, "utf8");
-      for (const line of content.split("\n")) {
-        if (!line.startsWith("- ")) continue;
-        const key = archiveKey(line);
-        if (key) bulletSet.add(key);
+    for (const file of fs.readdirSync(topicsDir, { withFileTypes: true })) {
+      if (!file.isFile() || !file.name.endsWith(".md")) continue;
+      const lines = fs.readFileSync(path.join(topicsDir, file.name), "utf8").split(/\r?\n/);
+      let archived = false;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (line.startsWith("#")) archived = /^## Archived \d{4}-\d{2}-\d{2}$/.test(line);
+        if (!archived || !line.startsWith("- ")) continue;
+        const next = lines[i + 1] ?? "";
+        files.set(archiveKey(line, isCitationLine(next) ? next : undefined), path.join(topicsDir, file.name));
       }
     }
   } catch (err: unknown) {
-    logger.debug("archive", `buildArchivedBulletSet: ${errorMessage(err)}`);
+    logger.debug("archive", `archivedBulletFiles: ${errorMessage(err)}`);
   }
-  return bulletSet;
+  return files;
 }
 
-function isAlreadyArchived(archivedSet: Set<string>, bullet: string): boolean {
-  const key = archiveKey(bullet);
-  return key !== "" && archivedSet.has(key);
-}
+/** By default the writer will change this file. A read only supports a decision. */
+export type FindingFileCheck = (file: string, use?: "read") => void;
 
 /**
  * Archive the oldest entries from FINDINGS.md into reference/{topic}.md files.
@@ -117,6 +116,7 @@ export function autoArchiveToReference(
   phrenPath: string,
   project: string,
   keepCount: number,
+  beforeWrite?: FindingFileCheck,
 ): PhrenResult<number> {
   if (!isValidProjectName(project)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
   const resolvedDir = storeAwareProjectPath(phrenPath, project);
@@ -169,15 +169,19 @@ export function autoArchiveToReference(
   const referenceDir = path.join(resolvedDir, "reference");
   const { topics } = readProjectTopics(phrenPath, project);
   const today = new Date().toISOString().slice(0, 10);
-  const archivedSet = buildArchivedBulletSet(referenceDir);
+  const archived = archivedBulletFiles(referenceDir);
+  const reliedOn = new Set<string>();
   const actuallyArchived: ParsedEntry[] = [];
   for (const entry of toArchive) {
-    if (isAlreadyArchived(archivedSet, entry.bullet)) {
+    const existing = archived.get(archiveKey(entry.bullet, entry.citation));
+    if (existing) {
+      reliedOn.add(existing);
       debugLog(`auto_archive: skipping already-archived entry: "${entry.bullet.slice(0, 60)}"`);
       continue;
     }
     actuallyArchived.push(entry);
   }
+  for (const file of reliedOn) beforeWrite?.(file, "read");
 
   // Group archived entries by topic
   const byTopic = new Map<string, Array<{ date: string; bullet: string; citation?: string }>>();
@@ -196,6 +200,9 @@ export function autoArchiveToReference(
     const filePath = topicReferencePath(phrenPath, project, topicSlug);
     const topic = topics.find((item) => item.slug === topicSlug) ?? topics.find((item) => item.slug === "general");
     if (!filePath || !topic) continue;
+    // A mirror conflict must abort the mutation, even though ordinary topic
+    // write failures can leave their entries in FINDINGS.md.
+    beforeWrite?.(filePath);
     try {
       appendArchivedEntriesToTopicDoc(filePath, project, topic, topicEntries);
       successfulTopics.add(topicSlug);
@@ -242,7 +249,7 @@ export function autoArchiveToReference(
 
   // Write consolidation marker
   const marker = `<!-- consolidated: ${today} -->`;
-  const markerIdx = cleaned.findIndex(l => l.includes("consolidated:"));
+  const markerIdx = cleaned.findIndex(line => /^\s*<!--\s*consolidated:\s*\d{4}-\d{2}-\d{2}\s*-->\s*$/.test(line));
   if (markerIdx >= 0) {
     cleaned[markerIdx] = marker;
   } else {

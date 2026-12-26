@@ -1,5 +1,6 @@
 import { readWorkerBudget } from "./worker-cap.js";
 import { monitorIdle } from "./idle.js";
+import { prepareCommand } from "../process-launch.js";
 import { spawn } from "node:child_process";
 import { budgetFile, describePressure, readBudget, readPressure } from "./budget.js";
 import type { ComputerReport } from "../computers/read.js";
@@ -30,14 +31,27 @@ export async function runHeavy(args: string[]): Promise<number> {
   }
   const priority = (flags.priority ?? process.env.PHREN_HEAVY_PRIORITY ?? "normal") as PriorityName;
   if (!(priority in PRIORITIES)) throw new Error("Choose priority release, normal or low.");
-  const pressure = await readPressure(), budget = anywhere || process.env.PHREN_FLEET_TICKET ? readWorkerBudget(pressure.totalBytes) : readBudget(pressure.totalBytes);
+  const { totalBytes } = await readPressure(), fleet = anywhere || Boolean(process.env.PHREN_FLEET_TICKET);
   const pool = flags.pool ?? "heavy";
-  const slots = flags.slots ? Number(flags.slots) : pool === "workers" ? budget.workers : budget.heavySlots;
-  if (!Number.isInteger(slots) || slots < (anywhere && !flags.slots ? 0 : 1) || slots > 64) throw new Error("--slots takes a whole number from 1 to 64.");
+  let slots = 0;
+  const limits = () => {
+    const budget = fleet ? readWorkerBudget(totalBytes) : readBudget(totalBytes);
+    const explicit = flags.slots !== undefined;
+    slots = explicit ? Number(flags.slots) : pool === "workers" ? budget.workers : budget.heavySlots;
+    if (!Number.isInteger(slots) || slots < (explicit ? 1 : 0) || slots > 64) {
+      throw new Error(explicit ? "--slots takes a whole number from 1 to 64." : "Set the job budget to a whole number from 0 to 64.");
+    }
+    return { budget, slots };
+  };
+  const { budget } = limits();
   const timeout = flags.timeout === undefined ? undefined : Number(flags.timeout);
   if (timeout !== undefined && (!Number.isFinite(timeout) || timeout < 0)) throw new Error("--timeout takes minutes.");
   const label = (flags.label ?? command.join(" ")).replace(/\s+/g, " ").slice(0, 120);
   const say = (message: string) => process.stderr.write(`phren heavy: ${message}\n`);
+  if (!anywhere && slots === 0) {
+    say(`This computer takes no ${pool === "workers" ? "worker" : pool} jobs.`);
+    return 75;
+  }
   let held, hinted = false;
   const report = (message: string) => {
     say(`${message} [${pool}: ${slots} slot${slots === 1 ? "" : "s"}, ${priority}]`);
@@ -55,7 +69,7 @@ export async function runHeavy(args: string[]): Promise<number> {
   try {
     const redeem = process.env.PHREN_FLEET_TICKET;
     if (redeem) delete process.env.PHREN_FLEET_TICKET;
-    const admission: AcquireOptions = { redeem, pool, slots, priority: PRIORITIES[priority], label, budget, pressure: () => readPressure(), report,
+    const admission: AcquireOptions = { redeem, pool, slots, priority: PRIORITIES[priority], label, budget, limits, pressure: () => readPressure(), report,
       ...(timeout !== undefined ? { timeoutMs: timeout * 60_000 } : {}), ...(worker ? { worker } : {}) };
     const remote = Object.entries(flags).filter(([key]) => key !== "slots").flatMap(([key, value]) => ["--" + key, value]);
     held = anywhere ? await (await import("./fleet.js")).place(admission, process.cwd(),
@@ -69,7 +83,12 @@ export async function runHeavy(args: string[]): Promise<number> {
   const monitor = monitorIdle(held.setIdle, inherited);
   try {
     return await new Promise<number>(resolve => {
-      const child = spawn(command[0], command.slice(1), { stdio: ["inherit", process.stdout.isTTY ? "inherit" : "pipe", process.stderr.isTTY ? "inherit" : "pipe"], env: { ...process.env, PHREN_HEAVY_POOL: pool } });
+      const run = prepareCommand(command[0], command.slice(1));
+      const child = spawn(run.command, run.args, {
+        windowsVerbatimArguments: run.windowsVerbatimArguments,
+        stdio: ["inherit", process.stdout.isTTY ? "inherit" : "pipe", process.stderr.isTTY ? "inherit" : "pipe"],
+        env: { ...process.env, PHREN_HEAVY_POOL: pool },
+      });
       child.stdout?.on("data", monitor.output).pipe(process.stdout, { end: false });
       child.stderr?.on("data", monitor.output).pipe(process.stderr, { end: false });
       // Pass the person's or agent's interrupt on and keep the slot until the job is gone.

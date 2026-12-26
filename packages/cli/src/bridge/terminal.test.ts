@@ -7,6 +7,7 @@ import type { Target } from "./protocol.js";
 import { routedTerminal, setTerminalProvider, terminalProvider, type ScreenRead, type TerminalProvider } from "./terminal.js";
 import { herdrPanes, herdrTerminal, phrenCommandLine } from "./terminal-herdr.js";
 import { BridgeError } from "./protocol.js";
+import * as processes from "./process-tree.js";
 
 vi.mock("./herdr.js", async importOriginal => ({
   ...await importOriginal<typeof import("./herdr.js")>(), rpc: vi.fn(), validateTarget: vi.fn(),
@@ -56,8 +57,37 @@ describe("the Hook through a terminal provider", () => {
   });
 });
 
+describe("a session-bound housekeeping close", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["new process", "reused pid", "new session", "new prompt", "new terminal", "new job after stop", "same shell"])("checks the foreground and terminal: %s", async change => {
+    const guard = { target, terminal: "term", status: "idle", foreground: [{ pid: 42, start: "before" }], verifyTurn: async () => change !== "new prompt" };
+    const stop = vi.spyOn(processes, "terminateTrees").mockResolvedValue(undefined);
+    const pid = change === "new process" ? 43 : 42;
+    vi.spyOn(processes, "processTable").mockResolvedValue(new Map([[pid, { parent: 10, command: "codex", start: change === "reused pid" ? "after" : "before" }]]));
+    vi.mocked(validateTarget).mockResolvedValue({ terminal_id: "term", agent_status: "idle" });
+    if (change === "new session") vi.mocked(validateTarget).mockRejectedValueOnce(new BridgeError(409, "Session changed."));
+    vi.spyOn(herdrTerminal, "processes").mockImplementation(async () => ({
+      shellPid: 10, foregroundPids: stop.mock.calls.length ? [change === "new job after stop" ? 44 : 10] : [pid],
+    }));
+    vi.spyOn(herdrTerminal, "snapshot").mockResolvedValue({ panes: [{ pane_id: target.pane, workspace_id: target.workspace,
+      tab_id: target.tab, terminal_id: change === "new terminal" ? "other" : "term" }] });
+    const close = vi.spyOn(herdrTerminal, "closePane").mockResolvedValue(undefined);
+    const result = routedTerminal.closePane(target.server, target.pane, guard);
+    if (change === "same shell") await expect(result).resolves.toBeUndefined();
+    else await expect(result).rejects.toMatchObject({ status: 409 });
+    expect(stop).toHaveBeenCalledTimes(["new process", "reused pid", "new session", "new prompt"].includes(change) ? 0 : 1);
+    expect(close).toHaveBeenCalledTimes(change === "same shell" ? 1 : 0);
+  });
+});
+
 describe("the Herdr provider", () => {
   beforeEach(() => { vi.mocked(rpc).mockReset().mockResolvedValue({}); });
+
+  it("rejects a partially readable foreground group for housekeeping", async () => {
+    vi.mocked(rpc).mockResolvedValue({ process_info: { shell_pid: 10, foreground_processes: [{ pid: 12 }, { pid: "x" }] } });
+    await expect(herdrTerminal.processes("s", "p", true)).rejects.toThrow(/foreground/);
+  });
 
   it("sends exactly the Herdr requests the Hook sent before the provider existed", async () => {
     vi.mocked(rpc).mockImplementation(async (_server, method) => method === "agent.read" ? { read: { text: "screen" } }

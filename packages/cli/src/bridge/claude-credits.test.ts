@@ -4,13 +4,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { claudeHome, clearAccountCaches } from "./claude-accounts.js";
 import { addClaudeCredit, claudeCredits, creditSummary, creditWindows, homeSessionCosts, recordSessionCost, removeClaudeCredit } from "./claude-credits.js";
-import { AccountUsageReader } from "./usage.js";
+import { AccountUsageReader, recordClaudeStatusLine } from "./usage.js";
+import fs from "node:fs";
 
 let home = "";
 const now = new Date("2026-10-11T12:00:00Z");
 beforeEach(() => {
   home = mkdtempSync(path.join(tmpdir(), "phren-credits-"));
   vi.stubEnv("HOME", home); vi.stubEnv("CLAUDE_CONFIG_DIR", ""); vi.stubEnv("PHREN_BRIDGE_HOME", path.join(home, "bridge"));
+  vi.stubEnv("CODEX_HOME", path.join(home, ".codex"));
   clearAccountCaches();
   mkdirSync(path.join(home, ".claude-api"));
   writeFileSync(path.join(home, ".claude-api/.claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "u", organizationUuid: "o" } }));
@@ -62,7 +64,7 @@ it("records status-line costs only for a home with a credit and adds Claude Code
   const api = claudeHome("api")!;
   const line = (cost: number) => ({ session_id: "s-1", cost: { total_cost_usd: cost } });
   await recordSessionCost(api, line(1), now);
-  expect(homeSessionCosts(api)).toEqual({});
+  expect(await homeSessionCosts(api)).toEqual({});
   await addClaudeCredit("api", { amount: "50" }, now);
   await recordSessionCost(api, line(2), now);
   await recordSessionCost(api, line(1.5), new Date("2026-10-11T13:00:00Z"));
@@ -71,10 +73,74 @@ it("records status-line costs only for a home with a credit and adds Claude Code
   writeFileSync(path.join(api.dir, "projects/-work/s-2.jsonl"), "");
   utimesSync(path.join(api.dir, "projects/-work/s-2.jsonl"), now, now);
   writeFileSync(api.configFile, JSON.stringify({ oauthAccount: { accountUuid: "u" }, projects: { "/work": { lastSessionId: "s-2", lastCost: 4 }, "/other": { lastSessionId: "s-1", lastCost: 3 }, "/lost": { lastSessionId: "s-9", lastCost: 9 } } }));
-  const costs = homeSessionCosts(api);
+  const costs = await homeSessionCosts(api);
   expect(Object.keys(costs).sort()).toEqual(["s-1", "s-2"]);
   expect(costs["s-1"]).toEqual({ costUSD: 3, startedAt: now.toISOString() });
   expect(costs["s-2"].costUSD).toBe(4);
+});
+
+const readRows = () => new AccountUsageReader(async () => ({ source: "codex", windows: [] }), () => now.getTime(),
+  async () => undefined, undefined, undefined, undefined, undefined, "linux", undefined, async () => ({ signedIn: true })).limits();
+
+it.each(["costs first", "snapshots first"])("keeps cost and cost-api snapshots separate from other homes' spending, %s", async order => {
+  for (const id of ["cost", "cost-api"]) {
+    mkdirSync(path.join(home, `.claude-${id}`));
+    writeFileSync(path.join(home, `.claude-${id}/.claude.json`), "{}");
+  }
+  const ids = ["default", "api", "cost", "cost-api"];
+  for (const id of ids) await addClaudeCredit(id, { amount: "100" }, now);
+  for (const id of order === "costs first" ? ids : [...ids].reverse()) {
+    const account = claudeHome(id)!;
+    await recordClaudeStatusLine({ rate_limits: { five_hour: { used_percentage: 10 + ids.indexOf(id) } } },
+      account.isDefault ? undefined : account.dir, now.getTime());
+    await recordSessionCost(account, { session_id: "session", cost: { total_cost_usd: 40 + ids.indexOf(id) } }, now);
+  }
+  const rows = await readRows();
+  for (const [index, id] of ids.entries()) {
+    const row = rows.find(a => a.source === "claude" && a.account?.id === id)!;
+    expect(row.apiCredit?.remainingUSD).toBe(60 - index);
+    expect(row.windows.find(w => w.id === "five_hour")?.usedPercent).toBe(10 + index);
+  }
+});
+
+it("migrates ambiguous legacy filenames by content and retains costs on the next write", async () => {
+  for (const id of ["cost", "cost-api"]) {
+    mkdirSync(path.join(home, `.claude-${id}`));
+    writeFileSync(path.join(home, `.claude-${id}/.claude.json`), "{}");
+  }
+  const usage = path.join(home, "bridge/usage");
+  mkdirSync(usage, { recursive: true });
+  writeFileSync(path.join(usage, "claude-cost.json"), JSON.stringify({ sessions: { old: { startedAt: now.toISOString(), costUSD: 40 } } }));
+  writeFileSync(path.join(usage, "claude-cost-api.json"), JSON.stringify({ updatedAt: now.toISOString(), rate_limits: { seven_day: { used_percentage: 23 } } }));
+  for (const id of ["default", "api"]) {
+    await addClaudeCredit(id, { amount: "100" }, now);
+    await recordSessionCost(claudeHome(id)!, { session_id: "new", cost: { total_cost_usd: 2 } }, now);
+  }
+  const rows = (await readRows()).filter(r => r.source === "claude");
+  expect(rows.find(r => r.account?.id === "default")?.apiCredit?.remainingUSD).toBe(58);
+  expect(rows.find(r => r.account?.id === "api")?.apiCredit?.remainingUSD).toBe(98);
+  expect(rows.find(r => r.account?.id === "cost")?.windows).toEqual([]);
+  expect(rows.find(r => r.account?.id === "cost-api")?.windows[0]).toMatchObject({ id: "seven_day", usedPercent: 23 });
+});
+
+it("lists each transcript directory once and skips the search for ledger-dated sessions", async () => {
+  const api = claudeHome("api")!, root = path.join(api.dir, "projects");
+  const ids = Array.from({ length: 1000 }, (_, i) => `s-${i}`);
+  mkdirSync(root);
+  for (const id of ids) mkdirSync(path.join(root, id));
+  writeFileSync(api.configFile, JSON.stringify({ projects: Object.fromEntries(ids.map(id => [id, { lastSessionId: id, lastCost: 2 }])) }));
+  const lists = vi.spyOn(fs.promises, "readdir"), stats = vi.spyOn(fs.promises, "stat"), sync = vi.spyOn(fs, "statSync");
+  try {
+    expect(await homeSessionCosts(api)).toEqual({});
+    expect(lists.mock.calls.filter(([file]) => String(file).startsWith(root))).toHaveLength(1001);
+    expect([...stats.mock.calls, ...sync.mock.calls].filter(([file]) => String(file).startsWith(root))).toHaveLength(0);
+    await addClaudeCredit("api", { amount: "100" }, now);
+    await recordSessionCost(api, { session_id: "s-1", cost: { total_cost_usd: 1 } }, now);
+    writeFileSync(api.configFile, JSON.stringify({ projects: { project: { lastSessionId: "s-1", lastCost: 2 } } }));
+    lists.mockClear();
+    expect((await homeSessionCosts(api))["s-1"]).toEqual({ startedAt: now.toISOString(), costUSD: 2 });
+    expect(lists).not.toHaveBeenCalled();
+  } finally { lists.mockRestore(); stats.mockRestore(); sync.mockRestore(); }
 });
 
 it("puts the estimate on the home's usage row and names a Console login's plan from Claude Code", async () => {

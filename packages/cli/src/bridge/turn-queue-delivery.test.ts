@@ -109,6 +109,15 @@ it("restores the boundary and queues a retryable startup refusal", async () => {
   await queue.tick(); expect(items()[0].state).toBe("delivered"); expect(prompt).toHaveBeenCalledTimes(2);
 });
 
+it("drops a reservation when the tmux queue expires before paste", async () => {
+  await queue.enqueue(target, "queue-expired", "First"); await queue.enqueue(target, "queue-next", "Next");
+  prompt.mockRejectedValueOnce(new BridgeError(504, "Queue expired", { promptNotSent: true }));
+  await queue.tick();
+  expect(deliveries.holding(target)).toBe(false);
+  await queue.tick();
+  expect(items()[1].state).toBe("delivered");
+});
+
 it("keeps an uncertain terminal failure unknown and never resends it", async () => {
   await queue.enqueue(target, "uncertain-send", "Possibly sent");
   prompt.mockRejectedValueOnce(new BridgeError(502, "Reply lost"));
