@@ -58,12 +58,18 @@ export async function peerRead(peer: HookPeer, route: string, options: PeerReadO
   flights.set(key, flight);
   try {
     const answer = await flight.answer;
-    if (ttl > 0) keep(key, { answer, at: Date.now() });
-    else kept.delete(key);
+    // The flight itself identifies this generation. A refresh detaches old
+    // callers without letting a late answer replace or erase a fresh one.
+    if (flights.get(key) === flight) {
+      if (ttl > 0) keep(key, { answer, at: Date.now() });
+      else kept.delete(key);
+    }
     return structuredClone(answer);
   } catch (error) {
-    if (failTtl > 0) keep(key, { error, at: Date.now() });
-    else kept.delete(key);
+    if (flights.get(key) === flight) {
+      if (failTtl > 0) keep(key, { error, at: Date.now() });
+      else kept.delete(key);
+    }
     throw error;
   } finally {
     if (flights.get(key) === flight) flights.delete(key);
@@ -90,5 +96,5 @@ export function warmPeerReach(peers: HookPeer[], dial: (peer: HookPeer) => Promi
   return Promise.all(peers.map(peer => dial(peer).catch(() => undefined))).then(() => undefined);
 }
 
-/** An explicit refresh (`?refresh=1`): kept answers and the memory of which peers are off are dropped. */
-export function refreshPeerReads(): void { kept.clear(); forgetOfflinePeers(); }
+/** An explicit refresh starts new reads even if previous logins are still running. */
+export function refreshPeerReads(): void { flights.clear(); kept.clear(); forgetOfflinePeers(); }
