@@ -48,6 +48,11 @@ export function claudeBoxAbove(rows: string[], footer: number): number {
   return border >= 0 && prompt !== undefined && /^❯(?!\s*\d+[.)])(?:\s|$)/.test(rows[prompt]) ? prompt : -1;
 }
 
+/** What a helper list that does not fit says at its cut end: "+7 more", and since Claude Code 2.1.35x
+ * "↓ 2 more" below or, once scrolled, "↑ 1 more" above (where "main" was). */
+const cutBelow = /^(?:…\s*)?(?:\+|↓\s*)\d+ more(?:…)?$/;
+const cutAbove = /^(?:…\s*)?↑\s*\d+ more(?:…)?$/;
+
 export function withoutClaudeHelpers(screen: string): string[] {
   const lines = screen.split(/\r?\n/);
   const rows = lines.map(line => stripTerminal(line).trim());
@@ -56,9 +61,9 @@ export function withoutClaudeHelpers(screen: string): string[] {
     return -1;
   };
   let i = previous(rows.length);
-  if (/^(?:…\s*)?\+\d+ more(?:…)?$/.test(rows[i] ?? "")) i = previous(i);
+  if (cutBelow.test(rows[i] ?? "")) i = previous(i);
   for (; i >= 0; i = previous(i)) {
-    const label = helper.exec(rows[i])?.[1];
+    const label = cutAbove.test(rows[i]) ? "main" : helper.exec(rows[i])?.[1];
     if (!label || /\bEsc to cancel\b/i.test(rows[i])) break;
     if (label !== "main") continue;
     const footer = previous(i);

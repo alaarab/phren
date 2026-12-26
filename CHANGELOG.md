@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.14] - 2026-12-26
+
+### Fixed
+
+- Messages to a Claude session with more helpers than its list shows ("↓ 2 more" under the input) no longer pile up in the queue. The Hook did not recognize the empty input line there and held every message back until the list was shorter.
+
+### Changed
+
+- A sender hears once when its message still waits after ten minutes, with the session's name and how many of its messages wait. They stay queued in their order.
+
 ## [0.4.13] - 2026-12-26
 
 ### Added

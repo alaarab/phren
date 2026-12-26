@@ -2,7 +2,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HAND_OFF_MAX_ROWS, HAND_OFF_QUEUE_TIMEOUT_MS, HAND_OFF_RETENTION_MS, HandOffQueue, UNVERIFIED_NOTICE_MS } from "./hand-off-queue.js";
+import { HAND_OFF_MAX_ROWS, HAND_OFF_QUEUE_TIMEOUT_MS, HAND_OFF_RETENTION_MS, HAND_OFF_WAITING_NOTICE_MS, HandOffQueue, UNVERIFIED_NOTICE_MS } from "./hand-off-queue.js";
 import { IN_FLIGHT_MS, PromptDeliveries, UNVERIFIED } from "./prompt-deliveries.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
 import { codexPromptReady, takesHandOff, takesPrompt } from "./session-activity.js";
@@ -53,6 +53,15 @@ describe("durable Hook hand-off queue", () => {
       pane = { ...pane, pane_id: target.pane, agent: "claude", agent_status: status };
       expect(await helpers(() => shown).enqueue(message())).toMatchObject({ delivered: true, queued: false });
       expect(send).toHaveBeenCalledTimes(1);
+    });
+    it("delivers in order beside more helpers than Claude's list shows", async () => {
+      pane = { ...pane, pane_id: target.pane, agent: "claude", agent_status: "working" };
+      let shown = "half drawn";
+      const q = helpers(() => shown);
+      for (const id of ["handoff-0001", "handoff-0002", "handoff-0003"]) await q.enqueue(message(id, `Order ${id}`));
+      shown = `${screen()}\n  ↓ 2 more`;
+      await q.tick(); await q.tick(); await q.tick();
+      expect(send.mock.calls.map(call => call[1])).toEqual(["Order handoff-0001", "Order handoff-0002", "Order handoff-0003"]);
     });
     it("still waits behind a dialog drawn over the helpers", async () => {
       pane = { ...pane, pane_id: target.pane, agent: "claude", agent_status: "working" };
@@ -321,6 +330,44 @@ describe("durable Hook hand-off queue", () => {
     expect(notify).toHaveBeenCalledTimes(1);
     expect(JSON.parse(await readFile(path.join(root, "handoff-0001.json"), "utf8"))).toMatchObject({ notified: true });
     await q.tick(); expect(notify).toHaveBeenCalledTimes(1);
+  });
+  it("tells each sender once that its messages still wait after ten minutes, and keeps them in order", async () => {
+    let now = Date.parse("2026-11-01T15:17:00.000Z"), ready = false;
+    const origin = { ...target, pane: "sender" }, other = { ...target, pane: "other" };
+    const senderPane = { terminal_id: "term1", agent_status: "idle" };
+    validate.mockImplementation(async (where: Target) => where.pane === target.pane ? pane : senderPane);
+    const make = () => new HandOffQueue({ root, validate, send, now: () => now, label: async () => "Parser lead",
+      ready: async where => where.pane !== target.pane || ready });
+    const q = make();
+    await q.enqueue({ ...message("handoff-0001", "First order"), origin }); now += 1_000;
+    await q.enqueue({ ...message("handoff-0002", "Second order"), origin }); now += 1_000;
+    await q.enqueue({ ...message("handoff-0003", "Another lead's order"), origin: other });
+    now += HAND_OFF_WAITING_NOTICE_MS - 3_000; await q.tick(); await q.tick();
+    expect(send).not.toHaveBeenCalled();
+    now += 5_000; await q.tick(); await q.tick(); await q.tick();
+    // Two senders, two queues: which of them hears first says nothing.
+    expect(send.mock.calls.map(call => [call[0].pane, call[1]]).sort((a, b) => b[0].localeCompare(a[0]))).toEqual([
+      ["sender", expect.stringMatching(/^Hand-off handoff-0001: still waiting after 10 minutes\. To Parser lead: "First order" and 1 more of yours\./)],
+      ["other", expect.stringMatching(/^Hand-off handoff-0003: still waiting after 10 minutes\. To Parser lead: "Another lead's order"\./)]]);
+    // A later one behind it says nothing new, nor does a restarted Hook repeat itself.
+    await q.enqueue({ ...message("handoff-0004", "Fourth order"), origin });
+    now += 2 * HAND_OFF_WAITING_NOTICE_MS; await make().tick(); await make().tick();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(await q.status("handoff-0001", target)).toMatchObject({ queued: true, state: "queued" });
+    ready = true; for (let i = 0; i < 5; i++) await q.tick();
+    expect(send.mock.calls.slice(2).map(call => call[1])).toEqual(["First order", "Second order", "Another lead's order", "Fourth order"]);
+  });
+  it("sends the waiting notice to a sender on another computer, again only until its Hook took it", async () => {
+    let now = Date.parse("2026-11-01T15:17:00.000Z");
+    const notify = vi.fn(async (): Promise<Json> => { throw new Error("offline"); });
+    const q = new HandOffQueue({ root, validate, send, notify, now: () => now });
+    await q.enqueue({ ...message(), origin: { ...target, pane: "sender" }, originComputer: "Mac" });
+    now += HAND_OFF_WAITING_NOTICE_MS; await q.tick();
+    notify.mockResolvedValue({ queued: true });
+    await q.tick(); await q.tick(); await q.tick();
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ pane: "sender" }), expect.stringContaining("still waiting"), expect.stringMatching(/^handoff-notice-[a-f0-9]{40}$/), "Mac");
+    expect(send).not.toHaveBeenCalled();
   });
   it("says uncertain, late, for a message it only could not check, and nothing once the words turn up", async () => {
     let now = Date.parse("2026-11-01T15:17:00.000Z"), there = false;

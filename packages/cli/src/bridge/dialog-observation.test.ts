@@ -21,6 +21,19 @@ it.each(["", " · esc to interrupt · ↓ to manage"])("recognizes the live Clau
   expect(claudeSuggestion((screen + "\n  ◯ another").replace("❯ ", "❯ \x1b[2mReview changes\x1b[0m"))).toBe("Review changes");
 });
 
+it.each([
+  ["more below", `${list}\n  ◯ parser-fixes  Fix the parser        idle\n  ↓ 2 more`],
+  ["scrolled to the middle", "\n\n  ↑ 1 more\n  ◯ parser-fixes  Fix the parser        idle\n  ↓ 2 more"],
+  ["scrolled to the end", "\n\n  ↑ 3 more\n❯ ◯ docs-fixes  Fix the docs        1m 12s · ↓ 149.9k tokens"],
+])("recognizes the composer above a helper list that does not fit: %s", (_name, cut) => {
+  const screen = box + footer + " · ↓ to manage" + cut;
+  expect(screenDialogState("claude", screen)).toBe("gone");
+  expect(claudeFooterMode(screen)).toBe("auto");
+  expect(claudeComposerState(screen)).toBe("verified-empty");
+  expect(screenDialogState("claude", `${screen}\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel`)).toBe("shown");
+  expect(screenDialogState("claude", box + "Prose" + cut)).not.toBe("gone");
+});
+
 it("does not accept unanchored bullets, an interrupted list or a permission dialog", () => {
   const permission = "\nDo you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel";
   for (const screen of [box + list, footer + list, box + footer + "\nProse" + list,

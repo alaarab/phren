@@ -70,6 +70,8 @@ export const HAND_OFF_RETENTION_MS = 7 * DAY;
  * lead's turn, or its background work, can run for hours. Failing a row also
  * frees the pane's one delivery slot, so a stuck row cannot block later ones. */
 export const HAND_OFF_QUEUE_TIMEOUT_MS = 12 * 60 * 60 * 1000;
+/** A sender hears that its message still waits after this long, once: it stays queued, and arrives later. */
+export const HAND_OFF_WAITING_NOTICE_MS = 10 * 60_000;
 /** At most this many rows stay on disk; the oldest settled rows go first. */
 export const HAND_OFF_MAX_ROWS = 512;
 const settled = (row: Row) => row.state !== "queued" && row.state !== "attempting";
@@ -99,6 +101,12 @@ const oneLine = (text: string, max: number) => {
 function notice(row: Row, label?: string): string {
   const first = oneLine(row.text.trimStart().split("\n", 1)[0], 120);
   return `Hand-off ${row.deliveryId}: ${row.interruptedAt ? "interrupted, then " : ""}${toldState(row)}. ${label ? `To ${label}` : "Message"}: "${first}"${row.error ? ` (${oneLine(row.error, 300)})` : ""}`;
+}
+/** What the sender reads about messages that still wait. */
+function waitingNotice(rows: Row[], label?: string): string {
+  const first = oneLine(rows[0].text.trimStart().split("\n", 1)[0], 120), others = rows.length - 1;
+  return `Hand-off ${rows[0].deliveryId}: still waiting after ${HAND_OFF_WAITING_NOTICE_MS / 60_000} minutes. ${label ? `To ${label}` : "Message"}: "${first}"${
+    others ? ` and ${others} more of yours` : ""}. The session has not been ready to take a message; the queue keeps the order and delivers at the next chance. Do not send it again.`;
 }
 const NOTICE_ID = /^handoff-notice-[a-f0-9]{40}$/;
 /** An older Hook still announces deliveries. The word starts a turn in the sender's chat, so it is taken and dropped. */
@@ -134,6 +142,8 @@ export class HandOffQueue {
   }
   /** Beside the record, never in it: an older Hook refuses a record with a field it does not know. */
   private labelFile(id: string) { return this.file(id).replace(/\.json$/, ".label"); }
+  /** Beside the record for the same reason: its sender has been told that it still waits. */
+  private waitingFile(id: string) { return this.file(id).replace(/\.json$/, ".waiting"); }
   private async noticeOf(row: Row): Promise<string> {
     return notice(row, oneLine(await readFile(this.labelFile(row.deliveryId), "utf8").catch(() => ""), 80) || undefined);
   }
@@ -192,7 +202,7 @@ export class HandOffQueue {
         .sort((a, b) => owesNotice(a) - owesNotice(b) || a.updatedAt.localeCompare(b.updatedAt) || a.deliveryId.localeCompare(b.deliveryId));
       for (const row of candidates) { if (excess-- <= 0) break; drop.add(row.deliveryId); }
     }
-    for (const id of drop) for (const file of [this.labelFile(id), this.file(id)]) await unlink(file).catch(error => { if (error.code !== "ENOENT") throw error; });
+    for (const id of drop) for (const file of [this.labelFile(id), this.waitingFile(id), this.file(id)]) await unlink(file).catch(error => { if (error.code !== "ENOENT") throw error; });
     return drop.size ? rows.filter(row => !drop.has(row.deliveryId)) : rows;
   }
   private reply(row: Row): Json {
@@ -377,6 +387,7 @@ export class HandOffQueue {
     return this.ticking ??= this.sweep().finally(() => { this.ticking = undefined; });
   }
   private async sweep(): Promise<void> {
+    const waiting: { rows: Row[]; text: string; id: string }[] = [];
     const remote = await this.serial(async () => {
       let rows = await this.rows();
       if (this.now() - this.lastPrune >= DAY) rows = await this.prune(rows);
@@ -423,24 +434,17 @@ export class HandOffQueue {
           continue;
         }
         // A notice is itself an idempotent queued hand-off, without an origin.
-        const id = this.noticeId(row);
-        if (!await this.read(id)) {
-          let origin = row.origin, pane = await this.options.validate(origin).catch(() => undefined);
-          const terminal = this.senderTerminals.get(row.deliveryId);
-          if (!pane && terminal) {
-            const now = await this.options.current?.(origin).catch(() => undefined);
-            if (now?.terminal === terminal) { origin = { ...origin, session: now.session }; pane = await this.options.validate(origin).catch(() => undefined); }
-          }
-          if (!pane || typeof pane.terminal_id !== "string") continue;
-          const at = new Date(this.now()).toISOString();
-          await this.save({ deliveryId: id, target: origin, text, terminal: pane.terminal_id,
-            state: "queued", createdAt: at, updatedAt: at });
-        }
+        if (!await this.queueNotice(this.noticeId(row), row.origin, text, this.senderTerminals.get(row.deliveryId))) continue;
         this.senderTerminals.delete(row.deliveryId);
         row.notified = true; await this.save(row);
       }
+      waiting.push(...await this.tellWaiting(rows));
       return remote;
     });
+    await Promise.all(waiting.map(async ({ rows, text, id }) => {
+      const result = await this.options.notify?.(rows[0].origin!, text, id, rows[0].originComputer!).catch(() => undefined);
+      if (result && (result.queued || result.delivered || result.deliveryUncertain)) await this.serial(() => this.markTold(rows));
+    }));
     // Sent outside the lock: the sender's Hook may be holding its own lock
     // while it waits on this one, and two Hooks each waiting on the other
     // left both refusing every hand-off until a peer request timed out.
@@ -459,7 +463,44 @@ export class HandOffQueue {
       });
     }));
   }
-  private noticeId(row: Row) { return `handoff-notice-${createHash("sha256").update(row.deliveryId).digest("hex").slice(0, 40)}`; }
+  /** A notice is itself an idempotent queued hand-off, without an origin. False when the sender cannot be found now. */
+  private async queueNotice(id: string, to: Target, text: string, terminal?: string): Promise<boolean> {
+    if (await this.read(id)) return true;
+    let origin = to, pane = await this.options.validate(origin).catch(() => undefined);
+    if (!pane && terminal) {
+      const now = await this.options.current?.(origin).catch(() => undefined);
+      if (now?.terminal === terminal) { origin = { ...origin, session: now.session }; pane = await this.options.validate(origin).catch(() => undefined); }
+    }
+    if (!pane || typeof pane.terminal_id !== "string") return false;
+    const at = new Date(this.now()).toISOString();
+    await this.save({ deliveryId: id, target: origin, text, terminal: pane.terminal_id, state: "queued", createdAt: at, updatedAt: at });
+    return true;
+  }
+  private async markTold(rows: Row[]): Promise<void> {
+    for (const row of rows) await atomicInPrivateDir(this.waitingFile(row.deliveryId), "told").catch(() => undefined);
+  }
+  /** Tells each sender once that its messages to a pane still wait, in one notice for all it has waiting there: later
+   * ones to the same pane stay silent while one it was told about is ahead. Returns what goes to another computer. */
+  private async tellWaiting(rows: Row[]): Promise<{ rows: Row[]; text: string; id: string }[]> {
+    const groups = new Map<string, Row[]>(), remote: { rows: Row[]; text: string; id: string }[] = [];
+    for (const row of rows) if (row.state === "queued" && row.origin) {
+      const key = JSON.stringify([row.originComputer, row.origin, { ...row.target, session: undefined }]);
+      groups.set(key, [...groups.get(key) ?? [], row]);
+    }
+    for (const group of groups.values()) {
+      group.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      if (this.now() - Date.parse(group[0].createdAt) < HAND_OFF_WAITING_NOTICE_MS) continue;
+      const told = await Promise.all(group.map(row => lstat(this.waitingFile(row.deliveryId)).then(() => true, () => false)));
+      if (told.some(Boolean)) { await this.markTold(group.filter((_, index) => !told[index])); continue; }
+      const first = group[0], label = oneLine(await readFile(this.labelFile(first.deliveryId), "utf8").catch(() => ""), 80) || undefined;
+      const text = waitingNotice(group, label), id = this.noticeId(first, "waiting");
+      if (first.originComputer) { remote.push({ rows: group, text, id }); continue; }
+      const forwarded = await this.options.forward?.(first.origin!, text, id).catch(() => ({ delivered: false }));
+      if (forwarded ? forwarded.delivered : await this.queueNotice(id, first.origin!, text)) await this.markTold(group);
+    }
+    return remote;
+  }
+  private noticeId(row: Row, about?: "waiting") { return `handoff-notice-${createHash("sha256").update(about ? `${row.deliveryId}:${about}` : row.deliveryId).digest("hex").slice(0, 40)}`; }
   /** Hold enqueues and delivery while the Hook validates and closes a worker.
    * A new hand-off cannot be accepted between the pending check and closure. */
   whenNoPending(target: Target, close: () => Promise<Json>): Promise<Json> {
