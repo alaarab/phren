@@ -58,6 +58,14 @@ describe.skipIf(process.platform === "win32")("a Codex callback run inside the a
     expect(await bindings(bridge)).toEqual([]);
   });
 
+  it("records a daemon callback on its proven server instead of the inherited server", async () => {
+    vi.mocked(paneForCodexSession).mockReset().mockResolvedValue({ ...realPane, server: "other" });
+    vi.mocked(snapshot).mockClear();
+    await post({ target: origin, event: "SessionStart", daemon: true, cwd: "/work/app" });
+    expect(snapshot).toHaveBeenCalledWith("other");
+    expect(rpc).toHaveBeenCalledWith("other", "pane.process_info", expect.objectContaining({ pane_id: realPane.pane_id }));
+  });
+
   it("drops the callback when no pane shows its conversation", async () => {
     vi.mocked(paneForCodexSession).mockReset().mockResolvedValue(undefined);
     expect(await post({ target: origin, event: "Stop", daemon: true, cwd: "/work/app" })).toBe("{}");

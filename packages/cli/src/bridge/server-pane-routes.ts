@@ -20,7 +20,7 @@ import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush } fro
 import { gitCheckout, gitFetch, gitPull } from "./git-sync.js";
 import { gitApply, gitFile, sessionChanges } from "./git-review.js";
 import { findPane, paneAgentName, paneChatState, paneIdentity, serversStrict, snapshot, startingPane, trustedDirectory, validateStartingTarget, validateTarget } from "./herdr.js";
-import { agentNotReady, terminalProvider } from "./terminal.js";
+import { agentNotReady, terminalKind, terminalProvider } from "./terminal.js";
 import { AppServerRpcError } from "./codex-app-server.js";
 import { CodexServerUnavailable, codexServers } from "./codex-servers.js";
 import { refuseWorkingSlash, type ModelSwitcher } from "./model-switch.js";
@@ -30,7 +30,7 @@ import type { SettingsSwitcher } from "./settings-switch.js";
 import { sessionWebServers } from "./session-servers.js";
 import { codexQueueReady, codexScreen, idleClaudeDialog, type PromptGuards, takesHandOff, takesPrompt } from "./session-activity.js";
 import { gitRoot, repositoryDiff, withGitReadDeadline } from "./projects.js";
-import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, startingTargetSchema, type Target, targetSchema } from "./protocol.js";
+import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, type StartingTarget, startingTargetSchema, type Target, targetSchema } from "./protocol.js";
 import type { CodexQuestions } from "./questions.js";
 import { childAgent, childAgentTree, conversationNamedPaths, targetTranscriptPath, type ChildAgentRelation } from "./transcripts.js";
 import { sideQuestionText, type SideQuestions } from "./side-questions.js";
@@ -371,8 +371,13 @@ export function retryAfterSubagentView(agentHooks: AgentHooks, target: Target, t
     const now = agentHooks.deliveries.status(id, target);
     if (now.state !== "failed" || now.reason !== TURN_ENDED_WITHOUT_IT) return;
     process.stderr.write(`phren hook: retrying phone message ${id} in the conversation after leaving the subagent view\n`);
-    const expected = agentHooks.deliveries.expect(target, text, 1_500, undefined, id, typeof terminal === "string" ? terminal : undefined);
-    await terminalProvider().prompt(target.server, target.pane, text);
+    const refused = new AbortController();
+    const expected = agentHooks.deliveries.expect(target, text, 1_500, refused.signal, id, typeof terminal === "string" ? terminal : undefined);
+    try { await promptPane(target, terminal, text); }
+    catch (error) {
+      if (error instanceof BridgeError && error.details?.promptNotSent === true) refused.abort();
+      throw error;
+    }
     if (await expected === "pending") await observeIdleDelivery(agentHooks, target, terminal, text, id);
   };
   const schedule = () => { const timer = setTimeout(() => void look().catch(() => undefined), intervalMs); timer.unref?.(); };
@@ -464,6 +469,20 @@ async function typeSecret(server: string, pane: string, text: string, stillAsked
 
 const promptOnce = new PromptOnce();
 
+/** A tmux send can spend time behind another paste. Validate again at the
+ * front of that queue, after loading the buffer and before touching the pane. */
+function promptPane(target: Target | StartingTarget, terminal: unknown, text: string, submit?: "Enter" | "Tab", startingSession?: unknown): Promise<void> {
+  const provider = terminalProvider();
+  if (terminalKind(target.server) !== "tmux") return submit ? provider.prompt(target.server, target.pane, text, undefined, submit)
+    : provider.prompt(target.server, target.pane, text);
+  return provider.prompt(target.server, target.pane, text, undefined, submit, async () => {
+    const current = "starting" in target ? await validateStartingTarget(target) : await validateTarget(target, false, true);
+    if (current.terminal_id !== terminal || ("starting" in target && current.startingSession !== startingSession)) {
+      throw new BridgeError(409, "This pane changed. Refresh and try again.", { promptNotSent: true });
+    }
+  });
+}
+
 /** The message's record, on disk before OpenCode gets it: an answer that never comes, or a Hook restart, must not
  * make a retry send the work twice. */
 interface ServedReservation { reserve(): Promise<void>; cancel(): void }
@@ -475,14 +494,19 @@ interface ServedReservation { reserve(): Promise<void>; cancel(): void }
  * own menus), or nothing reached OpenCode; the caller then types it. */
 async function servedPrompt(target: { server: string; pane: string; source: string }, session: string | undefined, text: string, typing: () => void | Promise<void>, sessionBound = false,
   reservation?: ServedReservation): Promise<Json | undefined> {
-  if (target.source !== "opencode" || text.trim().startsWith("/")) return undefined;
+  if (target.source !== "opencode") return undefined;
   const entry = servedPane(target.server, target.pane);
   if (!entry) return undefined;
+  if (entry.api === 2 && (!session || entry.session !== session)) {
+    throw new BridgeError(409, "This pane's conversation is not clear. Refresh and try again.", { promptNotSent: true });
+  }
+  if (text.trim().startsWith("/")) return undefined;
   await typing();
   await reservation?.reserve();
   const sent = await sendServedPrompt(entry, session, text);
   if (!sent.sent) {
     reservation?.cancel();
+    if (sent.identityMismatch) throw new BridgeError(409, sent.reason, { promptNotSent: true });
     if (sessionBound) throw new BridgeError(409, "The OpenCode session could not accept the CI hand-off yet.", { code: "hand-off-busy" });
     return undefined;
   }
@@ -566,10 +590,10 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     const text = z.string().min(1).max(32768).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t)).parse(data.text);
     refuseWorkingSlash(pane, text);
     await checkPromptDialog(target, pane);
-    const served = await servedPrompt(target, undefined, text, typing);
+    const served = await servedPrompt(target, typeof pane.startingSession === "string" ? pane.startingSession : undefined, text, typing);
     if (served) return served;
     await typing();
-    await promptWithStartupRetry(() => terminalProvider().prompt(target.server, target.pane, text), async () => {
+    await promptWithStartupRetry(() => promptPane(target, pane.terminal_id, text, undefined, pane.startingSession), async () => {
       const current = await validateStartingTarget(target);
       if (current.terminal_id !== pane.terminal_id) throw new BridgeError(409, "This agent pane changed. Reopen the chat.");
       if (typeof current.startingSession === "string") {
@@ -742,12 +766,11 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         if (await leaveClaudeSubagentView(agentHooks, target)) await checkPromptDialog(target, pane, data.hookQueued === true);
         typed = true;
         const submit = queueWithTab ? "Tab" : handOff && target.source === "claude" && !text.trim().startsWith("/") ? "Enter" : undefined;
-        if (submit) await terminalProvider().prompt(target.server, target.pane, text, undefined, submit);
-        else await terminalProvider().prompt(target.server, target.pane, text);
+        await promptPane(target, pane.terminal_id, text, submit);
       } catch (error) {
         // Nothing reached the pane: the reservation failed first, the agent was not ready, or Herdr refused the
         // request (its `agent.prompt` is one call). The record goes, or it would hold the pane's hand-offs.
-        if (!typed || agentNotReady(error) || herdrRefused(error)) refused.abort();
+        if (!typed || agentNotReady(error) || herdrRefused(error) || (error instanceof BridgeError && error.details?.promptNotSent === true)) refused.abort();
         if (agentNotReady(error) || herdrRefused(error)) {
           const refusal = error as BridgeError;
           throw new BridgeError(refusal.status, refusal.message, { ...refusal.details, promptNotSent: true });
@@ -837,7 +860,8 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // raise a pane's mode past its ceiling.
     refuseAgentOrigin(ownerRequest({ headers }, data) ? undefined : data.origin ?? "peer");
     result = await permissionModeSwitcher.set(target, z.enum(PERMISSION_MODE_VALUES).parse(data.mode));
-  } else if (url.pathname === "/v1/keys" && (await sameTerminalPrompt(agentHooks, target, data.promptId), await agentHooks.servedKeys(target, z.array(z.enum(ANSWER_KEYS)).min(1).max(4).parse(data.keys), String(pane.agent_status)))) {
+  } else if (url.pathname === "/v1/keys" && (await sameTerminalPrompt(agentHooks, target, data.promptId), await agentHooks.servedKeys(target,
+    z.array(z.enum(ANSWER_KEYS)).min(1).max(4).parse(data.keys), String(pane.agent_status), { promptId: promptIdSchema.parse(data.promptId) }))) {
     // A served OpenCode pane: Esc aborts its turn or declines its question,
     // a digit answers its question, over its own API.
     result = { ok: true };

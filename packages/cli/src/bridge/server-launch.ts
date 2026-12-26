@@ -671,11 +671,18 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   // Without a brief the pane's TUI started the thread; the Hook heard it.
   if (appServer && !appServer.threadId) await codexServers.awaitThread(appServer);
   let servedBrief: { session: string; delivered: boolean } | undefined;
+  const launched = serviceSession ? await snapshot(server) : undefined;
+  let instance = launched && findPane(launched, place);
+  if (instance?.agent === "opencode" && !instance.agent_pid) {
+    const pids = await terminalProvider().processes(server, created.paneId).then(info => info.foregroundPids, () => []);
+    if (pids.length) instance = { ...instance, agent_pid: Math.min(...pids) };
+  }
   if (served || serviceSession) {
     const variant = role === "conductor" || data.effort !== undefined ? effort : undefined;
-    const entry = serviceSession ? bindServicePane(server, created.paneId, serviceSession, cwd) : await registerServedPane(server, created.paneId, cwd, served!,
+    const entry = serviceSession ? bindServicePane(server, created.paneId, serviceSession, cwd, instance) : await registerServedPane(server, created.paneId, cwd, served!,
       { defaults: { ...(role === "conductor" ? { agent: "conductor" } : {}), ...(model ? { model } : {}), ...(variant ? { variant } : {}) } }).catch(() => undefined);
     const sent = entry && brief ? await sendServedBrief(entry, brief.text) : undefined;
+    if (sent && !sent.sent && sent.identityMismatch) throw new BridgeError(409, sent.reason, { promptNotSent: true });
     if (brief && sent?.sent) {
       // Sent is enough to never type it again; the user turn appearing in
       // the session is the acceptance the dispatch receipt waits for.
@@ -685,7 +692,7 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
       if (sent.delivered) await recordBriefArrival(brief.id, "UserPromptSubmit", at).catch(() => {});
     }
   }
-  const after = await snapshot(server);
+  const after = launched ?? await snapshot(server);
   const pane = findPane(after, { workspace: created.workspaceId, tab: created.tabId, pane: created.paneId });
   const agentStatus = typeof pane?.agent_status === "string" ? pane.agent_status : undefined;
   if (kind === "claude" && account) recordPaneAccount(paneAccountKey(server, created.paneId), account, typeof pane?.terminal_id === "string" ? pane.terminal_id : undefined);

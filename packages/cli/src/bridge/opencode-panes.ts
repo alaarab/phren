@@ -119,7 +119,7 @@ export async function registerServedPane(server: string, pane: string, directory
 const shownSessions = new Map<string, string>();
 
 export type ServedPrompt =
-  | { sent: false; reason: string }
+  | { sent: false; reason: string; identityMismatch?: true }
   | { sent: true; delivered: boolean; session: string };
 
 /** Whether the pane draws the start of `text`: a sent prompt's user turn. */
@@ -157,10 +157,13 @@ export async function showSession(entry: PaneServerEntry, client: PaneClient, se
  * conversation the phone means and must be a root session of this server; with
  * none (a TUI still on its home screen) a new session is created, and once the
  * prompt is in, the TUI is moved onto it so the owner sees it there.
- * `sent: false` means nothing reached OpenCode, so the caller may type it.
+ * `sent: false` means nothing reached OpenCode. An identity mismatch also
+ * rules out typing into the pane.
  */
 export async function sendServedPrompt(entry: PaneServerEntry, session: string | undefined, text: string,
   options: PromptOptions = {}): Promise<ServedPrompt> {
+  const mismatch = { sent: false, identityMismatch: true, reason: "This pane's conversation is not clear. Refresh and try again." } as const;
+  if (entry.api === 2 && (!entry.session || (session && session !== entry.session))) return mismatch;
   const client = paneClient(entry);
   const shownKey = `${paneKey(entry)}\u0000${entry.pid}`;
   // A pane whose conversation the terminal cannot name yet (no Herdr
@@ -173,13 +176,14 @@ export async function sendServedPrompt(entry: PaneServerEntry, session: string |
   try {
     if (id) {
       const known = await client.session(id);
+      if (entry.api === 2 && (!known || known.parentID || known.id !== id || known.directory !== entry.directory)) return mismatch;
       if (!known || known.parentID) {
         if (!shown) return { sent: false, reason: "This conversation is not a root session of the pane's OpenCode." };
         shownSessions.delete(shownKey);
         id = (await client.createSession()).id;
       }
     } else id = (await client.createSession()).id;
-  } catch (error) { return { sent: false, reason: (error as Error).message }; }
+  } catch (error) { return entry.api === 2 ? mismatch : { sent: false, reason: (error as Error).message }; }
   const fresh = !session && id !== shown;
   if (!session) {
     shownSessions.set(shownKey, id);

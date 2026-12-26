@@ -12,7 +12,8 @@ vi.mock("node:child_process", async importOriginal => ({ ...await importOriginal
 import { agentFromCommand, fromTmuxId, parsePanes, sendKeysCalls, setTmuxDeps, tmuxKey, tmuxScroll, tmuxPaneFromEnv, tmuxServerName, tmuxServers,
   tmuxSnapshot, tmuxSocketName, tmuxTerminal, toTmuxId } from "./terminal-tmux.js";
 import { notePaneStatus, paneStatus, resetPaneStatus, settleBlockedPane } from "./pane-status.js";
-import { terminalKind } from "./terminal.js";
+import { setTerminalProvider, terminalKind } from "./terminal.js";
+import { paneRoute } from "./server-pane-routes.js";
 import { paneChatState, paneIdentity, panes, resetSharedHerdrState, servers, validateTarget } from "./herdr.js";
 import { bindingPath } from "./agent-hook-stores.js";
 import { objects, type Target } from "./protocol.js";
@@ -154,12 +155,146 @@ describe("the tmux provider", () => {
     expect(fake.calls.filter(c => c.args[0] === "send-keys").map(c => c.args.at(-1))).toEqual(["Tab"]);
   });
 
+  it("keeps same-millisecond prompts separate when both buffers load before either paste", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    const buffers = new Map<string, string>(), pasted: [string, string][] = [];
+    let loads = 0;
+    restore = setTmuxDeps({ sleep: async () => {}, run: async (_socket, args, options) => {
+      const name = args[args.indexOf("-b") + 1];
+      if (args[0] === "load-buffer") {
+        buffers.set(name, options!.input!);
+        loads++;
+        // Both panes must reach the load before either can paste.
+        await Promise.resolve();
+        expect(loads).toBe(2);
+      } else if (args[0] === "paste-buffer") {
+        pasted.push([args.at(-1)!, buffers.get(name)!]);
+        buffers.delete(name);
+      }
+      return "";
+    } });
+    try {
+      await Promise.all([tmuxTerminal.prompt("tmux", "p1", "first"), tmuxTerminal.prompt("tmux", "p2", "second")]);
+      expect(pasted.sort()).toEqual([["%1", "first"], ["%2", "second"]]);
+      expect(buffers.size).toBe(0);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("serializes each pane's paste through Enter, even for simultaneous sends", async () => {
+    const fake = fakeTmux(); restore = fake.restore;
+    await Promise.all([tmuxTerminal.prompt("tmux", "p1", "first"), tmuxTerminal.prompt("tmux", "p1", "second")]);
+    expect(fake.calls.filter(c => c.args[0] !== "list-buffers").map(c => c.input ?? c.args[0]))
+      .toEqual(["first", "paste-buffer", "send-keys", "second", "paste-buffer", "send-keys"]);
+  });
+
+  it.each(["conversation", "terminal"])("rechecks the %s before a queued phone paste", async change => {
+    const target = { server: "tmux", workspace: "s1", tab: "w1", pane: "p1", source: "codex", session: SESSION };
+    let session = SESSION, terminal = "term-one", reads = 0;
+    const pasted: string[] = [], buffers = new Map<string, string>();
+    const undo = setTerminalProvider({ ...tmuxTerminal, snapshot: async () => {
+      reads++;
+      return { panes: [{ workspace_id: "s1", tab_id: "w1", pane_id: "p1", terminal_id: terminal, agent: "codex", agent_status: "working",
+        agent_session: { agent: "codex", kind: "id", value: session } }] };
+    } });
+    restore = setTmuxDeps({ sleep: async () => { await vi.waitFor(() => expect(reads).toBeGreaterThan(0), { timeout: 1000 }); },
+      run: async (_socket, args, options) => {
+        if (args[0] === "load-buffer") buffers.set(args[2], options!.input!);
+        if (args[0] === "paste-buffer") pasted.push(buffers.get(args[5])!);
+        if (args[0] === "send-keys") {
+          if (change === "terminal") terminal = "term-two";
+          else session = "bbbbbbbb-1111-4111-8111-111111111111";
+        }
+        return "";
+      } });
+    const available = { assertAvailable() {} };
+    const ctx = { agentHooks: { deliveries: { expect: async () => "delivered" } }, modelSwitcher: available,
+      settingsSwitcher: available, permissionModeSwitcher: available, sideQuestions: available } as never;
+    try {
+      const first = tmuxTerminal.prompt("tmux", "p1", "first");
+      const queued = paneRoute(ctx, new URL("http://phren.local/v1/prompt"), { target, text: "second" }, {} as never);
+      await Promise.all([first, expect(queued).rejects.toMatchObject({ status: 409, details: { promptNotSent: true } })]);
+      expect(pasted).toEqual(["first"]);
+    } finally { undo(); }
+  });
+
+  it("expires queued sends without pasting them later", async () => {
+    vi.useFakeTimers();
+    const loaded: string[] = [];
+    restore = setTmuxDeps({ run: async (_socket, args, options) => {
+      if (args[0] === "load-buffer") loaded.push(options!.input!);
+      return "";
+    }, sleep: async () => { await new Promise(resolve => setTimeout(resolve, 25_000)); } });
+    try {
+      const first = tmuxTerminal.prompt("tmux", "p1", "one").catch(error => error);
+      const second = expect(tmuxTerminal.prompt("tmux", "p1", "two")).rejects.toMatchObject({ status: 504, details: { promptNotSent: true } });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await Promise.all([first, second]);
+      expect((await first).details?.promptNotSent).not.toBe(true);
+      expect(loaded).toEqual(["one"]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["list-buffers", "load-buffer", "delete-buffer"])("recovers the pane queue when %s stays stalled past every deadline", async command => {
+    vi.useFakeTimers();
+    let stalled = false, pastes = 0;
+    restore = setTmuxDeps({ sleep: async () => {}, run: async (_socket, args) => {
+      if (!stalled && args[0] === command) {
+        stalled = true;
+        return new Promise<string>(resolve => setTimeout(() => resolve(""), 120_000));
+      }
+      if (args[0] === "paste-buffer") {
+        if (command === "delete-buffer" && !stalled) throw new Error("closed");
+        pastes++;
+      }
+      return "";
+    } });
+    try {
+      const first = tmuxTerminal.prompt("tmux", "p1", "one").catch(() => {});
+      await vi.advanceTimersByTimeAsync(21_000);
+      await first;
+      expect(stalled).toBe(true);
+      const before = pastes;
+      const second = expect(tmuxTerminal.prompt("tmux", "p1", "two")).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(21_000);
+      await second;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(pastes).toBe(before + 1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cleans up only stale phren buffers once per server", async () => {
+    const now = Math.floor(Date.now() / 1000), calls: string[][] = [];
+    const old = "phren-12345678-abcd-4123-8abc-123456789abc", legacy = `phren-1234-${((now - 90) * 1000).toString(36)}`;
+    restore = setTmuxDeps({ sleep: async () => {}, processes: async () => "", run: async (socket, args) => {
+      calls.push([socket, ...args]);
+      if (args[0] === "list-panes") return PANES;
+      return args[0] === "list-buffers" ? [`${now - 65}\t${old}`, `${now - 90}\t${legacy}`, `${now - 90}\tphren-notes`,
+        `${now - 90}\tphren-1234-notes`, `${now - 90}\tphren-1234-notebook`,
+        `${now - 55}\t${old.replace("abc-", "abd-")}`, `${now - 90}\tother`].join("\n") : "";
+    } });
+    await tmuxSnapshot("tmux");
+    expect(calls).toContainEqual(["default", "delete-buffer", "-b", old, ";", "delete-buffer", "-b", legacy]);
+    for (const server of ["tmux", "tmux", "tmux-phren"]) await tmuxTerminal.prompt(server, "p1", "text");
+    expect(calls.filter(c => c[1] === "list-buffers").map(c => c[0])).toEqual(["default", "phren"]);
+    expect(calls.filter(c => c[1] === "delete-buffer")).toEqual([
+      ["default", "delete-buffer", "-b", old, ";", "delete-buffer", "-b", legacy],
+      ["phren", "delete-buffer", "-b", old, ";", "delete-buffer", "-b", legacy],
+    ]);
+  });
+
+  it("deletes a prompt buffer after a failed paste", async () => {
+    const fake = fakeTmux({ fail: args => args[0] === "paste-buffer" ? new Error("pane gone") : undefined });
+    restore = fake.restore;
+    await expect(tmuxTerminal.prompt("tmux", "p1", "first")).rejects.toThrow("pane gone");
+    expect(fake.calls.at(-1)?.args).toEqual(["delete-buffer", "-b", fake.calls.find(c => c.args[0] === "load-buffer")!.args[2]]);
+  });
+
   it("pastes a prompt through a buffer on stdin, then presses Enter", async () => {
     const fake = fakeTmux(); restore = fake.restore;
     const text = "line one\n$(rm -rf ~) `id` ; kill-server";
     await tmuxTerminal.prompt("tmux", "p1", text);
-    expect(fake.calls.map(c => c.args[0])).toEqual(["load-buffer", "paste-buffer", "send-keys"]);
-    const [load, paste, enter] = fake.calls;
+    expect(fake.calls.map(c => c.args[0])).toEqual(["list-buffers", "load-buffer", "paste-buffer", "send-keys"]);
+    const [, load, paste, enter] = fake.calls;
     expect(load.socket).toBe("default");
     expect(load.args.slice(0, 2)).toEqual(["load-buffer", "-b"]); expect(load.args.at(-1)).toBe("-"); expect(load.input).toBe(text);
     expect(paste.args).toEqual(["paste-buffer", "-d", "-p", "-r", "-b", load.args[2], "-t", "%1"]);
