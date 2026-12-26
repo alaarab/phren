@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createCheckpoint, restoreCheckpoint } from "../checkpoint.js";
+import { createCheckpoint, listCheckpoints, restoreCheckpoint } from "../checkpoint.js";
 
 describe("rewind", () => {
   let home: string, cwd: string, file: string, ref: string;
@@ -47,6 +47,41 @@ describe("rewind", () => {
     expect(fs.readFileSync(path.join(cwd, "blocked"), "utf8")).toBe("also keep");
     expect(fs.readFileSync(path.join(cwd, ".gitattributes"), "utf8")).toBe("blocked filter=broken\n");
     expect(git("show", ":file.txt")).toBe("B");
+  });
+
+  it("refuses to overwrite an ignored draft missing from the safety checkpoint", () => {
+    const target = createCheckpoint(cwd, "with draft")!;
+    fs.writeFileSync(path.join(cwd, ".gitignore"), "draft\n");
+    fs.writeFileSync(path.join(cwd, "draft"), "new draft");
+    fs.writeFileSync(file, "new tracked");
+    const result = restoreCheckpoint(cwd, target);
+    expect(result.ok).toBe(false);
+    expect(result.message).toContain("draft");
+    expect(fs.readFileSync(path.join(cwd, "draft"), "utf8")).toBe("new draft");
+    expect(fs.readFileSync(file, "utf8")).toBe("new tracked");
+    expect(git("show", ":file.txt")).toBe("B");
+  });
+
+  it("leaves legacy checkpoints available outside Git and imports only local commits", () => {
+    const previous = process.cwd();
+    const legacy = path.join(home, ".phren-agent", "checkpoints.json");
+    const local = { ref, label: "local", createdAt: new Date().toISOString() };
+    const other = { ...local, ref: "a".repeat(40), label: "other" };
+    // Simulate the old layout, before this project had its own store.
+    const stores = path.join(home, ".phren-agent", "checkpoints");
+    for (const name of fs.readdirSync(stores)) fs.unlinkSync(path.join(stores, name));
+    fs.writeFileSync(legacy, JSON.stringify({ checkpoints: [local, other] }));
+    try {
+      process.chdir(home);
+      expect(listCheckpoints()).toEqual([]);
+      expect(fs.existsSync(legacy)).toBe(true);
+      process.chdir(cwd);
+      expect(listCheckpoints()).toEqual([local]);
+      expect(listCheckpoints()).toEqual([local]);
+      expect(JSON.parse(fs.readFileSync(legacy, "utf8")).checkpoints).toContainEqual(other);
+    } finally {
+      process.chdir(previous);
+    }
   });
 
   it("restores A and preserves staged B and the safety snapshot of C", () => {

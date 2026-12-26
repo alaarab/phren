@@ -20,12 +20,11 @@ export interface CheckpointStore {
 
 function isGitRepo(cwd: string): boolean {
   try {
-    execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    return execFileSync("git", ["rev-parse", "--is-inside-work-tree"], {
       ...gitOptions,
       cwd,
       encoding: "utf-8",
-    });
-    return true;
+    }).trim() === "true";
   } catch {
     return false;
   }
@@ -50,8 +49,20 @@ function storeFile(cwd: string): string {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${repoKey(cwd)}.json`);
   const legacy = path.join(os.homedir(), ".phren-agent", "checkpoints.json");
-  if (!fs.existsSync(file) && fs.existsSync(legacy)) {
-    try { fs.renameSync(legacy, file); } catch { /* best effort migration */ }
+  if (!fs.existsSync(file) && fs.existsSync(legacy) && isGitRepo(cwd)) {
+    // The old store can span repositories. Copy only verifiable local objects
+    // and leave the original available to other checkouts.
+    try {
+      const old: CheckpointStore = JSON.parse(fs.readFileSync(legacy, "utf8"));
+      const checkpoints = old.checkpoints.filter(({ ref }) => {
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(ref)) return false;
+        try {
+          execFileSync("git", ["cat-file", "-e", `${ref}^{commit}`], { ...gitOptions, cwd });
+          return true;
+        } catch { return false; }
+      });
+      if (checkpoints.length) fs.writeFileSync(file, JSON.stringify({ checkpoints }, null, 2) + "\n", { flag: "wx" });
+    } catch { /* leave the legacy store intact */ }
   }
   return file;
 }
@@ -130,7 +141,30 @@ export function createCheckpoint(cwd: string, label?: string): string | null {
 
 /** Stored checkpoints, newest first. */
 export function listCheckpoints(): Checkpoint[] {
+  if (!isGitRepo(process.cwd())) return [];
   return loadStore(process.cwd()).checkpoints.slice().reverse();
+}
+
+/** A file omitted by git add (for example an ignored draft) has no backup. */
+function checkRestorePaths(root: string, safety: string, target?: string): void {
+  const added = execFileSync("git", [
+    "diff", "--no-renames", "--name-only", "--diff-filter=A", "-z",
+    ...(target ? [safety, target] : ["--cached", safety]), "--",
+  ], { ...gitOptions, cwd: root });
+  const paths = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(added);
+  for (const name of paths.split("\0")) {
+    if (!name) continue;
+    const parts = name.split("/");
+    let p = root;
+    for (const [i, part] of parts.entries()) {
+      p = path.join(p, part);
+      const entry = fs.lstatSync(p, { throwIfNoEntry: false });
+      if (!entry) break;
+      if (i === parts.length - 1 || !entry.isDirectory()) {
+        throw new Error(`Cannot overwrite ${p}. It is missing from the safety checkpoint.`);
+      }
+    }
+  }
 }
 
 /**
@@ -149,11 +183,13 @@ export function restoreCheckpoint(cwd: string, ref: string): { ok: boolean; mess
   try {
     const safety = createCheckpoint(root, "pre-restore");
     if (!safety) return { ok: false, message: `Could not save a safety checkpoint. Files unchanged in ${root}.` };
+    checkRestorePaths(root, safety, checkpoint.ref);
     if (checkpoint.kind === "commit") {
       // Only paths captured by the safety snapshot can be removed by restore.
       git(["read-tree", safety]);
       git(["restore", "--worktree", "--source", checkpoint.ref, "--", "."]);
     } else {
+      checkRestorePaths(root, safety);
       const index = execFileSync("git", ["rev-parse", "--git-path", "index"], { ...gitOptions, cwd: root, encoding: "utf8" }).trim();
       fs.copyFileSync(path.resolve(root, index), indexFile);
       git(["checkout", "--", "."]);

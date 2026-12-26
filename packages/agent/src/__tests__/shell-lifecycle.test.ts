@@ -43,6 +43,22 @@ function agentScript(pidFile: string, how: "exit" | "signal"): string {
 }
 
 describe("background task_stop", () => {
+  it("warns that processes may still run after the Windows shell exits", async () => {
+    const start = await createShellTool().execute({ command: "echo done", run_in_background: true });
+    const task_id = /Background task (bg-\d+)/.exec(start.output)![1];
+    const exited = await taskOutputTool.execute({ task_id, block: true, timeout: 3_000 });
+    expect(exited.output, "Timed out waiting for shell exit").toContain("completed");
+    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+    try {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const stop = await taskStopTool.execute({ task_id });
+      expect(stop.output).toMatch(/processes may still (be running|run)/i);
+      expect((await taskOutputTool.execute({ task_id })).output).toMatch(/processes may still (be running|run)/i);
+    } finally {
+      Object.defineProperty(process, "platform", descriptor);
+    }
+  }, 9_000);
+
   it("stops the child before it can write a delayed marker", async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "phren-stop-"));
     const command = `node -e "const fs = require('fs'); fs.writeFileSync('ready','yes'); setTimeout(() => fs.writeFileSync('marker','late'), 800)"`;

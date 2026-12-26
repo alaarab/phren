@@ -49,6 +49,7 @@ interface BackgroundTask {
   exitCode: number | null;
 }
 const backgroundTasks = new Map<string, BackgroundTask>();
+const windowsProcesses = "The command's processes may still be running.";
 
 function finished(task: BackgroundTask): boolean {
   if (task.done || !task.exited) return task.done;
@@ -467,7 +468,8 @@ export const taskOutputTool: AgentTool = {
       }
     }
 
-    const status = finished(task) ? `completed (exit ${task.exitCode})` : "running";
+    let status = finished(task) ? `completed (exit ${task.exitCode})` : "running";
+    if (task.done && process.platform === "win32") status = `Shell ${status}. ${windowsProcesses}`;
     let output = "";
     try { output = fs.readFileSync(task.outputFile, "utf-8"); } catch { /* no output yet */ }
 
@@ -493,13 +495,17 @@ export const taskStopTool: AgentTool = {
     const taskId = input.task_id as string;
     const task = backgroundTasks.get(taskId);
     if (!task) return { output: `Task "${taskId}" not found.`, is_error: true };
-    if (finished(task)) return { output: `Task "${taskId}" already finished.` };
+    if (finished(task)) {
+      if (process.platform === "win32") return { output: `The shell exited. ${windowsProcesses}`, is_error: true };
+      return { output: `Task "${taskId}" already finished.` };
+    }
     try {
       await stopBackgroundTask(task);
       task.exitCode ??= -1;
     } catch (err) {
       return { output: `Could not confirm that task "${taskId}" stopped. ${err}`, is_error: true };
     }
+    if (process.platform === "win32") return { output: `Shell stopped for "${taskId}". ${windowsProcesses}` };
     return { output: `Task "${taskId}" stopped.` };
   },
 };

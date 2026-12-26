@@ -29,6 +29,8 @@ beforeAll(() => {
   git(cwd, "init");
   git(cwd, "config", "user.name", "Test User");
   git(cwd, "config", "user.email", "test@example.com");
+  fs.writeFileSync(path.join(cwd, "tracked"), "initial");
+  git(cwd, "add", "tracked");
   git(cwd, "commit", "--allow-empty", "-m", "initial");
 });
 afterAll(() => fs.rmSync(fixture.home, { recursive: true, force: true }));
@@ -61,6 +63,17 @@ describe("isolated workers", () => {
     expect(() => spawner.spawn({ cwd: os.homedir(), isolation: "worktree", task: "sample" })).toThrow(/worktree/i);
     expect(fork).not.toHaveBeenCalled();
     expect(spawner.listAgents()).toEqual([]);
+  });
+
+  it.each(["--assume-unchanged", "--skip-worktree"])("keeps edits hidden by %s", (flag) => {
+    const { worker, child } = launch();
+    git(worker.path, "update-index", flag, "tracked");
+    const file = path.join(worker.path, "tracked");
+    fs.writeFileSync(file, "hidden change");
+    expect(git(worker.path, "status", "--porcelain")).toBe("");
+    child.emit("exit", 0);
+    expect(fs.readFileSync(file, "utf8")).toBe("hidden change");
+    expect(git(cwd, "branch", "--list", worker.branch)).toContain(worker.branch);
   });
 
   it.each(["failed status", "unmerged commit", "ignored draft"])("keeps the checkout and branch on shutdown with %s", async (reason) => {

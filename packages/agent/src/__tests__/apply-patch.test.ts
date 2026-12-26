@@ -4,6 +4,9 @@ import * as os from "os";
 import * as path from "path";
 import { applyChunks, applyPatchTool, parsePatch, PatchError } from "../tools/apply-patch.js";
 import { checkPermission } from "../permissions/checker.js";
+import { recordFileState } from "../tools/file-state.js";
+import { editFileTool, multiEditTool } from "../tools/edit-file.js";
+import { writeFileTool } from "../tools/write-file.js";
 
 vi.mock("fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("fs")>();
@@ -108,6 +111,86 @@ describe("apply_patch tool", () => {
     expect(fs.existsSync("src/a.ts")).toBe(false);
     expect(fs.readFileSync("src/b.ts", "utf-8")).toBe("export const a = 2;\nexport const keep = true;\n");
     expect(fs.existsSync("gone.txt")).toBe(false);
+  });
+
+  it("rejects chained case aliases before installing any file", async () => {
+    fs.writeFileSync("original.txt", "keep");
+    vi.mocked(fs.writeFileSync).mockClear();
+    const result = await applyPatchTool.execute({
+      patch: "*** Begin Patch\n*** Update File: original.txt\n*** Move to: Temp.txt\n*** Update File: Temp.txt\n*** Move to: temp.txt\n*** End Patch",
+    });
+    expect(result.is_error).toBe(true);
+    expect(result.output).toMatch(/case/i);
+    expect(fs.writeFileSync).not.toHaveBeenCalled();
+    expect(fs.readFileSync("original.txt", "utf8")).toBe("keep");
+  });
+
+  it("rejects a delete and recreation of a link before writing", async () => {
+    fs.writeFileSync("original.txt", "keep");
+    fs.symlinkSync(path.join(dir, "original.txt"), "alias.txt");
+    recordFileState("alias.txt");
+    vi.mocked(fs.writeFileSync).mockClear();
+    const result = await applyPatchTool.execute({
+      patch: "*** Begin Patch\n*** Delete File: alias.txt\n*** Add File: ./alias.txt\n+replacement\n*** End Patch",
+    });
+    expect(result.is_error).toBe(true);
+    expect(result.output).toMatch(/link/i);
+    expect(fs.writeFileSync).not.toHaveBeenCalled();
+    expect(fs.lstatSync("alias.txt").isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync("original.txt", "utf8")).toBe("keep");
+  });
+
+  it.each([false, true])("preserves a concurrent save during installation and rollback (earlier save %s)", async (changedEarlier) => {
+    fs.writeFileSync("one", "one\n");
+    fs.writeFileSync("two", "two\n");
+    const { writeFileSync } = await vi.importActual<typeof import("fs")>("fs");
+    vi.mocked(fs.writeFileSync).mockImplementation((file, data, options) => {
+      writeFileSync(file, data, options);
+      if (String(data) === "second\n") {
+        writeFileSync("two", "user edit\n");
+        if (changedEarlier) writeFileSync("one", "also saved\n");
+      }
+    });
+    try {
+      const result = await applyPatchTool.execute({
+        patch: "*** Begin Patch\n*** Update File: one\n-one\n+first\n*** Update File: two\n-two\n+second\n*** End Patch",
+      });
+      expect(result.is_error).toBe(true);
+      expect(result.output).toMatch(/changed on disk/i);
+      expect(fs.readFileSync("two", "utf8")).toBe("user edit\n");
+      expect(fs.readFileSync("one", "utf8")).toBe(changedEarlier ? "also saved\n" : "one\n");
+      if (changedEarlier) {
+        const backup = fs.readdirSync(dir).find((name) => name.endsWith(".old"))!;
+        expect(result.output).toContain(backup);
+        expect(fs.readFileSync(backup, "utf8")).toBe("one\n");
+      }
+    } finally {
+      vi.mocked(fs.writeFileSync).mockImplementation(writeFileSync);
+    }
+  });
+
+  if (process.platform !== "win32") it("keeps private and executable modes through chained moves", async () => {
+    for (const mode of [0o600, 0o751]) {
+      fs.writeFileSync("a", "private");
+      fs.chmodSync("a", mode);
+      const result = await applyPatchTool.execute({
+        patch: "*** Begin Patch\n*** Update File: a\n*** Move to: b\n*** Update File: b\n*** Move to: c\n*** End Patch",
+      });
+      expect(result.is_error).toBeFalsy();
+      expect(fs.statSync("c").mode & 0o777).toBe(mode);
+      fs.unlinkSync("c");
+    }
+  });
+
+  it("refuses a NUL-containing text update and moves the bytes unchanged", async () => {
+    const bytes = Buffer.from([120, 0, 10]);
+    fs.writeFileSync("nul", bytes);
+    const edit = await applyPatchTool.execute({ patch: "*** Begin Patch\n*** Update File: nul\n-x\u0000\n+AB\n*** End Patch" });
+    expect(edit.is_error).toBe(true);
+    expect(edit.output).toMatch(/binary|NUL/);
+    const move = await applyPatchTool.execute({ patch: "*** Begin Patch\n*** Update File: nul\n*** Move to: moved\n*** End Patch" });
+    expect(move.is_error).toBeFalsy();
+    expect(fs.readFileSync("moved")).toEqual(bytes);
   });
 
   it.each(["EACCES", "ENOSPC"])("keeps all original bytes when the move destination fails with %s", async (code) => {
@@ -247,6 +330,53 @@ describe("apply_patch tool", () => {
     expect(r.is_error).toBe(true);
     expect(fs.existsSync(path.join(dir, "..", "escape.txt"))).toBe(false);
   });
+});
+
+describe("file replacement", () => {
+  const cwd = process.cwd();
+  const edit = { old_string: "old", new_string: "new" };
+  const input = { path: "alias", ...edit, edits: [edit], content: "new\n",
+    patch: "*** Begin Patch\n*** Update File: alias\n-old\n+new\n*** End Patch" };
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "replacement-")));
+    process.chdir(dir);
+    fs.writeFileSync("target", "old\n");
+    fs.chmodSync("target", 0o600);
+    fs.symlinkSync(path.join(dir, "target"), "alias");
+    recordFileState("alias");
+  });
+  afterEach(() => {
+    process.chdir(cwd);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  for (const tool of [editFileTool, multiEditTool, writeFileTool, applyPatchTool]) {
+    it(`${tool.name} keeps the original after a partial disk-full write`, async () => {
+      const { writeFileSync } = await vi.importActual<typeof import("fs")>("fs");
+      vi.mocked(fs.writeFileSync).mockImplementationOnce((file, _data, options) => {
+        writeFileSync(file, "partial", options);
+        throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      });
+      const result = await tool.execute(input);
+      expect(result.is_error).toBe(true);
+      expect(result.output).toContain("ENOSPC");
+      expect(fs.readFileSync("target", "utf8")).toBe("old\n");
+      expect(fs.readdirSync(dir).sort()).toEqual(["alias", "target"]);
+    });
+
+    it.each([false, true])(`${tool.name} follows the link and keeps permissions (folder locked %s)`, async (locked) => {
+      vi.mocked(fs.renameSync).mockClear();
+      if (locked) vi.mocked(fs.writeFileSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+      });
+      const result = await tool.execute(input);
+      expect(result.is_error, result.output).toBeFalsy();
+      expect(fs.lstatSync("alias").isSymbolicLink()).toBe(true);
+      expect(fs.readFileSync("target", "utf8")).toBe("new\n");
+      if (process.platform !== "win32") expect(fs.statSync("target").mode & 0o777).toBe(0o600);
+      if (!locked) expect(fs.renameSync).toHaveBeenCalledWith(expect.any(String), path.join(dir, "target"));
+    });
+  }
 });
 
 describe("apply_patch permissions", () => {

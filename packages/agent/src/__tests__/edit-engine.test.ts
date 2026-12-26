@@ -170,9 +170,21 @@ describe("edit tools on disk", () => {
     }
   });
 
-  it("keeps the UTF-8 BOM when editing the first line", async () => {
+  it("refuses NUL-containing text even when the bytes form valid UTF-8", async () => {
+    const bytes = Buffer.from([120, 0]);
+    fs.writeFileSync("nul.txt", bytes);
+    const edit = { old_string: "x", new_string: "AB" };
+    for (const tool of [editFileTool, multiEditTool]) {
+      const result = await tool.execute({ path: "nul.txt", ...edit, edits: [edit] });
+      expect(result.is_error).toBe(true);
+      expect(result.output).toMatch(/binary|NUL/);
+      expect(fs.readFileSync("nul.txt")).toEqual(bytes);
+    }
+  });
+
+  it.each(["café", "café "])("keeps the UTF-8 BOM when editing the first line with %j", async (old_string) => {
     fs.writeFileSync("bom.txt", "\uFEFFcafé\n");
-    const result = await editFileTool.execute({ path: "bom.txt", old_string: "café", new_string: "tea" });
+    const result = await editFileTool.execute({ path: "bom.txt", old_string, new_string: "tea" });
     expect(result.is_error).toBeFalsy();
     expect(fs.readFileSync("bom.txt", "utf8")).toBe("\uFEFFtea\n");
   });

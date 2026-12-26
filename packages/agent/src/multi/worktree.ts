@@ -38,7 +38,9 @@ export function hasWorktreeChanges(worktreePath: string): boolean {
     // Git can warn about unreadable directories while still exiting zero.
     const status = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--ignored", "--ignore-submodules=none"],
       { cwd: worktreePath, stdio: "pipe", timeout: 30_000 });
-    return !!status.error || status.status !== 0 || status.stderr.length !== 0 || status.stdout.length !== 0;
+    if (status.error || status.status !== 0 || status.stderr.length !== 0 || status.stdout.length !== 0) return true;
+    // With -v, lowercase tags mean assume-unchanged and S means skip-worktree.
+    return git(worktreePath, "ls-files", "-v", "-z").split("\0").some((entry) => /^[a-zS] /.test(entry));
   } catch {
     return true;
   }

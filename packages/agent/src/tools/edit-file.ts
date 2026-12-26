@@ -7,9 +7,10 @@ import { checkSensitivePath, checkSensitiveTarget, validatePath } from "../permi
 import { applyEdits, snippetAround, type EditSpec } from "./edit-engine.js";
 import { recordFileState, staleFileError } from "./file-state.js";
 import { syntaxCheckNote } from "./syntax-check.js";
+import { replaceFile } from "./replace-file.js";
 
 /** Shared path checks and read for the edit tools. */
-function openForEdit(filePath: unknown): { ok: true; filePath: string; content: string } | { ok: false; result: AgentToolResult } {
+function openForEdit(filePath: unknown): { ok: true; filePath: string; target: string; content: string } | { ok: false; result: AgentToolResult } {
   if (typeof filePath !== "string" || filePath === "") {
     return { ok: false, result: { output: "path is required.", is_error: true } };
   }
@@ -29,7 +30,8 @@ function openForEdit(filePath: unknown): { ok: true; filePath: string; content: 
   if (stale) return { ok: false, result: { output: stale, is_error: true } };
   const bytes = fs.readFileSync(filePath);
   if (!isUtf8(bytes)) return { ok: false, result: { output: `${filePath} is not valid UTF-8.`, is_error: true } };
-  return { ok: true, filePath, content: bytes.toString("utf8") };
+  if (bytes.includes(0)) return { ok: false, result: { output: `${filePath} looks binary (NUL byte).`, is_error: true } };
+  return { ok: true, filePath, target: sandboxResult.resolved, content: bytes.toString("utf8") };
 }
 
 function runEdits(filePath: unknown, edits: EditSpec[]): AgentToolResult {
@@ -37,7 +39,8 @@ function runEdits(filePath: unknown, edits: EditSpec[]): AgentToolResult {
   if (!opened.ok) return opened.result;
   const outcome = applyEdits(opened.content, edits);
   if (!outcome.ok) return { output: `${opened.filePath}: ${outcome.error}`, is_error: true };
-  fs.writeFileSync(opened.filePath, outcome.content);
+  try { replaceFile(opened.target, outcome.content); }
+  catch (err) { return { output: `Could not edit ${opened.filePath}. ${err}`, is_error: true }; }
   recordFileState(opened.filePath);
   const count = outcome.replacements === 1 ? "1 replacement" : `${outcome.replacements} replacements`;
   const note = outcome.note ? ` (${outcome.note})` : "";
