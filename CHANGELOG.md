@@ -7,6 +7,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Read-only shared stores** are no longer committed to when a session starts.
+- **Projects at another path on this computer** are linked and repaired there, not at the path another computer recorded.
+- **Text piped into an agent** reaches the agent. The start hook could swallow it.
+- **Recall at prompt time** answers sooner: checks of cited files come from the last sweep, embeddings have one time limit, and only what was really shown counts as shown.
+- **Code index**: untracked files no longer cost a Git call each.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

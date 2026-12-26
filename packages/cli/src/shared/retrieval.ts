@@ -878,7 +878,7 @@ export function isInjectableDocType(type: string): boolean {
 
 export type TrustFilterQueueItem = { project: string; section: "Stale" | "Conflicts"; items: string[] };
 
-export type TrustFilterResult = { rows: DocRow[]; queueItems: TrustFilterQueueItem[]; auditEntries: string[] };
+export type TrustFilterResult = { rows: DocRow[]; queueItems: TrustFilterQueueItem[]; auditEntries: string[]; citationStates?: CitationStates };
 
 // A bullet's key in its source file and in the index alike: its fid, else the citation-state key text.
 const bulletKey = (line: string) => /<!--\s*fid:([a-z0-9]{8})/i.exec(line)?.[1] ?? bulletKeyText(line);
@@ -1009,7 +1009,7 @@ export function applyTrustFilter(
       return !TRUST_FILTERED_TYPES.has(doc.type) || Boolean(doc.content.trim());
     });
 
-  return { rows: filtered, queueItems, auditEntries };
+  return { rows: filtered, queueItems, auditEntries, citationStates: recorded };
 }
 
 // ── Ranking ──────────────────────────────────────────────────────────────────
@@ -1262,7 +1262,11 @@ export interface SelectedSnippet {
 
 /** Mark snippet lines with stale citations (cited file missing or line content changed).
  * @internal Exported for tests. */
-export function markStaleCitations(snippet: string, opts: CitationFreshnessOptions = {}): string {
+export function markStaleCitations(
+  snippet: string,
+  opts: CitationFreshnessOptions = {},
+  recorded?: { file: string; states?: CitationStates },
+): string {
   const lines = snippet.split("\n");
   const result: string[] = [];
   for (let i = 0; i < lines.length; i++) {
@@ -1272,7 +1276,14 @@ export function markStaleCitations(snippet: string, opts: CitationFreshnessOptio
     if (nextLine) {
       const citation = parseCitationComment(nextLine);
       if (citation && citation.file) {
-        line += citationFreshnessAnnotation(citation, cachedCitationFreshness(citation, opts));
+        const freshness = citationFreshnessAnnotation(citation, cachedCitationFreshness(citation, opts));
+        // The prompt already filtered broken citations. A missing sweep result is unverifiable.
+        if (recorded) {
+          const state = recorded.states?.[citationStateKey(recorded.file, line)]?.state;
+          result.push(line + (state === "drifted" ? " [citation stale]" : "") + freshness);
+          continue;
+        }
+        line += freshness;
         const resolvedFile = citation.repo
           ? path.resolve(citation.repo, citation.file)
           : (path.isAbsolute(citation.file) ? citation.file : null);
@@ -1393,6 +1404,7 @@ export function selectSnippets(
   rarity?: Map<string, number>,
   /** Bullet hashes injected recently in this session; those rows give their slot to the next. */
   recentlyInjected?: ReadonlySet<string>,
+  citationStates?: CitationStates,
 ): { selected: SelectedSnippet[]; usedTokens: number; suppressedRepeats: number } {
   const selected: SelectedSnippet[] = [];
   let usedTokens = 36;
@@ -1433,7 +1445,7 @@ export function selectSnippets(
         opts = root ? { phrenPath: root, projectRemote: getProjectRemote(root, doc.project, readProjectConfig(root, doc.project)) } : {};
         citationOptions.set(optionsKey, opts);
       }
-      annotated = markStaleCitations(source, opts);
+      annotated = markStaleCitations(source, opts, { file: doc.path, states: citationStates });
     }
     let snippet = compactSnippet(annotated, lineBudget, charBudget);
     if (!snippet.trim()) continue;

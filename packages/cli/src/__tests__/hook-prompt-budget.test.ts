@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initTestPhrenRoot, makeTempDir } from "../test-helpers.js";
+import { bulletHash, readRecallSeen } from "../recall/repeat.js";
+import { sessionMetricsFile } from "../phren-paths.js";
 
 /** The prompt hook end to end for a project over the old open-task budget:
  * tasks are retired, so it injects memory, files no task, and records no pause. */
@@ -43,6 +45,51 @@ describe.skipIf(!fs.existsSync(cli))("hook-prompt open-task budget", () => {
     write(".config/retention-policy.json", JSON.stringify({ schemaVersion: 1, budgets: { openTasks: 2 } }));
   });
   afterAll(() => tmp?.cleanup());
+
+  it("records only printed rows when the opening paragraph pushes a finding past the context budget", () => {
+    const root = path.join(tmp.path, "budget-store");
+    fs.mkdirSync(root);
+    initTestPhrenRoot(root);
+    const session = "trimmed";
+    const findings = [
+      "- The quokka exporter compresses zebrafish manifests nightly.",
+      "- Zebrafish manifests need a signed checksum before the quokka exporter accepts them.",
+    ];
+    for (const [index, project] of ["myproject", "shared"].entries()) {
+      fs.mkdirSync(path.join(root, project), { recursive: true });
+      fs.writeFileSync(path.join(root, project, "FINDINGS.md"), `# Findings\n\n${findings[index]}\n`);
+    }
+    fs.writeFileSync(path.join(root, "myproject", "phren.project.yaml"), JSON.stringify({ sourcePath: workRepo }));
+    fs.writeFileSync(path.join(root, "myproject", "summary.md"), [
+      "# Demo", "<!-- phren:knows:start -->", "## What phren knows", "Sample archive. ".repeat(24), "<!-- phren:knows:end -->",
+    ].join("\n"));
+    const ask = () => {
+      const result = spawnSync(process.execPath, [cli, "hook-prompt"], {
+        input: JSON.stringify({ prompt: "quokka exporter zebrafish manifests", cwd: workRepo, session_id: session }),
+        env: { ...process.env, HOME: tmp.path, USERPROFILE: tmp.path, PHREN_PATH: root, PHREN_PROFILE: "",
+          PHREN_FEDERATION_PATHS: "", PHREN_FEATURE_AUTO_EXTRACT: "0", PHREN_CLANKER: "off",
+          PHREN_OLLAMA_URL: "off", PHREN_EMBEDDING_API_URL: "off", PHREN_MIN_QUERY_RELEVANCE: "0",
+          PHREN_CONTEXT_TOKEN_BUDGET: "235", PHREN_MAX_INJECT_TOKENS: "2000" },
+        encoding: "utf8", timeout: 10_000,
+      });
+      if (result.error) throw result.error;
+      expect(result.status).toBe(0);
+      return result.stdout;
+    };
+    const first = ask();
+    expect(first).toContain("What phren knows");
+    const printed = findings.filter(line => first.includes(line));
+    expect(printed).toHaveLength(1);
+    const keys = [...first.matchAll(/fb:(\S+)/g)].map(match => match[1]);
+    const trace = JSON.parse(fs.readFileSync(path.join(root, ".runtime", "recall-trace.jsonl"), "utf8").trim());
+    expect(trace.injected.map((row: { key: string }) => row.key)).toEqual(keys);
+    expect(first).toContain(`tokens≈${trace.tokens}/235`);
+    expect(JSON.parse(fs.readFileSync(sessionMetricsFile(root), "utf8"))[session].lastKeys).toEqual(keys);
+    expect(readRecallSeen(root, session).seen).toEqual({ [bulletHash(printed[0])]: 1 });
+    const second = ask();
+    expect(second).toContain(findings.find(line => !printed.includes(line))!);
+    expect(second).not.toContain(printed[0]);
+  }, 25_000);
 
   it.each(["off", "on"])("injects memory but files no task, with Clanker %s", (clanker) => {
     const output = run("Fix the render callback so it reads the frame size from the main thread using tokens_budget", `budget-session-${clanker}`, clanker);

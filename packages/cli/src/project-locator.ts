@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { debugLog, homeDir, homePath, findPhrenPath } from "./shared.js";
 import { errorMessage } from "./utils.js";
+import { getProjectSourcePath, type ProjectConfig } from "./project-config.js";
 
 const DEFAULT_SEARCH_PATHS = [
   homeDir(),
@@ -16,21 +17,11 @@ const DEFAULT_SEARCH_PATHS = [
   homePath("workspace"),
 ];
 
-export function findProjectDir(name: string): string | null {
-  // First check the project's registered sourcePath in phren.project.yaml
+export function findProjectDir(name: string, store?: string, config?: ProjectConfig): string | null {
   try {
-    const phrenPath = findPhrenPath();
-    if (phrenPath) {
-      const yamlPath = path.join(phrenPath, name, "phren.project.yaml");
-      if (fs.existsSync(yamlPath)) {
-        const content = fs.readFileSync(yamlPath, "utf-8");
-        const match = content.match(/^sourcePath:\s*(.+)$/m);
-        if (match) {
-          const sp = match[1].trim();
-          if (fs.existsSync(sp) && fs.statSync(sp).isDirectory()) return sp;
-        }
-      }
-    }
+    const phrenPath = store ?? findPhrenPath();
+    const source = phrenPath && getProjectSourcePath(phrenPath, name, config);
+    if (source && fs.statSync(source, { throwIfNoEntry: false })?.isDirectory()) return source;
   } catch { /* fall through to search paths */ }
 
   const extra = process.env.PROJECTS_DIR ? [process.env.PROJECTS_DIR] : [];

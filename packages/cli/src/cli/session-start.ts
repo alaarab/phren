@@ -250,7 +250,10 @@ export async function handleHookSessionStart() {
     for (const store of otherStores) {
       if (!fs.existsSync(store.path) || !fs.existsSync(path.join(store.path, ".git"))) continue;
       try {
-        const storePull = await pullAtSessionStart(store.path, undefined, undefined, store.role === "team");
+        const storePull = await pullAtSessionStart(store.path, undefined, undefined, {
+          team: store.role === "team" ? true : undefined,
+          commitLocalWrites: store.role !== "readonly",
+        });
         if (store.role === "team" && canPushStore(store) && (storePull.counts?.ahead ?? 0) > 0) teamStoreAhead = true;
       } catch (err: unknown) {
         debugLog(`session-start store-pull ${store.name}: ${errorMessage(err)}`);

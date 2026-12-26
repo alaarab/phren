@@ -475,12 +475,12 @@ run_with_timeout() {
 
 HOOK_TIMEOUT="\${PHREN_HOOK_TIMEOUT_S:-${Math.ceil(HOOK_TIMEOUT_MS / 1000)}}s"
 
-run_with_timeout "$HOOK_TIMEOUT" ${sessionStartCmd} >/dev/null 2>&1
+run_with_timeout "$HOOK_TIMEOUT" ${sessionStartCmd} </dev/null >/dev/null 2>&1
 
 "$REAL_BIN" "$@"
 status=$?
 
-run_with_timeout "$HOOK_TIMEOUT" ${stopCmd} >/dev/null 2>&1
+run_with_timeout "$HOOK_TIMEOUT" ${stopCmd} </dev/null >/dev/null 2>&1
 
 exit $status
 `;

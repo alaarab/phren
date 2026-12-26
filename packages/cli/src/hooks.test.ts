@@ -210,6 +210,27 @@ exec codex "$@"
       expect(fs.readFileSync(wrapper, "utf8")).toContain(path.join(dispatcher, "codex"));
     });
 
+    it.skipIf(process.platform === "win32")("reserves piped text and JSON for the real agent", () => {
+      setupFakeBinaries();
+      configureAllHooks(phrenPath, { tools: new Set(["codex"]) });
+      const bin = path.join(tmpRoot, "bin");
+      fs.writeFileSync(path.join(bin, "codex"), "#!/bin/sh\nexec cat\n");
+      for (const program of ["node", "npx"]) {
+        fs.writeFileSync(path.join(bin, program), "#!/bin/sh\ncat >> \"$PHREN_PATH/consumed\"\n", { mode: 0o755 });
+      }
+      for (const input of [Buffer.from("Review the migration\n"), Buffer.from('{"session_id":"demo"}')]) {
+        expect(execFileSync(wrapperFor("codex"), ["exec", "-"], {
+          env: { ...process.env, PHREN_PATH: phrenPath }, input, timeout: 3000,
+        })).toEqual(input);
+      }
+      // If the agent leaves input unread, the stop hook must leave it alone too.
+      fs.writeFileSync(path.join(bin, "codex"), "#!/bin/sh\nexit 0\n");
+      execFileSync(wrapperFor("codex"), ["exec", "-"], {
+        env: { ...process.env, PHREN_PATH: phrenPath }, input: "unread\n", timeout: 3000,
+      });
+      expect(fs.readFileSync(path.join(phrenPath, "consumed"), "utf8")).toBe("");
+    });
+
     it.skipIf(process.platform === "win32")("session wrappers use POSIX shebang", () => {
       setupFakeBinaries();
       configureAllHooks(phrenPath, { tools: new Set(["copilot", "cursor", "codex"]) });

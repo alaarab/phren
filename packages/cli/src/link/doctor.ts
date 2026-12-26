@@ -498,7 +498,7 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
     if (project === "global") continue;
     const config = readProjectConfig(phrenPath, project);
     const ownership = getProjectOwnershipMode(phrenPath, project, config);
-    const target = findProjectDir(project);
+    const target = findProjectDir(project, phrenPath, config);
     if (!caps.repoMirroring) {
       checks.push({
         name: `ownership:${project}`,
