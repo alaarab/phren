@@ -29,6 +29,7 @@ export function createPageState(file) {
   let copy; // undefined until the file was read once; after that the newest copy, written or not
   let unwritten = null;
   let writing = null;
+  let running = null; // the same write, also after `flush` stopped waiting for it
   /** False when the file cannot be read now: it may hold the only good copy, so it is left alone. */
   const loaded = () => {
     if (copy !== undefined) return true;
@@ -66,7 +67,7 @@ export function createPageState(file) {
       if (Buffer.byteLength(text) > MAX_BYTES) return false;
       copy = { origin, entries };
       last = unwritten = text;
-      writing ??= write();
+      writing ??= running = write();
       return true;
     },
     /** Write what is not on disk yet, before the app ends. */
@@ -79,7 +80,7 @@ export function createPageState(file) {
         replace(`${file}.last.tmp`);
       } catch { /* as above */ }
     },
-    /** Settled once nothing is waiting to be written. */
-    idle: () => writing ?? Promise.resolve(),
+    /** Settled once nothing is waiting to be written and no write still runs. */
+    idle: () => running ?? Promise.resolve(),
   };
 }

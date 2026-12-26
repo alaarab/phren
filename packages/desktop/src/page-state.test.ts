@@ -39,6 +39,15 @@ describe("the page's settings and drafts at another port", () => {
     expect(start().entriesFor(other)).toEqual({ draft: "two" });
   });
 
+  it("are settled only once a write that a flush overtook has ended", async () => {
+    const state = start();
+    state.save(usual, { draft: "x".repeat(8 * 1024 * 1024) }, { usual: true });
+    state.flush();
+    await state.idle();
+    const size = statSync(`${file}.tmp`).size;
+    expect(size).toBe(statSync(file).size);
+  });
+
   it("never start the copy from an empty page at another port", () => {
     expect(start().save(other, {}, { usual: false })).toBe(false);
     writeFileSync(file, "{damaged");
