@@ -630,6 +630,15 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   // reply may have started it, so it is not offered for typing again.
   let briefTurn: "sent" | "uncertain" | undefined;
   if (appServer?.threadId && brief) {
+    // Thread creation can take time. A failed check here precedes any prompt,
+    // so the unused server can be stopped without risking a submitted turn.
+    if (options.beforeStart) {
+      try { await options.beforeStart(); }
+      catch (error) {
+        await codexServers.stop(appServer).catch(() => undefined);
+        throw error;
+      }
+    }
     try {
       // The thread's first turn carries the mode; the TUI joining it has no flags to set.
       if (permissionMode) codexServers.holdSettings(appServer, { ...CODEX_MODES[permissionMode] });

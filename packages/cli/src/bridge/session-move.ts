@@ -40,7 +40,7 @@ import { findPane } from "./herdr.js";
 import { briefArrival, briefId, briefRoot, assertUnusedLaunchId, writeLaunchBrief } from "./launch-brief.js";
 import { atomic, BridgeError, bridgeRoot, object, startingTargetSchema, targetSchema, type Json, type Provider, type StartingTarget, type Target } from "./protocol.js";
 import { finalTurnFromLines, isClaudeUsageLimit, publicAssistant } from "./schedule-watch.js";
-import type { TerminalProvider } from "./terminal.js";
+import { idleShell, type TerminalProvider } from "./terminal.js";
 import type { HandOffQueue } from "./hand-off-queue.js";
 
 
@@ -1329,8 +1329,7 @@ export class SessionMover {
     const from = record.from.target, terminal = this.sources.get(record.id)?.terminal;
     const pane = findPane(await this.deps.snapshot(from.server), placeOf(from));
     if (!terminal || !pane || pane.terminal_id !== terminal || pane.agent) return false;
-    const { agent, shellPid, foregroundPids } = await this.deps.terminal.processes(from.server, from.pane);
-    return !agent && shellPid !== undefined && foregroundPids.length > 0 && foregroundPids.every(pid => pid === shellPid);
+    return idleShell(await this.deps.terminal.processes(from.server, from.pane));
   }
 
   /** Starts the target in the old pane when its shell has what the target needs, else in a new tab beside it. */

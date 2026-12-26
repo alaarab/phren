@@ -101,6 +101,23 @@ describe("dispatch receipts and selection", () => {
     expect((await reading).map(row => row.origin?.pane)).toEqual([succeeds ? next.pane : old.pane, succeeds ? next.pane : old.pane]);
   });
 
+  it("strips legacy fleet reservations in both status and conductor handover", async () => {
+    const placed = await new DispatchService().dispatch(brief);
+    const file = path.join(root, "dispatches", `${placed.id}.json`);
+    const origin = { server: "default", workspace: "w1", tab: "t1", pane: "lead", agent: "claude" as const, terminal: "term-old" };
+    const fleet = { id: "40000000-0000-4000-8000-000000000001", pool: "workers", workers: 2,
+      heavySlots: 1, minFreeBytes: 1024, maxLoadPerCore: 2 };
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), origin, fleet }));
+    const [saved] = await dispatchStatus();
+    expect(saved).toMatchObject({ id: placed.id, origin });
+    expect(saved).not.toHaveProperty("fleet");
+    const next = { ...origin, pane: "next", terminal: "term-new" };
+    await repointDispatchOrigins(origin, next, async () => {});
+    const updated = JSON.parse(await readFile(file, "utf8"));
+    expect(updated.origin).toEqual(next);
+    expect(updated).not.toHaveProperty("fleet");
+  });
+
   it("sends the fleet reservation to the selected peer and keeps the receipt readable", async () => {
     const fleet = { id: "40000000-0000-4000-8000-000000000001", pool: "workers", workers: 2,
       heavySlots: 1, minFreeBytes: 1024, maxLoadPerCore: 2 };

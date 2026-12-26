@@ -425,13 +425,13 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       && record.session === (expected ?? current ?? record.session)
       && !(target.dispatch && record.dispatch && target.dispatch !== record.dispatch) ? record : undefined;
     const session = expected ?? current ?? own?.session;
-    // A first session id at these coordinates may belong to a replacement.
-    // Only the dispatch's own turn or launch can bind a starting target.
-    if (!expected && target.dispatch && own?.dispatch !== target.dispatch) {
+    // A typed brief may never get hooks. Refuse a first conversation only
+    // when this dispatch's launch or turn identifies a different one.
+    if (!expected && target.dispatch && session) {
+      if (record?.dispatch === target.dispatch && record.session !== session) return { state: "unknown" };
       const arrival = await briefArrival(target.dispatch).catch(() => undefined);
       const named = arrival?.accepted?.target ?? arrival?.started?.target;
-      if (!named || named.session !== session || named.source !== target.source || named.server !== target.server
-        || named.workspace !== target.workspace || named.tab !== target.tab || named.pane !== target.pane) return { state: "unknown" };
+      if (named && named.session !== session) return { state: "unknown" };
     }
     const unsure = expected && !current && !own ? { unidentified: true as const } : {};
     const phase = own && turnPhase(own);
@@ -1107,8 +1107,11 @@ export class DispatchReturns {
    */
   async confirmArrivals(peers: HookPeer[]): Promise<void> {
     const now = this.now();
-    const unconfirmed = (await dispatchStatus()).filter(receipt => receipt.state === "uncertain" && receipt.brief === "launch"
-      && now - Date.parse(receipt.createdAt) < ARRIVAL_WATCH_MS).slice(0, 64);
+    // A restart can lose the launch response before either target or brief
+    // was saved. The receiving Hook can still identify it by dispatch id.
+    const unconfirmed = (await dispatchStatus()).filter(receipt => receipt.state === "uncertain" && !receipt.closedAt
+      && (receipt.brief === "launch" || (!receipt.brief && (receipt.launchOutcome === "ambiguous" || receipt.launchOutcome === "started")))
+      && now - Math.max(Date.parse(receipt.createdAt), Date.parse(receipt.updatedAt)) < ARRIVAL_WATCH_MS).slice(0, 64);
     // Computers side by side, and one that does not answer is not asked again in this round.
     const groups = new Map<string, Receipt[]>();
     for (const receipt of unconfirmed) {
@@ -1127,12 +1130,15 @@ export class DispatchReturns {
       if (!peer && !this.isSelf(receipt) && receipt.moves?.some(move => move.to.computer)) continue;
       const arrival = await (peer ? arrivalOf({ request: route => this.request(peer, route) }, receipt.id) : this.localArrival(receipt.id))
         .catch(error => { silent = !!peer && !(error instanceof BridgeError && error.status < 500); return undefined; });
-      if (!arrival?.accepted) continue;
-      const named = arrival.accepted.target;
+      const named = arrival?.accepted?.target ?? arrival?.started?.target;
+      if (!named || named.source !== receipt.harness || (receipt.launchServer && named.server !== receipt.launchServer)) continue;
       await updateReceipt(receipt.id, current => {
-        if (current.state !== "uncertain") return false;
-        current.state = "accepted"; delete current.error;
-        if (named.source === current.harness) current.target = named;
+        if (current.state !== "uncertain" || current.closedAt || current.harness !== named.source) return false;
+        if (!arrival?.accepted && current.target && "session" in current.target) return false;
+        current.target = named;
+        current.launchOutcome = "started";
+        current.brief = "launch";
+        if (arrival?.accepted) { current.state = "accepted"; delete current.error; }
         return true;
       }).catch(() => undefined);
     }

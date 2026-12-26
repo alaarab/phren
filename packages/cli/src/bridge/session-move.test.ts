@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as protocol from "./protocol.js";
+import * as processTree from "./process-tree.js";
 import { clearConductor, conductorPane, noteConductorSession, recordConductor, recordedConductor, resetRoleState } from "./conductor-role.js";
 import { BUILTIN_MODULES } from "../modules/registry.js";
 import { recordBriefArrival, writeLaunchBrief } from "./launch-brief.js";
@@ -17,7 +18,11 @@ import { claudeHome } from "./claude-accounts.js";
 import { copyClaudeConversation, listMoves, moveSessionFields, readMove, SessionMover, type MoverDeps, type MoveRecord } from "./session-move.js";
 
 let root: string;
-beforeEach(async () => { root = await mkdtemp(path.join(tmpdir(), "phren-move-")); vi.stubEnv("PHREN_BRIDGE_HOME", root); });
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), "phren-move-"));
+  vi.stubEnv("PHREN_BRIDGE_HOME", root);
+  vi.spyOn(processTree, "processTable").mockResolvedValue(new Map([[10, { command: "-zsh", parent: 1, start: "start" }]]));
+});
 afterEach(async () => { vi.restoreAllMocks(); resetRoleState(); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); });
 
 const SESSION = "00000003-1111-4111-8111-111111111111";
@@ -729,11 +734,12 @@ describe("moving a session to another agent", () => {
     expect(closed).toEqual([]);
   });
 
-  it("rechecks the shell when a queued launch reaches the terminal", async () => {
+  it.each(["agent", "exec vim"])("rechecks the shell when a queued launch reaches the terminal (%s)", async replacement => {
     const { deps, pane, launches } = world({ reply: writes });
     const launch = deps.launch;
     deps.launch = async (server, data, options) => {
-      pane.agent = "claude";
+      if (replacement === "agent") pane.agent = "claude";
+      else vi.mocked(processTree.processTable).mockResolvedValue(new Map([[10, { command: "vim", parent: 1, start: "start" }]]));
       await options.beforeStart?.();
       return launch(server, data, options);
     };
@@ -741,13 +747,14 @@ describe("moving a session to another agent", () => {
     expect(launches).toEqual([]);
   });
 
-  it.each(["agent", "terminal"])("keeps a replacement %s in the source pane while the adjacent account starts", async change => {
+  it.each(["agent", "terminal", "exec vim"])("keeps a replacement %s in the source pane while the adjacent account starts", async change => {
     const { deps, pane, closed } = world({ reply: writes });
     const launch = deps.launch;
     deps.launch = async (...args) => {
       const result = await launch(...args);
       if (change === "agent") pane.agent = "claude";
-      else pane.terminal_id = "term-3";
+      else if (change === "terminal") pane.terminal_id = "term-3";
+      else vi.mocked(processTree.processTable).mockResolvedValue(new Map([[10, { command: "vim", parent: 1, start: "start" }]]));
       return result;
     };
     expect(await move(deps, { harness: "claude", account: "work" })).toMatchObject({

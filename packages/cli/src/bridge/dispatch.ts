@@ -4,7 +4,7 @@ import type { ContinuationLaunch } from "./continuation-launch.js";
 import { redactPeerHandoff } from "./peer-handoff.js";
 import { integratorSchema, prsSchema } from "./return-contract.js";
 import { randomBytes, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { questionSet } from "./questions.js";
@@ -155,10 +155,15 @@ const receiptBaseSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
     expiresAt: z.string().max(40).optional(), at: timestamp, pushed: z.boolean().optional(),
   }).strict().optional().describe("A permission request the worker is waiting on, forwarded by its Hook; answer it with dispatch_approve."),
 });
-const receiptSchema = receiptBaseSchema.extend({
-  beforeGone: receiptBaseSchema.pick({ worker: true, returned: true }).optional(),
-});
+const beforeGoneSchema = receiptBaseSchema.pick({ worker: true, returned: true });
+const receiptSchema = receiptBaseSchema.extend({ beforeGone: beforeGoneSchema.optional() });
 export type Receipt = z.infer<typeof receiptSchema>;
+// A previous placement writer included the launch reservation in the ledger.
+const storedReceiptSchema = receiptSchema.extend({ fleet: reservationSchema.optional() });
+function parseStoredReceipt(text: string): Receipt {
+  const { fleet: _fleet, ...receipt } = storedReceiptSchema.parse(JSON.parse(text));
+  return receipt;
+}
 type Skipped = { computer: string; reason: string };
 
 /** Where a checkout usually sits when the store names none for this computer. */
@@ -225,9 +230,13 @@ async function persistReceipt(receipt: Receipt, originWindow: DispatchOriginWind
   if (updated) Object.assign(receipt, updated);
 }
 
-async function saveReceipt(receipt: Receipt): Promise<void> {
+const snapshotFile = (id: string) => path.join(bridgeRoot(), "dispatches", `${id}.before-gone`);
+
+async function saveReceipt({ beforeGone, ...receipt }: Receipt): Promise<void> {
   const root = path.join(bridgeRoot(), "dispatches");
   await mkdir(root, { recursive: true, mode: 0o700 });
+  // Publish the snapshot first. Older Hooks only open the strict .json file.
+  if (beforeGone && !receipt.closedAt && receipt.worker?.state === "gone") await atomic(snapshotFile(receipt.id), beforeGone);
   await atomic(path.join(root, `${receipt.id}.json`), receipt);
 }
 
@@ -263,16 +272,30 @@ async function readReceipt(receiptID: string): Promise<Receipt | undefined> {
     return undefined;
   });
   if (!info?.isFile() || info.isSymbolicLink() || info.size > MAX_RECEIPT_BYTES) return undefined;
-  return receiptSchema.parse(JSON.parse(await readFile(file, "utf8")));
+  return parseStoredReceipt(await readFile(file, "utf8"));
 }
 
 /** Caller holds receiptUpdates; ordinary polling never edits a placing receipt. */
 async function changeReceipt(receiptID: string, change: (receipt: Receipt) => boolean, duringPlacement = false): Promise<Receipt | undefined> {
   const receipt = await readReceipt(receiptID);
   if (!receipt || (!duringPlacement && ["launching", "sending"].includes(receipt.state))) return undefined;
-  if (!change(receipt)) return receipt;
-  receipt.updatedAt = new Date().toISOString();
-  await saveReceipt(receiptSchema.parse(receipt));
+  const wasGone = receipt.worker?.state === "gone";
+  if (wasGone && !receipt.beforeGone) {
+    const file = snapshotFile(receipt.id);
+    const info = await lstat(file).catch(() => undefined);
+    if (info?.isFile() && info.size <= MAX_RECEIPT_BYTES) {
+      receipt.beforeGone = await readFile(file, "utf8").then(text => beforeGoneSchema.parse(JSON.parse(text))).catch(() => undefined);
+    }
+  }
+  if (change(receipt)) {
+    receipt.updatedAt = new Date().toISOString();
+    await saveReceipt(receiptSchema.parse(receipt));
+    if (wasGone && (receipt.closedAt || receipt.worker?.state !== "gone")) {
+      // A later ledger scan also drops stale snapshots if cleanup fails.
+      await rm(snapshotFile(receipt.id), { force: true }).catch(() => undefined);
+    }
+  }
+  delete receipt.beforeGone;
   return receipt;
 }
 
@@ -842,17 +865,30 @@ export async function reconcileIdempotencyRecord(record: IdempotencyRecord): Pro
 
 /** Only on Hook start, before any new placement can be in progress. */
 export async function reconcileInterruptedDispatches(): Promise<void> {
+  const records = await listIdempotencyRecords();
+  const launched = new Map(records.filter(record => record.phase === "launched").map(record => [record.dispatchId, record.key]));
   // Status already presents interrupted placements as uncertain. Persist that
   // state so the ordinary arrival and return writers can settle them.
   for (const receipt of await dispatchStatus()) {
-    if (receipt.idempotencyKey || receipt.state !== "uncertain") continue;
+    if (receipt.state !== "uncertain") continue;
     await updateReceipt(receipt.id, current => {
-      if (current.idempotencyKey || (current.state !== "launching" && current.state !== "sending")) return false;
+      if (current.idempotencyKey && launched.get(current.id) !== current.idempotencyKey) return false;
+      if (current.state !== "launching" && current.state !== "sending") return false;
       current.state = "uncertain";
+      current.error = "The Hook restarted. Brief delivery is not confirmed.";
       return true;
     }, { duringPlacement: true }).catch(error => logger.warn("dispatch", `Could not reconcile dispatch ${receipt.id}: ${failureReason(error)}`));
   }
-  for (const record of await listIdempotencyRecords()) {
+  await reconcileReservations(records);
+}
+
+/** Status can maintain settled workers, but must never recover a live placement. */
+export async function reconcileSettledDispatches(): Promise<void> {
+  await reconcileReservations((await listIdempotencyRecords()).filter(record => record.phase !== "reserved" && record.phase !== "launching"));
+}
+
+async function reconcileReservations(records: IdempotencyRecord[]): Promise<void> {
+  for (const record of records) {
     await reconcileIdempotencyRecord(record).catch(error => logger.warn("dispatch", `Could not reconcile idempotency key ${record.key}: ${failureReason(error)}`));
   }
 }
@@ -923,7 +959,15 @@ const parsedReceipts = new Map<string, { identity: string; receipt: Receipt }>()
 /** Caller holds receiptUpdates, including for the entire routing snapshot. */
 async function readDispatchStatus(): Promise<Receipt[]> {
   const root = path.join(bridgeRoot(), "dispatches");
-  const names = (await receiptNames(root)).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).slice(0, 1024);
+  const files = await receiptNames(root);
+  const names = files.filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).slice(0, 1024);
+  // An older Hook or an archive operation can remove a receipt on its own.
+  const listed = new Set(files);
+  for (const name of files) {
+    if (/^[a-f0-9-]{36}\.before-gone$/.test(name) && !listed.has(`${name.slice(0, 36)}.json`)) {
+      await rm(path.join(root, name), { force: true }).catch(() => undefined);
+    }
+  }
   const receipts: Receipt[] = [];
   const seen = new Set<string>();
   for (const name of names) {
@@ -935,11 +979,15 @@ async function readDispatchStatus(): Promise<Receipt[]> {
       seen.add(file);
       let cached = parsedReceipts.get(file);
       if (cached?.identity !== identity) {
-        cached = { identity, receipt: receiptSchema.parse(JSON.parse(await readFile(file, "utf8"))) };
+        cached = { identity, receipt: parseStoredReceipt(await readFile(file, "utf8")) };
         parsedReceipts.set(file, cached);
       }
       // Callers edit what they are given.
       const receipt = structuredClone(cached.receipt);
+      delete receipt.beforeGone;
+      if (listed.has(`${receipt.id}.before-gone`) && (receipt.closedAt || receipt.worker?.state !== "gone")) {
+        await rm(snapshotFile(receipt.id), { force: true }).catch(() => undefined);
+      }
       // A service restart cannot prove whether an in-flight mutation arrived.
       if (["launching", "sending"].includes(receipt.state)) receipt.state = "uncertain";
       receipts.push(receipt);
@@ -1320,7 +1368,7 @@ export class DispatchService {
         if (!this.identity) throw new BridgeError(503, "This Hook cannot validate a dispatch parent.");
         await validateDispatchParent(data, this.identity.computerID, this.identity.validateParentTarget);
       }
-      if ((await receiptNames(path.join(bridgeRoot(), "dispatches"))).length >= 1024) throw new BridgeError(429, "Dispatch history is full. Archive old receipts before dispatching again.");
+      if ((await receiptNames(path.join(bridgeRoot(), "dispatches"))).filter(name => !name.endsWith(".before-gone")).length >= 1024) throw new BridgeError(429, "Dispatch history is full. Archive old receipts before dispatching again.");
       // This computer needs no hooks.yaml entry, so a missing file only
       // matters when the dispatch names another computer.
       const here = this.local();

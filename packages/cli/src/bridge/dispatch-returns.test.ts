@@ -463,6 +463,8 @@ describe("the dispatching Hook's returns loop", () => {
 
   it("does not adopt a replacement Claude conversation while waiting for the worker's first session", async () => {
     const value = receipt({ target: starting });
+    await writeLaunchBrief({ id: value.id, text: brief.prompt });
+    await recordBriefArrival(value.id, "UserPromptSubmit", workerTarget);
     const input = { targets: [{ ...starting, dispatch: value.id }] };
     const snapshot = herdrSnapshot();
     const pane = findPane(snapshot, workerTarget)!;
@@ -483,14 +485,30 @@ describe("the dispatching Hook's returns loop", () => {
     }] });
     expect(moving.workers[0]).not.toHaveProperty("moving");
 
-    await writeLaunchBrief({ id: value.id, text: brief.prompt });
-    await recordBriefArrival(value.id, "UserPromptSubmit", workerTarget);
     expect((await workerStates(input, read)).workers[0]).not.toHaveProperty("session");
     pane.agent_session = { kind: "id", value: workerTarget.session };
     expect((await workerStates(input, read)).workers[0]).toMatchObject({ session: workerTarget.session, completed: true });
   });
 
-  it("accepts a starting worker's own turn record without an arrival", async () => {
+  it("returns a typed Copilot worker's first conversation without start or prompt hooks", async () => {
+    const target = { ...starting, source: "copilot" as const };
+    const value = receipt({ harness: "copilot", target, brief: "typed" });
+    const input = { targets: [{ ...target, dispatch: value.id }] };
+    const snapshot = herdrSnapshot({ [target.pane]: "working" });
+    const pane = findPane(snapshot, workerTarget)!;
+    pane.agent = "copilot";
+    delete pane.agent_session;
+    observe(value, (await workerStates(input, readers(() => snapshot))).workers[0], clock);
+    expect(value.worker?.state).toBe("working");
+    pane.agent_status = "done";
+    pane.agent_session = { kind: "id", value: workerTarget.session };
+    const read = readers(() => snapshot, { completed: true, lastAssistant: "Checks passed." });
+    observe(value, (await workerStates(input, read)).workers[0], clock + POLL_MS);
+    expect(value.target).toMatchObject({ session: workerTarget.session });
+    expect(value.returned).toMatchObject({ state: "done", reply: "Checks passed." });
+  });
+
+  it("checks a starting worker's own turn record without an arrival", async () => {
     const snapshot = herdrSnapshot();
     const value = receipt({ target: starting });
     const input = { targets: [{ ...starting, dispatch: value.id }] };
@@ -499,9 +517,37 @@ describe("the dispatching Hook's returns loop", () => {
     const read = async (dispatch?: string) => (await workerStates(input, {
       ...readers(() => snapshot), turn: async () => ({ ...record, dispatch }),
     })).workers[0];
+    expect(await read(value.id)).toMatchObject({ session: workerTarget.session, hook: true });
+    record.session = workingTarget.session;
+    expect(await read(value.id)).not.toHaveProperty("session");
+    await writeLaunchBrief({ id: value.id, text: brief.prompt });
+    await recordBriefArrival(value.id, "SessionStart", { ...workerTarget, session: workingTarget.session });
     expect(await read()).not.toHaveProperty("session");
     expect(await read(remoteID)).not.toHaveProperty("session");
-    expect(await read(value.id)).toMatchObject({ session: workerTarget.session, hook: true });
+  });
+
+  it("finds a remote launch by dispatch id after a restart before the launch response", async () => {
+    const at = new Date(clock).toISOString();
+    const value = receipt({ state: "launching", createdAt: at, updatedAt: at, target: undefined,
+      launchOutcome: "ambiguous", launchServer: "default" });
+    await mkdir(path.join(root, "dispatches"), { recursive: true });
+    await writeFile(path.join(root, "dispatches", `${value.id}.json`), JSON.stringify(value));
+    await reconcileInterruptedDispatches();
+    const returns = loop();
+    const answer = vi.mocked(peerRequest).getMockImplementation()!;
+    let confirmed = false;
+    vi.mocked(peerRequest).mockImplementation(async (peer, route, data) => route === `/v1/dispatch/arrival?id=${value.id}`
+      ? { arrival: confirmed ? { accepted: { at, target: workerTarget } } : null } : answer(peer, route, data));
+    await returns.poll();
+    expect(await dispatchReceipt(value.id)).toMatchObject({ state: "uncertain", error: expect.stringContaining("not confirmed") });
+    confirmed = true;
+    remote = herdrSnapshot();
+    finalTurn = { completed: true, lastAssistant: "Checks passed." };
+    await returns.poll();
+    const saved = await dispatchReceipt(value.id);
+    expect(saved).toMatchObject({ state: "accepted", target: workerTarget, launchOutcome: "started",
+      returned: { state: "done", reply: "Checks passed." } });
+    expect(saved?.error).toBeUndefined();
   });
 
   it.each(["launching", "sending"] as const)("recovers an unkeyed %s receipt before recording its arrival and return", async state => {
@@ -674,13 +720,36 @@ describe("the dispatching Hook's returns loop", () => {
     const alive = remote, asked = (await dispatchStatus())[0].returned;
     remote = herdrSnapshot({}, ["w1P:p2"]); clock += POLL_MS; await returns.tick();
     expect((await dispatchStatus())[0].returned).toMatchObject({ state: "gone", read: false });
-    const saved = (await dispatchStatus())[0].beforeGone;
+    const [missing] = await dispatchStatus();
+    const file = path.join(root, "dispatches", `${missing.id}.json`);
+    const snapshot = path.join(root, "dispatches", `${missing.id}.before-gone`);
+    expect(JSON.parse(await readFile(file, "utf8"))).not.toHaveProperty("beforeGone");
+    expect(missing).not.toHaveProperty("beforeGone");
+    const saved = JSON.parse(await readFile(snapshot, "utf8"));
     if (restart) returns = loop();
     remote = alive; clock += GONE_POLL_MS; await returns.tick();
     expect((await dispatchStatus())[0]).toMatchObject({ worker: { state: "needs-you" }, returned: asked });
     expect(saved?.returned).toEqual(asked);
-    expect((await dispatchStatus())[0].beforeGone).toBeUndefined();
+    expect((await dispatchStatus())[0]).not.toHaveProperty("beforeGone");
+    await expect(readFile(snapshot)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await returns.take(true, conductorPane)).toEqual([]);
+  });
+
+  it.each(["closed", "pruned"])("drops the missing worker's snapshot when its receipt is %s", async action => {
+    const id = String((await service().dispatch(brief, conductorPane)).id);
+    const returns = loop();
+    await returns.poll();
+    remote = herdrSnapshot({}, [workerTarget.pane]);
+    clock += POLL_MS;
+    await returns.poll();
+    const snapshot = path.join(root, "dispatches", `${id}.before-gone`);
+    expect(JSON.parse(await readFile(snapshot, "utf8"))).toMatchObject({ worker: { state: "working" } });
+    if (action === "closed") await updateReceipt(id, value => { value.closedAt = new Date(clock).toISOString(); return true; });
+    else {
+      await rm(path.join(root, "dispatches", `${id}.json`));
+      await dispatchStatus();
+    }
+    await expect(readFile(snapshot)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("does not take a pane whose conversation is unknown for a worker that is gone", () => {
