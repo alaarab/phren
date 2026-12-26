@@ -1,5 +1,7 @@
-import { lstat, mkdir, readFile, realpath, rmdir, stat, utimes } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath, rmdir, stat } from "node:fs/promises";
+import type { Stats } from "node:fs";
 import path from "node:path";
+import { tryFileLock } from "../governance/locks.js";
 import { claudeConfigDir, codexHome, copilotHome, homeDir } from "../home-paths.js";
 import { logger } from "../logger.js";
 import { atomic } from "./protocol.js";
@@ -60,23 +62,47 @@ export function claudeProjectKey(dir: string, platform: NodeJS.Platform = proces
 /** Claude takes `<file>.lock` (a proper-lockfile directory) around each config write; so does this. */
 const LOCK_WAIT_MS = 3_000, LOCK_STALE_MS = 10_000;
 
-async function withClaudeLock<T>(file: string, work: () => Promise<T>): Promise<T> {
-  const lock = `${file}.lock`, deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    try { await mkdir(lock); break; } catch (error) {
+async function sameLock(lock: string, held: Stats): Promise<boolean> {
+  const current = await lstat(lock).catch(() => undefined);
+  return !!current && current.dev === held.dev && current.ino === held.ino
+    && current.birthtimeMs === held.birthtimeMs && current.mtimeMs === held.mtimeMs;
+}
+
+async function acquireClaudeLock(lock: string, deadline: number): Promise<Stats> {
+  for (; Date.now() < deadline;) {
+    try { await mkdir(lock); return await lstat(lock); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const held = await stat(lock).catch(() => undefined);
+      const held = await lstat(lock).catch(() => undefined);
       // A lock nobody refreshed for LOCK_STALE_MS belongs to a process that
       // died holding it; proper-lockfile takes it over the same way.
-      if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) { await rmdir(lock).catch(() => undefined); continue; }
-      if (Date.now() >= deadline) throw new Error(`${path.basename(lock)} is held by another process`);
+      if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS && await sameLock(lock, held)) {
+        await rmdir(lock).catch(error => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        });
+        continue;
+      }
       await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
-  try { return await work(); } finally {
-    await utimes(lock, new Date(), new Date()).catch(() => undefined);
-    await rmdir(lock).catch(() => undefined);
+  throw new Error(`${path.basename(lock)} is held by another process`);
+}
+
+async function withClaudeLock<T>(file: string, work: (owns: () => Promise<boolean>) => Promise<T>): Promise<T> {
+  const lock = `${file}.lock`, deadline = Date.now() + LOCK_WAIT_MS;
+  // Serialize Phren writers before inspecting Claude's lock, including
+  // stale takeover. Both locks share the same wait budget.
+  for (; Date.now() < deadline;) {
+    const release = tryFileLock(`${file}.phren`);
+    if (!release) { await new Promise(resolve => setTimeout(resolve, 50)); continue; }
+    try {
+      const held = await acquireClaudeLock(lock, deadline);
+      const owns = () => sameLock(lock, held);
+      try { return await work(owns); } finally {
+        if (await owns()) await rmdir(lock).catch(() => undefined);
+      }
+    } finally { release(); }
   }
+  throw new Error(`${path.basename(lock)} is held by another process`);
 }
 
 /**
@@ -91,7 +117,7 @@ export async function ensureClaudeFolderTrusted(dir: string, env: NodeJS.Process
   // Write through a symlinked config to its target, never over the link.
   const file = await realpath(configured).catch(() => configured);
   const key = claudeProjectKey(dir);
-  return withClaudeLock(file, async () => {
+  return withClaudeLock(file, async owns => {
     for (let attempt = 0; attempt < 3; attempt++) {
       const before = await stat(file).catch(error => {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -110,6 +136,7 @@ export async function ensureClaudeFolderTrusted(dir: string, env: NodeJS.Process
       const next = { ...record, projects: { ...projects, [key]: { ...entry, hasTrustDialogAccepted: true } } };
       const now = await stat(file);
       if (now.mtimeMs !== before.mtimeMs || now.size !== before.size) continue;
+      if (!await owns()) throw new Error("Claude's config lock changed.");
       await atomic(file, JSON.stringify(next, null, 2), before.mode & 0o777);
       return "trusted";
     }

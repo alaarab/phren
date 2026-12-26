@@ -11,7 +11,7 @@ import { redactSecretsForLog } from "../content/secrets.js";
 import { getProjectDirs } from "../shared.js";
 import {
   computerMatches, isQuietReply, latestScheduleBatch, nextRun, quietPrompt, replyHeadline, readScheduleDocument, readScheduleRuns, reusableLaunches, runningStatuses, scheduleNotifications, scheduleSessionRoute,
-  readScheduleDocumentSync, withScheduleLock, writeScheduleDocumentSync, writeScheduleRuns,
+  readScheduleDocumentSync, readScheduleState, withScheduleLock, writeScheduleDocumentSync, writeScheduleRuns,
   type Schedule, type ScheduleLaunchRecord, type ScheduleLauncher, type ScheduleNotify, type ScheduleRun, type ScheduleRunOutcome, type SchedulePushSender, type ScheduleStatus,
 } from "./schedule-format.js";
 
@@ -91,6 +91,24 @@ export class Scheduler {
 
   approveLocalEdit(project: string, schedule: Schedule): void { this.approvals.saveLocal(project, schedule); }
 
+  /** Bind an old run to the first one-time definition this Hook sees.
+   * Run before taking the YAML edit lock, in the same order as prepareRun. */
+  async rememberOnce(project: string, schedule: Schedule): Promise<void> {
+    if (schedule.every !== "once" || !this.owns(schedule)) return;
+    await this.exclusive(async () => this.pinOnce(project, schedule, await readScheduleState(this.runsFile)));
+  }
+
+  private async pinOnce(project: string, schedule: Schedule, { runs, consumed }: Awaited<ReturnType<typeof readScheduleState>>): Promise<void> {
+    const key = `${project}/${schedule.id}`;
+    if (consumed.get(key)?.once) return;
+    const last = runs.filter(run => (run.scheduleProject ?? run.project) === project && run.scheduleId === schedule.id
+      && (!run.outcome || run.outcome === "accepted")).at(-1);
+    const startedAt = consumed.get(key)?.startedAt ?? last?.startedAt;
+    if (!startedAt) return;
+    consumed.set(key, { startedAt, once: schedule.once });
+    await writeScheduleRuns(this.runsFile, runs, consumed);
+  }
+
   async approveSchedule(projectName: string, id: string, expectedFingerprint: string): Promise<{ ok: true }> {
     const directory = this.projectDirectory(projectName), project = path.basename(directory);
     return withScheduleLock(directory, () => {
@@ -103,7 +121,7 @@ export class Scheduler {
   }
 
   async statuses(): Promise<{ computer: string; timeZone: string; schedules: ScheduleStatus[] }> {
-    const runs = await readScheduleRuns(this.runsFile), result: ScheduleStatus[] = [], computer = this.computer(), names = this.names();
+    const { runs, consumed } = await readScheduleState(this.runsFile), result: ScheduleStatus[] = [], computer = this.computer(), names = this.names();
     for (const directory of this.projectDirectories()) {
       let schedules: Schedule[];
       try { schedules = (await readScheduleDocument(directory)).schedules; } catch { continue; }
@@ -112,8 +130,10 @@ export class Scheduler {
         const matching = runs.filter(run => (run.scheduleProject ?? run.project) === project && run.scheduleId === schedule.id);
         const { lastRun: last, lastRuns } = latestScheduleBatch(matching);
         const running = matching.some(run => runningStatuses.has(run.status));
-        const due = this.owns(schedule, names) ? nextRun(schedule, last) : null;
         const owned = this.owns(schedule, names);
+        const occurrence = consumed.get(`${project}/${schedule.id}`);
+        if (owned && schedule.every === "once" && !occurrence?.once && (occurrence || last)) await this.rememberOnce(project, schedule);
+        const due = owned ? nextRun(schedule, occurrence ?? last) : null;
         const problems = await scheduleProblems(schedule, project, { store: this.store, owned, locate: this.locateProject });
         result.push({ ...schedule, project, lastRuns, owned, ...(problems.length ? { problems } : {}), nextRun: due?.toISOString() ?? null,
           lastRun: last ? { startedAt: last.startedAt, ...(last.finishedAt ? { finishedAt: last.finishedAt } : {}), status: last.status,
@@ -172,7 +192,10 @@ export class Scheduler {
               trigger: { event: event.event, deliveryId: event.deliveryId }, launch: { mode: "headless" },
               fields: scheduleEventPrompt(schedule, event).fields,
               reason: redactSecretsForLog(error instanceof Error ? error.message : "Schedule preparation failed.").slice(0, 1000) };
-            await this.exclusive(async () => writeScheduleRuns(this.runsFile, [...await readScheduleRuns(this.runsFile), failed]));
+            await this.exclusive(async () => {
+              const { runs, consumed } = await readScheduleState(this.runsFile);
+              await writeScheduleRuns(this.runsFile, [...runs, failed], consumed);
+            });
             runs.push(failed);
             failures.push({ run: failed, schedule });
             continue;
@@ -229,7 +252,7 @@ export class Scheduler {
     event?: ReceivedScheduleEvent): Promise<PreparedSchedule | undefined> {
     return this.exclusive(async () => {
       const projectDir = this.projectDirectory(projectName), project = path.basename(projectDir);
-      const runs = await readScheduleRuns(this.runsFile);
+      const { runs, consumed } = await readScheduleState(this.runsFile);
       const file = readScheduleDocumentSync(projectDir);
       const stored = file.schedules.find(item => item.id === id);
       if (!stored) throw new BridgeError(404, `Schedule "${id}" was not found in ${project}.`);
@@ -239,6 +262,7 @@ export class Scheduler {
       }
       if (!this.owns(schedule)) throw new BridgeError(409, `${schedule.computer} owns this schedule; run it from that computer.`);
       const matching = runs.filter(run => (run.scheduleProject ?? run.project) === project && run.scheduleId === id);
+      if (schedule.every === "once") await this.pinOnce(project, schedule, { runs, consumed });
       let eventFields: Record<string, string> | undefined;
       if (event) {
         // Recheck the current definition after ingestion's snapshot.
@@ -253,7 +277,7 @@ export class Scheduler {
           const run: ScheduleRun = { id: randomUUID(), scheduleId: id, project, scheduleProject: project,
             startedAt: event.receivedAt, finishedAt: event.receivedAt, status: "skipped", launch: { mode: "headless" },
             trigger: { event: event.event, deliveryId: event.deliveryId }, outcome, fields: eventFields };
-          await writeScheduleRuns(this.runsFile, [...runs, run]);
+          await writeScheduleRuns(this.runsFile, [...runs, run], consumed);
           return { schedule, children: [], decisions: [run] };
         }
         schedule = { ...schedule, prompt: rendered.prompt };
@@ -264,7 +288,8 @@ export class Scheduler {
         throw new BridgeError(409, `Schedule "${schedule.name}" is already running.`);
       }
       // Recheck a tick's snapshot after a concurrent Run now or schedule edit.
-      const due = nextRun(schedule, matching.at(-1));
+      const key = `${project}/${id}`;
+      const due = nextRun(schedule, consumed.get(key) ?? matching.at(-1));
       if (onlyIfDue && (!schedule.enabled || !due || due > this.now())) return undefined;
       const candidate = this.approvals.candidate(project, stored);
       const automatic = onlyIfDue || event !== undefined;
@@ -292,7 +317,9 @@ export class Scheduler {
         ...(event ? { trigger: { event: event.event, deliveryId: event.deliveryId }, outcome: "accepted", fields: eventFields } : {}),
       } as ScheduleRun }));
       // One atomic replacement reserves every target before any external launch.
-      await writeScheduleRuns(this.runsFile, [...runs, ...children.map(child => child.run)]);
+      if (schedule.every === "once") consumed.set(key, { startedAt, once: schedule.once });
+      else consumed.delete(key);
+      await writeScheduleRuns(this.runsFile, [...runs, ...children.map(child => child.run)], consumed);
       for (const child of children) this.own.add(child.run.id);
       if (schedule.every === "once" && schedule.enabled) {
         try {
@@ -351,10 +378,10 @@ export class Scheduler {
 
   private async updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun> {
     return this.exclusive(async () => {
-      const runs = await readScheduleRuns(this.runsFile), index = runs.findIndex(run => run.id === id);
+      const { runs, consumed } = await readScheduleState(this.runsFile), index = runs.findIndex(run => run.id === id);
       if (index < 0) throw new Error("The schedule run record disappeared.");
       runs[index] = { ...runs[index], ...patch };
-      await writeScheduleRuns(this.runsFile, runs);
+      await writeScheduleRuns(this.runsFile, runs, consumed);
       return runs[index];
     });
   }

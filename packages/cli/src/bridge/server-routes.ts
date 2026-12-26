@@ -1357,8 +1357,10 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           result = await scheduler!.ingestEvent(data);
         } else if (url.pathname === "/v1/schedules/update" || url.pathname === "/v1/schedules/create") {
           if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can save a schedule.");
-          const save = url.pathname === "/v1/schedules/create" ? createScheduleRoute : updateScheduleRoute;
-          result = await save(scheduleStore, data, (project, schedule) => scheduler!.approveLocalEdit(project, schedule));
+          const approve = scheduler!.approveLocalEdit.bind(scheduler!);
+          result = url.pathname === "/v1/schedules/create"
+            ? await createScheduleRoute(scheduleStore, data, approve)
+            : await updateScheduleRoute(scheduleStore, data, approve, (project, schedule) => scheduler!.rememberOnce(project, schedule));
         } else if (url.pathname === "/v1/schedules/history") {
           const input = z.object({ project: z.string().min(1).max(200).optional(), id: z.string().regex(/^[a-f0-9]{8}$/).optional(),
             limit: z.number().int().min(1).max(500).optional() }).parse(data);
