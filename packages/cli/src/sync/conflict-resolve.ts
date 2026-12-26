@@ -150,7 +150,7 @@ function mergeTruths(base: string, ours: string | null, theirs: string | null): 
 /** A daily notes file split into its header and one block per note id; null when an id repeats. */
 function noteBlocks(content: string): { header: string; notes: Map<string, string> } | null {
   // The notes writer's own heading grammar: a note body may contain other `## ... nid:` lines.
-  const lines = content.split("\n");
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
   const first = lines.findIndex((line) => NOTE_HEADING_RE.test(line));
   const notes = new Map<string, string>();
   if (first === -1) return { header: content.trimEnd(), notes };

@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { hostname } from "node:os";
 import * as path from "path";
 import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
@@ -6,6 +7,26 @@ import { logger } from "../logger.js";
 
 /** Another process kept the lock for the whole wait. */
 export class FileLockBusyError extends Error {}
+
+// Keep PID and time first for older readers. A PID is meaningful only on
+// its own host and platform (and within the same WSL distribution).
+function environment(): string {
+  return `env=${process.platform}:${hostname()}:${process.env.WSL_DISTRO_NAME ?? ""}`;
+}
+
+function lockOwner(): string {
+  return `${process.pid}\n${Date.now()}\n${Math.random()}\n${environment()}`;
+}
+
+/** An untagged legacy lock retains its previous local PID check. */
+export function lockOwnerAlive(contents: string): boolean {
+  const [first, , , owner] = contents.split("\n");
+  if (owner?.startsWith("env=") && owner !== environment()) return true;
+  const pid = Number.parseInt(first, 10);
+  if (!(pid > 0)) return false;
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
 
 // Acquire the file lock, returning true on success or throwing on timeout.
 function acquireFileLock(lockPath: string): void {
@@ -21,7 +42,7 @@ function acquireFileLock(lockPath: string): void {
   let held = false;
   while (waited < maxWait) {
     try {
-      fs.writeFileSync(lockPath, `${process.pid}\n${Date.now()}`, { flag: "wx" });
+      fs.writeFileSync(lockPath, lockOwner(), { flag: "wx" });
       hasLock = true;
       break;
     } catch (err: unknown) {
@@ -30,27 +51,8 @@ function acquireFileLock(lockPath: string): void {
       try {
         const stat = fs.statSync(lockPath);
         if (Date.now() - stat.mtimeMs > staleThreshold) {
-          // Lock mtime exceeds stale threshold — but only delete if the
-          // owning process is dead.  Legitimate long operations (e.g. index
-          // rebuilds) can hold locks beyond the threshold.
-          let ownerAlive = false;
-          try {
-            const content = fs.readFileSync(lockPath, "utf-8");
-            const pid = Number.parseInt(content.split("\n")[0], 10);
-            if (pid > 0 && Number.isFinite(pid)) {
-              try {
-                process.kill(pid, 0); // signal 0: liveness check, no actual signal sent
-                ownerAlive = true;
-              } catch (killErr: unknown) {
-                // ESRCH: no such process → owner is dead. EPERM: another user's live process.
-                ownerAlive = (killErr as NodeJS.ErrnoException).code !== "ESRCH";
-              }
-            }
-            // pid <= 0 or NaN → treat as stale (unparseable / corrupt lock)
-          } catch {
-            // Can't read lock file (deleted between stat and read) → retry
-          }
-          if (!ownerAlive) {
+          const contents = fs.readFileSync(lockPath, "utf8");
+          if (!lockOwnerAlive(contents) && fs.readFileSync(lockPath, "utf8") === contents) {
             try { fs.unlinkSync(lockPath); continue; } catch (unlinkErr: unknown) {
               if ((unlinkErr as NodeJS.ErrnoException).code === "ENOENT") continue;
             }
@@ -89,7 +91,7 @@ function releaseFileLock(lockPath: string): void {
 /** A non-blocking lock for background work. Uses the same files as withFileLock. */
 export function tryFileLock(filePath: string): (() => void) | null {
   const lockPath = filePath + ".lock";
-  const owner = `${process.pid}\n${Date.now()}\n${Math.random()}`;
+  const owner = lockOwner();
   fs.mkdirSync(path.dirname(lockPath), { recursive: true });
   let refusedWithoutFile = 0;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -118,13 +120,8 @@ export function tryFileLock(filePath: string): (() => void) | null {
       if (code !== "EEXIST") throw err;
       try {
         const contents = fs.readFileSync(lockPath, "utf8");
-        const pid = Number.parseInt(contents.split("\n")[0], 10);
-        if (pid > 0) {
-          try { process.kill(pid, 0); return null; }
-          catch (error: unknown) {
-            if ((error as NodeJS.ErrnoException).code !== "ESRCH") return null;
-          }
-        } else if (Date.now() - fs.statSync(lockPath).mtimeMs < 30_000) {
+        if (lockOwnerAlive(contents)) return null;
+        if (!(Number.parseInt(contents, 10) > 0) && Date.now() - fs.statSync(lockPath).mtimeMs < 30_000) {
           return null;
         }
         if (fs.readFileSync(lockPath, "utf8") === contents) fs.unlinkSync(lockPath);

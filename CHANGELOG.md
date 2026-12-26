@@ -7,6 +7,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Windows**: hook settings saved with a byte order mark are kept instead of replaced, launchers return after a `.cmd` program and are removed on uninstall, the MCP server starts without a shell, and `phren heavy` and `phren fanout` start programs with spaces and quotes in their arguments.
+- **A store used from Windows and WSL at once** no longer takes the other side's lock for a dead one.
+- **Files with Windows line endings** can be saved from the phone and desktop app without a false "changed on this computer", and notes merge without doubling.
+- **Renaming a project with an invalid name** puts it back when the second step fails.
 - A worker that keeps taking hand-offs reports every finished job. Phren stopped following it 24 hours after its start, however busy it was, so a lead working for days went silent. It now follows a worker until nothing has changed for 7 days.
 - A worker whose terminal restarted is followed again when its pane is back. It was marked gone, or closed, for good a few seconds after the restart.
 - A dispatch to a very busy computer is no longer refused with "Not installed" when that computer needs longer than 2.5 seconds to list its agents. It is asked once more, and then its launch decides; a dispatch that names an account is told to try again. Moving a session there says that the computer is busy.

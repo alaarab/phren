@@ -3,7 +3,8 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import { execFileSync, spawnSync } from "child_process";
+import { spawnSync } from "child_process";
+import { prepareCommand } from "../process-launch.js";
 import {
   atomicWriteText,
   debugLog,
@@ -31,7 +32,7 @@ import {
 } from "./config.js";
 import type { HookEntry, HookMap } from "./config.js";
 import { DEFAULT_PHREN_PATH, log } from "./shared.js";
-import { removeGeneratedHomeFiles, sweepProjectMirrors } from "./teardown.js";
+import { removeGeneratedHomeFiles, removePhrenWrappers, sweepProjectMirrors } from "./teardown.js";
 
 const PHREN_NPM_PACKAGE_NAME = "@phren/cli";
 
@@ -42,13 +43,12 @@ interface SyncCommandResult {
   stderr: string;
 }
 
-function getNpmCommand(): string {
-  return process.platform === "win32" ? "npm.cmd" : "npm";
-}
-
-function runSyncCommand(command: string, args: string[]): SyncCommandResult {
+function runSyncCommand(command: string, args: string[], timeout = 30_000): SyncCommandResult {
   try {
-    const result = spawnSync(command, args, {
+    const run = prepareCommand(command, args);
+    const result = spawnSync(run.command, run.args, {
+      windowsVerbatimArguments: run.windowsVerbatimArguments,
+      timeout,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -56,7 +56,7 @@ function runSyncCommand(command: string, args: string[]): SyncCommandResult {
       ok: result.status === 0,
       status: result.status,
       stdout: typeof result.stdout === "string" ? result.stdout : "",
-      stderr: typeof result.stderr === "string" ? result.stderr : "",
+      stderr: result.error?.message ?? result.stderr ?? "",
     };
   } catch (err: unknown) {
     return {
@@ -81,16 +81,18 @@ export function shouldUninstallCurrentGlobalPackage(): boolean {
   // Otherwise always attempt to remove the global package if it exists,
   // regardless of whether the uninstaller was invoked from the global install
   // or a local repo.
-  const npmRootResult = runSyncCommand(getNpmCommand(), ["root", "-g"]);
-  if (!npmRootResult.ok) return false;
+  const npmRootResult = runSyncCommand("npm", ["root", "-g"]);
   const npmRoot = npmRootResult.stdout.trim();
-  if (!npmRoot) return false;
+  if (!npmRootResult.ok || !npmRoot) {
+    log("  Warning: could not check the global npm package.");
+    return false;
+  }
   const globalPkgPath = path.join(npmRoot, PHREN_NPM_PACKAGE_NAME);
   return fs.existsSync(globalPkgPath);
 }
 
 function uninstallCurrentGlobalPackage(): void {
-  const result = runSyncCommand(getNpmCommand(), ["uninstall", "-g", PHREN_NPM_PACKAGE_NAME]);
+  const result = runSyncCommand("npm", ["uninstall", "-g", PHREN_NPM_PACKAGE_NAME]);
   if (result.ok) {
     log(`  Removed global npm package (${PHREN_NPM_PACKAGE_NAME})`);
     return;
@@ -432,21 +434,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
     }
   } catch (err: unknown) { debugLog(`uninstall: cleanup failed for ${codexHooksFile}: ${errorMessage(err)}`); }
 
-  // Remove session wrapper scripts (written by installSessionWrapper) and CLI wrapper
-  const localBinDir = path.join(home, ".local", "bin");
-  for (const tool of ["copilot", "cursor", "codex", "phren"]) {
-    const wrapperPath = path.join(localBinDir, tool);
-    try {
-      if (fs.existsSync(wrapperPath)) {
-        // Only remove if it's a phren wrapper (check for PHREN_PATH marker)
-        const content = fs.readFileSync(wrapperPath, "utf8");
-        if (content.includes("PHREN_PATH") && content.includes("phren")) {
-          fs.unlinkSync(wrapperPath);
-          log(`  Removed ${tool} session wrapper (${wrapperPath})`);
-        }
-      }
-    } catch (err: unknown) { debugLog(`uninstall: cleanup failed for ${wrapperPath}: ${errorMessage(err)}`); }
-  }
+  removePhrenWrappers();
 
   try {
     if (fs.existsSync(machineFile)) {
@@ -509,29 +497,14 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
     uninstallCurrentGlobalPackage();
   }
 
-  // Remove VS Code extension if installed
-  try {
-    const codeResult = execFileSync("code", ["--list-extensions"], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 10_000,
-    });
-    const phrenExts = codeResult.split("\n").filter((ext) => ext.toLowerCase().includes("phren"));
-    for (const ext of phrenExts) {
-      const trimmed = ext.trim();
-      if (!trimmed) continue;
-      try {
-        execFileSync("code", ["--uninstall-extension", trimmed], {
-          stdio: ["ignore", "pipe", "ignore"],
-          timeout: 15_000,
-        });
-        log(`  Removed VS Code extension (${trimmed})`);
-      } catch (err: unknown) {
-        debugLog(`uninstall: VS Code extension removal failed for ${trimmed}: ${errorMessage(err)}`);
-      }
+  const extensions = runSyncCommand("code", ["--list-extensions"], 10_000);
+  if (!extensions.ok) {
+    log("  Warning: could not list VS Code extensions.");
+  } else {
+    for (const ext of extensions.stdout.split("\n").map(line => line.trim()).filter(id => /phren/i.test(id))) {
+      const result = runSyncCommand("code", ["--uninstall-extension", ext], 15_000);
+      log(result.ok ? `  Removed VS Code extension (${ext})` : `  Warning: could not remove VS Code extension (${ext})`);
     }
-  } catch {
-    // code CLI not available — skip
   }
 
   log(`\nPhren config, hooks, and installed data removed.`);

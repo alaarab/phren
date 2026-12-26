@@ -2,6 +2,7 @@ import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { prepareCommand } from "../process-launch.js";
 import { atomicWriteText } from "../phren-paths.js";
 import { livenessSchema, localComputerID, manifestSchema, type FanoutManifest } from "../bridge/fanouts.js";
 import { codex } from "./adapters/codex.js";
@@ -28,6 +29,7 @@ export function listJobs(store: string): FanoutManifest[] {
   return fs.readdirSync(jobsRoot(store)).flatMap(id => { try { return [readJob(store, id)]; } catch { return []; } });
 }
 export function swiftBuildCount(): number {
+  if (process.platform === "win32") return 0;
   const output = execFileSync("ps", ["-axo", "comm="], { encoding: "utf8", timeout: 5_000 });
   return output.split("\n").filter(line => path.basename(line.trim()) === "xcodebuild").length;
 }
@@ -118,7 +120,10 @@ export async function launch(options: JobOptions, reservation = createJob(option
   for (const signal of signals) process.on(signal, cancel);
   let child: ReturnType<typeof spawn>;
   try {
-    child = spawn("nice", ["-n", "15", adapter.command, ...adapter.argv({ ...options, job })], {
+    const args = adapter.argv({ ...options, job });
+    const run = posix ? prepareCommand("nice", ["-n", "15", adapter.command, ...args]) : prepareCommand(adapter.command, args);
+    child = spawn(run.command, run.args, {
+      windowsVerbatimArguments: run.windowsVerbatimArguments,
       cwd: manifest.worktree, env: { ...process.env, PHREN_FANOUT_JOB: manifest.id, PHREN_FANOUT_DIR: job,
         ...(adapter.drive ? { PHREN_FANOUT_APPROVALS: "1", OPENCODE_SERVER_USERNAME: "opencode", OPENCODE_SERVER_PASSWORD: password } : {}) },
       stdio: ["pipe", "pipe", "pipe"], detached: posix,

@@ -7,6 +7,7 @@
 import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
+import { lockOwnerAlive } from "../governance/locks.js";
 import { runtimeDir } from "../phren-paths.js";
 import { gitOperationRecovery, inProgressGitOperation } from "./git-state.js";
 import { resolveStoreConflicts } from "./conflict-resolve.js";
@@ -32,12 +33,6 @@ function gitDir(store: string): string | undefined {
 
 function ageMs(file: string, now: number): number | undefined {
   try { return now - fs.statSync(file).mtimeMs; } catch { return undefined; }
-}
-
-function pidAlive(pid: number): boolean {
-  if (!(pid > 0)) return false;
-  try { process.kill(pid, 0); return true; }
-  catch (error: unknown) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
 }
 
 /**
@@ -153,9 +148,10 @@ export async function cleanupStore(store: string, git: RunStoreGit, options: Cle
     const file = path.join(runtimeDir(store), name);
     const age = ageMs(file, now);
     if (age === undefined || age < STALE_INDEX_LOCK_MS) continue;
-    let pid = Number.NaN;
-    try { pid = Number.parseInt(fs.readFileSync(file, "utf8").split("\n")[0], 10); } catch { continue; }
-    if (pidAlive(pid)) continue;
+    try {
+      const contents = fs.readFileSync(file, "utf8");
+      if (lockOwnerAlive(contents) || fs.readFileSync(file, "utf8") !== contents) continue;
+    } catch { continue; }
     fs.rmSync(file, { force: true });
     done.push(`removed lock ${name} left by a process that has exited`);
   }

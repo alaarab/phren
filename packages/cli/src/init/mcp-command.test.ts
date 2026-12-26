@@ -4,6 +4,7 @@
  * and stops working when npm evicts it, with no error the user ever sees.
  */
 
+import { spawnSync } from "node:child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -38,13 +39,20 @@ describe("buildMcpServerConfig", () => {
     expect(isEphemeralInstall("/usr/lib/node_modules/@phren/cli/dist/index.js")).toBe(false);
   });
 
-  it("on Windows falls back to npx.cmd with the real package name", () => {
-    const config = buildMcpServerConfig("C:\\store", { entryScript: "C:\\x\\_npx\\a\\dist\\index.js", platform: "win32" });
-    expect(config.command).toBe("npx.cmd");
-    expect(config.args[0]).toBe("-y");
-    // The package is @phren/cli; a bare `phren` does not exist on npm.
-    expect(config.args[1]).toMatch(/^@phren\/cli@/);
-    expect(config.args[2]).toBe("C:\\store");
+  it("starts npx with the real package name through Node on Windows without a shell", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sample npm ")); dirs.push(root);
+    const npx = path.join(root, "npx-cli.js");
+    fs.writeFileSync(npx, "console.log(JSON.stringify(process.argv.slice(2)))");
+    const store = "C:\\sample store";
+    const config = buildMcpServerConfig(store, {
+      entryScript: "C:\\x\\_npx\\a\\dist\\index.js", platform: "win32", npmExecPath: path.join(root, "npm-cli.js"),
+    });
+    expect(config.command).toBe(process.execPath);
+    expect(config.args).toEqual([npx, "-y", expect.stringMatching(/^@phren\/cli@/), store]);
+    const result = spawnSync(config.command, config.args, { shell: false, encoding: "utf8", timeout: 5000 });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(config.args.slice(1));
   });
 
   it("falls back the same way when the entry script is missing altogether", () => {

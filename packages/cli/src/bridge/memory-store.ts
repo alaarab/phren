@@ -1,7 +1,7 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { execProbe, startProbe } from "./probe-processes.js";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -205,17 +205,28 @@ export async function storeFile(store: string, relative: string): Promise<string
 }
 
 /** `withFileLock` on a store file, a held lock answered as a 409 to retry. */
-function lockedStoreFile(file: string, rel: string, work: () => void): void {
-  try { withFileLock(file, work); }
+function lockedStoreFile(file: string, rel: string, work: () => Json): Json {
+  try { return withFileLock(file, work); }
   catch (error) {
     if (error instanceof BridgeError || !/could not acquire lock/.test(String((error as Error)?.message))) throw error;
     throw new BridgeError(409, `${rel} is being written on this computer (its lock is held). Try again.`);
   }
 }
 
-function currentShaSync(file: string): string | null {
-  try { return blobSha(readFileSync(file)); }
+// Match the path-specific clean filters used by the snapshot's git add.
+// Hash incoming bytes before the swap so a filter failure leaves the file intact.
+function storeShaSync(store: string, relative: string, content: Buffer): string {
+  if (!existsSync(path.join(store, ".git"))) return blobSha(content);
+  return execFileSync("git", ["-C", store, "hash-object", `--path=${relative}`, "--stdin"], {
+    input: content, encoding: "utf8", timeout: 60_000, stdio: ["pipe", "pipe", "pipe"],
+  }).trim();
+}
+
+function currentShaSync(store: string, relative: string, file: string): string | null {
+  let content: Buffer;
+  try { content = readFileSync(file); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  return storeShaSync(store, relative, content);
 }
 
 const putSchema = z.object({ path: z.string().max(1024), content: z.string(), sha: z.string().regex(SHA).nullable().optional() });
@@ -231,14 +242,15 @@ export function putStoreFile(store: string, data: Json): Promise<Json> {
     // Under the lock the CLI's writers take (`<file>.lock`), so a write of
     // theirs cannot land between the sha check and the swap. withFileLock
     // waits synchronously, so the work inside it is synchronous too.
-    lockedStoreFile(file, input.path, () => {
-      if (currentShaSync(file) !== (input.sha ?? null)) throw new BridgeError(409, `${input.path} changed on this computer.`);
+    return lockedStoreFile(file, input.path, () => {
+      if (currentShaSync(store, input.path, file) !== (input.sha ?? null)) throw new BridgeError(409, `${input.path} changed on this computer.`);
+      const sha = storeShaSync(store, input.path, content);
       mkdirSync(path.dirname(file), { recursive: true });
       const temporary = `${file}.phren-${process.pid}-${Date.now()}`;
       writeFileSync(temporary, content, { flag: "wx" });
       renameSync(temporary, file);
+      return { content: { sha, path: input.path }, commit: { sha } };
     });
-    return { content: { sha: blobSha(content), path: input.path }, commit: { sha: blobSha(content) } };
   });
 }
 
@@ -247,11 +259,11 @@ export function deleteStoreFile(store: string, data: Json): Promise<Json> {
   return serialized(async () => {
     const file = await storeFile(store, input.path);
     // The writers' lock across check and delete, as in putStoreFile.
-    lockedStoreFile(file, input.path, () => {
-      if (currentShaSync(file) !== input.sha) throw new BridgeError(409, `${input.path} changed on this computer.`);
+    return lockedStoreFile(file, input.path, () => {
+      if (currentShaSync(store, input.path, file) !== input.sha) throw new BridgeError(409, `${input.path} changed on this computer.`);
       unlinkSync(file);
+      return { ok: true };
     });
-    return { ok: true };
   });
 }
 

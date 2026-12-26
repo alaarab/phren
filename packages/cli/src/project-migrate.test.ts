@@ -1,10 +1,28 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import * as yaml from "js-yaml";
 import { makeTempDir, initTestPhrenRoot } from "./test-helpers.js";
 import { getProjectDirs, listInvalidProjectDirs } from "./phren-paths.js";
 import { migrateInvalidProjectNames } from "./project-migrate.js";
+
+// Resolve the lowercase alias even on a case-sensitive runner.
+const fault = vi.hoisted(() => ({ original: "", rollback: false }));
+vi.mock("fs", async (load) => {
+  const real = await load<typeof import("fs")>();
+  const alias = (file: fs.PathLike) => fault.original && file === path.join(path.dirname(fault.original), "myproject") ? fault.original : file;
+  return {
+    ...real,
+    existsSync: (file: fs.PathLike) => real.existsSync(alias(file)),
+    statSync: (file: fs.PathLike, options?: fs.StatOptions) => real.statSync(alias(file), options),
+    renameSync(from: fs.PathLike, to: fs.PathLike) {
+      if (fault.original && String(from).startsWith(fault.original + ".phren-case-tmp-") && (to !== fault.original || fault.rollback)) {
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      }
+      real.renameSync(from, to);
+    },
+  };
+});
 
 describe("invalid project name handling", () => {
   let tmp: { path: string; cleanup: () => void };
@@ -19,6 +37,7 @@ describe("invalid project name handling", () => {
   });
 
   afterEach(() => {
+    fault.original = "";
     tmp.cleanup();
   });
 
@@ -74,6 +93,22 @@ describe("invalid project name handling", () => {
   });
 
   describe("migrateInvalidProjectNames", () => {
+    it.each([false, true])("recovers a failed second rename (rollback fails: %s)", (rollback) => {
+      const original = path.join(phrenDir, "MYPROJECT");
+      fs.mkdirSync(original);
+      fs.writeFileSync(path.join(original, "summary.md"), "keep");
+      writeProfileYaml("default", ["MYPROJECT"]);
+      fault.original = original;
+      fault.rollback = rollback;
+      const [result] = migrateInvalidProjectNames(phrenDir).outcomes;
+      expect(result).toMatchObject({ action: "error", reason: expect.stringContaining("EPERM") });
+      const pending = original + ".phren-case-tmp-" + process.pid;
+      if (rollback) expect(result).toMatchObject({ reason: expect.stringContaining(pending) });
+      else expect(fs.existsSync(pending)).toBe(false);
+      expect(fs.readFileSync(path.join(rollback ? pending : original, "summary.md"), "utf8")).toBe("keep");
+      expect(yaml.load(fs.readFileSync(path.join(phrenDir, "profiles/default.yaml"), "utf8"))).toMatchObject({ projects: ["MYPROJECT"] });
+    });
+
     it("renames an uppercase dir to lowercase and updates profile yaml", () => {
       fs.mkdirSync(path.join(phrenDir, "MYPROJECT"));
       fs.writeFileSync(path.join(phrenDir, "MYPROJECT", "summary.md"), "# test\n");

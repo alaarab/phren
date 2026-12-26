@@ -1,4 +1,4 @@
-import { execFileSync } from "child_process";
+import { compileCli } from "./compile-cli.mjs";
 import * as fs from "fs";
 import * as path from "path";
 import { fileURLToPath } from "url";
@@ -40,10 +40,6 @@ function rmDir(target) {
 
 function cpAny(source, target) {
   withFsRetry(() => fs.cpSync(source, target, { recursive: true, force: true }));
-}
-
-function tscExec() {
-  return process.platform === "win32" ? "tsc.cmd" : "tsc";
 }
 
 /** A bundled Swift source, or the JS literal `undefined` before it lands. */
@@ -165,11 +161,7 @@ try {
   rmDir(tempRoot);
   fs.mkdirSync(tempRoot, { recursive: true });
   await bundleBrowserAssets(tempRoot);
-  execFileSync(tscExec(), ["-p", path.join(cliRoot, "tsconfig.json"), "--outDir", tempRoot], {
-    cwd: repoRoot,
-    stdio: "inherit",
-    shell: process.platform === "win32",
-  });
+  compileCli(repoRoot, tempRoot);
   copySupplementalAssets(tempRoot);
   // One self-contained artifact survives npx cache cleanup and does not depend
   // on another application's helper or an npm install at service startup.

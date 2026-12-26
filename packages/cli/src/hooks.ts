@@ -5,7 +5,7 @@ import { lookup } from "dns/promises";
 import { execFileSync } from "child_process";
 import { isIP } from "net";
 import { fileURLToPath } from "url";
-import { EXEC_TIMEOUT_QUICK_MS, PhrenError, debugLog, runtimeFile, homePath, installPreferencesFile, atomicWriteText, type PhrenErrorCode } from "./shared.js";
+import { EXEC_TIMEOUT_QUICK_MS, PhrenError, debugLog, runtimeFile, homePath, installPreferencesFile, atomicWriteText, isRecord, type PhrenErrorCode } from "./shared.js";
 import { errorMessage } from "./utils.js";
 import { hookConfigPath } from "./provider-adapters.js";
 import { PACKAGE_SPEC } from "./package-metadata.js";
@@ -100,6 +100,8 @@ function resolveToolBinary(tool: string): string | null {
     });
     const candidates = raw.split("\n").map((line) => line.trim()).filter(Boolean);
     for (const candidate of candidates) {
+      // npm also installs an extensionless POSIX script beside each .cmd.
+      if (process.platform === "win32" && !/\.(cmd|bat|exe|com)$/i.test(candidate)) continue;
       const resolved = path.resolve(candidate);
       if (resolved === wrapperPath) continue;
       const target = fs.statSync(resolved, { throwIfNoEntry: false });
@@ -372,6 +374,11 @@ function installSessionWrapper(tool: string, phrenPath: string): boolean {
   const packageSpec = phrenPackageSpec();
 
   if (isWindows) {
+    // A child interpreter returns after a batch shim and keeps the caller's
+    // quoting intact without CALL expanding the arguments a second time.
+    const invoke = /\.(cmd|bat)$/i.test(realBinary)
+      ? 'cmd.exe /d /v:off /s /c ""%REAL_BIN%" %*"'
+      : '"%REAL_BIN%" %*';
     const sessionStartCmd = entry
       ? `node "${entry}" hook-session-start`
       : `npx -y ${packageSpec} hook-session-start`;
@@ -383,7 +390,7 @@ function installSessionWrapper(tool: string, phrenPath: string): boolean {
     // hook can never stall the user's real command. The hook command is
     // passed via env var to avoid nested-quote escaping hell in cmd.
     const content = `@echo off\r
-setlocal\r
+setlocal DisableDelayedExpansion\r
 set "REAL_BIN=${realBinary}"\r
 if not defined PHREN_PATH set "PHREN_PATH=${phrenPath}"\r
 set "PHREN_HOOK_TOOL=${tool}"\r
@@ -399,14 +406,14 @@ if "%~1"=="completion" goto :passthrough\r
 \r
 set "PHREN_HOOK_CMD=${sessionStartCmd}"\r
 call :run_with_timeout\r
-"%REAL_BIN%" %*\r
+${invoke}\r
 set "EXIT_STATUS=%ERRORLEVEL%"\r
 set "PHREN_HOOK_CMD=${stopCmd}"\r
 call :run_with_timeout\r
 exit /b %EXIT_STATUS%\r
 \r
 :passthrough\r
-"%REAL_BIN%" %*\r
+${invoke}\r
 exit /b %ERRORLEVEL%\r
 \r
 :run_with_timeout\r
@@ -1196,6 +1203,18 @@ export interface HookConfigOptions {
   installWrappers?: boolean;
 }
 
+function readHookConfig(file: string): Record<string, unknown> {
+  let text: string;
+  try { text = fs.readFileSync(file, "utf8"); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw error;
+  }
+  const config: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
+  if (!isRecord(config)) throw new Error("Expected a JSON object.");
+  return config;
+}
+
 export function configureAllHooks(phrenPath: string, options: HookConfigOptions = {}): string[] {
   const configured: string[] = [];
   const detected: Set<string> = options.tools
@@ -1244,10 +1263,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
     const cursorFile = hookConfigPath("cursor", phrenPath);
     try {
       fs.mkdirSync(path.dirname(cursorFile), { recursive: true });
-      let existing: Record<string, unknown> = {};
-      try { existing = JSON.parse(fs.readFileSync(cursorFile, "utf8")); } catch (err: unknown) {
-        logger.debug("configureAllHooks cursorRead", errorMessage(err));
-      }
+      const existing = readHookConfig(cursorFile);
       const config: CursorHookConfig = {
         ...existing,
         version: 1,
@@ -1270,16 +1286,22 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
     const codexFile = hookConfigPath("codex", phrenPath);
     try {
       const codexLifecycle = withHookToolLifecycleCommands(buildSharedLifecycleCommands(), "codex");
-      let existing: Record<string, unknown> = {};
-      try { existing = JSON.parse(fs.readFileSync(codexFile, "utf8")); } catch (err: unknown) {
-        logger.debug("configureAllHooks codexRead", errorMessage(err));
-      }
+      const existing = readHookConfig(codexFile);
+      const hooks = existing.hooks === undefined ? {} : existing.hooks;
+      if (!isRecord(hooks)) throw new Error("Expected a hooks object.");
+      const merge = (event: string, command: string): HookEntry[] => {
+        const entries = hooks[event] === undefined ? [] : hooks[event];
+        if (!Array.isArray(entries)) throw new Error(`Expected a list of ${event} hooks.`);
+        return [{ type: "command", command }, ...entries.filter(entry =>
+          typeof entry?.command !== "string" || !/PHREN_HOOK_TOOL=['"]?codex\b/.test(entry.command))];
+      };
       const config: CodexHookConfig = {
         ...existing,
         hooks: {
-          SessionStart: [{ type: "command", command: codexLifecycle.sessionStart }],
-          UserPromptSubmit: [{ type: "command", command: codexLifecycle.userPromptSubmit }],
-          Stop: [{ type: "command", command: codexLifecycle.stop }],
+          ...hooks,
+          SessionStart: merge("SessionStart", codexLifecycle.sessionStart),
+          UserPromptSubmit: merge("UserPromptSubmit", codexLifecycle.userPromptSubmit),
+          Stop: merge("Stop", codexLifecycle.stop),
         },
       };
       if (!validateCodexConfig(config)) throw new Error("invalid codex hook config shape");

@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { spawnSync } from "node:child_process";
 import {
   buildLifecycleCommands,
   configureAllHooks,
@@ -10,6 +11,15 @@ import {
 import { makeTempDir } from "../test-helpers.js";
 import * as fs from "fs";
 import * as path from "path";
+
+const sharing = vi.hoisted(() => ({ file: "" }));
+vi.mock("fs", async (load) => {
+  const actual = await load<typeof import("fs")>();
+  return { ...actual, readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+    if (args[0] === sharing.file) throw Object.assign(new Error("sharing violation"), { code: "EBUSY" });
+    return actual.readFileSync(...args);
+  } };
+});
 
 describe("hooks platform compatibility", () => {
   const origHome = process.env.HOME;
@@ -97,6 +107,31 @@ describe("hooks platform compatibility", () => {
   });
 
   describe("configureAllHooks tool selection", () => {
+    it.each(["cursor", "codex"])("preserves unrelated %s hooks and refuses unreadable or invalid files", tool => {
+      const file = tool === "cursor" ? path.join(homeDir, ".cursor", "hooks.json") : path.join(phrenPath, "codex.json");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const configure = () => configureAllHooks(phrenPath, { tools: new Set([tool]), installWrappers: false });
+      const user = { type: "command", command: "sample" };
+      const original = { custom: true, hooks: { Other: [user], Stop: [user] } };
+      fs.writeFileSync(file, "\uFEFF" + JSON.stringify(original));
+      expect(configure()).toHaveLength(1);
+      expect(configure()).toHaveLength(1);
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      expect(parsed).toMatchObject({ custom: true, hooks: { Other: [user] } });
+      expect(parsed.hooks.Stop).toContainEqual(user);
+      expect(parsed.hooks.Stop).toHaveLength(tool === "codex" ? 2 : 1);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        for (const [bytes, busy] of [["{bad json", false], ["[]", false], [JSON.stringify(original), true]] as const) {
+          fs.writeFileSync(file, bytes);
+          if (busy) sharing.file = file;
+          try { expect(configure()).toEqual([]); } finally { sharing.file = ""; }
+          expect(fs.readFileSync(file)).toEqual(Buffer.from(bytes));
+        }
+        expect(warn).toHaveBeenCalledTimes(3);
+      } finally { warn.mockRestore(); }
+    });
+
     it("returns empty array when no tools are detected and none specified", () => {
       process.env.PATH = "";
       const configured = configureAllHooks(phrenPath);
@@ -226,6 +261,37 @@ describe("hooks platform compatibility", () => {
 
   describe("wrapper script structure", () => {
     const wrapperExt = process.platform === "win32" ? ".cmd" : "";
+
+    it("returns from a batch provider, runs both hooks once and passes on exit 7", () => {
+      const bin = path.join(tmpRoot, "sample bin");
+      fs.mkdirSync(bin);
+      const platform = process.platform;
+      const real = path.join(bin, "codex.cmd");
+      fs.writeFileSync(real, '@echo off\r\necho agent %~1>>"%LOG%"\r\nexit /b 7\r\n');
+      for (const tool of ["node", "npx"]) {
+        fs.writeFileSync(path.join(bin, tool + ".cmd"), '@echo off\r\necho %*>>"%LOG%"\r\n');
+      }
+      if (platform !== "win32") {
+        fs.writeFileSync(path.join(bin, "where.exe"), `#!/bin/sh\necho "${real}"\n`, { mode: 0o755 });
+      }
+      process.env.PATH = [bin, ...(platform === "win32" ? [path.join(process.env.SystemRoot!, "System32"), path.join(process.env.SystemRoot!, "System32/WindowsPowerShell/v1.0")] : [])].join(path.delimiter);
+      Object.defineProperty(process, "platform", { value: "win32" });
+      try { configureAllHooks(phrenPath, { tools: new Set(["codex"]), installWrappers: true }); }
+      finally { Object.defineProperty(process, "platform", { value: platform }); }
+      const wrapper = path.join(homeDir, ".local/bin/codex.cmd");
+      expect(fs.readFileSync(wrapper, "utf8")).toContain('cmd.exe /d /v:off /s /c ""%REAL_BIN%" %*"');
+      if (platform === "win32") {
+        const log = path.join(tmpRoot, "calls");
+        const run = spawnSync("cmd.exe", ["/d", "/s", "/c", `""${wrapper}" "two words""`], {
+          windowsVerbatimArguments: true, timeout: 30_000, env: { ...process.env, LOG: log, PHREN_HOOK_TIMEOUT_S: "10" },
+        });
+        expect(run.error).toBeUndefined();
+        expect(run.status).toBe(7);
+        expect(fs.readFileSync(log, "utf8").trim().split(/\r?\n/)).toEqual([
+          expect.stringContaining("hook-session-start"), "agent two words", expect.stringContaining("hook-stop"),
+        ]);
+      }
+    }, 35_000);
 
     it("wrapper carries a run_with_timeout mechanism on every platform", () => {
       setupFakeBinaries(["codex"]);

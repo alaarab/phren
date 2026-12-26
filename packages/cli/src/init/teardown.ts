@@ -92,11 +92,12 @@ export function removePhrenWrappers(): string[] {
   const removed: string[] = [];
   const localBinDir = path.join(homeDir(), ".local", "bin");
   for (const tool of ["copilot", "cursor", "codex", "phren"]) {
-    const wrapperPath = path.join(localBinDir, tool);
+    const wrapperPath = path.join(localBinDir, process.platform === "win32" ? `${tool}.cmd` : tool);
     try {
       if (fs.existsSync(wrapperPath)) {
         const content = fs.readFileSync(wrapperPath, "utf8");
-        if (content.includes("PHREN_PATH") && content.includes("phren")) {
+        if (content.includes("PHREN_PATH") && (content.includes("phren") ||
+            (content.includes("PHREN_HOOK_TOOL=") && content.includes("PHREN_HOOK_CMD=")))) {
           fs.unlinkSync(wrapperPath);
           log(`  Removed ${tool} wrapper (${wrapperPath})`);
           removed.push(wrapperPath);

@@ -51,6 +51,34 @@ describe("withFileLock", () => {
 });
 
 describe("tryFileLock", () => {
+  it("leaves a Windows owner's lock alone in WSL even when its PID is absent", () => {
+    const tmp = makeTempDir("phren-foreign-");
+    const target = path.join(tmp.path, "git");
+    vi.stubEnv("PHREN_FILE_LOCK_MAX_WAIT_MS", "20");
+    vi.stubEnv("PHREN_FILE_LOCK_POLL_MS", "5");
+    const probe = vi.spyOn(process, "kill").mockImplementation(() => {
+      throw Object.assign(new Error("missing"), { code: "ESRCH" });
+    });
+    try {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const release = tryFileLock(target)!;
+      fs.utimesSync(target + ".lock", new Date(0), new Date(0));
+      Object.defineProperty(process, "platform", { value: "linux" });
+      vi.stubEnv("WSL_DISTRO_NAME", "demo");
+      expect(tryFileLock(target)).toBeNull();
+      expect(() => withFileLock(target, () => true)).toThrow(/could not acquire lock/);
+      expect(probe).not.toHaveBeenCalled();
+      release();
+      withFileLock(target, () => {
+        Object.defineProperty(process, "platform", { value: "win32" });
+        expect(tryFileLock(target)).toBeNull();
+      });
+    } finally {
+      probe.mockRestore();
+      tmp.cleanup();
+    }
+  });
+
   it("reports a lock Windows is still deleting as held, not as an error", () => {
     const tmp = makeTempDir("phren-trylock-");
     try {
