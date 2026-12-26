@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-26
+
 ### Added
 
 - The live view of a browser opens addresses, goes back and forward, reloads and stops, for the one in control. Only http and https addresses open. Programs that started before the update show no address bar until they start again.
