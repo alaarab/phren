@@ -192,6 +192,18 @@ export function mountMemory(root) {
 
   // ── Rail ───────────────────────────────────────────────────────────────
   let lastComputerSig = null;
+  function switchComputer(computer) {
+    if (computer === state.computer) return;
+    // Drop old controls and pending responses before requesting the new store.
+    state.generation++;
+    segToken++;
+    destroyGraph();
+    Object.assign(state, { computer, project: null, projects: [], findings: [], review: [], reviewRows: [],
+      loadedFor: null, shown: null, editingLine: null });
+    bodyEl.replaceChildren();
+    patchChildren(projectsEl, []);
+  }
+
   function refreshComputers() {
     const names = (store.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
     const sig = names.join("|");
@@ -200,10 +212,7 @@ export function mountMemory(root) {
     state.computers = names;
     // Another computer coming or going changes only the picker: the page being read stays as it is.
     if (state.computer && state.computer === state.loadedFor && names.includes(state.computer)) { renderComputer(); return; }
-    if (!names.includes(state.computer)) {
-      state.computer = names[0] ?? null;
-      state.project = null;
-    }
+    if (!names.includes(state.computer)) switchComputer(names[0] ?? null);
     renderComputer();
     if (state.computer) void loadProjects();
     else { renderRail(); renderBody(); }
@@ -228,10 +237,7 @@ export function mountMemory(root) {
       select.append(option);
     }
     select.addEventListener("change", () => {
-      state.computer = select.value;
-      state.project = null;
-      state.findings = [];
-      state.review = [];
+      switchComputer(select.value);
       void loadProjects();
     });
     patchChildren(computerEl, [{ key: "select", node: select }]).get("select").value = state.computer;
@@ -645,6 +651,7 @@ export function mountMemory(root) {
   /** A row's Delete… control with an inline confirm. `file` and `sha` both come
    * from the daemon's listing, so the delete can compare-and-swap. */
   function memoryDelete(item, ask, remove) {
+    const { computer, project } = state;
     const actions = el("div", "mem-row-actions");
     const del = el("button", "mem-btn danger", "Delete\u2026");
     del.type = "button";
@@ -653,7 +660,10 @@ export function mountMemory(root) {
       confirm.append(el("span", "mem-del-ask", ask));
       const go = el("button", "mem-btn danger", "Delete");
       go.type = "button";
-      go.addEventListener("click", () => void deleteMemoryFile(item, actions, remove));
+      go.addEventListener("click", () => {
+        if (!go.isConnected || computer !== state.computer || project !== state.project) return;
+        void deleteMemoryFile(item, actions, computer, remove);
+      });
       const cancel = el("button", "mem-btn", "Cancel");
       cancel.type = "button";
       cancel.addEventListener("click", () => actions.replaceChildren(del));
@@ -664,14 +674,16 @@ export function mountMemory(root) {
     return actions;
   }
 
-  async function deleteMemoryFile(item, actions, remove) {
+  async function deleteMemoryFile(item, actions, computer, remove) {
     const go = actions.querySelector(".mem-btn.danger");
     if (go) { go.disabled = true; go.textContent = "Deleting\u2026"; }
     try {
-      if (remove) await remove();
-      else await apiPost(state.computer, "/delete", { path: item.file, sha: item.sha });
+      if (remove) await remove(computer);
+      else await apiPost(computer, "/delete", { path: item.file, sha: item.sha });
+      if (!actions.isConnected) return;
       toast("Deleted");
     } catch (error) {
+      if (!actions.isConnected) return;
       if (error.status === 409) toast("This file changed; reloaded.");
       else toast(error.message || "The delete failed.");
     }
@@ -683,6 +695,7 @@ export function mountMemory(root) {
 
   function renderNotes(raw) {
     const inner = pane();
+    const project = state.project;
     const items = raw.map(asItem).sort(byDateDesc);
     if (!items.length) { inner.append(el("div", "mem-empty", "No notes in this project yet.")); return; }
     const list = el("div", "mem-list");
@@ -702,7 +715,8 @@ export function mountMemory(root) {
         meta.append(chip);
       }
       row.append(meta);
-      if (item.stableId) row.append(memoryDelete(item, "Delete this note?", () => apiPost(state.computer, "/notes/remove", { project: item.project ?? state.project, id: item.stableId })));
+      if (item.stableId) row.append(memoryDelete(item, "Delete this note?", computer =>
+        apiPost(computer, "/notes/remove", { project: item.project ?? project, id: item.stableId, original: item.text })));
       list.append(row);
     }
     inner.append(list);
@@ -901,7 +915,7 @@ export function mountMemory(root) {
     open({ computer, project, segment = "findings", search = "" }) {
       if (state.segment === "graph") destroyGraph();
       const switching = computer && computer !== state.computer && state.computers.includes(computer);
-      if (switching) { state.computer = computer; state.projects = []; }
+      if (switching) switchComputer(computer);
       Object.assign(state, { project, segment, search, type: null, stale: false, reviewIndex: 0, editingLine: null, findings: [], review: [] });
       renderSegments();
       if (switching || !state.projects.some((p) => p.name === project)) void loadProjects();

@@ -8,6 +8,9 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
+- Approving, rejecting or deleting in the memory view checks the finding it rests on, writes in an order that never loses the only copy, and refuses a note that somebody changed meanwhile.
+- A delete that was open when you switched computers can no longer hit the other computer. Schedules whose folder is missing can be deleted again.
+- A WSL computer stays in the list when a check takes too long.
 - **File tree by keyboard**: arrow keys, Home, End and Enter move through the files and open them. Closing Quick Open returns to where you were.
 
 ### Fixed

@@ -130,7 +130,7 @@ async function serve(): Promise<void> {
     if (reloading) { reloadAgain = true; return; }
     reloading = true;
     try {
-      const next = await load();
+      const next = await load(computers);
       const names = new Set(next.map(computer => computer.name));
       const removed = computers.filter(computer => !computer.local && !names.has(computer.name));
       computers.splice(0, computers.length, ...next);

@@ -4,7 +4,7 @@
 // paths, so the daemon can use the CLI's own parsers and mutators on it and
 // upload back only the files a mutation changed.
 import { createHash, randomUUID } from "node:crypto";
-import { parseSchedule, readScheduleDocument, withScheduleLock, writeScheduleDocument, type Schedule } from "@phren/cli/client/schedule-format";
+import { parseSchedule, parseScheduleDocument, readScheduleDocument, serializeScheduleDocument, withScheduleLock, writeScheduleDocument, type Schedule } from "@phren/cli/client/schedule-format";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -165,7 +165,8 @@ async function pruneEmptyDirs(dir: string): Promise<boolean> {
   return remaining.length === 0;
 }
 
-type BeforeWrite = (file: string, deleting?: boolean) => void;
+type PendingFiles = Map<string, "write" | "delete" | Buffer>;
+type BeforeWrite = (file: string, use?: "read" | "write" | "delete" | ((input: Buffer | undefined) => Buffer)) => void;
 
 export interface MemoryOptions {
   hookRequest: HookRequest;
@@ -201,7 +202,7 @@ export interface MemoryService {
   truths(computer: Computer, project: string | null): Promise<{ items: string[] }>;
   reviewAction(computer: Computer, body: ReviewActionBody): Promise<{ ok: true; message: string; uploaded?: string[] }>;
   deleteStoreFile(computer: Computer, path: string, expectedSha: string): Promise<{ ok: true }>;
-  removeNote(computer: Computer, body: { project?: unknown; id?: unknown }): Promise<{ ok: true; uploaded?: string[] }>;
+  removeNote(computer: Computer, body: { project?: unknown; id?: unknown; original?: unknown }): Promise<{ ok: true; uploaded?: string[] }>;
   graph(computer: Computer, project: string | null): Promise<unknown>;
 }
 
@@ -441,32 +442,34 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
   /** Change a computer's store. Remote stores are changed in the mirror, one
    * write at a time, and a write that fails in any way leaves the mirror as it
    * was: a leftover would be sent along with the next, unrelated write. */
-  async function writeStore<T>(computer: Computer, change: (dir: string, beforeWrite?: BeforeWrite) => T | Promise<T>): Promise<{ result: T; uploaded?: string[] }> {
+  async function writeStore<T>(computer: Computer, change: (dir: string, beforeWrite?: BeforeWrite) => T | Promise<T>, reviewFirst = false): Promise<{ result: T; uploaded?: string[] }> {
     if (computer.local) return { result: await change(await storeDir(computer)) };
     const { name } = computer;
     const run = (writing.get(name) ?? Promise.resolve()).then(async () => {
       const dir = await ensureRemote(computer, { writer: true });
       const state = stateFor(name);
       if (state.sha === null) throw new MemoryHttpError(502, "The store could not be refreshed.");
-      const pending = new Map<string, "write" | "delete">();
-      const beforeWrite: BeforeWrite = (file, deleting = false) => {
+      const pending: PendingFiles = new Map();
+      const beforeWrite: BeforeWrite = (file, use = "write") => {
         const rel = toPosix(path.relative(dir, file));
         if (!mirrorFile(dir, rel) || !isMemoryPath(rel)) throw new MemoryHttpError(400, "Invalid store path.");
         const expected = state.blobShas.get(rel);
         if (state.unavailable?.has(rel)) throw new MemoryHttpError(409, "changed");
+        const content = existsSync(file) ? readFileSync(file) : undefined;
         if (!expected) {
-          if (deleting || existsSync(file)) throw new MemoryHttpError(409, "changed");
-        } else if (!existsSync(file) || blobSha(readFileSync(file), expected.length === 64 ? "sha256" : "sha1") !== expected) {
+          if (use === "read" || use === "delete" || content) throw new MemoryHttpError(409, "changed");
+        } else if (!content || blobSha(content, expected.length === 64 ? "sha256" : "sha1") !== expected) {
           // Recopy this input even when the remote head hasn't moved.
           state.blobShas.delete(rel);
           throw new MemoryHttpError(409, "changed");
         }
-        pending.set(rel, deleting ? "delete" : "write");
+        if (use === "read") return;
+        pending.set(rel, typeof use === "function" ? use(content) : use);
       };
       try {
         const changed = change(dir, beforeWrite);
         const result = changed instanceof Promise ? await changed : changed;
-        return { result, uploaded: await uploadChanges(computer, dir, pending) };
+        return { result, uploaded: await uploadChanges(computer, dir, pending, reviewFirst) };
       } catch (error) {
         state.sha = null;
         try { await restoreMirror(dir, state, pending.keys()); }
@@ -524,9 +527,9 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
   }
 
   /** Capture the writer's bytes once, before yielding to the first Hook request.
-   * Publish archive destinations before the source loses their findings, and
-   * leave queue removal until the finding change has succeeded. */
-  async function uploadChanges(computer: Computer, dir: string, pending: Map<string, "write" | "delete">): Promise<string[]> {
+   * Rejection must claim the queue entry before removing a finding. Approval
+   * saves the finding first. Archive destinations always precede FINDINGS.md. */
+  async function uploadChanges(computer: Computer, dir: string, pending: PendingFiles, reviewFirst: boolean): Promise<string[]> {
     const state = stateFor(computer.name);
     const uploads: Array<{ rel: string; sha: string | null; content: Buffer | null }> = [];
     for (const [rel, action] of pending) {
@@ -536,12 +539,15 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
         if (!sha || existsSync(file)) throw new MemoryHttpError(409, "changed");
         uploads.push({ rel, sha, content: null });
       } else {
-        const content = readFileSync(file);
+        const content = action === "write" ? readFileSync(file) : action;
         if (!validText(content)) throw new MemoryHttpError(409, "changed");
         if (blobSha(content, sha?.length === 64 ? "sha256" : "sha1") !== sha) uploads.push({ rel, sha, content });
       }
     }
-    const order = (rel: string) => rel.includes("/reference/topics/") ? 0 : rel.endsWith("/review.md") ? 2 : 1;
+    const order = (rel: string) => {
+      if (rel.endsWith("/review.md")) return reviewFirst ? -1 : 2;
+      return rel.includes("/reference/topics/") ? 0 : 1;
+    };
     uploads.sort((a, b) => order(a.rel) - order(b.rel));
     for (const { rel, sha, content } of uploads) {
       const res = content === null
@@ -665,7 +671,7 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
             : editQueueItem(dir, project, line, text, beforeWrite);
         if (!result.ok) throw new MemoryHttpError(400, result.error);
         return result.data;
-      });
+      }, action === "reject");
       return { ok: true, message, ...(uploaded ? { uploaded } : {}) };
     },
 
@@ -690,7 +696,10 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
       const match = /^(?:nid:)?([a-f0-9]{8})$/i.exec(id);
       if (!match) throw new MemoryHttpError(400, "Invalid note id.");
       const { uploaded } = await writeStore(computer, (dir, beforeWrite) => {
-        const result = removeNote(dir, project, `nid:${match[1]}`, beforeWrite);
+        const result = removeNote(dir, project, `nid:${match[1]}`, (file, deleting, current) => {
+          beforeWrite?.(file, deleting ? "delete" : "write");
+          if (body.original !== undefined && current.text !== body.original) throw new MemoryHttpError(409, "changed");
+        });
         if (!result.ok) throw new MemoryHttpError(404, result.error);
       });
       return { ok: true, ...(uploaded ? { uploaded } : {}) };
@@ -736,9 +745,18 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
       if (!/^[a-z0-9][a-z0-9-]{0,63}$/i.test(project) || !id) throw new MemoryHttpError(400, "project and id are required.");
       const { uploaded } = await writeStore(computer, (dir, beforeWrite) => {
         const projectDir = path.join(dir, project);
-        return withScheduleLock(projectDir, () => {
-          beforeWrite?.(path.join(projectDir, "schedules.yaml"));
-          return saveScheduleFile(projectDir, id, body);
+        return withScheduleLock(projectDir, async () => {
+          if (beforeWrite) {
+            // The remote edit is entirely in memory, from the checked bytes
+            // to the upload. The next sync lays out the accepted version.
+            beforeWrite(path.join(projectDir, "schedules.yaml"), input => {
+              const { document, schedules } = input ? parseScheduleDocument(input.toString("utf8")) : { document: { version: 1 }, schedules: [] };
+              return Buffer.from(serializeScheduleDocument(updatedSchedules(schedules, id, body), document));
+            });
+            return;
+          }
+          const { document, schedules } = await readScheduleDocument(projectDir);
+          await writeScheduleDocument(projectDir, updatedSchedules(schedules, id, body), document);
         });
       });
       return { ok: true as const, ...(uploaded ? { uploaded } : {}) };
@@ -751,12 +769,11 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
     },
   };
 
-  async function saveScheduleFile(projectDir: string, id: string, body: { schedule?: unknown; original?: unknown }): Promise<void> {
-    const { document, schedules } = await readScheduleDocument(projectDir);
+  function updatedSchedules(schedules: Schedule[], id: string, body: { schedule?: unknown; original?: unknown }): Schedule[] {
     const index = schedules.findIndex((item) => item.id === id);
     // The Hook's listing adds runtime fields (ScheduleStatus) that are not part of the file.
     const fileFields = (value: unknown): Record<string, unknown> => {
-      const { project: _p, nextRun: _n, lastRun: _l, lastRuns: _r, running: _u, owned: _o, ...rest } = (value ?? {}) as Record<string, unknown>;
+      const { project: _p, nextRun: _n, lastRun: _l, lastRuns: _r, running: _u, owned: _o, problems: _problems, ...rest } = (value ?? {}) as Record<string, unknown>;
       return rest;
     };
     const normal = (value: unknown) => JSON.stringify(parseSchedule(fileFields(value)));
@@ -769,6 +786,6 @@ export function createMemoryService(opts: MemoryOptions): MemoryService {
     if (body.schedule == null) { if (index >= 0) next.splice(index, 1); }
     else if (index >= 0) next[index] = parseSchedule(fileFields(body.schedule));
     else next.push(parseSchedule(fileFields(body.schedule)));
-    await writeScheduleDocument(projectDir, next, document);
+    return next;
   }
 }

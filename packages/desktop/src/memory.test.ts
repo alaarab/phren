@@ -8,6 +8,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Computer, HookRequest, HookResponse } from "./contract.js";
 import { blobSha, createMemoryService, safeFolderName, safeStorePath } from "./memory.js";
 
+const afterRead = vi.hoisted(() => vi.fn());
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, readFileSync(...args: Parameters<typeof fs.readFileSync>) {
+    const bytes = fs.readFileSync(...args);
+    afterRead(args[0]);
+    return bytes;
+  } };
+});
+
 vi.mock("node:fs/promises", async original => {
   const fs = await original<typeof import("node:fs/promises")>();
   return { ...fs, copyFile: vi.fn(fs.copyFile), readFile: vi.fn(fs.readFile) };
@@ -145,6 +155,84 @@ describe("a store path from another computer", () => {
 });
 
 describe("remote mirror", () => {
+  it("stops a stale rejection at the queue before removing an approved finding", async () => {
+    const store = fakeStore({ "proj-a/review.md": REVIEW_TEXT, "proj-a/FINDINGS.md": "# Findings\n\n## 2026-10-10\n\n- pending item\n" });
+    const svc = createMemoryService({ computers: [B], hookRequest: store.request, home, cacheDir: path.join(dir, "cache"), now: () => 1000 });
+    await svc.review(B, "proj-a");
+    store.change({ "proj-a/review.md": "# proj-a Review\n\n## Review\n" });
+    await expect(svc.reviewAction(B, { project: "proj-a", action: "reject", line: "- pending item" })).rejects.toMatchObject({ status: 409 });
+    expect(store.posts.map(post => post.path)).toEqual(["proj-a/review.md"]);
+    expect((await svc.findings(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it.each(["approve", "reject"])("keeps the finding if the second %s upload fails", async action => {
+    const store = fakeStore({ "proj-a/review.md": REVIEW_TEXT, "proj-a/FINDINGS.md":
+      action === "reject" ? "# Findings\n\n## 2026-10-10\n\n- pending item\n" : "# Findings\n" });
+    const request = store.request;
+    store.request = async (computer, method, route, body) => route === "/v1/store/file" && store.posts.length === 1
+      ? { status: 503, headers: {}, body: Buffer.from("{}") } : request(computer, method, route, body);
+    const svc = service(store);
+    await expect(svc.reviewAction(B, { project: "proj-a", action, line: "- pending item" })).rejects.toThrow("503");
+    expect(store.posts[0].path).toBe(action === "reject" ? "proj-a/review.md" : "proj-a/FINDINGS.md");
+    expect((await svc.findings(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it("checks the reference behind an archive duplicate before dropping the source", async () => {
+    const ref = "proj-a/reference/guide.md";
+    const findings = "# Findings\n\n## 2020-01-01\n\n- The oldest bullet is still active\n";
+    const store = fakeStore({ "proj-a/FINDINGS.md": findings, [ref]: "# Guide\n" });
+    const svc = service(store);
+    await svc.projects(B);
+    await writeFile(path.join(dir, "cache", safeFolderName(B.name), ref), findings);
+    vi.stubEnv("PHREN_FINDINGS_CAP", "1");
+    try {
+      await expect(svc.addFinding(B, { project: "proj-a", text: "Cache refreshes use the latest snapshot" })).rejects.toMatchObject({ status: 409 });
+      expect(store.posts).toEqual([]);
+      expect(await readFile(path.join(dir, "cache", safeFolderName(B.name), ref), "utf8")).toBe("# Guide\n");
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each(["FINDINGS.md", "reference/guide.md"])("checks an apparent match in %s before dequeuing the only copy", async file => {
+    const match = "proj-a/" + file;
+    const store = fakeStore({ "proj-a/review.md": REVIEW_TEXT, [match]: "# Empty\n" });
+    const svc = service(store);
+    await svc.review(B, "proj-a");
+    await writeFile(path.join(dir, "cache", safeFolderName(B.name), match), "# Findings\n\n## 2026-10-10\n\n- pending item\n");
+    await expect(svc.reviewAction(B, { project: "proj-a", action: "approve", line: "- pending item" })).rejects.toMatchObject({ status: 409 });
+    expect(store.posts).toEqual([]);
+    expect((await svc.review(B, "proj-a")).items).toHaveLength(1);
+  });
+
+  it("rejects a deletion after the displayed note was revised under the same id", async () => {
+    const store = fakeStore({ [DAY]: FIRST });
+    const svc = service(store);
+    const [note] = (await svc.notes(B, "proj-a")).items as Array<{ stableId: string; text: string }>;
+    store.change({ [DAY]: FIRST.replace("First note", "Revised note") });
+    await expect(svc.removeNote(B, { project: "proj-a", id: note.stableId, original: note.text })).rejects.toMatchObject({ status: 409 });
+    expect(store.deletes).toEqual([]);
+    expect((await svc.notes(B, "proj-a")).items).toMatchObject([{ text: "Revised note" }]);
+  });
+
+  it("deletes from exactly the verified schedule bytes if the mirror is replaced after validation", async () => {
+    const first = { id: "a1b2c3d4", name: "Daily", enabled: true, computer: "Devbox", harness: "claude", every: "daily", at: "02:00",
+      prompt: "Check files", createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z" };
+    const second = { ...first, id: "e5f6a7b8", name: "Other" };
+    const store = fakeStore({ "proj-a/schedules.yaml": dump({ version: 1, schedules: [first, second] }) });
+    const svc = service(store);
+    const file = path.join(dir, "cache", safeFolderName(B.name), "proj-a/schedules.yaml");
+    let replaced = false;
+    afterRead.mockImplementation(name => {
+      if (name !== file || replaced) return;
+      replaced = true;
+      writeFileSync(file, dump({ version: 1, schedules: [first] }));
+    });
+    try {
+      await svc.saveSchedule(B, { project: "proj-a", id: first.id, original: first, schedule: null });
+      expect(replaced).toBe(true);
+      expect(load(Buffer.from(store.posts[0].content, "base64").toString())).toEqual({ version: 1, schedules: [second] });
+    } finally { afterRead.mockReset(); }
+  });
+
   it.each(["short", "omitted"])("retries a %s first download without waiting for a head change", async failure => {
     const store = fakeStore({ [DAY]: FIRST, "proj-a/FINDINGS.md": "# Findings\n" }, { batch: true });
     const request = store.request;
@@ -404,6 +492,9 @@ describe("remote mirror", () => {
     // The editor still holds the old copy: the file's entry changed, so the save is refused.
     await expect(svc.saveSchedule(B, { project: "proj-a", id: sched.id, original: listed, schedule: { ...listed, name: "Stale" } }))
       .rejects.toMatchObject({ status: 409 });
+    const diagnosed = { ...listed, name: "Nightly audit", problems: ["Source directory unavailable"] };
+    await svc.saveSchedule(B, { project: "proj-a", id: sched.id, original: diagnosed, schedule: null });
+    expect(load(Buffer.from(store.posts[1].content, "base64").toString())).toMatchObject({ schedules: [{ name: "Other" }] });
   });
 
   it("fetches blobs in one batch when the Hook offers it", async () => {

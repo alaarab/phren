@@ -46,8 +46,14 @@ describe("loadComputers", () => {
       expect(retry).toBeDefined();
       const reload = retry!();
       await vi.advanceTimersByTimeAsync(40_000);
-      expect((await reload).map(c => c.name)).toEqual(["WSL: Cold", "Desk"]);
+      const recovered = await reload;
+      expect(recovered.map(c => c.name)).toEqual(["WSL: Cold", "Desk"]);
       expect(execFile).toHaveBeenCalledTimes(6);
+      expect(vi.getTimerCount()).toBe(0);
+      await writeFile(path.join(root, "desktop.yaml"), peers("New desk"));
+      const changed = hosts.loadComputers(recovered);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await changed).map(c => c.name)).toEqual(["WSL: Cold", "New desk"]);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

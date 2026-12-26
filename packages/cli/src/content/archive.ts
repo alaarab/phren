@@ -85,28 +85,26 @@ function archiveKey(bullet: string): string {
   return text && `${isInactiveFindingLine(bullet) ? "retired" : "active"} ${text}`;
 }
 
-/** Build a Set of archive keys from all .md files in referenceDir. */
-function buildArchivedBulletSet(referenceDir: string): Set<string> {
-  const bulletSet = new Set<string>();
+/** Keep the file that proves each duplicate so a mirror can verify it. */
+function archivedBulletFiles(referenceDir: string): Map<string, string> {
+  const files = new Map<string, string>();
   try {
     for (const filePath of walkDirectory(referenceDir)) {
       const content = fs.readFileSync(filePath, "utf8");
       for (const line of content.split("\n")) {
         if (!line.startsWith("- ")) continue;
         const key = archiveKey(line);
-        if (key) bulletSet.add(key);
+        if (key) files.set(key, filePath);
       }
     }
   } catch (err: unknown) {
-    logger.debug("archive", `buildArchivedBulletSet: ${errorMessage(err)}`);
+    logger.debug("archive", `archivedBulletFiles: ${errorMessage(err)}`);
   }
-  return bulletSet;
+  return files;
 }
 
-function isAlreadyArchived(archivedSet: Set<string>, bullet: string): boolean {
-  const key = archiveKey(bullet);
-  return key !== "" && archivedSet.has(key);
-}
+/** By default the writer will change this file. A read only supports a decision. */
+export type FindingFileCheck = (file: string, use?: "read") => void;
 
 /**
  * Archive the oldest entries from FINDINGS.md into reference/{topic}.md files.
@@ -117,7 +115,7 @@ export function autoArchiveToReference(
   phrenPath: string,
   project: string,
   keepCount: number,
-  beforeWrite?: (file: string) => void,
+  beforeWrite?: FindingFileCheck,
 ): PhrenResult<number> {
   if (!isValidProjectName(project)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
   const resolvedDir = storeAwareProjectPath(phrenPath, project);
@@ -170,15 +168,19 @@ export function autoArchiveToReference(
   const referenceDir = path.join(resolvedDir, "reference");
   const { topics } = readProjectTopics(phrenPath, project);
   const today = new Date().toISOString().slice(0, 10);
-  const archivedSet = buildArchivedBulletSet(referenceDir);
+  const archived = archivedBulletFiles(referenceDir);
+  const reliedOn = new Set<string>();
   const actuallyArchived: ParsedEntry[] = [];
   for (const entry of toArchive) {
-    if (isAlreadyArchived(archivedSet, entry.bullet)) {
+    const existing = archived.get(archiveKey(entry.bullet));
+    if (existing) {
+      reliedOn.add(existing);
       debugLog(`auto_archive: skipping already-archived entry: "${entry.bullet.slice(0, 60)}"`);
       continue;
     }
     actuallyArchived.push(entry);
   }
+  for (const file of reliedOn) beforeWrite?.(file, "read");
 
   // Group archived entries by topic
   const byTopic = new Map<string, Array<{ date: string; bullet: string; citation?: string }>>();
