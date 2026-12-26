@@ -81,6 +81,15 @@ describe("teardown helpers", () => {
     }
   });
 
+  it("preserves matching personal rules before and after a managed block", () => {
+    const repo = path.join(tmpRoot, "repo");
+    const file = path.join(repo, ".git/info/exclude");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, "AGENTS.md\n# phren-managed\nCLAUDE.md\n# end phren-managed\nCLAUDE.md\n");
+    removeGitExcludes(repo, ["AGENTS.md", "CLAUDE.md"]);
+    expect(fs.readFileSync(file, "utf8")).toBe("AGENTS.md\nCLAUDE.md\n");
+  });
+
   it("removeGitExcludes strips the phren marker + entries but keeps user lines", () => {
     const repo = path.join(tmpRoot, "repo");
     const infoDir = path.join(repo, ".git", "info");
@@ -121,6 +130,22 @@ describe("teardown helpers", () => {
     expect(fs.readFileSync(userFile, "utf8")).toContain("my own instructions");
   });
 
+  it("unlinks agent skills from a registered team store", async () => {
+    const { addStoreToRegistry } = await import("../store-registry.js");
+    const { sweepAgentSkillSymlinks } = await import("./teardown.js");
+    const store = path.join(tmpRoot, "primary");
+    const team = path.join(tmpRoot, "team");
+    initTestPhrenRoot(store);
+    const target = path.join(team, "global/skills/sample");
+    fs.mkdirSync(target, { recursive: true });
+    addStoreToRegistry(store, { id: "12345678", name: "sample", role: "team", sync: "managed-git", path: team, projects: ["global"] });
+    const link = path.join(homeDir, ".claude/skills/sample");
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(target, link, "dir");
+    sweepAgentSkillSymlinks(store);
+    expect(fs.lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
+  });
+
   it("sweepProjectMirrors removes a flat skill's SKILL.md folder but keeps the user's own skills", () => {
     const phrenPath = path.join(tmpRoot, "phren");
     const repo = path.join(tmpRoot, "repo");
@@ -132,6 +157,10 @@ describe("teardown helpers", () => {
     const skills = path.join(repo, ".claude", "skills");
     fs.mkdirSync(path.join(skills, "deploy"), { recursive: true });
     fs.symlinkSync(src, path.join(skills, "deploy", "SKILL.md"));
+    const artifacts = ["skill-manifest.json", "skill-commands.json"].map(name => path.join(repo, ".claude", name));
+    for (const file of artifacts) fs.writeFileSync(file, JSON.stringify({
+      phrenStore: path.resolve(phrenPath), commands: [], problems: [], generatedAt: "2026-01-01", scope: "demo",
+    }));
     fs.mkdirSync(path.join(skills, "mine"), { recursive: true });
     fs.writeFileSync(path.join(skills, "mine", "SKILL.md"), "# mine\n");
     const origPhrenPath = process.env.PHREN_PATH;
@@ -143,6 +172,7 @@ describe("teardown helpers", () => {
       else process.env.PHREN_PATH = origPhrenPath;
     }
 
+    for (const file of artifacts) expect(fs.existsSync(file)).toBe(false);
     expect(fs.existsSync(path.join(skills, "deploy"))).toBe(false);
     expect(fs.readFileSync(path.join(skills, "mine", "SKILL.md"), "utf8")).toBe("# mine\n");
   });

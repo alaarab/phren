@@ -74,11 +74,13 @@ function isPhrenInvocation(tokens: string[]): boolean {
     && /^(?:@phren\/cli|phren)(?:@[\w.+-]+)?$/.test(spec);
 }
 
-export function isPhrenMcpServer(value: unknown): boolean {
+export function isPhrenMcpServer(value: unknown, expectedStore?: string): boolean {
   if (!isRecord(value) || typeof value.command !== "string" || !Array.isArray(value.args)) return false;
+  if (Object.keys(value).length !== 2) return false;
   if (!value.args.every(arg => typeof arg === "string")) return false;
+  if (value.command === "npx" && value.args.length === 2 && value.args[0] === "-y" && value.args[1] === "phren") return true;
   const store = value.args.at(-1);
-  return Boolean(store && /^(?:\/|[A-Za-z]:[\\/]|\\\\|~[\\/]|\$\{workspaceFolder\}\/\.phren$)/.test(store)
+  return Boolean(store && (!expectedStore || store === expectedStore) && /^(?:\/|[A-Za-z]:[\\/]|\\\\|~[\\/]|\$\{workspaceFolder\}\/\.phren$)/.test(store)
     && isPhrenInvocation([value.command, ...value.args.slice(0, -1)]));
 }
 

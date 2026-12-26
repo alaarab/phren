@@ -18,7 +18,7 @@ function normalizeSkillRemovalTarget(skillPath: string): string {
 }
 
 /** Every store root whose skills phren links, so a link into a team store counts as phren's own. */
-function managedSkillRoots(phrenPath: string): string[] {
+export function managedSkillRoots(phrenPath: string): string[] {
   return [phrenPath, ...getNonPrimaryStores(phrenPath).map((store) => store.path)];
 }
 

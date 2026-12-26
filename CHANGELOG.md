@@ -7,6 +7,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- Uninstall removes only what Phren wrote and names every file it leaves. Git settings, ignore rules, hooks and MCP entries of your own stay as they are.
+- Phren commits and pushes only in its own store, never in an application checkout that merely holds one.
 - **`phren uninstall`** removes a store only when it can prove the folder is one. A home folder, or any folder that merely contained a similar name, could be deleted whole.
 - **`phren init` keeps your files.** An existing starter file, launcher, linked file or hook that Phren did not write stays as it is. Before, a personal launcher or a hook mentioning "phren" could be replaced or removed.
 - **Codex settings** outside Phren's own table keep every byte, also with multi-line values.

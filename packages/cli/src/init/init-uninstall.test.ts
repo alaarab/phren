@@ -47,7 +47,7 @@ describe("uninstall: non-interactive sessions", () => {
       const managed = path.join(home, ".github", "copilot-instructions.md");
       const source = path.join(store, "global", "AGENTS.md");
       for (const file of [personal, managed, source]) fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(source, "managed");
+      fs.copyFileSync(path.join(__dirname, "../../starter/global/AGENTS.md"), source);
       fs.writeFileSync(path.join(home, "rules.md"), "personal");
       const skills = path.join(home, ".claude", "skills");
       fs.mkdirSync(skills);

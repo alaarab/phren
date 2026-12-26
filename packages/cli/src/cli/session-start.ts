@@ -6,6 +6,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
+import { managesStoreGit } from "../sync/store-git.js";
 import {
   buildHookContext,
   handleGuardSkip,
@@ -189,7 +190,7 @@ export async function handleHookSessionStart() {
     return;
   }
 
-  const gitRepo = !manifest || manifest.syncMode === "workspace-git"
+  const gitRepo = manifest?.syncMode === "workspace-git" || (!manifest && !managesStoreGit(phrenPath))
     ? { ok: true, fileOnly: true, initialized: false, detail: "Workspace manages Git. Saved files only." }
     : ensureLocalGitRepo(phrenPath);
   const remotes = gitRepo.ok && !gitRepo.fileOnly ? await runBestEffortGit(["remote"], phrenPath) : { ok: false, error: gitRepo.detail };
@@ -251,7 +252,7 @@ export async function handleHookSessionStart() {
     const otherStores = getNonPrimaryStores(phrenPath);
     let teamStoreAhead = false;
     for (const store of otherStores) {
-      if (!fs.existsSync(store.path) || !fs.existsSync(path.join(store.path, ".git"))) continue;
+      if (!managesStoreGit(store.path, store.role === "team")) continue;
       try {
         const storePull = await pullAtSessionStart(store.path, undefined, undefined, store.role === "team");
         if (store.role === "team" && canPushStore(store) && (storePull.counts?.ahead ?? 0) > 0) teamStoreAhead = true;

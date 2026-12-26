@@ -356,7 +356,9 @@ export async function handleHookStop() {
   if (manifest?.installMode === "project-local") {
     return localOnly("project-local mode writes files only", "project-local mode does not manage git sync");
   }
-  if (!manifest || manifest.syncMode === "workspace-git") return localOnly("Workspace manages Git. Saved files only.");
+  if (manifest?.syncMode === "workspace-git" || (!manifest && !managesStoreGit(phrenPath))) {
+    return localOnly("Workspace or unverified store. Saved files only.");
+  }
 
   // Under the manual preset lifecycle automations are off: never auto commit or
   // push the store, even if a stale Stop hook fires. Files on disk are the record.

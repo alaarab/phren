@@ -800,7 +800,10 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
     const { canPushStore, resolveAllStores } = await import("../store-registry.js");
     const { syncStore, storeSyncState } = await import("../sync/store-sync.js");
     for (const store of resolveAllStores(phrenPath).filter((entry) => entry.available !== false && fs.existsSync(path.join(entry.path, ".git")))) {
-      if (fix && !managesStoreGit(store.path)) continue;
+      if (fix && !managesStoreGit(store.path, store.role === "team")) {
+        checks.push({ name: `store-sync:${store.name}`, ok: true, detail: "Git sync skipped. Workspace or unverified store." });
+        continue;
+      }
       let synced = "";
       if (fix) {
         const outcome = await syncStore(store.path, { push: canPushStore(store), team: store.role === "team", source: "doctor" });

@@ -28,6 +28,7 @@ import {
   removeTomlMcpServer,
   isPhrenCommand,
   removeClaudeLifecycleHooks,
+  upsertCustomPrePromptSiblings,
   patchJsonFile,
 } from "./config.js";
 import type { HookMap } from "./config.js";
@@ -54,6 +55,7 @@ function runSyncCommand(command: string, args: string[]): SyncCommandResult {
     const result = spawnSync(command, args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
+      timeout: 30_000,
     });
     return {
       ok: result.status === 0,
@@ -215,7 +217,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
     const workspaceRoot = manifest.workspaceRoot || path.dirname(phrenPath);
     const workspaceMcp = path.join(workspaceRoot, ".vscode", "mcp.json");
     try {
-      if (removeMcpServerAtPath(workspaceMcp)) {
+      if (removeMcpServerAtPath(workspaceMcp, "${workspaceFolder}/.phren")) {
         log(`  Removed phren from VS Code workspace MCP config (${workspaceMcp})`);
       }
     } catch (err: unknown) {
@@ -263,7 +265,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
   const claudeJsonPath = homePath(".claude.json");
   if (fs.existsSync(claudeJsonPath)) {
     try {
-      if (removeMcpServerAtPath(claudeJsonPath)) {
+      if (removeMcpServerAtPath(claudeJsonPath, phrenPath ?? DEFAULT_PHREN_PATH)) {
         log(`  Removed phren MCP server from ~/.claude.json`);
       }
     } catch (e) {
@@ -278,13 +280,14 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
         const hooksMap = isRecord(data.hooks) ? data.hooks as HookMap : {};
         // Remove MCP server
         for (const servers of [data.mcpServers, data.servers]) {
-          if (servers && isPhrenMcpServer(servers.phren)) {
+          if (servers && isPhrenMcpServer(servers.phren, phrenPath ?? DEFAULT_PHREN_PATH)) {
             delete servers.phren;
             log("  Removed phren MCP server from Claude Code settings");
           }
         }
 
         removeClaudeLifecycleHooks(hooksMap);
+        if (phrenPath) upsertCustomPrePromptSiblings(hooksMap, phrenPath, false);
       });
     } catch (e) {
       log(`  Warning: could not update Claude Code settings (${e})`);
@@ -297,7 +300,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
   const vsCandidates = vscodeMcpCandidates().map((dir) => path.join(dir, "mcp.json"));
   for (const mcpFile of vsCandidates) {
     try {
-      if (removeMcpServerAtPath(mcpFile)) {
+      if (removeMcpServerAtPath(mcpFile, phrenPath ?? DEFAULT_PHREN_PATH)) {
         log(`  Removed phren from VS Code MCP config (${mcpFile})`);
       }
     } catch (err: unknown) { debugLog(`uninstall: cleanup failed for ${mcpFile}: ${errorMessage(err)}`); }
@@ -307,7 +310,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
   const cursorCandidates = cursorMcpCandidates();
   for (const mcpFile of cursorCandidates) {
     try {
-      if (removeMcpServerAtPath(mcpFile)) {
+      if (removeMcpServerAtPath(mcpFile, phrenPath ?? DEFAULT_PHREN_PATH)) {
         log(`  Removed phren from Cursor MCP config (${mcpFile})`);
       }
     } catch (err: unknown) { debugLog(`uninstall: cleanup failed for ${mcpFile}: ${errorMessage(err)}`); }
@@ -317,7 +320,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
   const copilotCandidates = copilotMcpCandidates();
   for (const mcpFile of copilotCandidates) {
     try {
-      if (removeMcpServerAtPath(mcpFile)) {
+      if (removeMcpServerAtPath(mcpFile, phrenPath ?? DEFAULT_PHREN_PATH)) {
         log(`  Removed phren from Copilot CLI MCP config (${mcpFile})`);
       }
     } catch (err: unknown) { debugLog(`uninstall: cleanup failed for ${mcpFile}: ${errorMessage(err)}`); }
@@ -334,7 +337,7 @@ export async function runUninstall(opts: { yes?: boolean } = {}) {
   const codexCandidates = codexJsonCandidates((process.env.PHREN_PATH) || DEFAULT_PHREN_PATH);
   for (const mcpFile of codexCandidates) {
     try {
-      if (removeMcpServerAtPath(mcpFile)) {
+      if (removeMcpServerAtPath(mcpFile, phrenPath ?? DEFAULT_PHREN_PATH)) {
         log(`  Removed phren from Codex MCP config (${mcpFile})`);
       }
     } catch (err: unknown) { debugLog(`uninstall: cleanup failed for ${mcpFile}: ${errorMessage(err)}`); }

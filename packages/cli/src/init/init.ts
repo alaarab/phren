@@ -1,4 +1,4 @@
-import { trackInitFiles } from "./store-ownership.js";
+import { readInitManifest, trackInitFiles } from "./store-ownership.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { migrateInstalledModules, } from "../modules/runtime.js";
 import { initializeModules } from "../modules/config.js";
@@ -112,6 +112,7 @@ import {
   applyTemplate,
   ensureProjectScaffold,
   ensureLocalGitRepo,
+  managesStoreGit,
   bootstrapFromExisting,
   updateMachinesYaml,
   detectProjectDir,
@@ -240,13 +241,13 @@ export interface InitOptions {
 
 function hasGitRemote(phrenPath: string): boolean {
   try {
-    return execFileSync("git", ["-C", phrenPath, "remote"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: nonInteractiveGitEnv() }).trim() !== "";
+    return execFileSync("git", ["-C", phrenPath, "remote"], { timeout: 10_000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: nonInteractiveGitEnv() }).trim() !== "";
   } catch { return false; }
 }
 
 /** Commit the new store and publish it as a private repo with gh. Returns whether it is now synced. */
 async function createGithubStore(phrenPath: string, username: string, repo: string): Promise<boolean> {
-  const git = (args: string[]) => execFileSync("git", ["-C", phrenPath, ...args], { stdio: ["ignore", "pipe", "pipe"], env: nonInteractiveGitEnv() });
+  const git = (args: string[]) => execFileSync("git", ["-C", phrenPath, ...args], { timeout: 30_000, stdio: ["ignore", "pipe", "pipe"], env: nonInteractiveGitEnv() });
   try {
     git(["add", "-A"]);
     try { git(["commit", "-q", "-m", "Initial phren setup"]); } catch { /* nothing new to commit */ }
@@ -310,6 +311,7 @@ export async function runInit(opts: InitOptions = {}) {
   const cliOwnershipExplicit = opts.projectOwnershipDefault !== undefined;
 
   if (!dryRun) {
+    readInitManifest(phrenPath);
     assertNoGlobalWiringConflict(phrenPath, Boolean(opts.force));
   }
 
@@ -405,7 +407,7 @@ export async function runInit(opts: InitOptions = {}) {
 
   // If the walkthrough provided a clone URL, clone it and treat as existing install
   if (opts._walkthroughCloneUrl) {
-    log(`\nCloning existing phren from ${opts._walkthroughCloneUrl}...`);
+    log("\nCloning existing phren...");
     try {
       execFileSync("git", ["clone", opts._walkthroughCloneUrl, phrenPath], {
         env: nonInteractiveGitEnv(),
@@ -415,8 +417,9 @@ export async function runInit(opts: InitOptions = {}) {
       log(`  Cloned to ${phrenPath}`);
       // Re-check: the cloned repo should now be treated as an existing install
       hasExistingInstall = true;
-    } catch (e: unknown) {
-      log(`  Clone failed: ${e instanceof Error ? e.message : String(e)}`);
+    } catch {
+      // Git errors can echo both the credential-bearing command and URL.
+      log("  Clone failed. Check the repository URL and access.");
       log("");
       log("  ┌──────────────────────────────────────────────────────────────────┐");
       log("  │  WARNING: Sync is NOT configured. Your phren data is local-only. │");
@@ -570,10 +573,7 @@ export async function runInit(opts: InitOptions = {}) {
     }
   }
 
-  const manifest = readRootManifest(phrenPath);
-  if (!manifest && fs.lstatSync(path.join(phrenPath, "phren.root.yaml"), { throwIfNoEntry: false })) {
-    throw new Error("Cannot verify phren.root.yaml. Left it unchanged.");
-  }
+  const manifest = readInitManifest(phrenPath);
   if (manifest?.installMode === "project-local") {
     throw new Error("Use phren init --mode project-local in this workspace.");
   }
@@ -586,7 +586,7 @@ export async function runInit(opts: InitOptions = {}) {
     log("Memory only. Enable what you need with phren modules enable <name>.");
   }
 
-  const localGitRepo = manifest?.syncMode === "workspace-git" || (!manifest && !emptyStore)
+  const localGitRepo = manifest?.syncMode === "workspace-git" || (!manifest && !emptyStore && !managesStoreGit(phrenPath))
     ? { ok: true, fileOnly: true, detail: "Existing content. Saving files only." }
     : ensureLocalGitRepo(phrenPath, emptyStore && !manifest);
   if (!manifest) {
@@ -613,7 +613,7 @@ export async function runInit(opts: InitOptions = {}) {
       // caps resolution see the intended value.
       setManagementPresetPreference(phrenPath, managementPreset);
       const repaired = repairPreexistingInstall(phrenPath, { caps: managementCaps, preset: managementPreset });
-      ensureStoreGitignore(phrenPath);
+      ensureStoreGitignore(phrenPath, { managedOnly: true });
       applyOnboardingPreferences(phrenPath, opts);
       log(`\nphren already exists at ${phrenPath}`);
       log(`Updating configuration...\n`);
@@ -752,7 +752,7 @@ export async function runInit(opts: InitOptions = {}) {
   if (fs.existsSync(STARTER_DIR)) {
     copyDir(STARTER_DIR, phrenPath);
     // The packaged starter has no .gitignore (npm drops them), so write it from code.
-    ensureStoreGitignore(phrenPath);
+    ensureStoreGitignore(phrenPath, { managedOnly: true });
     if (useTemplateProject) {
       const targetProject = walkthroughProject || firstProjectName;
       const projectDir = path.join(phrenPath, targetProject);
@@ -826,7 +826,7 @@ export async function runInit(opts: InitOptions = {}) {
   ensureGovernanceFiles(phrenPath);
   setManagementPresetPreference(phrenPath, managementPreset);
   const repaired = repairPreexistingInstall(phrenPath, { caps: managementCaps, preset: managementPreset });
-  ensureStoreGitignore(phrenPath);
+  ensureStoreGitignore(phrenPath, { managedOnly: true });
   applyOnboardingPreferences(phrenPath, opts);
   if (!hadMachines) log(`  Updated machines.yaml with machine "${effectiveMachine}"`);
   log(`  Management preset: ${managementPreset} — ${presetSummaryLines(managementPreset)}`);
@@ -907,7 +907,7 @@ export async function runInit(opts: InitOptions = {}) {
   log(`\n\x1b[95m◆\x1b[0m phren initialized`);
 
   const gh = opts._walkthroughGithub;
-  const canSync = localGitRepo.ok && !localGitRepo.fileOnly;
+  const canSync = localGitRepo.ok && !localGitRepo.fileOnly && managesStoreGit(phrenPath);
   let synced = canSync && hasGitRemote(phrenPath);
   if (canSync && !synced && gh?.create && gh.username) synced = await createGithubStore(phrenPath, gh.username, gh.repo);
   let paired = false;

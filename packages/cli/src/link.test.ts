@@ -259,7 +259,7 @@ describe("link", () => {
       expect(settings.mcpServers?.["phren__mcp-project__local"]?.args).toEqual(["server.js"]);
     });
 
-    it("replaces identical managed file content with a symlink", async () => {
+    it.each([true, false])("requires a generated marker before replacing identical instructions (marked=%s)", async (marked) => {
       setupProfile(["identical-project"]);
 
       const projectDir = path.join(tmpRoot, "projects", "identical-project");
@@ -268,15 +268,21 @@ describe("link", () => {
 
       const phrenProject = path.join(phrenPath, "identical-project");
       fs.mkdirSync(phrenProject, { recursive: true });
-      fs.writeFileSync(path.join(phrenProject, "AGENTS.md"), "# Same content");
+      const content = (marked ? "<!-- phren:generated-agents -->\n" : "") + "# Same content";
+      fs.writeFileSync(path.join(phrenProject, "AGENTS.md"), content);
 
       const destClaude = path.join(projectDir, "AGENTS.md");
-      fs.writeFileSync(destClaude, "# Same content");
+      fs.writeFileSync(destClaude, content);
 
       await runLink(phrenPath, { machine: "test-machine", profile: "test" });
 
-      expect(fs.lstatSync(destClaude).isSymbolicLink()).toBe(true);
-      expect(fs.readFileSync(destClaude, "utf8")).toBe("# Same content");
+      expect(fs.lstatSync(destClaude).isSymbolicLink()).toBe(marked);
+      expect(fs.readFileSync(destClaude, "utf8")).toBe(content);
+      if (!marked) {
+        const { sweepProjectMirrors } = await import("./init/teardown.js");
+        sweepProjectMirrors(phrenPath);
+        expect(fs.readFileSync(destClaude, "utf8")).toBe(content);
+      }
     });
 
     it("skips repo mirrors for detached projects", async () => {

@@ -1,3 +1,4 @@
+import { trackStoreWrites } from "../init/store-ownership.js";
 import * as fs from "fs";
 import * as path from "path";
 import { randomBytes } from "crypto";
@@ -171,6 +172,7 @@ export function addNote(phrenPath: string, project: string, text: string, option
   const file = noteFilePath(phrenPath, project, date);
   if (!file.ok) return forwardErr(file);
 
+  const record = trackStoreWrites(phrenPath, file.data);
   return withSafeLock(file.data, () => {
     const existing = parseDailyFile(file.data, project, date);
     let stableId = randomBytes(4).toString("hex");
@@ -186,6 +188,7 @@ export function addNote(phrenPath: string, project: string, text: string, option
       path: file.data,
     };
     atomicWriteText(file.data, renderDailyFile(project, date, [...existing, note]));
+    record();
     return phrenOk(note);
   });
 }

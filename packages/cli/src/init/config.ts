@@ -116,10 +116,10 @@ function upsertMcpServer(
   phrenPath: string
 ): McpConfigStatus {
   const knownRoots = ["mcpServers", "servers"] as const;
-  const hadMcp = knownRoots.some(key => isPhrenMcpServer(getObjectProp(data, key)?.phren));
+  const hadMcp = knownRoots.some(key => isPhrenMcpServer(getObjectProp(data, key)?.phren, phrenPath));
   if (mcpEnabled) {
     const root = data[preferredRoot];
-    if (root !== undefined && (!isRecord(root) || ("phren" in root && !isPhrenMcpServer(root.phren)))) {
+    if (root !== undefined && (!isRecord(root) || ("phren" in root && !isPhrenMcpServer(root.phren, phrenPath)))) {
       console.warn(`Kept personal ${preferredRoot}.phren configuration.`);
       return "already_configured";
     }
@@ -134,7 +134,7 @@ function upsertMcpServer(
 
   for (const key of knownRoots) {
     const root = getObjectProp(data, key);
-    if (root && isPhrenMcpServer(root.phren)) delete root.phren;
+    if (root && isPhrenMcpServer(root.phren, phrenPath)) delete root.phren;
   }
   return hadMcp ? "disabled" : "already_disabled";
 }
@@ -157,12 +157,13 @@ function configureMcpAtPath(
 // inside a multiline string or an array is data, even if it looks like a header.
 function phrenTomlSection(text: string): { start: number; end: number } | null {
   let start = -1;
+  let end = 0;
   let offset = 0;
   let depth = 0;
   let quote = "";
   for (const line of text.split("\n")) {
     if (!quote && depth === 0 && /^\s*\[/.test(line)) {
-      if (start >= 0) return { start, end: offset };
+      if (start >= 0) return { start, end };
       if (/^\s*\[\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*\.\s*(?:phren|"phren"|'phren')\s*\]\s*(?:#.*)?$/.test(line.trimEnd())) {
         start = offset;
       }
@@ -188,9 +189,10 @@ function phrenTomlSection(text: string): { start: number; end: number } | null {
       }
     }
     offset += line.length + 1;
+    if (start >= 0 && !/^\s*(?:#|$)/.test(line)) end = Math.min(offset, text.length);
   }
   if (depth || quote) throw new Error("Incomplete Codex TOML. Left unchanged.");
-  return start < 0 ? null : { start, end: text.length };
+  return start < 0 ? null : { start, end };
 }
 
 // The generated TOML uses JSON-compatible strings and a single-line array.
@@ -203,6 +205,8 @@ function generatedTomlServer(section: string): boolean {
     if (!field || field[1] in server) return false;
     try { server[field[1]] = JSON.parse(field[2]); } catch { return false; }
   }
+  if ("startup_timeout_sec" in server && server.startup_timeout_sec !== 30) return false;
+  delete server.startup_timeout_sec;
   return isPhrenMcpServer(server);
 }
 
@@ -240,7 +244,10 @@ function patchTomlMcpServer(
       return mcpEnabled ? "already_configured" : "already_disabled";
     }
     const replacement = mcpEnabled ? newSection + "\n" : "";
-    const next = content.slice(0, section.start) + replacement + content.slice(section.end);
+    const suffix = content.slice(section.end);
+    let prefix = content.slice(0, section.start);
+    if (!mcpEnabled && suffix.startsWith("\n") && prefix.endsWith("\n\n")) prefix = prefix.slice(0, -1);
+    const next = prefix + replacement + suffix;
     if (next !== content) atomicWriteText(filePath, next, { mode: stat ? stat.mode & 0o777 : undefined });
     return mcpEnabled ? "already_configured" : "disabled";
   }
@@ -262,13 +269,13 @@ export function removeTomlMcpServer(filePath: string): boolean {
   return patchTomlMcpServer(filePath, false, "") === "disabled";
 }
 
-export function removeMcpServerAtPath(filePath: string): boolean {
+export function removeMcpServerAtPath(filePath: string, phrenPath?: string): boolean {
   if (!fs.existsSync(filePath)) return false;
   let removed = false;
   patchJsonFile(filePath, (data) => {
     for (const key of ["mcpServers", "servers"] as const) {
       const root = data[key];
-      if (isRecord(root) && isPhrenMcpServer(root.phren)) {
+      if (isRecord(root) && isPhrenMcpServer(root.phren, phrenPath)) {
         delete root.phren;
         removed = true;
       }
@@ -317,8 +324,8 @@ export function removeClaudeLifecycleHooks(map: HookMap): void {
  *
  * Idempotent.
  */
-export function upsertCustomPrePromptSiblings(hooksMap: HookMap, phrenPath: string): { added: number; removed: number } {
-  const customHooks = readCustomHooks(phrenPath);
+export function upsertCustomPrePromptSiblings(hooksMap: HookMap, phrenPath: string, enabled = true): { added: number; removed: number } {
+  const customHooks = enabled ? readCustomHooks(phrenPath) : [];
   const desired: Array<{ command: string; timeoutSec: number }> = [];
   for (const h of customHooks) {
     if (h.event !== "pre-prompt") continue;
@@ -333,6 +340,9 @@ export function upsertCustomPrePromptSiblings(hooksMap: HookMap, phrenPath: stri
   const prefs = readInstallPreferences(phrenPath);
   const previouslyManaged = new Set(Array.isArray(prefs.managedPrePromptSiblingCommands) ? prefs.managedPrePromptSiblingCommands : []);
 
+  const oldManaged = [...previouslyManaged].sort();
+  if (!enabled && !previouslyManaged.size) return { added: 0, removed: 0 };
+  const managed = new Set<string>();
   if (!Array.isArray(hooksMap.UserPromptSubmit)) hooksMap.UserPromptSubmit = [];
   const eventHooks = hooksMap.UserPromptSubmit as HookEntry[];
 
@@ -343,8 +353,11 @@ export function upsertCustomPrePromptSiblings(hooksMap: HookMap, phrenPath: stri
     const inner = entry?.hooks;
     if (!Array.isArray(inner) || inner.length !== 1) continue;
     const cmd = typeof inner[0]?.command === "string" ? inner[0].command : "";
-    if (!cmd) continue;
-    if (previouslyManaged.has(cmd) && !desiredCommands.has(cmd)) {
+    if (!previouslyManaged.has(cmd) || entry.matcher !== "" || inner[0].type !== "command" ||
+        typeof inner[0].timeout !== "number" || Object.keys(entry).length !== 2 || Object.keys(inner[0]).length !== 3) continue;
+    previouslyManaged.delete(cmd);
+    if (desiredCommands.has(cmd)) managed.add(cmd);
+    else {
       eventHooks.splice(i, 1);
       removed++;
     }
@@ -368,12 +381,12 @@ export function upsertCustomPrePromptSiblings(hooksMap: HookMap, phrenPath: stri
       matcher: "",
       hooks: [{ type: "command", command: d.command, timeout: d.timeoutSec }],
     });
+    presentCommands.add(d.command);
+    managed.add(d.command);
     added++;
   }
 
-  // Update bookkeeping: managed = current desired set
-  const newManaged = Array.from(desiredCommands).sort();
-  const oldManaged = Array.from(previouslyManaged).sort();
+  const newManaged = Array.from(managed).sort();
   if (newManaged.length !== oldManaged.length || newManaged.some((c, i) => c !== oldManaged[i])) {
     updateInstallPreferences(phrenPath, () => ({ managedPrePromptSiblingCommands: newManaged }));
   }
@@ -456,6 +469,7 @@ export function configureClaude(phrenPath: string, opts: { mcpEnabled?: boolean;
       }
     } else {
       removeClaudeLifecycleHooks(hooksMap);
+      upsertCustomPrePromptSiblings(hooksMap, phrenPath, false);
     }
   });
   return status;

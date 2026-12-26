@@ -79,6 +79,21 @@ describe("configureMcpTargets", () => {
     tmp.cleanup();
   });
 
+  it("recognizes the original storeless npx registration exactly", async () => {
+    const { isPhrenMcpServer } = await import("./managed-config.js");
+    expect(isPhrenMcpServer({ command: "npx", args: ["-y", "phren"] })).toBe(true);
+    expect(isPhrenMcpServer({ command: "npx", args: ["-y", "phren-other"] })).toBe(false);
+  });
+
+  it("keeps a dangling instruction destination during migration", async () => {
+    const { migrateLegacyAgentInstructions } = await import("../agent-instructions.js");
+    const dest = path.join(phrenPath, "AGENTS.md");
+    fs.writeFileSync(path.join(phrenPath, "CLAUDE.md"), "# Legacy");
+    fs.symlinkSync("offline", dest);
+    expect(migrateLegacyAgentInstructions(phrenPath)).toBe(false);
+    expect(fs.readlinkSync(dest)).toBe("offline");
+  });
+
   it("migrates legacy instructions before starter reconciliation and preserves personal instruction links", async () => {
     const { repairPreexistingInstall } = await import("./setup.js");
     initTestPhrenRoot(phrenPath);
@@ -153,6 +168,22 @@ describe("configureMcpTargets", () => {
     expect(JSON.parse(readText(codex)).hooks.Stop).toEqual([{ command: "personal" }]);
   });
 
+  it("keeps custom and other-store Phren registrations through setup and uninstall", async () => {
+    initTestPhrenRoot(phrenPath);
+    vi.stubEnv("PHREN_SKIP_GLOBAL_NPM_UNINSTALL", "1");
+    vi.stubEnv("PATH", "");
+    const custom = { ...phrenServer(phrenPath), env: { SAMPLE: "yes" } };
+    const other = phrenServer(path.join(tmp.path, "other"));
+    const config = { mcpServers: { phren: custom }, servers: { phren: other } };
+    writeJson(claudeSettings, config);
+    for (const mcpEnabled of [true, false]) {
+      configureClaude(phrenPath, { mcpEnabled, hooksEnabled: false });
+      expect(JSON.parse(readText(claudeSettings))).toMatchObject(config);
+    }
+    await runUninstall({ yes: true });
+    expect(JSON.parse(readText(claudeSettings))).toMatchObject(config);
+  });
+
   it("keeps personal servers named phren through enable, disable and removal", async () => {
     initTestPhrenRoot(phrenPath);
     vi.stubEnv("PHREN_SKIP_GLOBAL_NPM_UNINSTALL", "1");
@@ -189,6 +220,27 @@ describe("configureMcpTargets", () => {
     expect(fs.statSync(target).mode).toBe(mode);
   });
 
+  it("tracks only inserted custom siblings and clears them on disable and uninstall", async () => {
+    const { writeInstallPreferences, readInstallPreferences } = await import("./preferences.js");
+    initTestPhrenRoot(phrenPath);
+    vi.stubEnv("PHREN_SKIP_GLOBAL_NPM_UNINSTALL", "1");
+    vi.stubEnv("PATH", "");
+    const personal = { matcher: "", hooks: [{ type: "command", command: "personal", timeout: 15 }] };
+    writeJson(claudeSettings, { hooks: { UserPromptSubmit: [personal] } });
+    writeInstallPreferences(phrenPath, { customHooks: [
+      { event: "pre-prompt", command: "personal" }, { event: "pre-prompt", command: "inserted" },
+    ] });
+    for (const action of ["disable", "uninstall"]) {
+      configureClaude(phrenPath, { hooksEnabled: true });
+      configureClaude(phrenPath, { hooksEnabled: true });
+      expect(readInstallPreferences(phrenPath).managedPrePromptSiblingCommands).toEqual(["inserted"]);
+      expect(readText(claudeSettings)).toContain("inserted");
+      if (action === "disable") configureClaude(phrenPath, { hooksEnabled: false });
+      else await runUninstall({ yes: true });
+      expect(JSON.parse(readText(claudeSettings)).hooks.UserPromptSubmit).toEqual([personal]);
+    }
+  });
+
   it("keeps Claude matchers and personal commands through enable, disable and uninstall", async () => {
     initTestPhrenRoot(phrenPath);
     vi.stubEnv("PHREN_SKIP_GLOBAL_NPM_UNINSTALL", "1");
@@ -221,12 +273,13 @@ describe("configureMcpTargets", () => {
     vi.stubEnv("PATH", "");
     fs.mkdirSync(codexDir, { recursive: true });
     const before = 'notes = """\n[mcp_servers.phren]\n\n\nexample\n"""\n';
-    const after = "  [mcp_servers.other] # keep\ncommand = 'other'\nargs = [\n ['a'],\n ['b'],\n]\n";
+    const after = "\n# Another server\n  [mcp_servers.other] # keep\ncommand = 'other'\nargs = [\n ['a'],\n ['b'],\n]\n";
     const section = '[mcp_servers.phren] # managed\ncommand = "npx"\nargs = ["-y", "phren@0.1.11", "/old"]\n';
     fs.writeFileSync(codexToml, before + section + after);
     for (const action of ["disable", "uninstall"]) {
       configureCodexMcp(phrenPath, { mcpEnabled: true });
       const enabled = parse(readText(codexToml));
+      expect(readText(codexToml)).toContain(after);
       expect(enabled.mcp_servers.other).toEqual(parse(after).mcp_servers.other);
       expect(enabled.mcp_servers.phren.command).toBe("node");
       if (action === "disable") configureCodexMcp(phrenPath, { mcpEnabled: false });
@@ -389,7 +442,7 @@ describe("configureMcpTargets", () => {
   });
 
   it("removes phren from every JSON config on disable while keeping other servers", () => {
-    const oldPhren = { command: "npx", args: ["-y", "phren", "/old/path"] };
+    const oldPhren = { command: "npx", args: ["-y", "phren", phrenPath] };
     writeJson(claudeSettings, {
       mcpServers: { phren: oldPhren, other: { command: "uvx", args: ["other"] } },
     });

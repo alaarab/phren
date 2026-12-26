@@ -10,7 +10,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { findPhrenPath, homeDir, homePath, getProjectDirs } from "../phren-paths.js";
 import { phrenRootFromGlobalClaudeLink } from "./guard-globals.js";
-import { removeManagedSkillLink, removeSkillArtifacts } from "../skill/files.js";
+import { managedSkillRoots, removeManagedSkillLink, removeSkillArtifacts } from "../skill/files.js";
 import { isPhrenWrapper } from "../hooks.js";
 import { debugLog } from "../shared.js";
 import { errorMessage } from "../utils.js";
@@ -123,13 +123,14 @@ export function removePhrenWrappers(): string[] {
 
 /** Remove skill symlinks in agent skill dirs that resolve into the phren store, plus manifests. */
 export function sweepAgentSkillSymlinks(phrenPath: string): void {
+  const roots = managedSkillRoots(phrenPath);
   for (const dir of agentSkillDirs()) {
     try {
       removeSkillArtifacts(phrenPath, dir);
       if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
       for (const name of fs.readdirSync(dir)) {
         // isManagedSymlink resolves the raw link even if its target is offline.
-        removeManagedSkillLink(path.join(dir, name), [phrenPath]);
+        removeManagedSkillLink(path.join(dir, name), roots);
       }
     } catch (err) {
       debugLog(`Skill cleanup failed for ${dir}: ${errorMessage(err)}`);
@@ -140,22 +141,33 @@ export function sweepAgentSkillSymlinks(phrenPath: string): void {
 /** Remove the given exclude entries (and the phren-managed marker) from a repo's .git/info/exclude. */
 export function removeGitExcludes(projectDir: string, entries: string[]): void {
   const excludePath = path.join(projectDir, ".git", "info", "exclude");
-  if (!fs.existsSync(excludePath)) return;
+  if (!fs.lstatSync(excludePath, { throwIfNoEntry: false })?.isFile()) return;
   try {
     const removeSet = new Set(entries);
     const lines = fs.readFileSync(excludePath, "utf8").split("\n");
-    const kept = lines.filter((line) => {
-      const trimmed = line.trim();
-      if (trimmed === "# phren-managed") return false;
-      return !removeSet.has(trimmed);
-    });
-    // Collapse any trailing blank lines we may have introduced.
-    while (kept.length > 1 && kept[kept.length - 1].trim() === "" && kept[kept.length - 2].trim() === "") {
-      kept.pop();
+    const kept: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i] !== "# phren-managed") {
+        kept.push(lines[i]);
+        continue;
+      }
+      // Respect both boundaries when present. Older blocks end at the
+      // first line that is not one of the removed mirrors.
+      const start = i;
+      const end = lines.indexOf("# end phren-managed", start + 1);
+      const nextBlock = lines.indexOf("# phren-managed", start + 1);
+      if (end >= 0 && (nextBlock < 0 || nextBlock > end)) {
+        const remaining = lines.slice(start + 1, end).filter(line => !removeSet.has(line));
+        if (remaining.length) kept.push(lines[start], ...remaining, lines[end]);
+        i = end;
+      } else {
+        for (let j = start + 1; j < lines.length && removeSet.has(lines[j]); j++) i = j;
+        if (i === start) kept.push(lines[start]);
+      }
     }
     const next = kept.join("\n");
     if (next !== lines.join("\n")) {
-      fs.writeFileSync(excludePath, next.endsWith("\n") || next === "" ? next : next + "\n");
+      fs.writeFileSync(excludePath, next);
       log(`  Cleaned phren entries from ${excludePath}`);
     }
   } catch (err: unknown) {
@@ -170,6 +182,7 @@ export function removeGitExcludes(projectDir: string, entries: string[]): void {
  * Only removes symlinks that resolve back into the phren store.
  */
 export function sweepProjectMirrors(phrenPath: string): void {
+  const roots = managedSkillRoots(phrenPath);
   const resolvedPhren = path.resolve(phrenPath);
   // realpathSync resolves symlinks in the store's own path too (macOS /var ->
   // /private/var), so compare a link's real target with the store's real path.
@@ -238,18 +251,13 @@ export function sweepProjectMirrors(phrenPath: string): void {
     } catch { /* repo unreadable — skip */ }
     // Project skill symlinks under .claude/skills.
     const skillsDir = path.join(repo, ".claude", "skills");
-    if (fs.existsSync(skillsDir)) {
-      try {
-        for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
-          const rel = path.join(".claude", "skills", entry.name);
-          if (entry.isSymbolicLink()) removeMirror(rel);
-          // A flat skill is linked as <name>/SKILL.md inside a folder phren made.
-          else if (entry.isDirectory() && fs.readdirSync(path.join(repo, rel)).join() === "SKILL.md") {
-            removeMirror(path.join(rel, "SKILL.md"));
-            if (fs.readdirSync(path.join(repo, rel)).length === 0) fs.rmdirSync(path.join(repo, rel));
-          }
+    if (fs.lstatSync(path.dirname(skillsDir), { throwIfNoEntry: false })?.isDirectory()) {
+      removeSkillArtifacts(phrenPath, skillsDir);
+      if (fs.lstatSync(skillsDir, { throwIfNoEntry: false })?.isDirectory()) {
+        for (const name of fs.readdirSync(skillsDir)) {
+          removeManagedSkillLink(path.join(skillsDir, name), roots);
         }
-      } catch { /* skills dir unreadable — skip */ }
+      }
     }
 
     if (removedEntries.length > 0) removeGitExcludes(repo, removedEntries);
