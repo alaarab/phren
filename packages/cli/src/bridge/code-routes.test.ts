@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../test-helpers.js";
+import { tryFileLock } from "../governance/locks.js";
 import { indexProject } from "../../../code/src/indexer.js";
 import { codeDatabasePath } from "../../../code/src/store.js";
 import { search } from "../../../code/src/query.js";
@@ -160,6 +161,39 @@ describe("code module gate", () => {
 });
 
 describe("turning code intelligence off", () => {
+  it("waits for a separate index writer to publish and release its lock before removal", async () => {
+    const file = codeDatabasePath(store, "fixture");
+    const release = tryFileLock(file)!;
+    vi.useFakeTimers();
+    try {
+      const removal = CodeReindexer.disable(store, "fixture", file);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(fs.existsSync(file)).toBe(true);
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      fs.writeFileSync(file, "published");
+      release();
+      await vi.advanceTimersByTimeAsync(1000);
+      await removal;
+      expect(fs.existsSync(file)).toBe(false);
+      expect(fs.existsSync(file + ".lock")).toBe(false);
+    } finally { release(); }
+  });
+
+  it("returns a retryable error after 30 seconds without removing a busy index", async () => {
+    const file = codeDatabasePath(store, "fixture");
+    const release = tryFileLock(file)!;
+    vi.useFakeTimers();
+    try {
+      const removal = expect(CodeReindexer.disable(store, "fixture", file)).rejects.toMatchObject({
+        status: 503, message: "Indexing is still stopping. Try again.",
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await removal;
+      expect(fs.existsSync(file)).toBe(true);
+      expect(tryFileLock(file)).toBeNull();
+    } finally { release(); }
+  });
+
   it("cancels a debounced refresh before it can recreate the database", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const index = vi.fn(indexProject);
@@ -398,6 +432,22 @@ describe("what changed", () => {
   function diff(): string {
     return execFileSync("git", ["diff", "-U0"], { cwd: repo, encoding: "utf8" });
   }
+
+  it("passes literal filenames to both change-count commands even when they resemble Git pathspecs", async () => {
+    const magic = ":(temp)example.ts";
+    const file = process.platform === "win32" ? "example[1].ts" : magic;
+    fs.writeFileSync(path.join(repo, file), "export function example() {}\n");
+    await indexProject(store, "fixture", { repoRoot: repo });
+    edit("typescript/app.ts", "return a + b;", "return a + b + 1;");
+    const run = vi.spyOn(projects, "git");
+    const result = await routes.changeCounts("fixture", JSON.stringify([file, "typescript/app.ts", magic]));
+    expect(result.entries[0].functions.added).toBe(1);
+    expect(result.entries[1].functions.changed).toBe(1);
+    for (const command of ["diff", "ls-files"]) {
+      const args = run.mock.calls.find(([, verb]) => verb === command)!;
+      expect(args.slice(args.indexOf("--") + 1)).toEqual(result.entries.map(entry => ":(literal)" + entry.path));
+    }
+  });
 
   it("counts new declarations from the index without reading an oversized untracked log", async () => {
     const log = path.join(fs.realpathSync(repo), "typescript/generated.log");

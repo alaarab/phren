@@ -7,17 +7,18 @@ import Cocoa
 
 func fail(_ code: Int32, _ message: String) -> Never { FileHandle.standardError.write((message + "\n").data(using: .utf8)!); exit(code) }
 
-let args = CommandLine.arguments
-guard args.count >= 3 else { fail(2, "usage: simtap <device-name> tap <fx> <fy> | drag <fx1> <fy1> <fx2> <fy2> <ms> | key <keycode> [cmd] [shift] | type <text> | raise | prompt") }
-let name = args[1], command = args[2]
+var args = CommandLine.arguments
 
 // "prompt" asks macOS for the grant: it adds this helper to Privacy & Security
 // → Accessibility (switched off) and shows the system's own dialog, so the
 // person switches it on instead of hunting for a hidden folder behind +.
-if command == "prompt" {
+if args.count == 3 && args[2] == "prompt" {
     let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
     exit(AXIsProcessTrustedWithOptions(options) ? 0 : 3)
 }
+guard args.count >= 4 else { fail(2, "usage: simtap <device-name> <runtime> tap <fx> <fy> | drag <fx1> <fy1> <fx2> <fy2> <ms> | key <keycode> [cmd] [shift] | type <text> | raise") }
+let runtime = args.remove(at: 2)
+let name = args[1], command = args[2]
 guard AXIsProcessTrusted() else { fail(3, "accessibility") }
 guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.iphonesimulator").first else { fail(4, "Simulator is not running") }
 let element = AXUIElementCreateApplication(app.processIdentifier)
@@ -30,7 +31,7 @@ for window in windows {
     AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &titleRef)
     guard let title = titleRef as? String else { continue }
     if title == name { exact.append(window) }
-    else if [" – ", " — ", " - "].contains(where: { title.hasPrefix(name + $0) }) { qualified.append(window) }
+    else if [" – ", " — ", " - "].contains(where: { title == name + $0 + runtime }) { qualified.append(window) }
 }
 let matches = exact.isEmpty ? qualified : exact
 guard let window = matches.first else { fail(5, "no window") }
@@ -53,7 +54,10 @@ func raise() {
 // Where a drag's button is held down, so focus lost mid-drag still releases it.
 var held: CGPoint?
 func post(_ event: CGEvent?, pause: useconds_t = 40_000) {
-    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+    var ref: CFTypeRef?
+    guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &ref) == .success,
+          let focused = ref, CFEqual(focused, window),
+          NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
         // The release goes to the Simulator alone, like every event here, so its touch isn't left pressed.
         if let point = held { CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)?.postToPid(app.processIdentifier) }
         fail(6, "focus lost")

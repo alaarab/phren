@@ -5,6 +5,7 @@ import { resolveAllStores } from "../store-registry.js";
 import { git, gitHead } from "./projects.js";
 import { z } from "zod";
 import { getProjectDirs } from "../shared.js";
+import { tryFileLock } from "../governance/locks.js";
 import type { ChangedDeclaration, IndexResult, CodeStatus, OutlineEntry, ReferenceResult, SymbolDefinition, SymbolHit, UsageEntry } from "@phren/code";
 import { CODE_PACKAGE_HINT, codePackageHint, loadCodePackage } from "../modules/code-package.js";
 const indexProject: typeof import("@phren/code").indexProject = async (store, ...args) => (await requireCodePackage(store)).indexProject(store, ...args);
@@ -208,16 +209,17 @@ export class CodeRoutes {
     try { raw = JSON.parse(pathsValue ?? "[]"); }
     catch { throw new BridgeError(400, "Choose valid paths."); }
     const paths = [...new Set(z.array(relativePathSchema).min(1).max(200).parse(raw))];
+    const pathspecs = paths.map(file => `:(literal)${file}`);
     const root = await this.checkout(project);
     const code = await requireCodePackage(this.store);
     const added = new Map<string, Set<number>>();
     const head = await gitHead(root);
     if (head) {
-      const patch = await git(root, "diff", head, "-U0", "--no-color", "--no-ext-diff", "--", ...paths);
+      const patch = await git(root, "diff", head, "-U0", "--no-color", "--no-ext-diff", "--", ...pathspecs);
       for (const [file, lines] of code.addedLinesByFile(patch)) added.set(file, new Set(lines));
     }
     // Before the first commit even staged files are entirely new.
-    const fresh = (await git(root, "ls-files", "-z", "--others", "--exclude-standard", ...(head ? [] : ["--cached"]), "--", ...paths))
+    const fresh = (await git(root, "ls-files", "-z", "--others", "--exclude-standard", ...(head ? [] : ["--cached"]), "--", ...pathspecs))
       .split("\0").filter(Boolean);
     const items: Pick<ChangedDeclaration, "file" | "name" | "parent" | "family" | "isNew">[] =
       added.size || !fresh.length ? await this.changedIn(project, added) : [];
@@ -382,6 +384,8 @@ export class CodeReindexer {
   }
 
   private static async stopAndRemove(store: string, project: string, file: string): Promise<void> {
+    const deadline = Date.now() + 30_000;
+    const busy = () => new BridgeError(503, "Indexing is still stopping. Try again.");
     const writers: Promise<IndexResult>[] = [];
     for (const watcher of this.watchers) {
       if (watcher.store !== store) continue;
@@ -398,11 +402,22 @@ export class CodeReindexer {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([Promise.allSettled(writers), new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new BridgeError(503, "Indexing is still stopping. Try again.")), 30_000);
+          timer = setTimeout(() => reject(busy()), deadline - Date.now());
         })]);
       } finally { clearTimeout(timer); }
     }
-    await Promise.all([file, `${file}-journal`, `${file}-wal`, `${file}-shm`].map(path => rm(path, { force: true })));
+    // Manual reindexes and CLI writers hold this same lock through persistence.
+    for (let attempt = 0; attempt < 300 && Date.now() < deadline; attempt++) {
+      const release = tryFileLock(file);
+      if (release) {
+        try {
+          for (const suffix of ["", "-journal", "-wal", "-shm"]) await rm(file + suffix, { force: true });
+        } finally { release(); }
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, Math.min(100, deadline - Date.now())));
+    }
+    throw busy();
   }
 
   /** One recorded change event; schedules an incremental re-index of the project it belongs to. */

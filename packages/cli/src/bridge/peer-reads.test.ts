@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { peerRead, refreshPeerReads, warmPeerReach } from "./peer-reads.js";
-import { PEER_RETRY_FIRST_MS } from "./peer-reach.js";
+import { knownOffline, peerTimedOut, PEER_RETRY_FIRST_MS } from "./peer-reach.js";
+import { BridgeError } from "./protocol.js";
+import * as client from "./client.js";
 import { peerRequest, type HookPeer } from "./peers.js";
 import * as peers from "./peers.js";
 
@@ -71,6 +73,33 @@ it("refresh starts another login and keeps its result when the earlier login fin
     expect(await read()).toEqual({ load: 2 });
     expect(login).toHaveBeenCalledTimes(2);
   } finally { finish({ load: 1 }); login.mockRestore(); }
+});
+
+it("drops a timeout probe started before refresh and still records the next probe", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const offline = () => new BridgeError(503, "Offline", { code: "peer-offline" });
+  peerTimedOut(peer, offline);
+  refreshPeerReads();
+  await vi.waitFor(() => expect(vi.getTimerCount()).toBe(0), { timeout: 3000 });
+  expect(await knownOffline(peer)).toBeUndefined();
+  peerTimedOut(peer, offline);
+  await vi.waitFor(() => expect(vi.getTimerCount()).toBe(0), { timeout: 3000 });
+  expect(await knownOffline(peer)).toMatchObject({ details: { code: "peer-offline" } });
+});
+
+skipOnWindows("a late offline login cannot undo a successful refresh on another report", async () => {
+  await mode("ok");
+  let fail: ((error: BridgeError) => void) | undefined;
+  const request = vi.spyOn(client, "hookRequest").mockImplementationOnce(() => new Promise<never>((_, reject) => { fail = reject; }));
+  const first = failure(peerRead(peer, "/v1/resources"));
+  try {
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1), { timeout: 4000 });
+    refreshPeerReads();
+    expect(await peerRead(peer, "/v1/resources")).toMatchObject({ ok: true });
+    fail!(new BridgeError(503, "Offline", { code: "peer-offline" }));
+    expect(await first).toEqual({ status: 503, code: "peer-offline" });
+    expect(await peerRead(peer, "/v1/health")).toMatchObject({ ok: true });
+  } finally { fail?.(new BridgeError(503, "Offline")); request.mockRestore(); }
 });
 
 skipOnWindows("answers for a peer that is off from memory, checks again after a doubling wait, and dials once it is back", async () => {

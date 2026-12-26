@@ -45,13 +45,25 @@ describe.skipIf(process.platform === "win32")("simulator input hardening", () =>
       { udid, name: "iPhone 17", state: "Booted" },
     ] } }) });
     await simulatorAct(udid, { action: "type", text: "hello" });
-    expect(calls.at(-1)?.args).toEqual(["iPhone 17", "type", "hello"]);
+    expect(calls.at(-1)?.args).toEqual(["iPhone 17", "iOS 26.1", "type", "hello"]);
     // The fake compiler captures the helper that actually selects the AX window.
     const source = compiled[0].source;
     expect(source).toContain('title == name');
-    expect(source).toContain('[" – ", " — ", " - "].contains(where: { title.hasPrefix(name + $0) })');
+    expect(source).toContain('[" – ", " — ", " - "].contains(where: { title == name + $0 + runtime })');
     expect(source).toContain("exact.isEmpty ? qualified : exact");
     expect(source).toContain('guard matches.count == 1 else { fail(5, "ambiguous window") }');
+  });
+  it("requires the selected runtime after a dash so Lab cannot target Lab - QA", async () => {
+    mocks.execute.mockResolvedValueOnce({ stdout: JSON.stringify({ devices: {
+      "com.apple.CoreSimulator.SimRuntime.iOS-18-2": [
+        { udid: "BBBBBBBB-2222-4222-8222-222222222222", name: "Lab - QA", state: "Booted" },
+      ],
+      "com.apple.CoreSimulator.SimRuntime.iOS-26-1-2": [{ udid, name: "Lab", state: "Booted" }],
+    } }) });
+    await simulatorAct(udid, { action: "home" });
+    expect(calls.at(-1)?.args).toEqual(["Lab", "iOS 26.1.2", "key", "4", "cmd", "shift"]);
+    expect(compiled[0].source).toContain("let runtime = args.remove(at: 2)");
+    expect(compiled[0].source).not.toContain("title.hasPrefix");
   });
   it("refuses input when two runtimes have booted the same device name", async () => {
     mocks.execute.mockResolvedValueOnce({ stdout: JSON.stringify({ devices: {
@@ -73,7 +85,7 @@ describe.skipIf(process.platform === "win32")("simulator input hardening", () =>
     const compile = calls.filter(c => c.file === "/usr/bin/swiftc");
     expect(compile).toHaveLength(1); expect(compile[0].args[2]).toMatch(/simtap\.[a-f0-9-]{36}$/);
     expect(calls.filter(c => c.file === binary).map(c => c.args)).toEqual([
-      ["iPhone", "type", "a".repeat(500)], ["iPhone", "type", "one\ntwo", "submit"],
+      ["iPhone", "iOS 26.1", "type", "a".repeat(500)], ["iPhone", "iOS 26.1", "type", "one\ntwo", "submit"],
     ]);
     expect(calls.every(c => path.isAbsolute(c.file))).toBe(true);
   });
@@ -120,6 +132,7 @@ describe.skipIf(process.platform === "win32")("simulator input hardening", () =>
     });
     const results = await Promise.allSettled([simulatorAct(udid, { action: "type", text: "first" }), simulatorAct(udid, { action: "type", text: "second" })]);
     expect(results[0]).toMatchObject({ status: "rejected", reason: { status: 409, message: expect.stringContaining("focus lost") } });
+    expect(results[0]).toMatchObject({ reason: { message: "Simulator input stopped (focus lost)." } });
     expect(results[1]).toMatchObject({ status: "fulfilled", value: { ok: true } });
     expect(peak).toBe(1); expect(calls.filter(c => c.file === "/usr/bin/swiftc")).toHaveLength(1);
   });
@@ -162,7 +175,7 @@ describe.skipIf(process.platform === "win32")("simulator input hardening", () =>
     await simulatorAct(udid, { action: "drag", x1: 0.1, y1: 0.5, x2: 0.9, y2: 0.5, durationMs: 1_000 });
     const binary = path.join(root, "native/simtap");
     expect(calls.filter(c => c.file === binary).map(c => c.args)).toEqual([
-      ["iPhone", "drag", "0.5", "0.8", "0.5", "0.2", String(DRAG_DEFAULT_MS)], ["iPhone", "drag", "0.1", "0.5", "0.9", "0.5", "1000"],
+      ["iPhone", "iOS 26.1", "drag", "0.5", "0.8", "0.5", "0.2", String(DRAG_DEFAULT_MS)], ["iPhone", "iOS 26.1", "drag", "0.1", "0.5", "0.9", "0.5", "1000"],
     ]);
     // The helper presses, moves in interpolated steps through its one checked post, and releases.
     const source = await readFile(new URL("./native/simtap.swift", import.meta.url), "utf8");
@@ -175,6 +188,7 @@ describe.skipIf(process.platform === "win32")("simulator input hardening", () =>
     // Every event goes to the Simulator's PID after the foreground check; the one other post is a held drag's
     // release when that check fails, to the same PID, just before the helper exits.
     expect(source.match(/\.postToPid\(/g)).toHaveLength(2);
+    expect(source).toMatch(/func post\([^\n]+\{\s*var ref: CFTypeRef\?\s*guard AXUIElementCopyAttributeValue\(element, kAXFocusedWindowAttribute as CFString, &ref\) == \.success,\s*let focused = ref, CFEqual\(focused, window\),\s*NSWorkspace\.shared\.frontmostApplication/);
     expect(source).toMatch(/frontmostApplication\?\.processIdentifier == app\.processIdentifier else \{\s*\/\/[^\n]*\n\s*if let point = held \{ CGEvent\(mouseEventSource: nil, mouseType: \.leftMouseUp, mouseCursorPosition: point, mouseButton: \.left\)\?\.postToPid\(app\.processIdentifier\) \}\s*fail\(6, "focus lost"\)\s*\}\s*event\?\.postToPid\(app\.processIdentifier\)/);
     expect(source).toContain("args[3].utf16.count <= 500");
     expect(source).toContain("scalar.value == 10 && submit");

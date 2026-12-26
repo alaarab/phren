@@ -31,7 +31,7 @@ async function listDevices(filter?: "booted" | "available"): Promise<SimctlDevic
 }
 
 /** com.apple.CoreSimulator.SimRuntime.iOS-26-1 → iOS 26.1 */
-const runtimeName = (runtimeID: string) => runtimeID.replace(/^.*SimRuntime\./, "").replace(/-(\d+)-(\d+)$/, " $1.$2").replace(/-/g, " ");
+const runtimeName = (runtimeID: string) => runtimeID.replace(/^.*SimRuntime\./, "").replace(/(\d)-(?=\d)/g, "$1.").replace(/-/g, " ");
 
 /** The iOS simulators booted on this Mac, from `simctl`; none elsewhere. */
 export async function bootedSimulators(): Promise<Json[]> {
@@ -120,14 +120,15 @@ export const DRAG_DEFAULT_MS = 300, DRAG_MIN_MS = 50, DRAG_MAX_MS = 5_000;
  * for simulator-stream.ts). */
 let inputQueue: Promise<void> = Promise.resolve();
 function simtap(udid: string, ...args: string[]): Promise<void> {
-  const task = inputQueue.catch(() => {}).then(async () => executeSimtap(await deviceName(udid), ...args));
+  const task = inputQueue.catch(() => {}).then(() => executeSimtap(udid, ...args));
   inputQueue = task;
   return task;
 }
 
-async function executeSimtap(name: string, ...args: string[]): Promise<void> {
+async function executeSimtap(udid: string, ...args: string[]): Promise<void> {
+  const { name, runtime } = await inputDevice(udid);
   const binary = await verifiedHelper();
-  try { await exec(binary, [name, ...args], { timeout: 60_000 }); } catch (error) {
+  try { await exec(binary, [name, runtime, ...args], { timeout: 60_000 }); } catch (error) {
     const failure = error as { stderr?: string; message?: string };
     const message = String(failure?.stderr ?? failure?.message ?? "");
     if (/accessibility/.test(message)) {
@@ -136,6 +137,7 @@ async function executeSimtap(name: string, ...args: string[]): Promise<void> {
     }
     if (/no window/.test(message)) throw new BridgeError(409, "That simulator has no window on screen.");
     if (/ambiguous window/.test(message)) throw new BridgeError(409, "More than one window matches that simulator.");
+    if (/focus lost/.test(message)) throw new BridgeError(409, "Simulator input stopped (focus lost).");
     if (/not running/.test(message)) throw new BridgeError(409, "The Simulator app is not running.");
     throw new BridgeError(409, `The simulator did not take that: ${message.slice(0, 160) || "unknown error"}`);
   }
@@ -228,13 +230,14 @@ export async function simulatorAct(udid: string, request: SimulatorAction): Prom
   return { ok: true };
 }
 
-async function deviceName(udid: string): Promise<string> {
+async function inputDevice(udid: string): Promise<{ name: string; runtime: string }> {
   // The picker caps the list and shortens names. Input needs the full list.
-  const devices = Object.values((await listDevices("booted"))?.devices ?? {}).flat().filter(d => d.state === "Booted");
+  const devices = Object.entries((await listDevices("booted"))?.devices ?? {})
+    .flatMap(([id, list]) => list.filter(d => d.state === "Booted").map(d => ({ ...d, runtime: runtimeName(id) })));
   const device = devices.find(d => d.udid?.toUpperCase() === udid.toUpperCase());
   if (!device?.name) throw new BridgeError(409, "That simulator is not booted.");
   if (devices.some(d => d !== device && d.name === device.name)) throw new BridgeError(409, "More than one simulator has that name.");
-  return device.name;
+  return { name: device.name, runtime: device.runtime };
 }
 /** The apps a simulator has, for the launcher. */
 export async function simulatorApps(udid: string): Promise<Json[]> {

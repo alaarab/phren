@@ -13,7 +13,7 @@ import { logger } from "../logger.js";
 import { hookRequest } from "./client.js";
 import { dispatchKeyPath, publicComputerKey } from "./computers.js";
 import { countPeer } from "./metrics.js";
-import { peerAnswered, peerDidNotAnswer, peerTimedOut } from "./peer-reach.js";
+import { peerAnswered, peerDidNotAnswer, peerReachGeneration, peerTimedOut } from "./peer-reach.js";
 // computerName comes from protocol.js, where it is defined: through computers.js it can still be
 // undefined when an import cycle (usage -> account-choice -> health -> peers) loads this file first.
 import { atomic, BridgeError, bridgeRoot, computerName, serverName, withErrorCode, type Json } from "./protocol.js";
@@ -255,11 +255,14 @@ export function peerOfflineMessage(diagnostic: string, exitCode: number | null |
  */
 export async function peerRequest(peer: HookPeer, route: string, data?: Json, timeout?: number): Promise<Json> {
   countPeer(routeName(route));
+  // A refresh retires earlier logins' reachability reports, not their replies.
+  const generation = peerReachGeneration;
   try {
     const answer = await dialPeer(peer, route, data, timeout);
-    peerAnswered(peer);
+    if (generation === peerReachGeneration) peerAnswered(peer);
     return answer;
   } catch (error) {
+    if (generation !== peerReachGeneration) throw error;
     const code = error instanceof BridgeError ? error.details?.code : undefined;
     if (code === "peer-offline") peerDidNotAnswer(peer, error as BridgeError);
     else if (code === "peer-timeout") peerTimedOut(peer, () => new BridgeError(503, "The remote Hook is offline or SSH did not confirm the request (no answer from its SSH port).", { code: "peer-offline" }));
