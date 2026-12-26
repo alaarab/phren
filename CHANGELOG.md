@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-25
+
 ### Added
 
 - MCP tool `change_findings` merges two findings or removes one, and can undo it.
