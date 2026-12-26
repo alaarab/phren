@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DispatchService, dispatchPhase, dispatchStatus, updateReceipt, type Receipt } from "./dispatch.js";
+import { DispatchService, dispatchPhase, dispatchReceipt, dispatchStatus, reconcileInterruptedDispatches, updateReceipt, type Receipt } from "./dispatch.js";
+import { recordBriefArrival, writeLaunchBrief } from "./launch-brief.js";
 import { BACKGROUND_WAIT_MS, CLOSE_CONFIRM_MS, GONE_POLL_MS, LAUNCH_GRACE_MS, DispatchReturns, hookWorkers, NOTICE_MS, noticeLine, observe, POLL_MS, REPLY_LIMIT, returnRow, WAITING_NOTICE_MS, WATCH_MS, workerStates, type WorkerReaders } from "./dispatch-returns.js";
 import { waitForDispatch } from "./dispatch-wait.js";
 import { repointDispatchOrigins } from "./dispatch.js";
@@ -457,6 +458,72 @@ describe("the dispatching Hook's returns loop", () => {
       return agent.success ? { agent: agent.data, terminal: String(pane!.terminal_id) } : undefined;
     } });
   const loop = () => new DispatchReturns({ snapshot: async () => local, identity: recordedIdentity, deliver, now: () => clock });
+  const { session: _session, ...workerPane } = workerTarget;
+  const starting = { ...workerPane, starting: true as const, startingToken: "a".repeat(64) };
+
+  it("does not adopt a replacement Claude conversation while waiting for the worker's first session", async () => {
+    const value = receipt({ target: starting });
+    const input = { targets: [{ ...starting, dispatch: value.id }] };
+    const snapshot = herdrSnapshot();
+    const pane = findPane(snapshot, workerTarget)!;
+    pane.agent_session = { kind: "id", value: workingTarget.session };
+    const final = vi.fn(async () => ({ completed: true, lastAssistant: "Replacement finished." }));
+    const read = { ...readers(() => snapshot), finalTurn: final };
+    const [replacement] = (await workerStates(input, read)).workers;
+    observe(value, replacement, clock);
+    expect(value.target).toEqual(starting);
+    expect(value.returned).toBeUndefined();
+    expect(final).not.toHaveBeenCalled();
+
+    // A move of the replacement at the same coordinates is not this worker's move.
+    const at = new Date(clock).toISOString();
+    const moving = await workerStates(input, { ...read, moves: async () => [{
+      id: remoteID, state: "handing-off", createdAt: at, updatedAt: at, cwd: "/work/repo",
+      from: { target: { ...workerTarget, session: workingTarget.session } }, to: { harness: "codex" },
+    }] });
+    expect(moving.workers[0]).not.toHaveProperty("moving");
+
+    await writeLaunchBrief({ id: value.id, text: brief.prompt });
+    await recordBriefArrival(value.id, "UserPromptSubmit", workerTarget);
+    expect((await workerStates(input, read)).workers[0]).not.toHaveProperty("session");
+    pane.agent_session = { kind: "id", value: workerTarget.session };
+    expect((await workerStates(input, read)).workers[0]).toMatchObject({ session: workerTarget.session, completed: true });
+  });
+
+  it("accepts a starting worker's own turn record without an arrival", async () => {
+    const snapshot = herdrSnapshot();
+    const value = receipt({ target: starting });
+    const input = { targets: [{ ...starting, dispatch: value.id }] };
+    const record = { terminal: String(findPane(snapshot, workerTarget)!.terminal_id), source: workerTarget.source,
+      session: workerTarget.session, seq: 0, at: new Date(clock).toISOString() };
+    const read = async (dispatch?: string) => (await workerStates(input, {
+      ...readers(() => snapshot), turn: async () => ({ ...record, dispatch }),
+    })).workers[0];
+    expect(await read()).not.toHaveProperty("session");
+    expect(await read(remoteID)).not.toHaveProperty("session");
+    expect(await read(value.id)).toMatchObject({ session: workerTarget.session, hook: true });
+  });
+
+  it.each(["launching", "sending"] as const)("recovers an unkeyed %s receipt before recording its arrival and return", async state => {
+    const at = new Date(clock).toISOString();
+    const value = receipt({ state, createdAt: at, updatedAt: at, target: starting, brief: "launch" });
+    await mkdir(path.join(root, "dispatches"), { recursive: true });
+    await writeFile(path.join(root, "dispatches", `${value.id}.json`), JSON.stringify(value));
+    await reconcileInterruptedDispatches();
+    expect(await dispatchReceipt(value.id)).toMatchObject({ state: "uncertain", target: starting });
+
+    const answer = vi.mocked(peerRequest).getMockImplementation()!;
+    vi.mocked(peerRequest).mockImplementation(async (peer, route, data) => route === `/v1/dispatch/arrival?id=${value.id}`
+      ? { arrival: { accepted: { at, target: workerTarget } } } : answer(peer, route, data));
+    const returns = loop();
+    await returns.confirmArrivals(await hookPeers());
+    expect(await dispatchReceipt(value.id)).toMatchObject({ state: "accepted", target: workerTarget });
+    remote = herdrSnapshot();
+    finalTurn = { completed: true, lastAssistant: "Checks passed." };
+    await returns.poll();
+    expect(await dispatchReceipt(value.id)).toMatchObject({ returned: { state: "done", reply: "Checks passed." } });
+  });
+
   it("takes nothing about a worker from another computer that has its computer's name now", async () => {
     await service().dispatch(brief, conductorPane);
     const answer = vi.mocked(peerRequest).getMockImplementation()!;
@@ -598,17 +665,21 @@ describe("the dispatching Hook's returns loop", () => {
     expect(await returns.take(true, conductorPane)).toMatchObject([{ state: "done", reply: "Finished after the restart." }]);
   });
 
-  it("does not report a finished turn again after its pane was missing for a while", async () => {
+  it.each([false, true])("does not report a finished turn again after its pane was missing for a while (restart %s)", async restart => {
     await service().dispatch(brief, conductorPane);
-    const returns = loop();
+    let returns = loop();
     remote = herdrSnapshot(); finalTurn = { completed: true, lastAssistant: "Which branch should I use?" };
     await returns.tick();
     expect(await returns.take(true, conductorPane)).toMatchObject([{ state: "needs-you" }]);
     const alive = remote, asked = (await dispatchStatus())[0].returned;
     remote = herdrSnapshot({}, ["w1P:p2"]); clock += POLL_MS; await returns.tick();
     expect((await dispatchStatus())[0].returned).toMatchObject({ state: "gone", read: false });
+    const saved = (await dispatchStatus())[0].beforeGone;
+    if (restart) returns = loop();
     remote = alive; clock += GONE_POLL_MS; await returns.tick();
     expect((await dispatchStatus())[0]).toMatchObject({ worker: { state: "needs-you" }, returned: asked });
+    expect(saved?.returned).toEqual(asked);
+    expect((await dispatchStatus())[0].beforeGone).toBeUndefined();
     expect(await returns.take(true, conductorPane)).toEqual([]);
   });
 

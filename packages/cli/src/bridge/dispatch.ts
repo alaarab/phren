@@ -84,7 +84,7 @@ export type OriginPane = z.infer<typeof originPaneSchema>;
 export const workerStates = ["working", "waiting", "done", "needs-you", "failed", "blocked", "stalled", "gone"] as const;
 export type WorkerState = typeof workerStates[number];
 const timestamp = z.string().datetime();
-const receiptSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
+const receiptBaseSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
   id: z.string().uuid(), createdAt: z.string().datetime(), updatedAt: z.string().datetime(),
   computerId: z.string().uuid().optional(),
   state: z.enum(["launching", "sending", "accepted", "uncertain", "failed"]),
@@ -154,6 +154,9 @@ const receiptSchema = dispatchMetadataSchema.omit({ prompt: true }).extend({
     conductor: z.object({ action: z.enum(["dispatch", "hand_off"]), project: z.string().max(200).optional(), computer: z.string().max(200).optional() }).strict().optional(),
     expiresAt: z.string().max(40).optional(), at: timestamp, pushed: z.boolean().optional(),
   }).strict().optional().describe("A permission request the worker is waiting on, forwarded by its Hook; answer it with dispatch_approve."),
+});
+const receiptSchema = receiptBaseSchema.extend({
+  beforeGone: receiptBaseSchema.pick({ worker: true, returned: true }).optional(),
 });
 export type Receipt = z.infer<typeof receiptSchema>;
 type Skipped = { computer: string; reason: string };
@@ -837,8 +840,18 @@ export async function reconcileIdempotencyRecord(record: IdempotencyRecord): Pro
   await updateIdempotencyPhase(record.key, record.owner, "failed").catch(() => undefined);
 }
 
-/** Reconcile every live reservation; called on Hook start. */
+/** Only on Hook start, before any new placement can be in progress. */
 export async function reconcileInterruptedDispatches(): Promise<void> {
+  // Status already presents interrupted placements as uncertain. Persist that
+  // state so the ordinary arrival and return writers can settle them.
+  for (const receipt of await dispatchStatus()) {
+    if (receipt.idempotencyKey || receipt.state !== "uncertain") continue;
+    await updateReceipt(receipt.id, current => {
+      if (current.idempotencyKey || (current.state !== "launching" && current.state !== "sending")) return false;
+      current.state = "uncertain";
+      return true;
+    }, { duringPlacement: true }).catch(error => logger.warn("dispatch", `Could not reconcile dispatch ${receipt.id}: ${failureReason(error)}`));
+  }
   for (const record of await listIdempotencyRecords()) {
     await reconcileIdempotencyRecord(record).catch(error => logger.warn("dispatch", `Could not reconcile idempotency key ${record.key}: ${failureReason(error)}`));
   }
@@ -1431,7 +1444,7 @@ export class DispatchService {
       const authority = checked?.authority ?? await readAuthority().then(policy => projectAuthority(policy, data.project)).catch(() => undefined);
       const origin = await this.origin(originValue);
       // Prompts are sent over the pipe, never stored in the dispatch ledger.
-      const { prompt: originalPrompt, issue, ...metadata } = data;
+      const { prompt: originalPrompt, issue, fleet, ...metadata } = data;
       const body = peer.local ? originalPrompt : redactPeerHandoff(originalPrompt);
       const issueBlock = issue ? await issueBriefBlock(issue) : undefined;
       const prompt = issueBlock ? `${body.trimEnd()}\n\n${issueBlock}` : body;
@@ -1507,7 +1520,7 @@ export class DispatchService {
         // The brief goes with the launch: a Hook that can start the harness
         // with it says so, and any other types it below.
         const launched = await peer.request(`/v1/workspaces/launch?server=${encodeURIComponent(peer.server)}`,
-          { ...(data.fleet ? { fleet: data.fleet } : {}), project: data.project, kind: data.harness, model: data.model, ...(data.effort ? { effort: data.effort } : {}), ...(data.account ?? policyChoice?.account ? { account: data.account ?? policyChoice!.account } : {}), ...(data.permissionMode ? { permissionMode: data.permissionMode } : {}), ...(worktree ? { worktree: { branch: worktree } } : {}), startingToken, ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey, dispatchId: receipt.id, ...(keyed?.paths ? { phrenPaths: keyed.paths } : {}) } : {}), label: peer.local ? data.label : redactPeerHandoff(data.label), brief: { id: receipt.id, text: prompt }, ...(issue ? { issue } : {}) });
+          { ...(fleet ? { fleet } : {}), project: data.project, kind: data.harness, model: data.model, ...(data.effort ? { effort: data.effort } : {}), ...(data.account ?? policyChoice?.account ? { account: data.account ?? policyChoice!.account } : {}), ...(data.permissionMode ? { permissionMode: data.permissionMode } : {}), ...(worktree ? { worktree: { branch: worktree } } : {}), startingToken, ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey, dispatchId: receipt.id, ...(keyed?.paths ? { phrenPaths: keyed.paths } : {}) } : {}), label: peer.local ? data.label : redactPeerHandoff(data.label), brief: { id: receipt.id, text: prompt }, ...(issue ? { issue } : {}) });
         const parsedLaunched = remoteTarget.safeParse(launched.target);
         if (typeof launched.cloneDir === "string") receipt.cloneDir = launched.cloneDir;
         if (typeof launched.gitConfigFile === "string") receipt.gitConfigFile = launched.gitConfigFile;

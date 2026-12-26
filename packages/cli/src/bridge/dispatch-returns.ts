@@ -425,6 +425,14 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       && record.session === (expected ?? current ?? record.session)
       && !(target.dispatch && record.dispatch && target.dispatch !== record.dispatch) ? record : undefined;
     const session = expected ?? current ?? own?.session;
+    // A first session id at these coordinates may belong to a replacement.
+    // Only the dispatch's own turn or launch can bind a starting target.
+    if (!expected && target.dispatch && own?.dispatch !== target.dispatch) {
+      const arrival = await briefArrival(target.dispatch).catch(() => undefined);
+      const named = arrival?.accepted?.target ?? arrival?.started?.target;
+      if (!named || named.session !== session || named.source !== target.source || named.server !== target.server
+        || named.workspace !== target.workspace || named.tab !== target.tab || named.pane !== target.pane) return { state: "unknown" };
+    }
     const unsure = expected && !current && !own ? { unidentified: true as const } : {};
     const phase = own && turnPhase(own);
     let recovered: FinalTurn | undefined;
@@ -473,7 +481,9 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
   const moves = await (readers.moves ?? listMoves)().catch(() => [] as MoveRecord[]);
   const effective = [...targets];
   const workers = await Promise.all(targets.map(async (target, index): Promise<WorkerObservation> => {
-    const move = moveFrom(moves, { ...target, session: "session" in target ? target.session : undefined });
+    const candidates = "session" in target || !target.dispatch ? moves
+      : moves.filter(move => move.dispatch === target.dispatch || move.workerDispatch === target.dispatch);
+    const move = moveFrom(candidates, { ...target, session: "session" in target ? target.session : undefined });
     // Its hand-off turn is part of the move, never a return of its own.
     if (move && move.state !== "moved" && move.state !== "failed") return { state: "working", moving: move.id };
     const moved = move ? movedWorker(move) : undefined;
@@ -578,7 +588,7 @@ const ownsClone = (receipt: Receipt) => !!(receipt.idempotencyKey || receipt.clo
 
 /** Apply one observation to a receipt. Returns true when the receipt changed. `beforeGone` is what it said before its
  * worker went missing, put back when the worker turns out to be there: the same finished turn is not news twice. */
-export function observe(receipt: Receipt, value: unknown, now: number, peers: readonly HookPeer[] = [], self?: { id: string; name: string; verifiedHomeMove?: string }, lastDraftTurn?: string, beforeGone?: Pick<Receipt, "worker" | "returned">): boolean {
+export function observe(receipt: Receipt, value: unknown, now: number, peers: readonly HookPeer[] = [], self?: { id: string; name: string; verifiedHomeMove?: string }, lastDraftTurn?: string, beforeGone = receipt.beforeGone): boolean {
   const parsed = observationSchema.safeParse(value);
   if (receipt.closedAt) return false;
   const moved = parsed.success && parsed.data.moved !== undefined && observeMove(receipt, parsed.data.moved, peers, self);
@@ -592,10 +602,14 @@ export function observe(receipt: Receipt, value: unknown, now: number, peers: re
   }
   // Its pane is back with the same conversation: it was never gone, and what it does next is news again.
   const back = parsed.data.state !== "gone" && receipt.worker?.state === "gone";
+  if (parsed.data.state === "gone" && receipt.worker?.state !== "gone" && (receipt.worker || receipt.returned)) {
+    receipt.beforeGone = { worker: receipt.worker, returned: receipt.returned };
+  }
   if (back) {
     if (parsed.data.unidentified) return moved;
     if (receipt.returned?.state === "gone") { if (beforeGone?.returned) receipt.returned = beforeGone.returned; else delete receipt.returned; }
     if (beforeGone?.worker) receipt.worker = { ...beforeGone.worker, checkedAt: new Date(now).toISOString() };
+    delete receipt.beforeGone;
   }
   const asking = approvalObservation.safeParse(parsed.data.approval).success;
   const state = observeState(receipt, asking ? { ...parsed.data, state: "blocked" } : parsed.data, now, lastDraftTurn);
@@ -971,7 +985,6 @@ export class DispatchReturns {
   /** When each gone worker was last asked about, and since when a done worker's pane is missing. */
   private readonly goneAsked = new Map<string, number>();
   private readonly missingSince = new Map<string, number>();
-  private readonly beforeGone = new Map<string, Pick<Receipt, "worker" | "returned">>();
 
   constructor(options: DispatchReturnsOptions = {}) {
     this.localComputer = options.localComputer;
@@ -1147,7 +1160,7 @@ export class DispatchReturns {
     const followed = (await dispatchStatus()).filter(receipt => (receipt.state === "accepted" || receipt.state === "uncertain")
       && receipt.target && !receipt.closedAt && watched(receipt, now));
     const ids = new Set(followed.map(receipt => receipt.id));
-    for (const map of [this.goneAsked, this.missingSince, this.beforeGone]) for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
+    for (const map of [this.goneAsked, this.missingSince]) for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
     const open = followed.filter(receipt =>
       // Without a conversation id, a later agent in the same pane could pass for the worker that is gone.
       receipt.worker?.state !== "gone" || "session" in receipt.target! && now - (this.goneAsked.get(receipt.id) ?? -Infinity) >= GONE_POLL_MS);
@@ -1223,10 +1236,10 @@ export class DispatchReturns {
           const seen = await this.grantAnswered(receipt, observation);
           let fresh: NonNullable<Receipt["approval"]> | undefined;
           const current = await updateReceipt(receipt.id, value => {
-            const before = value.approval?.actionId, was = structuredClone({ worker: value.worker, returned: value.returned });
+            const before = value.approval?.actionId, wasGone = value.worker?.state === "gone";
             const changed = observe(value, seen, this.now(), routingPeers,
-              this.localComputer ? { ...this.localComputer, verifiedHomeMove } : undefined, this.lastDraftTurns.get(value.id), this.beforeGone.get(value.id));
-            if (value.worker?.state === "gone" && was.worker?.state !== "gone") { this.beforeGone.set(value.id, was); this.goneAsked.set(value.id, now); }
+              this.localComputer ? { ...this.localComputer, verifiedHomeMove } : undefined, this.lastDraftTurns.get(value.id));
+            if (value.worker?.state === "gone" && !wasGone) this.goneAsked.set(value.id, now);
             if (value.approval && value.approval.actionId !== before) fresh = value.approval;
             return changed;
           }).catch(() => undefined);

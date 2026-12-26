@@ -101,6 +101,17 @@ describe("dispatch receipts and selection", () => {
     expect((await reading).map(row => row.origin?.pane)).toEqual([succeeds ? next.pane : old.pane, succeeds ? next.pane : old.pane]);
   });
 
+  it("sends the fleet reservation to the selected peer and keeps the receipt readable", async () => {
+    const fleet = { id: "40000000-0000-4000-8000-000000000001", pool: "workers", workers: 2,
+      heavySlots: 1, minFreeBytes: 1024, maxLoadPerCore: 2 };
+    const result = await new DispatchService().dispatch({ ...brief, fleet });
+    expect(result).toMatchObject({ ok: true, computer: "Devbox", state: "accepted" });
+    const launch = vi.mocked(peerRequest).mock.calls.find(call => call[1].startsWith("/v1/workspaces/launch"));
+    expect(launch?.[2]).toMatchObject({ fleet });
+    expect(await dispatchStatus()).toMatchObject([{ id: result.id, state: "accepted", target }]);
+    expect(JSON.parse(await readFile(path.join(root, "dispatches", `${result.id}.json`), "utf8"))).not.toHaveProperty("fleet");
+  });
+
   it("chooses the least busy connected peer and sends a project slug and bound first prompt", async () => {
     const result = await new DispatchService().dispatch(brief);
     expect(result).toMatchObject({ ok: true, state: "accepted", computer: "Devbox", target });
