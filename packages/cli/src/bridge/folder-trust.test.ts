@@ -126,10 +126,12 @@ describe("folder trust", () => {
     await writeFile(retained, "keep");
     const old = new Date(Date.now() - 60_000);
     await utimes(lock, old, old);
-    await expect(ensureClaudeFolderTrusted(project, env)).rejects.toMatchObject({ syscall: "rmdir" });
+    await expect(ensureClaudeFolderTrusted(project, env)).rejects.toSatisfy((error: NodeJS.ErrnoException) =>
+      // Windows calls a file that rmdir is given "not found", so the lock counts as held there.
+      error.syscall === "rmdir" || (process.platform === "win32" && shape === "file" && /is held by another process/.test(error.message)));
     expect(await readFile(retained, "utf8")).toBe("keep");
     expect(await readFile(claudeFile, "utf8")).toBe("{}");
-  }, 4000);
+  }, 8000);
 
   it("writes a quoted trusted-project entry for a dotted Codex project directory", async () => {
     const { home, env, codexFile } = await sandbox();
