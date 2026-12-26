@@ -156,6 +156,20 @@ describe("AgentChatTests history", () => {
     history.receive(makePage(range(0, 1), "backlog", 2));
     expect(history.hasNewer).toBe(true);
     expect(history.messages.length).toBe(4_000);
+
+    const exported = history.forExport();
+    expect(exported.messages).toHaveLength(0);
+    for (let end = 5_010; end > 0; end -= 1_000) {
+      exported.receive(makePage(range(Math.max(0, end - 1_000), end - 1), "older", 5_010));
+    }
+    expect(exported.messages.map(m => m.line)).toEqual(range(0, 5_009));
+    expect(history.messages).toHaveLength(4_000);
+    expect(history.hasNewer).toBe(true);
+
+    history.receive(page(range(4_950, 5_009), "backlog", 5_010, { reset: true }));
+    history.receive(makePage([5_010], "append", 5_011));
+    expect(history.hasNewer).toBe(false);
+    expect(history.messages.map(m => m.line)).toEqual(range(4_950, 5_010));
   });
 
   it("long transcript reconnect scroll back down and latest have no gap", () => {
@@ -193,4 +207,24 @@ describe("AgentChatTests history", () => {
     expect(history.messages.length).toBe(58);
     expect(history.startLine).toBe(2_448);
   });
+});
+
+it("export refetches both blocks when live trimming splits the oldest Claude line", () => {
+  const history = new AgentChatHistory();
+  const frame = (kind: string, first: number, last: number) => readTranscriptFrame({
+    type: kind, source: "claude", startLine: first, totalLines: last + 1, hasMore: first > 0,
+    entries: range(first, last).map(line => ({ line, raw: { type: "assistant", uuid: `a${line}`,
+      message: { role: "assistant", content: (line ? [`Line ${line}`] : ["First block", "Second block"]).map(text => ({ type: "text", text })) },
+    } })),
+  }, "claude");
+  history.receive(frame("backlog", 0, 998));
+  for (const start of [999, 1999, 2999]) history.receive(frame("append", start, start + 999));
+  expect(history.messages).toHaveLength(4000);
+  history.receive(frame("append", 3999, 3999));
+  const exported = history.forExport();
+  expect(exported.hasMore).toBe(true);
+  expect(exported.startLine).toBe(1);
+  exported.receive(frame("older", 0, exported.startLine! - 1));
+  expect(exported.messages).toHaveLength(4001);
+  expect(exported.messages.slice(0, 2).map(m => m.text)).toEqual(["First block", "Second block"]);
 });

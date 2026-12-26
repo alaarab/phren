@@ -123,7 +123,7 @@ export interface ChannelBudget {
 
 /** A per-computer cap with its own wait queue over a pool: at most `max`
  * channels are held through it at once, so the rest of the pool keeps headroom. */
-export function createBudget(pool: ChannelPool, max: number): ChannelBudget {
+export function createBudget(pool: Pick<ChannelPool, "acquire">, max: number): ChannelBudget {
   const counts = new Map<string, number>();
   const queues = new Map<string, Array<() => void>>();
   const count = (name: string): number => counts.get(name) ?? 0;
@@ -189,5 +189,7 @@ export function createBudget(pool: ChannelPool, max: number): ChannelBudget {
   };
 }
 
-/** The budget terminals and web previews share, per computer. */
-export const sideChannelPool = createBudget(channelPool, SIDE_CHANNEL_BUDGET);
+/** Leave two channels for short requests, even with transcripts, status,
+ * overview, terminals and previews all open on the same computer. */
+export const persistentChannelPool = createBudget(channelPool, MAX_SLOTS * MAX_CHANNELS - 2);
+export const sideChannelPool = createBudget(persistentChannelPool, SIDE_CHANNEL_BUDGET);

@@ -131,6 +131,7 @@ export class AgentChatHistory {
   totalLines = 0;
   hasMore = false;
   hasNewer = false;
+  private exporting = false;
   private consumedQueueEvents = new Map<string, QueueConsumption>();
   private assignedQueueEvents = new Set<string>();
   private consumedQueueMessages = new Set<string>();
@@ -156,6 +157,14 @@ export class AgentChatHistory {
     clone.progressMarks = this.progressMarks.map(mark => ({ ...mark }));
     clone.scheduledQueueMessages = new Set(this.scheduledQueueMessages);
     return clone;
+  }
+
+  /** A one-shot export can grow past the display window. An older window
+   * lacks the tail, so its caller must begin at the newest page instead. */
+  forExport(): AgentChatHistory {
+    const snapshot = this.hasNewer ? new AgentChatHistory() : this.copy();
+    snapshot.exporting = true;
+    return snapshot;
   }
 
   equals(other: AgentChatHistory): boolean {
@@ -288,6 +297,10 @@ export class AgentChatHistory {
       const ids = new Set([...list.map(m => m.id), ...this.retiredQueue.map(r => r.id)]);
       this.consumedQueueMessages = new Set([...this.consumedQueueMessages].filter(id => ids.has(id)));
     }
+    if (this.exporting) {
+      this.messages = list;
+      return;
+    }
     let bytes = 0, keep = 0;
     const retainOlder = frame.kind === "older" || this.hasNewer;
     for (const m of (retainOlder ? list : [...list].reverse())) {
@@ -299,7 +312,10 @@ export class AgentChatHistory {
       if (retainOlder) { this.hasNewer = true; this.messages = list.slice(0, keep); }
       else {
         const kept = list.slice(list.length - keep);
-        this.startLine = kept.length > 0 ? kept[0].line : null;
+        // beforeLine is exclusive. If trimming split a multi-block line,
+        // fetch that line again and let the message IDs deduplicate the overlap.
+        const lastDropped = list[list.length - keep - 1].line;
+        this.startLine = kept.length && kept[0].line !== lastDropped ? kept[0].line : lastDropped + 1;
         this.hasMore = (this.startLine ?? 0) > 0;
         this.messages = kept;
       }

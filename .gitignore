@@ -67,3 +67,6 @@ packages/push-relay/dist/
 evals/results/
 packages/desktop/dist/
 packages/desktop-kit/dist/
+
+# Link the desktop browser tests create while they run
+/packages/ui
