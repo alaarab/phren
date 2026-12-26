@@ -21,6 +21,7 @@ import type { SqlJsDatabase } from "../shared/index.js";
 import { readProjectTopics, classifyTopicForText } from "../project-topics.js";
 import { entryScoreKey } from "../governance/scores.js";
 import { parseFindingId } from "../content/metadata.js";
+import { findingRecordVersion } from "../finding/versions.js";
 import { findingStableId } from "../finding-graph-id.js";
 import { readRecentLookups, type LookupEvent } from "../governance/activity.js";
 import { logger } from "../logger.js";
@@ -46,6 +47,7 @@ export interface GraphNode {
   scoreKey?: string;
   /** The finding's stored `fid`, which edits and removals address. */
   stableId?: string;
+  version?: string;
   priority?: string;
   section?: string;
   entityType?: string;
@@ -476,6 +478,7 @@ export async function buildGraph(phrenPath: string, profile?: string, focusProje
           tagged: true,
           scoreKey,
           stableId: parseFindingId(line),
+          version: findingRecordVersion(lines, lineIdx),
           scoreKeys: [scoreKey],
           refDocs: [{ doc: `${project}/FINDINGS.md`, project, scoreKey }],
           topicSlug: topic.slug,
@@ -512,6 +515,7 @@ export async function buildGraph(phrenPath: string, profile?: string, focusProje
         tagged: false,
         scoreKey,
         stableId: parseFindingId(line),
+        version: findingRecordVersion(lines, lineIdx),
         scoreKeys: [scoreKey],
         refDocs: [{ doc: `${project}/FINDINGS.md`, project, scoreKey }],
         topicSlug: topic.slug,
