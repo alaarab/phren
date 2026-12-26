@@ -374,7 +374,7 @@ describe("the /v1/housekeeping contract", () => {
     const housekeeper = new Housekeeper({ computer: "mini", resources: async () => resources(), processes: async () => [], panes: async () => [], checks: [],
       store: new HousekeepingStore(await temp()), freeBytes: async () => 0,
       inventory: { roots: [], tmpRoots: [], rules: [], dispatches: async () => [],
-        sessions: async () => [{ pane: { target: { server: "default", pane: "w1:p1" }, label: "worker" }, agent: "codex", status: "done", idleSeconds: 600 }] } });
+        sessions: async () => [{ pane: { target: { server: "default", pane: "w1:p1" }, label: "worker" }, terminal: "t1", session: "s1", agent: "codex", status: "done", idleSeconds: 600 }] } });
     const route = handler(housekeeper);
     const first = await call(route, "GET", "/v1/housekeeping?inventory=1");
     expect(first.body.inventory).toBeUndefined();

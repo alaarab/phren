@@ -53,7 +53,7 @@ import { CodeReindexer, CodeRoutes } from "./code-routes.js";
 import { WorkspaceContextUsage } from "./context.js";
 import { DispatchService, dispatchStatus, reconcileInterruptedDispatches } from "./dispatch.js";
 import { DispatchReturns, hookWorkers } from "./dispatch-returns.js";
-import { findPane, paneChatState, paneIdentity, recentServers, sharedSnapshot, snapshot, validateTarget } from "./herdr.js";
+import { findPane, paneChatState, paneIdentity, recentServers, serversStrict, sharedSnapshot, snapshot, validateTarget } from "./herdr.js";
 import { LaunchLimiter } from "./limits.js";
 import { locateProject } from "./locate.js";
 import { paneProject } from "./approval-summary.js";
@@ -290,10 +290,18 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   housekeeper = new Housekeeper({ computer: hostname(), resources: () => resources.read(), processes: () => liveProcessCwds(),
     panes: async () => (await allPaneSessions()).map(session => ({ pane: session.pane, cwd: session.cwd, title: session.title })),
     inventory: {
-      sessions: async () => (await Promise.all((await recentServers()).map(async server => {
-        const name = String(server.session);
-        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false, undefined, "cached"));
-      }))).flat(),
+      sessions: async closing => {
+        const names = closing ? [closing.server] : (await recentServers()).map(server => String(server.session));
+        return (await Promise.all(names.map(async name => {
+          const s = closing ? await snapshot(name) : await sharedSnapshot(name, 4000);
+          const rows = sessionRowsFromOverview(await readWorkspaces(name, s, false, undefined, "cached"), Date.now(), s);
+          if (!closing) return rows;
+          // The overview can reuse a recent identity. Verify the conversation again for a close.
+          const pane = objects(s.panes).find(p => p.pane_id === closing.pane);
+          const session = pane && await paneIdentity(name, pane, true);
+          return rows.filter(row => row.pane.target.pane === closing.pane && row.agent === pane?.agent && row.session === session);
+        }))).flat();
+      },
       dispatches: async () => (await dispatchStatus()).flatMap(receipt => receipt.target ? [{ id: receipt.id, server: receipt.target.server, pane: receipt.target.pane,
         ...(receipt.returned ? { returned: { read: receipt.returned.read } } : {}), ...(receipt.closedAt ? { closedAt: receipt.closedAt } : {}) }] : []),
       ...(process.platform === "darwin" ? { simulators: () => listSimulators(), xcodebuildRunning } : {}),
@@ -301,11 +309,12 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     },
     closePane: (server, pane) => terminalProvider().closePane(server, pane),
     // The Processes list: the live process table, the panes that started each process, and the conductor, which is never ended there.
-    processSources: { rows: processTable, owners: paneOwners,
-      conductors: async () => new Set((await Promise.all((await recentServers()).map(async server => {
+    processSources: { rows: processTable, owners: () => paneOwners("complete"),
+      conductors: async () => new Set((await Promise.all((await serversStrict()).map(async server => {
         const name = String(server.session);
-        return sessionRowsFromOverview(await readWorkspaces(name, await sharedSnapshot(name, 4000), false, undefined, "cached"));
-      }))).flat().filter(row => row.role === "conductor").map(row => `${row.pane.target.server}/${row.pane.target.pane}`)) } });
+        const conductor = await conductorPane(name, await snapshot(name));
+        return conductor ? [`${name}/${conductor.pane_id}`] : [];
+      }))).flat()) } });
   const tabActivity = new TabActivityStore();
   const codexQuestions = new CodexQuestions(undefined, codexServers);
   const scheduler = modules.has("schedules") ? new Scheduler({ now: () => new Date(), store: scheduleStore, runsFile: scheduleRunsFile(),

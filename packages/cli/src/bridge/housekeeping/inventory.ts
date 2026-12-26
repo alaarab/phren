@@ -52,6 +52,8 @@ export interface Inventory {
 /** An agent pane as the Hook's overview shows it. */
 export interface SessionRow {
   pane: PaneLink; agent?: string; title?: string; project?: string; status?: string; role?: string; idleSeconds?: number; cwd?: string; dispatch?: string;
+  /** Used only to bind a close action to this terminal and conversation. */
+  terminal?: string; session?: string;
 }
 
 export interface InventoryOptions {
@@ -63,7 +65,7 @@ export interface InventoryOptions {
   rules?: ReturnType<typeof cacheRules>;
   processes: () => Promise<LiveProcess[]>;
   panes: () => Promise<BoundPane[]>;
-  sessions?: () => Promise<SessionRow[]>;
+  sessions?: (closing?: PaneLink["target"]) => Promise<SessionRow[]>;
   dispatches?: () => Promise<PaneDispatch[]>;
   /** Bytes under a path; `du` by default. Undefined when it could not be measured. */
   sizeOf?: (target: string) => Promise<number | undefined>;
@@ -274,17 +276,25 @@ export async function scanInventory(options: InventoryOptions): Promise<Inventor
   // Sessions.
   const dispatches = await (options.dispatches?.() ?? Promise.resolve([] as PaneDispatch[])).catch(() => undefined);
   const sessions: InventorySession[] = sessionRows.map(row => {
-    const block = dispatches ? paneCloseBlock({ server: row.pane.target.server, pane: row.pane.target.pane, status: row.status, role: row.role }, dispatches)
-      : "Phren couldn't check its dispatches, so it stays open.";
     const target = `${row.pane.target.server}/${row.pane.target.pane}`;
     return { id: actionId("close-pane", target, "row"), pane: row.pane, ...(row.agent ? { agent: row.agent } : {}), ...(row.title ? { title: row.title } : {}),
       ...(row.project ? { project: row.project } : {}), ...(row.status ? { status: row.status } : {}), ...(row.idleSeconds !== undefined ? { idleSeconds: row.idleSeconds } : {}),
       ...(row.cwd ? { cwd: row.cwd } : {}), ...(row.dispatch ? { dispatch: row.dispatch } : {}), ...(row.role ? { role: row.role } : {}),
       ...receiptOf(row, dispatches),
-      action: action("close-pane", target, [row.status, block], block, LABELS["close-pane"], "Closes the pane and stops its agent.") };
+      action: closePaneAction(row, dispatches) };
   }).sort((a, b) => (b.idleSeconds ?? 0) - (a.idleSeconds ?? 0));
 
   return { collectedAt: new Date(now).toISOString(), durationMs: Date.now() - started, worktrees, space, sessions, ...(errors.length ? { errors } : {}) };
+}
+
+/** Recompute the same fingerprint on approval without storing conversation ids in the inventory. */
+export function closePaneAction(row: SessionRow, dispatches: PaneDispatch[] | undefined): InventoryAction {
+  const { server, pane } = row.pane.target;
+  const block = !dispatches ? "Phren couldn't check its dispatches, so it stays open."
+    : paneCloseBlock({ server, pane, status: row.status, role: row.role }, dispatches)
+      ?? (!row.terminal || !row.session ? "Phren couldn't verify this session." : undefined);
+  return action("close-pane", `${server}/${pane}`, [row.terminal, row.agent, row.session, row.status, block], block,
+    LABELS["close-pane"], "Closes the pane and stops its agent.");
 }
 
 /** The pane's open dispatch, newest first, as the phone shows it. */
@@ -326,10 +336,11 @@ export async function xcodebuildRunning(): Promise<boolean> {
 }
 
 /** Agent panes from one server's workspace overview (the Hook's `/v1/workspaces` shape). */
-export function sessionRowsFromOverview(overview: Record<string, unknown>, now = Date.now()): SessionRow[] {
+export function sessionRowsFromOverview(overview: Record<string, unknown>, now = Date.now(), snapshot?: Record<string, unknown>): SessionRow[] {
   const rows: SessionRow[] = [];
   const list = (value: unknown) => Array.isArray(value) ? value.filter((v): v is Record<string, unknown> => !!v && typeof v === "object") : [];
   const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
+  const terminals = new Map(list(snapshot?.panes).map(p => [p.pane_id, text(p.terminal_id)]));
   for (const group of list(overview.groups)) for (const tab of list(group.children)) {
     const target = tab.target as PaneLink["target"] | undefined;
     if (typeof tab.agent !== "string" || !target || typeof target.server !== "string" || typeof target.pane !== "string") continue;
@@ -338,6 +349,7 @@ export function sessionRowsFromOverview(overview: Record<string, unknown>, now =
     rows.push({
       pane: { target: { server: target.server, ...(target.workspace ? { workspace: target.workspace } : {}), ...(target.tab ? { tab: target.tab } : {}), pane: target.pane },
         ...(label ? { label } : {}) },
+      terminal: terminals.get(target.pane), session: text(target.session),
       agent: tab.agent, ...(text(tab.title) ? { title: text(tab.title) } : {}), ...(text(tab.agentStatus) ? { status: text(tab.agentStatus) } : {}),
       ...(text(tab.role) ? { role: text(tab.role) } : {}), ...(text(tab.cwd) ? { cwd: text(tab.cwd) } : {}),
       ...(Number.isFinite(changedAt) ? { idleSeconds: Math.max(0, Math.floor((now - changedAt) / 1000)) } : {}),

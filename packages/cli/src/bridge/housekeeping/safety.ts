@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { execProbe as exec } from "../probe-processes.js";
 import { git as runGit } from "../projects.js";
+import { BridgeError } from "../protocol.js";
 
 /**
  * The housekeeping safety rules. Every housekeeping check and action goes
@@ -226,12 +227,21 @@ export async function inspectCheckout(dir: string, target: CheckoutTarget, sourc
     if (tracked) blockers.push({ code: "uncommitted-changes", detail: `${tracked} changed tracked path(s)` });
     if (untracked) blockers.push({ code: "untracked-files", detail: `${untracked} untracked path(s) not ignored` });
 
-    const hasHead = await housekeepingGit(abs, "rev-parse", "--verify", "--quiet", "HEAD").then(() => true, () => false);
+    const hasHead = await housekeepingGit(abs, "rev-parse", "--verify", "--quiet", "HEAD").then(() => true, error => {
+      // An unborn branch has no HEAD. Other inspection failures must keep the checkout.
+      if (error instanceof BridgeError && error.details?.code === "git-failed" && error.details.exitCode === "1") return false;
+      throw error;
+    });
+    const refs = hasHead ? ["HEAD"] : [];
+    if (target === "repository") refs.push("--branches");
     let unpushed = 0, lastCommitAt: string | undefined;
-    if (hasHead) {
-      const refs = target === "repository" ? ["HEAD", "--branches"] : ["HEAD"];
-      unpushed = Number((await housekeepingGit(abs, "rev-list", "--count", ...refs, "--not", "--remotes")).trim()) || 0;
+    if (refs.length) {
+      const count = (await housekeepingGit(abs, "rev-list", "--count", ...refs, "--not", "--remotes")).trim();
+      if (!/^\d+$/.test(count)) throw new Error("Git returned an invalid commit count.");
+      unpushed = Number(count);
       if (unpushed > 0) blockers.push({ code: "unpushed-commits", detail: `${unpushed} commit(s) on no remote branch` });
+    }
+    if (hasHead) {
       const stamp = (await housekeepingGit(abs, "log", "-1", "--format=%cI", "HEAD")).trim();
       if (stamp) lastCommitAt = new Date(stamp).toISOString();
     }
@@ -472,18 +482,19 @@ export async function deletionDecision(target: string, context: DeletionContext)
     return blockers.length ? { allowed: false, reason: plainReason(blockers), blockers } : undefined;
   };
 
-  if (path.basename(abs) === "node_modules" && info.isDirectory()) {
-    if (!await exists(path.join(parent, "package.json")) || !await exists(path.join(parent, ".git")))
-      return { allowed: false, reason: "Phren only clears node_modules at the top of a checkout." };
-    return await inUse(parent) ?? { allowed: true, rule: "node-modules" };
-  }
-
-  const cache = await cacheDecision(target, context);
-  if (cache.verdict === "auto") return { allowed: true, rule: cache.rule };
   const heldWork = async (ownClones?: string[]): Promise<PathDecision | undefined> => {
     const work = await checkoutsInside(abs, context, ownClones);
     return work.length ? { allowed: false, reason: "It holds a git checkout with work that is nowhere else, or that could not be checked.", blockers: work } : undefined;
   };
+
+  if (path.basename(abs) === "node_modules" && info.isDirectory()) {
+    if (!await exists(path.join(parent, "package.json")) || !await exists(path.join(parent, ".git")))
+      return { allowed: false, reason: "Phren only clears node_modules at the top of a checkout." };
+    return await inUse(parent) ?? await heldWork() ?? { allowed: true, rule: "node-modules" };
+  }
+
+  const cache = await cacheDecision(target, context);
+  if (cache.verdict === "auto") return { allowed: true, rule: cache.rule };
   if (cache.verdict === "suggest" && cache.rule) // only too recent; the owner asked
     return await heldWork((context.rules ?? cacheRules()).find(rule => rule.id === cache.rule)?.ownClones) ?? { allowed: true, rule: cache.rule };
   if (cache.verdict === "keep" && cache.reason !== "protected-path")

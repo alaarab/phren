@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
-import { describe, expect, it } from "vitest";
-import type { PaneRef, ProcessRow } from "../resources.js";
+import { describe, expect, it, vi } from "vitest";
+import * as herdr from "../herdr.js";
+import { paneOwners, type PaneRef, type ProcessRow } from "../resources.js";
+import { terminalProvider } from "../terminal.js";
 import { endProcess, listProcesses, processGroups, type ProcessSources } from "./processes.js";
 
 const MB = 1024 ** 2;
@@ -75,6 +77,36 @@ describe("processes", () => {
     // The same applies when pane ownership itself fails.
     const stalledOwners = sources(table, { owners: async () => { throw new Error("snapshot stalled"); }, conductors: async () => new Set() });
     expect((await listProcesses(stalledOwners)).every(row => !row.action.allowed)).toBe(true);
+  });
+
+  it.each([
+    { scenario: "the conductor is in pane 65", count: 65, fails: false },
+    { scenario: "one pane lookup fails", count: 2, fails: true },
+  ])("refuses to signal a conductor when $scenario", async ({ count, fails }) => {
+    const panes = Array.from({ length: count }, (_, i) => ({ pane_id: `p${i + 1}` }));
+    const servers = [{ session: "default" }];
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    const recent = vi.spyOn(herdr, "recentServers").mockResolvedValue(servers);
+    const strict = vi.spyOn(herdr, "serversStrict").mockResolvedValue(servers);
+    const shared = vi.spyOn(herdr, "sharedSnapshot").mockResolvedValue({ panes });
+    const snapshot = vi.spyOn(herdr, "snapshot").mockResolvedValue({ panes });
+    const lookup = vi.spyOn(terminalProvider(), "processes").mockImplementation(async (_server, pane) => {
+      const conductor = pane === `p${count}`;
+      if (conductor && fails) throw new Error("pane unavailable");
+      return { shellPid: conductor ? 900 : 1000 + Number(pane.slice(1)), foregroundPids: [] };
+    });
+    try {
+      const src = sources(table, { owners: () => paneOwners("complete"), conductors: async () => new Set([`default/p${count}`]) });
+      const conductor = (await listProcesses(src)).find(r => r.pid === 901)!;
+      const result = await endProcess(conductor.id, src, async () => {});
+      expect(kill).not.toHaveBeenCalled();
+      expect(result.status).toBe("refused");
+      expect(conductor.action.allowed).toBe(false);
+      if (fails) expect(conductor.action.reason).toContain("couldn't verify");
+      else expect(conductor.action.reason).toBe("It is the conductor.");
+    } finally {
+      for (const spy of [kill, recent, strict, shared, snapshot, lookup]) spy.mockRestore();
+    }
   });
 
   it("ends the approved program, and refuses one that is gone or protected", async () => {
