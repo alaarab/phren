@@ -113,7 +113,7 @@ export async function runPreset(arg?: string, opts: { yes?: boolean } = {}): Pro
   configureHooksIfEnabled(phrenPath, hooksEnabled, "Updated", caps);
 
   // Teardown of artifacts the previous preset installed but the new one doesn't.
-  if (prevCaps.linkGlobalClaudeMd && !caps.linkGlobalClaudeMd) removePhrenHomeSymlinks();
+  if (prevCaps.linkGlobalClaudeMd && !caps.linkGlobalClaudeMd) removePhrenHomeSymlinks(phrenPath);
   if (prevCaps.installSkillLinks && !caps.installSkillLinks) sweepAgentSkillSymlinks(phrenPath);
   if (prevCaps.installWrappers && !caps.installWrappers) removePhrenWrappers();
   if (prevCaps.repoMirroring && !caps.repoMirroring) sweepProjectMirrors(phrenPath);

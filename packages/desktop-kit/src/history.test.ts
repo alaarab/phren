@@ -48,6 +48,35 @@ describe("ChatScrollMetrics", () => {
 });
 
 describe("AgentChatTests history", () => {
+  it("rejects pages from another revision or a request started before the last reset", () => {
+    const history = new AgentChatHistory();
+    const old = page([1, 2], "older", 10, { revision: "old" });
+    expect(old.revision).toBe("old");
+    history.receive(page([8, 9], "backlog", 10, { reset: true, revision: "old" }));
+    const pending = history.generation;
+    history.receive(page([7, 8], "backlog", 9, { reset: true, revision: "new" }));
+    history.receive(old);
+    history.receive(page([3, 4], "older", 10), pending);
+    expect(history.messages.map(m => m.line)).toEqual([7, 8]);
+    expect(history.revision).toBe("new");
+    const current = history.generation;
+    history.receive(page([9], "append", 10, { revision: "new" }));
+    history.receive(page([5, 6], "older", 9, { revision: "new" }), current);
+    expect(history.messages.map(m => m.line)).toEqual([5, 6, 7, 8, 9]);
+    expect(history.copy().revision).toBe("new");
+  });
+
+  it("invalidates outstanding requests on a reset from an older Hook", () => {
+    const history = new AgentChatHistory();
+    history.receive(page([5], "backlog", 6));
+    const pending = history.generation;
+    history.receive(page([4], "backlog", 5, { reset: true }));
+    history.receive(page([2, 3], "older", 6), pending);
+    expect(history.messages.map(m => m.line)).toEqual([4]);
+    history.receive(page([3], "older", 5), history.generation);
+    expect(history.messages.map(m => m.line)).toEqual([3, 4]);
+  });
+
   it("stream merges older pages and reconnects without duplicates", () => {
     const makePage = (kind: string, lines: number[], total = 12) => page(lines, kind, total);
     const history = new AgentChatHistory();
@@ -156,6 +185,20 @@ describe("AgentChatTests history", () => {
     history.receive(makePage(range(0, 1), "backlog", 2));
     expect(history.hasNewer).toBe(true);
     expect(history.messages.length).toBe(4_000);
+
+    const exported = history.forExport();
+    expect(exported.messages).toHaveLength(0);
+    for (let end = 5_010; end > 0; end -= 1_000) {
+      exported.receive(makePage(range(Math.max(0, end - 1_000), end - 1), "older", 5_010));
+    }
+    expect(exported.messages.map(m => m.line)).toEqual(range(0, 5_009));
+    expect(history.messages).toHaveLength(4_000);
+    expect(history.hasNewer).toBe(true);
+
+    history.receive(page(range(4_950, 5_009), "backlog", 5_010, { reset: true }));
+    history.receive(makePage([5_010], "append", 5_011));
+    expect(history.hasNewer).toBe(false);
+    expect(history.messages.map(m => m.line)).toEqual(range(4_950, 5_010));
   });
 
   it("long transcript reconnect scroll back down and latest have no gap", () => {
@@ -193,4 +236,24 @@ describe("AgentChatTests history", () => {
     expect(history.messages.length).toBe(58);
     expect(history.startLine).toBe(2_448);
   });
+});
+
+it("export refetches both blocks when live trimming splits the oldest Claude line", () => {
+  const history = new AgentChatHistory();
+  const frame = (kind: string, first: number, last: number) => readTranscriptFrame({
+    type: kind, source: "claude", startLine: first, totalLines: last + 1, hasMore: first > 0,
+    entries: range(first, last).map(line => ({ line, raw: { type: "assistant", uuid: `a${line}`,
+      message: { role: "assistant", content: (line ? [`Line ${line}`] : ["First block", "Second block"]).map(text => ({ type: "text", text })) },
+    } })),
+  }, "claude");
+  history.receive(frame("backlog", 0, 998));
+  for (const start of [999, 1999, 2999]) history.receive(frame("append", start, start + 999));
+  expect(history.messages).toHaveLength(4000);
+  history.receive(frame("append", 3999, 3999));
+  const exported = history.forExport();
+  expect(exported.hasMore).toBe(true);
+  expect(exported.startLine).toBe(1);
+  exported.receive(frame("older", 0, exported.startLine! - 1));
+  expect(exported.messages).toHaveLength(4001);
+  expect(exported.messages.slice(0, 2).map(m => m.text)).toEqual(["First block", "Second block"]);
 });

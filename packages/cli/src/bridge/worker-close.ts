@@ -6,8 +6,9 @@ import { z } from "zod";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, id, object, sessionId, objects, provider, type Json, type Target, type StartingTarget, targetSchema, startingTargetSchema } from "./protocol.js";
 import { validateTarget, paneIdentity, paneChatState, paneStartingToken, clearStartingToken, clearStartingTokenByToken } from "./herdr.js";
 import { terminalProvider } from "./terminal.js";
-import { claudeComposerState, readClaudeComposerScreen } from "./claude-suggestion.js";
+import { claudeComposerEmpty } from "./claude-suggestion.js";
 import { hookPeers, peerRequest } from "./peers.js";
+import { namedPeer } from "./peer-names.js";
 import { isLocalComputer, peerFingerprint } from "./dispatch-hosts.js";
 import { briefArrival, briefId } from "./launch-brief.js";
 import { paneTurn, workerStates, workerTurnKey, type WorkerObservation } from "./dispatch-returns.js";
@@ -210,7 +211,7 @@ export async function closeRemoteDispatch(input: unknown): Promise<Json> {
 
 async function cancelOnPeer(receipt: Receipt, duringPlacement: boolean): Promise<Json> {
   const move = receipt.moves?.slice().reverse().find(row => row.to.computer);
-  const peer = (await hookPeers()).find(row => row.name === receipt.computer);
+  const peer = namedPeer(await hookPeers(), receipt.computer);
   if (!peer || (move && (move.computerFingerprint !== peerFingerprint(peer) || peer.server !== receipt.target?.server)))
     throw new BridgeError(503, "The worker's verified computer is unavailable.");
   const target = receipt.target;
@@ -373,7 +374,7 @@ export async function closeFinishedWorker(input: unknown, queue?: HandOffQueue):
   // The owner can type after the done observation without submitting a new
   // prompt or changing the Stop record. Check the composer, then the turn in
   // case the owner submitted a prompt during the screen read.
-  if (data.target.source === "claude" && claudeComposerState(await readClaudeComposerScreen(data.target)) !== "verified-empty")
+  if (data.target.source === "claude" && !await claudeComposerEmpty(data.target))
     return { ok: true, closed: false };
   const record = await paneTurn(data.target.server, current, data.target.source);
   if (data.target.source === "codex" && seen.stopSeq === undefined && record?.prompt) {

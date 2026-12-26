@@ -3,9 +3,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { channelPool, type AcquiredChannel } from "./channel-pool.js";
+import { channelPool, sideChannelPool, type AcquiredChannel } from "./channel-pool.js";
 import type { Computer } from "./contract.js";
-import { hookRequest } from "./hook-client.js";
+import { hookRequest, hookWebSocket } from "./hook-client.js";
 import { masterKey } from "./hosts.js";
 
 const ssh = vi.hoisted(() => ({ kill: vi.fn(), spawn: vi.fn() }));
@@ -41,6 +41,28 @@ afterEach(async () => {
 });
 
 describe("Hook request deadline", () => {
+  it("keeps prompt and approval channels free when persistent sockets saturate a remote", async () => {
+    for (const channel of held.splice(0)) channel.release();
+    const key = masterKey(computer);
+    held.push(await sideChannelPool.acquire(key));
+    const controller = new AbortController();
+    const paths = ["/v1/overview", ...Array.from({ length: 15 }, (_, i) =>
+      [`/v1/transcripts?session=${i}`, `/v1/status?session=${i}`]).flat(), "/v1/status?session=approval"];
+    const sockets = Promise.allSettled(paths.map(path => hookWebSocket(computer, path, AbortSignal.any([controller.signal]))));
+    await vi.advanceTimersByTimeAsync(0);
+    const before = ssh.spawn.mock.calls.length;
+    const requests = Promise.allSettled(["/v1/prompt", "/v1/approvals/answer"].map(path =>
+      hookRequest(computer, "POST", path, {}, controller.signal)));
+    await vi.advanceTimersByTimeAsync(0);
+    const started = ssh.spawn.mock.calls.length - before;
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all([sockets, requests]);
+    expect(before).toBe(29);
+    expect(started).toBe(2);
+    expect(channelPool.stats(key).waiting).toBe(0);
+  });
+
   it("fails a saturated channel pool within the request deadline", async () => {
     const pending = hookRequest(computer, "GET", "/v1/health");
     const rejected = expect(pending).rejects.toThrow(/timed out.*channel/i);

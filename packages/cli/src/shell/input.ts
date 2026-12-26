@@ -76,7 +76,7 @@ export interface NavigationHost extends PaletteHost {
   /** Run something with the terminal released; false when the host cannot. */
   suspend(fn: () => Promise<void> | void): Promise<boolean>;
   /** Open a file in the shell's own modal editor. */
-  openEditor(filePath: string, label: string, kind: "skill" | "claude", scope?: string): boolean;
+  openEditor(filePath: string, label: string, kind: "skill" | "claude", scope?: string, storePath?: string): boolean;
 }
 
 /**
@@ -689,7 +689,7 @@ export async function handleNavigateKey(host: NavigationHost, rawKey: string): P
     const target = editTargetFor(host, item);
     if (!target) { host.setMessage(`  ${style.dim("nothing to edit here")}`); return true; }
     const scope = target.kind === "skill" ? (item?.scopeType === "global" ? "global" : host.state.project) : undefined;
-    if (host.openEditor(target.path, target.label, target.kind, scope)) {
+    if (host.openEditor(target.path, target.label, target.kind, scope, item?.storePath)) {
       host.setMessage(`  ${style.dim("i insert · :w write · :q quit")}`);
     }
     return true;

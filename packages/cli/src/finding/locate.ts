@@ -245,6 +245,7 @@ export function rewriteFindingLine(
   project: string,
   handle: FindingHandle,
   transform: (line: string) => string | null,
+  beforeWrite?: (file: string) => void,
 ): PhrenResult<RewrittenFinding> {
   if (!isFindingFile(phrenPath, project, handle.file)) {
     return phrenErr(`${handle.file} is not a findings file of "${project}".`, PhrenError.VALIDATION_ERROR);
@@ -265,6 +266,7 @@ export function rewriteFindingLine(
       return phrenErr("A finding stays one bullet line; return null to remove it.", PhrenError.VALIDATION_ERROR);
     }
     if (next !== bullet.line) {
+      beforeWrite?.(file);
       atomicWriteText(file, next === null ? removeBullet(content, lines, bullet) : replaceLine(content, lines, bullet.lineIndex, next));
     }
     return phrenOk({ file, lineIndex: bullet.lineIndex, before: bullet.line, after: next });

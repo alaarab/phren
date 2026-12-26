@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -24,7 +24,7 @@ async function pushedRepository() {
   const base = await temp("phren-hk-");
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", HOME: base,
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x" };
-  const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", ["-C", cwd, ...args], { env })).stdout;
+  const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", ["-C", cwd, ...args], { env, timeout: 10_000 })).stdout;
   const remote = path.join(base, "remote.git"), root = path.join(base, "repo"), worktree = path.join(base, "repo-feature");
   await mkdir(root);
   await git(base, "init", "-q", "--bare", remote);
@@ -205,6 +205,147 @@ describe("cache allowlist", () => {
     expect((await stat(path.join(checkout, "unsaved.txt"))).isFile()).toBe(true);
     // Clones the tool makes for itself are part of its cache.
     expect(await cacheDecision(build, { ...context, rules: context.rules.map(rule => ({ ...rule, ownClones: ["builds"] })) })).toMatchObject({ verdict: "auto" });
+  });
+
+  async function buildJob() {
+    const { base, remote, git } = await pushedRepository();
+    const root = path.join(base, "phren-ci-builds"), job = path.join(root, "job");
+    await mkdir(root);
+    await git(base, "clone", "-q", "-b", "main", remote, job);
+    const context = { ...idle, rules: [{ id: "phren-ci-builds", root, minAgeDays: 7 }], now: Date.now() + 10 * 86_400_000 };
+    return { job, git, remote, context };
+  }
+
+  it("keeps a private branch when the build checkout is on an unborn branch", async () => {
+    const { job, git, context } = await buildJob();
+    await git(job, "commit", "--allow-empty", "-qm", "private");
+    const commit = await git(job, "rev-parse", "main");
+    await git(job, "switch", "--orphan", "empty");
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "unpushed-commits" }] } });
+    expect(await git(job, "rev-parse", "main")).toBe(commit);
+  });
+
+  it("keeps a detached commit reachable only through a local tag", async () => {
+    const { job, git, context } = await buildJob();
+    await git(job, "switch", "-q", "--detach");
+    await git(job, "commit", "--allow-empty", "-qm", "local snapshot");
+    const commit = await git(job, "rev-parse", "HEAD");
+    await git(job, "tag", "snapshot");
+    await git(job, "switch", "-q", "main");
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "unpushed-commits" }] } });
+    expect(await git(job, "rev-parse", "snapshot")).toBe(commit);
+  });
+
+  it.each(["ordinary", "--assume-unchanged", "--skip-worktree"])("keeps edits to vendored files tracked by the parent of node_modules (%s)", async flag => {
+    const { job, git, context } = await buildJob();
+    const modules = path.join(job, "node_modules"), file = path.join(modules, "vendored.js");
+    await mkdir(modules);
+    await writeFile(path.join(job, "package.json"), "{}");
+    await writeFile(file, "original\n");
+    await git(job, "add", "-f", "package.json", "node_modules/vendored.js");
+    await git(job, "commit", "-qm", "vendor dependency");
+    if (flag !== "ordinary") {
+      await git(job, "update-index", flag, "node_modules/vendored.js");
+      expect((await removeApprovedPath(modules, context)).removed).toBe(false);
+    }
+    await writeFile(file, "local edit\n");
+    if (flag !== "ordinary") expect(await git(job, "status", "--porcelain", "--", "node_modules")).toBe("");
+    expect(await removeApprovedPath(modules, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "uncommitted-changes" }] } });
+    expect(await readFile(file, "utf8")).toBe("local edit\n");
+  });
+
+  it("checks a submodule's independent linked worktree inside another project's dependencies", async () => {
+    const { job, git, remote, context } = await buildJob();
+    await git(job, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-b", "main", remote, "lib");
+    const parent = path.join(path.dirname(job), "other");
+    await git(job, "clone", "-q", "-b", "main", remote, parent);
+    await writeFile(path.join(parent, "package.json"), "{}");
+    await writeFile(path.join(parent, ".gitignore"), "node_modules/\n");
+    const modules = path.join(parent, "node_modules"), linked = path.join(modules, "linked");
+    await mkdir(modules);
+    await git(path.join(job, "lib"), "worktree", "add", "-q", "--detach", linked);
+    await writeFile(path.join(linked, "a.txt"), "local edit\n");
+    expect(await removeApprovedPath(modules, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "uncommitted-changes" }] } });
+    expect(await readFile(path.join(linked, "a.txt"), "utf8")).toBe("local edit\n");
+  });
+
+  it("removes a pushed build with one initialized and one deinitialized clean submodule", async () => {
+    const { job, git, remote, context } = await buildJob();
+    for (const name of ["first", "second"]) {
+      await git(job, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-b", "main", "--name", `vendor/${name}`, remote, name);
+    }
+    await git(job, "commit", "-qm", "pin libraries");
+    await git(job, "push", "-q", "origin", "main");
+    const partial = path.join(path.dirname(job), "partial");
+    await git(job, "clone", "-q", "-b", "main", remote, partial);
+    await git(partial, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--", "first");
+    expect(await git(partial, "submodule", "status")).toMatch(/^-[0-9a-f]+ second/m);
+    expect((await removeCacheEntry(partial, context)).removed).toBe(true);
+    await git(job, "submodule", "deinit", "--", "second");
+    expect(await git(job, "submodule", "status")).toMatch(/^-[0-9a-f]+ second/m);
+    expect((await removeCacheEntry(job, context)).removed).toBe(true);
+  });
+
+  it.each(["branch", "stash", "tag"])("keeps a clean pinned submodule's private %s even after removing the gitlink", async kind => {
+    const { job, git, remote, context } = await buildJob();
+    await git(job, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "-b", "main", remote, "lib");
+    await git(job, "commit", "-qm", "pin library");
+    await git(job, "push", "-q", "origin", "main");
+    const sub = path.join(job, "lib");
+    expect(await cacheDecision(job, context)).toMatchObject({ verdict: "auto" });
+    if (kind !== "stash") {
+      if (kind === "branch") await git(sub, "switch", "-qc", "private");
+      else await git(sub, "switch", "-q", "--detach");
+      await git(sub, "commit", "--allow-empty", "-qm", "private");
+      if (kind === "tag") await git(sub, "tag", "local-snapshot");
+      await git(sub, "switch", "-q", "main");
+    } else {
+      await writeFile(path.join(sub, "a.txt"), "draft\n");
+      await git(sub, "stash", "-q");
+    }
+    const ref = kind === "branch" ? "refs/heads/private" : kind === "tag" ? "refs/tags/local-snapshot" : "refs/stash";
+    const commit = await git(sub, "rev-parse", ref);
+    expect(await git(job, "status", "--porcelain")).toBe("");
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false,
+      decision: { blockers: [{ code: kind === "stash" ? "stash" : "unpushed-submodule" }] } });
+    expect(await git(sub, "rev-parse", ref)).toBe(commit);
+    await git(job, "submodule", "deinit", "--", "lib");
+    expect(await git(job, "submodule", "status")).toMatch(/^-/);
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false, decision: { reason: "git-checkout" } });
+    expect(await git(job, "--git-dir=.git/modules/lib", "rev-parse", ref)).toBe(commit);
+    await git(job, "rm", "-q", "lib");
+    await git(job, "commit", "-qm", "remove library");
+    await git(job, "push", "-q", "origin", "main");
+    expect(await git(job, "submodule", "status")).toBe("");
+    expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false,
+      decision: { blockers: [{ code: kind === "stash" ? "stash" : "unpushed-submodule" }] } });
+    expect(await git(job, "--git-dir=.git/modules/lib", "rev-parse", ref)).toBe(commit);
+  });
+
+  it("keeps an old build when only a local tag reaches an unpushed commit", async () => {
+    const { base, git, root } = await pushedRepository();
+    const { derived, old, context } = await caches();
+    const run = path.join(derived, "run");
+    await git(base, "clone", "-q", "-b", "main", root, run);
+    await git(run, "switch", "--detach");
+    await git(run, "commit", "--allow-empty", "-qm", "local");
+    await git(run, "tag", "local");
+    await git(run, "switch", "main");
+    await old(run);
+    expect(await removeCacheEntry(run, context)).toMatchObject({ removed: false, decision: { verdict: "keep", blockers: [{ code: "unpushed-commits" }] } });
+  });
+
+  it("keeps an orphan checkout with an unpushed sibling branch in an old build", async () => {
+    const { base, git } = await pushedRepository();
+    const root = path.join(base, "phren-ci-builds"), run = path.join(root, "run");
+    await mkdir(run, { recursive: true });
+    await git(run, "init", "-q", "-b", "main");
+    await git(run, "commit", "--allow-empty", "-qm", "local only");
+    await git(run, "switch", "--orphan", "empty");
+    const context = { ...idle, protected: [], rules: [{ id: "phren-ci-builds", root, minAgeDays: 7 }], now: Date.now() + 8 * 86_400_000 };
+    expect(await cacheDecision(run, context)).toMatchObject({
+      verdict: "keep", reason: "git-checkout", blockers: [{ code: "unpushed-commits" }],
+    });
   });
 
   it("keeps a cache entry a process is using, and removes it once free", async () => {

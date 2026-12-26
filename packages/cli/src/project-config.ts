@@ -1,4 +1,3 @@
-import * as crypto from "crypto";
 import * as fs from "fs";
 import { homedir } from "node:os";
 import * as path from "path";
@@ -9,6 +8,8 @@ import { debugLog } from "./shared.js";
 import { errorMessage } from "./utils.js";
 import { storeAwareProjectPath } from "./store-routing.js";
 import { withFileLock } from "./governance/locks.js";
+import { isValidRetentionDays, RETENTION_DAYS_ERROR } from "./governance/policy-constants.js";
+import { atomicWriteText } from "./phren-paths.js";
 import { getMachineName } from "./machine-identity.js";
 import type { RetentionPolicyPatch } from "./governance/policy.js";
 import type { DreamingConfig } from "./config/dreaming.js";
@@ -102,10 +103,9 @@ export function resolveProjectConfigPath(phrenPath: string, project: string): st
 }
 
 function writeProjectConfigFile(configPath: string, next: ProjectConfig): void {
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  const tmpPath = `${configPath}.tmp-${crypto.randomUUID()}`;
-  fs.writeFileSync(tmpPath, yaml.dump(next, { lineWidth: 1000 }));
-  fs.renameSync(tmpPath, configPath);
+  const days = next.config?.retentionPolicy?.retentionDays;
+  if (days !== undefined && !isValidRetentionDays(days)) throw new Error(RETENTION_DAYS_ERROR);
+  atomicWriteText(configPath, yaml.dump(next, { lineWidth: 1000 }));
   _projectConfigCache.delete(configPath);
 }
 
@@ -166,24 +166,36 @@ export function writeProjectConfig(phrenPath: string, project: string, patch: Pa
   });
 }
 
-/**
- * Sets one top-level field of a project's config, or removes it when `value` is undefined. Refuses a config file
- * it can't parse rather than replacing it.
- */
-export function setProjectConfigField<K extends keyof ProjectConfig>(phrenPath: string, project: string, key: K, value: ProjectConfig[K] | undefined): ProjectConfig {
+/** Read a fresh copy for operations that cannot safely fall back to defaults on a read error. */
+export function readProjectConfigStrict(phrenPath: string, project: string): ProjectConfig {
   const configPath = resolveProjectConfigPath(phrenPath, project);
-  if (!configPath) {
-    throw new Error(`Project config path escapes phren store`);
+  if (!configPath) throw new Error("Project config path escapes phren store");
+  let text: string;
+  try { text = fs.readFileSync(configPath, "utf8"); } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw err;
   }
+  if (!text.trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = loadYamlDocument(text, (raw) => yaml.load(raw, { schema: yaml.CORE_SCHEMA }));
+  } catch (err: unknown) {
+    throw new Error(`${configPath} can't be read (${errorMessage(err)}); fix it first.`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${configPath} is not a mapping; fix it first.`);
+  return parsed as ProjectConfig;
+}
+
+/** Set or update one field under the file lock. An undefined value removes it. */
+export function setProjectConfigField<K extends keyof ProjectConfig>(
+  phrenPath: string, project: string, key: K,
+  patch: ProjectConfig[K] | undefined | ((current: ProjectConfig[K]) => ProjectConfig[K]),
+): ProjectConfig {
+  const configPath = resolveProjectConfigPath(phrenPath, project);
+  if (!configPath) throw new Error("Project config path escapes phren store");
   return withFileLock(configPath, () => {
-    let text: string | undefined;
-    try { text = fs.readFileSync(configPath, "utf8"); } catch (err: unknown) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err; }
-    let parsed: unknown = undefined;
-    if (text !== undefined && text.trim()) {
-      try { parsed = loadYamlDocument(text, (raw) => yaml.load(raw, { schema: yaml.CORE_SCHEMA })); } catch (err: unknown) { throw new Error(`${configPath} can't be read (${errorMessage(err)}); fix it first.`); }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${configPath} is not a mapping; fix it first.`);
-    }
-    const next: ProjectConfig = { ...(parsed as ProjectConfig | undefined) };
+    const next = readProjectConfigStrict(phrenPath, project);
+    const value = typeof patch === "function" ? patch(next[key]) : patch;
     if (value === undefined) delete next[key]; else next[key] = value;
     writeProjectConfigFile(configPath, next);
     return next;

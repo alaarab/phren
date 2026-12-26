@@ -354,7 +354,9 @@ export async function dream(project: string, opts: DreamOptions = {}): Promise<D
         message: `Dry run: ${changes.length} changes would be ${mode === "apply" ? "applied" : "proposed"}, ${dropped.length} dropped.` };
     }
 
-    const outcomes = await applyChangeset(phrenPath, changeset, { mode, injectBudgetKB: config.injectBudgetKB, ...(spend.model ? { model: spend.model } : {}) });
+    const outcomes = await applyChangeset(phrenPath, changeset, {
+      mode, injectBudgetKB: config.injectBudgetKB, expectedFindings: versions, ...(spend.model ? { model: spend.model } : {}),
+    });
     const finishedAt = new Date().toISOString();
     const record = recordDream(phrenPath, project, { changeset, findingVersions: versions, ...report, mode, ...spend, finishedAt, outcomes, dropped });
     const counts = countOutcomes(outcomes, dropped);

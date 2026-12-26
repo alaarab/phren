@@ -40,7 +40,7 @@ import { findPane } from "./herdr.js";
 import { briefArrival, briefId, briefRoot, assertUnusedLaunchId, writeLaunchBrief } from "./launch-brief.js";
 import { atomic, BridgeError, bridgeRoot, object, startingTargetSchema, targetSchema, type Json, type Provider, type StartingTarget, type Target } from "./protocol.js";
 import { finalTurnFromLines, isClaudeUsageLimit, publicAssistant } from "./schedule-watch.js";
-import type { TerminalProvider } from "./terminal.js";
+import { idleShell, type TerminalProvider } from "./terminal.js";
 import type { HandOffQueue } from "./hand-off-queue.js";
 
 
@@ -546,7 +546,7 @@ export interface MoverDeps {
   /** Takes back a message `deliver` queued while it is still untyped (`HandOffQueue.withdraw`). */
   withdraw?: (target: Target, deliveryId: string, reason: string) => Promise<unknown>;
   /** Starts the new agent (`startSession`), in `into` when given. */
-  launch: (server: string, data: Json, options: { into?: { workspaceId: string; tabId: string; paneId: string }; dispatchId?: string; resumeClaude?: string }) => Promise<Json>;
+  launch: (server: string, data: Json, options: { into?: { workspaceId: string; tabId: string; paneId: string }; beforeStart?: () => Promise<void>; dispatchId?: string; resumeClaude?: string }) => Promise<Json>;
   inventory: () => Promise<HarnessInventory | undefined>;
   /** The conversation's transcript lines, its tail is enough. */
   transcript: (target: Target) => Promise<string[]>;
@@ -739,6 +739,14 @@ export class SessionMover {
     await saveMove(record);
   }
 
+  /** Abort and the last hand-off write must agree on who claimed the move. */
+  private updateHandoff(record: MoveRecord, change: Partial<MoveRecord>): Promise<void> {
+    return this.lifecycle(record.id, async () => {
+      await this.assertNotAborted(record);
+      await this.update(record, change);
+    });
+  }
+
   private async run(record: MoveRecord, handoffMs: number, conductor: ConductorRecord | undefined, peer?: DispatchHost, project?: string): Promise<void> {
     const from = record.from.target;
     let roleTransferred = false;
@@ -759,7 +767,7 @@ export class SessionMover {
       const requested = record.continuation === "summary-by-target" || record.continuation === "saved-history";
       if (record.continuation === "summary-by-target" && !entries.length) throw new BridgeError(409, "The conversation could not be read, so the agent on the other computer would have nothing to build a hand-off from; the old chat remains open.");
       const byTarget = portable && (requested || exhausted);
-      if (byTarget && !requested) await this.update(record, { continuation: peer ? "summary-by-target" : "saved-history" });
+      if (byTarget && !requested) await this.updateHandoff(record, { continuation: peer ? "summary-by-target" : "saved-history" });
       const written = byTarget ? { reason: `${exhausted ? "its account is out of usage" : "the owner asked for immediate continuation"}; continue from saved history.` }
         : await this.askForHandoff(record, handoffMs).catch(error => ({ reason: `the hand-off request failed (${error instanceof Error ? error.message : String(error)}).` }));
       // The wait is over. Its request, if still untyped, is taken back first: typed later it would ask the old
@@ -826,7 +834,7 @@ export class SessionMover {
       await writeLaunchBrief({ id: record.id, text: prompt }, this.now, record.from.label);
       if (savedHistory !== undefined) await atomic(path.join(path.dirname(file), "conversation.md"), savedHistory);
       await atomic(file, document);
-      await this.update(record, { state: record.mode === "new-chat" ? "launching" : "exiting", handoff: { path: file, source: "text" in written ? "agent" : "fallback",
+      await this.updateHandoff(record, { state: record.mode === "new-chat" ? "launching" : "exiting", handoff: { path: file, source: "text" in written ? "agent" : "fallback",
         ...("reason" in written ? { reason: written.reason.slice(0, 300) } : {}), chars: document.length } });
       await this.checkPromotion(record);
       if (record.mode !== "new-chat") {
@@ -889,6 +897,7 @@ export class SessionMover {
         await this.withdrawRequest(record, "The move failed before the agent wrote its hand-off.");
         await this.lifecycle(record.id, async () => { this.asking.delete(record.id); });
       }
+      if (this.cancelled.has(record.id)) return;
       if (roleTransferred) {
         // update() has already populated the complete moved record. The role
         // and worker routes committed; a later status save cannot undo them.
@@ -967,20 +976,21 @@ export class SessionMover {
   }
 
   async abort(id: string): Promise<MoveRecord> {
-    const record = await readMove(id);
-    if (!record) throw new BridgeError(404, "No move with that id is recorded.");
-    if (record.state === "moved") throw new BridgeError(409, "This move is already committed; it cannot be aborted.");
-    if (record.modeForced === "conductor" && record.to.computer) {
-      await this.deps.succession!.abort(id);
-      if ((await this.deps.succession!.status(id)).phase === "committed") throw new BridgeError(409, "This ownership generation is committed; reconcile it instead of rolling back.");
-    } else if (record.state !== "handing-off" && record.state !== "failed") throw new BridgeError(409, "This launch may already exist; reconcile it before aborting.");
-    // Marked first, so a move not yet at its request never sends it (askForHandoff checks). Its request, if
-    // already queued and still untyped, is taken back (even one a restarted Hook no longer waits on); then, after
-    // an interrupt already checking and before any other, no Escape goes for an aborted move.
-    this.cancelled.add(id);
-    if (record.state === "handing-off") await this.withdrawRequest(record, "The owner aborted the move.");
-    await this.lifecycle(id, async () => { this.asking.delete(id); });
-    await this.update(record, { state: "failed", error: "The owner aborted this uncommitted move; the original chat keeps its role." });
+    const { record, withdraw } = await this.lifecycle(id, async () => {
+      const record = await readMove(id);
+      if (!record) throw new BridgeError(404, "No move with that id is recorded.");
+      if (record.state === "moved") throw new BridgeError(409, "This move is already committed; it cannot be aborted.");
+      if (record.modeForced === "conductor" && record.to.computer) {
+        await this.deps.succession!.abort(id);
+        if ((await this.deps.succession!.status(id)).phase === "committed") throw new BridgeError(409, "This ownership generation is committed; reconcile it instead of rolling back.");
+      } else if (record.state !== "handing-off" && record.state !== "failed") throw new BridgeError(409, "This launch may already exist; reconcile it before aborting.");
+      const withdraw = record.state === "handing-off";
+      this.cancelled.add(id);
+      this.asking.delete(id);
+      await this.update(record, { state: "failed", error: "The owner aborted this uncommitted move; the original chat keeps its role." });
+      return { record, withdraw };
+    });
+    if (withdraw) await this.withdrawRequest(record, "The owner aborted the move.");
     return record;
   }
 
@@ -992,7 +1002,11 @@ export class SessionMover {
     });
   }
   private async assertNotAborted(record: MoveRecord): Promise<void> {
-    if (this.cancelled.has(record.id) || (await readMove(record.id))?.state === "failed" || record.modeForced === "conductor" && record.to.computer && (await this.deps.succession!.status(record.id)).phase === "aborted") throw new BridgeError(409, "This uncommitted move was aborted; no conductor role was transferred.");
+    const state = (await readMove(record.id))?.state;
+    if (this.cancelled.has(record.id) || state === "failed" || (record.state === "handing-off" && state !== "handing-off")
+      || record.modeForced === "conductor" && record.to.computer && (await this.deps.succession!.status(record.id)).phase === "aborted") {
+      throw new BridgeError(409, "This uncommitted move was aborted; no conductor role was transferred.");
+    }
   }
   private async continueOnPeer(record: MoveRecord, peer: DispatchHost, project: string, document: string): Promise<Target> {
     const remotePrompt = peerPrompt(record, document);
@@ -1310,13 +1324,24 @@ export class SessionMover {
     throw new BridgeError(409, "The old agent did not exit, even when killed; nothing was started.");
   }
 
+  /** An empty agent label alone does not rule out a new foreground job. */
+  private async idleSourceShell(record: MoveRecord): Promise<boolean> {
+    const from = record.from.target, terminal = this.sources.get(record.id)?.terminal;
+    // The shell that takes the pane back after the agent runs its profile first, which takes seconds on a busy computer.
+    const until = this.now + Math.min(this.deps.exitMs ?? 20_000, 10_000);
+    for (;;) {
+      const pane = findPane(await this.deps.snapshot(from.server), placeOf(from));
+      if (!terminal || !pane || pane.terminal_id !== terminal || pane.agent) return false;
+      if (await idleShell(await this.deps.terminal.processes(from.server, from.pane))) return true;
+      if (this.now >= until) return false;
+      await this.sleep(Math.min(this.poll, 500));
+    }
+  }
+
   /** Starts the target in the old pane when its shell has what the target needs, else in a new tab beside it. */
   private async relaunch(record: MoveRecord, start: string | { resume: string }): Promise<Pick<MoveRecord, "placement" | "target" | "to" | "linkPending" | "notice">> {
     const prompt = typeof start === "string" ? start : undefined;
     const from = record.from.target;
-    const s = await this.deps.snapshot(from.server);
-    const pane = findPane(s, placeOf(from));
-    if (!pane) throw new BridgeError(409, "The pane closed after the old agent exited.");
     // A Claude target with no account keeps the pane's own, so its shell's CLAUDE_CONFIG_DIR is right.
     const shellAccount = record.from.account ?? DEFAULT_ACCOUNT;
     const account = record.to.harness === "claude" ? record.to.account ?? shellAccount : undefined;
@@ -1325,8 +1350,16 @@ export class SessionMover {
       ...(record.to.model ? { model: record.to.model } : {}), ...(record.to.effort ? { effort: record.to.effort } : {}), ...(account ? { account } : {}),
       ...(prompt === undefined ? {} : { brief: { id: record.id, text: prompt } }), ...(samePane ? {} : { workspaceId: from.workspace }) };
     const into = samePane ? { workspaceId: from.workspace, tabId: from.tab, paneId: from.pane } : undefined;
-    await this.checkPromotion(record);
-    const launched = await this.deps.launch(from.server, data, { ...(into ? { into } : {}), ...(record.dispatch && record.modeForced !== "conductor" ? { dispatchId: record.dispatch } : {}),
+    const beforeStart = async () => {
+      await this.checkPromotion(record);
+      if (!await this.idleSourceShell(record)) throw new BridgeError(409, "The original pane changed or is busy. Nothing was started.");
+    };
+    if (into) await beforeStart();
+    else {
+      if (!findPane(await this.deps.snapshot(from.server), placeOf(from))) throw new BridgeError(409, "The pane closed after the old agent exited.");
+      await this.checkPromotion(record);
+    }
+    const launched = await this.deps.launch(from.server, data, { ...(into ? { into, beforeStart } : {}), ...(record.dispatch && record.modeForced !== "conductor" ? { dispatchId: record.dispatch } : {}),
       ...(prompt === undefined ? { resumeClaude: (start as { resume: string }).resume } : {}) });
     // Keep the launched location even if delivering its first prompt fails.
     const paneTarget = targetSchema.omit({ session: true }).parse({ server: from.server,
@@ -1352,7 +1385,7 @@ export class SessionMover {
     }
     if (!samePane && record.mode !== "new-chat") {
       await this.checkPromotion(record);
-      await this.deps.terminal.closePane(from.server, from.pane).catch(() => undefined);
+      if (await this.idleSourceShell(record).catch(() => false)) await this.deps.terminal.closePane(from.server, from.pane).catch(() => undefined);
     }
     // The account the new agent runs under, also when the move named none.
     const to = account ? { ...record.to, account } : record.to;

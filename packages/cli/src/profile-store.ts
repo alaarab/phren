@@ -1,8 +1,9 @@
+import { trackStoreWrites } from "./init/store-ownership.js";
 import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
 import * as yaml from "js-yaml";
-import { loadYamlDocument } from "./phren-core.js";
+import { isRecord, loadYamlDocument } from "./phren-core.js";
 import {
   phrenErr,
   PhrenError,
@@ -19,6 +20,8 @@ import { withSafeLock } from "./shared/data-utils.js";
 import { logger } from "./logger.js";
 import type { RetentionPolicyPatch } from "./governance/policy.js";
 import {
+  isValidRetentionDays,
+  RETENTION_DAYS_ERROR,
   VALID_FINDING_SENSITIVITY,
   VALID_PROACTIVITY_LEVELS,
   VALID_RISKY_SECTIONS,
@@ -262,12 +265,29 @@ function parseProfilePolicyDefaults(raw: unknown): ProfilePolicyDefaults | undef
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
-export function getActiveProfileDefaults(phrenPath: string, profile?: string): ProfilePolicyDefaults | undefined {
+export function getActiveProfileDefaults(phrenPath: string, profile?: string, strict = false): ProfilePolicyDefaults | undefined {
+  const active = profile === undefined
+    ? resolveActiveProfile(phrenPath, process.env.PHREN_PROFILE?.trim())
+    : phrenOk(profile);
   const profiles = listProfiles(phrenPath);
-  if (!profiles.ok) return undefined;
-  const activeName = profile ?? profiles.data[0]?.name;
-  if (!activeName) return undefined;
-  return profiles.data.find((p) => p.name === activeName)?.defaults;
+  if (!profiles.ok) {
+    if (strict && profiles.code !== PhrenError.FILE_NOT_FOUND) throw new Error(`Check ${profiles.error} and retry.`);
+    return undefined;
+  }
+  if (!active.ok) {
+    if (strict) throw new Error(active.error);
+    return undefined;
+  }
+  const selected = profiles.data.find(p => p.name === active.data);
+  if (!selected || !strict) return selected?.defaults;
+  // Ordinary reads ignore malformed overrides. Check the raw cutoff before
+  // pickFiniteNum can turn a bad value into an absent one.
+  const defaults = profileData(fs.readFileSync(selected.file, "utf8"))?.defaults;
+  const policy = isRecord(defaults) ? defaults.retentionPolicy : undefined;
+  if (policy !== undefined && (!isRecord(policy) || ("retentionDays" in policy && !isValidRetentionDays(policy.retentionDays)))) {
+    throw new Error(`Invalid profile policy. ${RETENTION_DAYS_ERROR}`);
+  }
+  return parseProfilePolicyDefaults(defaults);
 }
 
 /**
@@ -278,14 +298,16 @@ export function getActiveProfileDefaults(phrenPath: string, profile?: string): P
 const parsedProfiles = new Map<string, { raw: string; profile: ProfileInfo }>();
 const MAX_PARSED_PROFILES = 256;
 
+function profileData(raw: string): Record<string, unknown> | null {
+  const parsed = loadYamlDocument(raw, (text) => yaml.load(text, { schema: yaml.CORE_SCHEMA }));
+  return isRecord(parsed) ? parsed : null;
+}
+
 function parseProfile(full: string, raw: string): ProfileInfo {
   const known = parsedProfiles.get(full);
   if (known?.raw === raw) return known.profile;
   const file = path.basename(full);
-  const parsed = loadYamlDocument(raw, (text) => yaml.load(text, { schema: yaml.CORE_SCHEMA }));
-  const data = parsed && typeof parsed === "object" && !Array.isArray(parsed)
-    ? (parsed as Record<string, unknown>)
-    : null;
+  const data = profileData(raw);
   const name = (typeof data?.name === "string" && data.name.trim())
     ? data.name
     : file.replace(/\.yaml$/, "");
@@ -361,7 +383,9 @@ function updateProfileProjects(phrenPath: string, profile: string, change: (proj
     const latest = refreshed.data.find((entry) => entry.name === profile);
     if (!latest) return phrenErr(`Profile "${profile}" not found.`, PhrenError.NOT_FOUND);
 
+    const record = trackStoreWrites(phrenPath, latest.file + ".bak");
     writeProfile(latest.file, latest.name, change(latest.projects), latest.description);
+    record();
     return phrenOk(done);
   });
 }

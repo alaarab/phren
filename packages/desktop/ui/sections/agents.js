@@ -13,6 +13,7 @@ import { openSearch } from "../search.js";
 import { setActiveSession } from "../keys.js";
 import { store, projectOf } from "../shell/store.js";
 import { noteActiveSession } from "../shell/recent.js";
+import { sessionBinding, sameBinding } from "../shell/session-binding.js";
 import { createTiles } from "../shell/tiles.js";
 import { createClosedStack } from "../shell/closed-tabs.js";
 import { openLaunchSheet } from "../shell/launch.js";
@@ -166,9 +167,10 @@ export function mountAgents(root) {
     return [dir, projectOf(child)].filter(Boolean).join(" · ");
   }
 
-  function fileDoc(id, computer, child, path, options = {}) {
+  function fileDoc(computer, child, path, options = {}) {
     const diff = !!options.diff || !!options.commit;
     const commit = options.commit || null;
+    const id = (diff ? "diff:" : "file:") + JSON.stringify([computer, child.id, path, commit?.sha, options.worktree]);
     const title = basename(path) + (commit ? ` @ ${commit.short || commit.sha.slice(0, 7)}` : "");
     const subtitle = docSubtitle(path, child);
     return {
@@ -197,18 +199,15 @@ export function mountAgents(root) {
 
   /** Open or activate a file/diff as a centre-tab document; reveal `line`. */
   function openFileDoc(computer, child, path, options = {}) {
-    const diff = !!options.diff || !!options.commit;
-    const scope = (options.commit ? `@${options.commit.sha}` : "") + (options.worktree ? `#${options.worktree}` : "");
-    const id = `${diff ? "diff" : "file"}:${computer}/${child.id}/${path}${scope}`;
-    const handle = tabs.open(fileDoc(id, computer, child, path, options));
+    const handle = tabs.open(fileDoc(computer, child, path, options));
     if (options.line != null) handle?.reveal?.(options.line);
     return handle;
   }
 
   /** Put review text in that session's chat, opening and focusing it. */
   function askSession(computer, child, text) {
-    openSession(computer, child);
-    tabs.activeHandle()?.insert?.(text);
+    if (!store.find(computer, child.id)) return;
+    openSession(computer, child)?.insert?.(text);
   }
 
   function benchContext() {
@@ -519,10 +518,31 @@ export function mountAgents(root) {
       kind: "chat",
       computer,
       child,
+      binding: sessionBinding(child),
       title: child.title || child.label || projectOf(child),
       subtitle: `${projectOf(child)} \u00b7 ${computer}`,
       persist: { computer, id: child.id, mode },
-      mount: (el) => mountSession(el, doc, mode),
+      mount(el) {
+        const handle = mountSession(el, doc, mode);
+        doc.rebind = (next) => {
+          const binding = sessionBinding(next);
+          if (sameBinding(doc.binding, binding)) return;
+          handle.close();
+          el.replaceChildren();
+          doc.child = next;
+          doc.binding = binding;
+          tabs.setTitle(doc.id, next.title || next.label || projectOf(next), `${projectOf(next)} \u00b7 ${computer}`);
+          Object.assign(handle, mountSession(el, doc, doc.persist.mode));
+          if (activeDoc === doc) {
+            session = { computer, child: next };
+            setActiveSession(computer, next);
+            resetBench();
+            if (!sideEl.hidden) showPane(bench.pane ?? "changes");
+            syncTerminal();
+          }
+        };
+        return handle;
+      },
     };
     return doc;
   }
@@ -550,6 +570,7 @@ export function mountAgents(root) {
     doc.quotaHost = chat.quotaHost;
     doc.updateOverview = chat.updateOverview;
     let consoleHandle = null;
+    let closed = false;
     let mode = "chat";
     doc.chatVisible = true;
 
@@ -580,6 +601,7 @@ export function mountAgents(root) {
       if (next === "console") {
         if (!child.target?.pane || !child.target?.server) return;
         const blocked = await consoleBlocked();
+        if (closed) return;
         if (blocked) {
           consoleEl.textContent = blocked;
         } else if (!consoleHandle) {
@@ -608,7 +630,7 @@ export function mountAgents(root) {
     if (initialMode === "console") setMode("console");
 
     return {
-      close() { chat.close(); consoleHandle?.close(); },
+      close() { closed = true; chat.close(); consoleHandle?.close(); },
       focus() { if (mode === "console") consoleHandle?.focus?.(); else chat.focus?.(); },
       insert(text) { setMode("chat"); chat.insert?.(text); },
       attach(files) { setMode("chat"); chat.attach?.(files); },
@@ -725,7 +747,11 @@ export function mountAgents(root) {
   }
 
   function openSession(computer, child, options) {
-    return tabs.open(chatDoc(computer, child), options);
+    const current = store.find(computer, child.id)?.child;
+    if (current && !sameBinding(sessionBinding(child), sessionBinding(current))) return null;
+    const doc = chatDoc(computer, current ?? child);
+    tabs.list().find(open => open.id === doc.id)?.rebind?.(doc.child);
+    return tabs.open(doc, options);
   }
 
   const handlers = {
@@ -745,8 +771,7 @@ export function mountAgents(root) {
     if (item.kind === "chat") return chatDoc(row.computer, row.child, item.mode === "console" ? "console" : "chat");
     if (item.kind === "file" || item.kind === "diff") {
       const diff = item.kind === "diff";
-      const scope = (item.commit?.sha ? `@${item.commit.sha}` : "") + (item.worktree ? `#${item.worktree}` : "");
-      return fileDoc(`${diff ? "diff" : "file"}:${row.computer}/${row.child.id}/${item.path}${scope}`, row.computer, row.child, item.path,
+      return fileDoc(row.computer, row.child, item.path,
         { diff, ...(item.commit?.sha ? { commit: item.commit } : {}), ...(item.worktree ? { worktree: item.worktree } : {}) });
     }
     return null;
@@ -769,7 +794,10 @@ export function mountAgents(root) {
     for (const doc of tabs.list()) {
       if (doc.kind !== "chat") continue;
       const row = store.find(doc.computer, doc.child.id);
-      if (row) doc.updateOverview?.(row.child);
+      if (row) {
+        doc.rebind?.(row.child);
+        doc.updateOverview?.(row.child);
+      }
       const title = row && (row.child.title || row.child.label || projectOf(row.child));
       if (title && title !== doc.title) { doc.title = title; tabs.setTitle(doc.id, title, doc.subtitle); }
     }
@@ -793,7 +821,7 @@ export function mountAgents(root) {
     openSession,
     /** Open a session with its Changes pane on pull requests and checks. */
     openPulls(computer, child) {
-      openSession(computer, child);
+      if (!openSession(computer, child)) return;
       showPane("changes");
       bench.handles.changes?.showView?.("pulls");
     },

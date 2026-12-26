@@ -331,8 +331,11 @@ export class ApprovalPushService {
       const result = await sendThroughRelay(device.relay, payload, headers);
       if (result === "gone") {
         await this.change(async () => {
-          this.devices = this.devices.filter(item => item.deviceID !== device.deviceID);
-          await atomic(this.devicesFile, JSON.stringify(this.devices));
+          // A fresh registration replaces the object, even for the same phone.
+          if (!this.devices.includes(device)) return;
+          const devices = this.devices.filter(item => item !== device);
+          await atomic(this.devicesFile, JSON.stringify(devices));
+          this.devices = devices;
         }).catch(() => {});
       }
       return result === "sent";

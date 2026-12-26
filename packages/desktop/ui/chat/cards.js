@@ -197,9 +197,10 @@ function buildApprovalCard(approval, ctx) {
   }
   card.append(actions);
   card.addEventListener("keydown", (event) => {
-    if (/^(INPUT|TEXTAREA)$/.test(event.target?.tagName ?? "")) return;
-    // A focused button keeps its own Enter and Space: Enter on a focused Deny denies.
-    if (event.target instanceof HTMLElement && event.target.closest("button, a, select, [role=button]")) return;
+    if (event.repeat || event.defaultPrevented || event.isComposing) return;
+    // Disclosures and focused controls keep their own keys, including Enter on Deny.
+    if (event.target instanceof HTMLElement && (event.target.isContentEditable ||
+      event.target.closest("summary, button, a, input, textarea, select, [role=button], [role=link], [role=menuitem], [role=textbox]"))) return;
     const project = definitions.findIndex((definition) => definition.scope === "project");
     const deny = definitions.findIndex((definition) => definition.decision === "deny");
     if (event.key === "Enter" && buttons[0]) { event.preventDefault(); buttons[0].click(); }

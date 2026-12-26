@@ -9,7 +9,7 @@ import { errorMessage, runGit } from "../utils.js";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { FileLockBusyError, withFileLock } from "../governance/locks.js";
 import { runtimeFile } from "../phren-paths.js";
-import { mergeStoreUpstream, TEAM_STORE_PATHSPECS, type GitResult, type RunStoreGit } from "../sync/store-merge.js";
+import { mergeStoreUpstream, TEAM_STORE_PATHSPECS, type GitResult, type RunStoreGit, type StoreMergeOptions } from "../sync/store-merge.js";
 import { aheadBehind, appendSyncLog, logSyncOutcome, type AheadBehind } from "../sync/outcome.js";
 import { activeStoreAuthFailure, authBackoffActive, isGitAuthFailure, storeAuthDetail, withStoreAuthBackoff } from "../sync/auth.js";
 
@@ -184,16 +184,18 @@ interface SessionPull {
   counts?: AheadBehind;
 }
 
+type SessionWriteOptions = Pick<StoreMergeOptions, "team" | "commitLocalWrites">;
+
 /** Startup pulls share the store's Git lock and never rewrite local commits. */
-export async function pullAtSessionStart(cwd: string, git: RunStoreGit = runSessionStoreGit, now = Date.now(), team?: boolean): Promise<SessionPull> {
-  const result = await pullAtSessionStartUnlogged(cwd, git, now, team);
+export async function pullAtSessionStart(cwd: string, git: RunStoreGit = runSessionStoreGit, now = Date.now(), options: SessionWriteOptions | boolean = {}): Promise<SessionPull> {
+  const result = await pullAtSessionStartUnlogged(cwd, git, now, typeof options === "boolean" ? { team: options } : options);
   const counts = await aheadBehind(cwd, git);
   if (result.skipped) appendSyncLog(cwd, "session-start-pull", `skipped ${result.output}`);
   else logSyncOutcome(cwd, "session-start-pull", { ok: result.ok, detail: result.ok ? result.output : result.error, counts });
   return counts ? { ...result, counts } : result;
 }
 
-async function pullAtSessionStartUnlogged(cwd: string, git: RunStoreGit, now: number, team?: boolean): Promise<SessionPull> {
+async function pullAtSessionStartUnlogged(cwd: string, git: RunStoreGit, now: number, options: SessionWriteOptions): Promise<SessionPull> {
   let locked = false;
   try {
     return await withFileLock(runtimeFile(cwd, "git-op"), async () => {
@@ -203,7 +205,7 @@ async function pullAtSessionStartUnlogged(cwd: string, git: RunStoreGit, now: nu
       const result = await mergeStoreUpstream(cwd, {
         git: withStoreAuthBackoff(git, () => now),
         commitMessage: "auto-save phren (session start)",
-        team,
+        ...options,
       });
       return result.status === "updated" || result.status === "unchanged"
         ? { ok: true, output: result.detail }

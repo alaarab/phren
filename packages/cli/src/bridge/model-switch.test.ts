@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { paneAccountKey, recordPaneAccount } from "./pane-accounts.js";
 import { AgentHooks } from "./agent-hooks.js";
 import { rpc, validateTarget } from "./herdr.js";
 import { assertComposerReady, codexModelStatus, MODEL_BUSY, ModelSwitcher, refuseWorkingSlash, SLASH_BUSY } from "./model-switch.js";
@@ -131,6 +135,28 @@ describe("model switch route transaction", () => {
     await expect(switcher.switch(target, { model: astra.id })).rejects.toThrow("unsent text");
     expect(sent()).toEqual([]);
   });
+  it("checks the validated Claude pane's own model catalogue", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "phren-model-switch-"));
+    try {
+      vi.stubEnv("HOME", home); vi.stubEnv("CLAUDE_CONFIG_DIR", ""); vi.stubEnv("PHREN_BRIDGE_HOME", path.join(home, "bridge"));
+      const dir = path.join(home, ".claude-work");
+      await mkdir(dir);
+      await writeFile(path.join(dir, ".claude.json"), "{}");
+      const work = { ...target, pane: "w1:p2", source: "claude" as const };
+      recordPaneAccount(paneAccountKey(work.server, work.pane), "work", "t1");
+      const catalog = new ModelCatalog(undefined, async config => config === dir
+        ? [{ id: "claude-opus-5-5", name: "Opus 5.5" }] : [{ id: "claude-sonnet-5", name: "Sonnet 5" }]);
+      const transaction = new ModelSwitcher(hooks, catalog, 20);
+      const request = { model: "claude-opus-5-5" };
+      await expect(transaction.switch({ ...target, source: "claude" }, request)).rejects.toMatchObject({ status: 422 });
+      expect(sent()).toEqual([]);
+      await expect(transaction.switch(work, request)).resolves.toMatchObject({ ok: true, model: request.model });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it("sends Claude's alias once and verifies its confirmation", async () => {
     expect(await switcher.switch({ ...target, source: "claude" }, { model: "opus" })).toEqual({ ok: true, model: "claude-opus-5-5", name: "Opus 5.5" });
     expect(sent()).toEqual([["agent.prompt", { target: target.pane, text: "/model opus" }]]);

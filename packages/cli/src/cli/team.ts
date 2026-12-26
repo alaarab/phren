@@ -1,4 +1,5 @@
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
+import { EXCLUDE_STORE_LOCKS } from "../sync/git-state.js";
 /**
  * Team store CLI commands: init, join, add-project.
  * Creates and manages shared phren stores for team collaboration.
@@ -102,7 +103,7 @@ async function handleTeamInit(args: string[]): Promise<void> {
   });
 
   // Initial commit
-  execFileSync("git", ["add", "-A"], { env: nonInteractiveGitEnv(), cwd: storePath, stdio: "pipe", timeout: EXEC_TIMEOUT_MS });
+  execFileSync("git", ["add", "-A", "--", ".", EXCLUDE_STORE_LOCKS], { env: nonInteractiveGitEnv(), cwd: storePath, stdio: "pipe", timeout: EXEC_TIMEOUT_MS });
   execFileSync("git", ["commit", "-m", "phren: initialize team store"], {
     env: nonInteractiveGitEnv(),
     cwd: storePath,

@@ -6,7 +6,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { AgentHooks } from "./agent-hooks.js";
-import { TURN_ENDED_WITHOUT_IT, type DeliveryOutcome } from "./prompt-deliveries.js";
+import { TURN_ENDED_WITHOUT_IT, UNVERIFIED, type DeliveryOutcome } from "./prompt-deliveries.js";
 import { screenDialog } from "./pane-status.js";
 import { claudeHoldsText } from "./claude-composer.js";
 import { claudeInputMatches, claudeSubagentView } from "./claude-suggestion.js";
@@ -20,7 +20,7 @@ import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush } fro
 import { gitCheckout, gitFetch, gitPull } from "./git-sync.js";
 import { gitApply, gitFile, sessionChanges } from "./git-review.js";
 import { findPane, paneAgentName, paneChatState, paneIdentity, serversStrict, snapshot, startingPane, trustedDirectory, validateStartingTarget, validateTarget } from "./herdr.js";
-import { agentNotReady, terminalProvider } from "./terminal.js";
+import { agentNotReady, terminalKind, terminalProvider } from "./terminal.js";
 import { AppServerRpcError } from "./codex-app-server.js";
 import { CodexServerUnavailable, codexServers } from "./codex-servers.js";
 import { refuseWorkingSlash, type ModelSwitcher } from "./model-switch.js";
@@ -30,7 +30,7 @@ import type { SettingsSwitcher } from "./settings-switch.js";
 import { sessionWebServers } from "./session-servers.js";
 import { codexQueueReady, codexScreen, idleClaudeDialog, type PromptGuards, takesHandOff, takesPrompt } from "./session-activity.js";
 import { gitRoot, repositoryDiff, withGitReadDeadline } from "./projects.js";
-import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, startingTargetSchema, type Target, targetSchema } from "./protocol.js";
+import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, type StartingTarget, startingTargetSchema, type Target, targetSchema } from "./protocol.js";
 import type { CodexQuestions } from "./questions.js";
 import { childAgent, childAgentTree, conversationNamedPaths, targetTranscriptPath, type ChildAgentRelation } from "./transcripts.js";
 import { sideQuestionText, type SideQuestions } from "./side-questions.js";
@@ -295,7 +295,7 @@ async function deliveryPane(target: Target, terminal: unknown): Promise<Json> {
  * race and still would not expose authoritative full composer text. */
 async function observeIdleDelivery(agentHooks: AgentHooks, target: Target, terminal: unknown, text: string, id?: string, intervalMs?: number): Promise<DeliveryOutcome | "unsubmitted"> {
   // The input box is empty once a message was taken: only the transcript tells that from one that was lost.
-  const fail = async (reason: string) => await agentHooks.deliveries.failUnlessTaken(id, target, reason) ? "delivered" as const : "unsubmitted" as const;
+  const fail = async (reason: string) => await agentHooks.deliveries.failUnlessTaken(id, target, reason, text) ? "delivered" as const : "unsubmitted" as const;
   const guards = promptGuards(agentHooks, target);
   try {
     if (!id) return await fail("No delivery identity is available; check the terminal.");
@@ -306,13 +306,13 @@ async function observeIdleDelivery(agentHooks: AgentHooks, target: Target, termi
       if (outcome === "pending") followQueuedDelivery(agentHooks, target, terminal, text, id, intervalMs);
       return outcome;
     }
-    if (!["idle", "done"].includes(String(pane.agent_status))) return await fail("The agent is not idle or done; observation stopped.");
-    if (guards.held()) return await fail("The agent has a held approval, question or terminal prompt; observation stopped.");
+    if (!["idle", "done"].includes(String(pane.agent_status))) return await fail(UNVERIFIED.notIdle);
+    if (guards.held()) return await fail(UNVERIFIED.held);
     const screen = await guards.screen();
     // These are observations only. The owner or harness may change the input
     // even before readScreen resolves; no screen result permits an Enter.
     if (!agentHooks.deliveries.pending(target, text, id)) return agentHooks.deliveries.status(id, target).state === "delivered" ? "delivered" : "unsubmitted";
-    if (screenDialog(target.source, screen) || !claudeInputMatches(screen, text)) return await fail("The full message cannot be verified in the input box; check the terminal.");
+    if (screenDialog(target.source, screen) || !claudeInputMatches(screen, text)) return await fail(UNVERIFIED.inputBox);
     return await fail("The message is visible but cannot be safely resubmitted; check and submit it in the terminal.");
   } catch (error) {
     return await fail(error instanceof Error ? error.message : "The delivery checks failed; check the terminal.");
@@ -371,8 +371,13 @@ export function retryAfterSubagentView(agentHooks: AgentHooks, target: Target, t
     const now = agentHooks.deliveries.status(id, target);
     if (now.state !== "failed" || now.reason !== TURN_ENDED_WITHOUT_IT) return;
     process.stderr.write(`phren hook: retrying phone message ${id} in the conversation after leaving the subagent view\n`);
-    const expected = agentHooks.deliveries.expect(target, text, 1_500, undefined, id, typeof terminal === "string" ? terminal : undefined);
-    await terminalProvider().prompt(target.server, target.pane, text);
+    const refused = new AbortController();
+    const expected = agentHooks.deliveries.expect(target, text, 1_500, refused.signal, id, typeof terminal === "string" ? terminal : undefined);
+    try { await promptPane(target, terminal, text); }
+    catch (error) {
+      if (error instanceof BridgeError && error.details?.promptNotSent === true) refused.abort();
+      throw error;
+    }
     if (await expected === "pending") await observeIdleDelivery(agentHooks, target, terminal, text, id);
   };
   const schedule = () => { const timer = setTimeout(() => void look().catch(() => undefined), intervalMs); timer.unref?.(); };
@@ -397,14 +402,14 @@ async function leftInInputBox(agentHooks: AgentHooks, target: Target, text: stri
  * resets that window. No observation sends input to the terminal. */
 export function followQueuedDelivery(agentHooks: AgentHooks, target: Target, terminal: unknown, text: string, id?: string, intervalMs = 2_000): void {
   let finishedAt: number | undefined;
-  const fail = (reason: string) => agentHooks.deliveries.failUnlessTaken(id, target, reason);
+  const fail = (reason: string) => agentHooks.deliveries.failUnlessTaken(id, target, reason, text);
   const look = async () => {
     if (!id || !agentHooks.deliveries.pending(target, text, id)) return;
     try {
       const pane = await deliveryPane(target, terminal);
       const status = String(pane.agent_status);
       if (promptGuards(agentHooks, target).held() || !["working", "idle", "done"].includes(status)) {
-        await fail("The agent needs input or its status is unknown; observation stopped."); return;
+        await fail(UNVERIFIED.needsInput); return;
       }
       if (status === "working") finishedAt = undefined;
       else {
@@ -412,7 +417,7 @@ export function followQueuedDelivery(agentHooks: AgentHooks, target: Target, ter
         if (Date.now() - finishedAt >= 30_000) { await observeIdleDelivery(agentHooks, target, terminal, text, id, intervalMs); return; }
       }
       schedule();
-    } catch { await fail("The terminal or conversation could not be verified; observation stopped.").catch(() => undefined); }
+    } catch { await fail(UNVERIFIED.terminal).catch(() => undefined); }
   };
   const schedule = () => { const timer = setTimeout(() => void look(), intervalMs); timer.unref?.(); };
   schedule();
@@ -464,6 +469,20 @@ async function typeSecret(server: string, pane: string, text: string, stillAsked
 
 const promptOnce = new PromptOnce();
 
+/** A tmux send can spend time behind another paste. Validate again at the
+ * front of that queue, after loading the buffer and before touching the pane. */
+function promptPane(target: Target | StartingTarget, terminal: unknown, text: string, submit?: "Enter" | "Tab", startingSession?: unknown): Promise<void> {
+  const provider = terminalProvider();
+  if (terminalKind(target.server) !== "tmux") return submit ? provider.prompt(target.server, target.pane, text, undefined, submit)
+    : provider.prompt(target.server, target.pane, text);
+  return provider.prompt(target.server, target.pane, text, undefined, submit, async () => {
+    const current = "starting" in target ? await validateStartingTarget(target) : await validateTarget(target, false, true);
+    if (current.terminal_id !== terminal || ("starting" in target && current.startingSession !== startingSession)) {
+      throw new BridgeError(409, "This pane changed. Refresh and try again.", { promptNotSent: true });
+    }
+  });
+}
+
 /** The message's record, on disk before OpenCode gets it: an answer that never comes, or a Hook restart, must not
  * make a retry send the work twice. */
 interface ServedReservation { reserve(): Promise<void>; cancel(): void }
@@ -475,14 +494,19 @@ interface ServedReservation { reserve(): Promise<void>; cancel(): void }
  * own menus), or nothing reached OpenCode; the caller then types it. */
 async function servedPrompt(target: { server: string; pane: string; source: string }, session: string | undefined, text: string, typing: () => void | Promise<void>, sessionBound = false,
   reservation?: ServedReservation): Promise<Json | undefined> {
-  if (target.source !== "opencode" || text.trim().startsWith("/")) return undefined;
+  if (target.source !== "opencode") return undefined;
   const entry = servedPane(target.server, target.pane);
   if (!entry) return undefined;
+  if (entry.api === 2 && (!session || entry.session !== session)) {
+    throw new BridgeError(409, "This pane's conversation is not clear. Refresh and try again.", { promptNotSent: true });
+  }
+  if (text.trim().startsWith("/")) return undefined;
   await typing();
   await reservation?.reserve();
   const sent = await sendServedPrompt(entry, session, text);
   if (!sent.sent) {
     reservation?.cancel();
+    if (sent.identityMismatch) throw new BridgeError(409, sent.reason, { promptNotSent: true });
     if (sessionBound) throw new BridgeError(409, "The OpenCode session could not accept the CI hand-off yet.", { code: "hand-off-busy" });
     return undefined;
   }
@@ -490,7 +514,7 @@ async function servedPrompt(target: { server: string; pane: string; source: stri
 }
 
 /** A known message's reply by its id: `state` plus the legacy flags. */
-function deliveryReply(agentHooks: AgentHooks, id: string, target: Json, text: string): Json | undefined {
+export function deliveryReply(agentHooks: AgentHooks, id: string, target: Json, text: string): Json | undefined {
   const parsed = targetSchema.safeParse(target);
   if (!parsed.success) return undefined;
   if (!agentHooks.deliveries.sameMessage(id, parsed.data, text)) throw new BridgeError(409, "This message id was already used for a different message.");
@@ -566,10 +590,10 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     const text = z.string().min(1).max(32768).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t)).parse(data.text);
     refuseWorkingSlash(pane, text);
     await checkPromptDialog(target, pane);
-    const served = await servedPrompt(target, undefined, text, typing);
+    const served = await servedPrompt(target, typeof pane.startingSession === "string" ? pane.startingSession : undefined, text, typing);
     if (served) return served;
     await typing();
-    await promptWithStartupRetry(() => terminalProvider().prompt(target.server, target.pane, text), async () => {
+    await promptWithStartupRetry(() => promptPane(target, pane.terminal_id, text, undefined, pane.startingSession), async () => {
       const current = await validateStartingTarget(target);
       if (current.terminal_id !== pane.terminal_id) throw new BridgeError(409, "This agent pane changed. Reopen the chat.");
       if (typeof current.startingSession === "string") {
@@ -742,12 +766,11 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         if (await leaveClaudeSubagentView(agentHooks, target)) await checkPromptDialog(target, pane, data.hookQueued === true);
         typed = true;
         const submit = queueWithTab ? "Tab" : handOff && target.source === "claude" && !text.trim().startsWith("/") ? "Enter" : undefined;
-        if (submit) await terminalProvider().prompt(target.server, target.pane, text, undefined, submit);
-        else await terminalProvider().prompt(target.server, target.pane, text);
+        await promptPane(target, pane.terminal_id, text, submit);
       } catch (error) {
         // Nothing reached the pane: the reservation failed first, the agent was not ready, or Herdr refused the
         // request (its `agent.prompt` is one call). The record goes, or it would hold the pane's hand-offs.
-        if (!typed || agentNotReady(error) || herdrRefused(error)) refused.abort();
+        if (!typed || agentNotReady(error) || herdrRefused(error) || (error instanceof BridgeError && error.details?.promptNotSent === true)) refused.abort();
         if (agentNotReady(error) || herdrRefused(error)) {
           const refusal = error as BridgeError;
           throw new BridgeError(refusal.status, refusal.message, { ...refusal.details, promptNotSent: true });
@@ -837,7 +860,8 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     // raise a pane's mode past its ceiling.
     refuseAgentOrigin(ownerRequest({ headers }, data) ? undefined : data.origin ?? "peer");
     result = await permissionModeSwitcher.set(target, z.enum(PERMISSION_MODE_VALUES).parse(data.mode));
-  } else if (url.pathname === "/v1/keys" && (await sameTerminalPrompt(agentHooks, target, data.promptId), await agentHooks.servedKeys(target, z.array(z.enum(ANSWER_KEYS)).min(1).max(4).parse(data.keys), String(pane.agent_status)))) {
+  } else if (url.pathname === "/v1/keys" && (await sameTerminalPrompt(agentHooks, target, data.promptId), await agentHooks.servedKeys(target,
+    z.array(z.enum(ANSWER_KEYS)).min(1).max(4).parse(data.keys), String(pane.agent_status), { promptId: promptIdSchema.parse(data.promptId) }))) {
     // A served OpenCode pane: Esc aborts its turn or declines its question,
     // a digit answers its question, over its own API.
     result = { ok: true };

@@ -127,6 +127,38 @@ describe("vectorFallback on the blocking hook path", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
+  it.each([
+    ["cloud", "headers"], ["cloud", "body"], ["local", "headers"], ["local", "body"],
+  ])("keeps the query deadline through %s response %s", async (backend, stage) => {
+    vi.useFakeTimers();
+    if (backend === "cloud") vi.stubEnv("PHREN_EMBEDDING_API_URL", "https://example.invalid/v1");
+    process.env.PHREN_VECTOR_QUERY_TIMEOUT_MS = "50";
+    cacheState.entries = [{ path: path.join(tmp.path, "proj", "x.md"), model: "nomic-embed-text", vec: [1, 0] }];
+    const aborted = vi.fn();
+    stubFetch(async (url, init) => {
+      if (url.endsWith("/api/tags")) return { ok: true };
+      const stall = () => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          aborted();
+          reject(new Error("aborted"));
+        });
+      });
+      return stage === "headers" ? stall() : { ok: true, json: stall };
+    });
+    try {
+      const done = vi.fn();
+      void vectorFallback(tmp.path, "anything", new Set(), 5).then(done);
+      await vi.advanceTimersByTimeAsync(49);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(aborted).toHaveBeenCalledOnce();
+      expect(done).toHaveBeenCalledWith([]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("reads the query embedding budget from the environment", () => {
     expect(getVectorQueryTimeoutMs()).toBe(5_000);
     process.env.PHREN_VECTOR_QUERY_TIMEOUT_MS = "1200";

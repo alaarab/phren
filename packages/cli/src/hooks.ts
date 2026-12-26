@@ -1,3 +1,4 @@
+import { mergeAgentHooks, tokenizeCommand } from "./init/managed-config.js";
 import * as fs from "fs";
 import * as path from "path";
 import { createHmac } from "crypto";
@@ -100,6 +101,8 @@ function resolveToolBinary(tool: string): string | null {
     });
     const candidates = raw.split("\n").map((line) => line.trim()).filter(Boolean);
     for (const candidate of candidates) {
+      // npm also installs an extensionless POSIX script beside each .cmd.
+      if (process.platform === "win32" && !/\.(cmd|bat|exe|com)$/i.test(candidate)) continue;
       const resolved = path.resolve(candidate);
       if (resolved === wrapperPath) continue;
       const target = fs.statSync(resolved, { throwIfNoEntry: false });
@@ -130,36 +133,7 @@ export function isEphemeralNpxPath(p: string): boolean {
   return /(^|[/\\])_npx[/\\]/.test(p);
 }
 
-/** Split a hook command into tokens, honouring single and double quotes. */
-function tokenizeCommand(command: string): string[] {
-  const tokens: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | null = null;
-  let started = false;
-
-  for (const ch of command) {
-    if (quote) {
-      if (ch === quote) quote = null;
-      else current += ch;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      started = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (started || current) tokens.push(current);
-      current = "";
-      started = false;
-      continue;
-    }
-    current += ch;
-    started = true;
-  }
-  if (started || current) tokens.push(current);
-  return tokens;
-}
+export { tokenizeCommand } from "./init/managed-config.js";
 
 function isPathLike(token: string): boolean {
   return token.startsWith("/")
@@ -245,6 +219,7 @@ function buildPackageLifecycleCommands(): LifecycleCommands {
 }
 
 export interface BuildLifecycleOptions {
+  installWrappers?: boolean;
   /**
    * Force POSIX shell syntax even on Windows. Used for tools that execute
    * hook commands via Git Bash (e.g. GitHub Copilot CLI's `bash:` key).
@@ -271,7 +246,8 @@ export function buildLifecycleCommands(
   const localBinDir = homePath(".local", "bin");
   const wrapperBaseName = process.platform === "win32" ? "phren.cmd" : "phren";
   const wrapperPath = path.join(localBinDir, wrapperBaseName);
-  const wrapperExists = fs.existsSync(wrapperPath) && (() => {
+  const allowWrapper = options.installWrappers ?? resolveManagementCapabilities(phrenPath).installWrappers;
+  const wrapperExists = allowWrapper && fs.existsSync(wrapperPath) && (() => {
     try { return fs.readFileSync(wrapperPath, "utf8").includes("PHREN_CLI_WRAPPER"); } catch { return false; }
   })();
 
@@ -359,6 +335,20 @@ function withHookToolLifecycleCommands(
   };
 }
 
+export function isPhrenWrapper(file: string, tool: string): boolean {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > 64 * 1024) return false;
+  const content = fs.readFileSync(file, "utf8");
+  if (tool === "phren") {
+    return /^(?:# |rem )(?:PHREN_CLI_WRAPPER\b|PHREN_PATH wrapper for phren$)/im.test(content);
+  }
+  const lines = content.split(/\r?\n/);
+  if (lines[1] === (process.platform === "win32" ? "rem " : "# ") + "PHREN_SESSION_WRAPPER " + tool) return true;
+  // Wrappers written before the marker, recognised by the lines every version generated.
+  return lines.some(line => /^(?:REAL_BIN=|set "REAL_BIN=)/.test(line)) && content.includes("hook-session-start")
+    && lines.some(line => line === `export PHREN_HOOK_TOOL="${tool}"` || line === `set "PHREN_HOOK_TOOL=${tool}"`);
+}
+
 function installSessionWrapper(tool: string, phrenPath: string): boolean {
   const isWindows = process.platform === "win32";
   const realBinary = resolveToolBinary(tool);
@@ -368,10 +358,24 @@ function installSessionWrapper(tool: string, phrenPath: string): boolean {
 
   const localBinDir = homePath(".local", "bin");
   const wrapperPath = path.join(localBinDir, isWindows ? `${tool}.cmd` : tool);
+  try {
+    if (fs.lstatSync(wrapperPath, { throwIfNoEntry: false }) && !isPhrenWrapper(wrapperPath, tool)) {
+      console.warn(`Kept unrelated launcher: ${wrapperPath}`);
+      return false;
+    }
+  } catch (err) {
+    console.warn(`Kept ${wrapperPath}: ${errorMessage(err)}`);
+    return false;
+  }
 
   const packageSpec = phrenPackageSpec();
 
   if (isWindows) {
+    // A child interpreter returns after a batch shim and keeps the caller's
+    // quoting intact without CALL expanding the arguments a second time.
+    const invoke = /\.(cmd|bat)$/i.test(realBinary)
+      ? 'cmd.exe /d /v:off /s /c ""%REAL_BIN%" %*"'
+      : '"%REAL_BIN%" %*';
     const sessionStartCmd = entry
       ? `node "${entry}" hook-session-start`
       : `npx -y ${packageSpec} hook-session-start`;
@@ -383,7 +387,8 @@ function installSessionWrapper(tool: string, phrenPath: string): boolean {
     // hook can never stall the user's real command. The hook command is
     // passed via env var to avoid nested-quote escaping hell in cmd.
     const content = `@echo off\r
-setlocal\r
+rem PHREN_SESSION_WRAPPER ${tool}\r
+setlocal DisableDelayedExpansion\r
 set "REAL_BIN=${realBinary}"\r
 if not defined PHREN_PATH set "PHREN_PATH=${phrenPath}"\r
 set "PHREN_HOOK_TOOL=${tool}"\r
@@ -399,14 +404,14 @@ if "%~1"=="completion" goto :passthrough\r
 \r
 set "PHREN_HOOK_CMD=${sessionStartCmd}"\r
 call :run_with_timeout\r
-"%REAL_BIN%" %*\r
+${invoke}\r
 set "EXIT_STATUS=%ERRORLEVEL%"\r
 set "PHREN_HOOK_CMD=${stopCmd}"\r
 call :run_with_timeout\r
 exit /b %EXIT_STATUS%\r
 \r
 :passthrough\r
-"%REAL_BIN%" %*\r
+${invoke}\r
 exit /b %ERRORLEVEL%\r
 \r
 :run_with_timeout\r
@@ -431,6 +436,7 @@ exit /b 0\r
     ? `env PHREN_PATH="$PHREN_PATH" node "$ENTRY_SCRIPT" hook-stop`
     : `env PHREN_PATH="$PHREN_PATH" npx -y ${packageSpec} hook-stop`;
   const content = `#!/bin/sh
+# PHREN_SESSION_WRAPPER ${tool}
 set -u
 
 REAL_BIN=${shellEscape(realBinary)}
@@ -475,12 +481,12 @@ run_with_timeout() {
 
 HOOK_TIMEOUT="\${PHREN_HOOK_TIMEOUT_S:-${Math.ceil(HOOK_TIMEOUT_MS / 1000)}}s"
 
-run_with_timeout "$HOOK_TIMEOUT" ${sessionStartCmd} >/dev/null 2>&1
+run_with_timeout "$HOOK_TIMEOUT" ${sessionStartCmd} </dev/null >/dev/null 2>&1
 
 "$REAL_BIN" "$@"
 status=$?
 
-run_with_timeout "$HOOK_TIMEOUT" ${stopCmd} >/dev/null 2>&1
+run_with_timeout "$HOOK_TIMEOUT" ${stopCmd} </dev/null >/dev/null 2>&1
 
 exit $status
 `;
@@ -600,10 +606,13 @@ export function installPhrenCliWrapper(phrenPath: string): boolean {
   const wrapperPath = path.join(localBinDir, isWindows ? "phren.cmd" : "phren");
 
   // Don't overwrite a real global install — only our own wrapper
-  if (fs.existsSync(wrapperPath)) {
+  if (fs.lstatSync(wrapperPath, { throwIfNoEntry: false })) {
     try {
+      if (!isPhrenWrapper(wrapperPath, "phren")) {
+        console.warn(`Kept unrelated launcher: ${wrapperPath}`);
+        return false;
+      }
       const existing = fs.readFileSync(wrapperPath, "utf8");
-      if (!existing.includes("PHREN_CLI_WRAPPER")) return false;
       // A one-off `npx @phren/cli` run must not repoint a wrapper that runs a
       // lasting install (a checkout's build, a global package): the npx copy
       // is older more often than not and its cache can vanish.
@@ -1196,6 +1205,41 @@ export interface HookConfigOptions {
   installWrappers?: boolean;
 }
 
+/** Remove this store's generated callbacks while its old wrapper still exists. */
+export function removeProviderHooks(phrenPath: string): void {
+  for (const tool of ["copilot", "cursor"] as const) {
+    const file = hookConfigPath(tool, phrenPath);
+    try {
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      const config = JSON.parse(fs.readFileSync(file, "utf8"));
+      const forcePosix = tool === "copilot";
+      const commands = new Set([true, false].flatMap(installWrappers => {
+        const lifecycle = buildLifecycleCommands(phrenPath, { installWrappers, forcePosix });
+        return Object.values(withHookToolLifecycleCommands(lifecycle, tool, forcePosix));
+      }));
+      let changed = false;
+      if (tool === "copilot") {
+        for (const event of ["sessionStart", "userPromptSubmitted", "sessionEnd"]) {
+          const entries = config?.hooks?.[event];
+          if (!Array.isArray(entries)) continue;
+          const keep = entries.filter(entry => !commands.has(entry?.bash));
+          if (keep.length === entries.length) continue;
+          if (keep.length) config.hooks[event] = keep;
+          else delete config.hooks[event];
+          changed = true;
+        }
+      } else {
+        for (const key of ["sessionStart", "beforeSubmitPrompt", "stop"]) {
+          if (!commands.has(config?.[key]?.command)) continue;
+          delete config[key];
+          changed = true;
+        }
+      }
+      if (changed) atomicWriteText(file, JSON.stringify(config, null, 2));
+    } catch (error) { debugLog(`Could not remove ${tool} hooks: ${errorMessage(error)}`); }
+  }
+}
+
 export function configureAllHooks(phrenPath: string, options: HookConfigOptions = {}): string[] {
   const configured: string[] = [];
   const detected: Set<string> = options.tools
@@ -1207,14 +1251,14 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
   const installWrappers = options.installWrappers
     ?? resolveManagementCapabilities(phrenPath).installWrappers;
 
-  const lifecycle = buildLifecycleCommands(phrenPath);
+  const lifecycle = buildLifecycleCommands(phrenPath, { installWrappers });
 
   // ── GitHub Copilot CLI (user-level: ~/.github/hooks/phren.json) ──────────
   if (detected.has("copilot")) {
     // Copilot CLI invokes the `bash` key through Git Bash on Windows, so the
     // lifecycle commands must use POSIX shell syntax (not cmd's `set "VAR="`).
     const copilotLifecycleBase = process.platform === "win32"
-      ? buildLifecycleCommands(phrenPath, { forcePosix: true })
+      ? buildLifecycleCommands(phrenPath, { forcePosix: true, installWrappers })
       : lifecycle;
     const copilotLifecycle = withHookToolLifecycleCommands(copilotLifecycleBase, "copilot", true);
     const copilotFile = hookConfigPath("copilot", phrenPath);
@@ -1230,7 +1274,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
         },
       };
       if (!validateCopilotConfig(config)) throw new Error("invalid copilot hook config shape");
-      atomicWriteText(copilotFile, JSON.stringify(config, null, 2));
+      mergeAgentHooks(copilotFile, config, "bash");
       configured.push("Copilot CLI");
     } catch (err: unknown) {
       console.warn(`configureAllHooks: copilot hook config failed: ${errorMessage(err)}`);
@@ -1244,12 +1288,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
     const cursorFile = hookConfigPath("cursor", phrenPath);
     try {
       fs.mkdirSync(path.dirname(cursorFile), { recursive: true });
-      let existing: Record<string, unknown> = {};
-      try { existing = JSON.parse(fs.readFileSync(cursorFile, "utf8")); } catch (err: unknown) {
-        logger.debug("configureAllHooks cursorRead", errorMessage(err));
-      }
       const config: CursorHookConfig = {
-        ...existing,
         version: 1,
         // Cursor parity: sessionStart is best-effort where supported; wrapper also enforces lifecycle.
         sessionStart: { command: cursorLifecycle.sessionStart },
@@ -1257,7 +1296,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
         stop: { command: cursorLifecycle.stop },
       };
       if (!validateCursorConfig(config)) throw new Error("invalid cursor hook config shape");
-      atomicWriteText(cursorFile, JSON.stringify(config, null, 2));
+      mergeAgentHooks(cursorFile, config, "command");
       configured.push("Cursor");
     } catch (err: unknown) {
       console.warn(`configureAllHooks: cursor hook config failed: ${errorMessage(err)}`);
@@ -1270,12 +1309,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
     const codexFile = hookConfigPath("codex", phrenPath);
     try {
       const codexLifecycle = withHookToolLifecycleCommands(buildSharedLifecycleCommands(), "codex");
-      let existing: Record<string, unknown> = {};
-      try { existing = JSON.parse(fs.readFileSync(codexFile, "utf8")); } catch (err: unknown) {
-        logger.debug("configureAllHooks codexRead", errorMessage(err));
-      }
       const config: CodexHookConfig = {
-        ...existing,
         hooks: {
           SessionStart: [{ type: "command", command: codexLifecycle.sessionStart }],
           UserPromptSubmit: [{ type: "command", command: codexLifecycle.userPromptSubmit }],
@@ -1283,7 +1317,7 @@ export function configureAllHooks(phrenPath: string, options: HookConfigOptions 
         },
       };
       if (!validateCodexConfig(config)) throw new Error("invalid codex hook config shape");
-      atomicWriteText(codexFile, JSON.stringify(config, null, 2));
+      mergeAgentHooks(codexFile, config, "command");
       configured.push("Codex");
     } catch (err: unknown) {
       console.warn(`configureAllHooks: codex hook config failed: ${errorMessage(err)}`);

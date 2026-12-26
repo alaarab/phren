@@ -126,11 +126,15 @@ function eventKey(event: QueueConsumption): string {
  * `copy()` gives an independent history; messages are never mutated in place.
  */
 export class AgentChatHistory {
+  revision?: string;
+  /** Older Hooks omit revisions. A request still belongs to the reset it started under. */
+  generation = 0;
   messages: TranscriptMessage[] = [];
   startLine: number | null = null;
   totalLines = 0;
   hasMore = false;
   hasNewer = false;
+  private exporting = false;
   private consumedQueueEvents = new Map<string, QueueConsumption>();
   private assignedQueueEvents = new Set<string>();
   private consumedQueueMessages = new Set<string>();
@@ -142,6 +146,8 @@ export class AgentChatHistory {
 
   copy(): AgentChatHistory {
     const clone = new AgentChatHistory();
+    clone.revision = this.revision;
+    clone.generation = this.generation;
     clone.messages = [...this.messages];
     clone.startLine = this.startLine;
     clone.totalLines = this.totalLines;
@@ -158,8 +164,17 @@ export class AgentChatHistory {
     return clone;
   }
 
+  /** A one-shot export can grow past the display window. An older window
+   * lacks the tail, so its caller must begin at the newest page instead. */
+  forExport(): AgentChatHistory {
+    const snapshot = this.hasNewer ? new AgentChatHistory() : this.copy();
+    snapshot.exporting = true;
+    return snapshot;
+  }
+
   equals(other: AgentChatHistory): boolean {
-    return JSON.stringify(this.messages) === JSON.stringify(other.messages) && this.startLine === other.startLine
+    return this.revision === other.revision && this.generation === other.generation
+      && JSON.stringify(this.messages) === JSON.stringify(other.messages) && this.startLine === other.startLine
       && this.totalLines === other.totalLines && this.hasMore === other.hasMore && this.hasNewer === other.hasNewer
       && sameMap(this.consumedQueueEvents, other.consumedQueueEvents) && sameSet(this.assignedQueueEvents, other.assignedQueueEvents)
       && sameSet(this.consumedQueueMessages, other.consumedQueueMessages) && sameMap(this.replacedQueueMessages, other.replacedQueueMessages)
@@ -171,13 +186,19 @@ export class AgentChatHistory {
     return this.acknowledgementIDs.get(messageID) ?? messageID;
   }
 
-  receive(frame: TranscriptFrame): void {
-    if (frame.kind === "preview") return;
+  receive(frame: TranscriptFrame, generation = this.generation): void {
+    if (frame.kind === "preview" || generation !== this.generation) return;
+    if (frame.kind === "older" && this.revision !== undefined && frame.revision !== undefined && frame.revision !== this.revision) return;
     // Only a backlog (a first page, resume or reconnect) can prove that a
     // newer page is disjoint from the retained window. An append continues the
     // Hook's own reader and may start past totalLines after invisible rows.
     const disjointNewerPage = !this.hasNewer && this.messages.length > 0 && frame.kind === "backlog"
       && frame.totalLines > this.totalLines && (frame.startLine ?? 0) > this.totalLines;
+    if (frame.kind === "backlog" || frame.kind === "append") {
+      if (frame.reset || disjointNewerPage) this.generation++;
+      // An empty placeholder leaves the retained cursor on its original revision.
+      if (frame.totalLines > 0 || frame.messages.length) this.revision = frame.revision;
+    }
     if ((frame.replacesConversation && frame.kind !== "older") || disjointNewerPage) {
       this.messages = []; this.startLine = null; this.totalLines = 0; this.hasMore = false; this.hasNewer = false;
       this.consumedQueueEvents = new Map(); this.assignedQueueEvents = new Set(); this.consumedQueueMessages = new Set();
@@ -288,6 +309,10 @@ export class AgentChatHistory {
       const ids = new Set([...list.map(m => m.id), ...this.retiredQueue.map(r => r.id)]);
       this.consumedQueueMessages = new Set([...this.consumedQueueMessages].filter(id => ids.has(id)));
     }
+    if (this.exporting) {
+      this.messages = list;
+      return;
+    }
     let bytes = 0, keep = 0;
     const retainOlder = frame.kind === "older" || this.hasNewer;
     for (const m of (retainOlder ? list : [...list].reverse())) {
@@ -299,7 +324,10 @@ export class AgentChatHistory {
       if (retainOlder) { this.hasNewer = true; this.messages = list.slice(0, keep); }
       else {
         const kept = list.slice(list.length - keep);
-        this.startLine = kept.length > 0 ? kept[0].line : null;
+        // beforeLine is exclusive. If trimming split a multi-block line,
+        // fetch that line again and let the message IDs deduplicate the overlap.
+        const lastDropped = list[list.length - keep - 1].line;
+        this.startLine = kept.length && kept[0].line !== lastDropped ? kept[0].line : lastDropped + 1;
         this.hasMore = (this.startLine ?? 0) > 0;
         this.messages = kept;
       }

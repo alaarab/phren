@@ -621,7 +621,7 @@ function getLocalProjectDirs(phrenPath: string, manifest: PhrenRootManifest): st
 }
 
 // Figure out which project directories to index.
-export function getProjectDirs(phrenPath: string, profile?: string): string[] {
+export function getProjectDirs(phrenPath: string, profile?: string, options?: { throwOnScanError?: boolean }): string[] {
   const manifest = readRootManifest(phrenPath);
   if (manifest?.installMode === "project-local") {
     return getLocalProjectDirs(phrenPath, manifest);
@@ -672,6 +672,7 @@ export function getProjectDirs(phrenPath: string, profile?: string): string[] {
       .filter(isIndexableProjectEntry)
       .map((entry) => path.join(phrenPath, entry.name));
   } catch (err: unknown) {
+    if (options?.throwOnScanError) throw err;
     if ((process.env.PHREN_DEBUG)) stderrLog(`getProjectDirs: ${errorMessage(err)}`);
     return [];
   }

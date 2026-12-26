@@ -1,3 +1,4 @@
+import { trackStoreWrites } from "../init/store-ownership.js";
 import * as fs from "fs";
 import * as path from "path";
 import { randomBytes } from "crypto";
@@ -171,6 +172,7 @@ export function addNote(phrenPath: string, project: string, text: string, option
   const file = noteFilePath(phrenPath, project, date);
   if (!file.ok) return forwardErr(file);
 
+  const record = trackStoreWrites(phrenPath, file.data);
   return withSafeLock(file.data, () => {
     const existing = parseDailyFile(file.data, project, date);
     let stableId = randomBytes(4).toString("hex");
@@ -186,6 +188,7 @@ export function addNote(phrenPath: string, project: string, text: string, option
       path: file.data,
     };
     atomicWriteText(file.data, renderDailyFile(project, date, [...existing, note]));
+    record();
     return phrenOk(note);
   });
 }
@@ -195,17 +198,22 @@ function mutateNote(
   project: string,
   selector: string,
   mutate: (note: NoteItem) => NoteItem | null,
+  opts: { expectedText?: string; beforeWrite?: (file: string, deleting: boolean, current: NoteItem) => void } = {},
 ): PhrenResult<NoteItem> {
   const found = getNote(phrenPath, project, selector);
   if (!found.ok) return forwardErr(found);
   return withSafeLock(found.data.path, () => {
     const notes = parseDailyFile(found.data.path, project, found.data.date);
-    const current = resolveNote(notes, found.data.stableId);
+    const current = resolveNote(notes, found.data.id);
     if (!current.ok) return forwardErr(current);
+    if (opts.expectedText !== undefined && current.data.text !== opts.expectedText) {
+      return phrenErr("The note changed. Review it and retry.", PhrenError.VALIDATION_ERROR);
+    }
     const updated = mutate(current.data);
     const next = updated
       ? notes.map((note) => note.stableId === current.data.stableId ? updated : note)
       : notes.filter((note) => note.stableId !== current.data.stableId);
+    opts.beforeWrite?.(found.data.path, next.length === 0, current.data);
     if (next.length === 0) fs.unlinkSync(found.data.path);
     else atomicWriteText(found.data.path, renderDailyFile(project, found.data.date, next));
     return phrenOk(updated ?? current.data);
@@ -218,10 +226,10 @@ export function editNote(phrenPath: string, project: string, selector: string, t
   return mutateNote(phrenPath, project, selector, (note) => ({ ...note, text: normalized.data }));
 }
 
-export function removeNote(phrenPath: string, project: string, selector: string): PhrenResult<NoteItem> {
-  return mutateNote(phrenPath, project, selector, () => null);
+export function removeNote(phrenPath: string, project: string, selector: string, beforeWrite?: (file: string, deleting: boolean, current: NoteItem) => void): PhrenResult<NoteItem> {
+  return mutateNote(phrenPath, project, selector, () => null, { beforeWrite });
 }
 
-export function markNotePromoted(phrenPath: string, project: string, selector: string): PhrenResult<NoteItem> {
-  return mutateNote(phrenPath, project, selector, (note) => ({ ...note, promoted: true }));
+export function markNotePromoted(phrenPath: string, project: string, selector: string, expectedText?: string): PhrenResult<NoteItem> {
+  return mutateNote(phrenPath, project, selector, (note) => ({ ...note, promoted: true }), { expectedText });
 }

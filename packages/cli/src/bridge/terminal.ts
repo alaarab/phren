@@ -7,8 +7,8 @@
 // that does not leaves them out and the Hook falls back to lifecycle hooks
 // and process logs.
 import { existsSync } from "node:fs";
-import { herdrPaneFromEnv, herdrSocketPath } from "./herdr.js";
-import { BridgeError, type Json } from "./protocol.js";
+import { herdrPaneFromEnv, herdrSocketPath, validateTarget } from "./herdr.js";
+import { BridgeError, objects, type Json, type Target } from "./protocol.js";
 import { herdrTerminal } from "./terminal-herdr.js";
 import { tmuxPaneFromEnv, tmuxSocketName, tmuxTerminal } from "./terminal-tmux.js";
 
@@ -17,6 +17,29 @@ import { tmuxPaneFromEnv, tmuxSocketName, tmuxTerminal } from "./terminal-tmux.j
 export async function terminalPaneFromEnv(env: NodeJS.ProcessEnv = process.env): Promise<{ server: string; workspace: string; tab: string; pane: string } | undefined> {
   if (env.HERDR_ENV === "1") return env.HERDR_SOCKET_PATH ? herdrPaneFromEnv(env) : undefined;
   return tmuxPaneFromEnv(env);
+}
+
+// A provider can omit the new ids. Keep the baseline, create and any
+// discovery together on this server, but let agents start concurrently.
+const placements = new Map<string, Promise<void>>();
+
+export async function withPaneCreation<T>(server: string, work: () => Promise<T>, waitMs = 15_000): Promise<T> {
+  const previous = placements.get(server) ?? Promise.resolve();
+  let release!: () => void;
+  const turn = new Promise<void>(resolve => { release = resolve; });
+  const tail = previous.then(() => turn);
+  placements.set(server, tail);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([previous, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new BridgeError(409, "Timed out waiting to create a pane.")), waitMs);
+    })]);
+    return await work();
+  } finally {
+    clearTimeout(timer);
+    release();
+    void tail.then(() => { if (placements.get(server) === tail) placements.delete(server); });
+  }
 }
 
 /** The pane `create` opened, in the Hook's ids. */
@@ -54,6 +77,15 @@ export interface PaneProcesses {
   foregroundPids: number[];
 }
 
+/** Only the foreground job verified during approval may be stopped. */
+export interface PaneCloseGuard {
+  target: Target;
+  terminal: string;
+  status: string;
+  foreground: { pid: number; start: string }[];
+  verifyTurn: () => Promise<boolean>;
+}
+
 /** One read of what a pane draws. */
 export interface ScreenRead {
   /** "agent" reads through the pane's agent (refused while none runs there);
@@ -78,6 +110,8 @@ export interface PanePlacement { workspace?: string; label?: string; cwd?: strin
  * the pane's placement, for a provider that starts the agent in a fresh
  * process of its own (tmux respawns the pane). */
 export interface AgentStart { name: string; kind: string; args: string[]; timeoutMs: number; env?: Record<string, string>;
+  /** The folder this launch opened the pane in. tmux names its server's own folder for a pane whose shell is still starting. */
+  cwd?: string;
   /** The env is the complete environment: run the harness through `env -i`, never an overlay. */
   envExact?: boolean;
   /** This launch created the pane, so a keyed Herdr launch may type into its fresh shell. */
@@ -106,12 +140,12 @@ export interface TerminalProvider {
    */
   snapshot(server: string): Promise<Json>;
   listPanes(server: string): Promise<TerminalPane[]>;
-  processes(server: string, pane: string): Promise<PaneProcesses>;
+  processes(server: string, pane: string, strict?: boolean): Promise<PaneProcesses>;
   readScreen(server: string, pane: string, read: ScreenRead): Promise<string>;
   sendKeys(server: string, pane: string, keys: string[]): Promise<void>;
-  /** Types `text` and sends the submit key. Success acknowledges transport,
-   * not a submitted turn; the harness must confirm that separately. */
-  prompt(server: string, pane: string, text: string, signal?: AbortSignal, submit?: "Tab" | "Enter"): Promise<void>;
+  /** Types `text` and sends the submit key. A provider that queues pastes
+   * runs beforePaste at the front of the queue. The harness confirms delivery. */
+  prompt(server: string, pane: string, text: string, signal?: AbortSignal, submit?: "Tab" | "Enter", beforePaste?: () => Promise<void>): Promise<void>;
   /** Run an owner-selected command at an empty pane's shell prompt. */
   shellCommand?(server: string, pane: string, command: string): Promise<void>;
   /** Opens a pane, answering which one when the multiplexer says (Herdr's `root_pane`, tmux's `-P`); else the
@@ -126,8 +160,9 @@ export interface TerminalProvider {
    * (phren-agent in Herdr) is doing. Absent where the Hook keeps that itself (tmux). */
   reportAgent?(server: string, pane: string, agent: string, state: "idle" | "working" | "blocked"): Promise<void>;
   focusPane(server: string, pane: string): Promise<void>;
+  /** An approval may supply the verified job and terminal to recheck before closing. */
+  closePane(server: string, pane: string, guard?: PaneCloseGuard): Promise<void>;
   /** Sets the pane's own label (Herdr's pane label, a tmux pane option), shown by the Hook as the session's name. */
-  closePane(server: string, pane: string): Promise<void>;
   renamePane(server: string, pane: string, label: string): Promise<void>;
   /** Focuses, renames or closes a whole tab (when `tab` is set) or workspace. */
   groupAction(server: string, operation: "focus" | "rename" | "close", group: { workspace?: string; tab?: string }, label?: string): Promise<void>;
@@ -149,9 +184,18 @@ export function terminalMux(server: string): { id: string; kind: "herdr" | "tmux
 }
 const route = (server: string): TerminalProvider => terminalKind(server) === "tmux" ? tmuxTerminal : herdrTerminal;
 
+const shellCommand = (command: string) => /^-?(bash|zsh|fish|sh|dash|ksh|nu)$/.test(command);
+
+/** An exec'd program can have the login shell's PID. Check the executable too. */
+export async function idleShell({ agent, shellPid, foregroundPids }: PaneProcesses): Promise<boolean> {
+  if (agent || shellPid === undefined || !foregroundPids.length || foregroundPids.some(pid => pid !== shellPid)) return false;
+  const { processTable } = await import("./process-tree.js");
+  return shellCommand((await processTable()).get(shellPid)?.command ?? "");
+}
+
 /** Stop the foreground job and the separately hosted Codex server before
  * the multiplexer loses the process list. Leave the login shell to the mux. */
-async function stopPane(server: string, pane: string): Promise<void> {
+async function stopPane(server: string, pane: string, guard?: PaneCloseGuard): Promise<number | undefined> {
   const { codexServers } = await import("./codex-servers.js");
   const { terminateTrees, processTable } = await import("./process-tree.js");
   const entry = codexServers.forPane(server, pane);
@@ -159,10 +203,21 @@ async function stopPane(server: string, pane: string): Promise<void> {
   const table = info.foregroundPids.length ? await processTable() : undefined;
   const roots = info.foregroundPids.flatMap(pid => {
     const row = table?.get(pid);
-    if (!row || (pid === info.shellPid && /^-?(bash|zsh|fish|sh|dash|ksh|nu)$/.test(row.command))) return [];
+    if (!row || (pid === info.shellPid && shellCommand(row.command))) return [];
     return [{ pid, start: row.start }];
   });
+  if (guard) {
+    const { target, foreground } = guard;
+    if (target.server !== server || target.pane !== pane || !roots.length || foreground.length !== info.foregroundPids.length
+      || !info.foregroundPids.every(pid => foreground.some(job => job.pid === pid && job.start === table?.get(pid)?.start)))
+      throw new BridgeError(409, "The foreground job changed.");
+    const live = await validateTarget(target, false, true);
+    if (live.terminal_id !== guard.terminal || live.agent_status !== guard.status || !await guard.verifyTurn()
+      || entry !== codexServers.forPane(server, pane) || (entry && entry !== codexServers.forTarget(target)))
+      throw new BridgeError(409, "The session changed.");
+  }
   await Promise.all([terminateTrees(roots), entry && codexServers.stop(entry)]);
+  return info.shellPid;
 }
 
 /** The provider for each server by its name: Herdr's or tmux's. */
@@ -171,10 +226,10 @@ export const routedTerminal: TerminalProvider = {
   ping: server => route(server).ping(server),
   snapshot: server => route(server).snapshot(server),
   listPanes: server => route(server).listPanes(server),
-  processes: (server, pane) => route(server).processes(server, pane),
+  processes: (server, pane, strict) => route(server).processes(server, pane, strict),
   readScreen: (server, pane, read) => route(server).readScreen(server, pane, read),
   sendKeys: (server, pane, keys) => route(server).sendKeys(server, pane, keys),
-  prompt: (server, pane, text, signal, submit) => route(server).prompt(server, pane, text, signal, submit),
+  prompt: (server, pane, text, signal, submit, beforePaste) => route(server).prompt(server, pane, text, signal, submit, beforePaste),
   shellCommand: async (server, pane, command) => {
     const provider = route(server);
     if (!provider.shellCommand) throw new BridgeError(503, "This terminal cannot open an interactive account login.");
@@ -185,8 +240,19 @@ export const routedTerminal: TerminalProvider = {
   paneEnv: (server, place) => route(server).paneEnv?.(server, place),
   reportAgent: async (server, pane, agent, state) => { await route(server).reportAgent?.(server, pane, agent, state); },
   focusPane: (server, pane) => route(server).focusPane(server, pane),
-  async closePane(server, pane) {
-    await stopPane(server, pane);
+  async closePane(server, pane, guard) {
+    const shell = await stopPane(server, pane, guard);
+    if (guard) {
+      const current = await route(server).snapshot(server);
+      if (!Array.isArray(current.panes)) throw new BridgeError(409, "Could not verify the terminal.");
+      const live = objects(current.panes).find(row => row.pane_id === pane);
+      if (!live) return; // A directly exec'd agent took its pane with it.
+      if (live.terminal_id !== guard.terminal || live.workspace_id !== guard.target.workspace || live.tab_id !== guard.target.tab || live.agent)
+        throw new BridgeError(409, "The terminal changed.");
+      const info = await route(server).processes(server, pane);
+      if (!shell || info.shellPid !== shell || info.agent || info.foregroundPids.length !== 1 || info.foregroundPids[0] !== shell)
+        throw new BridgeError(409, "The pane is no longer an idle shell.");
+    }
     try { await route(server).closePane(server, pane); }
     catch (error) {
       // A directly exec'd agent can take the pane with it.

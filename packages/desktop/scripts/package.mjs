@@ -7,6 +7,7 @@
 // self-contained copy of the package first: `pnpm deploy` with a hoisted
 // node_modules, which copies @phren/cli and @phren/desktop-kit in as plain
 // folders. Installers land in packages/desktop/release/.
+import { prepareCommand } from "../../cli/dist/process-launch.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -36,10 +37,14 @@ for (const name of ["CSC_LINK", "CSC_KEY_PASSWORD", "CSC_NAME", "APPLE_ID", "APP
   if (process.env[name] === "") delete process.env[name];
 }
 
-const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: "inherit", shell: process.platform === "win32" });
+const pnpm = process.env.npm_execpath;
+const deploy = ["--filter", "@phren/desktop", "deploy", "--prod", "--config.node-linker=hoisted", stage];
+const run = pnpm && /[\\/]pnpm\.[cm]?js$/i.test(pnpm)
+  ? prepareCommand(process.execPath, [pnpm, ...deploy])
+  : prepareCommand("pnpm", deploy);
 
 rmSync(stage, { recursive: true, force: true });
-run("pnpm", ["--filter", "@phren/desktop", "deploy", "--prod", "--config.node-linker=hoisted", stage], root);
+execFileSync(run.command, run.args, { cwd: root, stdio: "inherit", windowsVerbatimArguments: run.windowsVerbatimArguments });
 // Without the workspace files, electron-builder reads the staged tree as a
 // plain npm project instead of asking pnpm about a workspace it is not in.
 for (const file of ["pnpm-lock.yaml", "pnpm-workspace.yaml"]) rmSync(path.join(stage, file), { force: true });
@@ -67,4 +72,4 @@ const args = [
   ...(process.env.CSC_LINK || process.env.CSC_NAME ? [] : ["-c.mac.identity=-"]),
   ...process.argv.slice(2),
 ];
-run(process.execPath, args, pkgDir);
+execFileSync(process.execPath, args, { cwd: pkgDir, stdio: "inherit" });

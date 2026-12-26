@@ -8,6 +8,7 @@ import {
   AccountUsageReader,
   OPENCODE_STATS_REUSE_MS,
   USAGE_READ_LIMIT_MS,
+  capacityRoom,
   captureClaudeUsage,
   claudeOAuthUsage,
   claudeScopedWindows,
@@ -432,7 +433,7 @@ rl.on('line', line => {
     const finished = new Promise(resolve => child.once("exit", resolve)); child.stdin.end(input);
     expect(await finished, stderr).toBe(0);
     expect(stdout).toBe(input);
-    const stored = await readFile(path.join(root, "usage/claude.json"), "utf8");
+    const stored = await readFile(path.join(root, "usage/snapshots/claude.json"), "utf8");
     expect(JSON.parse(stored).rate_limits.five_hour.used_percentage).toBe(52);
     expect(stored).not.toContain("do-not-persist");
   });
@@ -464,7 +465,7 @@ rl.on('line', line => {
     const previous = process.env.PHREN_BRIDGE_HOME, previousConfig = process.env.CLAUDE_CONFIG_DIR;
     process.env.PHREN_BRIDGE_HOME = root; delete process.env.CLAUDE_CONFIG_DIR;
     try {
-      const file = path.join(root, "usage/claude.json"), at = Date.parse("2026-11-07T18:00:00Z");
+      const file = path.join(root, "usage/snapshots/claude.json"), at = Date.parse("2026-11-07T18:00:00Z");
       const report = (percent: number) => ({ rate_limits: { five_hour: { used_percentage: percent, resets_at: reset } } });
       await recordClaudeStatusLine(report(10), undefined, at);
       const first = await readFile(file, "utf8");
@@ -486,10 +487,12 @@ describe("Claude accounts in usage", () => {
   const saved: Record<string, string | undefined> = {};
   const setEnv = (key: string, value: string | undefined) => { if (!(key in saved)) saved[key] = process.env[key]; if (value === undefined) delete process.env[key]; else process.env[key] = value; };
   const reader = (platform: NodeJS.Platform, live: (date: Date, home: { id: string }) => Promise<undefined | ReturnType<typeof claudeUsage>>) =>
-    new AccountUsageReader(async () => codexUsage({ rateLimits: limits }, now), () => 0, live as never, openCode, noOpenRouter, noOpenCodeGo, noCopilot, platform);
+    new AccountUsageReader(async () => codexUsage({ rateLimits: limits }, now), () => 0, live as never, openCode, noOpenRouter, noOpenCodeGo, noCopilot, platform,
+      async () => undefined, async () => ({ signedIn: true }));
   beforeEach(async () => {
     home = await mkdtemp(path.join(tmpdir(), "phren-acct-home-")); bridge = await mkdtemp(path.join(tmpdir(), "phren-acct-bridge-"));
     setEnv("HOME", home); setEnv("PHREN_BRIDGE_HOME", bridge); setEnv("CLAUDE_CONFIG_DIR", undefined);
+    setEnv("CODEX_HOME", path.join(home, ".codex"));
     await mkdir(path.join(home, ".claude-work"), { recursive: true });
     await writeFile(path.join(home, ".claude-work", ".claude.json"), "{}");
     clearAccountCaches();
@@ -547,19 +550,76 @@ describe("Claude accounts in usage", () => {
     time = 60_000; await r.read(undefined, true);
     expect(calls).toEqual({ default: 2, work: 2 });
   });
+  it.each(["darwin", "linux"] as const)("drops the previous login's snapshot and live limits on %s", async platform => {
+    const dir = path.join(home, ".claude-work");
+    const login = (accountUuid: string) => writeFile(path.join(dir, ".claude.json"),
+      JSON.stringify({ oauthAccount: { accountUuid, billingType: "claude_pro" } }));
+    const report = { rate_limits: { seven_day: { used_percentage: 100, resets_at: reset } } };
+    await login("first");
+    await recordClaudeStatusLine(report, dir, 0);
+    let calls = 0;
+    const r = reader(platform, async (date, h) => h.id === "work" && ++calls === 1 ? claudeUsage(report, date) : undefined);
+    const work = async () => (await r.limits()).find(a => a.account?.id === "work")!;
+    const first = await work();
+    expect(capacityRoom([first], 0)[0].exhausted).toBe(true);
+    await login("second");
+    const next = await work();
+    expect(next.account?.key).not.toBe(first.account?.key);
+    expect(next.windows).toEqual([]);
+    expect(capacityRoom([next], 0)[0].exhausted).toBeUndefined();
+    expect(calls).toBe(platform === "darwin" ? 0 : 2);
+    // Even an identical reading inside the write throttle belongs to the new login.
+    await recordClaudeStatusLine(report, dir, 1000);
+    expect((await work()).windows[0].usedPercent).toBe(100);
+  });
+  it("dates scoped-only limits and ignores a retained Claude config reading until the new login refreshes it", async () => {
+    const save = (accountUuid: string, fetchedAtMs: number) => writeFile(path.join(home, ".claude-work", ".claude.json"), JSON.stringify({
+      oauthAccount: { accountUuid }, cachedUsageUtilization: { fetchedAtMs, utilization: { limits: [
+        { kind: "weekly_scoped", scope: { model: { display_name: "Fable" } }, percent: 100 },
+      ] } },
+    }));
+    const r = reader("darwin", async () => undefined);
+    const work = async () => (await r.limits()).find(row => row.account?.id === "work")!;
+    await save("first", 1);
+    expect(await work()).toMatchObject({ updatedAt: new Date(1).toISOString(), windows: [{ usedPercent: 100 }] });
+    await save("second", 1);
+    expect((await work()).windows).toEqual([]);
+    await save("second", 20);
+    expect((await work()).windows[0].asOf).toBe(new Date(20).toISOString());
+  });
+  it("discards a live response that crossed a login change and never shares it with the new login", async () => {
+    const config = path.join(home, ".claude-work", ".claude.json");
+    const login = (accountUuid: string) => writeFile(config, JSON.stringify({ oauthAccount: { accountUuid, billingType: "claude_pro" } }));
+    await login("first");
+    let calls = 0, second!: ReturnType<AccountUsageReader["limits"]>;
+    const r = reader("linux", async (date, h) => {
+      if (h.id !== "work") return undefined;
+      const percent = ++calls === 1 ? 100 : 20;
+      if (percent === 100) {
+        await login("second");
+        second = r.limits();
+      }
+      return claudeUsage({ rate_limits: { seven_day: { used_percentage: percent } } }, date);
+    });
+    const first = await r.limits();
+    expect(first.find(a => a.account?.id === "work")?.windows[0]?.usedPercent).not.toBe(100);
+    expect((await second).find(a => a.account?.id === "work")?.windows[0].usedPercent).toBe(20);
+    expect((await r.limits()).find(a => a.account?.id === "work")?.windows[0].usedPercent).toBe(20);
+    expect(calls).toBe(2);
+  });
   it("captures the status line into the file of the home Claude runs in, and skips unknown homes", async () => {
     const input = JSON.stringify({ rate_limits: { five_hour: { used_percentage: 12, resets_at: 1_900_000_000 } } });
     const feed = () => vi.spyOn(process, "stdin", "get").mockReturnValue(Readable.from([input]) as unknown as typeof process.stdin);
     setEnv("CLAUDE_CONFIG_DIR", path.join(home, ".claude-work"));
     feed(); await captureClaudeUsage("bnVsbA==");
-    expect(JSON.parse(await readFile(path.join(bridge, "usage", "claude-work.json"), "utf8")).rate_limits.five_hour.used_percentage).toBe(12);
+    expect(JSON.parse(await readFile(path.join(bridge, "usage/snapshots", "claude-work.json"), "utf8")).rate_limits.five_hour.used_percentage).toBe(12);
     setEnv("CLAUDE_CONFIG_DIR", undefined);
     feed(); await captureClaudeUsage("bnVsbA==");
-    expect(JSON.parse(await readFile(path.join(bridge, "usage", "claude.json"), "utf8")).rate_limits.five_hour.used_percentage).toBe(12);
+    expect(JSON.parse(await readFile(path.join(bridge, "usage/snapshots", "claude.json"), "utf8")).rate_limits.five_hour.used_percentage).toBe(12);
     await rm(path.join(bridge, "usage"), { recursive: true, force: true });
     setEnv("CLAUDE_CONFIG_DIR", path.join(home, ".claude-nowhere"));
     feed(); await captureClaudeUsage("bnVsbA==");
-    await expect(readFile(path.join(bridge, "usage", "claude.json"))).rejects.toThrow();
+    await expect(readFile(path.join(bridge, "usage/snapshots", "claude.json"))).rejects.toThrow();
   });
   it("labels each Claude row with its login's email and key, even from a status-line snapshot", async () => {
     await writeFile(path.join(home, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: "uuid-1", emailAddress: "me@example.com" } }));

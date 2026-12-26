@@ -84,6 +84,36 @@ afterEach(() => {
 });
 
 describe("handleHookSessionStart", () => {
+  it("preserves HEAD, staging and drafts in a read-only federated checkout", async () => {
+    const repo = path.join(tmp.path, "shared");
+    fs.mkdirSync(repo);
+    process.chdir(tmp.path);
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8", timeout: 3000 });
+    git("init", "-q");
+    git("config", "user.name", "Sample");
+    git("config", "user.email", "sample@example.com");
+    fs.writeFileSync(path.join(repo, ".gitignore"), ".runtime/\n");
+    fs.writeFileSync(path.join(repo, ".phren-team.yaml"), "name: shared\n");
+    git("add", ".");
+    git("commit", "-qm", "initial");
+    const draft = path.join(repo, "draft.md");
+    fs.writeFileSync(draft, "staged\n");
+    git("add", "draft.md");
+    fs.appendFileSync(draft, "unstaged\n");
+    fs.mkdirSync(path.join(repo, "demo"));
+    fs.writeFileSync(path.join(repo, "demo", "FINDINGS.md"), "untracked\n");
+    const snapshot = () => [git("rev-parse", "HEAD"), git("diff", "--cached"), git("diff"), git("status", "--porcelain")];
+    const before = snapshot();
+    vi.stubEnv("PHREN_FEDERATION_PATHS", repo);
+    try {
+      const { handleHookSessionStart } = await importSessionStart();
+      await handleHookSessionStart();
+      expect(snapshot()).toEqual(before);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("records a hook session for the active project and closes the previous one", async () => {
     const repo = path.join(tmp.path, "repo");
     fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
@@ -166,6 +196,16 @@ describe("handleHookSessionStart", () => {
     expect(readJSON(path.join(phrenDir, ".runtime", "runtime-health.json")).lastSync).toMatchObject(lastSync);
     expect(fs.readFileSync(path.join(phrenDir, ".runtime", "audit.log"), "utf8")).toContain("pull=skipped-busy");
   });
+
+  it("continues shared session bookkeeping when only primary Git is disabled", async () => {
+    initTestPhrenRoot(phrenDir, { syncMode: "workspace-git" });
+    process.chdir(tmp.path);
+    const { handleHookSessionStart } = await importSessionStart();
+    await handleHookSessionStart();
+    expect(readActiveSessionId()).toBeTruthy();
+    expect(fs.readFileSync(path.join(phrenDir, ".runtime", "audit.log"), "utf8")).toContain("maintenance=");
+    expect(fs.existsSync(path.join(phrenDir, ".git"))).toBe(false);
+  }, 20_000);
 
   it("skips a project-local install without creating a hook session", async () => {
     initTestPhrenRoot(phrenDir, {

@@ -146,7 +146,7 @@ async function handleGetMemoryDetail(ctx: McpContext, { id: rawId, offset }: { i
   const db = ctx.db();
   const found = queryDocBySourceKey(db, phrenPath, id.slice(4));
   const activeScope = found ? resolveActiveSessionScope(phrenPath, found.project) : undefined;
-  const [doc] = found ? filterFindings([found], ({ line }) => findingVisibleInScope(line, activeScope)) : [];
+  const [doc] = found ? filterFindings([found], ({ line }) => findingVisibleInScope(line, activeScope), phrenPath) : [];
   if (!doc) {
     return mcpResponse({ ok: false, error: `Memory not found: ${id}` });
   }
@@ -335,7 +335,7 @@ async function handleSearchKnowledge(
     }
 
     if (activeScope) {
-      rows = filterFindings(rows, ({ line }) => findingVisibleInScope(line, activeScope));
+      rows = filterFindings(rows, ({ line }) => findingVisibleInScope(line, activeScope), phrenPath);
       if (rows.length === 0) {
         logSearchMiss(phrenPath, query, filterProject);
         return mcpResponse({ ok: true, message: "No results found.", data: { query, results: [] } });

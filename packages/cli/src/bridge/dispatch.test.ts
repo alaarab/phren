@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:f
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DispatchService, dispatchPhase, dispatchProjectDirectory, dispatchStatus, repointDispatchOrigins, type Receipt } from "./dispatch.js";
+import { DispatchService, dispatchPhase, dispatchProjectDirectory, dispatchStatus, dispatchStatusStrict, repointDispatchOrigins, type Receipt } from "./dispatch.js";
 import { getMachineName } from "../machine-identity.js";
 import { addGrant, removeGrant } from "./grants.js";
 import { confirmAuthority } from "./authority.js";
@@ -41,6 +41,24 @@ describe("dispatch receipts and selection", () => {
       : route.startsWith("/v1/workspaces/launch") ? { ok: true, target } : { ok: true });
   });
   afterEach(async () => { vi.unstubAllEnvs(); vi.resetAllMocks(); await rm(root, { recursive: true, force: true }); });
+
+  it("requires a complete receipt ledger for housekeeping even when display reads skip invalid entries", async () => {
+    expect(await dispatchStatusStrict()).toEqual([]);
+    const ledger = path.join(root, "dispatches");
+    await writeFile(ledger, "unreadable");
+    await expect(dispatchStatusStrict()).rejects.toThrow();
+    await rm(ledger);
+    await mkdir(ledger);
+    const file = path.join(ledger, localID + ".json");
+    for (const invalid of ["{", "{}", "x".repeat(65_537)]) {
+      await writeFile(file, invalid);
+      expect(await dispatchStatus()).toEqual([]);
+      await expect(dispatchStatusStrict()).rejects.toThrow();
+    }
+    await rm(file);
+    await writeFile(path.join(ledger, "unrecognized.json"), "{}");
+    await expect(dispatchStatusStrict()).rejects.toThrow();
+  });
 
   it.each([true, false])("rewrites a late first receipt while origin resolution was pending (recorded terminal %s)", async hasTerminal => {
     const old = { server: "default", workspace: "w1", tab: "t1", pane: "lead", agent: "claude" as const, terminal: "term-old" };
@@ -99,6 +117,47 @@ describe("dispatch receipts and selection", () => {
     });
     if (succeeds) await transfer; else await expect(transfer).rejects.toThrow("role failed");
     expect((await reading).map(row => row.origin?.pane)).toEqual([succeeds ? next.pane : old.pane, succeeds ? next.pane : old.pane]);
+  });
+
+  it("strips legacy fleet reservations in both status and conductor handover", async () => {
+    const placed = await new DispatchService().dispatch(brief);
+    const file = path.join(root, "dispatches", `${placed.id}.json`);
+    const origin = { server: "default", workspace: "w1", tab: "t1", pane: "lead", agent: "claude" as const, terminal: "term-old" };
+    const fleet = { id: "40000000-0000-4000-8000-000000000001", pool: "workers", workers: 2,
+      heavySlots: 1, minFreeBytes: 1024, maxLoadPerCore: 2 };
+    await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), origin, fleet }));
+    const [saved] = await dispatchStatus();
+    expect(saved).toMatchObject({ id: placed.id, origin });
+    expect(saved).not.toHaveProperty("fleet");
+    const next = { ...origin, pane: "next", terminal: "term-new" };
+    await repointDispatchOrigins(origin, next, async () => {});
+    const updated = JSON.parse(await readFile(file, "utf8"));
+    expect(updated.origin).toEqual(next);
+    expect(updated).not.toHaveProperty("fleet");
+  });
+
+  it("sends the fleet reservation to the selected peer and keeps the receipt readable", async () => {
+    const fleet = { id: "40000000-0000-4000-8000-000000000001", pool: "workers", workers: 2,
+      heavySlots: 1, minFreeBytes: 1024, maxLoadPerCore: 2 };
+    const result = await new DispatchService().dispatch({ ...brief, fleet });
+    expect(result).toMatchObject({ ok: true, computer: "Devbox", state: "accepted" });
+    const launch = vi.mocked(peerRequest).mock.calls.find(call => call[1].startsWith("/v1/workspaces/launch"));
+    expect(launch?.[2]).toMatchObject({ fleet });
+    expect(await dispatchStatus()).toMatchObject([{ id: result.id, state: "accepted", target }]);
+    expect(JSON.parse(await readFile(path.join(root, "dispatches", `${result.id}.json`), "utf8"))).not.toHaveProperty("fleet");
+  });
+
+  it("passes a fleet reservation only to launch and recovers receipts that included it", async () => {
+    const fleet = { id: localID, pool: "heavy", workers: 2, heavySlots: 1, minFreeBytes: 1024, maxLoadPerCore: 2 };
+    const result = await new DispatchService().dispatch({ ...brief, fleet });
+    expect(result).toMatchObject({ state: "accepted", computer: "Devbox" });
+    expect(vi.mocked(peerRequest).mock.calls.find(call => call[1].startsWith("/v1/workspaces/launch"))?.[2]).toMatchObject({ fleet });
+    const file = path.join(root, "dispatches", `${result.id}.json`);
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    expect(saved).not.toHaveProperty("fleet");
+    expect(await dispatchStatus()).toMatchObject([{ id: result.id, state: "accepted" }]);
+    await writeFile(file, JSON.stringify({ ...saved, state: "launching", fleet }));
+    expect(await dispatchStatus()).toEqual([{ ...saved, state: "uncertain" }]);
   });
 
   it("chooses the least busy connected peer and sends a project slug and bound first prompt", async () => {

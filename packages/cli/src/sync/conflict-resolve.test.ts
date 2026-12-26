@@ -5,9 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { OwnerInbox } from "../bridge/owner-inbox.js";
 import { storeSyncInboxSources } from "../bridge/owner-inbox-sources.js";
 import { pullAtSessionStart, recoverPushConflict } from "../cli/session-git.js";
+import { addNote, listNotes } from "../data/notes.js";
+import { tryFileLock } from "../governance/locks.js";
 import { runtimeFile } from "../phren-paths.js";
 import { makeTempDir, writeFile } from "../test-helpers.js";
-import { conflictStrategy } from "./conflict-resolve.js";
+import { conflictStrategy, resolveStoreConflicts } from "./conflict-resolve.js";
+import { runPollGit } from "./pull.js";
+import { mergeStoreUpstream } from "./store-merge.js";
 import { storeSyncState, syncStore } from "./store-sync.js";
 
 // Real Git: each test runs dozens of git processes, which take 10-25x longer
@@ -15,7 +19,10 @@ import { storeSyncState, syncStore } from "./store-sync.js";
 vi.setConfig({ testTimeout: process.platform === "win32" ? 60_000 : 15_000 });
 
 const cleanups: (() => void)[] = [];
-afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
+afterEach(() => {
+  vi.unstubAllEnvs();
+  for (const cleanup of cleanups.splice(0)) cleanup();
+});
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
@@ -79,6 +86,108 @@ describe("conflictStrategy", () => {
 });
 
 describe("store sync conflict resolution with two clones and a bare remote", () => {
+  it("keeps both conflicting appends and a third note attempted before resolution", async () => {
+    const date = "2026-09-24";
+    const file = `demo/notes/${date}.md`;
+    const { local, writer, commit } = fixture({ [file]: `# demo Notes — ${date}\n` });
+    for (const [repo, text] of [[local, "Local note"], [writer, "Remote note"]]) {
+      expect(addNote(repo, "demo", text, { date }).ok).toBe(true);
+      commit(repo, {}, text);
+    }
+    git(writer, "push");
+    vi.stubEnv("PHREN_FILE_LOCK_MAX_WAIT_MS", "1");
+    vi.stubEnv("PHREN_FILE_LOCK_POLL_MS", "1");
+    const append = () => addNote(local, "demo", "Third note", { date });
+    let attempt: ReturnType<typeof append> | undefined;
+    const result = await mergeStoreUpstream(local, {
+      git: async (cwd, args) => {
+        const step = await runPollGit(cwd, args);
+        // Git has written the conflict, but the resolver has not run yet.
+        if (args.includes("merge") && args.includes("--no-edit") && !step.ok) attempt = append();
+        return step;
+      },
+    });
+    expect(attempt).toBeDefined();
+    expect(result.status, result.detail).toBe("updated");
+    if (!attempt?.ok) expect(append().ok).toBe(true);
+    const notes = listNotes(local, "demo", { date });
+    expect(notes.ok && notes.data.map((note) => note.text).sort()).toEqual(["Local note", "Remote note", "Third note"]);
+  });
+
+  it("defers a fast-forward while a writer owns the incoming file", async () => {
+    const file = "demo/notes/2026-09-24.md";
+    const { local, writer, commit } = fixture({ [file]: "base\n" });
+    commit(writer, { [file]: "incoming\n", "demo/first.md": "first\n" }, "remote");
+    git(writer, "push");
+    const release = tryFileLock(path.join(local, file))!;
+    try {
+      const result = await mergeStoreUpstream(local, { git: runPollGit, commitLocalWrites: false });
+      expect(result.status, result.detail).toBe("busy");
+      expect(read(local, file)).toBe("base\n");
+      expect(fs.existsSync(path.join(local, "demo/first.md.lock"))).toBe(false);
+      expect(fs.existsSync(path.join(local, file + ".lock"))).toBe(true);
+    } finally { release(); }
+    expect((await mergeStoreUpstream(local, { git: runPollGit, commitLocalWrites: false })).status).toBe("updated");
+    expect(read(local, file)).toBe("incoming\n");
+  });
+
+  it("removes the folder of a project deleted on the other computer, keeping one with local files", async () => {
+    const { local, writer } = fixture({ "gone/reference/topics/a.md": "a\n", "kept/summary.md": "b\n", "demo/summary.md": "c\n" });
+    git(writer, "rm", "-r", "gone", "kept");
+    git(writer, "commit", "-m", "delete");
+    git(writer, "push");
+    writeFile(path.join(local, "kept", "draft.txt"), "mine\n");
+    const result = await mergeStoreUpstream(local, { git: runPollGit, commitLocalWrites: false });
+    expect(result.status, result.detail).toBe("updated");
+    expect(fs.existsSync(path.join(local, "gone"))).toBe(false);
+    expect(read(local, "kept/draft.txt")).toBe("mine\n");
+  });
+
+  it("holds the note lock through abort when another conflict cannot be resolved", async () => {
+    const file = "demo/notes/2026-09-24.md";
+    const changes = (text: string) => ({ [file]: text + "\n", "demo/settings.yaml": text + "\n" });
+    const { local, writer, commit } = fixture(changes("base"));
+    commit(local, changes("local"), "local");
+    commit(writer, changes("remote"), "remote");
+    git(writer, "push");
+    let locked = false;
+    const result = await mergeStoreUpstream(local, {
+      git: async (cwd, args) => {
+        if (args.includes("--abort")) locked = fs.existsSync(path.join(local, file + ".lock"));
+        return runPollGit(cwd, args);
+      },
+    });
+    expect(result.status).toBe("conflict");
+    expect(locked).toBe(true);
+    expect(read(local, file)).toBe("local\n");
+    expect(fs.existsSync(path.join(local, file + ".lock"))).toBe(false);
+  });
+
+  it("leaves all stages intact when the incoming truth blob cannot be read", () => {
+    const file = "demo/truths.md";
+    const base = "# demo Truths\n\n## Truths\n\n- Keep backups _(added 2026-09-20)_\n";
+    const { local, writer, commit } = fixture({ [file]: base });
+    commit(local, { [file]: base + "- Test restores _(added 2026-09-24)_\n" }, "local");
+    commit(writer, { [file]: base + "- Check logs _(added 2026-09-24)_\n" }, "remote");
+    git(writer, "push");
+    git(local, "fetch");
+    expect(() => git(local, "merge", "--no-edit", "origin/main")).toThrow();
+    // Keep the stage-three entry but point it at a missing blob. Like a timeout,
+    // this makes git show fail even though the incoming side exists.
+    const missing = git(local, "rev-parse", `:3:${file}`).replace(/./g, "1");
+    execFileSync("git", ["update-index", "--index-info"], {
+      cwd: local, input: `100644 ${missing} 3\t${file}\n`, timeout: 10_000,
+    });
+    const stages = git(local, "ls-files", "-u");
+    expect(stages.split("\n")).toHaveLength(3);
+    expect(stages).toContain(`${missing} 3\t${file}`);
+    expect(() => git(local, "show", `:3:${file}`)).toThrow();
+    const before = read(local, file);
+    expect(resolveStoreConflicts(local)).toEqual({ resolved: [], unresolved: [file] });
+    expect(git(local, "ls-files", "-u")).toBe(stages);
+    expect(read(local, file)).toBe(before);
+  });
+
   it("keeps the later dream markers and takes incoming retired tasks, including deletion", async () => {
     const marker = (day: number, runId: string) => {
       const date = `2026-11-${day}`;
@@ -266,6 +375,23 @@ describe("store sync conflict resolution with two clones and a bare remote", () 
     expect(result.ok).toBe(true);
     // Removed on one side, edited on the other: the whole edited note A is kept, heading and all.
     expect(read(local, "demo/notes/2026-09-24.md")).toBe(notes(note("cccc0003", "Note C"), withExample("example text v2")));
+  });
+
+  it.each([false, true])("keeps only genuine note edits after a daily file deletion and CRLF conversion (edit: %s)", async (edit) => {
+    const file = "demo/notes/2026-09-24.md";
+    const header = "# demo Notes — 2026-09-24\n\n";
+    const a = "## 10:00 <!-- nid:aaaa0001 -->\n\nNote A\n";
+    const b = "## 11:00 <!-- nid:bbbb0002 -->\n\nNote B\n";
+    const { local, writer, commit } = fixture({ ".gitattributes": "*.md -text\n", [file]: header + a + "\n" + b });
+    for (const repo of [local, writer]) git(repo, "config", "core.autocrlf", "false");
+    git(local, "rm", "--quiet", file);
+    git(local, "commit", "-m", "remove daily file");
+    const updated = edit ? b.replace("Note B", "Edited B") : b;
+    commit(writer, { [file]: (header + a + "\n" + updated).replace(/\n/g, "\r\n") }, "convert to CRLF");
+    git(writer, "push");
+    expect((await pullAtSessionStart(local)).ok).toBe(true);
+    if (edit) expect(read(local, file)).toBe(header + updated);
+    else expect(fs.existsSync(path.join(local, file))).toBe(false);
   });
 
   it("merges a notes file one side deleted against the base instead of taking the other side whole", async () => {

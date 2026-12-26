@@ -12,7 +12,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Computer } from "./contract.js";
-import { bridgeRoot, closeMasters, loadComputers } from "./hosts.js";
+import { bridgeRoot, closeMasters, loadComputers, loadStartupComputers } from "./hosts.js";
 import { hookRequest, hookWebSocket } from "./hook-client.js";
 import { enrollDesktop, linkComputer, revokeComputer } from "./keys.js";
 import { createOverviewHub } from "./overview.js";
@@ -115,7 +115,7 @@ async function serve(): Promise<void> {
   delete process.env.PHREN_DESKTOP_TOKEN_FD;
 
   const preferPort = preferredPort();
-  const computers = await loadComputers();
+  const { computers, retry } = await loadStartupComputers();
   const hub = createOverviewHub(computers, hookWebSocket);
   hub.start();
   const server = await startServer({ port, preferPort, token, computers, hub, hookRequest, hookWebSocket, attachTerminal, attachShell });
@@ -126,11 +126,11 @@ async function serve(): Promise<void> {
   let reloadTimer: NodeJS.Timeout | undefined;
   let reloading = false;
   let reloadAgain = false;
-  const reload = async (): Promise<void> => {
+  const reload = async (load = loadComputers): Promise<void> => {
     if (reloading) { reloadAgain = true; return; }
     reloading = true;
     try {
-      const next = await loadComputers();
+      const next = await load(computers);
       const names = new Set(next.map(computer => computer.name));
       const removed = computers.filter(computer => !computer.local && !names.has(computer.name));
       computers.splice(0, computers.length, ...next);
@@ -143,6 +143,7 @@ async function serve(): Promise<void> {
       if (reloadAgain) { reloadAgain = false; void reload(); }
     }
   };
+  if (retry) void reload(retry);
   let watcher: ReturnType<typeof watch> | undefined;
   try {
     watcher = watch(bridgeRoot(), (_event, filename) => {

@@ -47,6 +47,8 @@ export class PromptOnce {
       attempt.settled = true; finish({ result });
       return result;
     } catch (error) {
+      // A transport can rule out a write after the caller reserved the send.
+      if (error instanceof BridgeError && error.details?.promptNotSent === true) attempt.typed = false;
       if (!attempt.typed && this.attempts.get(id) === attempt) this.attempts.delete(id);
       attempt.settled = true; finish({ error });
       throw error;

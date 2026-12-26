@@ -65,6 +65,7 @@ export class BrowserRegistry extends EventEmitter {
         const p = browser.pages.find(p => p.id === message.data.pageId);
         if (!p) throw new Error("Unknown page");
         p.live = false; this.frames.delete(`${id}/${p.id}`);
+        this.recordings.closePage(id, p.id);
       } else { this.end(id); return; }
     }
     this.emit("change", id);

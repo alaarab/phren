@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { appendFile, mkdtemp, open, readdir, rm, truncate, writeFile, type FileHandle } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, open, readdir, rm, truncate, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { writeLongTranscript } from "./__fixtures__/long-transcript.js";
 import { claudeInputState } from "./claude-input-state.js";
 import { PAGE_BYTES } from "./transcript-budget.js";
 import { claudeChildAgents } from "./transcript-claude.js";
+import { directChildAgents } from "./transcript-codex.js";
 import { historicalImage, TranscriptReader } from "./transcripts.js";
 import { object, objects } from "./protocol.js";
 
@@ -96,6 +97,46 @@ describe("a very long conversation", () => {
       await truncate(other, 0); await writeFile(other, `${JSON.stringify({ type: "user", message: { role: "user", content: "Only row" } })}\n`);
       expect((await reopen()).value.totalLines).toBe(1);
     } finally { vi.unstubAllEnvs(); vi.resetModules(); }
+  });
+
+  it.each(["claude", "codex"])("reads a fragmented %s child launch with linear copying and reads", async provider => {
+    const parent = path.join(root, provider + "-fragments.jsonl");
+    const child = "aaaaaaaa-1111-4111-8111-111111111111";
+    if (provider === "claude") {
+      const directory = path.join(root, session, "subagents");
+      await mkdir(directory, { recursive: true });
+      await writeFile(path.join(directory, "agent-" + child + ".jsonl"), JSON.stringify({
+        type: "user", isSidechain: true, sessionId: session, agentId: child, message: { role: "user", content: "Go" },
+      }) + "\n");
+    }
+    const launch = provider === "claude"
+      ? { type: "user", toolUseResult: { status: "async_launched", agentId: child },
+        message: { content: [{ type: "tool_result", tool_use_id: "launch" }] } }
+      : { type: "event_msg", payload: { type: "item_completed", item: {
+        type: "SubAgentActivity", id: "launch", kind: "started", agent_thread_id: child } } };
+    const line = JSON.stringify({ ...launch, padding: "x".repeat(2 * 1024 * 1024) });
+    const children = () => provider === "claude" ? claudeChildAgents(parent, session) : directChildAgents(parent);
+    await writeFile(parent, line.slice(0, -18));
+    const concat = vi.spyOn(Buffer, "concat");
+    try {
+      const { read, parsed } = await cost(async () => {
+        expect(await children()).toEqual([]);
+        for (const byte of line.slice(-18, -2)) {
+          await appendFile(parent, byte);
+          expect(await children()).toEqual([]);
+        }
+        await appendFile(parent, line.slice(-2) + "\n");
+        expect(await children()).toMatchObject([{ session: child, callId: "launch" }]);
+        await appendFile(parent, "{}\n");
+        expect(await children()).toMatchObject([{ session: child, callId: "launch" }]);
+      });
+      const copied = concat.mock.results.reduce((sum, result) => sum + (result.type === "return" ? result.value.length : 0), 0);
+      expect(copied).toBeLessThan(line.length * 3);
+      expect(read).toBeGreaterThanOrEqual(line.length);
+      expect(read).toBeLessThan(line.length * 3);
+      expect(parsed).toBeGreaterThanOrEqual(line.length);
+      expect(parsed).toBeLessThan(line.length * 1.1);
+    } finally { concat.mockRestore(); }
   });
 
   it("lists sub-agents without parsing the tool output and pictures around them", async () => {

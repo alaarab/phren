@@ -1,6 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { autoArchiveToReference } from "../content/archive.js";
-import { makeTempDir, } from "../test-helpers.js";
+import { addFindingToFile } from "../content/learning.js";
+import { iterateProjectFindings, locateFinding } from "../finding/locate.js";
+import { initTestPhrenRoot, makeTempDir, writeFile } from "../test-helpers.js";
 import * as fs from "fs";
 import * as path from "path";
 
@@ -14,7 +16,48 @@ describe("content-archive", () => {
     });
 
     afterEach(() => {
+      vi.unstubAllEnvs();
       tmpCleanup();
+    });
+
+    it.each([
+      ["Flush DNS before setup", "Records consolidated: keep the audit trail"],
+      ["Keep staging isolated", "Flush DNS before setup"],
+    ])("keeps the IDs and citations when archiving %s under the cap", (older, newer) => {
+      initTestPhrenRoot(tmpRoot);
+      vi.stubEnv("PHREN_FINDINGS_CAP", "1");
+      const dir = path.join(tmpRoot, "demo");
+      const checklist = path.join(dir, "reference", "checklist.md");
+      writeFile(checklist, "# Checklist\n\n- Keep staging isolated\n");
+      expect(addFindingToFile(tmpRoot, "demo", older, { symbol: "setup" }).ok).toBe(true);
+      const [original] = [...iterateProjectFindings(tmpRoot, "demo")];
+      expect(original.fid).toBeTruthy();
+      expect(original.citation?.symbol).toBe("setup");
+      expect(addFindingToFile(tmpRoot, "demo", newer, { symbol: "record" }).ok).toBe(true);
+      expect(locateFinding(tmpRoot, "demo", `fid:${original.fid}`)).toMatchObject({
+        kind: "found", finding: { tier: "topic", line: original.line, citation: original.citation },
+      });
+      expect(locateFinding(tmpRoot, "demo", newer)).toMatchObject({
+        kind: "found", finding: { tier: "active", fid: expect.any(String), citation: { symbol: "record" } },
+      });
+      expect(fs.readFileSync(checklist, "utf8")).toBe("# Checklist\n\n- Keep staging isolated\n");
+    });
+
+    it.each(["other ID", "other citation", "summary", "identical"])("checks the whole archived record (%s)", (variant) => {
+      const dir = path.join(tmpRoot, "demo");
+      const bullet = "- Keep staging isolated <!-- fid:aaaa1111 -->";
+      const cite = '  <!-- phren:cite {"created_at":"2025-01-01T00:00:00.000Z","symbol":"setup"} -->';
+      const existing = [
+        "# Topic", variant === "summary" ? "## Now" : "## Archived 2025-01-02",
+        variant === "other ID" ? bullet.replace("aaaa1111", "bbbb2222") : bullet,
+        variant === "other citation" ? cite.replace("setup", "deploy") : cite, "",
+      ].join("\n");
+      writeFile(path.join(dir, "reference", "topics", "general.md"), existing);
+      writeFile(path.join(dir, "FINDINGS.md"), `# Findings\n\n## 2025-01-01\n\n- Keep this one\n${bullet}\n${cite}\n`);
+      expect(autoArchiveToReference(tmpRoot, "demo", 1)).toMatchObject({ ok: true, data: 1 });
+      const archived = [...iterateProjectFindings(tmpRoot, "demo")].filter((finding) => finding.tier === "topic");
+      expect(archived).toHaveLength(variant === "identical" ? 1 : 2);
+      expect(archived).toContainEqual(expect.objectContaining({ fid: "aaaa1111", citation: expect.objectContaining({ symbol: "setup" }) }));
     });
 
     it("returns ok(0) when FINDINGS.md does not exist", () => {

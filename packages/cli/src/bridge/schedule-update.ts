@@ -26,12 +26,17 @@ const updateSchema = z.object({
 }).strict();
 
 /** Merge only client edits into a fresh document under the CLI writers' lock. */
-export async function updateScheduleRoute(store: string, body: unknown, approve: (project: string, schedule: Schedule) => void): Promise<{ ok: true; schedule: Schedule }> {
+export async function updateScheduleRoute(store: string, body: unknown, approve: (project: string, schedule: Schedule) => void,
+  rememberOnce?: (project: string, schedule: Schedule) => Promise<void>): Promise<{ ok: true; schedule: Schedule }> {
   let input: z.infer<typeof updateSchema>;
   try { input = updateSchema.parse(body); }
   catch (error) { throw new BridgeError(400, error instanceof Error ? error.message : "Invalid schedule update."); }
   const directory = getProjectDirs(store).find(dir => path.basename(dir).toLowerCase() === input.project.toLowerCase());
   if (!directory) throw new BridgeError(404, `Unknown project "${input.project}".`);
+  if (rememberOnce) {
+    const previous = readScheduleDocumentSync(directory).schedules.find(item => item.id === input.id);
+    if (previous?.every === "once" && previous.updatedAt === input.expectedUpdatedAt) await rememberOnce(path.basename(directory), previous);
+  }
   return withScheduleLock(directory, () => {
     const file = readScheduleDocumentSync(directory);
     // Keep raw siblings too: parsing can normalize duplicate days/notifications.

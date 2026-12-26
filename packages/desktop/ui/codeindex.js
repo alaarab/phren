@@ -8,6 +8,13 @@ const lookups = new Map(); // computer + "\0" + repository -> { at, settled, res
 const NONE = { project: null, available: false };
 // A repository with no index yet may be registered or indexed any minute, so that answer is asked again.
 const NONE_MS = 60_000;
+const CACHE_LIMIT = 128;
+
+function remember(cache, key, value) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value);
+}
 
 async function lookUp(computer, repository) {
   const { repos } = await hookGet(computer, "/v1/projects/repos");
@@ -33,9 +40,9 @@ export async function resolveProject(computer, target, repository) {
     const hit = lookups.get(key);
     if (hit && (!hit.settled || hit.settled.available || Date.now() - hit.at < NONE_MS)) return await hit.result;
     const lookup = { at: Date.now(), settled: null, result: lookUp(computer, repository) };
-    lookups.set(key, lookup);
+    remember(lookups, key, lookup);
     try { return lookup.settled = await lookup.result; }
-    catch (error) { lookups.delete(key); throw error; }
+    catch (error) { if (lookups.get(key) === lookup) lookups.delete(key); throw error; }
   } catch {
     return NONE;
   }
@@ -45,16 +52,21 @@ const CACHE_MS = 30_000;
 
 /** A read-through view of one project's code index. */
 export function makeIndex(computer, project) {
-  const cache = new Map(); // path -> { refs?, outline? }, each { value, at }
+  const cache = new Map(); // field + path -> { value, at }, oldest first
 
   async function cached(path, field, load) {
-    let entry = cache.get(path);
-    if (!entry) { entry = {}; cache.set(path, entry); }
-    const hit = entry[field];
-    if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
-    const value = await load();
-    entry[field] = { value, at: Date.now() };
-    return value;
+    const cutoff = Date.now() - CACHE_MS;
+    for (const [key, item] of cache) {
+      if (item.at > cutoff) break;
+      cache.delete(key);
+    }
+    const key = field + path;
+    const hit = cache.get(key);
+    if (hit) return hit.value;
+    const entry = { value: load(), at: Date.now() };
+    remember(cache, key, entry);
+    try { return await entry.value; }
+    catch (error) { if (cache.get(key) === entry) cache.delete(key); throw error; }
   }
 
   return {
@@ -65,6 +77,6 @@ export function makeIndex(computer, project) {
     definition: (name) => hookGet(computer, "/v1/code/definition", { project, name }),
     references: (name) => hookGet(computer, "/v1/code/references", { project, name, limit: 200 }),
     search: (q) => hookGet(computer, "/v1/code/search", { project, q, limit: 50 }),
-    invalidate: (path) => { cache.delete(path); },
+    invalidate: (path) => { cache.delete("refs" + path); cache.delete("outline" + path); },
   };
 }

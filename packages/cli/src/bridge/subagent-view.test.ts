@@ -85,7 +85,7 @@ describe("a phone message the turn ended without, with a subagent's view on scre
     // Waited for, not a fixed pause: on a slow runner the looks take longer than one.
     await vi.waitFor(() => expect(prompt).toHaveBeenCalledTimes(1), { timeout: 5_000 });
     expect(sendKeys).toHaveBeenCalledWith("default", "w1:p1", ["esc"]);
-    expect(agentHooks.deliveries.expect).toHaveBeenCalledWith(target, "Go for it", 1_500, undefined, "delivery-1", "terminal-1");
+    expect(agentHooks.deliveries.expect).toHaveBeenCalledWith(target, "Go for it", 1_500, expect.any(AbortSignal), "delivery-1", "terminal-1");
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(prompt).toHaveBeenCalledWith("default", "w1:p1", "Go for it");
   });

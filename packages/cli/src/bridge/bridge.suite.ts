@@ -2272,7 +2272,8 @@ schedules:
       const disconnected = once(first, "close"); first.terminate(); await disconnected;
 
       await appendFile(record, JSON.stringify(row("While disconnected 1")) + "\n" + JSON.stringify(row("While disconnected 2")) + "\n");
-      const resumed = new WebSocket(`ws+unix:${root}/bridge/hook.sock:/v1/transcripts?${new URLSearchParams({ ...target, afterLine: String(opening[0].totalLines - 1) })}`);
+      // Earlier tests rewrote this transcript, so only its revision proves that the line is still the same one.
+      const resumed = new WebSocket(`ws+unix:${root}/bridge/hook.sock:/v1/transcripts?${new URLSearchParams({ ...target, afterLine: String(opening[0].totalLines - 1), revision: opening[0].revision })}`);
       const frames: any[] = []; resumed.on("message", data => frames.push(JSON.parse(data.toString())));
       try {
         await once(resumed, "open");
@@ -3306,6 +3307,19 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
       const roles = overview.data.groups.flatMap((group: any) => group.children.map((tab: any) => [group.id, tab.role]));
       expect(roles.filter(([, role]: [string, unknown]) => role === "conductor")).toEqual([[conductor.data.workspaceId, "conductor"]]);
       expect((await api("/v1/conductor")).data.conductor).toMatchObject({ server: "default", target: { workspace: conductor.data.workspaceId, source: "codex" } });
+    });
+
+    it("leaves an active placement alone when the phone lists dispatches", async () => {
+      expect((await api("/v1/dispatch")).status).toBe(200);
+      const directory = path.join(root, "bridge/dispatches");
+      await mkdir(directory, { recursive: true });
+      const id = "40000000-0000-4000-8000-000000000001", at = new Date().toISOString();
+      const file = path.join(directory, `${id}.json`);
+      const value = { id, computer: "Devbox", project: "phren", harness: "codex", label: "Worker",
+        state: "sending", createdAt: at, updatedAt: at };
+      await writeFile(file, JSON.stringify(value));
+      expect((await api("/v1/dispatch")).data.dispatches).toContainEqual(expect.objectContaining({ id }));
+      expect(JSON.parse(await readFile(file, "utf8"))).toEqual(value);
     });
 
     it("lists the dispatch receipts with the newest activity in a bounded answer", async () => {

@@ -1,12 +1,11 @@
 /** Interactive REPL for the phren agent with steering/queue input modes. */
 
-import { emitHerdrHook, setHerdrHookSession } from "./herdr-hooks.js";
+import { emitHerdrHook } from "./herdr-hooks.js";
 import * as readline from "node:readline/promises";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { randomUUID } from "node:crypto";
-import { persistFork } from "./session/persist.js";
+import { forkSession } from "./session/fork.js";
 import type { AgentConfig } from "./agent-loop.js";
 import { createSession, runTurn, type AgentSession } from "./agent-loop.js";
 import { handleCommand, resolveSkillGesture, resolveCustomCommand } from "./commands.js";
@@ -67,6 +66,7 @@ export async function startRepl(config: AgentConfig): Promise<AgentSession> {
   rl.prompt();
 
   const allHistory = [...history];
+  let exiting = false;
   const buildCommandContext = () => ({
     session,
     contextLimit,
@@ -76,19 +76,8 @@ export async function startRepl(config: AgentConfig): Promise<AgentSession> {
     sessionId: config.sessionId,
     startTime,
     phrenPath: config.phrenCtx?.phrenPath,
-    forkSession: () => {
-      if (!config.phrenCtx?.phrenPath || !config.sessionId) return { ok: false, message: "Fork needs a phren store." };
-      try {
-        const childId = randomUUID();
-        const child = persistFork(config.phrenCtx.phrenPath, session.log, childId);
-        session.log = child;
-        config.sessionId = childId;
-        setHerdrHookSession(childId);
-        return { ok: true, sessionId: childId, message: `Forked to ${childId.slice(0, 8)}` };
-      } catch (err) {
-        return { ok: false, message: err instanceof Error ? err.message : String(err) };
-      }
-    },
+    forkSession: () => forkSession(session, config),
+    onExit: () => { exiting = true; rl.close(); },
     providerName: config.provider.name,
     currentModel: (config.provider as { model?: string }).model,
     currentReasoning: config.provider.reasoningEffort ?? null,
@@ -136,6 +125,7 @@ export async function startRepl(config: AgentConfig): Promise<AgentSession> {
       trimmed = skillTask;
     } else if (handleCommand(trimmed, buildCommandContext())) {
       // Handle slash commands
+      if (exiting) break;
       rl.prompt();
       continue;
     }
@@ -193,10 +183,11 @@ export async function startRepl(config: AgentConfig): Promise<AgentSession> {
       agentRunning = false;
     }
 
+    if (exiting) break;
     rl.prompt();
   }
 
-  // EOF (Ctrl+D) — clean exit
+  // EOF or an exit command.
   saveHistory(allHistory);
   process.stderr.write(`\n${DIM}Session ended. ${session.turns} turns, ${session.toolCalls} tool calls.${RESET}\n`);
   return session;
