@@ -213,6 +213,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var wantsSync = true
     private var encoding = false
     private var encoder: VTCompressionSession?
+    /// This encoder may hold pictures back; each one is asked for explicitly.
+    private var encoderHolds = false
     private var lastMicros: UInt64 = 0
 
     init(display: CGDirectDisplayID) { self.display = display }
@@ -364,6 +366,11 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             }
         }
         if status != noErr { fail("encode") }
+        // The next picture waits for this one, so an encoder that keeps it would wait for ever.
+        // Its answer comes through `queue`, which only goes on after this returns.
+        if encoderHolds, VTCompressionSessionCompleteFrames(encoder, untilPresentationTimeStamp: CMTime(value: Int64(micros), timescale: 1_000_000)) != noErr {
+            fail("complete frame")
+        }
     }
 
     private func encoded(status: OSStatus, dropped: Bool, sample: CMSampleBuffer?, size: Size, micros: UInt64, sync: Bool) {
@@ -403,7 +410,9 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             (kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: spec.fps * 30)),
         ]
         for (key, value) in properties where VTSessionSetProperty(made, key: key, value: value) != noErr { return nil }
-        // Some encoders do not know this one.
+        // Out at once, none held back. An encoder that does not know this one is flushed after each picture instead.
+        encoderHolds = VTSessionSetProperty(made, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0)) != noErr
+        // Some encoders do not know this one either; it only smooths the bit rate.
         _ = VTSessionSetProperty(made, key: kVTCompressionPropertyKey_DataRateLimits,
                                  value: [NSNumber(value: spec.bitrate / 4), NSNumber(value: 1)] as CFArray)
         return VTCompressionSessionPrepareToEncodeFrames(made) == noErr ? made : nil
