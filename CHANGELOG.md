@@ -8,6 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - The Hook can offer the phone a program on this computer that makes videos: choose, start, follow, watch, stop and delete. Off until you configure it on that computer, only for your paired phone, one at a time, and a video continues after the Hook restarts. See `docs/studio.md`. The phone apps get their screen later.
+- The Hook can show your paired phone the whole screen of a Mac, view only. Off until you run `phren screen on` at that Mac, where macOS asks for your password. While somebody watches, a red sign with the phone's name and Stop is on every monitor; without the sign there is no picture. A locked Mac shows nothing, and no picture is stored. It needs Screen Recording, which only you can allow. See `docs/phren-hook.md`. The phone apps get their screen later.
 
 ### Changed
 

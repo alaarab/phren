@@ -1314,6 +1314,76 @@ compiled CLI). Their commands and exit codes:
   screen; it exits 10 when the person presses Stop, and on SIGTERM, stdin EOF
   or after four hours.
 
+### The whole screen of a Mac
+
+The paired phone can watch the whole screen of a Mac live, one monitor at a time.
+View only: there is no route and no message for a mouse or a keyboard. It is off
+until the owner switches it on at that Mac.
+
+```bash
+phren screen on       # macOS asks for the login password in its own window
+phren screen on --phone 1a2b3c4d="Sample phone"   # with several paired phones, or to name one
+phren screen status
+phren screen off      # at once; the password is only asked to remove the file too
+```
+
+Nothing else can switch it on: no route, no MCP tool, not the phone, and `on`
+refuses over SSH. It needs macOS 14 or later and Xcode's command line tools.
+Phones registered for alerts get a notice when it was switched on.
+
+**macOS permission.** The `screenview` helper needs Screen Recording. Phren never
+asks macOS for it, neither from the Hook nor from the command. The owner adds the
+helper in System Settings, Privacy & Security, Screen & System Audio Recording:
+press +, then Shift-Command-G, and enter
+`~/.local/share/phren/bridge/native/screenview`. It is a helper of its own so
+that Macs which already allowed `wincap` are not asked for that one again. A
+rebuilt helper needs the permission again.
+
+**The sign.** While somebody watches, every monitor shows a red sign above other
+windows with the phone's name and Stop, and the menu bar has the same Stop. The
+sign and the capture are one process: if the sign cannot be shown, disappears,
+no longer reacts or its process ends, so does the picture. After Stop, or when
+somebody ends that process, nobody can start again for five minutes, also after
+a Hook restart.
+
+**When it ends.** One phone watches at a time. It ends when the phone leaves,
+after ten minutes without a touch (acknowledging pictures is no touch), when the
+Mac is locked or the login session changes, when it is switched off or the phone
+is unpaired. A locked Mac shows nothing, and the phone cannot unlock it.
+
+**What is kept.** `<bridge>/screen/log.jsonl` (folder 0700, file 0600) gets one
+line at the start and one at the end: time, phone, `view`. No picture is written
+anywhere, and no monitor or window is named. Without its line in the log nothing
+is shown.
+
+**Routes.** `POST /v1/screen/status` (body `{}`) answers `state`, the reason when
+it is not `ready`, and the monitors. `WS /v1/screen/view/<display id>` is the
+picture: H.264 in the binary layout of the Mac window stream with the magic
+`SCV1`, at most 262,144 bytes per message, the next one only after the phone's
+`ack`. The phone may send `ack`, `keyframe`, `set` (quality 0 to 3) and `use`;
+anything else ends the view. The capability is `screenView: 1`, on every system,
+so the phone can also show `unsupported`. Every request, the first included,
+needs a signature of the paired phone. The monitor and `view` are part of the
+signed path, a query is refused, and a signature works once.
+
+**What this protects against, and what not.** The switch and the keys of the
+allowed phones are in `/Library/Application Support/Phren/screen-<uid>.json`.
+That file and the folders above it must belong to root and be writable only by
+root, otherwise the setting counts as off. A program running as the same user
+can therefore not switch viewing on or add a phone there, and a phone added to
+`authorized_keys` later is refused. The rest is not protected from such a
+program: the Hook, its helpers and `authorized_keys` belong to that user, so it
+could replace the Hook, remove the note that `phren screen off` leaves when the
+password was not entered, or use a permission macOS gave to another program. The
+prompt also shows only what `phren` tells it. It is protection against mistakes,
+not a lock, and the phone and the command say so.
+
+`screenview status` prints one JSON line (grant, locked, monitors).
+`screenview view <display>` shows the sign, then takes `PULL <tier> <reset>` and
+`STOP` on stdin; it exits 2 on bad usage, 3 without the grant, 4 on another
+failure, 5 when the monitor is gone, 9 without its sign, 10 on Stop and 11 when
+the Mac is locked.
+
 ### sudo from the phone
 
 A `sudo` with no terminal, such as a Claude Code `!` command or an agent's
