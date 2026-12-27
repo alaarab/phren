@@ -713,11 +713,12 @@ func readCommands(_ streamer: ScreenStreamer) {
     withExtendedLifetime(controller) { application.run() }
 }
 
+// A program starts on the main thread; the compiler has to be told.
 let arguments = CommandLine.arguments
 if arguments.count == 2, arguments[1] == "status" {
-    printStatus()
+    MainActor.assumeIsolated { printStatus() }
 } else if arguments.count == 3, arguments[1] == "view", let display = UInt32(arguments[2]) {
-    runView(display: display)
+    MainActor.assumeIsolated { runView(display: display) }
 } else {
     finish(Code.usage, "usage: screenview status | view <display>")
 }
