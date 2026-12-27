@@ -43,7 +43,7 @@ import { streamSimulator } from "./simulator-stream.js";
 import { logMacWindowStreamRefusal, macWindowStreamSupported, stopMacWindows } from "./mac-windows.js";
 import { announceScreenPolicy, closeScreenViews, screenViewDisplay, viewScreen } from "./screen-view.js";
 import { closeMacWindowStreams, streamMacWindow } from "./mac-window-stream.js";
-import { bodyDigest, OwnerProof } from "./owner-proof.js";
+import { bodyDigest } from "./owner-proof.js";
 import { ownerRequest } from "./request-origin.js";
 import { failRelay, relayTranscription } from "./speech-transcribe.js";
 import { ActivityJournal } from "./activity.js";
@@ -78,7 +78,7 @@ import { DREAM_TICK_MS, DreamScheduler, dreamProjectOf, effectiveDreamSessions, 
 import { getDreamingConfig } from "../config/dreaming.js";
 import { dailyCanaryDue, runCanary } from "./canary.js";
 import { defaultPhrenPath } from "../shared.js";
-import { capabilitiesForModules, createRouteHandler, effectiveStatusRows, type HookInfo, requireRoute, selectedServer, workspacesReader } from "./server-routes.js";
+import { capabilitiesForModules, createRouteHandler, effectiveStatusRows, type HookInfo, ownerProof, requireRoute, selectedServer, workspacesReader } from "./server-routes.js";
 import { typedMuxRequest } from "./mux-wire.js";
 import { OverviewMemory, overviewEvidence } from "./overview-memory.js";
 import { overviewStream } from "./server-overview.js";
@@ -417,7 +417,6 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // A paste into a watched browser arrives as one message.
   const browserWs = new WebSocketServer({ noServer: true, maxPayload: MAX_BROWSER_SOCKET_MESSAGE, perMessageDeflate: false });
   const socketPools = new SocketBudget<WebSocket>();
-  const streamProof = new OwnerProof();
   let stopping = false;
   http.on("upgrade", async (request, socket, head) => {
     socket.on("error", () => socket.destroy());
@@ -433,7 +432,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
         // Verify the actual GET before sending 101 or admitting it to the socket budget.
         try {
           if (request.method !== "GET" || !ownerRequest(request, {})) throw new Error("Owner upgrade required");
-          await streamProof.check(request, url.pathname, {}, bodyDigest(Buffer.alloc(0)));
+          await ownerProof.check(request, url.pathname, {}, bodyDigest(Buffer.alloc(0)));
         } catch {
           if (macWindow) await logMacWindowStreamRefusal("mac-windows-owner-only");
           if (!socket.destroyed) socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -443,7 +442,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       let screenPhone: string | undefined;
       if (screenDisplay !== undefined) {
         const refuse = (status: string) => { if (!socket.destroyed) socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`); };
-        if (request.method === "GET" && ownerRequest(request, {})) screenPhone = await streamProof.signer(request, url.pathname, {}, bodyDigest(Buffer.alloc(0))).catch(() => undefined);
+        if (request.method === "GET" && ownerRequest(request, {})) screenPhone = await ownerProof.signer(request, url.pathname, {}, bodyDigest(Buffer.alloc(0))).catch(() => undefined);
         if (screenPhone === undefined) { refuse("403 Forbidden"); return; }
         if (request.url?.includes("?")) { refuse("400 Bad Request"); return; }
       }

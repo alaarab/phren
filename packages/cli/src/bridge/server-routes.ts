@@ -292,8 +292,9 @@ async function codePackageStatus(store: string, enabled: boolean): Promise<Recor
   return code && from ? { loadedFrom: from } : { missing: true };
 }
 
-/** Owner-only actions need the paired phone's signature once it has signed one (owner-proof.ts). */
-const ownerProof = new OwnerProof();
+/** Owner-only actions need the paired phone's signature once it has signed one (owner-proof.ts).
+ * One for requests and stream upgrades: two would each take the other's marks for an earlier Hook's. */
+export const ownerProof = new OwnerProof();
 const bodyDigests = new WeakMap<IncomingMessage, string>();
 async function body(request: IncomingMessage, cap = 11_500_000): Promise<Json> {
   let size = 0; const chunks: Buffer[] = [];

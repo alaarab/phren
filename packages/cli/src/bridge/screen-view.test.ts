@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { BUILTIN_MODULES } from "../modules/registry.js";
 import type { ViewerClient } from "./browser-owner.js";
-import { OWNER_PROOF_HEADER } from "./owner-proof.js";
+import { OWNER_PROOF_HEADER, OwnerProof } from "./owner-proof.js";
 import type { Json } from "./protocol.js";
 import { newScreenPolicy, policyPlace, type ScreenPolicy } from "./screen-policy.js";
 import { announceScreenPolicy, closeScreenViews, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
@@ -560,6 +560,19 @@ describe("only the owner's paired phone gets in", () => {
       const headers = signed("GET", one);
       expect(await answer(one, headers)).toBe("open");
       expect(await answer(one, headers)).toBe(403);
+    });
+
+    it("takes a status and a view right after each other from a phone whose clock is ahead, each once and not after a restart", async () => {
+      const view = "/v1/screen/view/1", ahead = Date.now() + 60_000;
+      const first = signed("POST", status, "{}", phone, ahead), second = signed("GET", view, "", phone, ahead + 500);
+      expect((await request(status, first)).status).toBe(200);
+      expect(await answer(view, second)).toBe("open");
+      expect((await request(status, first)).status).toBe(403);
+      expect(await answer(view, second)).toBe(403);
+      // A new Hook has only what the last one wrote down.
+      const restarted = new OwnerProof(), empty = createHash("sha256").digest("hex");
+      await expect(restarted.signer({ method: "GET", headers: second }, view, {}, empty)).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });
+      await expect(restarted.signer({ method: "GET", headers: signed("GET", view, "", phone, ahead + 5_000) }, view, {}, empty)).resolves.toBe(phone.raw.toString("base64"));
     });
 
     it("closes an open view with the Hook", async () => {
