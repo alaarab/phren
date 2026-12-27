@@ -313,17 +313,21 @@ describe("the whole screen, view only", () => {
     expect(helper.signals).toEqual(["SIGTERM", "SIGKILL"]);
   });
 
-  it("warns, then ends without use; acks are not use", async () => {
+  it("warns, then ends without use, while the phone keeps acknowledging pictures", async () => {
     const { phone, helper } = await watching();
-    helper.onPull = () => queueMicrotask(() => { if (!phone.closed) helper.say(record(0)); });
-    helper.say(record(0));
+    const picture = () => { if (phone.closed) return; helper.answer(); phone.say({ type: "ack", seq: phone.pictures.length }); };
+    helper.onPull = line => { if (line.startsWith("PULL")) queueMicrotask(picture); };
+    picture();
     const wait = async (ms: number) => { for (let left = ms; left > 0; left -= 10_000) { await vi.advanceTimersByTimeAsync(Math.min(left, 10_000)); phone.emit("pong"); } };
     await wait(SCREEN_IDLE_MS - SCREEN_IDLE_WARNING_MS);
-    expect(phone.text).toEqual([{ type: "idle", closesInMs: SCREEN_IDLE_WARNING_MS }]);
+    expect(phone.text.filter(row => row.type === "idle")).toEqual([{ type: "idle", closesInMs: SCREEN_IDLE_WARNING_MS }]);
+    const acknowledged = phone.text.filter(row => row.type === "stats").length;
+    expect(acknowledged).toBeGreaterThan(1_000);
     phone.say({ type: "use" });
     await wait(SCREEN_IDLE_WARNING_MS);
     expect(phone.closed).toBeUndefined();
     await wait(SCREEN_IDLE_MS);
+    expect(phone.text.filter(row => row.type === "stats").length).toBeGreaterThan(acknowledged);
     expect(phone.closed).toEqual([1000, "idle"]);
   });
 
