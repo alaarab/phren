@@ -145,11 +145,11 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     close: async (receipt, verifiedPeer) => {
       const data = { target: receipt.target, dispatch: receipt.moves?.slice().reverse().find(move => move.to.computer)?.id ?? receipt.id, turn: receipt.closePending!.turn };
       // Keyed dispatches are local-only: close on this Hook, never over a peer.
-      if (receipt.idempotencyKey) return closeFinishedWorker(data, handOffs);
-      if (receipt.computerId === computerID) return closeFinishedWorker(data, handOffs);
+      if (receipt.idempotencyKey) return closeFinishedWorker(data, handOffs, turnQueue);
+      if (receipt.computerId === computerID) return closeFinishedWorker(data, handOffs, turnQueue);
       const peer = verifiedPeer ?? (await hookPeers().catch(() => [])).find(peer => peer.name === receipt.computer);
       if (peer) return peerRequest(peer, "/v1/dispatch/close", data);
-      if (!receipt.moves?.some(move => move.to.computer) && isLocalComputer(receipt.computer)) return closeFinishedWorker(data, handOffs);
+      if (!receipt.moves?.some(move => move.to.computer) && isLocalComputer(receipt.computer)) return closeFinishedWorker(data, handOffs, turnQueue);
       throw new BridgeError(503, "The worker's verified computer is offline.");
     },
     localAnswer: (target, actionId, decision) => agentHooks.answer(target, actionId, decision),

@@ -7,7 +7,7 @@ import { BridgeError, type Json } from "./protocol.js";
 export const deliveryIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional();
 
 type Outcome = { result: Json } | { error: unknown };
-interface Attempt { scope: string; typed: boolean; settled: boolean; done: Promise<Outcome>; at: number }
+interface Attempt { scope: string; starting: boolean; typed: boolean; settled: boolean; done: Promise<Outcome>; at: number }
 
 const REMEMBER_MS = 600_000, MAX_ATTEMPTS = 512;
 
@@ -23,10 +23,34 @@ const REMEMBER_MS = 600_000, MAX_ATTEMPTS = 512;
  *    any other that comes while that one runs waits for it.
  * The same id for another pane or other text is refused. */
 export class PromptOnce {
+  // A restarted Hook has a fresh delivery store. Only durable records may
+  // answer a retry across that boundary.
+  private static stores = new WeakMap<object, PromptOnce>();
+  static forStore(store: object): PromptOnce {
+    let attempts = this.stores.get(store);
+    if (!attempts) {
+      attempts = new PromptOnce();
+      this.stores.set(store, attempts);
+    }
+    return attempts;
+  }
+
   private attempts = new Map<string, Attempt>();
   constructor(private now: () => number = Date.now) {}
 
-  async run(id: string | undefined, scope: string, send: (typing: () => void) => Promise<Json>, failed: () => boolean = () => false): Promise<Json> {
+  /** A retry during the transition to a session must replay the original
+   * startup response, including uncertainty. After restart only the durable
+   * state remains. Never treat a provisional disk reservation as a reply. */
+  startingReply(id: string, scope: string): Promise<Json> | undefined {
+    const attempt = this.attempts.get(id);
+    if (!attempt?.starting || attempt.scope !== scope || attempt.at < this.now() - REMEMBER_MS) return;
+    return attempt.done.then(outcome => {
+      if ("error" in outcome) throw outcome.error;
+      return { ...outcome.result, replayed: true };
+    });
+  }
+
+  async run(id: string | undefined, scope: string, send: (typing: () => void) => Promise<Json>, failed: () => boolean = () => false, starting = false): Promise<Json> {
     if (!id) return send(() => {});
     this.prune();
     for (let prior = this.attempts.get(id); prior; prior = this.attempts.get(id)) {
@@ -40,7 +64,7 @@ export class PromptOnce {
       return { ...outcome.result, replayed: true };
     }
     let finish!: (outcome: Outcome) => void;
-    const attempt: Attempt = { scope, typed: false, settled: false, done: new Promise(resolve => { finish = resolve; }), at: this.now() };
+    const attempt: Attempt = { scope, starting, typed: false, settled: false, done: new Promise(resolve => { finish = resolve; }), at: this.now() };
     this.attempts.set(id, attempt);
     try {
       const result = await send(() => { attempt.typed = true; });

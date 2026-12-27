@@ -4,6 +4,7 @@ import { open, stat, type FileHandle } from "node:fs/promises";
 import { z } from "zod";
 import { materializedPath } from "./codex-threads.js";
 import { logger } from "../logger.js";
+import { promptScope } from "./prompt-once.js";
 import { normalizedPromptEntryId } from "./prompt-identity.js";
 import { atomicInPrivateDir, BridgeError, object, objects, provider, sessionId, type Json, type Provider, type Target } from "./protocol.js";
 import { claudePromptIdentity } from "./transcript-claude.js";
@@ -89,7 +90,9 @@ const JOINED_MAX_CHARS = 1_048_576;
 
 const recordSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional(), hash: z.string().regex(/^[0-9a-f]{64}$/),
-  server: z.string().min(1).max(200), pane: z.string().min(1).max(200), source: provider, session: z.string().min(1).max(200),
+  server: z.string().min(1).max(200), pane: z.string().min(1).max(200), source: provider, session: z.string().max(200),
+  // Empty session only before the first conversation binds to this terminal.
+  startingScope: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   terminal: z.string().max(200).optional(), sessionBound: z.literal(true).optional(), state: z.enum(["typed", "queued", "delivered", "failed"]),
   reason: z.string().max(500).optional(), at: z.number(), settledAt: z.number().optional(), stoppedAt: z.number().optional(),
   /** The transcript entry (byte offset) that settled it, so no other message claims the same one. */
@@ -189,7 +192,7 @@ export class PromptDeliveries {
       const saved = object(JSON.parse(readFileSync(file, "utf8"))), claims = object(saved.promptClaims), digests = object(saved.rowDigests);
       for (const row of objects(saved.records)) {
         const parsed = recordSchema.safeParse(row);
-        if (!parsed.success) continue;
+        if (!parsed.success || (!parsed.data.session && !parsed.data.startingScope)) continue;
         // A message the Hook was typing when it stopped is in the pane or
         // nowhere: wait for the agent, and give up as for any other.
         const record: Record = { ...parsed.data, state: parsed.data.state === "typed" ? "queued" : parsed.data.state };
@@ -296,23 +299,29 @@ export class PromptDeliveries {
   /** Settled writes, for tests and an orderly shutdown. */
   flush(): Promise<void> { return this.writing; }
 
+  /** A starting pane has no transcript to reconcile a lost reservation against. */
+  async requireReservation(): Promise<void> {
+    await this.flush();
+    if (this.unsaved) throw new BridgeError(503, "Could not save the first message's delivery ID. Nothing was sent.", { promptNotSent: true });
+  }
+
   /** Register a message about to be typed into `target`'s pane. Settles
    * "delivered" once a conversation in that pane submits the words, or
    * "pending" after `waitMs`; the record outlives the wait. A retry of a
    * failed id replaces its record. Aborting (the terminal refused before
    * writing) drops it. */
-  expect(target: Target, text: string, waitMs: number, signal?: AbortSignal, id?: string, terminal?: string, sessionBound = false): Promise<DeliveryOutcome> {
-    if (!promptKey(text) || signal?.aborted) return Promise.resolve("pending");
+  expect(target: Target, text: string, waitMs: number, signal?: AbortSignal, id?: string, terminal?: string, sessionBound = false, startingScope?: string): Promise<DeliveryOutcome> {
+    if ((!startingScope && !promptKey(text)) || signal?.aborted) return Promise.resolve("pending");
     this.prune();
     if (id) this.records = this.records.filter(record => record.id !== id);
     const record: Record = { ...(id ? { id } : {}), hash: promptHash(text), server: target.server, pane: target.pane, source: target.source,
-      session: target.session, ...(sessionBound ? { sessionBound: true } : {}), ...(typeof terminal === "string" ? { terminal } : {}), state: "typed", at: this.now() };
+      session: target.session, ...(startingScope ? { startingScope } : {}), ...(sessionBound ? { sessionBound: true } : {}), ...(typeof terminal === "string" ? { terminal } : {}), state: "typed", at: this.now() };
     this.records.push(record);
     this.lengths.set(record, promptKey(text).length);
     this.save();
     // Started before the caller types the message (a stat, against typing, then the agent's own write), so
     // the row it makes lands past the cursor; a row stamped after registration counts too (`rowIsOwn`).
-    if (record.source === "codex" || record.source === "claude") {
+    if (record.session && (record.source === "codex" || record.source === "claude")) {
       // The cursor is this conversation's size before anything is typed. A queued row (an
       // enqueue, or a removal whose enqueue scrolled out of the tail) must start at or past
       // it to be this message's; an identical row already there is an earlier turn's.
@@ -375,7 +384,26 @@ export class PromptDeliveries {
     const record = this.byId(id);
     return record && this.sameDestination(record, target) && this.now() - record.at <= DELIVERY_RETENTION_MS ? record : undefined;
   }
-  /** The Hook answered `id` as typed and held by the agent. */
+  /** Before its first conversation exists, only the terminal can bind a message. */
+  bindStarting(target: Target, terminal: unknown): void {
+    if (typeof terminal !== "string") return;
+    let changed = false;
+    for (const record of this.records) {
+      if (!record.session && record.terminal === terminal && this.samePane(record, target)) {
+        record.session = target.session;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+  }
+
+  /** An API acknowledgement can precede the first session callback. Keep
+   * the original scope and any session the callback already supplied. */
+  confirmStarting(id: string, target: Target): void {
+    const record = this.find(id, target);
+    if (record?.startingScope && PromptDeliveries.open(record)) { this.settle(record); this.save(); }
+  }
+
   queue(id: string, target: Target): void {
     const record = this.find(id, target);
     if (record?.state === "typed") { record.state = "queued"; this.save(); }
@@ -457,7 +485,7 @@ export class PromptDeliveries {
   /** False when `id` names another message: other words or another pane. */
   sameMessage(id: string, target: Pick<Target, "server" | "pane" | "source">, text: string): boolean {
     const record = this.byId(id);
-    return !record || (this.sameDestination(record, target) && record.hash === promptHash(text));
+    return !record || (this.sameDestination(record, target) && (record.startingScope ? record.startingScope === promptScope(target, text) : record.hash === promptHash(text)));
   }
   /** What became of phone message `id` in `target`'s pane. `unknown` while the
    * Hook has not answered it, for another pane, or past retention. */
@@ -483,7 +511,7 @@ export class PromptDeliveries {
     // Once delivered and its row is known: the transcript row it landed as, to match a pending send by.
     const landed = verified && record.state === "delivered" && record.entryLine !== undefined
       ? { line: record.entryLine, ...(record.entryUuid ? { uuid: record.entryUuid } : {}) } : undefined;
-    return { state: record.state, ...(record.reason && record.state === "failed" ? { reason: record.reason } : {}), session: record.session, ...(landed ? { landed } : {}) };
+    return { state: record.state, ...(record.reason && record.state === "failed" ? { reason: record.reason } : {}), ...(record.session ? { session: record.session } : {}), ...(landed ? { landed } : {}) };
   }
   /** Every known phone message in `target`'s pane, for its conversation's stream. */
   forPane(target: Pick<Target, "server" | "pane" | "source">): ({ deliveryId: string } & DeliveryStatus)[] {
@@ -838,6 +866,7 @@ export class PromptDeliveries {
    * (`working` false) a user row settles too, for a hook that never came. Of several identical open
    * messages the oldest take the entries. `pass` carries the entries still unclaimed within one observe. */
   private async taken(record: Record, pass: Map<string, TranscriptEntry[]>, working = false): Promise<boolean> {
+    if (!record.session) return false;
     if (record.source !== "claude") return this.takenCodex(record);
     if (!this.claimable(record)) return false;
     await this.cursors.get(record);
@@ -991,7 +1020,9 @@ export class PromptDeliveries {
   }
 
   /** A turn in `target`'s pane ended: the agent now takes held input or never will. */
-  stopped(target: Target): void {
+  stopped(target: Target, terminal?: unknown): void {
+    // After a Hook restart the first callback we see may be Stop.
+    this.bindStarting(target, terminal);
     const at = this.now();
     this.hookPanes.add(this.paneKey(target));
     let marked = false;
@@ -1060,6 +1091,12 @@ export class PromptDeliveries {
       record.idleSince ??= now;
       if (record.stoppedAt === undefined || now - Math.max(record.idleSince, record.stoppedAt) < DELIVERY_GIVE_UP_MS) continue;
       if (await this.taken(record, pass)) { this.settle(record); changed = true; continue; }
+      // An incomplete first-turn scan cannot prove non-delivery. Keep
+      // the reservation until there is positive evidence or the pane closes.
+      if (record.startingScope && record.cursor === undefined) {
+        const size = record.session ? await this.size(record).catch(() => undefined) : undefined;
+        if (size === undefined || size > CLAUDE_SCAN_BYTES) continue;
+      }
       // Settled delivered by its hook while the transcript was read: never downgraded.
       if (!PromptDeliveries.open(record)) continue;
       record.state = "failed"; record.settledAt = now; changed = true;
@@ -1194,9 +1231,9 @@ export async function transcriptLine(record: { source: Provider; session: string
   });
 }
 
-/** The stretches of a Claude transcript a scan reads, in file order: its tail, and `CLAUDE_SCAN_BYTES` from each of
+/** The stretches of a transcript a scan reads, in file order: its tail, and `CLAUDE_SCAN_BYTES` from each of
  * the newest `CLAUDE_SCAN_MESSAGES` cursors, joined where they meet. Each holds whole rows only. */
-async function claudeStretches(file: FileHandle, cursors: (number | undefined)[]): Promise<{ start: number; buffer: Buffer }[]> {
+async function transcriptStretches(file: FileHandle, cursors: (number | undefined)[]): Promise<{ start: number; buffer: Buffer }[]> {
   const size = (await file.stat()).size;
   if (!size) return [];
   const spans = [{ start: Math.max(0, size - TRANSCRIPT_TAIL_BYTES), end: size }];
@@ -1223,7 +1260,7 @@ async function claudeStretches(file: FileHandle, cursors: (number | undefined)[]
 async function claudeQueueRows(file: string, cursors: (number | undefined)[]): Promise<ClaudeQueueRow[][]> {
   const handle = await open(file, "r");
   try {
-    return (await claudeStretches(handle, cursors)).map(({ start, buffer }) => {
+    return (await transcriptStretches(handle, cursors)).map(({ start, buffer }) => {
       const rows: ClaudeQueueRow[] = [];
       for (let from = 0; from < buffer.length;) {
         const newline = buffer.indexOf(10, from), end = newline < 0 ? buffer.length : newline, line = buffer.subarray(from, end);
@@ -1241,7 +1278,7 @@ async function claudeQueueRows(file: string, cursors: (number | undefined)[]): P
 async function claudeTurnsSince(record: { source: Provider; session: string; at: number; cursor?: number }): Promise<string[]> {
   const file = await open(await recordPath(record), "r");
   try {
-    return (await claudeStretches(file, [record.cursor])).flatMap(({ start, buffer }) => {
+    return (await transcriptStretches(file, [record.cursor])).flatMap(({ start, buffer }) => {
       const turns: string[] = [];
       let offset = start;
       for (const line of buffer.toString("utf8").split("\n")) {
@@ -1268,10 +1305,16 @@ function claudeUserText(raw: Json): string | undefined {
   return promptKey(text) ? text : undefined;
 }
 
-async function transcriptEntries(record: { source: Provider; session: string; hash: string; at: number; cursor?: number }, cursor?: number): Promise<TranscriptEntry[]> {
+async function transcriptEntries(record: { source: Provider; session: string; hash: string; at: number; cursor?: number; startingScope?: string }, cursor?: number): Promise<TranscriptEntry[]> {
   const file = await open(await recordPath(record), "r");
   try {
-    if (record.source === "claude") return (await claudeStretches(file, [record.cursor])).flatMap(({ start, buffer }) => matchingOffsets(buffer, start, record, true));
+    // A long first turn can push its prompt out of the tail before Stop
+    // supplies a session. Read from the start too, but keep the timestamp
+    // check: a scan offset is not proof that the row belongs to this send.
+    if (record.source === "claude" || (record.startingScope && cursor === undefined)) {
+      const from = record.cursor ?? (record.startingScope ? 0 : undefined);
+      return (await transcriptStretches(file, [from])).flatMap(({ start, buffer }) => matchingOffsets(buffer, start, record, true));
+    }
     const size = (await file.stat()).size, start = cursor ?? Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
     if (start >= size) return [];
     const buffer = Buffer.alloc(Math.min(size - start, TRANSCRIPT_TAIL_BYTES));

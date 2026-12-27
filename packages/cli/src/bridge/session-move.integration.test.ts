@@ -92,6 +92,7 @@ describe.skipIf(!binary || process.platform === "win32")("moving a session on a 
 
   it.each(["replace", "new-chat"])("hands off on real tmux with mode %s", async mode => {
     await rm(path.join(folder, "codex-args.json"), { force: true });
+    await writeFile(transcript, JSON.stringify({ type: "user", message: { role: "user", content: "Fix the parser." } }) + "\n");
     // A first session starts the private tmux server.
     await tmuxTerminal.create(server, { label: "base", cwd: repo });
     const launched = await launchSession(server, { cwd: repo, label: "parser fix", kind: "claude" });

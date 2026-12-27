@@ -1682,6 +1682,7 @@ export class AgentHooks {
         // Codex's shared daemon ran the hook with another pane's variables).
         let dispatch: string | undefined;
         if (body.event === "SessionStart" || (body.event === "UserPromptSubmit" && !automaticPrompt)) {
+          this.deliveries.bindStarting(target, pane.terminal_id);
           const named = !daemon && briefId.safeParse(body.dispatchId).success ? String(body.dispatchId) : undefined;
           dispatch = named ?? (typeof body.prompt === "string" ? briefIdInPrompt(body.prompt) : undefined);
           if (dispatch) await recordBriefArrival(dispatch, String(body.event), target).catch(() => undefined);
@@ -1707,7 +1708,7 @@ export class AgentHooks {
           const context = this.modules?.has("conductor") === false ? undefined : await conductorContext(target, s).catch(() => undefined);
           res.end(JSON.stringify(context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : {})); return;
         }
-        if (body.event === "Stop" && !backgroundStop) this.deliveries.stopped(target);
+        if (body.event === "Stop" && !backgroundStop) this.deliveries.stopped(target, pane.terminal_id);
         if (body.event === "SessionStart" || body.event === "Stop") await this.recordTurn(target, pane, body, dispatch, classifiedInput, backgroundStop);
         if (body.event === "Stop" && !backgroundStop) this.onTurnStopped?.();
         if (body.event === "SessionStart") {

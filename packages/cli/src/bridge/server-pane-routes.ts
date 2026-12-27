@@ -467,8 +467,6 @@ async function typeSecret(server: string, pane: string, text: string, stillAsked
   }
 }
 
-const promptOnce = new PromptOnce();
-
 /** A tmux send can spend time behind another paste. Validate again at the
  * front of that queue, after loading the buffer and before touching the pane. */
 function promptPane(target: Target | StartingTarget, terminal: unknown, text: string, submit?: "Enter" | "Tab", startingSession?: unknown): Promise<void> {
@@ -515,7 +513,7 @@ async function servedPrompt(target: { server: string; pane: string; source: stri
 
 /** A known message's reply by its id: `state` plus the legacy flags. */
 export function deliveryReply(agentHooks: AgentHooks, id: string, target: Json, text: string): Json | undefined {
-  const parsed = targetSchema.safeParse(target);
+  const parsed = z.union([targetSchema, startingTargetSchema]).safeParse(target);
   if (!parsed.success) return undefined;
   if (!agentHooks.deliveries.sameMessage(id, parsed.data, text)) throw new BridgeError(409, "This message id was already used for a different message.");
   const status = agentHooks.deliveries.status(id, parsed.data);
@@ -544,14 +542,16 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   // A retried send carries its first attempt's id; the Hook answers it with
   // that attempt's reply instead of typing the message a second time.
   const id = deliveryIdSchema.parse(data.deliveryId);
+  if (!id) return paneRouteOnce(ctx, url, data, response, () => {}, headers);
   const scope = promptScope(object(data.target), String(data.text ?? ""));
   // The Hook keeps each message's state by its id (prompt-deliveries.ts), so
   // a retry, even after a Hook restart, answers with where the message is
   // now. Only a failed one is typed again, under the same id.
-  const known = id ? deliveryReply(ctx.agentHooks, id, object(data.target), String(data.text ?? "")) : undefined;
-  if (known && known.state !== "failed") return { ...known, replayed: true };
-  return promptOnce.run(id, scope, async typing => object(await paneRouteOnce(ctx, url, data, response, typing, headers)),
-    () => known?.state === "failed");
+  const known = deliveryReply(ctx.agentHooks, id, object(data.target), String(data.text ?? ""));
+  const once = PromptOnce.forStore(ctx.agentHooks.deliveries);
+  if (known && known.state !== "failed") return once.startingReply(id, scope) ?? { ...known, replayed: true };
+  return once.run(id, scope, async typing => object(await paneRouteOnce(ctx, url, data, response, typing, headers)),
+    () => known?.state === "failed", object(data.target).starting === true);
 }
 
 export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string, handOff = false): Promise<unknown> {
@@ -580,6 +580,10 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     if (!["blocked", "waiting", "unknown"].includes(String(pane.agent_status))) throw new BridgeError(409, "This agent is not waiting for an answer.");
     await typeSecret(target.server, target.pane, text);
     result = { ok: true };
+  } else if (url.pathname === "/v1/prompt/status" && object(data.target).starting === true) {
+    const id = deliveryIdSchema.parse(data.deliveryId);
+    if (!id) throw new BridgeError(400, "Name the message by its deliveryId.");
+    return { ok: true, ...agentHooks.deliveries.status(id, startingTargetSchema.parse(data.target)) };
   } else if (url.pathname === "/v1/prompt" && object(data.target).starting === true) {
     const target = startingTargetSchema.parse(data.target);
     const pane = await validateStartingTarget(target);
@@ -590,19 +594,59 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     const text = z.string().min(1).max(32768).refine(t => !/[\x00-\x08\x0b-\x1f\x7f]/.test(t)).parse(data.text);
     refuseWorkingSlash(pane, text);
     await checkPromptDialog(target, pane);
-    const served = await servedPrompt(target, typeof pane.startingSession === "string" ? pane.startingSession : undefined, text, typing);
-    if (served) return served;
-    await typing();
-    await promptWithStartupRetry(() => promptPane(target, pane.terminal_id, text, undefined, pane.startingSession), async () => {
-      const current = await validateStartingTarget(target);
-      if (current.terminal_id !== pane.terminal_id) throw new BridgeError(409, "This agent pane changed. Reopen the chat.");
-      if (typeof current.startingSession === "string") {
-        const resolved = { ...target, session: current.startingSession };
-        modelSwitcher.assertAvailable(resolved); settingsSwitcher.assertAvailable(resolved); sideQuestions.assertAvailable(resolved);
+    const id = deliveryIdSchema.parse(data.deliveryId);
+    const session = typeof pane.startingSession === "string" ? pane.startingSession : undefined;
+    const destination = { ...target, session: session ?? "" };
+    const refused = new AbortController();
+    // Reserve before either transport can write. A lost reply leaves the
+    // reservation intact, including across the transition to a session id.
+    if (id) {
+      void agentHooks.deliveries.expect(destination, text, 0, refused.signal, id,
+        typeof pane.terminal_id === "string" ? pane.terminal_id : undefined, false, promptScope(target, text));
+      try { await agentHooks.deliveries.requireReservation(); }
+      catch (error) {
+        refused.abort();
+        await agentHooks.deliveries.flush();
+        throw error;
       }
-      refuseWorkingSlash(current, text);
-      await checkPromptDialog(target, current);
-    });
+    }
+    let writing = false;
+    const begin = async () => { await typing(); writing = true; };
+    try {
+      const served = await servedPrompt(target, session, text, begin);
+      if (served) {
+        if (id) {
+          if (served.delivered === true) agentHooks.deliveries.confirmStarting(id, destination);
+          else agentHooks.deliveries.queue(id, destination);
+          await agentHooks.deliveries.flush();
+        }
+        return served;
+      }
+      await promptWithStartupRetry(async () => {
+        await begin();
+        await promptPane(target, pane.terminal_id, text, undefined, pane.startingSession);
+      }, async () => {
+        writing = false;
+        const current = await validateStartingTarget(target);
+        if (current.terminal_id !== pane.terminal_id) throw new BridgeError(409, "This agent pane changed. Reopen the chat.");
+        if (typeof current.startingSession === "string") {
+          const resolved = { ...target, session: current.startingSession };
+          modelSwitcher.assertAvailable(resolved); settingsSwitcher.assertAvailable(resolved); sideQuestions.assertAvailable(resolved);
+        }
+        refuseWorkingSlash(current, text);
+        await checkPromptDialog(target, current);
+      });
+    } catch (error) {
+      const unsent = !writing || agentNotReady(error) || herdrRefused(error) || (error instanceof BridgeError && error.details?.promptNotSent === true);
+      if (id) {
+        if (unsent) refused.abort();
+        else agentHooks.deliveries.queue(id, destination);
+        await agentHooks.deliveries.flush();
+      }
+      if (unsent && error instanceof BridgeError) throw new BridgeError(error.status, error.message, { ...error.details, promptNotSent: true });
+      throw error;
+    }
+    if (id) agentHooks.deliveries.queue(id, destination);
     // Observe a fresh Claude pane without adding keys to its initial send;
     // a slash command opens a menu and needs no submission observation.
     const submitted = target.source !== "claude" || text.trim().startsWith("/")

@@ -291,6 +291,49 @@ describe("a message the agent never takes fails loudly", () => {
     expect(store.status("steer-0001", target).state).toBe("delivered");
   });
 
+  it("binds a first message on Stop alone after a restart and checks the transcript", async () => {
+    const first = deliveries();
+    const id = "start-on-stop";
+    await first.expect({ ...target, session: "" }, "Hello", 1, undefined, id, "term-1", false, "a".repeat(64));
+    await first.flush();
+    const restarted = new PromptDeliveries(file, () => clock, async row =>
+      row.session === target.session ? [{ offset: 0, at: clock, hook: true }] : [], async () => 100);
+    stores.push(restarted);
+    clock++;
+    restarted.stopped(target, "term-1");
+    await restarted.observe(target.server, [pane("idle")]);
+    clock += DELIVERY_GIVE_UP_MS;
+    await restarted.observe(target.server, [pane("idle")]);
+    expect(restarted.status(id, target)).toMatchObject({ state: "delivered", session: target.session });
+  });
+
+  it("finds the first prompt beyond the tail when Stop is the only callback after restart", async () => {
+    vi.stubEnv("CODEX_HOME", path.join(root, "codex"));
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(root, "bridge"));
+    const sessions = path.join(root, "codex", "sessions", "2026", "10", "28");
+    await mkdir(sessions, { recursive: true });
+    const id = "long-first-turn";
+    const first = new PromptDeliveries(file, () => clock);
+    stores.push(first);
+    await first.expect({ ...target, session: "" }, "Run the suite", 1, undefined, id, "term-1", false, "b".repeat(64));
+    await first.flush();
+    const timestamp = new Date(++clock).toISOString();
+    const rows = [
+      { type: "session_meta", timestamp, payload: { id: target.session } },
+      { type: "event_msg", timestamp, payload: { type: "user_message", message: "Run the suite" } },
+      { type: "response_item", timestamp, payload: { type: "function_call_output", output: "x".repeat(600_000) } },
+    ];
+    await writeFile(path.join(sessions, `rollout-2026-10-28T12-00-00-${target.session}.jsonl`), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    const restarted = new PromptDeliveries(file, () => clock);
+    stores.push(restarted);
+    restarted.stopped(target, "term-1");
+    await restarted.observe(target.server, [pane("idle")]);
+    clock += DELIVERY_GIVE_UP_MS;
+    await restarted.observe(target.server, [pane("idle")]);
+    await restarted.flush();
+    expect(restarted.status(id, target)).toMatchObject({ state: "delivered", session: target.session });
+  });
+
   describe("in a Codex transcript", () => {
     /** A transcript of rows with these words, 100 bytes each, of which the last 512 KiB are read. */
     let rows: { offset: number; hook: boolean; at?: number }[], size: number;

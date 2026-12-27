@@ -302,7 +302,8 @@ function userText(raw: Json, source: Provider): string | undefined {
   } else if (source === "copilot") {
     if (raw.type !== "user.message" || raw.agentId) return undefined;
     text = String(object(raw.data).content ?? "");
-  } else if (source === "opencode") {
+  } else if (source === "opencode" || source === "phren") {
+    if (source === "phren" && object(raw.data).source === "system") return undefined;
     const message = object(object(raw.data).message);
     if (raw.type !== "user/message" || message.role !== "user") return undefined;
     text = blocks(message.content, ["text"]);
@@ -319,7 +320,7 @@ export function conversationEntries(lines: readonly string[], source: Provider):
   for (const line of lines) {
     if (!line.trim()) continue;
     let raw: Json;
-    try { raw = JSON.parse(line) as Json; } catch { continue; }
+    try { raw = object(JSON.parse(line)); } catch { continue; }
     const owner = userText(raw, source);
     if (owner) { entries.push({ role: "owner", text: owner }); continue; }
     const agent = publicAssistant(raw, source);
@@ -759,13 +760,16 @@ export class SessionMover {
       // Saved history is available even when the outgoing harness cannot answer or disappears.
       const portable = !!peer || from.source !== record.to.harness || record.continuation === "saved-history";
       const lines = await this.deps.transcript(from).catch(() => [] as string[]);
-      const whole = portable ? await (this.deps.conversation ?? wholeTranscript)(from).catch(() => undefined) : undefined;
-      const entries = conversationEntries(whole?.lines ?? lines, from.source);
+      // The tail can consist entirely of tool output or part of a single row.
+      const recent = conversationEntries(lines, from.source);
+      const whole = portable || !recent.length ? await (this.deps.conversation ?? wholeTranscript)(from).catch(() => undefined) : undefined;
+      const history = whole && conversationEntries(whole.lines, from.source);
+      const entries = history?.length ? history : recent;
       const limits = await this.deps.usage?.().catch(() => [] as AccountUsage[]);
       const exhausted = sourceOutOfUsage(lines, from.source) || capacityRoom(limits ?? [], this.now)
         .some(row => row.source === from.source && (from.source !== "claude" || (row.account ?? DEFAULT_ACCOUNT) === (record.from.account ?? DEFAULT_ACCOUNT)) && row.exhausted);
       const requested = record.continuation === "summary-by-target" || record.continuation === "saved-history";
-      if (record.continuation === "summary-by-target" && !entries.length) throw new BridgeError(409, "The conversation could not be read, so the agent on the other computer would have nothing to build a hand-off from; the old chat remains open.");
+      if (!entries.length) throw new BridgeError(409, "The conversation could not be read. No usable history was found. The old chat remains open.");
       const byTarget = portable && (requested || exhausted);
       if (byTarget && !requested) await this.updateHandoff(record, { continuation: peer ? "summary-by-target" : "saved-history" });
       const written = byTarget ? { reason: `${exhausted ? "its account is out of usage" : "the owner asked for immediate continuation"}; continue from saved history.` }
@@ -801,7 +805,7 @@ export class SessionMover {
           room -= over + 500; body = fit(room);
         }
       } else {
-        const fallback = "text" in written ? undefined : await this.fallback(record, written.reason);
+        const fallback = "text" in written ? undefined : await this.fallback(record, written.reason, entries);
         body = "text" in written ? written.text : record.mode === "new-chat"
           ? `## Goal and current state\n\n${fallback}\n\n## Next steps\n\nContinue the owner's goal above after checking the checkout and the latest agent reply.\n\n## Key files\n\nOpen or changed files are named in the conversation above and the checked Git state below; open editor tabs are not available to the Hook.`
           : fallback!;
@@ -1133,7 +1137,8 @@ export class SessionMover {
     const conductor = record.modeForced === "conductor" ? await recordedConductor() : undefined;
     // A conductor's move is done only once the role was given over.
     const settled = record.modeForced !== "conductor" || (!!place && !!conductor && conductor.server === place.server && conductor.pane === place.pane);
-    if (record.state !== "exiting" && settled && (target || (place && next?.agent === record.to.harness))) {
+    // A running Copilot pane can still be waiting for its first prompt.
+    if (record.state !== "exiting" && settled && (target || (record.to.harness !== "copilot" && place && next?.agent === record.to.harness))) {
       await this.update(record, { state: "moved", movedAt: new Date(this.now).toISOString(), ...(target ? { target } : record.target ? {} : { linkPending: true }), error: undefined });
       return;
     }
@@ -1214,15 +1219,16 @@ export class SessionMover {
     return { reason: `it did not reply with one within ${Math.round(handoffMs / 1000)} seconds.` };
   }
 
-  private async fallback(record: MoveRecord, reason: string): Promise<string> {
+  private async fallback(record: MoveRecord, reason: string, saved: TailEntry[]): Promise<string> {
     const from = record.from.target;
     const lines = await this.deps.transcript(from).catch(() => [] as string[]);
     // The move's own request and anything after it are not the work.
     const entries = conversationEntries(lines, from.source);
     const asked = requestIndex(entries, record.id);
+    const work = asked < 0 ? entries : entries.slice(0, asked);
     const original = record.dispatch ? await this.deps.brief?.(record.dispatch).catch(() => undefined) : undefined;
     return fallbackHandoff({ reason, from: harnessName({ harness: from.source, account: record.from.account }),
-      entries: asked < 0 ? entries : entries.slice(0, asked), ...(original ? { original } : {}),
+      entries: work.length ? work : saved, ...(original ? { original } : {}),
       ...(record.dispatch ? { dispatch: record.dispatch } : {}), ...(record.from.label ? { label: record.from.label } : {}) });
   }
 
@@ -1338,6 +1344,25 @@ export class SessionMover {
     }
   }
 
+  /** Copilot can start without a conversation. A successful paste alone says
+   * nothing about submission, so look for the actual prompt without retyping it. */
+  private async confirmCopilotBrief(place: Omit<Target, "session">, prompt: string, session?: string): Promise<Target> {
+    const deadline = this.now + 30_000;
+    for (let look = 0; look < 120 && this.now < deadline; look++) {
+      const pane = findPane(await this.deps.snapshot(place.server), place);
+      if (pane?.agent !== "copilot") throw new Error("The Copilot pane changed before confirmation.");
+      const current = await this.deps.identity(place.server, pane).catch(() => undefined);
+      if (session && current && current !== session) throw new Error("The Copilot conversation changed before confirmation.");
+      const target = targetSchema.safeParse({ ...place, session: session ?? current });
+      if (target.success) {
+        const lines = await this.deps.transcript(target.data).catch(() => []);
+        if (conversationEntries(lines, "copilot").some(entry => entry.role === "owner" && entry.text === prompt.trim())) return target.data;
+      }
+      await this.sleep(Math.min(Math.max(250, this.poll), Math.max(0, deadline - this.now)));
+    }
+    throw new Error("Timed out waiting for Copilot to confirm the hand-off.");
+  }
+
   /** Starts the target in the old pane when its shell has what the target needs, else in a new tab beside it. */
   private async relaunch(record: MoveRecord, start: string | { resume: string }): Promise<Pick<MoveRecord, "placement" | "target" | "to" | "linkPending" | "notice">> {
     const prompt = typeof start === "string" ? start : undefined;
@@ -1359,7 +1384,7 @@ export class SessionMover {
       if (!findPane(await this.deps.snapshot(from.server), placeOf(from))) throw new BridgeError(409, "The pane closed after the old agent exited.");
       await this.checkPromotion(record);
     }
-    const launched = await this.deps.launch(from.server, data, { ...(into ? { into, beforeStart } : {}), ...(record.dispatch && record.modeForced !== "conductor" ? { dispatchId: record.dispatch } : {}),
+    let launched = await this.deps.launch(from.server, data, { ...(into ? { into, beforeStart } : {}), ...(record.dispatch && record.modeForced !== "conductor" ? { dispatchId: record.dispatch } : {}),
       ...(prompt === undefined ? { resumeClaude: (start as { resume: string }).resume } : {}) });
     // Keep the launched location even if delivering its first prompt fails.
     const paneTarget = targetSchema.omit({ session: true }).parse({ server: from.server,
@@ -1368,16 +1393,37 @@ export class SessionMover {
     await this.update(record, { paneTarget, placement: samePane ? "same-pane" : "adjacent-pane",
       ...(launchedTarget.success ? { target: launchedTarget.data } : {}) });
     // The target that takes no brief at launch (Copilot) gets it typed, as dispatch does.
-    if (prompt !== undefined && launched.briefLaunched === false) {
+    const copilot = record.to.harness === "copilot";
+    if (prompt !== undefined && (copilot || launched.briefLaunched === false)) {
       try {
         const typedTo = targetSchema.safeParse(launched.target);
-        if (typedTo.success) {
-          const sent = await this.deps.deliver(typedTo.data, prompt, `move-${record.id}-brief`);
-          if (sent.state === "failed" || (sent.ok !== true && sent.queued !== true)
+        if (copilot && launched.briefLaunched === true) {
+          // Never send a second copy if the launcher reports it already sent one.
+          launched = { ...launched, target: await this.confirmCopilotBrief(paneTarget, prompt, typedTo.success ? typedTo.data.session : undefined) };
+        } else if (typedTo.success) {
+          const deliveryId = `move-${record.id}-brief`;
+          const sent = await this.deps.deliver(typedTo.data, prompt, deliveryId);
+          if (copilot) {
+            if (sent.state === "failed" || sent.unsubmitted === true) throw new Error(String(sent.error ?? "Copilot submission failed"));
+            if (sent.queued === true || sent.state === "queued") {
+              // The outbox can still hold an untyped brief. Without the outbox,
+              // "queued" means the terminal already received a paste.
+              const state = await this.deps.withdraw?.(typedTo.data, deliveryId, "The Copilot hand-off was not confirmed.");
+              if (state === "failed") throw new Error("The hand-off was queued but typing was not confirmed.");
+              if (state !== "delivered") await this.confirmCopilotBrief(paneTarget, prompt, typedTo.data.session);
+            } else if (sent.state === "typed" || sent.state === "uncertain" || sent.deliveryUncertain === true) {
+              await this.confirmCopilotBrief(paneTarget, prompt, typedTo.data.session);
+            } else if (sent.ok === false || sent.delivered !== true || sent.submitted === false) {
+              throw new Error(String(sent.error ?? "Copilot submission was not confirmed"));
+            }
+          } else if (sent.state === "failed" || (sent.ok !== true && sent.queued !== true)
             || (sent.delivered === false && sent.queued !== true)) {
             throw new Error(String(sent.error ?? sent.state ?? "delivery was not confirmed"));
           }
-        } else await this.deps.terminal.prompt(from.server, paneTarget.pane, prompt);
+        } else {
+          await this.deps.terminal.prompt(from.server, paneTarget.pane, prompt);
+          if (copilot) launched = { ...launched, target: await this.confirmCopilotBrief(paneTarget, prompt) };
+        }
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         throw new Error(`${record.mode === "new-chat" ? "New chat" : "Target"} started but did not receive the hand-off. The launched pane was left open. ${reason}`);
