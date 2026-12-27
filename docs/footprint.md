@@ -248,6 +248,12 @@ error. Typed text is never written, only its character count. The `wincap`,
 `wininput` and `winbadge` helpers compile into `<bridge>/native/` beside the
 simulator helpers. See [Mac windows](phren-hook.md#mac-windows-on-a-mac).
 
+The [studio](studio.md) is off until the owner writes `<bridge>/studio.json`. Then
+`<bridge>/studio/jobs/<id>/` (folder 0700, files 0600) holds one job's record,
+description, request and picture until the phone deletes it. A phone whose clock is
+ahead has its latest signature's time in `<bridge>/owner-proof-marks.json` (0600). The videos stay in
+the program's own folders.
+
 The optional `browser` module keeps the Hook's own browser under
 `<bridge>/browser/`: `config.json` (owner-edited, optional) and one Chromium
 profile per name in `profiles/<name>/` (0700), which holds that browser's

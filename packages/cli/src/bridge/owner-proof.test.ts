@@ -51,6 +51,33 @@ describe("owner proof", () => {
     await expect(check(signed(owner, { path: at, body: digest }), {}, at, digest)).resolves.toBeUndefined();
   });
 
+  it("refuses a signature again after a restart when the phone's clock is ahead", async () => {
+    const at = "/v1/studio/job", digest = bodyDigest(Buffer.from("{}")), second = phone(), keys = async () => new Set([owner.raw, second.raw]);
+    const ahead = (ms: number, device = owner) => signed(device, { path: at, body: digest, at: new Date(NOW + ms).toISOString() });
+    const hook = (now: number) => new OwnerProof({ root, keys, now: () => now });
+    const first = hook(NOW), used = ahead(60_000);
+    await first.check(request(used), at, {}, digest);
+    const next = hook(NOW + 5_000);
+    await expect(next.check(request(used), at, {}, digest)).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });
+    // The same phone goes on, a second one with a right clock is not affected, and a third Hook still knows.
+    await next.check(request(ahead(65_000)), at, {}, digest);
+    await next.check(request(ahead(5_000, second)), at, {}, digest);
+    await expect(hook(NOW + 10_000).check(request(used), at, {}, digest)).rejects.toMatchObject({ status: 403 });
+    if (process.platform !== "win32") expect((await stat(path.join(root, "owner-proof-marks.json"))).mode & 0o077).toBe(0);
+  });
+
+  it("counts the studio's repeated reads apart, so they never block another owner action", async () => {
+    const digest = bodyDigest(Buffer.from("{}")), read = (nonce: string = randomUUID(), at = "/v1/studio/file") => check(signed(owner, { path: at, body: digest, nonce }), {}, at, digest);
+    const nonce = randomUUID();
+    await read(nonce);
+    await expect(read(nonce)).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });
+    await expect(read(nonce, "/v1/studio/job")).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });
+    for (let count = 1; count < 16_384; count++) (proof as unknown as { reads: Map<string, number> }).reads.set(String(count), NOW + 600_000);
+    await expect(read()).rejects.toMatchObject({ status: 429 });
+    await expect(check(signed(owner))).resolves.toBeUndefined();
+    await expect(check(signed(owner, { path: "/v1/studio/start", body: digest }), {}, "/v1/studio/start", digest)).resolves.toBeUndefined();
+  });
+
   it("refuses a signature from another key, for another request, stale, or replayed", async () => {
     const stranger = phone();
     await expect(check(signed(stranger))).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });

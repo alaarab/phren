@@ -65,7 +65,7 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
     cliCommands: [
       "bridge", "bridge install", "bridge update", "bridge uninstall", "bridge rollback", "bridge status",
       "browser", "bridge doctor", "bridge usage", "bridge usage-statusline", "bridge hook", "bridge serve", "bridge ssh", "pair", "unpair",
-      "bridge fanouts archive", "bridge accounts", "bridge askpass", "canary", "computers", "computers mcp", "housekeeping", "mac-windows", "model-server", "usage", "sudo", "secret-exec",
+      "bridge fanouts archive", "bridge accounts", "bridge askpass", "canary", "computers", "computers mcp", "housekeeping", "mac-windows", "model-server", "studio", "usage", "sudo", "secret-exec",
     ],
     agentHooks: [
       { agents: ["codex"], events: ["SessionStart", "UserPromptSubmit", "Stop", "PermissionRequest"], handler: "bridge-hook.mjs hook codex" },
@@ -75,7 +75,7 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
     hookRoutes: [
       ...routes("GET", ["/v1/approval-rules"]),
       ...routes("DELETE", ["/v1/browsers/recordings"]),
-      ...routes("POST", ["/v1/approval-rules", "/v1/browser/owner"]), ...routes("DELETE", ["/v1/approval-rules"]),
+      ...routes("POST", ["/v1/approval-rules", "/v1/browser/owner", "/v1/studio/choices", "/v1/studio/start", "/v1/studio/jobs", "/v1/studio/job", "/v1/studio/cancel", "/v1/studio/file", "/v1/studio/delete"]), ...routes("DELETE", ["/v1/approval-rules"]),
       ...routes("GET", [
         "/v1/health", "/v1/health/details", "/v1/health/peers", "/v1/muxes", "/v1/terminals/resolve", "/v1/activity", "/v1/metrics", "/v1/web-servers", "/v1/simulators", "/v1/browser/owner", "/v1/browsers", "/v1/browsers/recordings", "/v1/browsers/recordings/index", "/v1/browsers/recordings/frame",
         "/v1/simulators/screenshot", "/v1/simulators/apps", "/v1/mac/windows", "/v1/mac/windows/snapshot", "/v1/files", "/v1/models", "/v1/harnesses", "/v1/projects/files",
@@ -98,10 +98,10 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
     capabilities: [
       "hook", "transcript", "progress", "images", "prompt", "stop", "terminal", "shell", "paneTerminal", "paneLayout", "deskPresence", "herdr", "terminalResolve", "terminalAddresses", "issues",
       "webServers", "webPreview", "activity", "approvals", "questions", "accountUsage", "providers",
-      "files", "repositoryFiles", "fileResolution", "chatFileCandidates", "subagents", "fanoutStop", "sideQuestions", "approvalPush", "browsers", "ownerBrowser", "simulators", "simulatorStream", "simulatorDevices", "simulatorDrag", "macWindows", "macWindowStream", "overviewStream", "speech", "speechTimestamps", "speechTimestampStream", "speechLive", "speechVoices", "speechFormats", "transcribe", "promptOnce", "promptStatus", "afterTurnQueue", "queuedMessageActions", "deliveryFrames", "resources", "housekeeping", "housekeepingInventory", "sessionRename", "sessionSeen", "promptIds", "uploadParts", "sudo", "sudoOutcome", "secretExec", "ownerProof", "ownerConfirm", "previewDeltas", "quickChat", "agentFolder", "launchPermissionMode", "sessionMove", "moveNewChat", "moveConductor", "moveToComputer", "moveResume", "moveSummaryByTarget", "moveConversationCopy", "claudeAccountAdd", "accountPools", "workerRelocation", "conversationSearch",
+      "files", "repositoryFiles", "fileResolution", "chatFileCandidates", "subagents", "fanoutStop", "sideQuestions", "approvalPush", "browsers", "ownerBrowser", "studio", "simulators", "simulatorStream", "simulatorDevices", "simulatorDrag", "macWindows", "macWindowStream", "overviewStream", "speech", "speechTimestamps", "speechTimestampStream", "speechLive", "speechVoices", "speechFormats", "transcribe", "promptOnce", "promptStatus", "afterTurnQueue", "queuedMessageActions", "deliveryFrames", "resources", "housekeeping", "housekeepingInventory", "sessionRename", "sessionSeen", "promptIds", "uploadParts", "sudo", "sudoOutcome", "secretExec", "ownerProof", "ownerConfirm", "previewDeltas", "quickChat", "agentFolder", "launchPermissionMode", "sessionMove", "moveNewChat", "moveConductor", "moveToComputer", "moveResume", "moveSummaryByTarget", "moveConversationCopy", "claudeAccountAdd", "accountPools", "workerRelocation", "conversationSearch",
     ],
     storeFiles: [".runtime/sessions/opencode-*.events.jsonl", ".runtime/approvals/opencode-*.json"],
-    localFiles: ["<bridge>/turn-queue.json", "<bridge>/gitboy-webhooks.json", "<bridge>/installed.json", "<bridge>/versions/**", "<bridge>/current", "<bridge>/dispatch", "<bridge>/askpass", "<bridge>/browser.sock", "<bridge>/browser-recordings/**", "<bridge>/computer-id", "<bridge>/move-intents/*.json", "<bridge>/move-intents/*.conversation.md", "<bridge>/canary.json", "<bridge>/canary-daily", "<bridge>/moves/*.json", "<bridge>/move-launches/*.json", "<bridge>/conversation-search.sqlite", "<bridge>/conversation-search-rows/**", "<bridge>/model-server.yaml", "<bridge>/model-server-key.json", "<bridge>/model-server-state.json", "<bridge>/mac-windows.json", "<bridge>/mac-windows/**"],
+    localFiles: ["<bridge>/studio.json", "<bridge>/studio/jobs/**", "<bridge>/owner-proof-marks.json", "<bridge>/turn-queue.json", "<bridge>/gitboy-webhooks.json", "<bridge>/installed.json", "<bridge>/versions/**", "<bridge>/current", "<bridge>/dispatch", "<bridge>/askpass", "<bridge>/browser.sock", "<bridge>/browser-recordings/**", "<bridge>/computer-id", "<bridge>/move-intents/*.json", "<bridge>/move-intents/*.conversation.md", "<bridge>/canary.json", "<bridge>/canary-daily", "<bridge>/moves/*.json", "<bridge>/move-launches/*.json", "<bridge>/conversation-search.sqlite", "<bridge>/conversation-search-rows/**", "<bridge>/model-server.yaml", "<bridge>/model-server-key.json", "<bridge>/model-server-state.json", "<bridge>/mac-windows.json", "<bridge>/mac-windows/**"],
     phoneScreens: [{ screen: "LiveSessionsView", capability: "hook" }, { screen: "AgentChatView", capability: "transcript" }],
     skills: [],
   },

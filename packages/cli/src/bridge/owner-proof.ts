@@ -7,13 +7,14 @@ import { homeDir } from "../home-paths.js";
 import { atomic, BridgeError, bridgeRoot, type Json } from "./protocol.js";
 import { OWNER_CONFIRM_HEADER } from "./owner-confirm.js";
 import { ownerRequest } from "./request-origin.js";
+import { STUDIO_ROUTES } from "./studio-config.js";
 
 /**
  * Owner proof for the actions an agent must not take for itself: release
  * authority, raising a pane's permission mode, making or stopping the
  * conductor, registering for this computer's alerts, linking computers,
  * controlling the Mac's windows (GET and POST), the owner's own browser
- * (start, stop and its live view), and closing an owner inbox row.
+ * (start, stop and its live view), the studio, and closing an owner inbox row.
  *
  * Agents run as the same Unix user as the Hook, so no header or local file can
  * tell the owner's phone from an agent's `nc -U hook.sock`. The phone holds its
@@ -30,7 +31,12 @@ const WINDOW_MS = 300_000;
 const ISSUE_WRITES = [
   "POST /v1/issues/create", "POST /v1/issues/edit", "POST /v1/issues/comment", "POST /v1/issues/claim", "POST /v1/issues/close",
 ];
+const STUDIO = STUDIO_ROUTES.map(route => `POST /v1/studio/${route}`);
+/** Read over and over while a video plays or is being made. Their nonces are
+ * kept apart, so they cannot use up the table every other owner action shares. */
+const READ_ROUTES = new Set(["POST /v1/studio/file", "POST /v1/studio/job", "POST /v1/studio/jobs"]);
 const ROUTES = new Set([
+  ...STUDIO,
   "POST /v1/authority", "POST /v1/authority/confirm", "DELETE /v1/authority",
   "POST /v1/agents/permission-mode",
   "POST /v1/conductor/make", "POST /v1/conductor/stop",
@@ -46,16 +52,17 @@ const ROUTES = new Set([
 ]);
 /** New owner routes no older phone depends on: they require proof from the first request. */
 const STRICT_ROUTES = new Set([
+  ...STUDIO,
   ...ISSUE_WRITES,
   "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen",
   "GET /v1/mac/windows", "GET /v1/mac/windows/snapshot", "GET /v1/mac/windows/stream",
   "POST /v1/mac/windows/action", "POST /v1/mac/windows/permissions",
   "POST /v1/browser/owner", "GET /v1/browser/owner/stream",
 ]);
-/** A signature from before this Hook started is refused here: the nonces it had seen are gone. */
-const FRESH_ROUTES = new Set(["POST /v1/browser/owner", "GET /v1/browser/owner/stream"]);
+/** A signature an earlier Hook may have seen is refused here: its nonces are gone. */
+const FRESH_ROUTES = new Set([...STUDIO, "POST /v1/browser/owner", "GET /v1/browser/owner/stream"]);
 /** Phone routes that require proof on the action itself. */
-const NO_CONFIRM_ROUTES = new Set([...ISSUE_WRITES, "POST /v1/browser/owner", "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen"]);
+const NO_CONFIRM_ROUTES = new Set([...ISSUE_WRITES, ...STUDIO, "POST /v1/browser/owner", "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen"]);
 
 const payloadSchema = z.object({
   domain: z.literal(DOMAIN), nonce: z.string().uuid(), at: z.string().datetime({ offset: true }),
@@ -87,6 +94,11 @@ export interface OwnerProofOptions {
 
 export class OwnerProof {
   private seen = new Map<string, number>();
+  private reads = new Map<string, number>();
+  /** The latest time each phone with a clock ahead of ours has signed, kept on disk: `started` cannot tell those apart. */
+  private marks = new Map<string, number>();
+  private earlier?: Promise<Map<string, number>>;
+  private marking: Promise<void> = Promise.resolve();
   private required?: boolean;
   private readonly started: number;
   constructor(private options: OwnerProofOptions = {}) { this.started = this.now(); }
@@ -96,6 +108,26 @@ export class OwnerProof {
   private async keys() {
     if (this.options.keys) return this.options.keys();
     return deviceKeys(await readFile(path.join(homeDir(), ".ssh", "authorized_keys"), "utf8").catch(() => ""));
+  }
+
+  private get marksFile() { return path.join(this.root, "owner-proof-marks.json"); }
+  /** What earlier Hooks wrote down, read once before this one writes. */
+  private earlierMarks(): Promise<Map<string, number>> {
+    return this.earlier ??= readFile(this.marksFile, "utf8").then(text => {
+      const rows = z.record(z.string(), z.number()).safeParse(JSON.parse(text));
+      return new Map(Object.entries(rows.success ? rows.data : {}).filter(([, at]) => at > this.started - WINDOW_MS));
+    }).catch(() => new Map<string, number>());
+  }
+
+  /** Before a request signed ahead of our clock is accepted. Two seconds more, so a stream of them writes rarely. */
+  private async mark(phone: string, at: number): Promise<void> {
+    if (at > (this.marks.get(phone) ?? 0)) {
+      this.marks.set(phone, at + 2_000);
+      const write = this.marking.catch(() => {}).then(async () =>
+        atomic(this.marksFile, JSON.stringify(Object.fromEntries([...await this.earlierMarks(), ...this.marks]))));
+      this.marking = write;
+    }
+    await this.marking;
   }
 
   /** Whether a phone has signed before, so unsigned owner actions are refused. */
@@ -134,11 +166,16 @@ export class OwnerProof {
     if (!verify(null, Buffer.from(envelope.payload, "base64"), key, signature)) throw refused();
     const at = Date.parse(payload.at), now = this.now();
     if (payload.method !== request.method || payload.path !== pathname || payload.body !== digest || !(Math.abs(now - at) <= WINDOW_MS)) throw refused();
-    if (FRESH_ROUTES.has(`${request.method} ${pathname}`) && at < this.started) throw refused();
-    for (const [nonce, until] of this.seen) if (until < now) this.seen.delete(nonce);
-    if (this.seen.has(payload.nonce)) throw refused();
-    if (this.seen.size >= 4096) throw new BridgeError(429, "Too many signed owner actions. Try again in a few minutes.");
-    this.seen.set(payload.nonce, now + 2 * WINDOW_MS);
+    const fresh = FRESH_ROUTES.has(`${request.method} ${pathname}`), phone = createHash("sha256").update(raw).digest("hex");
+    if (fresh && (at < this.started || at <= ((await this.earlierMarks()).get(phone) ?? 0))) throw refused();
+    // The path is signed too, so a nonce cannot be used again through the other table.
+    const read = READ_ROUTES.has(`${request.method} ${pathname}`), seen = read ? this.reads : this.seen;
+    // Every nonce lives equally long, so the oldest come first.
+    for (const [nonce, until] of seen) { if (until >= now) break; seen.delete(nonce); }
+    if (seen.has(payload.nonce)) throw refused();
+    if (seen.size >= (read ? 16_384 : 4_096)) throw new BridgeError(429, "Too many signed owner actions. Try again in a few minutes.");
+    seen.set(payload.nonce, now + 2 * WINDOW_MS);
+    if (fresh && at > now) await this.mark(phone, at);
     // A strict route must not flip the migration state for other routes.
     if (!strict && !(await this.isRequired())) {
       await atomic(this.file, JSON.stringify({ since: new Date(now).toISOString(), key: createHash("sha256").update(raw).digest("hex") }));

@@ -1,3 +1,4 @@
+import { STUDIO_ROUTES } from "../bridge/studio-config.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -171,6 +172,8 @@ describe("built-in registration declarations", () => {
     currentPosts.add("/v1/store/pull-now");
     // The Hook's own browser, routed before the per-method blocks (browser-host-routes.ts).
     currentPosts.add("/v1/browser/host");
+    // The studio, behind one /v1/studio/ prefix check.
+    for (const route of STUDIO_ROUTES) currentPosts.add(`/v1/studio/${route}`);
     currentPosts.add("/v1/browser/act");
     currentPosts.add("/v1/browser/tasks");
     currentPosts.add("/v1/browser/owner");

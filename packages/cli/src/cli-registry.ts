@@ -355,6 +355,11 @@ export const REGISTRY: Command[] = [
     run: async args => (await import("./bridge/model-server-command.js")).runModelServer(args),
   },
   {
+    name: "studio", topic: "core", standalone: true, usage: "phren studio",
+    summary: "Check this computer's studio.json: the programs the phone may start here, such as one that makes videos (docs/studio.md)",
+    run: async args => (await import("./bridge/studio-command.js")).runStudio(args),
+  },
+  {
     name: "mac-windows", topic: "core", standalone: true,
     usage: "phren mac-windows on|off|status",
     summary: "Turn phone control of this Mac's windows on or off (off by default) and show the Screen Recording and Accessibility grants it needs",

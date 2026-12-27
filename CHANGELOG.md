@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- The Hook can offer the phone a program on this computer that makes videos: choose, start, follow, watch, stop and delete. Off until you configure it on that computer, only for your paired phone, one at a time, and a video continues after the Hook restarts. See `docs/studio.md`. The phone apps get their screen later.
+
 ### Changed
 
 - Claiming an issue on a public repository only assigns it. The `working-on:<computer>` label, which showed the computer's name to everyone, stays for private repositories. An issue that is already assigned counts as claimed there.
