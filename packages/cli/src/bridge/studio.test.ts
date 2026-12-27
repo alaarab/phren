@@ -55,7 +55,7 @@ describe.runIf(process.platform !== "win32")("studio", () => {
   const config = (extra: object = {}) => ({
     version: 1, jobs: path.join(engine, "jobs"), output: path.join(engine, "output"),
     choices: [{ id: "video", name: "Video", private: true, image: "optional", command: [process.execPath, path.join(engine, "engine.cjs")],
-      fixed: { size: "832x480", message: "Not enough memory for this length." }, seconds: { min: 2, max: 300, default: 5 },
+      fixed: { size: "832x480", message: "Not enough memory for this length." }, seconds: { min: 2, max: 300, default: 5, perPart: 2 },
       options: [{ id: "mode", name: "Mode", default: "quick", values: MODES.map(mode => ({ id: mode, name: mode, request: { mode } })) }] }],
     ...extra,
   });
@@ -91,7 +91,7 @@ describe.runIf(process.platform !== "win32")("studio", () => {
 
   it("offers names only, and makes, serves and deletes a video", async () => {
     const offered = JSON.stringify(await studio.route("choices", {}));
-    expect(JSON.parse(offered).choices[0]).toMatchObject({ id: "video", seconds: { min: 2, max: 300, default: 5 }, private: true });
+    expect(JSON.parse(offered).choices[0]).toMatchObject({ id: "video", seconds: { min: 2, max: 300, default: 5, perPart: 2 }, private: true });
     for (const secret of [engine, "832x480", process.execPath, "request"]) expect(offered).not.toContain(secret);
 
     const job = await start("quick", { then: ["and then the rain"], seed: 42, image: { type: "image/png", data: PNG } });
@@ -121,6 +121,7 @@ describe.runIf(process.platform !== "win32")("studio", () => {
     await refused({ options: { mode: "other" } }, "studio-option");
     await refused({ options: { __proto__x: "quick" } }, "studio-option");
     await refused({ seconds: 301 }, "studio-seconds");
+    await refused({ seconds: 5, then: ["b", "c"] }, "studio-seconds");
     await refused({ seconds: 2.5 });
     await refused({ prompt: "  " });
     await refused({ prompt: "x".repeat(4_001) });

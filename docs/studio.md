@@ -33,6 +33,7 @@ it with `phren studio`:
 
 The phone sees ids and names only. The command, the folders, `fixed` and what a
 value puts in the `request` never leave the computer. `fixed` wins over a value.
+`seconds` may have `perPart`, the least each part of a description with several needs.
 `image` is `none`, `optional` or `required`; `private` asks the app to keep the
 result out of Photos, backups and previews.
 

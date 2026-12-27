@@ -219,6 +219,8 @@ export class Studio {
     if (input.seconds < choice.seconds.min || input.seconds > choice.seconds.max) {
       throw new BridgeError(400, `Choose between ${choice.seconds.min} and ${choice.seconds.max} seconds.`, { code: "studio-seconds" });
     }
+    const least = (choice.seconds.perPart ?? 0) * (input.then.length + 1);
+    if (input.seconds < least) throw new BridgeError(400, `${input.then.length + 1} parts need at least ${least} seconds.`, { code: "studio-seconds" });
     const options: Record<string, string> = Object.fromEntries(choice.options.map(row => [row.id, row.default]));
     for (const [id, value] of Object.entries(input.options)) {
       const row = choice.options.find(option => option.id === id);

@@ -30,7 +30,9 @@ const choice = z.object({
   id: slug, name, private: z.boolean().default(true), image: z.enum(["none", "optional", "required"]).default("none"),
   command: z.array(z.string().min(1).max(1024)).min(1).max(16).refine(parts => path.isAbsolute(parts[0]), "The command starts with an absolute path."),
   fixed: fields.default({}),
-  seconds: z.object({ min: z.number().int().min(1), max: z.number().int().max(3_600), default: z.number().int() }).strict()
+  seconds: z.object({ min: z.number().int().min(1), max: z.number().int().max(3_600), default: z.number().int(),
+    /** The least each part of a longer description needs. */
+    perPart: z.number().int().min(1).optional() }).strict()
     .refine(row => row.min <= row.default && row.default <= row.max, "The default length is outside its limits."),
   options: z.array(option).max(8).default([]).refine(unique, "Option ids repeat."),
 }).strict().refine(row => {
