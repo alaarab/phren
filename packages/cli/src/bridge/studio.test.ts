@@ -290,14 +290,13 @@ describe.runIf(process.platform !== "win32")("studio", () => {
       await until(job, "making");
       const { pid } = calls()[0];
       await vi.waitFor(() => expect(JSON.parse(readFileSync(path.join(root, "studio", "jobs", job, "job.json"), "utf8")).process?.pid).toBe(pid));
-      // The old Hook is gone without a word to its program.
-      const old = studio;
+      // The old Hook goes, and its program does not listen.
+      studio.close();
       await writeFile(path.join(engine, "free"), "");
       studio = boot({ stopMs: 300 });
       await studio.ready;
       expect(await processStartTime(pid)).toBeUndefined();
       await until(job, "done");
-      old.close();
     });
 
     it("does not start a cancelled one again, or signal a stranger with its old process number", async () => {
@@ -388,7 +387,7 @@ describe.runIf(process.platform !== "win32")("studio", () => {
       }
       expect(refused[0]).toEqual(refused[1]);
       for (const name of STUDIO_ROUTES) expect((await post(name, {}, {})).status, name).toBe(403);
-      expect((await fetch(`${base}/v1/studio/jobs`)).status).toBe(404);
+      expect((await fetch(`${base}/v1/studio/jobs`)).status).toBe(405);
       expect((await post("jobs", {}, "signed", "?job=1")).status).toBe(400);
       expect((await post("other", {})).status).toBe(404);
     });

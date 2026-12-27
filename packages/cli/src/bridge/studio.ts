@@ -296,12 +296,17 @@ export class Studio {
   private async endLeftover({ pid, started }: NonNullable<Job["process"]>): Promise<void> {
     const same = async () => await processStartTime(pid) === started;
     if (!await same()) return;
+    const gone = async (within: number) => {
+      for (const until = Date.now() + within; Date.now() < until;) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        if (!await same()) return true;
+      }
+      return false;
+    };
     signal(pid, "SIGTERM");
-    for (const until = Date.now() + (this.options.stopMs ?? 20_000); Date.now() < until;) {
-      await new Promise(resolve => setTimeout(resolve, 100));
-      if (!await same()) return;
-    }
+    if (await gone(this.options.stopMs ?? 20_000)) return;
     signal(-pid, "SIGKILL");
+    await gone(5_000);
   }
 
   private finish(job: Job, state: "done" | "failed" | "cancelled", code?: Failure, message?: string) {
