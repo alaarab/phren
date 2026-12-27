@@ -10,6 +10,7 @@ import { paneIdentity, snapshot, validateStartingTarget, validateTarget } from "
 import { availablePaneEvidence } from "./session-evidence.js";
 import { resolveEffectiveStatus } from "./session-activity.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
+import { PromptDeliveries } from "./prompt-deliveries.js";
 import { paneRoute, paneRouteOnce, type PaneRouteContext } from "./server-pane-routes.js";
 import { setTerminalProvider, type TerminalProvider } from "./terminal.js";
 import { noteTurn } from "./turn-records.js";
@@ -54,6 +55,61 @@ beforeEach(() => {
   });
 });
 afterEach(() => { restore(); vi.restoreAllMocks(); vi.resetAllMocks(); });
+
+describe("first prompt across Hook restarts", () => {
+  const { session: _session, ...place } = target;
+  const starting = { ...place, starting: true, startingToken: "a".repeat(64) };
+  let root: string, file: string;
+  const restart = () => new PromptDeliveries(file, Date.now, async () => []);
+  const send = (store: PromptDeliveries, destination: Json = starting, message = text) =>
+    paneRoute({ ...context, agentHooks: { ...held, deliveries: store } as unknown as PaneRouteContext["agentHooks"] },
+      new URL("http://phren.local/v1/prompt"), { target: destination, text: message, deliveryId }, {} as never);
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), "first-prompt-"));
+    file = path.join(root, "deliveries.json");
+    vi.mocked(validateStartingTarget).mockResolvedValue({ ...pane });
+    vi.mocked(snapshot).mockResolvedValue({ panes: [] });
+  });
+  afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+  it("recovers a write before session start and settles one submission under the new session", async () => {
+    const initial = restart();
+    let recovered!: PromptDeliveries;
+    prompt.mockImplementationOnce(async () => {
+      recovered = restart(); // Only the pre-write snapshot survives.
+      throw new BridgeError(504, "reply lost");
+    });
+    await expect(send(initial)).rejects.toThrow("reply lost");
+    expect(readFileSync(file, "utf8")).not.toContain(text);
+    await expect(send(recovered)).resolves.toMatchObject({ replayed: true, state: "queued" });
+    await expect(send(recovered, target, text + " ")).rejects.toMatchObject({ status: 409 });
+    recovered.bindStarting(target, pane.terminal_id);
+    await expect(send(recovered, target)).resolves.toMatchObject({ replayed: true, state: "queued" });
+    await recovered.submitted(target, text);
+    await recovered.flush();
+    const settled = restart();
+    expect(settled.status(deliveryId, target)).toEqual({ state: "delivered", session: target.session });
+    await expect(send(settled)).resolves.toMatchObject({ replayed: true, delivered: true });
+    await expect(send(settled, target)).resolves.toMatchObject({ replayed: true, delivered: true });
+    expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows one retry after a definite refusal and one after a recorded failure", async () => {
+    prompt.mockRejectedValueOnce(new BridgeError(409, "refused", { promptNotSent: true }));
+    await expect(send(restart())).rejects.toThrow("refused");
+    const store = restart();
+    await Promise.all([send(store), send(store)]);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    await store.observe(target.server, []);
+    await store.flush();
+    const retry = restart();
+    expect(retry.status(deliveryId, target).state).toBe("failed");
+    await Promise.all([send(retry), send(retry)]);
+    await retry.flush();
+    expect(prompt).toHaveBeenCalledTimes(3);
+    expect(restart().status(deliveryId, target).state).toBe("queued");
+  });
+});
 
 describe("hand-off submission confirmation", () => {
   it.each(["idle", "working"])("does not call an accepted paste into a %s Codex pane delivered", async status => {

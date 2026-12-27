@@ -23,6 +23,18 @@ const REMEMBER_MS = 600_000, MAX_ATTEMPTS = 512;
  *    any other that comes while that one runs waits for it.
  * The same id for another pane or other text is refused. */
 export class PromptOnce {
+  // A restarted Hook has a fresh delivery store. Only durable records may
+  // answer a retry across that boundary.
+  private static stores = new WeakMap<object, PromptOnce>();
+  static forStore(store: object): PromptOnce {
+    let attempts = this.stores.get(store);
+    if (!attempts) {
+      attempts = new PromptOnce();
+      this.stores.set(store, attempts);
+    }
+    return attempts;
+  }
+
   private attempts = new Map<string, Attempt>();
   constructor(private now: () => number = Date.now) {}
 

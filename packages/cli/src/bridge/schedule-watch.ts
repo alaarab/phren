@@ -94,7 +94,7 @@ export function publicAssistant(raw: Json, source: Provider): string | undefined
       .filter(block => block.type === "text").map(block => String(block.text ?? "")).join("\n");
     return text.trim() || undefined;
   }
-  if (source === "opencode") {
+  if (source === "opencode" || source === "phren") {
     const data = object(raw.data), message = object(data.message);
     if (raw.type !== "assistant/message" || message.role !== "assistant") return;
     const text = typeof message.content === "string" ? message.content : objects(message.content)

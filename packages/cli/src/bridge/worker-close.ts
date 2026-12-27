@@ -13,6 +13,7 @@ import { isLocalComputer, peerFingerprint } from "./dispatch-hosts.js";
 import { briefArrival, briefId } from "./launch-brief.js";
 import { paneTurn, workerStates, workerTurnKey, type WorkerObservation } from "./dispatch-returns.js";
 import type { TurnRecord } from "./turn-records.js";
+import type { TurnQueue } from "./turn-queue.js";
 import type { HandOffQueue } from "./hand-off-queue.js";
 import { dispatchReceipt, dispatchStatus, originPaneSchema, reconcileIdempotencyKey, scanStartingToken, settleCancelledReservation, startingTargetFromPane, updateReceipt, type Receipt } from "./dispatch.js";
 import { idempotencyKeySchema, withIdempotencyKeyLock, type IdempotencyRecord } from "./dispatch-idempotency.js";
@@ -354,9 +355,9 @@ async function closeBoundPane(target: Target, pane: Json): Promise<void> {
 
 /** Called on the worker's computer after delivery or reading of the done return.
  * Recheck this exact ended turn and skip any new work, background work or inbox. */
-export async function closeFinishedWorker(input: unknown, queue?: HandOffQueue): Promise<Json> {
+export async function closeFinishedWorker(input: unknown, queue?: HandOffQueue, turns?: TurnQueue): Promise<Json> {
   const data = z.object({ target: targetSchema, turn: z.string().regex(/^[a-f0-9]{16}$/), dispatch: z.string().uuid() }).strict().parse(input);
-  if (queue) return queue.whenNoPending(data.target, () => closeFinishedWorker(input));
+  if (queue) return queue.whenNoPending(data.target, () => closeFinishedWorker(input, undefined, turns));
   const { snapshot, findPane } = await import("./herdr.js");
   if (await intentionallyClosed(data.target) && !findPane(await snapshot(data.target.server), data.target)) return { ok: true, closed: true, replayed: true };
   const pane = await validateTarget(data.target, false, true);
@@ -376,13 +377,18 @@ export async function closeFinishedWorker(input: unknown, queue?: HandOffQueue):
   // case the owner submitted a prompt during the screen read.
   if (data.target.source === "claude" && !await claudeComposerEmpty(data.target))
     return { ok: true, closed: false };
-  const record = await paneTurn(data.target.server, current, data.target.source);
-  if (data.target.source === "codex" && seen.stopSeq === undefined && record?.prompt) {
-    if (!seen.endedAt || !await recoveredCompletion(data.target, current, record, seen)) return { ok: true, closed: false };
-  } else if (current.agent_status === "working") return { ok: true, closed: false };
-  else if ((seen.stopSeq !== undefined || record?.prompt) && (!record?.stop || (record.prompt && record.stop.seq <= record.prompt.seq) || record.terminal !== current.terminal_id
-    || record.session !== data.target.session || workerTurnKey({ endedAt: record.stop.at, stopSeq: record.stop.seq }) !== data.turn)) return { ok: true, closed: false };
-  await closeBoundPane(data.target, current);
+  const close = async () => {
+    const record = await paneTurn(data.target.server, current, data.target.source);
+    if (data.target.source === "codex" && seen.stopSeq === undefined && record?.prompt) {
+      if (!seen.endedAt || !await recoveredCompletion(data.target, current, record, seen)) return { ok: true, closed: false };
+    } else if (current.agent_status === "working") return { ok: true, closed: false };
+    else if ((seen.stopSeq !== undefined || record?.prompt) && (!record?.stop || (record.prompt && record.stop.seq <= record.prompt.seq) || record.terminal !== current.terminal_id
+      || record.session !== data.target.session || workerTurnKey({ endedAt: record.stop.at, stopSeq: record.stop.seq }) !== data.turn)) return { ok: true, closed: false };
+    await closeBoundPane(data.target, current);
+    return { ok: true, closed: true };
+  };
+  const result = await (turns ? turns.whenNoPending(data.target, close) : close());
+  if (!result.closed) return result;
   // Clean up files only for the dispatch durably bound to this exact pane and
   // session: a request naming another dispatch must never delete its clone.
   const owner = await updateReceipt(data.dispatch, () => false).catch(() => undefined);
@@ -458,7 +464,7 @@ async function codexOrigin(thread: string, paneId?: string) {
  * pane also waits for this turn's recorded return; either path stops the
  * moment the pane is gone, replaced, or has taken new work, and leaves the pane
  * open past its bound rather than force the close. */
-export async function closeOwnPane(input: unknown, timing: number | CloseSelfTiming = {}, queue?: HandOffQueue): Promise<Json> {
+export async function closeOwnPane(input: unknown, timing: number | CloseSelfTiming = {}, queue?: HandOffQueue, turns?: TurnQueue): Promise<Json> {
   const { recheckMs, deadlineMs } = typeof timing === "number" ? { recheckMs: timing } : timing;
   const data = z.object({ origin: originPaneSchema.optional(), dispatch: briefId.optional(), thread: z.string().uuid().optional(), pane: id.optional() })
     .strict().refine(row => !!(row.origin || row.thread) && (!row.pane || !!row.thread)).parse(input);
@@ -498,7 +504,7 @@ export async function closeOwnPane(input: unknown, timing: number | CloseSelfTim
         const ended = workerTurnKey(settled);
         const returned = (await dispatchReceipt(dispatch))?.returned;
         if (returned?.state === "done" && returned.turn === ended) {
-          if ((await closeFinishedWorker({ target, dispatch, turn: ended }, queue)).closed !== true && Date.now() < deadline) timer.refresh();
+          if ((await closeFinishedWorker({ target, dispatch, turn: ended }, queue, turns)).closed !== true && Date.now() < deadline) timer.refresh();
           return;
         }
       }
@@ -525,12 +531,13 @@ export async function closeOwnPane(input: unknown, timing: number | CloseSelfTim
       await closeBoundPane(target, current);
       return { closed: true };
     };
-    const result = await (queue ? queue.whenNoPending(target, close) : close());
-    if (!result.closed && !result.cancelled && Date.now() < deadline) timer.refresh();
+    const guarded = () => turns ? turns.whenNoPending(target, close) : close();
+    const result = await (queue ? queue.whenNoPending(target, guarded) : guarded());
+    if (!result.closed && !("cancelled" in result && result.cancelled) && Date.now() < deadline) timer.refresh();
   })().catch(() => undefined); }, recheckMs ?? 10_000);
   timer.unref();
   return { ok: true, closed: false, pending: true, pane: target.pane,
-    reason: "Close pending. Write your final report and end this turn. The Hook rechecks for up to 10 minutes and closes once the turn, background work and queued hand-offs have cleared." };
+    reason: "Close pending. Write your final report and end this turn. The Hook rechecks for up to 10 minutes and closes once the turn, background work and queued messages have cleared." };
 }
 
 /** An app-server can outlive its TUI or the entire multiplexer. In that

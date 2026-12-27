@@ -67,6 +67,15 @@ export class TurnQueue {
     const panes = new Set(this.items.map(item => paneKey(item.target)));
     for (const key of Object.keys(this.boundaries)) if (!panes.has(key)) delete this.boundaries[key];
   }
+  /** Serialize the final turn check and close with admission. A later enqueue
+   * must validate the pane again after the close has completed. */
+  whenNoPending<T>(target: Target, close: () => Promise<T>): Promise<T | { ok: true; closed: false }> {
+    return this.run<T | { ok: true; closed: false }>(async () => {
+      if (this.items.some(item => paneKey(item.target) === paneKey(target) && ["queued", "sending", "unknown"].includes(item.state)))
+        return { ok: true, closed: false };
+      return close();
+    });
+  }
   count(server: string, pane: string): number { return this.items.filter(item => item.target.server === server && item.target.pane === pane && item.state === "queued").length; }
   list(target: Target): TurnQueueItem[] { return structuredClone(this.items.filter(item => item.target.server === target.server && item.target.pane === target.pane)); }
   private find(target: Target, id: string) {

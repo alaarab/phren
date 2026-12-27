@@ -11,7 +11,8 @@ import { closeFinishedWorker, closeOwnPane, markWorkerClosed } from "./worker-cl
 import { reportWorker } from "./worker-reports.js";
 import { DispatchReturns, hookWorkers, observe, PR_RETRY_MAX_MS, PR_RETRY_MS, workerStates } from "./dispatch-returns.js";
 import { dispatchStatus, type Receipt } from "./dispatch.js";
-import { noteTurn, turnPath } from "./turn-records.js";
+import { TurnQueue } from "./turn-queue.js";
+import { noteTurn, readTurn, turnPath } from "./turn-records.js";
 import { recordBriefArrival } from "./launch-brief.js";
 import { handOff } from "./hand-off.js";
 import { HandOffQueue } from "./hand-off-queue.js";
@@ -576,6 +577,46 @@ describe("finished worker lifecycle", () => {
     const queue = { whenNoPending: async (_target: Target, close: () => Promise<Json>) => reason === "queued message" ? { ok: true, closed: false } : close() };
     const returns = new DispatchReturns({ peers: async () => [], close: current => closeFinishedWorker({ target, dispatch, turn: current.closePending!.turn }, queue as never) });
     await returns.take(); expect(closePane).not.toHaveBeenCalled();
+  });
+  it.each(["before close", "during validation"])("keeps the worker open for an after-turn message queued %s", async timing => {
+    const value = receipt();
+    observe(value, (await workerStates({ targets: [target] })).workers[0], Date.now());
+    await save(value);
+    const received: string[] = [];
+    let held = true;
+    const turns = new TurnQueue(path.join(root, "turn-queue.json"), {
+      current: async () => panes.length ? { terminal: String(pane.terminal_id), source: target.source, session: target.session,
+        record: await readTurn(target.server, target.pane), background: 0, held, ready: true } : undefined,
+      holding: () => false,
+      delivery: () => ({ state: "unknown" }),
+      send: async (_, text, _id, typing) => {
+        await typing();
+        received.push(text);
+        await event("UserPromptSubmit");
+        return { delivered: true };
+      },
+    });
+    const enqueue = () => turns.enqueue(target, "follow-up", "Check the result");
+    if (timing === "before close") {
+      await enqueue();
+      await turns.tick();
+    } else {
+      vi.mocked(validateTarget).mockImplementationOnce(async () => {
+        await enqueue();
+        return { ...pane };
+      });
+    }
+    const close = () => closeFinishedWorker({ target, dispatch, turn: value.returned!.turn }, undefined, turns);
+    expect(await close()).toEqual({ ok: true, closed: false });
+    expect(closePane).not.toHaveBeenCalled();
+    expect(turns.list(target)[0].state).toBe("queued");
+    expect(received).toEqual([]);
+    held = false;
+    await turns.tick();
+    expect(turns.list(target)[0].state).toBe("delivered");
+    expect(received).toEqual(["Check the result"]);
+    expect(await close()).toHaveProperty("closed", false);
+    expect(closePane).not.toHaveBeenCalled();
   });
   it("queues structured PRs to the integrator once and retains uncertain forwarding", async () => {
     const value = receipt(); observe(value, { state: "done", completed: true, reply: "Checks passed", prs }, Date.now()); await save(value);

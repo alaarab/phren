@@ -1434,7 +1434,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         } else if (url.pathname === "/v1/dispatch/report") {
           result = await reportWorker(data);
         } else if (url.pathname === "/v1/dispatch/close") {
-          result = data.cancel === true ? await closeRemoteDispatch(data) : await closeFinishedWorker(data, ctx.handOffs);
+          result = data.cancel === true ? await closeRemoteDispatch(data) : await closeFinishedWorker(data, ctx.handOffs, ctx.turnQueue);
         } else if (url.pathname === "/v1/sessions/stop") {
           if (request.headers?.["x-phren-origin"] === "peer") throw new BridgeError(403, "Stop sessions locally or cancel from the dispatching computer.");
           result = await stopLocal(data, fleet);
@@ -1443,7 +1443,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           if (request.headers?.["x-phren-origin"] === "peer") throw new BridgeError(403, "A peer cannot cancel a dispatch on this computer.");
           result = await cancelDispatch(data);
         } else if (url.pathname === "/v1/dispatch/close-self") {
-          result = await closeOwnPane(data, undefined, ctx.handOffs);
+          result = await closeOwnPane(data, undefined, ctx.handOffs, ctx.turnQueue);
         } else if (url.pathname === "/v1/ci/failures") {
           if (!ctx.handOffs) throw new BridgeError(503, "CI hand-offs are unavailable.");
           const reporter = await authenticatedCiReporter(request.headers[CI_REPORTER_HEADER], request.headers[CI_PROOF_HEADER], bodyDigests.get(request)!);

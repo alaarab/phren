@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.16] - 2026-12-27
+
 ### Added
 
 - The Hook can offer the phone a program on this computer that makes videos: choose, start, follow, watch, stop and delete. Off until you configure it on that computer, only for your paired phone, one at a time, and a video continues after the Hook restarts. See `docs/studio.md`. The phone apps get their screen later.
@@ -14,6 +16,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - Claiming an issue on a public repository only assigns it. The `working-on:<computer>` label, which showed the computer's name to everyone, stays for private repositories. An issue that is already assigned counts as claimed there.
 
 ### Fixed
+
+- A finished worker stays open while messages wait for its next turn.
+- When the Hook restarts as a session starts, the first message keeps its delivery ID so a retry cannot send it twice.
+- Moving a chat carries over Phren Agent conversations and reports unreadable history before replacing a session. A move to Copilot waits for the hand-off to be typed before reporting success.
 
 - A model on your own server keeps its real context size while a `llama-server` router has it unloaded. phren assumed 32,768 tokens then, forgot the known size and shortened long chats too early. It now reads the size from the router's start arguments, or uses the last one the server gave.
 

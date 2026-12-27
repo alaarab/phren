@@ -15,7 +15,7 @@ import { DispatchReturns, observe, workerStates } from "./dispatch-returns.js";
 import type { HarnessInventory } from "./harnesses.js";
 import type { Json, Target } from "./protocol.js";
 import { claudeHome } from "./claude-accounts.js";
-import { copyClaudeConversation, listMoves, moveSessionFields, readMove, SessionMover, type MoverDeps, type MoveRecord } from "./session-move.js";
+import { conversationEntries, copyClaudeConversation, listMoves, moveSessionFields, readMove, SessionMover, type MoverDeps, type MoveRecord } from "./session-move.js";
 
 let root: string;
 beforeEach(async () => {
@@ -468,6 +468,78 @@ describe("moving a session to another agent", () => {
     expect([launches, typed]).toEqual([[], []]);
   });
 
+  it("reads Phren Agent owner prompts and public replies without system, reasoning or tool content", () => {
+    const event = (role: string, content: unknown, source?: string) =>
+      JSON.stringify({ type: `${role}/message`, data: { source, message: { role, content } } });
+    expect(conversationEntries([
+      event("user", "Check the parser", "user"),
+      event("user", "Injected context", "system"),
+      event("assistant", [{ type: "thinking", text: "internal" }, { type: "tool_use", text: "tool" }, { type: "text", text: "Checked" }]),
+      event("user", [{ type: "text", text: "Continue" }], "steer"),
+      event("assistant", "Done"),
+    ], "phren")).toEqual([
+      { role: "owner", text: "Check the parser" }, { role: "agent", text: "Checked" },
+      { role: "owner", text: "Continue" }, { role: "agent", text: "Done" },
+    ]);
+  });
+
+  it.each(["missing", "malformed"])("keeps the source running when saved history is %s", async failure => {
+    const { deps, pane, launches, typed } = world();
+    deps.transcript = async () => {
+      if (failure === "missing") throw new Error("Unavailable");
+      return ["null", "{", "{}"];
+    };
+    deps.conversation = async target => ({ lines: await deps.transcript(target), complete: true });
+    const record = await move(deps, { harness: "codex" }, { continuation: "saved-history" });
+    expect(record).toMatchObject({ state: "failed", error: expect.stringContaining("No usable history") });
+    expect(pane.agent).toBe("claude");
+    expect([typed, launches]).toEqual([[], []]);
+  });
+
+  it("withdraws a queued Copilot brief without recording a move", async () => {
+    const { deps } = world();
+    deps.inventory = async () => undefined;
+    const launch = deps.launch;
+    deps.launch = async (...args) => ({ ...await launch(...args), briefLaunched: false });
+    deps.conversation = async target => ({ lines: await deps.transcript(target), complete: true });
+    deps.deliver = async () => ({ ok: true, queued: true, delivered: false });
+    deps.withdraw = vi.fn(async () => true);
+    const record = await move(deps, { harness: "copilot" }, { mode: "new-chat", continuation: "saved-history" });
+    expect(record).toMatchObject({ state: "failed", error: expect.stringContaining("queued") });
+    expect(deps.withdraw).toHaveBeenCalledWith(record.target, `move-${record.id}-brief`, expect.any(String));
+    expect(record.handedOffTo).toBeUndefined();
+  });
+
+  it("does not accept an uncertain Copilot delivery without a matching prompt", async () => {
+    const { deps } = world();
+    deps.inventory = async () => undefined;
+    deps.conversation = async target => ({ lines: await deps.transcript(target), complete: true });
+    const launch = deps.launch;
+    deps.launch = async (...args) => ({ ...await launch(...args), briefLaunched: false });
+    deps.identity = async (_server, pane) => pane.agent === "copilot" ? NEXT : SESSION;
+    deps.deliver = async () => ({ ok: true, state: "typed", deliveryUncertain: true });
+    const record = await move(deps, { harness: "copilot" }, { mode: "new-chat", continuation: "saved-history" });
+    expect(record).toMatchObject({ state: "failed", error: expect.stringContaining("Timed out") });
+    expect(record.movedAt).toBeUndefined();
+  });
+
+  it.each([true, false])("requires the pasted brief in a starting Copilot conversation (confirmed %s)", async confirmed => {
+    const { deps, typed } = world();
+    deps.inventory = async () => undefined;
+    const launch = deps.launch;
+    deps.launch = async (...args) => ({ ...await launch(...args), target: undefined, briefLaunched: false });
+    deps.identity = async (_server, pane) => pane.agent === "copilot" ? NEXT : SESSION;
+    const transcript = deps.transcript;
+    deps.transcript = async target => target.source === "copilot"
+      ? [JSON.stringify({ type: "user.message", data: { content: confirmed ? typed[0] : "Other prompt" } })]
+      : transcript(target);
+    deps.conversation = async target => ({ lines: await transcript(target), complete: true });
+    const record = await move(deps, { harness: "copilot" }, { mode: "new-chat", continuation: "saved-history" });
+    expect(typed).toHaveLength(1);
+    if (confirmed) expect(record).toMatchObject({ state: "moved", target: { session: NEXT } });
+    else expect(record).toMatchObject({ state: "failed", error: expect.stringContaining("Timed out") });
+  });
+
   it.each(["throw", "refused", "failed-state", "undelivered", "terminal-throw"])("fails a new-chat move when first-prompt delivery fails (%s)", async failure => {
     const { deps, pane, panes, closed } = world({ reply: writes });
     const launch = deps.launch;
@@ -704,6 +776,14 @@ describe("moving a session to another agent", () => {
       expect(await readMove(id)).toMatchObject({ state: "failed", error: expect.stringContaining("left running") });
       expect(typed).toEqual([]);
       expect(await move(deps, { harness: "codex" })).toMatchObject({ state: "moved" });
+    });
+    it("does not recover a running Copilot pane as moved without a confirmed brief", async () => {
+      const { deps, pane } = world();
+      pane.agent = "copilot";
+      const target: Target = { ...from, source: "copilot", session: NEXT };
+      const id = await save({ state: "launching", to: { harness: "copilot" }, target });
+      await new SessionMover(deps).reconcile();
+      expect(await readMove(id)).toMatchObject({ state: "failed", error: expect.stringContaining("not confirmed") });
     });
     it("settles a launch that worked, and one that did not, without starting anything", async () => {
       const { deps, pane, launches, keys } = world();
