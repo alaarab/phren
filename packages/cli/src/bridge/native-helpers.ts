@@ -21,16 +21,19 @@ const exec = (file: string, args: readonly string[], options: { timeout: number;
  * wincap (native/wincap.swift) lists Mac windows and captures one picture,
  * wininput (native/wininput.swift) taps, types and keys into one, and winbadge
  * (native/winbadge.swift) is the visible "your phone is controlling this Mac"
- * indicator. Their commands and exit codes are in docs/phren-hook.md ("Mac
- * windows on a Mac").
+ * indicator. screenview
+ * (native/screenview.swift) shows the whole screen with its own sign, view
+ * only. Their commands and exit codes are in docs/phren-hook.md ("Mac windows
+ * on a Mac" and "The whole screen of a Mac").
  */
-export type NativeHelper = "simtap" | "simcast" | "wincap" | "wininput" | "winbadge";
+export type NativeHelper = "simtap" | "simcast" | "wincap" | "wininput" | "winbadge" | "screenview";
 const HELPER_LABEL: Record<NativeHelper, string> = {
   simtap: "simulator input helper",
   simcast: "simulator stream helper",
   wincap: "Mac window capture helper",
   wininput: "Mac window input helper",
   winbadge: "phone control indicator",
+  screenview: "screen view helper",
 };
 const building = new Map<NativeHelper, Promise<string>>();
 function helper(name: NativeHelper): Promise<string> {
@@ -47,6 +50,7 @@ function bundledSource(name: NativeHelper): string | undefined {
     case "wincap": return typeof WINCAP_SOURCE === "string" ? WINCAP_SOURCE : undefined;
     case "wininput": return typeof WININPUT_SOURCE === "string" ? WININPUT_SOURCE : undefined;
     case "winbadge": return typeof WINBADGE_SOURCE === "string" ? WINBADGE_SOURCE : undefined;
+    case "screenview": return typeof SCREENVIEW_SOURCE === "string" ? SCREENVIEW_SOURCE : undefined;
   }
 }
 async function helperSource(name: NativeHelper): Promise<string> {
@@ -82,6 +86,7 @@ declare const SIMCAST_SOURCE: string | undefined;
 declare const WINCAP_SOURCE: string | undefined;
 declare const WININPUT_SOURCE: string | undefined;
 declare const WINBADGE_SOURCE: string | undefined;
+declare const SCREENVIEW_SOURCE: string | undefined;
 
 /** A helper, hashed again right before it runs. */
 export async function verifiedHelper(name: NativeHelper = "simtap"): Promise<string> {

@@ -183,6 +183,7 @@ try {
       WINCAP_SOURCE: swiftSource("wincap"),
       WININPUT_SOURCE: swiftSource("wininput"),
       WINBADGE_SOURCE: swiftSource("winbadge"),
+      SCREENVIEW_SOURCE: swiftSource("screenview"),
       // The OpenCode transcript plugin rides inside the bundle too, so a copied
       // or relocated bundle still installs and updates it.
       OPENCODE_PLUGIN_SOURCE: JSON.stringify(fs.readFileSync(path.join(cliRoot, "plugins/opencode/phren-transcript.js"), "utf8")),
