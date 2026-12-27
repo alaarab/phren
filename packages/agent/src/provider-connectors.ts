@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { ownModelServer } from "./own-model-server.js";
 import { resolveApiKey } from "@phren/cli/auth/profiles";
 import { hasCodexToken } from "./providers/codex-auth.js";
 import type { ProviderId } from "./models.js";
@@ -67,8 +68,15 @@ export function resolveConnector(provider: ProviderId, overrideBaseUrl?: string,
   const envUrl = provider === "openai-compat" ? text(env.PHREN_AGENT_BASE_URL) ?? text(env.OPENCODE_BASE_URL)
     : provider === "ollama" ? (env.PHREN_OLLAMA_URL === "off" ? undefined : text(env.PHREN_OLLAMA_URL))
       : provider === "deepseek" && env.PHREN_AGENT_PROVIDER === "deepseek" ? text(env.PHREN_AGENT_BASE_URL) : undefined;
-  const baseUrl = endpoint(overrideBaseUrl ?? envUrl ?? text(own.baseUrl) ?? text(importedOptions.baseURL)
+  const wanted = endpoint(overrideBaseUrl ?? envUrl ?? text(own.baseUrl) ?? text(importedOptions.baseURL)
     ?? (provider === "openai-compat" && imported === "opencode-go" ? "https://opencode.ai/zen/go/v1" : DEFAULT_URLS[provider]));
+  // The owner's own model server gets the key kept for it, or none: never a
+  // key that belongs to another endpoint.
+  const server = provider === "openai-compat" && wanted ? ownModelServer(env) : undefined;
+  if (server && server.url === wanted) {
+    return { provider, baseUrl: wanted, apiKey: server.apiKey, model: text(own.model), configured: own.enabled !== false, authSource: "local" };
+  }
+  const baseUrl = wanted;
   let authSource: ProviderConnector["authSource"] = envKey ? "env" : profileKey ? "profile" : importedKey ? "opencode" : "none";
   let configured = !!apiKey;
   if (provider === "openai-codex") { configured = hasCodexToken(); authSource = configured ? "codex-cli" : "none"; }

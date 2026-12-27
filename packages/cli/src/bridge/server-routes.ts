@@ -993,7 +993,12 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             result = await readFileRange(root, requested, ...range(), version);
             break;
           }
-          case "/v1/models": result = { models: await modelCatalog.list(String(url.searchParams.get("source") ?? ""), url.searchParams.get("account") ?? undefined) }; break;
+          case "/v1/models": {
+            const source = String(url.searchParams.get("source") ?? "");
+            const [models, own] = await Promise.all([modelCatalog.list(source, url.searchParams.get("account") ?? undefined),
+              source === "phren" ? import("./model-server.js").then(async module => ({ rows: await module.listModelServer(), merge: module.withModelServer })) : undefined]);
+            result = own ? own.merge(models, own.rows, url.searchParams.get("modelServer") === "1") : { models }; break;
+          }
           case "/v1/projects/files": {
             const candidates = await locateProject(String(url.searchParams.get("project") ?? ""), await journal.recent());
             const directory = url.searchParams.get("directory");

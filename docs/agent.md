@@ -94,7 +94,8 @@ auto-detection. A configured compatible connector can also be auto-detected.
 The connector resolver
 also accepts `OPENCODE_BASE_URL` and `OPENCODE_API_KEY`, and can reuse an
 OpenCode Go connector when it is present. For persistent endpoint overrides,
-see [agent provider catalogues](agent-providers.md).
+see [agent provider catalogues](agent-providers.md). A server of your own for every
+computer and the phone: [own model server](own-model-server.md).
 
 Choose a model with `--model <id>` (or `PHREN_AGENT_MODEL`) and a reasoning
 effort with `--reasoning low|medium|high` (or `PHREN_AGENT_REASONING`). The
