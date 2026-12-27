@@ -33,13 +33,15 @@ export async function studioProcesses(job: string): Promise<StudioProcess[]> {
   return found;
 }
 
-/** Ends everything that still works on a job, and returns when it is known to be gone or `given up` says so. */
+/** Ends everything that still works on a job, and returns when it is known to be gone or `givenUp` says so. */
 export async function endStudioProcesses(job: string, options: { stopMs: number; retryMs: number; givenUp: () => boolean; list?: typeof studioProcesses }): Promise<void> {
   const list = options.list ?? studioProcesses, groups = new Set<number>();
-  let asked: number | undefined;
+  let asked: number | undefined, unknown = 0;
   while (!options.givenUp()) {
     let found: StudioProcess[] | undefined;
-    try { found = await list(job); } catch { /* unknown: look again */ }
+    try { found = await list(job); } catch {
+      if (++unknown === 3) console.error("Studio: the list of running programs cannot be read, so no video starts until it can.");
+    }
     if (found) {
       for (const { group, leader } of found) if (leader) groups.add(group);
       const force = asked !== undefined && Date.now() - asked >= options.stopMs;

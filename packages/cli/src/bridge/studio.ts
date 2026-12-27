@@ -54,6 +54,8 @@ const recordSchema = z.object({
   options: z.record(z.string(), z.string()), prompt: z.string(), then: z.array(z.string()), seed: z.number(),
   /** The file name of the picture in this job's folder. */
   image: z.enum(["image.jpg", "image.png", "image.webp"]).optional(),
+  /** What made it, so it can be deleted after its choice is gone from the configuration. */
+  command: z.array(z.string()).optional(),
   digest: z.string(), createdAt: z.string(), startedAt: z.string().optional(), updatedAt: z.string(), finishedAt: z.string().optional(),
   piece: z.number().optional(), pieces: z.number().optional(), fraction: z.number().optional(), actualSeconds: z.number().optional(),
   waitingFor: z.string().optional(), code: failure.optional(), reason: z.string().optional(),
@@ -100,6 +102,8 @@ export interface StudioOptions {
   /** How long to wait before looking again for a configuration or a list of processes that could not be read. */
   retryMs?: number;
   processes?: typeof studioProcesses;
+  look?: typeof readStudioConfig;
+  lookMs?: number;
   freeBytes?: (folder: string) => Promise<number>;
 }
 
@@ -112,7 +116,7 @@ export class Studio {
   /** Jobs an earlier Hook left in the middle, until their programs are known to be gone. */
   private clearing = new Set<string>();
   private checked: { at: number; on: boolean } = { at: 0, on: false };
-  private checking?: Promise<void>;
+  private checking?: ReturnType<typeof readStudioConfig>;
   private again?: NodeJS.Timeout;
   private blocked = false;
   private closed = false;
@@ -120,7 +124,7 @@ export class Studio {
   readonly ready: Promise<void>;
 
   constructor(private options: StudioOptions = {}) {
-    void this.check();
+    void this.check().catch(() => {});
     this.ready = this.load().catch(() => {});
     void this.ready.then(() => { this.clear(); this.next(); });
   }
@@ -132,19 +136,27 @@ export class Studio {
   /** The capability: 1 while this computer has a valid configuration, as of the last look.
    * It answers at once, so a folder on a drive that hangs cannot hold up the Hook. */
   available(): 1 | undefined {
-    if (Date.now() - this.checked.at > 5_000) void this.check();
+    if (Date.now() - this.checked.at > 5_000) void this.check().catch(() => {});
     return this.checked.on ? 1 : undefined;
   }
 
   /** Looks at the configuration again, once at a time. */
-  check(): Promise<void> {
-    return this.checking ??= readStudioConfig(this.root).then(({ config }) => { this.checked = { at: Date.now(), on: !!config }; }, () => {})
+  check(): ReturnType<typeof readStudioConfig> {
+    return this.checking ??= (this.options.look ?? readStudioConfig)(this.root).then(found => { this.checked = { at: Date.now(), on: !!found.config }; return found; })
       .finally(() => { this.checking = undefined; });
   }
 
+  /** The same look, for a caller that must answer: a drive that hangs keeps one look waiting, not one per request. */
+  private async looked(): ReturnType<typeof readStudioConfig> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new BridgeError(503, "The studio's folders do not answer. Try again later.", { code: "studio-slow" })), this.options.lookMs ?? 5_000);
+    });
+    try { return await Promise.race([this.check(), late]); } finally { clearTimeout(timer); }
+  }
+
   private async config(): Promise<StudioConfig> {
-    const { config } = await readStudioConfig(this.root);
-    this.checked = { at: Date.now(), on: !!config };
+    const { config } = await this.looked();
     if (!config) throw new BridgeError(404, "This computer does not offer a studio.", { code: "studio-off" });
     return config;
   }
@@ -168,7 +180,7 @@ export class Studio {
       // Works without a configuration too: what runs can always be stopped.
       const job = this.find(oneJob.parse(data).job);
       await this.cancel(job);
-      return { job: await this.view(job, (await readStudioConfig(this.root)).config) };
+      return { job: await this.view(job, (await this.looked().catch(() => undefined))?.config) };
     }
     const config = await this.config();
     this.next();
@@ -258,7 +270,7 @@ export class Studio {
     const now = new Date().toISOString();
     const job: Job = {
       id: input.job, order: ++this.order, choice: choice.id, private: choice.private, state: "queued", seconds: input.seconds, options,
-      prompt: input.prompt, then: input.then, seed: input.seed ?? randomInt(2 ** 47), digest, createdAt: now, updatedAt: now,
+      prompt: input.prompt, then: input.then, seed: input.seed ?? randomInt(2 ** 47), digest, command: choice.command, createdAt: now, updatedAt: now,
       ...(input.image ? { image: `image.${IMAGES[input.image.type]}` as const } : {}),
     };
     this.jobs.set(job.id, job);
@@ -346,7 +358,7 @@ export class Studio {
   }
 
   private async run(job: Job): Promise<void> {
-    const { config } = await readStudioConfig(this.root), choice = config?.choices.find(row => row.id === job.choice);
+    const { config } = await this.check(), choice = config?.choices.find(row => row.id === job.choice);
     if (this.stopping(job)) return this.finish(job, "cancelled");
     if (!config) {
       // A folder may only be missing for now, such as one on another drive.
@@ -400,7 +412,7 @@ export class Studio {
       reading = true;
       void this.readState(config, job, since).then(async state => {
         // The owner took the configuration away: that ends what runs, too. An editor may replace the file for a moment.
-        const now = await readStudioConfig(this.root);
+        const now = await this.check();
         absent = now.config || now.reason ? 0 : absent + 1;
         if (absent >= 3) await this.cancel(job);
         if (state && child.exitCode === null && child.signalCode === null && !this.closed) await this.observe(job, state);
@@ -485,8 +497,8 @@ export class Studio {
       await this.saving.get(job.id);
       // A job that never started left nothing with the program.
       if (job.startedAt) {
-        const choice = this.choice(config, job.choice);
-        const code = await this.deleteWith(choice, job.id);
+        const command = config.choices.find(row => row.id === job.choice)?.command ?? job.command;
+        const code = command ? await this.deleteWith(command, job.id) : -1;
         if (code === EXIT_BUSY) throw new BridgeError(409, "Stop this video before you delete it.", { code: "studio-running" });
         const left = job.output && await lstat(path.join(config.output, job.output)).catch(() => undefined);
         if (code !== 0 || left) throw new BridgeError(503, "The video could not be deleted. It is still on the computer.", { code: "studio-delete" });
@@ -497,9 +509,9 @@ export class Studio {
     } finally { this.deleting.delete(job.id); this.next(); }
   }
 
-  private deleteWith(choice: StudioChoice, id: string): Promise<number> {
+  private deleteWith(command: string[], id: string): Promise<number> {
     return new Promise(resolve => {
-      const child = spawn(choice.command[0], [...choice.command.slice(1), "--delete", id], { cwd: this.root, env: childEnvironment(id), stdio: "ignore", detached: true });
+      const child = spawn(command[0], [...command.slice(1), "--delete", id], { cwd: this.root, env: childEnvironment(id), stdio: "ignore", detached: true });
       const timer = setTimeout(() => { if (child.pid) signal(-child.pid, "SIGKILL"); }, this.options.deleteMs ?? 15_000);
       const end = (code: number | null) => { clearTimeout(timer); resolve(code ?? -1); };
       child.once("error", () => end(-1)); child.once("exit", end);

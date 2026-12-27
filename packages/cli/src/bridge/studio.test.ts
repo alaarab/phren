@@ -231,7 +231,7 @@ describe.runIf(process.platform !== "win32")("studio", () => {
     const job = await start("slow");
     await until(job, "making");
     await chmod(path.join(root, "studio.json"), 0o666);
-    await expect(studio.route("jobs", {})).rejects.toMatchObject({ details: { code: "studio-off" } });
+    await vi.waitFor(() => expect(studio.route("jobs", {})).rejects.toMatchObject({ details: { code: "studio-off" } }));
     expect((await studio.route("cancel", { job })).job).toMatchObject({ state: "stopping" });
     await vi.waitFor(async () => expect(await studioProcesses(job)).toEqual([]));
     await chmod(path.join(root, "studio.json"), 0o600);
@@ -249,6 +249,26 @@ describe.runIf(process.platform !== "win32")("studio", () => {
     await rm(path.join(engine, "busy")); await writeFile(path.join(engine, "keep"), "");
     await expect(studio.route("delete", { job })).rejects.toMatchObject({ details: { code: "studio-delete" } });
     expect((await view(job)).file).toBeDefined();
+  });
+
+  it("deletes a video whose choice is gone from the configuration", async () => {
+    const job = await start();
+    await until(job, "done");
+    await configure(config({ choices: [{ ...config().choices[0], id: "renamed" }] }));
+    await studio.route("delete", { job });
+    expect(readdirSync(path.join(engine, "output", "set"))).toEqual([]);
+    expect(await studio.route("jobs", {})).toEqual({ jobs: [] });
+  });
+
+  it("keeps one look waiting at folders that do not answer, and says so", async () => {
+    studio.close();
+    let looks = 0, answer = () => {};
+    studio = boot({ lookMs: 50, look: async where => { looks++; await new Promise<void>(resolve => { answer = resolve; }); return readStudioConfig(where); } });
+    await Promise.all([1, 2, 3, 4, 5].map(() => expect(studio.route("jobs", {})).rejects.toMatchObject({ status: 503, details: { code: "studio-slow" } })));
+    expect(studio.available()).toBeUndefined();
+    expect(looks).toBe(1);
+    answer();
+    await vi.waitFor(() => expect(studio.available()).toBe(1));
   });
 
   it("refuses a start on a full disk", async () => {
@@ -373,8 +393,12 @@ describe.runIf(process.platform !== "win32")("studio", () => {
       const job = await interrupted(), before = calls().length;
       let readable = false;
       studio = boot({ retryMs: 20, processes: async id => { if (!readable) throw new Error("ps timed out"); return studioProcesses(id); } });
+      const said = vi.spyOn(console, "error").mockImplementation(() => {});
       const next = await start();
+      await vi.waitFor(() => expect(said).toHaveBeenCalled());
       await new Promise(resolve => setTimeout(resolve, 200));
+      expect(said.mock.calls).toEqual([[expect.stringContaining("list of running programs")]]);
+      said.mockRestore();
       expect(calls()).toHaveLength(before);
       expect((await view(next)).state).toBe("queued");
       readable = true;

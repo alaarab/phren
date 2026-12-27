@@ -93,7 +93,10 @@ A job has `id`, `choice`, `private`, `state`, `seconds`, `options`, `hasImage`,
 `startedAt`, `finishedAt` and `file: {bytes, contentType, version}`. States are the
 program's, plus `queued` and `stopping`.
 
-Error codes: `studio-off`, `studio-owner-only`, `studio-choice`, `studio-option`,
+After a Hook restart a phone whose clock is ahead can get one 403 for up to two
+seconds; it tries again once before it says anything.
+
+Error codes: `studio-off`, `studio-slow` (the folders do not answer), `studio-owner-only`, `studio-choice`, `studio-option`,
 `studio-seconds`, `studio-image`, `studio-disk`, `studio-full` (100 kept),
 `studio-queue-full` (5 waiting), `studio-job-exists`, `studio-job`,
 `studio-not-done`, `studio-running`, `studio-delete`.
