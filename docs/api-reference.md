@@ -1240,7 +1240,7 @@ Change an issue's title, body, checklist, labels or state. `checklist` is the co
 
 ### `claim_issue`
 
-Assign the issue to the signed-in user and label it `working-on:<this computer>` if no other computer holds it. A competing claim returns `CONFLICT` with the computer name. `release: true` removes this computer's label and the matching assignment. Phren verifies both changes with a fresh read.
+Assign the issue to the signed-in user and label it `working-on:<this computer>` if no other computer holds it. A competing claim returns `CONFLICT` with the computer name. `release: true` removes this computer's label and the matching assignment. Phren verifies both changes with a fresh read. On a public repository no label is set: the assignee alone holds the claim, and an issue already assigned to anyone returns `CONFLICT`.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
