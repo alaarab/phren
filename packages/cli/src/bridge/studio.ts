@@ -7,7 +7,7 @@ import { z } from "zod";
 import { fileContentType, fileVersion, MAX_FILE_RANGE, readFileRange } from "./file-range.js";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, object } from "./protocol.js";
 import { readStudioConfig, type StudioChoice, type StudioRoute, type StudioConfig, type StudioValue } from "./studio-config.js";
-import { processStartTime } from "./worker-identity.js";
+import { endStudioProcesses, signalProcess as signal, STUDIO_JOB_ENV, type studioProcesses } from "./studio-leftovers.js";
 
 /**
  * The phone's studio: runs one of this computer's configured programs
@@ -59,33 +59,20 @@ const recordSchema = z.object({
   waitingFor: z.string().optional(), code: failure.optional(), reason: z.string().optional(),
   /** The finished file, relative to the configured output folder. */
   output: z.string().optional(),
-  /** The running program, to find it again after the Hook restarted. */
-  process: z.object({ pid: z.number(), started: z.string() }).optional(),
 });
 type Job = z.infer<typeof recordSchema>;
 const ended = (state: State) => state === "done" || state === "failed" || state === "cancelled";
 
-/** What a program reports in its state.json. Fields it gets wrong are dropped, not trusted. */
+/** What a program reports in its state.json. Fields it gets wrong are dropped, not trusted.
+ * Its own words are never passed on: they may repeat the description. */
 const engineState = z.object({
   state: z.string().max(40).optional().catch(undefined),
   piece: z.number().int().min(0).max(10_000).optional().catch(undefined), pieces: z.number().int().min(1).max(10_000).optional().catch(undefined),
   fraction: z.number().min(0).max(1).optional().catch(undefined), actualSeconds: z.number().positive().max(7_200).optional().catch(undefined),
   waitingFor: z.enum(["memory", "renderer", "graphics"]).optional().catch(undefined),
-  code: failure.optional().catch(undefined), message: z.string().optional().catch(undefined), output: z.string().max(4_096).optional().catch(undefined),
+  code: failure.optional().catch(undefined), output: z.string().max(4_096).optional().catch(undefined),
 });
 type EngineState = z.infer<typeof engineState>;
-
-/** A program's own sentence, unless it repeats the description or names a path. */
-export function studioReason(message: string | undefined, code: Failure, prompts: readonly string[]): string {
-  const clean = (message ?? "").replace(/[\x00-\x1f\x7f\s]+/g, " ").trim();
-  const words = (value: string) => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const said = ` ${words(clean).join(" ")} `;
-  const repeats = prompts.some(prompt => {
-    const parts = words(prompt), run = Math.min(3, parts.length);
-    return run > 0 && parts.some((_, at) => at + run <= parts.length && said.includes(` ${parts.slice(at, at + run).join(" ")} `));
-  });
-  return !clean || clean.length > 300 || repeats || /[\\/]\S/.test(clean) ? FAILURES[code] : clean;
-}
 
 function decodeImage(image: { type: keyof typeof IMAGES; data: string }): Buffer {
   const bad = (message: string) => new BridgeError(400, message, { code: "studio-image" });
@@ -101,15 +88,18 @@ function decodeImage(image: { type: keyof typeof IMAGES; data: string }): Buffer
 }
 
 /** Only what a program needs to start; nothing else of the Hook's own environment. */
-function childEnvironment(): NodeJS.ProcessEnv {
+function childEnvironment(job: string): NodeJS.ProcessEnv {
   const names = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR"];
-  return Object.fromEntries(names.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]]));
+  return { ...Object.fromEntries(names.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])), [STUDIO_JOB_ENV]: job };
 }
 
 export interface StudioOptions {
   root?: string;
   /** How often a running job's state is read, how long a stopped program may take, and how long to wait for one that says it is busy. */
   pollMs?: number; stopMs?: number; busyMs?: number; busyTries?: number; silentMs?: number; deleteMs?: number;
+  /** How long to wait before looking again for a configuration or a list of processes that could not be read. */
+  retryMs?: number;
+  processes?: typeof studioProcesses;
   freeBytes?: (folder: string) => Promise<number>;
 }
 
@@ -118,25 +108,43 @@ export class Studio {
   private saving = new Map<string, Promise<void>>();
   private writes = new Map<string, Promise<void>>();
   private deleting = new Set<string>();
-  private running?: { id: string; child?: ChildProcess; started?: boolean; kill?: NodeJS.Timeout; wake?: () => void };
+  private running?: { id: string; child?: ChildProcess; kill?: NodeJS.Timeout; wake?: () => void };
+  /** Jobs an earlier Hook left in the middle, until their programs are known to be gone. */
+  private clearing = new Set<string>();
+  private checked: { at: number; on: boolean } = { at: 0, on: false };
+  private checking?: Promise<void>;
+  private again?: NodeJS.Timeout;
+  private blocked = false;
   private closed = false;
   private order = 0;
   readonly ready: Promise<void>;
 
   constructor(private options: StudioOptions = {}) {
+    void this.check();
     this.ready = this.load().catch(() => {});
-    void this.ready.then(() => this.next());
+    void this.ready.then(() => { this.clear(); this.next(); });
   }
 
   private get root() { return this.options.root ?? bridgeRoot(); }
   private get folder() { return path.join(this.root, "studio", "jobs"); }
   private at(id: string, ...rest: string[]) { return path.join(this.folder, id, ...rest); }
 
-  /** The capability: 1 while this computer has a valid configuration. */
-  available(): 1 | undefined { return readStudioConfig(this.root).config ? 1 : undefined; }
+  /** The capability: 1 while this computer has a valid configuration, as of the last look.
+   * It answers at once, so a folder on a drive that hangs cannot hold up the Hook. */
+  available(): 1 | undefined {
+    if (Date.now() - this.checked.at > 5_000) void this.check();
+    return this.checked.on ? 1 : undefined;
+  }
 
-  private config(): StudioConfig {
-    const { config } = readStudioConfig(this.root);
+  /** Looks at the configuration again, once at a time. */
+  check(): Promise<void> {
+    return this.checking ??= readStudioConfig(this.root).then(({ config }) => { this.checked = { at: Date.now(), on: !!config }; }, () => {})
+      .finally(() => { this.checking = undefined; });
+  }
+
+  private async config(): Promise<StudioConfig> {
+    const { config } = await readStudioConfig(this.root);
+    this.checked = { at: Date.now(), on: !!config };
     if (!config) throw new BridgeError(404, "This computer does not offer a studio.", { code: "studio-off" });
     return config;
   }
@@ -156,7 +164,14 @@ export class Studio {
   /** Whoever calls has checked the owner's signature over the route and `data`. */
   async route(route: StudioRoute, data: Json): Promise<Json> {
     await this.ready;
-    const config = this.config();
+    if (route === "cancel") {
+      // Works without a configuration too: what runs can always be stopped.
+      const job = this.find(oneJob.parse(data).job);
+      await this.cancel(job);
+      return { job: await this.view(job, (await readStudioConfig(this.root)).config) };
+    }
+    const config = await this.config();
+    this.next();
     switch (route) {
       case "choices": z.object({}).strict().parse(data); return this.choices(config);
       case "start": return this.start(config, data);
@@ -164,11 +179,6 @@ export class Studio {
       case "job": {
         const job = this.find(oneJob.parse(data).job);
         return { job: await this.view(job, config), prompt: job.prompt, then: job.then, seed: job.seed };
-      }
-      case "cancel": {
-        const job = this.find(oneJob.parse(data).job);
-        await this.cancel(job);
-        return { job: await this.view(job, config) };
       }
       case "file": {
         const { job: id, offset, length, version } = fileSchema.parse(data), job = this.find(id);
@@ -193,10 +203,10 @@ export class Studio {
   private newest() { return [...this.jobs.values()].filter(job => !this.deleting.has(job.id)).sort((a, b) => b.order - a.order); }
   private queue() { return this.newest().filter(job => job.state === "queued").reverse(); }
 
-  private async view(job: Job, config: StudioConfig): Promise<Json> {
+  private async view(job: Job, config: StudioConfig | undefined): Promise<Json> {
     const { id, choice, private: hidden, state, seconds, options, piece, pieces, fraction, actualSeconds, waitingFor, reason, code, createdAt, startedAt, updatedAt, finishedAt } = job;
     const active = !ended(state) && state !== "queued";
-    const file = state === "done" && job.output ? await this.finished(config, job.output) : undefined;
+    const file = state === "done" && job.output && config ? await this.finished(config, job.output) : undefined;
     return {
       id, choice, private: hidden, state, seconds, options, hasImage: !!job.image, actualSeconds, createdAt, startedAt, updatedAt, finishedAt,
       ...(state === "queued" ? { position: this.queue().indexOf(job) + 1 } : {}),
@@ -278,77 +288,93 @@ export class Studio {
 
   private async load(): Promise<void> {
     for (const id of await readdir(this.folder).catch(() => [] as string[])) {
+      if (jobID.safeParse(id).data !== id) continue;
       let job: Job;
-      try { job = recordSchema.parse(JSON.parse(await readFile(this.at(id, "job.json"), "utf8"))); } catch { continue; }
+      try { job = recordSchema.parse(JSON.parse(await readFile(this.at(id, "job.json"), "utf8"))); } catch (error) {
+        // The Hook ended before this job was written down: the phone was never told of it.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") await rm(this.at(id), { recursive: true, force: true }).catch(() => {});
+        continue;
+      }
       if (job.id !== id) continue;
       this.jobs.set(id, job);
       this.order = Math.max(this.order, job.order);
     }
-    // The Hook went down in the middle of these. A program that outlived it is
-    // ended first: two may never work on one job, and nobody watches the old one.
-    await Promise.all([...this.jobs.values()].filter(job => !ended(job.state) && job.state !== "queued").map(async job => {
-      if (job.process) await this.endLeftover(job.process);
-      delete job.process;
-      if (job.state === "stopping") this.finish(job, "cancelled"); else job.state = "queued";
-      await this.save(job).catch(() => {});
-    }));
+    for (const job of this.jobs.values()) if (!ended(job.state) && job.state !== "queued") this.clearing.add(job.id);
   }
 
-  private async endLeftover({ pid, started }: NonNullable<Job["process"]>): Promise<void> {
-    const same = async () => await processStartTime(pid) === started;
-    if (!await same()) return;
-    const gone = async (within: number) => {
-      for (const until = Date.now() + within; Date.now() < until;) {
-        await new Promise(resolve => setTimeout(resolve, 100));
-        if (!await same()) return true;
+  /** The Hook went down in the middle of these jobs. What still works on one is
+   * ended first: two may never work on one job, and nobody watches the old one.
+   * Nothing starts until that is certain; a list that cannot be read is not. */
+  private clear(): void {
+    for (const id of this.clearing) void (async () => {
+      await endStudioProcesses(id, { stopMs: this.options.stopMs ?? 20_000, retryMs: this.options.retryMs ?? 2_000, givenUp: () => this.closed,
+        ...(this.options.processes ? { list: this.options.processes } : {}) });
+      if (this.closed) return;
+      const job = this.jobs.get(id);
+      this.clearing.delete(id);
+      if (job) {
+        if (this.stopping(job)) this.finish(job, "cancelled"); else job.state = "queued";
+        await this.save(job).catch(() => {});
       }
-      return false;
-    };
-    signal(pid, "SIGTERM");
-    if (await gone(this.options.stopMs ?? 20_000)) return;
-    signal(-pid, "SIGKILL");
-    await gone(5_000);
+      this.next();
+    })();
   }
 
-  private finish(job: Job, state: "done" | "failed" | "cancelled", code?: Failure, message?: string) {
+  private finish(job: Job, state: "done" | "failed" | "cancelled", code?: Failure, reason?: string) {
     job.state = state; job.finishedAt = job.updatedAt = new Date().toISOString();
-    delete job.process; delete job.waitingFor;
-    if (code) { job.code = code; job.reason = studioReason(message, code, [job.prompt, ...job.then]); }
+    delete job.waitingFor;
+    if (code) { job.code = code; job.reason = reason ?? FAILURES[code]; }
   }
 
   /** Starts the oldest waiting job, if none runs. */
   private next(): void {
-    if (this.closed || this.running) return;
+    if (this.closed || this.running || this.clearing.size) return;
     const job = this.queue().find(row => !this.saving.has(row.id));
     if (!job) return;
     this.running = { id: job.id };
     job.state = "starting"; job.updatedAt = new Date().toISOString(); job.startedAt ??= job.updatedAt;
     void this.run(job).catch(() => this.finish(job, "failed", "other"))
       .then(() => this.closed ? undefined : this.save(job).catch(() => {}))
-      .then(() => { this.running = undefined; this.next(); });
+      .then(() => {
+        this.running = undefined;
+        if (!this.blocked) return this.next();
+        this.blocked = false;
+        clearTimeout(this.again);
+        this.again = setTimeout(() => this.next(), this.options.retryMs ?? 30_000);
+        this.again.unref();
+      });
   }
 
   private async run(job: Job): Promise<void> {
-    const { config } = readStudioConfig(this.root), choice = config?.choices.find(row => row.id === job.choice);
-    if (!config || !choice) return this.finish(job, "failed", "other", "This choice is not offered any more.");
+    const { config } = await readStudioConfig(this.root), choice = config?.choices.find(row => row.id === job.choice);
+    if (this.stopping(job)) return this.finish(job, "cancelled");
+    if (!config) {
+      // A folder may only be missing for now, such as one on another drive.
+      job.state = "queued"; this.blocked = true;
+      return;
+    }
+    if (!choice) return this.finish(job, "failed", "other", "This choice is not offered any more.");
     const request: Record<string, unknown> = {};
     for (const option of choice.options) Object.assign(request, option.values.find(value => value.id === (job.options[option.id] ?? option.default))?.request satisfies Record<string, StudioValue> | undefined);
     Object.assign(request, choice.fixed, { job: job.id, prompt: job.prompt, then: job.then, seconds: job.seconds, seed: job.seed },
       job.image ? { image: this.at(job.id, job.image) } : {});
     const file = this.at(job.id, "request.json");
     await atomicInPrivateDir(file, request);
+    // Written down as started before the program is, so the next Hook looks for it.
+    await this.save(job);
     for (let tries = 0; !this.closed; tries++) {
       if (this.stopping(job)) return this.finish(job, "cancelled");
       const since = Date.now(), code = await this.once(job, choice, config, file);
       if (this.closed) return;
-      const last = await this.readState(config, job, since);
+      // Finished just before the Hook ended, a program has nothing left to write.
+      const last = await this.readState(config, job, code === 0 ? 0 : since);
       if (code === 0) {
-        const output = await this.outputOf(config, job, last?.output);
+        const output = last?.state === "done" ? await this.outputOf(config, job, last.output) : undefined;
         if (output) { job.output = output; return this.finish(job, "done"); }
         return this.finish(job, "failed", "other", "The program finished without a usable video.");
       }
       if (this.stopping(job)) return this.finish(job, "cancelled");
-      if (code !== EXIT_BUSY) return this.finish(job, "failed", last?.state === "failed" && last.code || "other", last?.state === "failed" ? last.message : undefined);
+      if (code !== EXIT_BUSY) return this.finish(job, "failed", last?.state === "failed" && last.code || "other");
       if (tries >= (this.options.busyTries ?? 60)) return this.finish(job, "failed", "other", "Another program is still working on this video.");
       await new Promise<void>(resolve => {
         const timer = setTimeout(resolve, this.options.busyMs ?? 10_000);
@@ -365,35 +391,30 @@ export class Studio {
     const since = Date.now();
     const child = spawn(choice.command[0], [...choice.command.slice(1), "--request", request],
       // Its output is dropped: it may repeat the description. A group of its own, so nothing it started outlives a stop.
-      { cwd: this.at(job.id), env: childEnvironment(), stdio: "ignore", detached: true });
+      { cwd: this.at(job.id), env: childEnvironment(job.id), stdio: "ignore", detached: true });
     const exit = new Promise<number>(resolve => { child.once("error", () => resolve(-1)); child.once("exit", code => resolve(code ?? -1)); });
     if (this.running) this.running.child = child;
-    let reading = false;
+    let reading = false, absent = 0;
     const poll = setInterval(() => {
       if (reading) return;
       reading = true;
       void this.readState(config, job, since).then(async state => {
+        // The owner took the configuration away: that ends what runs, too. An editor may replace the file for a moment.
+        const now = await readStudioConfig(this.root);
+        absent = now.config || now.reason ? 0 : absent + 1;
+        if (absent >= 3) await this.cancel(job);
         if (state && child.exitCode === null && child.signalCode === null && !this.closed) await this.observe(job, state);
       }).catch(() => {}).finally(() => { reading = false; });
     }, this.options.pollMs ?? 1_000);
     try {
-      if (child.pid) {
-        const started = await processStartTime(child.pid).catch(() => undefined);
-        if (started && child.exitCode === null) job.process = { pid: child.pid, started };
-        await this.save(job).catch(() => {});
-        // Cancelled, or the Hook closed, before the program could be told. From here `cancel` tells it itself.
-        if (this.running) this.running.started = true;
-        if (this.stopping(job) || this.closed) this.stop(child);
-      }
       const code = await exit;
-      // Asked to stop, it may have left something it started behind.
-      if (child.pid && (this.stopping(job) || this.closed)) signal(-child.pid, "SIGKILL");
+      // However it ended, nothing it started stays behind.
+      if (child.pid) signal(-child.pid, "SIGKILL");
       return code;
     } finally {
       clearInterval(poll);
       if (this.running?.kill) clearTimeout(this.running.kill);
-      if (this.running) { this.running.child = this.running.kill = this.running.started = undefined; }
-      delete job.process;
+      if (this.running) { this.running.child = this.running.kill = undefined; }
     }
   }
 
@@ -430,7 +451,8 @@ export class Studio {
       const relative = path.relative(base, file);
       if (!path.basename(relative).includes(job.id) || !fileContentType(relative).startsWith("video/")) return undefined;
       const range = await readFileRange(base, relative, 0, 0);
-      return range.total > 0 ? relative : undefined;
+      // A second name of another file is not a video this program made.
+      return range.total > 0 && (await lstat(path.join(base, relative))).nlink === 1 ? relative : undefined;
     } catch { return undefined; }
   }
 
@@ -442,8 +464,7 @@ export class Studio {
       job.state = "stopping"; job.updatedAt = new Date().toISOString();
       if (this.running?.id === job.id) {
         this.running.wake?.();
-        // Until it has started, `once` stops it itself.
-        if (this.running.child && this.running.started) this.stop(this.running.child);
+        if (this.running.child) this.stop(this.running.child);
       }
     }
     await this.save(job);
@@ -478,7 +499,7 @@ export class Studio {
 
   private deleteWith(choice: StudioChoice, id: string): Promise<number> {
     return new Promise(resolve => {
-      const child = spawn(choice.command[0], [...choice.command.slice(1), "--delete", id], { cwd: this.root, env: childEnvironment(), stdio: "ignore", detached: true });
+      const child = spawn(choice.command[0], [...choice.command.slice(1), "--delete", id], { cwd: this.root, env: childEnvironment(id), stdio: "ignore", detached: true });
       const timer = setTimeout(() => { if (child.pid) signal(-child.pid, "SIGKILL"); }, this.options.deleteMs ?? 15_000);
       const end = (code: number | null) => { clearTimeout(timer); resolve(code ?? -1); };
       child.once("error", () => end(-1)); child.once("exit", end);
@@ -488,11 +509,8 @@ export class Studio {
   /** The Hook ends: its program is asked to stop, and the next Hook continues the job. */
   close(): void {
     this.closed = true;
+    clearTimeout(this.again);
     this.running?.wake?.();
     if (this.running?.child) this.stop(this.running.child);
   }
-}
-
-function signal(pid: number, name: NodeJS.Signals): void {
-  try { process.kill(pid, name); } catch { /* it ended by itself */ }
 }

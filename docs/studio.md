@@ -39,7 +39,8 @@ result out of Photos, backups and previews.
 
 The file, `jobs` and `output` must be plain, belong to you and be writable by
 you alone (`chmod 700` a folder). Otherwise the studio stays off and
-`phren studio` says why. Nothing here is synced. Windows is not supported.
+`phren studio` says why; videos that wait are kept until it is valid again.
+Removing the file also stops the one being made. Nothing here is synced. Windows is not supported.
 
 ## What the program does
 
@@ -49,16 +50,21 @@ you alone (`chmod 700` a folder). Otherwise the studio stays off and
 - It keeps `<jobs>/<job>/state.json` up to date, written atomically: `state`
   (`starting`, `waiting`, `making`, `joining`, `done`, `failed`, `cancelled`), and
   where known `piece`, `pieces`, `fraction` (0 to 1 within the piece),
-  `actualSeconds`, `waitingFor` (`memory`, `renderer`, `graphics`), and `code`
-  (`memory`, `disk`, `renderer`, `image`, `model`, `other`) with a `message` for a
-  failure. A message that repeats the description or names a path is replaced.
+  `actualSeconds`, `waitingFor` (`memory`, `renderer`, `graphics`), and a `code` for a
+  failure (`memory`, `disk`, `renderer`, `image`, `model`, `other`). The phone gets
+  a fixed sentence for the code; the program's own words are never passed on,
+  because they may repeat the description.
   The phone is told that a program is silent after three minutes without a change.
 - When done, `output` in that file names the finished video: a plain file below
   the `output` folder, with the job's id in its name, reached without links.
-- SIGTERM stops it, within 20 seconds. Then the Hook ends whatever is left of its
-  process group.
+- SIGTERM stops it, within 20 seconds. However it ends, the Hook then
+  ends whatever is left of its process group, so it should start nothing that has
+  to outlive it.
+- Only one of it may work on a job: it locks the job, and a second one exits
+  with 75.
 - Started again with the same job, it continues where it was, also after
   `cancelled`: a Hook that restarts stops the program and starts it again.
+  If the job is already done, it exits 0.
 - `command --delete ID` removes everything it kept for a job.
 - Exit codes: 0 done, 75 this job is busy (the Hook tries again), 130 stopped,
   anything else failed.

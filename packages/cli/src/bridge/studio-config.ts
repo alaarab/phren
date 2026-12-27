@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { bridgeRoot } from "./protocol.js";
@@ -50,8 +50,8 @@ export type StudioChoice = StudioConfig["choices"][number];
 export const studioConfigFile = (root = bridgeRoot()) => path.join(root, "studio.json");
 
 /** Someone else could swap it, or it is not what it claims to be. */
-function guarded(file: string, kind: "file" | "folder"): string | undefined {
-  const info = lstatSync(file, { throwIfNoEntry: false });
+async function guarded(file: string, kind: "file" | "folder"): Promise<string | undefined> {
+  const info = await lstat(file).catch(() => undefined);
   if (!info) return `The ${kind} ${file} does not exist.`;
   if (kind === "file" ? !info.isFile() : !info.isDirectory()) return `${file} is not a plain ${kind}.`;
   if (info.uid !== process.getuid?.() || info.mode & 0o022) return `${file} must belong to you and be writable by you alone.`;
@@ -59,20 +59,22 @@ function guarded(file: string, kind: "file" | "folder"): string | undefined {
 }
 
 /** The configuration, or why there is none: `reason` is absent when nobody set one up. */
-export function readStudioConfig(root = bridgeRoot()): { config?: StudioConfig; reason?: string } {
+export async function readStudioConfig(root = bridgeRoot()): Promise<{ config?: StudioConfig; reason?: string }> {
   const file = studioConfigFile(root);
-  if (!lstatSync(file, { throwIfNoEntry: false })) return {};
+  try { await lstat(file); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? {} : { reason: `${file} could not be read.` };
+  }
   // Stopping a job relies on SIGTERM and process groups.
   if (process.platform === "win32") return { reason: "The studio does not run on Windows." };
-  const problem = guarded(file, "file");
+  const problem = await guarded(file, "file");
   if (problem) return { reason: problem };
   let raw: unknown;
-  try { raw = JSON.parse(readFileSync(file, "utf8")); } catch { return { reason: `${file} is not valid JSON.` }; }
+  try { raw = JSON.parse(await readFile(file, "utf8")); } catch { return { reason: `${file} is not valid JSON.` }; }
   const parsed = configSchema.safeParse(raw);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return { reason: `${file}: ${issue.path.join(".") || "content"}: ${issue.message}` };
   }
-  const folder = guarded(parsed.data.jobs, "folder") ?? guarded(parsed.data.output, "folder");
+  const folder = await guarded(parsed.data.jobs, "folder") ?? await guarded(parsed.data.output, "folder");
   return folder ? { reason: folder } : { config: parsed.data };
 }

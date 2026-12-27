@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { chmod, link, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
@@ -9,8 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILTIN_MODULES } from "../modules/registry.js";
 import { bodyDigest, OWNER_PROOF_HEADER } from "./owner-proof.js";
 import { createRouteHandler } from "./server-routes.js";
-import { Studio, studioReason, type StudioOptions } from "./studio.js";
+import { Studio, type StudioOptions } from "./studio.js";
 import { readStudioConfig, STUDIO_ROUTES } from "./studio-config.js";
+import { studioProcesses } from "./studio-leftovers.js";
 import { processStartTime } from "./worker-identity.js";
 
 /** A stand-in for the program behind a choice. It follows docs/studio.md and notes how it was called. */
@@ -34,18 +36,20 @@ if (mode === "busy" && !fs.existsSync(path.join(here, "free"))) process.exit(75)
 const folder = path.join(here, "jobs", job), file = path.join(here, "output", "set", "long_" + job + ".mp4");
 fs.mkdirSync(folder, { recursive: true }); fs.mkdirSync(path.dirname(file), { recursive: true });
 const state = row => { fs.writeFileSync(path.join(folder, "s.tmp"), JSON.stringify(row)); fs.renameSync(path.join(folder, "s.tmp"), path.join(folder, "state.json")); };
-if (mode === "fail") { state({ state: "failed", code: "memory", message: request.message }); process.exit(1); }
+if (mode === "fail") { state({ state: "failed", code: "memory", message: request.prompt }); process.exit(1); }
+if (mode === "silently" && fs.existsSync(file)) process.exit(0);
 process.on("SIGTERM", () => { note({ stopped: true }); if (mode === "stubborn") return; state({ state: "cancelled" }); process.exit(130); });
 if (mode === "waits") state({ state: "waiting", waitingFor: "graphics", piece: 1, pieces: 2 });
 else state({ state: "making", piece: 1, pieces: 2, fraction: 0.5, actualSeconds: request.seconds });
 if (mode === "helped") note({ helper: require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).pid });
+if (mode === "crash") { note({ helper: require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).pid }); process.exit(1); }
 if (["slow", "stubborn", "waits", "helped"].includes(mode) && !fs.existsSync(path.join(here, "free"))) setInterval(() => {}, 1000);
 else {
   const output = mode === "elsewhere" ? path.join(here, "secret-" + job + ".mp4") : mode === "unnamed" ? path.join(path.dirname(file), "other.mp4") : file;
-  if (mode === "linked") fs.symlinkSync(path.join(here, "secret.mp4"), file); else fs.writeFileSync(output, "video of " + job);
+  if (mode === "linked") fs.symlinkSync(path.join(here, "secret.mp4"), file); else if (mode === "second") fs.linkSync(path.join(here, "secret.mp4"), file); else fs.writeFileSync(output, "video of " + job);
   state({ state: "done", output }); process.exit(0);
 }`;
-const MODES = ["helped", "quick", "slow", "stubborn", "waits", "fail", "refuse", "busy", "elsewhere", "unnamed", "linked"];
+const MODES = ["crash", "silently", "second", "helped", "quick", "slow", "stubborn", "waits", "fail", "refuse", "busy", "elsewhere", "unnamed", "linked"];
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]).toString("base64");
 const MARKER = "Heliotrope lanterns above Marrowgate";
 
@@ -55,7 +59,7 @@ describe.runIf(process.platform !== "win32")("studio", () => {
   const config = (extra: object = {}) => ({
     version: 1, jobs: path.join(engine, "jobs"), output: path.join(engine, "output"),
     choices: [{ id: "video", name: "Video", private: true, image: "optional", command: [process.execPath, path.join(engine, "engine.cjs")],
-      fixed: { size: "832x480", message: "Not enough memory for this length." }, seconds: { min: 2, max: 300, default: 5, perPart: 2 },
+      fixed: { size: "832x480" }, seconds: { min: 2, max: 300, default: 5, perPart: 2 },
       options: [{ id: "mode", name: "Mode", default: "quick", values: MODES.map(mode => ({ id: mode, name: mode, request: { mode } })) }] }],
     ...extra,
   });
@@ -98,8 +102,7 @@ describe.runIf(process.platform !== "win32")("studio", () => {
     const done = await until(job, "done");
     expect(done).toMatchObject({ seconds: 5, hasImage: true, private: true, file: { contentType: "video/mp4" } });
     const [{ request, mode }] = calls();
-    expect(request).toEqual({ job, prompt: MARKER, then: ["and then the rain"], seconds: 5, seed: 42, size: "832x480", mode: "quick",
-      message: expect.any(String), image: path.join(root, "studio", "jobs", job, "image.png") });
+    expect(request).toEqual({ job, prompt: MARKER, then: ["and then the rain"], seconds: 5, seed: 42, size: "832x480", mode: "quick", image: path.join(root, "studio", "jobs", job, "image.png") });
     expect(mode).toBe(0o600);
 
     const about = await studio.route("file", { job, length: 0 });
@@ -184,13 +187,12 @@ describe.runIf(process.platform !== "win32")("studio", () => {
     await until(next, "done");
   });
 
-  it("leaves nothing behind that a stopped program had started", async () => {
-    const job = await start("helped");
+  it.each(["helped", "crash"])("leaves nothing behind that a program had started (%s)", async mode => {
+    const job = await start(mode);
     await vi.waitFor(() => expect(calls().some(row => row.helper)).toBe(true), { timeout: 5_000 });
     const helper = calls().find(row => row.helper).helper;
-    await until(job, "making");
-    await studio.route("cancel", { job });
-    await until(job, "cancelled");
+    if (mode === "helped") { await until(job, "making"); await studio.route("cancel", { job }); }
+    await until(job, mode === "helped" ? "cancelled" : "failed");
     await vi.waitFor(async () => expect(await processStartTime(helper)).toBeUndefined());
   });
 
@@ -207,11 +209,9 @@ describe.runIf(process.platform !== "win32")("studio", () => {
   });
 
   it("says why a video failed, without the description or a path", async () => {
-    expect(await until(await start("fail"), "failed")).toMatchObject({ code: "memory", reason: "Not enough memory for this length." });
+    expect(await until(await start("fail"), "failed")).toMatchObject({ code: "memory", reason: "There was not enough free memory." });
     expect(await until(await start("refuse"), "failed")).toMatchObject({ code: "other", reason: "It could not be made." });
-    expect(studioReason(`Cannot draw "heliotrope LANTERNS, above"`, "model", [MARKER])).toBe("The model could not be loaded.");
-    expect(studioReason("Could not open /srv/models/a.bin", "disk", [MARKER])).toBe("The disk is full.");
-    expect(studioReason("x".repeat(301), "other", [MARKER])).toBe("It could not be made.");
+    expect(JSON.stringify(await studio.route("jobs", {}))).not.toContain("Heliotrope");
     expect(await until(await start("waits"), "waiting")).toMatchObject({ waitingFor: "graphics" });
   });
 
@@ -225,6 +225,20 @@ describe.runIf(process.platform !== "win32")("studio", () => {
     await vi.waitFor(() => expect(calls().filter(row => row.request?.job === busy).length).toBeGreaterThan(1), { timeout: 5_000 });
     await writeFile(path.join(engine, "free"), "");
     expect(await until(busy, "done")).not.toHaveProperty("silent");
+  });
+
+  it("stops what runs when the configuration is taken away, and can always be told to", async () => {
+    const job = await start("slow");
+    await until(job, "making");
+    await chmod(path.join(root, "studio.json"), 0o666);
+    await expect(studio.route("jobs", {})).rejects.toMatchObject({ details: { code: "studio-off" } });
+    expect((await studio.route("cancel", { job })).job).toMatchObject({ state: "stopping" });
+    await vi.waitFor(async () => expect(await studioProcesses(job)).toEqual([]));
+    await chmod(path.join(root, "studio.json"), 0o600);
+    const other = await start("slow");
+    await until(other, "making");
+    await rm(path.join(root, "studio.json"));
+    await vi.waitFor(async () => expect(await studioProcesses(other)).toEqual([]), { timeout: 5_000 });
   });
 
   it("keeps a video it could not delete", async () => {
@@ -243,7 +257,7 @@ describe.runIf(process.platform !== "win32")("studio", () => {
   });
 
   describe("stays inside its folders", () => {
-    it.each(["elsewhere", "unnamed", "linked"])("does not accept a finished file that is %s", async mode => {
+    it.each(["elsewhere", "unnamed", "linked", "second"])("does not accept a finished file that is %s", async mode => {
       const row = await until(await start(mode), "failed");
       expect(row).not.toHaveProperty("file");
       await expect(studio.route("file", { job: row.id, length: 100 })).rejects.toMatchObject({ details: { code: "studio-not-done" } });
@@ -273,22 +287,24 @@ describe.runIf(process.platform !== "win32")("studio", () => {
 
     it("is off with a configuration others could change or that says something unclear", async () => {
       const file = path.join(root, "studio.json");
+      await studio.check();
       expect(studio.available()).toBe(1);
       await chmod(file, 0o620);
+      await studio.check();
       expect(studio.available()).toBeUndefined();
       await expect(studio.route("choices", {})).rejects.toMatchObject({ status: 404, details: { code: "studio-off" } });
       await chmod(file, 0o600); await chmod(path.join(engine, "output"), 0o770);
-      expect(readStudioConfig(root).reason).toContain("writable by you alone");
+      expect((await readStudioConfig(root)).reason).toContain("writable by you alone");
       await chmod(path.join(engine, "output"), 0o700);
       await rename(file, `${file}.real`); await symlink(`${file}.real`, file);
-      expect(readStudioConfig(root).reason).toContain("not a plain file");
+      expect((await readStudioConfig(root)).reason).toContain("not a plain file");
       await rm(file);
-      expect(readStudioConfig(root)).toEqual({});
+      expect(await readStudioConfig(root)).toEqual({});
       const [choice] = config().choices;
       for (const wrong of [{ command: ["python3"] }, { fixed: { prompt: "x" } }, { extra: 1 }, { seconds: { min: 5, max: 2, default: 3 } },
         { options: [choice.options[0], { ...choice.options[0], id: "again" }] }]) {
         await configure(config({ choices: [{ ...choice, ...wrong }] }));
-        expect(readStudioConfig(root).config, JSON.stringify(wrong).slice(0, 60)).toBeUndefined();
+        expect((await readStudioConfig(root)).config, JSON.stringify(wrong).slice(0, 60)).toBeUndefined();
       }
     });
   });
@@ -313,25 +329,99 @@ describe.runIf(process.platform !== "win32")("studio", () => {
       const job = await start("stubborn");
       await until(job, "making");
       const { pid } = calls()[0];
-      await vi.waitFor(() => expect(JSON.parse(readFileSync(path.join(root, "studio", "jobs", job, "job.json"), "utf8")).process?.pid).toBe(pid));
       // The old Hook goes, and its program does not listen.
       studio.close();
       await writeFile(path.join(engine, "free"), "");
       studio = boot({ stopMs: 300 });
-      await studio.ready;
+      await until(job, "done");
       expect(await processStartTime(pid)).toBeUndefined();
+    });
+
+    // Started by hand in a group of its own, as a Hook that was killed at any moment after its start leaves it.
+    const orphan = async (job: string, mode: string) => {
+      const file = path.join(root, "studio", "jobs", job, "request.json");
+      await writeFile(file, JSON.stringify({ job, mode, prompt: MARKER, seconds: 5 }), { mode: 0o600 });
+      const before = calls().length;
+      const child = spawn(process.execPath, [path.join(engine, "engine.cjs"), "--request", file], { detached: true, stdio: "ignore", env: { PATH: process.env.PATH, PHREN_STUDIO_JOB: job } });
+      await vi.waitFor(() => expect(calls().length).toBeGreaterThan(before + (mode === "helped" ? 1 : 0)), { timeout: 5_000 });
+      return child.pid!;
+    };
+    /** A job as the Hook wrote it down just before it started the program. */
+    const interrupted = async (mode = "slow") => {
+      const job = await start(mode);
+      await until(job, "making");
+      studio.close();
+      await vi.waitFor(async () => expect(await studioProcesses(job)).toEqual([]), { timeout: 5_000 });
+      await writeFile(path.join(engine, "free"), "");
+      return job;
+    };
+
+    it("finds a program it has no record of, and ends it with its helper before the job runs again", async () => {
+      const job = await interrupted();
+      await rm(path.join(engine, "free"));
+      const pid = await orphan(job, "helped"), helper = calls().find(row => row.helper).helper;
+      expect((await studioProcesses(job)).find(row => row.leader)?.pid).toBe(pid);
+      await writeFile(path.join(engine, "free"), "");
+      const before = calls().length;
+      studio = boot({ stopMs: 1_000 });
+      await until(job, "done");
+      expect(calls().slice(before).findIndex(row => row.stopped)).toBeLessThan(calls().slice(before).findIndex(row => row.request));
+      for (const one of [pid, helper]) expect(await processStartTime(one)).toBeUndefined();
+    });
+
+    it("starts nothing while it cannot tell whether the old program is gone", async () => {
+      const job = await interrupted(), before = calls().length;
+      let readable = false;
+      studio = boot({ retryMs: 20, processes: async id => { if (!readable) throw new Error("ps timed out"); return studioProcesses(id); } });
+      const next = await start();
+      await new Promise(resolve => setTimeout(resolve, 200));
+      expect(calls()).toHaveLength(before);
+      expect((await view(next)).state).toBe("queued");
+      readable = true;
+      await until(next, "done");
+      expect((await view(job)).state).toBe("done");
+    });
+
+    it("keeps its jobs while a folder is missing, and continues when it is back", async () => {
+      const job = await interrupted(), output = path.join(engine, "output");
+      await rename(output, `${output}.away`);
+      studio = boot({ retryMs: 50 });
+      await studio.ready;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      await expect(studio.route("jobs", {})).rejects.toMatchObject({ details: { code: "studio-off" } });
+      expect(JSON.parse(readFileSync(path.join(root, "studio", "jobs", job, "job.json"), "utf8")).state).not.toBe("failed");
+      await rename(`${output}.away`, output);
       await until(job, "done");
     });
 
-    it("does not start a cancelled one again, or signal a stranger with its old process number", async () => {
+    it("accepts a video that was finished just before the Hook ended", async () => {
+      const job = await start("silently");
+      await until(job, "done");
+      studio.close();
+      const file = path.join(root, "studio", "jobs", job, "job.json"), { output: _output, finishedAt: _finishedAt, ...record } = JSON.parse(await readFile(file, "utf8"));
+      await writeFile(file, JSON.stringify({ ...record, state: "joining" }));
+      studio = boot();
+      expect((await until(job, "done")).file).toBeDefined();
+    });
+
+    it("clears a folder that never became a job", async () => {
+      const job = randomUUID(), folder = path.join(root, "studio", "jobs", job);
+      await mkdir(folder, { recursive: true });
+      await writeFile(path.join(folder, "image.png"), "x");
+      studio = boot();
+      await start("quick", {}, job);
+      await until(job, "done");
+    });
+
+    it("does not start a cancelled one again", async () => {
       const job = await start("slow");
       await until(job, "making");
       studio.close();
       await vi.waitFor(async () => expect(await processStartTime(calls()[0].pid)).toBeUndefined());
       const file = path.join(root, "studio", "jobs", job, "job.json");
-      await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), state: "stopping", process: { pid: process.pid, started: "Thu Jan 1 00:00:00 1970" } }));
+      await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf8")), state: "stopping" }));
       studio = boot();
-      expect((await view(job)).state).toBe("cancelled");
+      await until(job, "cancelled");
       expect(calls().filter(row => row.request)).toHaveLength(1);
     });
   });
