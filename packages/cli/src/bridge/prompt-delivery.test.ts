@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,6 +92,14 @@ describe("first prompt across Hook restarts", () => {
     await expect(send(settled)).resolves.toMatchObject({ replayed: true, delivered: true });
     await expect(send(settled, target)).resolves.toMatchObject({ replayed: true, delivered: true });
     expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses to type when the reservation cannot be saved", async () => {
+    const store = restart();
+    await mkdir(file);
+    await expect(send(store)).rejects.toMatchObject({ status: 503, details: { promptNotSent: true } });
+    expect(prompt).not.toHaveBeenCalled();
+    expect(store.status(deliveryId, target).state).toBe("unknown");
   });
 
   it("allows one retry after a definite refusal and one after a recorded failure", async () => {

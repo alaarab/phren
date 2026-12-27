@@ -26,7 +26,7 @@ export const targetSchema = z.object({
   session: sessionId,
 });
 export type Target = z.infer<typeof targetSchema>;
-// Only /v1/prompt accepts a transcript-less target. All transcript, image,
+// /v1/prompt and its status route accept a transcript-less target. All transcript, image,
 // approval and diff routes retain the session-bound schema above.
 export const startingTargetSchema = targetSchema.omit({ session: true }).extend({
   starting: z.literal(true), startingToken: z.string().regex(/^[a-f0-9]{64}$/),

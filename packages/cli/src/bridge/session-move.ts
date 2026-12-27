@@ -760,9 +760,11 @@ export class SessionMover {
       // Saved history is available even when the outgoing harness cannot answer or disappears.
       const portable = !!peer || from.source !== record.to.harness || record.continuation === "saved-history";
       const lines = await this.deps.transcript(from).catch(() => [] as string[]);
-      const whole = portable ? await (this.deps.conversation ?? wholeTranscript)(from).catch(() => undefined) : undefined;
-      const history = conversationEntries(whole?.lines ?? lines, from.source);
-      const entries = whole && !history.length ? conversationEntries(lines, from.source) : history;
+      // The tail can consist entirely of tool output or part of a single row.
+      const recent = conversationEntries(lines, from.source);
+      const whole = portable || !recent.length ? await (this.deps.conversation ?? wholeTranscript)(from).catch(() => undefined) : undefined;
+      const history = whole && conversationEntries(whole.lines, from.source);
+      const entries = history?.length ? history : recent;
       const limits = await this.deps.usage?.().catch(() => [] as AccountUsage[]);
       const exhausted = sourceOutOfUsage(lines, from.source) || capacityRoom(limits ?? [], this.now)
         .some(row => row.source === from.source && (from.source !== "claude" || (row.account ?? DEFAULT_ACCOUNT) === (record.from.account ?? DEFAULT_ACCOUNT)) && row.exhausted);
@@ -1402,12 +1404,14 @@ export class SessionMover {
           const deliveryId = `move-${record.id}-brief`;
           const sent = await this.deps.deliver(typedTo.data, prompt, deliveryId);
           if (copilot) {
-            if (sent.queued === true || sent.state === "queued") {
-              await this.deps.withdraw?.(typedTo.data, deliveryId, "The Copilot hand-off was not confirmed.");
-              throw new Error("The hand-off was queued but typing was not confirmed.");
-            }
             if (sent.state === "failed" || sent.unsubmitted === true) throw new Error(String(sent.error ?? "Copilot submission failed"));
-            if (sent.state === "typed" || sent.state === "uncertain" || sent.deliveryUncertain === true) {
+            if (sent.queued === true || sent.state === "queued") {
+              // The outbox can still hold an untyped brief. Without the outbox,
+              // "queued" means the terminal already received a paste.
+              const state = await this.deps.withdraw?.(typedTo.data, deliveryId, "The Copilot hand-off was not confirmed.");
+              if (state === "failed") throw new Error("The hand-off was queued but typing was not confirmed.");
+              if (state !== "delivered") await this.confirmCopilotBrief(paneTarget, prompt, typedTo.data.session);
+            } else if (sent.state === "typed" || sent.state === "uncertain" || sent.deliveryUncertain === true) {
               await this.confirmCopilotBrief(paneTarget, prompt, typedTo.data.session);
             } else if (sent.ok === false || sent.delivered !== true || sent.submitted === false) {
               throw new Error(String(sent.error ?? "Copilot submission was not confirmed"));

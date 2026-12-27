@@ -369,15 +369,15 @@ export async function closeFinishedWorker(input: unknown, queue?: HandOffQueue, 
   // A turn still working, one that stopped mid-task, waits on CI or a queue,
   // has background work running, or whose checkout could not be read, keeps its pane.
   if ((seen.state !== "done" && seen.state !== "idle") || !seen.completed || seen.background || seen.error || seen.interrupted || seen.unfinished || seen.waiting || seen.unchecked || turn !== data.turn) return { ok: true, closed: false };
-  // One final fresh binding before the terminal mutation.
-  const current = await validateTarget(data.target, false, true);
-  if (current.terminal_id !== pane.terminal_id || !canCheck(current)) throw new BridgeError(409, "The worker resumed before it could close.");
-  // The owner can type after the done observation without submitting a new
-  // prompt or changing the Stop record. Check the composer, then the turn in
-  // case the owner submitted a prompt during the screen read.
-  if (data.target.source === "claude" && !await claudeComposerEmpty(data.target))
-    return { ok: true, closed: false };
   const close = async () => {
+    // One final fresh binding before the terminal mutation.
+    const current = await validateTarget(data.target, false, true);
+    if (current.terminal_id !== pane.terminal_id || !canCheck(current)) throw new BridgeError(409, "The worker resumed before it could close.");
+    // The owner can type after the done observation without submitting a new
+    // prompt or changing the Stop record. Check the composer, then the turn in
+    // case the owner submitted a prompt during the screen read.
+    if (data.target.source === "claude" && !await claudeComposerEmpty(data.target))
+      return { ok: true, closed: false };
     const record = await paneTurn(data.target.server, current, data.target.source);
     if (data.target.source === "codex" && seen.stopSeq === undefined && record?.prompt) {
       if (!seen.endedAt || !await recoveredCompletion(data.target, current, record, seen)) return { ok: true, closed: false };

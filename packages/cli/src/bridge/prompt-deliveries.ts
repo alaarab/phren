@@ -299,6 +299,12 @@ export class PromptDeliveries {
   /** Settled writes, for tests and an orderly shutdown. */
   flush(): Promise<void> { return this.writing; }
 
+  /** A starting pane has no transcript to reconcile a lost reservation against. */
+  async requireReservation(): Promise<void> {
+    await this.flush();
+    if (this.unsaved) throw new BridgeError(503, "Could not save the first message's delivery ID. Nothing was sent.", { promptNotSent: true });
+  }
+
   /** Register a message about to be typed into `target`'s pane. Settles
    * "delivered" once a conversation in that pane submits the words, or
    * "pending" after `waitMs`; the record outlives the wait. A retry of a
@@ -378,7 +384,7 @@ export class PromptDeliveries {
     const record = this.byId(id);
     return record && this.sameDestination(record, target) && this.now() - record.at <= DELIVERY_RETENTION_MS ? record : undefined;
   }
-  /** The Hook answered `id` as typed and held by the agent. */
+  /** Before its first conversation exists, only the terminal can bind a message. */
   bindStarting(target: Target, terminal: unknown): void {
     if (typeof terminal !== "string") return;
     let changed = false;
@@ -1014,7 +1020,9 @@ export class PromptDeliveries {
   }
 
   /** A turn in `target`'s pane ended: the agent now takes held input or never will. */
-  stopped(target: Target): void {
+  stopped(target: Target, terminal?: unknown): void {
+    // After a Hook restart the first callback we see may be Stop.
+    this.bindStarting(target, terminal);
     const at = this.now();
     this.hookPanes.add(this.paneKey(target));
     let marked = false;

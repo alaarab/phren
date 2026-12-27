@@ -503,11 +503,37 @@ describe("moving a session to another agent", () => {
     deps.launch = async (...args) => ({ ...await launch(...args), briefLaunched: false });
     deps.conversation = async target => ({ lines: await deps.transcript(target), complete: true });
     deps.deliver = async () => ({ ok: true, queued: true, delivered: false });
-    deps.withdraw = vi.fn(async () => true);
+    deps.withdraw = vi.fn(async () => "failed");
     const record = await move(deps, { harness: "copilot" }, { mode: "new-chat", continuation: "saved-history" });
     expect(record).toMatchObject({ state: "failed", error: expect.stringContaining("queued") });
     expect(deps.withdraw).toHaveBeenCalledWith(record.target, `move-${record.id}-brief`, expect.any(String));
     expect(record.handedOffTo).toBeUndefined();
+  });
+
+  it("confirms a direct Copilot paste reported as queued without an outbox", async () => {
+    const { deps } = world();
+    deps.inventory = async () => undefined;
+    const launch = deps.launch, transcript = deps.transcript;
+    deps.launch = async (...args) => ({ ...await launch(...args), briefLaunched: false });
+    deps.identity = async (_server, pane) => pane.agent === "copilot" ? NEXT : SESSION;
+    let pasted = "";
+    deps.deliver = vi.fn(async (_target: Target, text: string) => { pasted = text; return { ok: true, queued: true, state: "queued" }; });
+    deps.transcript = async target => target.source === "copilot"
+      ? [JSON.stringify({ type: "user.message", data: { content: pasted } })] : transcript(target);
+    deps.conversation = async target => ({ lines: await transcript(target), complete: true });
+    const record = await move(deps, { harness: "copilot" }, { mode: "new-chat", continuation: "saved-history" });
+    expect(record).toMatchObject({ state: "moved", target: { session: NEXT } });
+    expect(deps.deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads beyond a tool-only tail for a same-harness move", async () => {
+    const { deps } = world({ reply: writes });
+    const transcript = deps.transcript;
+    deps.transcript = async () => [JSON.stringify({ type: "tool_result" })];
+    deps.conversation = async target => ({ lines: await transcript(target), complete: true });
+    const record = await move(deps, { harness: "claude", model: "opus" }, { mode: "new-chat" });
+    expect(record.state).toBe("moved");
+    expect(await readFile(record.handoff!.path, "utf8")).toContain("Fix the parser and open a PR");
   });
 
   it("does not accept an uncertain Copilot delivery without a matching prompt", async () => {

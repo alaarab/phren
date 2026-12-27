@@ -291,6 +291,22 @@ describe("a message the agent never takes fails loudly", () => {
     expect(store.status("steer-0001", target).state).toBe("delivered");
   });
 
+  it("binds a first message on Stop alone after a restart and checks the transcript", async () => {
+    const first = deliveries();
+    const id = "start-on-stop";
+    await first.expect({ ...target, session: "" }, "Hello", 1, undefined, id, "term-1", false, "a".repeat(64));
+    await first.flush();
+    const restarted = new PromptDeliveries(file, () => clock, async row =>
+      row.session === target.session ? [{ offset: 0, at: clock, hook: true }] : [], async () => 100);
+    stores.push(restarted);
+    clock++;
+    restarted.stopped(target, "term-1");
+    await restarted.observe(target.server, [pane("idle")]);
+    clock += DELIVERY_GIVE_UP_MS;
+    await restarted.observe(target.server, [pane("idle")]);
+    expect(restarted.status(id, target)).toMatchObject({ state: "delivered", session: target.session });
+  });
+
   describe("in a Codex transcript", () => {
     /** A transcript of rows with these words, 100 bytes each, of which the last 512 KiB are read. */
     let rows: { offset: number; hook: boolean; at?: number }[], size: number;

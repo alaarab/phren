@@ -602,7 +602,12 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     if (id) {
       void agentHooks.deliveries.expect(destination, text, 0, refused.signal, id,
         typeof pane.terminal_id === "string" ? pane.terminal_id : undefined, false, promptScope(target, text));
-      await agentHooks.deliveries.flush();
+      try { await agentHooks.deliveries.requireReservation(); }
+      catch (error) {
+        refused.abort();
+        await agentHooks.deliveries.flush();
+        throw error;
+      }
     }
     let writing = false;
     const begin = async () => { await typing(); writing = true; };
