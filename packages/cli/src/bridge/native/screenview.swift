@@ -9,7 +9,8 @@
 //   screenview view <display>  the sign, then PULL <tier> <reset> / STOP on stdin
 //
 // stdout records of `view`: 4 bytes length, 1 byte tag, body. Tags: 0 nothing
-// new, 1 picture, 2 picture over the size limit, 3 the sign is visible.
+// new, 1 picture, 2 picture over the size limit, 3 the sign is visible, 4 the
+// first picture of a new encoder (its size may be the same as before).
 // Exit codes: 0 ended, 2 usage, 3 no Screen Recording grant, 4 failure,
 // 5 display gone, 9 no sign, 10 Stop was pressed, 11 locked.
 //
@@ -213,6 +214,8 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var wantsSync = true
     private var encoding = false
     private var encoder: VTCompressionSession?
+    /// No picture of this encoder has left yet.
+    private var encoderIsNew = false
     /// This encoder may hold pictures back; each one is asked for explicitly.
     private var encoderHolds = false
     private var lastMicros: UInt64 = 0
@@ -347,7 +350,10 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private func encode() {
         guard pulling, !encoding, !starting, let picture, let size, wantsSync || serial > sentSerial else { return }
         requireAllowed()
-        if encoder == nil { encoder = makeEncoder(size) }
+        if encoder == nil {
+            encoder = makeEncoder(size)
+            encoderIsNew = true
+        }
         guard let encoder else { fail("encoder") }
         encoding = true
         sentSerial = serial
@@ -385,7 +391,10 @@ final class ScreenStreamer: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
             let result = try pictureBody(sample, size: size, micros: micros)
             guard result.sync || !sync else { fail("no key picture") }
             wantsSync = false
-            reply(tag: 1, body: result.body)
+            let isNew = encoderIsNew
+            encoderIsNew = false
+            guard result.sync || !isNew else { fail("no key picture") }
+            reply(tag: isNew ? 4 : 1, body: result.body)
         } catch PictureError.tooLarge {
             wantsSync = true
             reply(tag: 2)

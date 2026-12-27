@@ -48,9 +48,9 @@ class FakeHelper extends EventEmitter {
   say(bytes: Buffer) { this.stdout.emit("data", bytes); }
   ready() { this.say(record(3)); }
   /** Answer the PULL that waits, as the real helper would. */
-  answer(options: { sync?: boolean; size?: number } = {}) {
+  answer(options: { sync?: boolean; size?: number; restarted?: boolean } = {}) {
     const [, tier, reset] = this.said.at(-1)!.split(" ");
-    this.say(record(1, picture(options.size ?? Number(tier), options.sync ?? reset === "1", ++this.micros)));
+    this.say(record(options.restarted ? 4 : 1, picture(options.size ?? Number(tier), options.sync ?? (options.restarted || reset === "1"), ++this.micros)));
   }
   exit(code: number | null, signal: NodeJS.Signals | null = null) { this.exitCode = code; this.signalCode = signal; this.emit("exit", code, signal); }
   get pulls() { return this.said.filter(line => line.startsWith("PULL")); }
@@ -197,7 +197,7 @@ describe("the whole screen, view only", () => {
     expect(helper.pulls).toEqual(["PULL 1 1", "PULL 1 1"]);
   });
 
-  it("starts the encoder anew for another tier and after a picture the phone could not decode", async () => {
+  it("asks for a key picture and announces a new epoch for another tier and after a picture the phone could not decode", async () => {
     const { phone, helper } = await watching();
     helper.answer();
     phone.say({ type: "set", tier: 3 });
@@ -208,6 +208,20 @@ describe("the whole screen, view only", () => {
     expect(helper.pulls.at(-1)).toBe("PULL 3 1");
     helper.answer();
     expect(phone.text.filter(row => row.type === "start")).toMatchObject([{ epoch: 1, tier: 1 }, { epoch: 2, tier: 3, width: 1920 }, { epoch: 3, tier: 3 }]);
+  });
+
+  it("announces a new epoch when the helper says it restarted by itself, also at the same size", async () => {
+    const { phone, helper } = await watching();
+    helper.answer({ restarted: true });
+    await pullAfterAck(phone, helper);
+    // A key picture alone is no restart.
+    helper.answer({ sync: true });
+    await pullAfterAck(phone, helper);
+    expect(helper.pulls.at(-1)).toBe("PULL 1 0");
+    helper.answer({ restarted: true });
+    const start = { type: "start", width: 960, height: 480, tier: 1 };
+    expect(phone.text.filter(row => row.type === "start")).toMatchObject([{ ...start, epoch: 1 }, { ...start, epoch: 2 }]);
+    expect(phone.pictures).toHaveLength(3);
   });
 
   it("goes down when pictures are too large, and gives up at the smallest", async () => {
@@ -225,6 +239,7 @@ describe("the whole screen, view only", () => {
     ["a second picture nobody asked for", (helper: FakeHelper) => { helper.answer(); helper.answer(); }],
     ["a picture larger than the tier", (helper: FakeHelper) => helper.answer({ size: 3 })],
     ["a picture that needs an earlier one as the first", (helper: FakeHelper) => helper.answer({ sync: false })],
+    ["a restart that begins without a key picture", (helper: FakeHelper) => helper.answer({ restarted: true, sync: false })],
     ["a record without a meaning", (helper: FakeHelper) => helper.say(record(9))],
   ])("ends on %s", async (_name, misbehave) => {
     const { phone, helper } = await watching();

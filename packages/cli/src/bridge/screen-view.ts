@@ -398,10 +398,10 @@ class ScreenView {
       this.entry.then(() => { this.ready = true; this.pull(); }, () => this.end("log-failed"));
       return;
     }
-    if (!this.pulling || tag > 2 || tag !== 1 && record.length !== 1) throw new Error("unexpected record");
+    if (!this.pulling || ![0, 1, 2, 4].includes(tag) || tag !== 1 && tag !== 4 && record.length !== 1) throw new Error("unexpected record");
     this.pulling = false;
     this.cancel("answer");
-    if (tag === 1) { this.picture(record.subarray(1)); return; }
+    if (tag === 1 || tag === 4) { this.picture(record.subarray(1), tag === 4); return; }
     if (tag === 2) {
       this.wantsSync = true;
       if (this.tier === 0 && ++this.oversize >= 3) { this.end("slow-link"); return; }
@@ -411,11 +411,13 @@ class ScreenView {
     this.pull();
   }
 
-  private picture(body: Buffer): void {
-    const picture = readPicture(body, SCREEN_TIERS[this.tier].size), resized = picture.width !== this.size?.width || picture.height !== this.size.height;
-    if ((this.wantsSync || resized) && !picture.sync || this.lastMicros !== undefined && picture.micros <= this.lastMicros) throw new Error("unexpected picture");
+  /** `restarted`: the helper began a new encoder by itself, as after a change of the monitor. */
+  private picture(body: Buffer, restarted: boolean): void {
+    const picture = readPicture(body, SCREEN_TIERS[this.tier].size);
+    const announce = this.wantsSync || restarted || picture.width !== this.size?.width || picture.height !== this.size.height;
+    if (announce && !picture.sync || this.lastMicros !== undefined && picture.micros <= this.lastMicros) throw new Error("unexpected picture");
     this.lastMicros = picture.micros;
-    if (this.wantsSync || resized) {
+    if (announce) {
       this.wantsSync = false;
       this.size = { width: picture.width, height: picture.height };
       this.send({ type: "start", version: 1, mode: "view", display: this.display, codec: "h264", epoch: ++this.epoch, ...this.size, tier: this.tier, maxTier: this.maxTier });
