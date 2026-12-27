@@ -465,7 +465,8 @@ export async function discoverProvider(provider: ProviderId, options: DiscoveryO
       return { provider, models: cached.models, status: "stale", fetchedAt, error: message, baseUrl };
     }
     runtimeStatuses.set(key, "offline");
-    const fallback = getBuiltinModels(provider);
+    // The built-in rows are OpenCode Go's: another endpoint that is off serves none of them.
+    const fallback = provider === "openai-compat" && !baseUrl?.startsWith("https://opencode.ai/") ? [] : getBuiltinModels(provider);
     registerDiscoveredModels(provider, fallback, "fallback");
     return { provider, models: fallback.map(model => ({ ...model, catalogSource: "fallback" as const })), status: "offline", error: message, baseUrl };
   }

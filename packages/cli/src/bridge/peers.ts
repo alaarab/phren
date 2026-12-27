@@ -38,11 +38,18 @@ export type HookPeer = Registry["computers"][number];
 const registryFile = (store: string) => path.join(store, "computers.yaml");
 const pointer = (root: string) => path.join(root, "computer-store");
 
-async function selectedStore(root: string) {
+export async function selectedStore(root: string) {
   return readFile(pointer(root), "utf8").catch(error => {
     if (error.code !== "ENOENT") throw error;
     return undefined;
   });
+}
+
+/** What the owner calls the computer that has this name, alias or address, this one included. */
+export async function registeredName(value: string, root = bridgeRoot()): Promise<string | undefined> {
+  const store = await selectedStore(root);
+  const data = store ? await registry(store).catch(() => undefined) : undefined;
+  return data?.computers.find(peer => matches(peer, value) || peer.address.toLowerCase() === value.toLowerCase())?.name;
 }
 
 async function registry(store: string): Promise<Registry> {

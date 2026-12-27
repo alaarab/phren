@@ -349,6 +349,12 @@ export const REGISTRY: Command[] = [
     run: async args => (await import("./bridge/housekeeping/command.js")).runHousekeeping(args),
   },
   {
+    name: "model-server", topic: "core", standalone: true,
+    usage: "phren model-server [status] | set <url> [--computer <name>] | key | off",
+    summary: "Use a model from your own server (llama-server, Ollama, LM Studio, vLLM) on every linked computer: one address on the private network, an optional key per computer",
+    run: async args => (await import("./bridge/model-server-command.js")).runModelServer(args),
+  },
+  {
     name: "mac-windows", topic: "core", standalone: true,
     usage: "phren mac-windows on|off|status",
     summary: "Turn phone control of this Mac's windows on or off (off by default) and show the Screen Recording and Accessibility grants it needs",

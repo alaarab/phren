@@ -124,7 +124,7 @@ export function phrenModelArgs(model: string): string[] {
   return match ? ["--provider", match[1], "--model", match[2]] : ["--model", model];
 }
 
-async function prepareConductor(kind: (typeof launchKinds)[number], effort: LaunchEffort, model?: string): Promise<string[]> {
+async function prepareConductor(kind: (typeof launchKinds)[number], effort: LaunchEffort, model?: string, ownServer?: string[]): Promise<string[]> {
   const brief = await conductorBrief();
   const briefFile = await ensureConductorBrief(brief);
   // A multi-line argument cannot be typed safely into every shell (Herdr
@@ -139,7 +139,7 @@ async function prepareConductor(kind: (typeof launchKinds)[number], effort: Laun
     if (await readFile(file, "utf8").catch(() => undefined) !== definition) await atomic(file, definition, 0o644);
     return [...(model ? ["--model", model] : []), "--agent", "conductor", "--variant", effort];
   }
-  if (kind === "phren") return [...PHREN_AGENT_ARGS, ...(model ? phrenModelArgs(model) : []), "--append-system-prompt-file", briefFile, ...effortArgs(kind, effort)];
+  if (kind === "phren") return [...PHREN_AGENT_ARGS, ...(ownServer ?? (model ? phrenModelArgs(model) : [])), "--append-system-prompt-file", briefFile, ...effortArgs(kind, effort)];
   throw new BridgeError(400, "The selected harness cannot run as a conductor.");
 }
 
@@ -488,6 +488,7 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   const wanted = options.canary ? "phren-canary" : role === "conductor" ? (isConductorName(baseName) ? baseName : herdrAgentName(`conductor-${baseName}`))
     : isConductorName(baseName) ? herdrAgentName(`worker-${baseName}`) : baseName;
   const model = typeof data.model === "string" && data.model.trim() ? plainText(200).parse(data.model.trim()) : undefined;
+  const ownServer = kind === "phren" ? await (await import("./model-server.js")).modelServerArgs(model) : undefined;
   const modelFlag: Partial<Record<(typeof launchKinds)[number], string>> = { codex: "--model", claude: "--model", opencode: "--model", copilot: "--model", phren: "--model" };
   let workspace = data.workspaceId === undefined ? undefined : id.parse(data.workspaceId);
   // Herdr 0.9.1 refuses a start timeout of 3000 ms or less (invalid_agent_timeout).
@@ -520,8 +521,8 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   // conductor's name; it gets its own workspace instead.
   const conductorHere = role === "agent" && workspace ? await conductorPane(server, before) : undefined;
   if (conductorHere && conductorHere.workspace_id === workspace) workspace = undefined;
-  const args = role === "conductor" ? [...await prepareConductor(kind, effort, model), ...(kind === "phren" ? phrenArgs : [])]
-    : [...(kind === "phren" ? [...PHREN_AGENT_ARGS, ...phrenArgs] : []), ...(model && kind === "phren" ? phrenModelArgs(model) : model && modelFlag[kind] ? [modelFlag[kind], model] : []), ...(data.effort === undefined ? [] : effortArgs(kind, effort)),
+  const args = role === "conductor" ? [...await prepareConductor(kind, effort, model, ownServer), ...(kind === "phren" ? phrenArgs : [])]
+    : [...(kind === "phren" ? [...PHREN_AGENT_ARGS, ...phrenArgs] : []), ...(model && kind === "phren" ? ownServer ?? phrenModelArgs(model) : model && modelFlag[kind] ? [modelFlag[kind], model] : []), ...(data.effort === undefined ? [] : effortArgs(kind, effort)),
       ...(permissionMode && kind === "claude" ? ["--permission-mode", CLAUDE_NAMES[permissionMode]] : []), ...(resumeClaude ? ["--resume", resumeClaude] : []), ...(permissionMode && kind === "codex" ? codexModeFlags(permissionMode) : []), ...(permissionMode && kind === "copilot" ? copilotModeFlags(permissionMode) : [])];
   if (data.idempotencyKey) assertKeyedLaunchArgs(kind, args);
   // A Codex worker runs on a Phren-owned app-server (codex-servers.ts): the
