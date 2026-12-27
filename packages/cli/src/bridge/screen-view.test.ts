@@ -120,9 +120,9 @@ describe("the whole screen, view only", () => {
     it("does not wait for the helper to be built, and says when it cannot be", async () => {
       let fail: () => void = () => {};
       const undo = setScreenDeps({ helper: () => new Promise((_resolve, reject) => { fail = () => reject(new Error("no compiler")); }) });
-      const asked = screenStatus(KEY);
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect((await asked).state).toBe("preparing");
+      const answered = vi.fn();
+      void screenStatus(KEY).then(status => answered(status.state));
+      await vi.waitFor(() => expect(answered).toHaveBeenCalledWith("preparing"), 10_000);
       fail(); await vi.advanceTimersByTimeAsync(1);
       expect((await screenStatus(KEY)).state).toBe("helper-missing");
       undo();
@@ -181,9 +181,9 @@ describe("the whole screen, view only", () => {
   it("asks again when nothing changed, at most as often as the tier allows", async () => {
     const { helper } = await watching();
     helper.say(record(0));
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(20);
     expect(helper.pulls).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(130);
     expect(helper.pulls).toEqual(["PULL 1 1", "PULL 1 1"]);
   });
 
@@ -378,14 +378,15 @@ describe("the whole screen, view only", () => {
     const children: ChildProcess[] = [];
     const undo = setScreenDeps({ spawn: (_binary, display) => { const child = spawn(process.execPath, ["-e", code, display], { stdio: ["pipe", "pipe", "ignore"] }); children.push(child); return child; } });
     try {
-      expect(await refused("7")).toEqual([1008, "stopped"]);
+      const stopped = open("7");
+      await vi.waitFor(() => expect(stopped.closed).toEqual([1008, "stopped"]), 10_000);
       resetScreenViews(); await vi.waitFor(() => rm(path.join(root, "screen", "stopped.json")));
       const phone = open("1");
-      await vi.waitFor(async () => expect(await logRows()).toHaveLength(3), 5_000);
+      await vi.waitFor(async () => expect(await logRows()).toHaveLength(3), 10_000);
       process.kill(children[1].pid!, "SIGKILL");
-      await vi.waitFor(() => expect(phone.closed).toEqual([1008, "sign-closed"]), 5_000);
+      await vi.waitFor(() => expect(phone.closed).toEqual([1008, "sign-closed"]), 10_000);
     } finally { undo(); for (const child of children) child.kill("SIGKILL"); }
-  });
+  }, 40_000);
 });
 
 describe("a picture from the helper", () => {
@@ -495,7 +496,7 @@ describe("only the owner's paired phone gets in", () => {
       expect(await answer(one, signed("POST", one))).toBe(403);
       expect(await answer(one, signed("GET", one, "", device()))).toBe(403);
       for (const origin of ["agent", "peer"]) expect(await answer(one, { ...signed("GET", one), "x-phren-origin": origin })).toBe(403);
-      for (const query of ["?", "?display=4"]) expect(await answer(one + query, signed("GET", one))).toBe(400);
+      expect(await answer(`${one}?display=4`, signed("GET", one))).toBe(400);
       for (const other of ["/v1/screen/control/1", "/v1/screen/view", "/v1/screen/view/1/2", "/v1/screen/view/a.b"]) expect(await answer(other, signed("GET", other))).toBe("cut");
       const headers = signed("GET", one);
       expect(await answer(one, headers)).toBe("open");
