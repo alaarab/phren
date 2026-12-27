@@ -54,7 +54,8 @@ you alone (`chmod 700` a folder). Otherwise the studio stays off and
   The phone is told that a program is silent after three minutes without a change.
 - When done, `output` in that file names the finished video: a plain file below
   the `output` folder, with the job's id in its name, reached without links.
-- SIGTERM stops it. After 20 seconds the Hook ends its whole process group.
+- SIGTERM stops it, within 20 seconds. Then the Hook ends whatever is left of its
+  process group.
 - Started again with the same job, it continues where it was, also after
   `cancelled`: a Hook that restarts stops the program and starts it again.
 - `command --delete ID` removes everything it kept for a job.

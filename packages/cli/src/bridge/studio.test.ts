@@ -38,13 +38,14 @@ if (mode === "fail") { state({ state: "failed", code: "memory", message: request
 process.on("SIGTERM", () => { note({ stopped: true }); if (mode === "stubborn") return; state({ state: "cancelled" }); process.exit(130); });
 if (mode === "waits") state({ state: "waiting", waitingFor: "graphics", piece: 1, pieces: 2 });
 else state({ state: "making", piece: 1, pieces: 2, fraction: 0.5, actualSeconds: request.seconds });
-if (["slow", "stubborn", "waits"].includes(mode) && !fs.existsSync(path.join(here, "free"))) setInterval(() => {}, 1000);
+if (mode === "helped") note({ helper: require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).pid });
+if (["slow", "stubborn", "waits", "helped"].includes(mode) && !fs.existsSync(path.join(here, "free"))) setInterval(() => {}, 1000);
 else {
   const output = mode === "elsewhere" ? path.join(here, "secret-" + job + ".mp4") : mode === "unnamed" ? path.join(path.dirname(file), "other.mp4") : file;
   if (mode === "linked") fs.symlinkSync(path.join(here, "secret.mp4"), file); else fs.writeFileSync(output, "video of " + job);
   state({ state: "done", output }); process.exit(0);
 }`;
-const MODES = ["quick", "slow", "stubborn", "waits", "fail", "refuse", "busy", "elsewhere", "unnamed", "linked"];
+const MODES = ["helped", "quick", "slow", "stubborn", "waits", "fail", "refuse", "busy", "elsewhere", "unnamed", "linked"];
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]).toString("base64");
 const MARKER = "Heliotrope lanterns above Marrowgate";
 
@@ -180,6 +181,28 @@ describe.runIf(process.platform !== "win32")("studio", () => {
     await until(job, "cancelled");
     const next = await start();
     await until(next, "done");
+  });
+
+  it("leaves nothing behind that a stopped program had started", async () => {
+    const job = await start("helped");
+    await vi.waitFor(() => expect(calls().some(row => row.helper)).toBe(true), { timeout: 5_000 });
+    const helper = calls().find(row => row.helper).helper;
+    await until(job, "making");
+    await studio.route("cancel", { job });
+    await until(job, "cancelled");
+    await vi.waitFor(async () => expect(await processStartTime(helper)).toBeUndefined());
+  });
+
+  it("does not start a waiting video while it is being deleted", async () => {
+    const first = await start("slow");
+    await until(first, "making");
+    const waiting = randomUUID(), started = start("quick", {}, waiting);
+    await vi.waitFor(() => studio.route("job", { job: waiting }), { interval: 1 });
+    await Promise.all([started.catch(() => {}), studio.route("delete", { job: waiting }), studio.route("cancel", { job: first })]);
+    await until(first, "cancelled");
+    await until(await start(), "done");
+    expect(calls().some(row => row.request?.job === waiting)).toBe(false);
+    expect(existsSync(path.join(root, "studio", "jobs", waiting))).toBe(false);
   });
 
   it("says why a video failed, without the description or a path", async () => {

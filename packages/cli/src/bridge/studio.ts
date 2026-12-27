@@ -4,7 +4,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, readdir, readFile, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { fileContentType, MAX_FILE_RANGE, readFileRange } from "./file-range.js";
+import { fileContentType, fileVersion, MAX_FILE_RANGE, readFileRange } from "./file-range.js";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, object } from "./protocol.js";
 import { readStudioConfig, type StudioChoice, type StudioRoute, type StudioConfig, type StudioValue } from "./studio-config.js";
 import { processStartTime } from "./worker-identity.js";
@@ -118,7 +118,7 @@ export class Studio {
   private saving = new Map<string, Promise<void>>();
   private writes = new Map<string, Promise<void>>();
   private deleting = new Set<string>();
-  private running?: { id: string; child?: ChildProcess; kill?: NodeJS.Timeout; wake?: () => void };
+  private running?: { id: string; child?: ChildProcess; started?: boolean; kill?: NodeJS.Timeout; wake?: () => void };
   private closed = false;
   private order = 0;
   readonly ready: Promise<void>;
@@ -174,9 +174,8 @@ export class Studio {
         const { job: id, offset, length, version } = fileSchema.parse(data), job = this.find(id);
         if (job.state !== "done" || !job.output) throw new BridgeError(409, "This video is not finished.", { code: "studio-not-done" });
         const { path: _path, ...range } = await readFileRange(config.output, job.output, offset, length, version);
-        // The bytes above are of this version, so its link count is theirs.
         const info = await lstat(path.join(await realpath(config.output), job.output)).catch(() => undefined);
-        if (!info || info.nlink !== 1) throw new BridgeError(409, "The file changed. Open it again.");
+        if (!info || info.nlink !== 1 || fileVersion(info) !== range.version) throw new BridgeError(409, "The file changed. Open it again.");
         return range;
       }
       case "delete": await this.remove(config, this.find(oneJob.parse(data).job)); return { ok: true };
@@ -372,7 +371,7 @@ export class Studio {
       if (reading) return;
       reading = true;
       void this.readState(config, job, since).then(async state => {
-        if (state && child.exitCode === null && !this.closed) await this.observe(job, state);
+        if (state && child.exitCode === null && child.signalCode === null && !this.closed) await this.observe(job, state);
       }).catch(() => {}).finally(() => { reading = false; });
     }, this.options.pollMs ?? 1_000);
     try {
@@ -380,14 +379,18 @@ export class Studio {
         const started = await processStartTime(child.pid).catch(() => undefined);
         if (started && child.exitCode === null) job.process = { pid: child.pid, started };
         await this.save(job).catch(() => {});
-        // Cancelled, or the Hook closed, before the program could be told.
+        // Cancelled, or the Hook closed, before the program could be told. From here `cancel` tells it itself.
+        if (this.running) this.running.started = true;
         if (this.stopping(job) || this.closed) this.stop(child);
       }
-      return await exit;
+      const code = await exit;
+      // Asked to stop, it may have left something it started behind.
+      if (child.pid && (this.stopping(job) || this.closed)) signal(-child.pid, "SIGKILL");
+      return code;
     } finally {
       clearInterval(poll);
       if (this.running?.kill) clearTimeout(this.running.kill);
-      if (this.running) { this.running.child = undefined; this.running.kill = undefined; }
+      if (this.running) { this.running.child = this.running.kill = this.running.started = undefined; }
       delete job.process;
     }
   }
@@ -437,8 +440,8 @@ export class Studio {
       job.state = "stopping"; job.updatedAt = new Date().toISOString();
       if (this.running?.id === job.id) {
         this.running.wake?.();
-        // Without a recorded process `once` is still starting it, and stops it itself.
-        if (this.running.child && job.process) this.stop(this.running.child);
+        // Until it has started, `once` stops it itself.
+        if (this.running.child && this.running.started) this.stop(this.running.child);
       }
     }
     await this.save(job);
@@ -453,9 +456,10 @@ export class Studio {
 
   private async remove(config: StudioConfig, job: Job): Promise<void> {
     if (!ended(job.state) && job.state !== "queued") throw new BridgeError(409, "Stop this video before you delete it.", { code: "studio-running" });
-    await this.saving.get(job.id);
+    // First of all, so that a waiting job cannot start while it is being deleted.
     this.deleting.add(job.id);
     try {
+      await this.saving.get(job.id);
       // A job that never started left nothing with the program.
       if (job.startedAt) {
         const choice = this.choice(config, job.choice);
