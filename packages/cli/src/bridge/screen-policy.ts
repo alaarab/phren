@@ -82,6 +82,18 @@ export async function endScreenPolicy(policy: ScreenPolicy): Promise<void> {
   await atomicInPrivateDir(offFile(), { ends: policy.id }, 0o600);
 }
 
+/**
+ * Ends viewing when one of these phones may view, before its key goes: pairing
+ * the same key again must not bring viewing back. It ends for every phone, since
+ * the note names the whole policy. Answers whether it was on for one of them.
+ */
+export async function endScreenPolicyFor(phones: Set<string>, place = policyPlace()): Promise<boolean> {
+  const policy = await activeScreenPolicy(place);
+  if (!policy?.phones.some(phone => phones.has(phone.key))) return false;
+  await endScreenPolicy(policy);
+  return true;
+}
+
 /** A short mark of a phone's key, to tell two phones apart. */
 export function phoneMark(key: string): string {
   return createHash("sha256").update(Buffer.from(key, "base64")).digest("hex").slice(0, 8);

@@ -26,6 +26,7 @@ import { carryCodexHookTrust } from "./codex-hook-trust.js";
 import type { GatewayScope } from "./scoped-gateway.js";
 import { type CodexServerEntry, serversInService } from "./codex-servers.js";
 import { pruneHookVersions } from "./install-versions.js";
+import { endScreenPolicy, policyPlace, type PolicyPlace, readScreenPolicy } from "./screen-policy.js";
 
 const exec = promisify(execFile);
 const label = "com.phren.hook";
@@ -540,12 +541,21 @@ async function removeService() {
   await systemctl("daemon-reload");
 }
 
-export async function uninstall() {
-  await withInstallLock(uninstallLocked);
+export async function uninstall(screenPlace = policyPlace()) {
+  await withInstallLock(() => uninstallLocked(screenPlace));
 }
 
-async function uninstallLocked() {
+/** Without a Hook nobody may view, nor after a later install until the owner switches it on again. */
+async function endScreenView(place: PolicyPlace): Promise<void> {
+  const policy = await readScreenPolicy(place);
+  if (!policy) return;
+  try { await endScreenPolicy(policy); } catch { console.error("Viewing this computer's screen could not be switched off."); }
+  console.log("The setting that lets phones view this computer's screen belongs to root and is still there. Run `phren screen off` to remove it.");
+}
+
+async function uninstallLocked(screenPlace: PolicyPlace) {
   await removeService();
+  await endScreenView(screenPlace);
   await applyAgentHooks(await planAgentHooks(path.join(bridgeRoot(), "current/bridge-hook.mjs"), true));
   await applyOpencodePlugin(true);
   await removeAskpass();

@@ -1,7 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pairedPhones } from "./owner-proof.js";
+import { activeScreenPolicy, newScreenPolicy, type PolicyPlace } from "./screen-policy.js";
 import { forgetPushRegistrations, gatewayConnections, parseProcessRows, phoneKeys, runUnpair } from "./unpair.js";
 
 const KEY_A = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g";
@@ -46,6 +48,38 @@ describe.skipIf(process.platform === "win32")("phren unpair", () => {
     expect(ended).toBe(1);
     expect(log.join("\n")).toContain("Ended 2 open Phren connections");
     expect(log.join("\n")).toContain("Removed 3 notification registrations");
+  });
+
+  describe("a phone that may view the screen", () => {
+    const quiet = { endConnections: async () => 0, forgetPush: async () => 0 };
+    const [iphone] = pairedPhones(FILE);
+    let place: PolicyPlace;
+    beforeEach(async () => {
+      vi.stubEnv("PHREN_BRIDGE_HOME", path.join(directory, "bridge"));
+      // This user stands in for root.
+      const top = path.join(directory, "library");
+      await mkdir(top, { mode: 0o755 });
+      place = { file: path.join(top, "screen.json"), owner: process.getuid!(), top, uid: process.getuid!() };
+      await writeFile(place.file, JSON.stringify(newScreenPolicy([{ key: iphone.key, name: "Sample phone" }], place)), { mode: 0o644 });
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("does not get viewing back when the same key is paired again", async () => {
+      expect(await runUnpair(["1"], { sshDirectory: directory, screenPlace: place, ...quiet })).toBe(0);
+      expect(log.join("\n")).toContain("phren screen on");
+      await writeFile(path.join(directory, "authorized_keys"), FILE, { mode: 0o600 });
+      expect(await activeScreenPolicy(place)).toBeUndefined();
+    });
+    it("keeps viewing when another phone goes", async () => {
+      expect(await runUnpair(["2"], { sshDirectory: directory, screenPlace: place, ...quiet })).toBe(0);
+      expect(await activeScreenPolicy(place)).toBeDefined();
+    });
+    it("is removed even when viewing could not be switched off, and says so", async () => {
+      await writeFile(path.join(directory, "bridge"), "in the way");
+      expect(await runUnpair(["1"], { sshDirectory: directory, screenPlace: place, ...quiet })).toBe(1);
+      expect(phoneKeys(await file()).map(key => key.device)).toEqual(["android"]);
+      expect(errors.join("\n")).toContain("phren screen off");
+    });
   });
 
   it("removes by fingerprint and with --all, and never touches a computer or personal key", async () => {
