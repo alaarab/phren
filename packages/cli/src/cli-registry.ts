@@ -360,6 +360,12 @@ export const REGISTRY: Command[] = [
     run: async args => (await import("./bridge/studio-command.js")).runStudio(args),
   },
   {
+    name: "screen", topic: "core", standalone: true,
+    usage: "phren screen on [--phone <mark>[=<name>]]... | off | status",
+    summary: "Let your paired phone view this Mac's whole screen, without mouse or keyboard (off by default). Switching it on asks for the password at the computer",
+    run: async args => (await import("./bridge/screen-command.js")).runScreen(args),
+  },
+  {
     name: "mac-windows", topic: "core", standalone: true,
     usage: "phren mac-windows on|off|status",
     summary: "Turn phone control of this Mac's windows on or off (off by default) and show the Screen Recording and Accessibility grants it needs",
