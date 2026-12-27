@@ -11,7 +11,7 @@ import { atomicInPrivateDir, bridgeRoot } from "./protocol.js";
  * Whether phones may view this computer's whole screen, and which. Switched on
  * with `phren screen on` at the computer, behind macOS's own password prompt,
  * and kept in a file that belongs to root: a program of the same user can
- * neither write it, replace it nor add a phone to it.
+ * neither write it, replace it nor add a phone to it without root.
  *
  * That protects the switch, not the computer. The Hook, its helpers and the
  * list of paired phones are still files of that user, so a hostile program
@@ -41,7 +41,12 @@ export function policyPlace(uid = process.getuid?.() ?? 0): PolicyPlace {
   return { file: path.join(FOLDER, `screen-${uid}.json`), owner: 0, top: "/", uid };
 }
 
-/** The policy, or undefined when there is none or this user could have written it. */
+/**
+ * The policy, or undefined when there is none or its owner or modes would have
+ * let this user write it. Access control lists do not show in modes and are not
+ * read: `installCommand` takes them off the folder and the file, and only root
+ * could add one again. One on a folder further up would go unnoticed.
+ */
 export async function readScreenPolicy(place = policyPlace()): Promise<ScreenPolicy | undefined> {
   try {
     const writable = (info: { uid: number; mode: number }) => info.uid !== place.owner || (info.mode & 0o022) !== 0;

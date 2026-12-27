@@ -13,7 +13,7 @@ import type { ViewerClient } from "./browser-owner.js";
 import { OWNER_PROOF_HEADER, OwnerProof } from "./owner-proof.js";
 import type { Json } from "./protocol.js";
 import { newScreenPolicy, policyPlace, type ScreenPolicy } from "./screen-policy.js";
-import { announceScreenPolicy, closeScreenViews, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
+import { ANNOUNCE_RETRY_MS, announceScreenPolicy, closeScreenViews, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
   SCREEN_FIRST_PICTURE_MS, SCREEN_STOP_MS, SCREEN_TIERS, screenStatus, setScreenDeps, viewScreen, type ScreenProbe } from "./screen-view.js";
 import { capabilitiesForModules, createRouteHandler } from "./server-routes.js";
 import { serve } from "./server.js";
@@ -426,6 +426,16 @@ describe("the whole screen, view only", () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith("Sample phone");
     policy = newScreenPolicy([{ key: KEY, name: "Sample phone" }]);
     await announceScreenPolicy(notify);
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it("tells again later when the notice did not go out", async () => {
+    const notify = vi.fn(async () => false);
+    await announceScreenPolicy(notify); await announceScreenPolicy(notify);
+    expect(notify).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(ANNOUNCE_RETRY_MS);
+    notify.mockResolvedValue(true);
+    await announceScreenPolicy(notify); await vi.advanceTimersByTimeAsync(ANNOUNCE_RETRY_MS); await announceScreenPolicy(notify);
     expect(notify).toHaveBeenCalledTimes(2);
   });
 

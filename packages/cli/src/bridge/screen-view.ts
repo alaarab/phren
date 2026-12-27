@@ -94,7 +94,7 @@ const defaultDeps: ScreenDeps = {
   paired: async () => new Set((await readPairedPhones()).map(phone => phone.key)),
   helper: () => verifiedHelper("screenview"),
   probe: probeHelper,
-  // The name travels in the environment, not in the arguments every user of the computer can list.
+  // Every user of the computer can list a program's arguments; its environment only programs of this user and root can read.
   spawn: (binary, display, phoneName) => spawnChild(binary, ["view", display], { stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, PHREN_SCREEN_PHONE: phoneName } }),
   now: () => Date.now(),
 };
@@ -238,7 +238,7 @@ export function closeScreenViews(): void { shuttingDown = true; for (const view 
 /** Test seam: forget the viewer, the block and what was found out. */
 export function resetScreenViews(): void {
   for (const view of views) view.end("shutdown");
-  views.clear(); current = undefined; shuttingDown = false; stoppedUntil = 0; helperFailedAt = 0; probed = undefined;
+  views.clear(); current = undefined; shuttingDown = false; stoppedUntil = 0; helperFailedAt = 0; probed = undefined; announceAfter = 0;
 }
 
 process.once("exit", () => { current?.kill(); });
@@ -478,14 +478,20 @@ export async function viewScreen(client: ViewerClient, display: string, key: str
   try { await view.run(); await view.gone; } finally { views.delete(view); }
 }
 
-/** Tells the owner's phones each time viewing was switched on at the computer, once. */
-export async function announceScreenPolicy(notify: (phones: string) => Promise<unknown>): Promise<void> {
+export const ANNOUNCE_RETRY_MS = 300_000;
+let announceAfter = 0;
+/** Tells the owner's phones each time viewing was switched on at the computer, once it could be sent. */
+export async function announceScreenPolicy(notify: (phones: string) => Promise<boolean>): Promise<void> {
   if (!deps.supported()) return;
   const policy = await deps.policy();
   if (!policy) return;
   const file = path.join(folder(), "announced.json");
   const last = await readFile(file, "utf8").then(text => (JSON.parse(text) as { id?: unknown }).id).catch(() => undefined);
-  if (last === policy.id) return;
-  await atomicInPrivateDir(file, { id: policy.id }, 0o600);
-  await notify(policy.phones.map(phone => phone.name).join(", "));
+  if (last === policy.id || deps.now() < announceAfter) return;
+  // One attempt at a time, and the next one not at once.
+  announceAfter = deps.now() + ANNOUNCE_RETRY_MS;
+  if (await notify(policy.phones.map(phone => phone.name).join(", "))) {
+    await atomicInPrivateDir(file, { id: policy.id }, 0o600);
+    announceAfter = 0;
+  }
 }

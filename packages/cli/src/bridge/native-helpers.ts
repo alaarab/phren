@@ -71,6 +71,10 @@ async function buildHelper(name: NativeHelper): Promise<string> {
   const sidecar = temporary + ".sha256";
   try {
     await writeFile(source, code, { mode: 0o600, flag: "wx" });
+    // Without the tools /usr/bin/swiftc opens Apple's install window. A request from a phone must not; this only looks.
+    await exec("/usr/bin/xcode-select", ["-p"], { timeout: 10_000 }).catch(() => {
+      throw new BridgeError(409, `Couldn't build the ${HELPER_LABEL[name]} (needs Xcode's command line tools).`);
+    });
     await exec("/usr/bin/swiftc", ["-O", "-o", temporary, source], { timeout: 180_000 }).catch(() => {
       throw new BridgeError(409, `Couldn't build the ${HELPER_LABEL[name]} (needs Xcode's swiftc).`);
     });

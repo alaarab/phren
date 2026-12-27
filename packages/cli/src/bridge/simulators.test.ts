@@ -136,6 +136,16 @@ describe.skipIf(process.platform === "win32")("simulator input hardening", () =>
     expect(results[1]).toMatchObject({ status: "fulfilled", value: { ok: true } });
     expect(peak).toBe(1); expect(calls.filter(c => c.file === "/usr/bin/swiftc")).toHaveLength(1);
   });
+  it("does not call the compiler without the command line tools, which would open Apple's install window", async () => {
+    mocks.execute.mockImplementation(async (file: string, args: string[]) => {
+      calls.push({ file, args });
+      if (file === "/usr/bin/xcode-select") throw new Error("no developer tools");
+      return { stdout: "", stderr: "" };
+    });
+    await expect(verifiedHelper("screenview")).rejects.toMatchObject({ status: 409 });
+    expect(calls).toEqual([{ file: "/usr/bin/xcode-select", args: ["-p"] }]);
+    expect(await readdir(path.join(root, "native"))).toEqual([]);
+  });
   it("cleans failed builds without installing partial binaries", async () => {
     mocks.execute.mockImplementation(async (file: string, args: string[]) => {
       if (file === "/usr/bin/swiftc") { await writeFile(args[2], "partial"); throw new Error("failed"); }
