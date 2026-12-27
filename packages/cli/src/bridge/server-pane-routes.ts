@@ -548,9 +548,10 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   // a retry, even after a Hook restart, answers with where the message is
   // now. Only a failed one is typed again, under the same id.
   const known = deliveryReply(ctx.agentHooks, id, object(data.target), String(data.text ?? ""));
-  if (known && known.state !== "failed") return { ...known, replayed: true };
-  return PromptOnce.forStore(ctx.agentHooks.deliveries).run(id, scope, async typing => object(await paneRouteOnce(ctx, url, data, response, typing, headers)),
-    () => known?.state === "failed");
+  const once = PromptOnce.forStore(ctx.agentHooks.deliveries);
+  if (known && known.state !== "failed") return once.startingReply(id, scope) ?? { ...known, replayed: true };
+  return once.run(id, scope, async typing => object(await paneRouteOnce(ctx, url, data, response, typing, headers)),
+    () => known?.state === "failed", object(data.target).starting === true);
 }
 
 export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json, response: ServerResponse, typing: () => void | Promise<void>, headers: IncomingHttpHeaders = {}, sessionTerminal?: string, handOff = false): Promise<unknown> {

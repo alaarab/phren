@@ -109,7 +109,9 @@ it("checks established-conversation reservations before a transitioning send", a
   const target = await starting(); pane.agent_session = reported(session);
   const busy = new Error("model switch in progress");
   const assertAvailable = vi.fn(() => { throw busy; });
-  await expect(paneRoute({ modelSwitcher: { assertAvailable } } as never, new URL("http://phren.local/v1/prompt"),
+  const agentHooks = new AgentHooks();
+  await expect(paneRoute({ agentHooks, modelSwitcher: { assertAvailable } } as never, new URL("http://phren.local/v1/prompt"),
     { target, text: "hello", deliveryId: `busy-send-${sequence}` }, {} as never)).rejects.toBe(busy);
   expect(assertAvailable).toHaveBeenCalledWith(expect.objectContaining({ session })); expect(typed).toBe(0);
+  expect(agentHooks.deliveries.status(`busy-send-${sequence}`, target).state).toBe("unknown");
 });
