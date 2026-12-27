@@ -9,6 +9,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - Claiming an issue on a public repository only assigns it. The `working-on:<computer>` label, which showed the computer's name to everyone, stays for private repositories. An issue that is already assigned counts as claimed there.
 
+### Fixed
+
+- A model on your own server keeps its real context size while a `llama-server` router has it unloaded. phren assumed 32,768 tokens then, forgot the known size and shortened long chats too early. It now reads the size from the router's start arguments, or uses the last one the server gave.
+
 ## [0.4.15] - 2026-12-26
 
 ### Added

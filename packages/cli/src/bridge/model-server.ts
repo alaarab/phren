@@ -140,18 +140,40 @@ async function getJson(url: string, key: string | undefined, run: typeof fetch):
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const tokens = (...values: unknown[]) => values.find((value): value is number => Number.isInteger(value) && (value as number) > 0);
 
+/** The context one chat gets, from the arguments llama-server's router starts a
+ * model with. Slots divide the total only while each has its own memory: with
+ * the slots left to the server, or `--kv-unified`, one chat can use all of it.
+ * Anything unreadable, or 0 for "whatever the model holds", says nothing. */
+export function contextFromArgs(args: unknown): number | undefined {
+  if (!Array.isArray(args) || args.length > 1_000) return undefined;
+  const last = (...names: string[]) => Math.max(...names.map(name => args.lastIndexOf(name)));
+  const whole = (at: number) => at >= 0 && /^-?\d{1,9}$/.test(String(args[at + 1])) ? Number(args[at + 1]) : undefined;
+  const total = whole(last("-c", "--ctx-size"));
+  if (!total || total < 0) return undefined;
+  const slotsAt = last("-np", "--parallel"), slots = whole(slotsAt);
+  if (slotsAt >= 0 && (slots === undefined || slots === 0)) return undefined;
+  const shared = last("-kvu", "--kv-unified") > last("-no-kvu", "--no-kv-unified");
+  const each = shared || !slots || slots < 0 ? total : Math.floor(total / slots);
+  const limit = whole(last("--kv-unified-per-slot"));
+  return Math.min(each, limit && limit > 0 ? limit : each) || undefined;
+}
+
 /** What the server serves now. The context is what it was started with
  * (llama-server's `n_ctx`, vLLM's `max_model_len`), never what the model was
- * trained for. */
+ * trained for. A router names no size for a model it has not loaded: then its
+ * start arguments say it, else the size this server last gave for that model. */
 async function ask(setting: ModelServerSetting, deps: ModelServerDeps): Promise<ServedModel[]> {
   await requirePrivate(setting.url, deps.resolve ?? resolveHost);
   const run = deps.fetch ?? fetch, key = await readModelServerKey(setting.url, deps.root);
   const listed = record(await getJson(`${setting.url}/models`, key, run)).data;
+  const known = new Map((await lastSeen(setting.url, deps.root ?? bridgeRoot())).map(model => [model.id, model.contextWindow]));
+  const planned = new Map<string, number | undefined>();
   const models = (Array.isArray(listed) ? listed : []).map(record)
     .filter(row => typeof row.id === "string" && /^[^\s\x00-\x1f\x7f-][^\x00-\x1f\x7f]*$/.test(row.id) && row.id.length <= 500)
     .filter(row => !/embed|rerank|whisper/i.test(String(row.id))).slice(0, OWN_ROWS)
     .map((row): ServedModel => {
       const contextWindow = tokens(record(row.meta).n_ctx, row.max_model_len, row.context_length, row.context_window);
+      planned.set(String(row.id), contextFromArgs(record(row.status).args));
       return { id: String(row.id), ...(contextWindow ? { contextWindow } : {}) };
     });
   // Older llama-server versions name the context only in /props, for their one model.
@@ -159,6 +181,10 @@ async function ask(setting: ModelServerSetting, deps: ModelServerDeps): Promise<
     const props = record(await getJson(`${setting.url.replace(/\/v1$/, "")}/props`, key, run).catch(() => undefined));
     const contextWindow = tokens(record(props.default_generation_settings).n_ctx, props.n_ctx);
     if (contextWindow) models[0].contextWindow = contextWindow;
+  }
+  for (const model of models) {
+    const contextWindow = model.contextWindow ?? planned.get(model.id) ?? known.get(model.id);
+    if (contextWindow) model.contextWindow = contextWindow;
   }
   return models;
 }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { dump } from "js-yaml";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { clearModelServer, listModelServer, modelServerArgs, modelServerUrl, privateAddress, readModelServer, readModelServerKey, setModelServer, setModelServerKey, UNKNOWN_CONTEXT, wireId, withModelServer } from "./model-server.js";
+import { clearModelServer, contextFromArgs, listModelServer, modelServerArgs, modelServerUrl, privateAddress, readModelServer, readModelServerKey, setModelServer, setModelServerKey, UNKNOWN_CONTEXT, wireId, withModelServer } from "./model-server.js";
 
 describe("the owner's own model server", () => {
   let root: string, server: Server | undefined, url: string, seen: { path?: string; key?: string }[], rows: object[], props: object | undefined, wanted: string | undefined;
@@ -43,6 +43,37 @@ describe("the owner's own model server", () => {
     expect((await modelServerArgs("model-server/sample", { root }))?.at(-1)).toBe(String(UNKNOWN_CONTEXT));
     props = { default_generation_settings: { n_ctx: 16_384 } };
     expect((await modelServerArgs("model-server/sample", { root }))?.at(-1)).toBe("16384");
+  });
+
+  it("keeps the size of a model a router has not loaded", async () => {
+    await setModelServer(url, "Desk1", { root });
+    const size = async () => (await modelServerArgs("model-server/sample", { root }))?.at(-1);
+    const unloaded = (...args: string[]) => ({ id: "sample", status: { value: "unloaded", args: ["llama-server", ...args] } });
+    rows = [{ id: "sample", meta: { n_ctx: 65_536 }, status: { value: "loaded", args: ["llama-server", "--ctx-size", "131072"] } }, { id: "other" }];
+    expect(await size()).toBe("65536");
+    // Nothing says it now: the size it last ran with stays, also after the list was read again.
+    rows = [unloaded(), { id: "other" }];
+    await listModelServer({ root });
+    expect(await size()).toBe("65536");
+    expect((await modelServerArgs("model-server/other", { root }))?.at(-1)).toBe(String(UNKNOWN_CONTEXT));
+    // Its start arguments are newer than what was remembered.
+    rows = [unloaded("--ctx-size", "32000", "--parallel", "2"), { id: "other" }];
+    expect(await size()).toBe("16000");
+    // A size from another address is not this server's.
+    rows = [unloaded(), { id: "other" }];
+    await setModelServer(url.replace("127.0.0.1", "localhost"), "Desk1", { root });
+    expect(await size()).toBe(String(UNKNOWN_CONTEXT));
+  });
+
+  it("reads one chat's share from the router's start arguments", () => {
+    for (const [line, size] of [
+      ["--ctx-size 65536", 65_536], ["-c 65536 -np 4", 16_384], ["-c 65536 --parallel -1", 65_536],
+      ["-c 65536 -np 4 --kv-unified", 65_536], ["-c 65536 -np 4 -kvu --no-kv-unified", 16_384],
+      ["-c 65536 -kvu --kv-unified-per-slot 8192", 8_192], ["-c 4096 -c 8192", 8_192],
+      ["--ctx-size 0", undefined], ["--ctx-size", undefined], ["--ctx-size 8k", undefined], ["-c 65536 -np 0", undefined], ["-c 65536 -np two", undefined], ["", undefined],
+    ] as const) expect(contextFromArgs(["llama-server", ...line.split(" ").filter(Boolean)]), line).toBe(size);
+    expect(contextFromArgs("--ctx-size 65536")).toBeUndefined();
+    expect(contextFromArgs(undefined)).toBeUndefined();
   });
 
   it("says the server is off, keeps its last models as unavailable and refuses to start one", async () => {
