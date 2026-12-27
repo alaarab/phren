@@ -13,6 +13,8 @@ import { readCredentialLookup } from "./browser-credentials.js";
 import { browserDir, readBrowserConfig } from "./browser-host-protocol.js";
 import type { BrowserHost } from "./browser-host.js";
 import { ownerBrowserRoute, type OwnerBrowser } from "./browser-owner.js";
+import type { Studio } from "./studio.js";
+import { STUDIO_ROUTES } from "./studio-config.js";
 import type { TurnQueue } from "./turn-queue.js";
 import { terminalProvider } from "./terminal.js";
 import { peerFingerprint } from "./dispatch-hosts.js";
@@ -152,6 +154,7 @@ export interface RouteContext {
   browsers?: BrowserRegistry;
   browserHost?: BrowserHost;
   ownerBrowser?: OwnerBrowser;
+  studio?: Studio;
   turnQueue?: TurnQueue;
   version: string;
   modules: ModuleSnapshot;
@@ -683,6 +686,19 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         const data = method === "POST" ? await body(request) : {};
         if (method === "POST") await ownerProof.check(request, url.pathname, data, bodyDigests.get(request));
         const answer = await ownerBrowserRoute(ctx.ownerBrowser, method, ownerRequest(request, data), data);
+        response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
+      }
+      if (url.pathname.startsWith("/v1/studio/")) {
+        const route = STUDIO_ROUTES.find(name => url.pathname === `/v1/studio/${name}`);
+        if (!route) throw new BridgeError(404, "Unknown Phren Hook route.");
+        if (request.method !== "POST") throw new BridgeError(405, "Unsupported request method.");
+        // The signature covers the path and the body, not the query.
+        if (url.search) throw new BridgeError(400, "This route takes no query.");
+        const data = await body(request);
+        if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner's phone can use the studio.", { code: "studio-owner-only" });
+        await ownerProof.check(request, url.pathname, data, bodyDigests.get(request));
+        if (!ctx.studio) throw new BridgeError(404, "This computer does not offer a studio.", { code: "studio-off" });
+        const answer = await ctx.studio.route(route, data);
         response.setHeader("Content-Type", "application/json"); response.end(JSON.stringify(answer)); return;
       }
       if (url.pathname === "/v1/browser/host") {

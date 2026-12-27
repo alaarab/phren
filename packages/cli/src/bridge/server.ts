@@ -49,6 +49,7 @@ import { ActivityJournal } from "./activity.js";
 import { countTick } from "./metrics.js";
 import { AgentHooks } from "./agent-hooks.js";
 import { approvalPushCapability } from "./push.js";
+import { Studio } from "./studio.js";
 import { startChangeRetention } from "./changes.js";
 import { CodeReindexer, CodeRoutes } from "./code-routes.js";
 import { WorkspaceContextUsage } from "./context.js";
@@ -380,6 +381,9 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // The Hook's own browser (docs/browser-agent.md), started on first use.
   const browserHost = modules.has("browser") ? new BrowserHost() : undefined;
   const ownerBrowser = new OwnerBrowser({ module: () => ({ active: modules.has("browser"), enabled: moduleSnapshot(modules.store, modules.profile, true).has("browser") }) });
+  // Off until this computer has a studio.json (docs/studio.md); the capability follows the file.
+  const studio = modules.has("hook") ? new Studio() : undefined;
+  if (studio) Object.defineProperty(activeCapabilities, "studio", { enumerable: true, get: () => studio.available() });
   const stopRetention = modules.has("git") ? await startChangeRetention() : () => {};
   if (modules.has("git")) await rm(path.join(root, "changes-scratch"), { recursive: true, force: true });
   const streams = transcriptStreams({ modules, agentHooks, codexQuestions, sideQuestions, settingsSwitcher, info, activeCapabilities });
@@ -406,7 +410,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // 256 KiB: gitboy's /memory/files asks about up to 500 paths in one query string.
   const http = createServer({ maxHeaderSize: 256 * 1024 }, createRouteHandler({ version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks,
     journal, tabActivity, contextUsage, modelCatalog, modelSwitcher, settingsSwitcher, permissionModeSwitcher, sideQuestions, accountUsage, overviewMemory, resources, housekeeper, codexQuestions, launches, locatedDirectories,
-    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser }));
+    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser, studio }));
   http.requestTimeout = 20_000; http.headersTimeout = 10_000; http.maxHeadersCount = 32;
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65_536, perMessageDeflate: false });
   // A paste into a watched browser arrives as one message.
@@ -568,7 +572,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       // Also close streams whose admission has not reached the lease yet.
       const macWindowsStopped = stopMacWindows();
       closeMacWindowStreams();
-      browsers.close(); void browserHost?.stop(); void ownerBrowser.stop(); gitboyWebhooks.stop(); storePulls.stop(); storeSync.stop(); fanoutMessages.close(); stopRetention();
+      browsers.close(); void browserHost?.stop(); void ownerBrowser.stop(); studio?.close(); gitboyWebhooks.stop(); storePulls.stop(); storeSync.stop(); fanoutMessages.close(); stopRetention();
       for (const timer of [linkTimer, scheduleTimer, dreamTimer, canaryTimer, healthTimer, housekeepingTimer, inventoryTimer, codexAuthTimer, activityTimer]) clearInterval(timer);
       scheduler?.close(); codeReindexer?.close(); codexServers.close(); gitWatch.close(); agentHooks.close();
       for (const server of [ws, browserWs]) server.clients.forEach(c => c.terminate());

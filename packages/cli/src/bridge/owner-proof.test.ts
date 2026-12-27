@@ -51,6 +51,18 @@ describe("owner proof", () => {
     await expect(check(signed(owner, { path: at, body: digest }), {}, at, digest)).resolves.toBeUndefined();
   });
 
+  it("counts the studio's repeated reads apart, so they never block another owner action", async () => {
+    const digest = bodyDigest(Buffer.from("{}")), read = (nonce: string = randomUUID(), at = "/v1/studio/file") => check(signed(owner, { path: at, body: digest, nonce }), {}, at, digest);
+    const nonce = randomUUID();
+    await read(nonce);
+    await expect(read(nonce)).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });
+    await expect(read(nonce, "/v1/studio/job")).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });
+    for (let count = 1; count < 16_384; count++) (proof as unknown as { reads: Map<string, number> }).reads.set(String(count), NOW + 600_000);
+    await expect(read()).rejects.toMatchObject({ status: 429 });
+    await expect(check(signed(owner))).resolves.toBeUndefined();
+    await expect(check(signed(owner, { path: "/v1/studio/start", body: digest }), {}, "/v1/studio/start", digest)).resolves.toBeUndefined();
+  });
+
   it("refuses a signature from another key, for another request, stale, or replayed", async () => {
     const stranger = phone();
     await expect(check(signed(stranger))).rejects.toMatchObject({ details: { code: "owner-proof-invalid" } });
