@@ -50,6 +50,7 @@ export const gitboyIssues = issueProvider("gitboy", async ({ domain, path, repo 
   }
 
   return {
+    async isPrivate() { return ["private", "internal"].includes(String(record(await call(base)).visibility)); },
     async *pages(state) {
       const params = new URLSearchParams({ state, paginated: "true", limit: String(LIST_PAGE_SIZE) });
       for (let pageNumber = 1; pageNumber <= MAX_LIST_PAGES; pageNumber++) {

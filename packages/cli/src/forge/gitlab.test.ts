@@ -38,6 +38,7 @@ it("uses GitLab iids, descriptions, notes, claim labels and numeric assignees", 
     const route = `${init.method} ${input.replace(project, "")}`;
     calls.push(route);
     if (route === "GET https://gitlab.com/api/v4/user") return Response.json(user);
+    if (route === "GET ") return Response.json({ visibility: "private" });
     if (route === "POST /labels" && body.name === "phren:claim-lock:4") return Response.json({ id: 73 });
     if (route === "DELETE /labels/73") return new Response(null, { status: 204 });
     if (route === "POST /issues/4/notes" && body.body === "Done") return Response.json({ id: 91 });

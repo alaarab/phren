@@ -10,12 +10,13 @@ Any server with OpenAI's `/v1/models` and `/v1/chat/completions` works:
 `llama-server`, Ollama, LM Studio or vLLM. With `llama-server`:
 
 ```bash
-llama-server -m ~/models/sample.gguf --host 192.168.1.9 --port 8080 --jinja -c 65536 -np 1
+llama-server -m ~/models/sample.gguf --host 192.168.1.9 --port 8080 -c 65536 -np 1
 ```
 
 - `--host` is this computer's address on your private network (home network or
   VPN). Never use a public address, and do not forward the port.
-- `--jinja` is needed for tool calls: without it the agent can talk but not work.
+- Tool calls need the chat template engine. It is on by default; an older version
+  needs `--jinja`, and without it the agent can talk but not work.
 - `-c` is how much the model holds, shared by the `-np` slots. An agent needs
   at least 32,768. phren reads the size from the server and shortens a long chat
   before it is full.

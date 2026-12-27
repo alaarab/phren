@@ -143,6 +143,7 @@ interface ClaimState {
 }
 
 function gitboyClaimFixture(options: {
+  visibility?: "public";
   initial?: ClaimState;
   onLockCollision?: () => void;
   beforeAssign?: () => Promise<void>;
@@ -181,6 +182,7 @@ function gitboyClaimFixture(options: {
     }
     switch (`${method} ${target.pathname}`) {
       case "GET /api/v1/user": return Response.json({ username: "alex" });
+      case `GET ${base}`: return Response.json({ visibility: options.visibility ?? "private" });
       case `GET ${base}/issues/1`: {
         reads++;
         apply(options.beforeRead?.(reads));
@@ -212,7 +214,7 @@ function gitboyClaimFixture(options: {
   return (status: number) => { nextLabelStatus = status; };
 }
 
-function githubClaimFixture(claimOptions: { initial?: ClaimState; afterFirstRead?: ClaimState; releasedLockRace?: ClaimState } = {}) {
+function githubClaimFixture(claimOptions: { visibility?: "public" | "unknown"; initial?: ClaimState; afterFirstRead?: ClaimState; releasedLockRace?: ClaimState } = {}) {
   const knownLabels = new Set(claimOptions.initial?.labels ?? ["bug", "working-on:old"]);
   let labels = [...knownLabels];
   let assignees = claimOptions.initial?.assignees ?? ["previous"];
@@ -225,6 +227,10 @@ function githubClaimFixture(claimOptions: { initial?: ClaimState; afterFirstRead
     expect(options.env).toMatchObject({ GH_HOST: "github.com", GH_PROMPT_DISABLED: "1" });
     const [, route] = args;
     if (route === "user") return ghJson({ login: "alex" });
+    if (route === "repos/example/widgets") {
+      if (claimOptions.visibility === "unknown") throw ghFailure(500);
+      return ghJson({ private: claimOptions.visibility !== "public" });
+    }
     if (route === "repos/example/widgets/labels" && args.includes("POST")) {
       const { name } = JSON.parse(options.input ?? "");
       if (name.startsWith("phren:claim-lock:") && claimOptions.releasedLockRace) {
@@ -292,6 +298,36 @@ describe("claims", () => {
     });
     expect(await provider.claim(ref, "desk", true)).toMatchObject({ labels: ["bug"], assignees: [] });
     expect((await provider.get(ref)).claimedBy).toBeUndefined();
+  });
+
+  it.each([[gitboy, gitboyClaimFixture], [github, githubClaimFixture]] as const)("names no computer on a public repository on %s: the assignee holds the claim", async (repo, fixture) => {
+    fixture({ visibility: "public", initial: { labels: ["bug"], assignees: [] } });
+    const provider = await providerFor(repo);
+    const ref = { repo, number: 1 };
+    const claimed = await provider.claim(ref, "desk");
+    expect(claimed).toMatchObject({ labels: ["bug"], assignees: ["alex"], claimedBy: { user: "alex" } });
+    expect(claimed.claimedBy?.computer).toBeUndefined();
+    // Another computer of the same person signs in as the same user.
+    await expect(provider.claim(ref, "other")).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("already assigned to you") });
+    expect(await provider.claim(ref, "desk", true)).toMatchObject({ labels: ["bug"], assignees: [] });
+    await expect(provider.claim(ref, "other")).resolves.toMatchObject({ labels: ["bug"], assignees: ["alex"] });
+  });
+
+  it("takes its own old label off a public issue, and leaves another person's or computer's claim alone", async () => {
+    const ref = { repo: github, number: 1 };
+    githubClaimFixture({ visibility: "public", initial: deskClaim });
+    await expect((await providerFor(github)).claim(ref, "desk")).resolves.toMatchObject({ labels: ["bug"], assignees: ["alex"] });
+    githubClaimFixture({ visibility: "public", initial: { labels: ["bug"], assignees: ["riley"] } });
+    await expect((await providerFor(github)).claim(ref, "desk")).rejects.toMatchObject({ code: "conflict", message: "claimed by riley" });
+    await expect((await providerFor(github)).claim(ref, "desk", true)).resolves.toMatchObject({ assignees: ["riley"] });
+    githubClaimFixture({ visibility: "public", initial: otherClaim });
+    await expect((await providerFor(github)).claim(ref, "desk")).rejects.toMatchObject({ code: "conflict", message: "claimed by other" });
+    await expect((await providerFor(github)).claim(ref, "desk", true)).resolves.toMatchObject(otherClaim);
+  });
+
+  it("names no computer when the forge does not say who can read the repository", async () => {
+    githubClaimFixture({ visibility: "unknown", initial: { labels: ["bug"], assignees: [] } });
+    await expect((await providerFor(github)).claim({ repo: github, number: 1 }, "desk")).resolves.toMatchObject({ labels: ["bug"], assignees: ["alex"] });
   });
 
   it("converges when retrying a gitboy claim after the label write fails", async () => {

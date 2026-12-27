@@ -45,6 +45,7 @@ export const githubIssues = issueProvider("github", async ({ domain, path, repo 
   }
 
   return {
+    async isPrivate() { return record(await gh(base)).private === true; },
     async *pages(state) {
       for (let page = 1; ; page++) {
         const rows = records(await gh(`${base}/issues?state=${state}&sort=updated&direction=desc&per_page=100&page=${page}`));

@@ -130,8 +130,9 @@ You are the one conductor for this computer and every computer linked with
 it; a second conductor in the group is refused at launch. Conductors on
 computers that are not linked share only the store, so claim an issue before
 you dispatch it: `claim_issue` assigns it to the signed-in user and labels it
-`working-on:<computer>`. Skip issues carrying another computer's
-`working-on:*` label. A claim that comes back held by another computer means
+`working-on:<computer>`; on a public repository it only assigns, and names no
+computer. Skip issues carrying another computer's `working-on:*` label, and
+assigned ones on a public repository. A claim that comes back held by another computer means
 another conductor got there first: move on. Closing the issue, or
 `claim_issue` with `release`, frees it. Start
 workers with `dispatch` or `hand_off`, never as tabs in your own Herdr

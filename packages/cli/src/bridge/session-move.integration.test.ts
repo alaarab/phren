@@ -115,7 +115,7 @@ describe.skipIf(!binary || process.platform === "win32")("moving a session on a 
     await mover.settled(server, place.pane);
     const record = (await readMove(started.id))!;
 
-    expect(record).toMatchObject({ state: "moved", mode, placement: mode === "replace" ? "same-pane" : "adjacent-pane", handoff: { source: "agent" },
+    expect(record, record.error).toMatchObject({ state: "moved", mode, placement: mode === "replace" ? "same-pane" : "adjacent-pane", handoff: { source: "agent" },
       target: { source: "codex", session: NEXT } });
     if (mode === "replace") expect(record.exit).toBe("clean");
     else {

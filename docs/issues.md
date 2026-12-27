@@ -41,6 +41,8 @@ phren issue show owner/name#4 --project widgets
 
 A claim adds `working-on:<computer>` and assigns the signed-in user only if no other computer holds the issue. A competing claim fails with `claimed by <computer>`. To transfer a claim, release it on the holding computer and then claim it on the destination. Release removes that computer's label and keeps the assignee if another computer's claim label appears.
 
+On a public repository a claim names no computer, as anyone can read its labels: it only assigns the signed-in user, and the assignee holds the issue. All of your computers sign in as the same user, so claiming an issue that is already assigned to you is refused too; release it first to take it over. A repository whose visibility the forge does not report counts as public.
+
 Claim and release serialize across computers using a temporary, uniquely named repository label (`phren:claim-lock:<issue number>`). If a process dies while holding this label, an owner can delete it from the repository after confirming the process has stopped. Make claim changes through Phren to participate in the same coordination.
 
 Issue reads collect Markdown checkboxes outside fenced code. Checklist edits replace the last block delimited by `<!-- phren:checklist -->` and `<!-- /phren:checklist -->` outside fenced code. The rest of the body is preserved byte for byte.

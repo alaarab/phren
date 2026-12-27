@@ -35,6 +35,7 @@ export const gitlabIssues = issueProvider("gitlab", async ({ domain, path, repo 
   }
 
   return {
+    async isPrivate() { return ["private", "internal"].includes(String(record(await call(base)).visibility)); },
     async *pages(state) {
       const params = new URLSearchParams({ state: state === "open" ? "opened" : state, order_by: "updated_at", sort: "desc", per_page: "100" });
       for (let page = 1; page <= 5; page++) {

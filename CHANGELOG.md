@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- Claiming an issue on a public repository only assigns it. The `working-on:<computer>` label, which showed the computer's name to everyone, stays for private repositories. An issue that is already assigned counts as claimed there.
+
 ## [0.4.15] - 2026-12-26
 
 ### Added

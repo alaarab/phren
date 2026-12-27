@@ -14,6 +14,8 @@ export interface IssuePatch {
 }
 
 export interface IssueBackend {
+  /** Whether the forge says strangers cannot read the repository. */
+  isPrivate(): Promise<boolean>;
   pages(state: NonNullable<IssueQuery["state"]>): AsyncIterable<Json[]>;
   get(number: number): Promise<Json>;
   create(title: string, body: string, labels: string[]): Promise<Json>;
@@ -120,6 +122,34 @@ function editPatch(current: Issue, edit: IssueEdit): IssuePatch {
     if (!sameNames(labels, current.labels)) patch.labels = labels;
   }
   return patch;
+}
+
+/** A claim without a computer's name. All of a person's computers sign in as
+ * the same user, so an assigned issue is taken, also when it is assigned to them. */
+async function claimByAssignee(backend: IssueBackend, issue: Issue, label: string, release: boolean, read: () => Promise<Issue>, assertUnclaimed: (issue: Issue) => void): Promise<Issue> {
+  let current = issue;
+  const user = await backend.currentUser();
+  const own = current.labels.find(name => sameName(name, label));
+  // This computer's label from before claims went by assignee.
+  if (own) { await changeClaimLabels(backend, current, [], [own]); current = await read(); }
+  if (release) {
+    if (current.labels.some(workingOn) || !hasName(current.assignees, user)) return current;
+    if (backend.unassign) await backend.unassign(current.number, user);
+    else await backend.edit(current.number, { assignees: current.assignees.filter(name => !sameName(name, user)) });
+    return read();
+  }
+  assertUnclaimed(current);
+  if (own && hasName(current.assignees, user)) return current;
+  if (current.assignees.length) {
+    throw new ForgeError("conflict", hasName(current.assignees, user)
+      ? "This issue is already assigned to you. Carry on if this session took it; otherwise another one of yours may be on it, and releasing the claim frees it."
+      : `claimed by ${current.assignees[0]}`);
+  }
+  await backend.edit(current.number, { assignees: [user] });
+  current = await read();
+  assertUnclaimed(current);
+  if (!hasName(current.assignees, user)) throw new ForgeError("conflict", "Issue claim conflict. The assignee did not settle.");
+  return current;
 }
 
 export function issueProvider(kind: ForgeKind, connect: (repo: Awaited<ReturnType<typeof repoParts>>) => Promise<IssueBackend>): IssueProvider {
@@ -231,6 +261,9 @@ export function issueProvider(kind: ForgeKind, connect: (repo: Awaited<ReturnTyp
 
       try {
         let current = await read();
+        // Anyone can read a public repository's labels, so a claim there names
+        // no computer: the assignee alone holds it. An unknown one counts as public.
+        if (!await backend.isPrivate().catch(() => false)) return await claimByAssignee(backend, current, label, release, read, assertUnclaimed);
         if (release) {
           if (!hasName(current.labels, label)) return current;
           const user = current.claimedBy?.user;
