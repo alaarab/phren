@@ -598,9 +598,9 @@ struct Sign {
         guard !signs.isEmpty, signs.count == screens.count, signs.allSatisfy({ $0.panel.isVisible }) else { finish(Code.sign, "sign") }
         for sign in signs {
             guard let screen = screens.first(where: { displayID(of: $0) == sign.display }) else { finish(Code.sign, "sign") }
-            if !screen.frame.contains(sign.panel.frame) {
-                // Dragged over the edge: Stop must stay in reach.
-                let area = screen.visibleFrame, frame = sign.panel.frame
+            let area = screen.visibleFrame, frame = sign.panel.frame
+            if !area.contains(frame) {
+                // Dragged over the edge or behind the camera housing: Stop must stay in reach.
                 sign.panel.setFrameOrigin(NSPoint(x: max(area.minX, min(frame.minX, area.maxX - frame.width)),
                                                   y: max(area.minY, min(frame.minY, area.maxY - frame.height))))
                 guard screen.frame.contains(sign.panel.frame) else { finish(Code.sign, "sign") }
