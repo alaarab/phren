@@ -24,7 +24,8 @@ export const SCREEN_IDLE_MS = 600_000;
 export const SCREEN_IDLE_WARNING_MS = 30_000;
 /** How long nobody can start again after Stop at the computer. */
 export const SCREEN_STOP_MS = 300_000;
-export const SCREEN_READY_MS = 15_000;
+/** From the start of the helper to the first picture on its way to the phone. */
+export const SCREEN_FIRST_PICTURE_MS = 15_000;
 export const SCREEN_PULL_MS = 10_000;
 export const SCREEN_ACK_MS = 15_000;
 export const SCREEN_CHECK_MS = 500;
@@ -317,7 +318,7 @@ class ScreenView {
       if (this.ended) return;
       try { for (const record of this.reader.push(chunk)) if (!this.ended) this.record(record); } catch { this.end("capture-failed"); }
     });
-    this.later("ready", SCREEN_READY_MS, () => this.end("capture-failed"));
+    this.later("first", SCREEN_FIRST_PICTURE_MS, () => this.end("capture-failed"));
     this.used();
     this.repeat(SCREEN_CHECK_MS, () => void this.recheck());
     let missed = 0;
@@ -392,7 +393,6 @@ class ScreenView {
   private record(record: Buffer): void {
     const tag = record[0];
     if (tag === 3 && record.length === 1 && !this.entry && this.phone) {
-      this.cancel("ready");
       // No picture without its line in the log.
       this.entry = log("start", this.phone);
       this.entry.then(() => { this.ready = true; this.pull(); }, () => this.end("log-failed"));
@@ -426,6 +426,7 @@ class ScreenView {
     this.outstanding = { seq, tier: this.tier, at: performance.now() };
     this.later("ack", SCREEN_ACK_MS, () => this.end("slow-link"));
     this.send(message);
+    this.cancel("first");
   }
 
   private control(data: Buffer, isBinary: boolean): void {

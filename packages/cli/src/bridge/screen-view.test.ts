@@ -14,7 +14,7 @@ import { OWNER_PROOF_HEADER } from "./owner-proof.js";
 import type { Json } from "./protocol.js";
 import { newScreenPolicy, type ScreenPolicy } from "./screen-policy.js";
 import { announceScreenPolicy, closeScreenViews, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
-  SCREEN_READY_MS, SCREEN_STOP_MS, SCREEN_TIERS, screenStatus, setScreenDeps, viewScreen, type ScreenProbe } from "./screen-view.js";
+  SCREEN_FIRST_PICTURE_MS, SCREEN_STOP_MS, SCREEN_TIERS, screenStatus, setScreenDeps, viewScreen, type ScreenProbe } from "./screen-view.js";
 import { capabilitiesForModules, createRouteHandler } from "./server-routes.js";
 import { serve } from "./server.js";
 
@@ -154,9 +154,19 @@ describe("the whole screen, view only", () => {
   it("ends when the sign does not come up", async () => {
     const phone = open();
     await vi.waitFor(() => expect(helpers).toHaveLength(1));
-    await vi.advanceTimersByTimeAsync(SCREEN_READY_MS);
+    await vi.advanceTimersByTimeAsync(SCREEN_FIRST_PICTURE_MS);
     expect(phone.closed).toEqual([1011, "capture-failed"]);
     expect(helpers[0].said).toEqual(["STOP"]);
+  });
+
+  it("ends when the sign is up but no picture comes", async () => {
+    const { phone, helper } = await watching();
+    helper.onPull = () => queueMicrotask(() => { if (!phone.closed) helper.say(record(0)); });
+    helper.say(record(0));
+    await vi.advanceTimersByTimeAsync(SCREEN_FIRST_PICTURE_MS - 2_000);
+    expect(phone.closed).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(phone.closed).toEqual([1011, "capture-failed"]);
   });
 
   it("sends one picture at a time, each after the last one's ack", async () => {
@@ -328,6 +338,9 @@ describe("the whole screen, view only", () => {
     expect(hung.phone.closed).toEqual([1011, "capture-failed"]);
     hung.helper.exit(0);
     const gone = await watching();
+    gone.helper.answer();
+    gone.phone.say({ type: "ack", seq: 1 });
+    await vi.waitFor(() => expect(gone.helper.pulls).toHaveLength(2));
     gone.helper.onPull = () => queueMicrotask(() => gone.helper.say(record(0)));
     gone.helper.say(record(0));
     await vi.advanceTimersByTimeAsync(45_000);
