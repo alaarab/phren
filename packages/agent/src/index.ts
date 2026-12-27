@@ -46,6 +46,7 @@ import { createCheckpoint } from "./checkpoint.js";
 import { detectLintCommand, detectTypecheckCommand, detectTestCommand } from "./tools/lint-test.js";
 import { connectMcpServers, loadDefaultMcpConfig, loadMcpConfig, parseMcpInline, type McpConfigEntry } from "./mcp-client.js";
 import { isMcpProjectTrusted, trustMcpProject, loadModelSelection, saveModelSelection } from "./settings.js";
+import { ownModelServer, UNKNOWN_CONTEXT } from "./own-model-server.js";
 import { discoverProvider, refreshModelCatalogs } from "./model-discovery.js";
 import { printModels } from "./models-list.js";
 import { providerAuthStatuses } from "./provider-connectors.js";
@@ -147,6 +148,14 @@ export async function runAgentCli(raw: string[]) {
   // Restore fields independently: changing effort keeps the saved model,
   // while choosing another provider never imports the old provider's model.
   Object.assign(args, restoreModelSelection(args, loadModelSelection(process.cwd()), process.env));
+  // A chat resumed without its address, on a model of the owner's own server.
+  if (!args.baseUrl && args.model && normalizeProviderId(args.provider) === "openai-compat" && !process.env.PHREN_AGENT_BASE_URL) {
+    const server = ownModelServer(), served = server?.models.find(model => model.id === args.model);
+    if (server && served) {
+      args.baseUrl = server.url;
+      args.contextWindow ??= served.contextWindow ?? UNKNOWN_CONTEXT;
+    }
+  }
   if (args.baseUrl && normalizeProviderId(args.provider) === "openai-compat") {
     process.env.PHREN_AGENT_BASE_URL = args.baseUrl;
   }

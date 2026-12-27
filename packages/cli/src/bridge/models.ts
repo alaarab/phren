@@ -12,6 +12,8 @@ import { codexExecutable } from "./codex-binary.js";
 export interface AgentModel {
   id: string; name: string; description?: string; isDefault?: boolean; isCurrent?: boolean;
   defaultReasoningEffort?: string; supportedReasoningEfforts?: string[];
+  /** The computer an own model server runs on, and that it does not answer now (model-server.ts). */
+  computer?: string; unavailable?: true;
 }
 
 /** Only initialize and list. Never a thread, a prompt, or a login. */

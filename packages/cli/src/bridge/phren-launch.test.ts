@@ -1,8 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessInventory } from "./harnesses.js";
+import { setModelServer } from "./model-server.js";
 import { BridgeError, type Json } from "./protocol.js";
 import { launchSession, makeConductor, resetLaunchIds, setLaunchInventory, workspaceAction } from "./server-launch.js";
 import { type AgentStart, type PanePlacement, setTerminalProvider, terminalProvider, type TerminalProvider } from "./terminal.js";
@@ -220,6 +223,20 @@ describe("launching phren's own agent", () => {
     expect(starts[1].args).toEqual(["agent", "-i", "--model", "openai-codex/gpt-6-sol", "--reasoning", "high"]);
     await launchSession("default", { cwd, label: "Custom", kind: "phren", model: "openai-compat/vendor/model" });
     expect(starts[2].args).toEqual(["agent", "-i", "--provider", "openai-compat", "--model", "vendor/model"]);
+  });
+
+  it("starts a model of the owner's own server with its address, and opens no pane while that server is off", async () => {
+    const server = createServer((_request, response) => response.end(JSON.stringify({ data: [{ id: "sample", meta: { n_ctx: 65_536 } }] })));
+    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      await setModelServer(url, "Desk1");
+      await launchSession("default", { cwd, label: "Own", kind: "phren", model: "model-server/sample", effort: "high" });
+      expect(starts[0].args).toEqual(["agent", "-i", "--provider", "openai-compat", "--base-url", url, "--model", "sample", "--context-window", "65536", "--reasoning", "high"]);
+    } finally { server.closeAllConnections(); await new Promise(done => server.close(done)); }
+    await expect(launchSession("default", { cwd, label: "Own off", kind: "phren", model: "model-server/sample" })).rejects.toMatchObject({ status: 409, details: { code: "model_server_off" } });
+    expect(starts).toHaveLength(1);
+    expect(placements).toHaveLength(1);
   });
 
   it("preserves the phone's model-supported efforts", async () => {

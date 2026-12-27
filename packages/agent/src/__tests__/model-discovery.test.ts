@@ -134,4 +134,9 @@ describe("catalog cache boundary", () => {
     expect(openai.status).toBe("cached");
     expect(router.status).toBe("cached");
   });
+
+  it("invents no model for a compatible endpoint that is off", async () => {
+    const off = await discoverProvider("openai-compat", { baseUrl: "http://192.168.1.9:8080/v1", fetchImpl: vi.fn(() => { throw new Error("offline"); }), now: 1_800_000_001_000 });
+    expect(off).toMatchObject({ status: "offline", models: [] });
+  });
 });

@@ -5,8 +5,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.15] - 2026-12-26
+
+### Added
+
+- Use a model on your own graphics card from the phone: `phren model-server set <url>` tells every linked computer where your `llama-server`, Ollama, LM Studio or vLLM runs. Its models appear for phren agent with the computer's name, and as unavailable while the server is off. Only private network addresses are accepted; a key is optional, stays on each computer and goes to that server alone. Guide: `docs/own-model-server.md`.
+
 ### Fixed
 
+- phren agent no longer lists a "DeepSeek V4.1 Flash" that does not exist for an OpenAI-compatible server that is off.
 - The list of a session's helpers and workers comes within seconds also when other computers are slow or off. They were asked one after another, up to 15 seconds each, and the phone gave up on the whole list. Now they are asked together, with six seconds for all; a computer that did not answer shows its worker as unavailable.
 
 ## [0.4.14] - 2026-12-26

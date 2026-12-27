@@ -105,6 +105,7 @@ Outside the pnpm workspace:
 | `packages/cli/src/bridge/peer-reads.ts` | `peerRead`: the peer reads that poll or fan out (`/v1/sets`, `/v1/computers`, `/v1/owner-inbox`, health details, `?peers=1` reports). One login shared by reads arriving together, answers reused for a short `ttl`, and a peer known to be off answered at once. `peer-reach.ts` holds that memory: every `peerRequest` outcome, a wait doubling from 5 s to 2 min, a TCP connect to the SSH port as the check. `peerRequest` itself always dials. |
 | `packages/cli/src/bridge/codex-threads.ts` | Codex 0.155 thread-history compatibility: materializes `thread_history_1.sqlite` into a rollout-shaped JSONL so existing transcript readers keep working, and flags a working pane whose history stopped advancing (`threadHealth`). |
 | `packages/cli/src/bridge/secret.ts` | `phren secret-exec`: a secret typed on the phone written to one command's stdin (a line or a plist field) through `<bridge>/askpass --secret-exec`, after the Hook checks the helper's pipe reaches that command alone. `GET /v1/secrets`, `POST /v1/secrets/answer`, overview `secrets=1`; no push, so older apps never see it. |
+| `packages/cli/src/bridge/model-server.ts` | The owner's own OpenAI-compatible model server (`phren model-server`): one address in the private store (`model-server.yaml` beside `computers.yaml`), private addresses only (checked again before each request), an optional key per computer, its models as `model-server/<id>` rows of `/v1/models?source=phren`, and the `--base-url` / `--context-window` arguments a launch gets. phren agent reads the Hook's last view through `packages/agent/src/own-model-server.ts`. |
 | `packages/cli/src/bridge/speech.ts` | `POST /v1/speech` for the phone's talk mode: ElevenLabs streaming TTS with the key from `ELEVENLABS_API_KEY` or the Hook's `elevenlabs.json` (`speech-key.ts`), never returned; failures mapped to fixed coded errors. |
 | `packages/cli/src/bridge/resources.ts` | `GET /v1/resources` and the overview socket's `resources` frames: load against cores, memory, home-volume disk, battery, uptime, and heavy jobs (simulators, emulators, xcodebuild, Gradle, agent workers, anything holding half a core) attributed to their nearest heavy ancestor and the pane that started them; gauge `pressure`, `level` and warnings (disk < 10 GB, load > 2x cores). |
 | `packages/cli/src/computers/` | The memory-free surface over the Hook: `phren computers`, `phren usage` and the `phren computers mcp` stdio server (`list_computers`, `get_resources`, `pick_computer`, `get_usage`). Commands are `standalone` in the registry, so dispatch never finds or activates a store. |
@@ -131,7 +132,7 @@ pnpm lint          # lint all packages
 
 ## Current Version
 
-`@phren/cli` 0.4.14 (see `packages/cli/package.json`).
+`@phren/cli` 0.4.15 (see `packages/cli/package.json`).
 
 ## Reference Documentation
 

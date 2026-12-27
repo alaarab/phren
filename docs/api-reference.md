@@ -702,15 +702,23 @@ Refs (`e12`) come from the last `read` and fail once the element is gone. A clic
 
 ## Model catalogue
 
-`GET /v1/models?source=<codex|claude|opencode|phren>[&account=<id>]` on Phren Hook returns the
+`GET /v1/models?source=<codex|claude|opencode|phren>[&account=<id>][&modelServer=1]` on Phren Hook returns the
 `/model` menu of the agent that source names (any other source answers an empty
 list), shaped as
 `{ "models": [ { "id", "name", "description", "isDefault" } ] }`. For `phren`
 the list is phren agent's own catalog (`phren-agent models --json`), only the
 providers with credentials on this computer, each id `<provider>/<model>` with
 the provider in `description`; a launch with `kind: "phren"` passes the
-`anthropic`, `deepseek`, `ollama` and `openrouter` ones as `--provider` and
-`--model`. `account` names a Claude home (default `default`) and reads that home's catalogue cache; an account that is not on this computer, or a non-default one for another source, answers 404 with `code: "account_unavailable"`:
+`anthropic`, `deepseek`, `ollama`, `openrouter` and `openai-compat` ones as
+`--provider` and `--model`. Models of the owner's own server
+([own model server](own-model-server.md)) follow, within the first 64 rows, with
+ids `model-server/<model>` (100 characters at most, letters, digits and `.-_[]:/`;
+other names are shortened to a stem and a digest) and `computer`. With
+`modelServer=1` the answer also lists its models as `unavailable: true` while it
+does not answer, and holds `modelServer: { "computer", "state": "on" | "off" }`
+beside `models`; without it only models that answer now are listed.
+Launching one the server cannot run now answers 409 with `model_server_off`,
+`model_server_key`, `model_server_model` or `model_server_unset` as `code`, before any pane opens. `account` names a Claude home (default `default`) and reads that home's catalogue cache; an account that is not on this computer, or a non-default one for another source, answers 404 with `code: "account_unavailable"`:
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -720,6 +728,8 @@ the provider in `description`; a launch with `kind: "phren"` passes the
 | `isDefault` | boolean? | Present and `true` on the harness default; the picker marks it with a chip. |
 | `defaultReasoningEffort` | string? | Codex's default effort from its app-server catalogue. |
 | `supportedReasoningEfforts` | string[]? | Codex's supported effort identifiers. |
+| `computer` | string? | The computer an own model server runs on. |
+| `unavailable` | boolean? | Present and `true` when that server does not answer now; the model was served last time. |
 
 Per source: Codex comes from its app-server `model/list` (hidden entries
 dropped, at most 32). Claude reads the newest

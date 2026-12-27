@@ -536,3 +536,7 @@ It writes model metadata only to `~/.phren-agent/model-catalog.json` and stores
 the last provider/model/effort per checkout in `~/.phren-agent/settings.json`.
 Existing Codex model cache and OpenCode API-key connections are read in place;
 no credentials are copied to the model cache. See [provider config](agent-providers.md).
+`phren model-server set` writes `model-server.yaml` (address and computer name) beside
+`computers.yaml` in the private store, or in `<bridge>` without one. `<bridge>/model-server-key.json`
+(mode 600) holds this computer's optional key and `<bridge>/model-server-state.json` the models last
+served; neither is synced. `phren model-server off` removes the address and the list.
