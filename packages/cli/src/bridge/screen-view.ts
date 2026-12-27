@@ -389,10 +389,12 @@ class ScreenView {
 
   private pull(): void {
     if (this.ended || !this.ready || this.pulling || this.outstanding) return;
-    const wait = this.lastPull + 1000 / SCREEN_TIERS[this.wantedTier].fps - performance.now();
+    // The first picture always comes in the first quality; what the phone chose meanwhile follows it.
+    const tier = this.seq ? this.wantedTier : Math.min(this.tier, this.maxTier);
+    const wait = this.lastPull + 1000 / SCREEN_TIERS[tier].fps - performance.now();
     if (wait > 0) { this.later("pull", wait, () => this.pull()); return; }
     this.cancel("pull");
-    if (this.tier !== this.wantedTier) { this.tier = this.wantedTier; this.wantsSync = true; }
+    if (this.tier !== tier) { this.tier = tier; this.wantsSync = true; }
     this.pulling = true;
     this.lastPull = performance.now();
     this.later("answer", SCREEN_PULL_MS, () => this.end("capture-failed"));

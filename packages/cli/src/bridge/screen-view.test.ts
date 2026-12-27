@@ -230,6 +230,19 @@ describe("the whole screen, view only", () => {
     expect(phone.pictures).toHaveLength(3);
   });
 
+  it("begins with tier 1 although the phone chose another one before the first picture", async () => {
+    const phone = open();
+    phone.say({ type: "set", tier: 3 });
+    await vi.waitFor(() => expect(helpers).toHaveLength(1));
+    helpers[0].ready();
+    await vi.waitFor(() => expect(helpers[0].pulls).toEqual(["PULL 1 1"]));
+    helpers[0].answer();
+    await pullAfterAck(phone, helpers[0]);
+    expect(helpers[0].pulls.at(-1)).toBe("PULL 3 1");
+    helpers[0].answer();
+    expect(phone.text.filter(row => row.type === "start")).toMatchObject([{ tier: 1, epoch: 1 }, { tier: 3, epoch: 2 }]);
+  });
+
   it("goes down when pictures are too large, and gives up at the smallest", async () => {
     const { phone, helper } = await watching();
     helper.say(record(2));
