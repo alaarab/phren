@@ -133,6 +133,12 @@ describe("the whole screen, view only", () => {
       expect((await screenStatus(KEY)).state).toBe("helper-missing");
       undo();
     });
+    it("says when the helper does not answer, and asks it again", async () => {
+      const undo = setScreenDeps({ probe: async () => { throw new Error("no answer"); } });
+      await expect(screenStatus(KEY)).rejects.toMatchObject({ status: 503, details: { code: "screen-helper" } });
+      undo();
+      expect((await screenStatus(KEY)).state).toBe("ready");
+    });
     it("is busy, with the monitors, while somebody watches", async () => {
       await watching();
       expect(await screenStatus(KEY)).toMatchObject({ state: "busy", displays: [{ id: "1" }, { id: "4" }] });
@@ -459,8 +465,7 @@ describe("the helper's source", () => {
   it("neither asks macOS for a permission nor knows an input event", async () => {
     expect(await readFile(file, "utf8")).not.toMatch(/CGRequestScreenCaptureAccess|AXIsProcessTrusted|CGEvent|tccutil/);
   });
-  // Only the compiler's check; nothing is built or run.
-  it.runIf(process.platform === "darwin")("compiles", () => { execFileSync("/usr/bin/swiftc", ["-typecheck", file], { stdio: "pipe" }); }, 180_000);
+  it.runIf(process.platform === "darwin")("passes the compiler's type check, which builds and runs nothing", () => { execFileSync("/usr/bin/swiftc", ["-typecheck", file], { stdio: "pipe" }); }, 180_000);
 });
 
 describe("only the owner's paired phone gets in", () => {

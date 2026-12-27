@@ -1358,7 +1358,8 @@ anywhere, and no monitor or window is named. Without its line in the log nothing
 is shown.
 
 **Routes.** `POST /v1/screen/status` (body `{}`) answers `state`, the reason when
-it is not `ready`, and the monitors. `WS /v1/screen/view/<display id>` is the
+it is not `ready`, and the monitors; 503 `screen-helper` means the helper did not
+answer and may be asked again. `WS /v1/screen/view/<display id>` is the
 picture: H.264 in the binary layout of the Mac window stream with the magic
 `SCV1`, at most 262,144 bytes per message, the next one only after the phone's
 `ack`. The phone may send `ack`, `keyframe`, `set` (quality 0 to 3) and `use`;
@@ -1384,6 +1385,10 @@ not a lock, and the phone and the command say so.
 `STOP` on stdin; it exits 2 on bad usage, 3 without the grant, 4 on another
 failure, 5 when the monitor is gone, 9 without its sign, 10 on Stop and 11 when
 the Mac is locked.
+
+The tests run the Hook against a stand-in for `screenview`, and on macOS the
+compiler checks its types. They do not show that the sign, the lock, the encoder
+and its restart after a change of the monitor work: that takes a Mac.
 
 ### sudo from the phone
 
