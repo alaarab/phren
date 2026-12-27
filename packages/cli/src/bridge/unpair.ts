@@ -149,7 +149,7 @@ export async function runUnpair(args: string[], options: { sshDirectory?: string
   let screenFailed = false;
   try {
     if (await endScreenPolicyFor(new Set(pairedPhones([...lines].join("\n")).map(phone => phone.key)), options.screenPlace))
-      console.log("Switched off viewing this computer's screen, for every phone. For the phones that stay, run phren screen on at this computer.");
+      console.log("Viewing this computer's screen is off now, for every phone. For the phones that stay, run phren screen on at this computer.");
   } catch (error) {
     // The key still goes, and without it the phone sees nothing.
     screenFailed = true;

@@ -90,10 +90,11 @@ export async function endScreenPolicy(policy: ScreenPolicy): Promise<void> {
 /**
  * Ends viewing when one of these phones may view, before its key goes: pairing
  * the same key again must not bring viewing back. It ends for every phone, since
- * the note names the whole policy. Answers whether it was on for one of them.
+ * the note names the whole policy. The note is written although one is there: it
+ * may be one that cannot be read. Answers whether the policy named one of them.
  */
 export async function endScreenPolicyFor(phones: Set<string>, place = policyPlace()): Promise<boolean> {
-  const policy = await activeScreenPolicy(place);
+  const policy = await readScreenPolicy(place);
   if (!policy?.phones.some(phone => phones.has(phone.key))) return false;
   await endScreenPolicy(policy);
   return true;
