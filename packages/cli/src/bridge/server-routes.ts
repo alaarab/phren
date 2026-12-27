@@ -1147,13 +1147,13 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
               peerError = reason;
               remote = await remoteChildren({ provider: target.source, session: target.session, computer: computerID },
                 // A worker whose turn finished shows as a completed lead.
-                (await dispatchStatus()).map(receipt => receipt.worker?.state === "done" ? { ...receipt, status: "completed", completedAt: receipt.worker.since } : receipt), async receipt => {
+                (await dispatchStatus()).map(receipt => receipt.worker?.state === "done" ? { ...receipt, status: "completed", completedAt: receipt.worker.since } : receipt), async (receipt, timeout) => {
                   const peer = peers.find(candidate => candidate.name === receipt.computer);
                   const remoteTarget = targetSchema.safeParse(receipt.target);
                   if (!peer || !remoteTarget.success) return;
                   const query = new URLSearchParams(Object.entries(remoteTarget.data).map(([key, value]) => [key, String(value)]));
                   query.set("remote", "0");
-                  const snapshot = await peerRequest(peer, `/v1/subagents?${query}`);
+                  const snapshot = await peerRead(peer, `/v1/subagents?${query}`, { timeout });
                   return { target: remoteTarget.data, computer: snapshot.computer,
                     agents: Array.isArray(snapshot.agents) ? snapshot.agents : [] };
                 });

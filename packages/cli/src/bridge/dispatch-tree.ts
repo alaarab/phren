@@ -66,7 +66,8 @@ export interface RemoteDispatchSnapshot {
   readonly children?: readonly unknown[];
 }
 
-export type RemoteSnapshotReader = (receipt: DispatchTreeReceipt) =>
+/** `timeout`: how long the answer may take before the tree goes out without it. */
+export type RemoteSnapshotReader = (receipt: DispatchTreeReceipt, timeout: number) =>
   RemoteDispatchSnapshot | undefined | Promise<RemoteDispatchSnapshot | undefined>;
 export type RemoteSnapshotSource = RemoteSnapshotReader
   | ReadonlyMap<string, RemoteDispatchSnapshot | undefined>
@@ -111,10 +112,10 @@ function directSnapshot(source: RemoteSnapshotSource): RemoteDispatchSnapshot | 
     || value.computer !== undefined || value.agents !== undefined || value.children !== undefined ? value : undefined;
 }
 
-async function snapshotFor(source: RemoteSnapshotSource, receipt: DispatchTreeReceipt): Promise<RemoteDispatchSnapshot | undefined> {
+async function snapshotFor(source: RemoteSnapshotSource, receipt: DispatchTreeReceipt, timeout: number): Promise<RemoteDispatchSnapshot | undefined> {
   try {
     if (source === undefined) return;
-    if (typeof source === "function") return await source(receipt);
+    if (typeof source === "function") return await source(receipt, timeout);
     if (source instanceof Map) return source.get(receipt.id);
     if (Array.isArray(source)) return source.find(item => item.dispatchId === receipt.id);
     const direct = directSnapshot(source);
@@ -206,6 +207,40 @@ function projectAgents(
   return projected;
 }
 
+/** All computers together get this long. The phone gives up on the whole list after 20 s, its local part included. */
+export const REMOTE_TREE_WAIT_MS = 6_000;
+/** Reads one computer gets at a time: each is an SSH login, and sshd drops logins past a handful. */
+const READS_PER_COMPUTER = 3;
+/** A read with less than this left is not started: it could only time out. */
+const MIN_READ_MS = 500;
+
+const isCompleted = (receipt: DispatchTreeReceipt) => receipt.state === "completed" || receipt.status === "completed" || receipt.completedAt !== undefined;
+
+/** Reads the receipts' snapshots from all computers at once, running workers before finished ones. A read that has
+ * not answered when the time is over counts as none, so one slow computer never holds back the others' rows. */
+async function readSnapshots(source: RemoteSnapshotSource, receipts: readonly DispatchTreeReceipt[], waitMs: number): Promise<Map<DispatchTreeReceipt, RemoteDispatchSnapshot>> {
+  const found = new Map<DispatchTreeReceipt, RemoteDispatchSnapshot>(), until = Date.now() + waitMs;
+  const byComputer = new Map<string, DispatchTreeReceipt[]>();
+  for (const receipt of [...receipts].sort((a, b) => Number(isCompleted(a)) - Number(isCompleted(b)))) {
+    const queue = byComputer.get(receipt.computer);
+    if (queue) queue.push(receipt); else byComputer.set(receipt.computer, [receipt]);
+  }
+  const drain = async (queue: DispatchTreeReceipt[]) => {
+    for (let receipt = queue.shift(); receipt; receipt = queue.shift()) {
+      const left = until - Date.now();
+      if (left < MIN_READ_MS) return;
+      const snapshot = await snapshotFor(source, receipt, left);
+      if (snapshot && Date.now() <= until) found.set(receipt, snapshot);
+    }
+  };
+  const reads = [...byComputer.values()].flatMap(queue => Array.from({ length: Math.min(READS_PER_COMPUTER, queue.length) }, () => drain(queue)));
+  if (!reads.length) return found;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const over = new Promise<void>(resolve => { timer = setTimeout(resolve, waitMs); });
+  try { await Promise.race([Promise.all(reads), over]); } finally { clearTimeout(timer); }
+  return new Map(found);
+}
+
 /** Project this conductor's durable outbound receipts into remote work-tree
  * rows. Snapshot readers are GET-only adapters; missing or rejected snapshots
  * keep the lead visible as unavailable. */
@@ -213,6 +248,7 @@ export async function remoteChildren(
   parentValue: DispatchParent,
   receipts: readonly DispatchTreeReceipt[],
   remoteSnapshot: RemoteSnapshotSource,
+  waitMs = REMOTE_TREE_WAIT_MS,
 ): Promise<ChildAgentRelation[]> {
   const parent = dispatchParentSchema.parse(parentValue);
   const state: ProjectionState = {
@@ -220,9 +256,11 @@ export async function remoteChildren(
     seen: new Set([`${parent.computer}\0${parent.provider}\0${parent.session}`]),
   };
   const children: ChildAgentRelation[] = [];
-  for (const receipt of receipts) {
-    if (state.count >= 128 || receipt.state === "failed" || !dispatchID.safeParse(receipt.id).success
-        || !sameParent(receipt.parent, parent) || !parentTargetMatches(receipt.parentTarget, parent)) continue;
+  const own = receipts.filter(receipt => receipt.state !== "failed" && dispatchID.safeParse(receipt.id).success
+    && sameParent(receipt.parent, parent) && parentTargetMatches(receipt.parentTarget, parent)).slice(0, 128);
+  const snapshots = await readSnapshots(remoteSnapshot, own, waitMs);
+  for (const receipt of own) {
+    if (state.count >= 128) break;
     const storedComputer = z.object({ id: computerID, name: computerName }).strict().safeParse(receipt.remoteComputer);
     const target = targetSchema.safeParse(receipt.target);
     const id = computerID.safeParse(receipt.computerId ?? (storedComputer.success ? storedComputer.data.id : undefined));
@@ -232,9 +270,9 @@ export async function remoteChildren(
     if (state.seen.has(cycleKey)) continue;
     state.seen.add(cycleKey); state.count++;
     const computer = { id: id.data, name: name.data };
-    const snapshot = await snapshotFor(remoteSnapshot, receipt);
+    const snapshot = snapshots.get(receipt);
     const available = snapshot !== undefined && snapshot.available !== false && snapshotMatches(snapshot, target.data, computer);
-    const completed = receipt.state === "completed" || receipt.status === "completed" || receipt.completedAt !== undefined
+    const completed = isCompleted(receipt)
       || snapshot?.state === "completed";
     const snapshotAgents = snapshot?.agents ?? snapshot?.children;
     const projected = available && Array.isArray(snapshotAgents)
