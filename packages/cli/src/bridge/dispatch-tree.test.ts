@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { remoteChildren, validateDispatchParent, type DispatchParent, type DispatchTreeReceipt } from "./dispatch-tree.js";
+import { REMOTE_TREE_WAIT_MS, remoteChildren, validateDispatchParent, type DispatchParent, type DispatchTreeReceipt } from "./dispatch-tree.js";
 import { childAgent, publicChildAgents } from "./transcripts.js";
 
 const parent: DispatchParent = {
@@ -189,4 +189,50 @@ it("retains remote worker positions and startup state alongside finished workers
     { queued: true, position: 3, queuedAt: "2026-01-01T00:00:00Z" },
     { starting: true }, { state: "completed", fanout: { resumable: true } },
   ] });
+});
+
+describe("reading several computers", () => {
+  const worker = (n: number, computer: string, overrides: Partial<DispatchTreeReceipt> = {}) => receipt({
+    id: `20000000-0000-4000-8000-${String(n).padStart(12, "0")}`, label: `Worker ${n}`, computer,
+    computerId: `30000000-0000-4000-8000-${computer.replace(/\D/g, "").padStart(12, "0")}`,
+    target: remoteTarget(`bbbbbbbb-2222-4222-8222-${String(n).padStart(12, "0")}`), ...overrides });
+  const helper = { agents: [agent("a".repeat(32))] };
+
+  it("asks them at the same time and answers without the ones that stay silent", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn((item: DispatchTreeReceipt) => item.computer === "Desk2" ? Promise.resolve(helper) : new Promise<undefined>(() => {}));
+      const tree = remoteChildren(parent, [worker(1, "Desk1"), worker(2, "Desk2"), worker(3, "Desk3")], read);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(read.mock.calls.every(call => (call as unknown[])[1] === REMOTE_TREE_WAIT_MS)).toBe(true);
+      await vi.advanceTimersByTimeAsync(REMOTE_TREE_WAIT_MS);
+      expect((await tree).map(row => [row.path, row.state, row.children.length])).toEqual([
+        ["Worker 1", "unavailable", 0], ["Worker 2", "running", 1], ["Worker 3", "unavailable", 0]]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("opens few logins on one computer, running workers first, and keeps the rows in their order", async () => {
+    let open = 0, most = 0;
+    const asked: string[] = [];
+    const read = async (item: DispatchTreeReceipt) => {
+      asked.push(item.label); most = Math.max(most, ++open);
+      await new Promise(resolve => setTimeout(resolve, 2)); open--;
+      return helper;
+    };
+    const items = Array.from({ length: 9 }, (_, n) => worker(n + 1, "Desk1", n < 6 ? { state: "completed" } : {}));
+    const tree = await remoteChildren(parent, items, read);
+    expect(most).toBe(3);
+    expect(asked.slice(0, 3)).toEqual(["Worker 7", "Worker 8", "Worker 9"]);
+    expect(tree.map(row => row.path)).toEqual(items.map(item => item.label));
+    expect(tree.map(row => row.state)).toEqual([...Array(6).fill("completed"), ...Array(3).fill("running")]);
+  });
+
+  it("keeps the rest when one computer refuses", async () => {
+    const tree = await remoteChildren(parent, [worker(1, "Desk1"), worker(2, "Desk2")], async item => {
+      if (item.computer === "Desk1") throw new Error("refused");
+      return helper;
+    });
+    expect(tree.map(row => row.state)).toEqual(["unavailable", "running"]);
+  });
 });
