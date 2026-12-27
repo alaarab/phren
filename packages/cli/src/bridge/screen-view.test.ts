@@ -12,7 +12,7 @@ import { BUILTIN_MODULES } from "../modules/registry.js";
 import type { ViewerClient } from "./browser-owner.js";
 import { OWNER_PROOF_HEADER } from "./owner-proof.js";
 import type { Json } from "./protocol.js";
-import { newScreenPolicy, type ScreenPolicy } from "./screen-policy.js";
+import { newScreenPolicy, policyPlace, type ScreenPolicy } from "./screen-policy.js";
 import { announceScreenPolicy, closeScreenViews, readPicture, resetScreenViews, SCREEN_ACK_MS, SCREEN_IDLE_MS, SCREEN_IDLE_WARNING_MS, SCREEN_MAX_MESSAGE, SCREEN_PULL_MS,
   SCREEN_FIRST_PICTURE_MS, SCREEN_STOP_MS, SCREEN_TIERS, screenStatus, setScreenDeps, viewScreen, type ScreenProbe } from "./screen-view.js";
 import { capabilitiesForModules, createRouteHandler } from "./server-routes.js";
@@ -285,7 +285,7 @@ describe("the whole screen, view only", () => {
     });
   });
 
-  it.each([[3, 1008, "permission-missing"], [5, 4404, "display-gone"], [9, 1008, "sign-closed"], [11, 1008, "locked"], [4, 1011, "capture-failed"]])(
+  it.each([[3, 1008, "permission-missing"], [5, 4404, "display-gone"], [6, 1008, "off"], [9, 1008, "sign-closed"], [11, 1008, "locked"], [4, 1011, "capture-failed"]])(
     "helper exit %i closes with %i %s and nobody is kept out", async (exit, code, reason) => {
       const { phone, helper } = await watching();
       helper.exit(exit);
@@ -464,6 +464,9 @@ describe("the helper's source", () => {
   const file = path.join(import.meta.dirname, "native", "screenview.swift");
   it("neither asks macOS for a permission nor knows an input event", async () => {
     expect(await readFile(file, "utf8")).not.toMatch(/CGRequestScreenCaptureAccess|AXIsProcessTrusted|CGEvent|tccutil/);
+  });
+  it("reads the switch where the command stores it", async () => {
+    expect(await readFile(file, "utf8")).toContain(`let policyFolder = "${path.posix.dirname(policyPlace(501).file)}"`);
   });
   it.runIf(process.platform === "darwin")("passes the compiler's type check, which builds and runs nothing", () => { execFileSync("/usr/bin/swiftc", ["-typecheck", file], { stdio: "pipe" }); }, 180_000);
 });

@@ -223,7 +223,7 @@ export function readPicture(body: Buffer, maxSide: number): Picture {
   return { sync, width, height, micros: body.readBigUInt64BE(16) };
 }
 
-const EXITS: Record<number, ScreenEnd> = { 3: "permission-missing", 5: "display-gone", 9: "sign-closed", 10: "stopped", 11: "locked" };
+const EXITS: Record<number, ScreenEnd> = { 3: "permission-missing", 5: "display-gone", 6: "off", 9: "sign-closed", 10: "stopped", 11: "locked" };
 /** Somebody at the computer ended the sign's process; a crash is none of these. */
 const ENDED_BY_HAND = new Set<NodeJS.Signals>(["SIGTERM", "SIGKILL", "SIGINT", "SIGQUIT", "SIGHUP"]);
 

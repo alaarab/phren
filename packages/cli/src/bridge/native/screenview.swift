@@ -12,7 +12,7 @@
 // new, 1 picture, 2 picture over the size limit, 3 the sign is visible, 4 the
 // first picture of a new encoder (its size may be the same as before).
 // Exit codes: 0 ended, 2 usage, 3 no Screen Recording grant, 4 failure,
-// 5 display gone, 9 no sign, 10 Stop was pressed, 11 locked.
+// 5 display gone, 6 not switched on for this user, 9 no sign, 10 Stop was pressed, 11 locked.
 //
 // A helper of its own rather than a change to wincap: a rebuilt binary loses
 // its grant, and Macs that already allowed wincap would be asked again.
@@ -25,7 +25,7 @@ import Foundation
 import ScreenCaptureKit
 import VideoToolbox
 
-enum Code { static let usage: Int32 = 2, permission: Int32 = 3, failure: Int32 = 4, displayGone: Int32 = 5, sign: Int32 = 9, stop: Int32 = 10, locked: Int32 = 11 }
+enum Code { static let usage: Int32 = 2, permission: Int32 = 3, failure: Int32 = 4, displayGone: Int32 = 5, off: Int32 = 6, sign: Int32 = 9, stop: Int32 = 10, locked: Int32 = 11 }
 
 /// `_exit` ends at once from any thread, also while a write to stdout waits.
 func finish(_ code: Int32, _ message: String = "") -> Never {
@@ -41,8 +41,86 @@ func sessionLocked() -> Bool {
     return (session["CGSSessionScreenIsLocked"] as? Bool) == true
 }
 
+/// Whether a screen saver covers a monitor: like a lock screen, nobody sits there.
+func screenSaverRunning() -> Bool {
+    var ids = [CGDirectDisplayID](repeating: 0, count: 32)
+    var count: UInt32 = 0
+    guard CGGetActiveDisplayList(UInt32(ids.count), &ids, &count) == .success,
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return true }
+    let monitors = ids.prefix(Int(count)).map { CGDisplayBounds($0) }
+    return windows.contains { window in
+        guard let owner = window[kCGWindowOwnerPID as String] as? Int32, let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+              let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary), monitors.contains(where: { frame.contains($0) }) else { return false }
+        return NSRunningApplication(processIdentifier: owner)?.bundleIdentifier?.lowercased().hasPrefix("com.apple.screensaver") == true
+    }
+}
+
 @MainActor func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
     (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+}
+
+// MARK: - the switch
+
+/// Where `phren screen on` keeps its setting: screen-policy.ts, whose checks these are.
+let policyFolder = "/Library/Application Support/Phren"
+
+func rootOnly(_ info: stat) -> Bool { info.st_uid == 0 && info.st_mode & 0o022 == 0 }
+
+/// 1 to 40 characters, none of them a control or format character, no blank ends.
+func isName(_ name: String) -> Bool { !name.isEmpty && name == shownName(name) }
+func shownName(_ name: String) -> String {
+    let visible = name.unicodeScalars.filter { ![.control, .format, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }
+    var shown = String(String.UnicodeScalarView(visible)).trimmingCharacters(in: .whitespacesAndNewlines)
+    while shown.utf16.count > 40 { shown.removeLast() }
+    return shown
+}
+
+struct Policy {
+    let id: String
+    let names: [String]
+}
+
+func storedPolicy() -> Policy? {
+    for folder in ["/", "/Library", "/Library/Application Support", policyFolder] {
+        var info = stat()
+        guard lstat(folder, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, rootOnly(info) else { return nil }
+    }
+    let uid = getuid()
+    let file = open("\(policyFolder)/screen-\(uid).json", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard file >= 0 else { return nil }
+    let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+    var info = stat()
+    guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG, rootOnly(info), info.st_size <= 65_536,
+          let data = try? handle.readToEnd(),
+          let policy = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          Set(policy.keys) == ["version", "id", "since", "uid", "phones"],
+          policy["version"] as? Int == 1, policy["uid"] as? Int == Int(uid), policy["since"] is String,
+          let id = policy["id"] as? String, UUID(uuidString: id) != nil,
+          let phones = policy["phones"] as? [[String: Any]], (1...16).contains(phones.count) else { return nil }
+    var names: [String] = []
+    for phone in phones {
+        guard Set(phone.keys) == ["key", "name"], let key = phone["key"] as? String, Data(base64Encoded: key)?.count == 32,
+              let name = phone["name"] as? String, isName(name) else { return nil }
+        names.append(name)
+    }
+    return Policy(id: id, names: names)
+}
+
+/// The Hook asks the same before it starts this program. It is asked here too,
+/// so that starting the program by hand shows nothing while viewing is off.
+func activePolicy() -> Policy? {
+    guard let policy = storedPolicy() else { return nil }
+    // The note `phren screen off` leaves in the Hook's folder, beside the one this
+    // program really lies in. The environment could name another one.
+    var own = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    guard proc_pidpath(getpid(), &own, UInt32(own.count)) > 0 else { return nil }
+    let bridge = URL(fileURLWithPath: String(cString: own)).deletingLastPathComponent().deletingLastPathComponent()
+    let file = open(bridge.appendingPathComponent("screen/off.json").path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    if file < 0 { return errno == ENOENT ? policy : nil }
+    let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+    guard let data = try? handle.read(upToCount: 4_096), let note = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let ends = note["ends"] as? String, ends != policy.id else { return nil }
+    return policy
 }
 
 // MARK: - status
@@ -61,7 +139,7 @@ struct Status: Encodable {
 }
 
 @MainActor func printStatus() {
-    let locked = sessionLocked()
+    let locked = sessionLocked() || screenSaverRunning()
     var rows: [DisplayRow] = []
     if !locked {
         for screen in NSScreen.screens {
@@ -442,11 +520,18 @@ final class StopButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+/// The sign on one monitor.
+struct Sign {
+    let panel: NSPanel
+    let display: CGDirectDisplayID
+}
+
 @MainActor final class SignController: NSObject, NSApplicationDelegate {
     private let display: CGDirectDisplayID
     private let phone: String
     private let streamer: ScreenStreamer
-    private var panels: [NSPanel] = []
+    private var signs: [Sign] = []
+    private var checks = 0
     private var statusItem: NSStatusItem?
     private var timer: Timer?
     private var activity: NSObjectProtocol?
@@ -467,8 +552,13 @@ final class StopButton: NSButton {
         let locked = #selector(screenLocked)
         DistributedNotificationCenter.default().addObserver(self, selector: locked, name: Notification.Name("com.apple.screenIsLocked"),
                                                             object: nil, suspensionBehavior: .deliverImmediately)
+        DistributedNotificationCenter.default().addObserver(self, selector: locked, name: Notification.Name("com.apple.screensaver.didstart"),
+                                                            object: nil, suspensionBehavior: .deliverImmediately)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: locked, name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+
+        // After the observers: one that starts from here on is announced.
+        if screenSaverRunning() { finish(Code.locked) }
 
         statusItem = makeStatusItem()
         rebuild()
@@ -495,11 +585,28 @@ final class StopButton: NSButton {
         streamer.queue.async { streamer.restart() }
     }
 
-    /// The sign must be up on every monitor, or the picture ends.
+    /// The sign must be up and whole on every monitor, or the picture ends.
     @objc private func check() {
         if sessionLocked() { finish(Code.locked) }
-        guard !panels.isEmpty, panels.count == NSScreen.screens.count, panels.allSatisfy({ $0.isVisible }) else { finish(Code.sign, "sign") }
-        for panel in panels { panel.orderFrontRegardless() }
+        // Once a second: switched off meanwhile, or a screen saver nobody announced.
+        checks += 1
+        if checks % 4 == 0 {
+            if activePolicy() == nil { finish(Code.off, "off") }
+            if screenSaverRunning() { finish(Code.locked) }
+        }
+        let screens = NSScreen.screens
+        guard !signs.isEmpty, signs.count == screens.count, signs.allSatisfy({ $0.panel.isVisible }) else { finish(Code.sign, "sign") }
+        for sign in signs {
+            guard let screen = screens.first(where: { displayID(of: $0) == sign.display }) else { finish(Code.sign, "sign") }
+            if !screen.frame.contains(sign.panel.frame) {
+                // Dragged over the edge: Stop must stay in reach.
+                let area = screen.visibleFrame, frame = sign.panel.frame
+                sign.panel.setFrameOrigin(NSPoint(x: max(area.minX, min(frame.minX, area.maxX - frame.width)),
+                                                  y: max(area.minY, min(frame.minY, area.maxY - frame.height))))
+                guard screen.frame.contains(sign.panel.frame) else { finish(Code.sign, "sign") }
+            }
+            sign.panel.orderFrontRegardless()
+        }
         signState.mark()
     }
 
@@ -520,12 +627,13 @@ final class StopButton: NSButton {
     }
 
     private func rebuild() {
-        let old = panels
-        panels = NSScreen.screens.map(makePanel)
-        for panel in old { panel.orderOut(nil) }
+        let old = signs
+        signs = NSScreen.screens.compactMap { screen in displayID(of: screen).map { Sign(panel: makePanel(for: screen), display: $0) } }
+        for sign in old { sign.panel.orderOut(nil) }
     }
 
     private func makePanel(for screen: NSScreen) -> NSPanel {
+        let area = screen.visibleFrame
         let height: CGFloat = 30, padding: CGFloat = 14, gap: CGFloat = 10
         let label = NSTextField(labelWithString: "● \(phone) is viewing this screen")
         label.font = NSFont.boldSystemFont(ofSize: 13)
@@ -535,6 +643,10 @@ final class StopButton: NSButton {
         button.bezelStyle = .rounded
         button.controlSize = .small
         button.sizeToFit()
+        // A long name gives way, never Stop.
+        label.lineBreakMode = .byTruncatingTail
+        let room = area.width - 16 - 2 * padding - gap - button.frame.width
+        label.setFrameSize(NSSize(width: max(0, min(label.frame.width, room)), height: label.frame.height))
         let size = NSSize(width: padding + label.frame.width + gap + button.frame.width + padding, height: height)
         label.setFrameOrigin(NSPoint(x: padding, y: (height - label.frame.height) / 2))
         button.setFrameOrigin(NSPoint(x: padding + label.frame.width + gap, y: (height - button.frame.height) / 2))
@@ -556,7 +668,6 @@ final class StopButton: NSButton {
         sign.addSubview(label)
         sign.addSubview(button)
         panel.contentView = sign
-        let area = screen.visibleFrame
         panel.setFrameOrigin(NSPoint(x: area.midX - size.width / 2, y: area.maxY - size.height - 4))
         panel.orderFrontRegardless()
         return panel
@@ -590,9 +701,11 @@ func readCommands(_ streamer: ScreenStreamer) {
 /// The program lives as long as the application runs; the delegate is not retained by it.
 @MainActor func runView(display: CGDirectDisplayID) {
     _ = signal(SIGPIPE, SIG_IGN)
-    let given = ProcessInfo.processInfo.environment["PHREN_SCREEN_PHONE"] ?? ""
+    guard let policy = activePolicy() else { finish(Code.off, "off") }
+    // Only a phone that may view is named; anything else could make the sign say what it likes.
+    let given = shownName(ProcessInfo.processInfo.environment["PHREN_SCREEN_PHONE"] ?? "")
     let streamer = ScreenStreamer(display: display)
-    let controller = SignController(display: display, phone: given.isEmpty ? "A phone" : given, streamer: streamer)
+    let controller = SignController(display: display, phone: policy.names.contains(given) ? given : "A phone", streamer: streamer)
     Thread.detachNewThread { readCommands(streamer) }
     let application = NSApplication.shared
     _ = application.setActivationPolicy(.accessory)
