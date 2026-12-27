@@ -1091,6 +1091,12 @@ export class PromptDeliveries {
       record.idleSince ??= now;
       if (record.stoppedAt === undefined || now - Math.max(record.idleSince, record.stoppedAt) < DELIVERY_GIVE_UP_MS) continue;
       if (await this.taken(record, pass)) { this.settle(record); changed = true; continue; }
+      // An incomplete first-turn scan cannot prove non-delivery. Keep
+      // the reservation until there is positive evidence or the pane closes.
+      if (record.startingScope && record.cursor === undefined) {
+        const size = record.session ? await this.size(record).catch(() => undefined) : undefined;
+        if (size === undefined || size > CLAUDE_SCAN_BYTES) continue;
+      }
       // Settled delivered by its hook while the transcript was read: never downgraded.
       if (!PromptDeliveries.open(record)) continue;
       record.state = "failed"; record.settledAt = now; changed = true;
@@ -1225,9 +1231,9 @@ export async function transcriptLine(record: { source: Provider; session: string
   });
 }
 
-/** The stretches of a Claude transcript a scan reads, in file order: its tail, and `CLAUDE_SCAN_BYTES` from each of
+/** The stretches of a transcript a scan reads, in file order: its tail, and `CLAUDE_SCAN_BYTES` from each of
  * the newest `CLAUDE_SCAN_MESSAGES` cursors, joined where they meet. Each holds whole rows only. */
-async function claudeStretches(file: FileHandle, cursors: (number | undefined)[]): Promise<{ start: number; buffer: Buffer }[]> {
+async function transcriptStretches(file: FileHandle, cursors: (number | undefined)[]): Promise<{ start: number; buffer: Buffer }[]> {
   const size = (await file.stat()).size;
   if (!size) return [];
   const spans = [{ start: Math.max(0, size - TRANSCRIPT_TAIL_BYTES), end: size }];
@@ -1254,7 +1260,7 @@ async function claudeStretches(file: FileHandle, cursors: (number | undefined)[]
 async function claudeQueueRows(file: string, cursors: (number | undefined)[]): Promise<ClaudeQueueRow[][]> {
   const handle = await open(file, "r");
   try {
-    return (await claudeStretches(handle, cursors)).map(({ start, buffer }) => {
+    return (await transcriptStretches(handle, cursors)).map(({ start, buffer }) => {
       const rows: ClaudeQueueRow[] = [];
       for (let from = 0; from < buffer.length;) {
         const newline = buffer.indexOf(10, from), end = newline < 0 ? buffer.length : newline, line = buffer.subarray(from, end);
@@ -1272,7 +1278,7 @@ async function claudeQueueRows(file: string, cursors: (number | undefined)[]): P
 async function claudeTurnsSince(record: { source: Provider; session: string; at: number; cursor?: number }): Promise<string[]> {
   const file = await open(await recordPath(record), "r");
   try {
-    return (await claudeStretches(file, [record.cursor])).flatMap(({ start, buffer }) => {
+    return (await transcriptStretches(file, [record.cursor])).flatMap(({ start, buffer }) => {
       const turns: string[] = [];
       let offset = start;
       for (const line of buffer.toString("utf8").split("\n")) {
@@ -1299,10 +1305,16 @@ function claudeUserText(raw: Json): string | undefined {
   return promptKey(text) ? text : undefined;
 }
 
-async function transcriptEntries(record: { source: Provider; session: string; hash: string; at: number; cursor?: number }, cursor?: number): Promise<TranscriptEntry[]> {
+async function transcriptEntries(record: { source: Provider; session: string; hash: string; at: number; cursor?: number; startingScope?: string }, cursor?: number): Promise<TranscriptEntry[]> {
   const file = await open(await recordPath(record), "r");
   try {
-    if (record.source === "claude") return (await claudeStretches(file, [record.cursor])).flatMap(({ start, buffer }) => matchingOffsets(buffer, start, record, true));
+    // A long first turn can push its prompt out of the tail before Stop
+    // supplies a session. Read from the start too, but keep the timestamp
+    // check: a scan offset is not proof that the row belongs to this send.
+    if (record.source === "claude" || (record.startingScope && cursor === undefined)) {
+      const from = record.cursor ?? (record.startingScope ? 0 : undefined);
+      return (await transcriptStretches(file, [from])).flatMap(({ start, buffer }) => matchingOffsets(buffer, start, record, true));
+    }
     const size = (await file.stat()).size, start = cursor ?? Math.max(0, size - TRANSCRIPT_TAIL_BYTES);
     if (start >= size) return [];
     const buffer = Buffer.alloc(Math.min(size - start, TRANSCRIPT_TAIL_BYTES));
