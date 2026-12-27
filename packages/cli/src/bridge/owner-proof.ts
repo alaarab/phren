@@ -14,7 +14,8 @@ import { STUDIO_ROUTES } from "./studio-config.js";
  * authority, raising a pane's permission mode, making or stopping the
  * conductor, registering for this computer's alerts, linking computers,
  * controlling the Mac's windows (GET and POST), the owner's own browser
- * (start, stop and its live view), the studio, and closing an owner inbox row.
+ * (start, stop and its live view), the view of the whole screen, the studio,
+ * and closing an owner inbox row.
  *
  * Agents run as the same Unix user as the Hook, so no header or local file can
  * tell the owner's phone from an agent's `nc -U hook.sock`. The phone holds its
@@ -32,7 +33,7 @@ const ISSUE_WRITES = [
   "POST /v1/issues/create", "POST /v1/issues/edit", "POST /v1/issues/comment", "POST /v1/issues/claim", "POST /v1/issues/close",
 ];
 const STUDIO = STUDIO_ROUTES.map(route => `POST /v1/studio/${route}`);
-/** Read over and over while a video plays or is being made. Their nonces are
+/** Read over and over while a video plays or is being made; the screen view counts here too. Their nonces are
  * kept apart, so they cannot use up the table every other owner action shares. */
 const READ_ROUTES = new Set(["POST /v1/studio/file", "POST /v1/studio/job", "POST /v1/studio/jobs"]);
 const ROUTES = new Set([
@@ -64,26 +65,38 @@ const FRESH_ROUTES = new Set([...STUDIO, "POST /v1/browser/owner", "GET /v1/brow
 /** Phone routes that require proof on the action itself. */
 const NO_CONFIRM_ROUTES = new Set([...ISSUE_WRITES, ...STUDIO, "POST /v1/browser/owner", "POST /v1/owner-inbox/close", "POST /v1/owner-inbox/act", "POST /v1/owner-inbox/reopen"]);
 
+/** Everything below this path, known or not: the monitor is part of the path (screen-view.ts). */
+const SCREEN_PREFIX = "/v1/screen/";
+const isScreenRoute = (pathname: string) => pathname.startsWith(SCREEN_PREFIX);
+
 const payloadSchema = z.object({
   domain: z.literal(DOMAIN), nonce: z.string().uuid(), at: z.string().datetime({ offset: true }),
   method: z.enum(["POST", "DELETE", "GET"]), path: z.string().min(1).max(4096), body: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
 const envelopeSchema = z.object({ payload: z.string().min(1).max(8192), signature: z.string().min(1).max(128), publicKey: z.string().min(1).max(64) }).strict();
 
-export const ownerProofRoute = (method: string | undefined, pathname: string) => ROUTES.has(`${method} ${pathname}`);
+export const ownerProofRoute = (method: string | undefined, pathname: string) => isScreenRoute(pathname) || ROUTES.has(`${method} ${pathname}`);
 export const bodyDigest = (raw: Buffer) => createHash("sha256").update(raw).digest("hex");
 
+export interface PairedPhone { key: string; kind: "iphone" | "android" }
 /** Paired phone keys (iPhone and Android) on the restricted dispatch command. Scoped, computer and plain keys cannot sign. */
-export function deviceKeys(authorizedKeys: string): Set<string> {
-  const result = new Set<string>();
+export function deviceKeys(authorizedKeys: string): Set<string> { return new Set(pairedPhones(authorizedKeys).map(phone => phone.key)); }
+export function pairedPhones(authorizedKeys: string): PairedPhone[] {
+  const result = new Map<string, PairedPhone>();
   for (const line of authorizedKeys.split("\n")) {
-    const match = /^restrict,pty,command="sh ~\/\.local\/share\/phren\/bridge\/dispatch" ssh-ed25519 ([A-Za-z0-9+/]+={0,2}) phren-(?:iphone|android)\s*$/.exec(line);
+    const match = /^restrict,pty,command="sh ~\/\.local\/share\/phren\/bridge\/dispatch" ssh-ed25519 ([A-Za-z0-9+/]+={0,2}) phren-(iphone|android)\s*$/.exec(line);
     if (!match) continue;
     const wire = Buffer.from(match[1], "base64");
     // SSH string("ssh-ed25519"), string(32-byte key).
-    if (wire.length === 51 && wire.readUInt32BE(0) === 11 && wire.subarray(4, 15).toString() === "ssh-ed25519" && wire.readUInt32BE(15) === 32) result.add(wire.subarray(19).toString("base64"));
+    if (wire.length === 51 && wire.readUInt32BE(0) === 11 && wire.subarray(4, 15).toString() === "ssh-ed25519" && wire.readUInt32BE(15) === 32) {
+      const key = wire.subarray(19).toString("base64");
+      if (!result.has(key)) result.set(key, { key, kind: match[2] as PairedPhone["kind"] });
+    }
   }
-  return result;
+  return [...result.values()];
+}
+export async function readPairedPhones(): Promise<PairedPhone[]> {
+  return pairedPhones(await readFile(path.join(homeDir(), ".ssh", "authorized_keys"), "utf8").catch(() => ""));
 }
 
 export interface OwnerProofOptions {
@@ -107,7 +120,7 @@ export class OwnerProof {
   private now() { return (this.options.now ?? Date.now)(); }
   private async keys() {
     if (this.options.keys) return this.options.keys();
-    return deviceKeys(await readFile(path.join(homeDir(), ".ssh", "authorized_keys"), "utf8").catch(() => ""));
+    return new Set((await readPairedPhones()).map(phone => phone.key));
   }
 
   private get marksFile() { return path.join(this.root, "owner-proof-marks.json"); }
@@ -144,14 +157,20 @@ export class OwnerProof {
    */
   async check(request: Pick<IncomingMessage, "headers" | "method">, pathname: string, data: Json, digest: string | undefined,
     confirm?: () => Promise<void>): Promise<void> {
+    await this.signer(request, pathname, data, digest, confirm);
+  }
+
+  /** `check`, answering the key that signed; undefined when the request went ahead without a signature. */
+  async signer(request: Pick<IncomingMessage, "headers" | "method">, pathname: string, data: Json, digest: string | undefined,
+    confirm?: () => Promise<void>): Promise<string | undefined> {
     if (!ownerProofRoute(request.method, pathname) || !ownerRequest(request, data)) return;
-    const strict = STRICT_ROUTES.has(`${request.method} ${pathname}`);
+    const screen = isScreenRoute(pathname), strict = screen || STRICT_ROUTES.has(`${request.method} ${pathname}`);
     const header = request.headers?.[OWNER_PROOF_HEADER];
     if (typeof header !== "string") {
       if (!strict && !(await this.isRequired())) return;
       // A terminal command asked to wait for the phone (owner-confirm.ts). The
       // phone's answer is itself a signed owner action, so it never waits.
-      if (confirm && !NO_CONFIRM_ROUTES.has(`${request.method} ${pathname}`) && request.headers?.[OWNER_CONFIRM_HEADER] === "wait" && pathname !== "/v1/owner-confirms/answer") return confirm();
+      if (confirm && !screen && !NO_CONFIRM_ROUTES.has(`${request.method} ${pathname}`) && request.headers?.[OWNER_CONFIRM_HEADER] === "wait" && pathname !== "/v1/owner-confirms/answer") { await confirm(); return undefined; }
       throw new BridgeError(403, "Confirm this on your paired phone: this action needs its signature.", { code: "owner-proof-required" });
     }
     const refused = () => new BridgeError(403, "The phone's signature for this action did not verify.", { code: "owner-proof-invalid" });
@@ -166,10 +185,10 @@ export class OwnerProof {
     if (!verify(null, Buffer.from(envelope.payload, "base64"), key, signature)) throw refused();
     const at = Date.parse(payload.at), now = this.now();
     if (payload.method !== request.method || payload.path !== pathname || payload.body !== digest || !(Math.abs(now - at) <= WINDOW_MS)) throw refused();
-    const fresh = FRESH_ROUTES.has(`${request.method} ${pathname}`), phone = createHash("sha256").update(raw).digest("hex");
+    const fresh = screen || FRESH_ROUTES.has(`${request.method} ${pathname}`), phone = createHash("sha256").update(raw).digest("hex");
     if (fresh && (at < this.started || at <= ((await this.earlierMarks()).get(phone) ?? 0))) throw refused();
     // The path is signed too, so a nonce cannot be used again through the other table.
-    const read = READ_ROUTES.has(`${request.method} ${pathname}`), seen = read ? this.reads : this.seen;
+    const read = screen || READ_ROUTES.has(`${request.method} ${pathname}`), seen = read ? this.reads : this.seen;
     // Every nonce lives equally long, so the oldest come first.
     for (const [nonce, until] of seen) { if (until >= now) break; seen.delete(nonce); }
     if (seen.has(payload.nonce)) throw refused();
@@ -181,5 +200,6 @@ export class OwnerProof {
       await atomic(this.file, JSON.stringify({ since: new Date(now).toISOString(), key: createHash("sha256").update(raw).digest("hex") }));
       this.required = true;
     }
+    return raw.toString("base64");
   }
 }
