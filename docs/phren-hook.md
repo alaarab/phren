@@ -1335,7 +1335,8 @@ Phones registered for alerts get a notice when it was switched on.
 asks macOS for it, neither from the Hook nor from the command. The owner adds the
 helper in System Settings, Privacy & Security, Screen & System Audio Recording:
 press +, then Shift-Command-G, and enter
-`~/.local/share/phren/bridge/native/screenview`. It is a helper of its own so
+`~/.local/share/phren/bridge/native/screenview` (with `PHREN_BRIDGE_HOME` set,
+`native/screenview` there; the phone and the command name the real place). It is a helper of its own so
 that Macs which already allowed `wincap` are not asked for that one again. A
 rebuilt helper needs the permission again.
 

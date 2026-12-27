@@ -3,7 +3,7 @@ import { macWindowsSupported } from "./mac-windows.js";
 import { verifiedHelper } from "./native-helpers.js";
 import { activeScreenPolicy, defaultPhoneName, endScreenPolicy, installCommand, newScreenPolicy, phoneMark, policyPlace, readScreenPolicy, removeCommand,
   runAsAdmin, type AdminResult, type PolicyPlace, type ScreenPhone } from "./screen-policy.js";
-import { SCREEN_PERMISSION_FIX } from "./screen-view.js";
+import { screenPermissionFix } from "./screen-view.js";
 
 export interface ScreenCommandDeps {
   supported: () => boolean;
@@ -98,6 +98,6 @@ export async function runScreen(args: string[], overrides: Partial<ScreenCommand
     console.error(`${error instanceof Error ? error.message : "The helper could not be built."} Install the command line tools with \`xcode-select --install\`, then open the screen on the phone again.`);
     return 1;
   }
-  console.log(`macOS must also allow it to see the screen. ${SCREEN_PERMISSION_FIX}`);
+  console.log(`macOS must also allow it to see the screen. ${screenPermissionFix()}`);
   return 0;
 }

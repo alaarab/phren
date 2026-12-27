@@ -3,10 +3,11 @@ import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { release as osRelease } from "node:os";
 import path from "node:path";
 import { z } from "zod";
+import { homeDir } from "../home-paths.js";
 import type { ViewerClient } from "./browser-owner.js";
 import { FrameReader } from "./frame-reader.js";
 import { macWindowsSupported } from "./mac-windows.js";
-import { verifiedHelper } from "./native-helpers.js";
+import { helperFile, verifiedHelper } from "./native-helpers.js";
 import { readPairedPhones } from "./owner-proof.js";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json } from "./protocol.js";
 import { activeScreenPolicy, phoneMark, SCREEN_PROTECTION, type ScreenPhone, type ScreenPolicy } from "./screen-policy.js";
@@ -39,7 +40,15 @@ const MAX_CONTROL_BYTES = 256, HEADER_BYTES = 24, OPEN = 1;
 export const SCREEN_TIERS = [{ size: 640, fps: 4 }, { size: 960, fps: 8 }, { size: 1280, fps: 10 }, { size: 1920, fps: 12 }] as const;
 const MAX_TIER = SCREEN_TIERS.length - 1;
 
-export const SCREEN_PERMISSION_FIX = "In System Settings, open Privacy & Security, then Screen & System Audio Recording. Press +, then Shift-Command-G, enter ~/.local/share/phren/bridge/native/screenview and switch it on.";
+/** What the owner does at the computer, with the helper's real place there. */
+export function screenPermissionFix(): string {
+  return `In System Settings, open Privacy & Security, then Screen & System Audio Recording. Press +, then Shift-Command-G, enter ${homeRelative(helperFile("screenview"))} and switch it on.`;
+}
+/** The Go to Folder window knows ~, and the account's name stays off the phone. */
+function homeRelative(file: string): string {
+  const home = homeDir() + path.sep;
+  return file.startsWith(home) ? `~/${file.slice(home.length)}` : file;
+}
 
 export type ScreenState = "unsupported" | "off" | "phone-not-allowed" | "stopped" | "helper-missing" | "preparing" | "locked" | "permission-missing" | "no-display" | "busy" | "ready";
 export type ScreenEnd = Exclude<ScreenState, "ready"> | "sign-closed" | "bad-control" | "log-failed" | "slow-link" | "idle" | "display-gone" | "capture-failed" | "shutdown";
@@ -145,12 +154,12 @@ function probe(binary: string): Promise<ScreenProbe> {
 }
 
 const FIXES: Partial<Record<ScreenState, string>> = { off: "phren screen on", "phone-not-allowed": "phren screen on",
-  "helper-missing": "xcode-select --install", "permission-missing": SCREEN_PERMISSION_FIX };
+  "helper-missing": "xcode-select --install" };
 
 /** What the phone shows before the picture. Never asks macOS for anything. */
 export async function screenStatus(key: string): Promise<ScreenStatus> {
   const answer = (state: ScreenState, more: Partial<ScreenStatus> = {}): ScreenStatus => ({ version: 1, state, modes: ["view"], displays: [], retryAt: null,
-    fix: FIXES[state] ?? null, protection: SCREEN_PROTECTION, idleMinutes: SCREEN_IDLE_MS / 60_000, ...more });
+    fix: state === "permission-missing" ? screenPermissionFix() : FIXES[state] ?? null, protection: SCREEN_PROTECTION, idleMinutes: SCREEN_IDLE_MS / 60_000, ...more });
   const admission = await admitted(key);
   if (typeof admission === "string") return answer(admission);
   const until = await blockedUntil();

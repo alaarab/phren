@@ -56,9 +56,10 @@ function bundledSource(name: NativeHelper): string | undefined {
 async function helperSource(name: NativeHelper): Promise<string> {
   return bundledSource(name) ?? await readFile(new URL(`./native/${name}.swift`, import.meta.url), "utf8");
 }
+/** Where a helper is, or will be once it is built. */
+export function helperFile(name: NativeHelper): string { return path.join(bridgeRoot(), "native", name); }
 async function buildHelper(name: NativeHelper): Promise<string> {
-  const dir = path.join(bridgeRoot(), "native");
-  const binary = path.join(dir, name);
+  const binary = helperFile(name), dir = path.dirname(binary);
   const code = await helperSource(name);
   const digest = createHash("sha256").update(code).digest("hex");
   // Rebuilt only when the source changes: the Accessibility grant is tied

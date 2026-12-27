@@ -3,7 +3,7 @@ import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } fro
 import { EventEmitter, once } from "node:events";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -116,6 +116,12 @@ describe("the whole screen, view only", () => {
       policy = undefined; expect(await state()).toMatchObject({ state: "off", fix: "phren screen on" });
       restore(); restore = setScreenDeps({ supported: () => false }); expect((await state()).state).toBe("unsupported");
       expect(probes).toBe(seen);
+    });
+    it("names the helper's real place in the way to the permission", async () => {
+      probe = { ...probe, screenRecording: false };
+      expect((await screenStatus(KEY)).fix).toContain(` ${path.join(root, "native", "screenview")} `);
+      vi.stubEnv("PHREN_BRIDGE_HOME", ""); vi.stubEnv("HOME", homedir());
+      expect((await screenStatus(KEY)).fix).toContain(" ~/.local/share/phren/bridge/native/screenview ");
     });
     it("does not wait for the helper to be built, and says when it cannot be", async () => {
       let fail: () => void = () => {};
