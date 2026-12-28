@@ -1,0 +1,1159 @@
+[
+  {
+    "id": "phren-01",
+    "repo": "alaarab/phren",
+    "commit": "766c7ff38be83631172e6eea57c43efd08c25f18",
+    "parent": "576e28689419daddf2345108a2bb908ebdf7f6fc",
+    "path": "packages/cli/src/content/archive.ts",
+    "line": 96,
+    "beforeLine": 95,
+    "before": "        if (!line.startsWith(\"- \")) continue;\n        const key = archiveKey(line);\n        if (key) bulletSet.add(key);\n      }\n    }",
+    "task": "Skip a line unless we are in an archived section and it starts with a literal dash and space. archived is boolean.\nif (___) continue;",
+    "reference": "!archived || !line.startsWith(\"- \")",
+    "inputs": ["archived","line"],
+    "tests": [
+      [false,"- old",true],
+      [true,"- old",false],
+      [true,"-no space",true],
+      [true,"  - sub",true],
+      [false,"",true]
+    ]
+  },
+  {
+    "id": "phren-02",
+    "repo": "alaarab/phren",
+    "commit": "d0837eec697eb2ff8409e9cb792d4a2bdfa777da",
+    "parent": "e6d8b4efb2ada02eabcbd40027d3fac78e2506f6",
+    "path": "packages/cli/src/content/archive.ts",
+    "line": 108,
+    "beforeLine": 100,
+    "before": "  const normalizedBullet = stripComments(bullet).replace(/^-\\s+/, \"\").trim().toLowerCase();\n  if (!normalizedBullet) return false;\n  return archivedSet.has(normalizedBullet);\n}\n",
+    "task": "The archive lookup receives a string key and a Set<string> named archivedSet. An empty key must never suppress a finding, even if present. Return whether to suppress it.\nreturn ___;",
+    "reference": "key !== \"\" && archivedSet.has(key)",
+    "inputs": ["key","archivedSet"],
+    "sets": ["archivedSet"],
+    "tests": [
+      ["",[""],false],
+      ["x",["x","y"],true],
+      ["z",["y"],false],
+      [" x",["x"],false]
+    ]
+  },
+  {
+    "id": "phren-03",
+    "repo": "alaarab/phren",
+    "commit": "f41cf9ef51b95e12957210a8524e20165b31aa0a",
+    "parent": "74d450791fd3e14c7e5a03e7af2c3f157f7f03f5",
+    "path": "packages/cli/src/governance/policy.ts",
+    "line": 1465,
+    "beforeLine": 1456,
+    "before": "    fs.copyFileSync(file, file + \".bak\");\n    const tmpFile = file + `.tmp-${crypto.randomUUID()}`;\n    fs.writeFileSync(tmpFile, out.join(\"\\n\").trimEnd() + \"\\n\");\n    renameOverSync(tmpFile, file);\n    appendAuditLog(phrenPath, \"consolidate_project\", `project=${project} dates=${dates.length}`);",
+    "task": "Write the output lines out (string[]) using the supplied eol string. Remove all trailing whitespace and end with exactly one eol, even for no lines. Preserve leading spaces.\nfs.writeFileSync(tmpFile, ___);",
+    "reference": "out.join(eol).trimEnd() + eol",
+    "inputs": ["out","eol"],
+    "tests": [
+      [[" a","b ",""],"\r\n"," a\r\nb\r\n"],
+      [[],"\n","\n"],
+      [[" a  "," b"],"\n"," a  \n b\n"],
+      [[" ","  "],"\r\n","\r\n"]
+    ]
+  },
+  {
+    "id": "phren-04",
+    "repo": "alaarab/phren",
+    "commit": "e56708121fb98055edc450daf75dc1185aa775aa",
+    "parent": "43f95e094602f0071953db926c19607f0f5b1d09",
+    "path": "packages/cli/src/content/truths.ts",
+    "line": 66,
+    "beforeLine": 38,
+    "before": "\nfunction parseTruthEntries(content: string): Truth[] {\n  return content.split(/\\r?\\n/).filter((line) => line.startsWith(\"- \")).map(parseTruth);\n}\n",
+    "task": "Compute the exclusive end of the block ending at line index last. Use the following line’s start in the numeric offsets array when present, otherwise the length of the string content.\nconst end = ___;",
+    "reference": "offsets[last + 1] ?? content.length",
+    "inputs": ["last","offsets","content"],
+    "tests": [
+      [0,[0,4],"abc\ndef",4],
+      [1,[0,4],"abc\ndef",7],
+      [0,[0],"",0],
+      [1,[0,2,6],"a\n123\nb",6]
+    ]
+  },
+  {
+    "id": "phren-05",
+    "repo": "alaarab/phren",
+    "commit": "36092e0fcc72a968384f24cd87fbe605f4dee32c",
+    "parent": "10294c8096090a566ace0d34b75a4c66946213b1",
+    "path": "packages/cli/src/content/learning.ts",
+    "line": 241,
+    "beforeLine": 228,
+    "before": "  }\n\n  // NOTE: heuristic contradiction detection is intentionally NOT done here. The lexical\n  // heuristic (shared entity + opposing polarity) produces false positives, so it must",
+    "task": "In a second deduplication pass over existing records, skip the active tier (already scanned) and every finding whose status is not active. Both fields are strings.\nif (___) continue;",
+    "reference": "existing.tier === \"active\" || existing.status !== \"active\"",
+    "inputs": ["existing"],
+    "tests": [
+      [{"tier":"active","status":"active"},true],
+      [{"tier":"archived","status":"active"},false],
+      [{"tier":"journal","status":"active"},false],
+      [{"tier":"archived","status":"retracted"},true],
+      [{"tier":"active","status":"removed"},true]
+    ]
+  },
+  {
+    "id": "phren-06",
+    "repo": "alaarab/phren",
+    "commit": "ff36a2a887defae7e18e2f67f088b3025c33967b",
+    "parent": "c05bb189a6c0ce371c5407f6aef01cbc6730db27",
+    "path": "packages/cli/src/recall/pipeline.ts",
+    "line": 65,
+    "beforeLine": 55,
+    "before": "  if (!keywords) return abstain(\"no-keywords\");\n\n  const safeQuery = buildRobustFtsQuery(keywords, detectedProject, phrenPath);\n  if (!safeQuery) return abstain(\"no-query\");",
+    "task": "Sort keywords by rarity descending, then input index ascending. Return the signed difference on the first unequal numeric field, zero for a tie.\n.sort((a, b) => ___)",
+    "reference": "b.rarity - a.rarity || a.index - b.index",
+    "inputs": ["a","b"],
+    "tests": [
+      [{"rarity":4,"index":1},{"rarity":1,"index":0},-3],
+      [{"rarity":1,"index":0},{"rarity":3,"index":9},2],
+      [{"rarity":4,"index":0},{"rarity":4,"index":3},-3],
+      [{"rarity":2,"index":9},{"rarity":2,"index":1},8],
+      [{"rarity":1,"index":2},{"rarity":1,"index":2},0]
+    ]
+  },
+  {
+    "id": "phren-07",
+    "repo": "alaarab/phren",
+    "commit": "46b5f9f31e28ced9e63516d7c870cd67efc7a274",
+    "parent": "8e5f3bfaa2b6ae9aab07c3d03e85a5f159040002",
+    "path": "packages/cli/src/governance/scores.ts",
+    "line": 192,
+    "beforeLine": 183,
+    "before": "    if (entry.delta.repromptPenalty) current.repromptPenalty += entry.delta.repromptPenalty;\n    if (entry.delta.regressionPenalty) current.regressionPenalty += entry.delta.regressionPenalty;\n    // Q24: carry the max journal timestamp so lastUsedAt is persisted correctly during flush\n    if (entry.at && entry.at > current.lastUsedAt) current.lastUsedAt = entry.at;",
+    "task": "Accumulate the optional numeric explicitHelpful delta into the current tally, treating either missing count as zero.\ncurrent.explicitHelpful = ___;",
+    "reference": "(current.explicitHelpful ?? 0) + (entry.delta.explicitHelpful ?? 0)",
+    "inputs": ["current","entry"],
+    "tests": [
+      [{},{"delta":{}},0],
+      [{},{"delta":{"explicitHelpful":3}},3],
+      [{"explicitHelpful":2},{"delta":{}},2],
+      [{"explicitHelpful":8},{"delta":{"explicitHelpful":-2}},6]
+    ]
+  },
+  {
+    "id": "phren-08",
+    "repo": "alaarab/phren",
+    "commit": "8e5f3bfaa2b6ae9aab07c3d03e85a5f159040002",
+    "parent": "2e31685c970a9f4059d0433bc81b3b2075cdfa38",
+    "path": "packages/cli/src/recall/pipeline.ts",
+    "line": 125,
+    "beforeLine": 121,
+    "before": "  result.selectedRows = selected;\n  result.selected = selected.map((s) => ({ ...docRef(s.doc), key: s.key, snippet: s.snippet }));\n  if (!selected.length) return abstain(\"nothing-selected\");\n\n  // Reads stay side-effect free: trust filter output informs ranking/snippets now,",
+    "task": "When selection is empty, report \"all-repeats\" if any repeats were suppressed, otherwise \"nothing-selected\". suppressedRepeats is a count.\nif (!selected.length) return abstain(___);",
+    "reference": "suppressedRepeats > 0 ? \"all-repeats\" : \"nothing-selected\"",
+    "inputs": ["suppressedRepeats"],
+    "tests": [
+      [0,"nothing-selected"],
+      [1,"all-repeats"],
+      [11,"all-repeats"]
+    ]
+  },
+  {
+    "id": "phren-09",
+    "repo": "alaarab/phren",
+    "commit": "34412526595dae093d41aa74cd548bba60937720",
+    "parent": "622eef3f4e1a76cad54d42c5fb4c3c1e6b3b042a",
+    "path": "packages/cli/src/recall/trace.ts",
+    "line": 60,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Round the trace metric value to the nearest thousandth as a number, using JavaScript tie handling.\nreturn ___;",
+    "reference": "Math.round(value * 1000) / 1000",
+    "inputs": ["value"],
+    "tests": [
+      [1.2345,1.235],
+      [-1.2345,-1.234],
+      [0.0001,0],
+      [123.45678,123.457]
+    ]
+  },
+  {
+    "id": "phren-10",
+    "repo": "alaarab/phren",
+    "commit": "b5e44fcd20eea23901ccd7dabff7f8bc3e5b3ab9",
+    "parent": "7b06f96d7db34160ac658481c33b8eff12807f39",
+    "path": "packages/cli/src/governance/policy.ts",
+    "line": 1068,
+    "beforeLine": 1064,
+    "before": "    const createdMs = Date.parse(`${createdDate}T00:00:00Z`);\n    if (Number.isNaN(createdMs)) continue;\n    if (Math.floor((now - createdMs) / 86_400_000) <= ttlDays) continue;\n\n    // Retrieval is logged at document level, so look up the document key rather than",
+    "task": "Keep a finding for its entire final day. Compare elapsed whole days from createdMs to now (both in milliseconds) with inclusive limitDays.\nif (___) continue;",
+    "reference": "Math.floor((now - createdMs) / 86_400_000) <= limitDays",
+    "inputs": ["now","createdMs","limitDays"],
+    "tests": [
+      [86400004,5,0,true],
+      [86400005,5,0,false],
+      [172800009,10,1,true],
+      [172800010,10,1,false],
+      [400,400,0,true]
+    ]
+  },
+  {
+    "id": "phren-11",
+    "repo": "alaarab/phren",
+    "commit": "083c392d0e1848f196fae0d7f0977d0dfb3c4b5c",
+    "parent": "1156598edfdc741ce7ae02c8987dd1932d321b1a",
+    "path": "mcp/src/content-citation.ts",
+    "line": 424,
+    "beforeLine": 387,
+    "before": "    if (effectiveDate) {\n      const age = ageDaysForDate(effectiveDate);\n      confidence = age !== null ? confidenceForAge(age, decay) : DEFAULT_UNDATED_CONFIDENCE;\n    } else {\n      confidence = DEFAULT_UNDATED_CONFIDENCE;\n    }",
+    "task": "Give non-expiring findings a confidence floor of 0.6 without reducing stronger confidences.\nconfidence = ___;",
+    "reference": "Math.max(confidence, 0.6)",
+    "inputs": ["confidence"],
+    "tests": [
+      [0,0.6],
+      [0.3,0.6],
+      [0.6,0.6],
+      [0.98,0.98]
+    ]
+  },
+  {
+    "id": "phren-12",
+    "repo": "alaarab/phren",
+    "commit": "173cfe9ba31941ba9e9a3bbd60a4dce568f3e780",
+    "parent": "59423d079be579f1ee5264e7b55f49c4dd6917f3",
+    "path": "packages/cli/src/shell/graph/graph-view.ts",
+    "line": 457,
+    "beforeLine": 456,
+    "before": "/** How much of the store a project holds; decides which get named when space is short. */\nfunction projectWeight(node: RuntimeNode): number {\n  return (node.findingCount ?? 0) + (node.taskCount ?? 0) + (node.refCount ?? 0);\n}\n",
+    "task": "Compute the graph node weight from its optional numeric findingCount and refCount. Count both, an absent field contributes zero.\nreturn ___;",
+    "reference": "(node.findingCount ?? 0) + (node.refCount ?? 0)",
+    "inputs": ["node"],
+    "tests": [
+      [{},0],
+      [{"refCount":8},8],
+      [{"findingCount":3},3],
+      [{"findingCount":2,"refCount":7},9]
+    ]
+  },
+  {
+    "id": "phren-13",
+    "repo": "alaarab/phren",
+    "commit": "59423d079be579f1ee5264e7b55f49c4dd6917f3",
+    "parent": "d0e7d6221454d45a8eb080a5b2c818aefd20054c",
+    "path": "packages/cli/src/forge/github.ts",
+    "line": 26,
+    "beforeLine": 24,
+    "before": "      throw forgeFailure(status, status === 403 && /rate limit/i.test(message));\n    }\n    try { return JSON.parse(stdout); }\n    catch { throw forgeFailure(0); }",
+    "task": "Accept an empty or whitespace-only stdout as success only for the uppercase DELETE method. Both inputs are strings.\nif (___) return undefined;",
+    "reference": "method === \"DELETE\" && !stdout.trim()",
+    "inputs": ["method","stdout"],
+    "tests": [
+      ["DELETE","",true],
+      ["DELETE"," \n",true],
+      ["GET","",false],
+      ["DELETE","{}",false],
+      ["delete"," ",false]
+    ]
+  },
+  {
+    "id": "phren-14",
+    "repo": "alaarab/phren",
+    "commit": "22c23a43f347fa5390384b4f8c117c8f9da91eb3",
+    "parent": "0bd9b6489f14cb139a4aba60985da1edb1fdc2a9",
+    "path": "packages/cli/src/shell/input.ts",
+    "line": 865,
+    "beforeLine": 861,
+    "before": "  if (host.state.view === \"Projects\" || host.state.view === \"Health\" || host.state.view === \"Graph\") return;\n  const idx = SUB_VIEWS.indexOf(host.state.view as typeof SUB_VIEWS[number]);\n  const prev = SUB_VIEWS[(idx - 1 + SUB_VIEWS.length) % SUB_VIEWS.length];\n  if (prev) { host.setView(prev); host.setMessage(`  ${TAB_ICONS[prev]} ${prev}`); }\n}",
+    "task": "Select the previous view from the nonempty array views, wrapping at the first element. idx is a valid zero-based index.\nconst prev = ___;",
+    "reference": "views[(idx - 1 + views.length) % views.length]",
+    "inputs": ["idx","views"],
+    "tests": [
+      [0,["a","b","c"],"c"],
+      [2,["a","b","c"],"b"],
+      [0,["z"],"z"],
+      [1,["a","b"],"a"]
+    ]
+  },
+  {
+    "id": "phren-15",
+    "repo": "alaarab/phren",
+    "commit": "cd44abe24c6ac9cb631dfa67a953c00cf353e820",
+    "parent": "68c23872b67c63ef19fcb042d32ea0796b10ceeb",
+    "path": "packages/cli/src/shell/graph/controller.ts",
+    "line": 492,
+    "beforeLine": 422,
+    "before": "  }\n\n  /** World → dot coordinates for the current camera. */\n  project(p: Point): Point {",
+    "task": "Score a projected point d by Euclidean distance to cursor (x,y). Give project nodes a four-unit discount after measuring, allowing negative scores.\nconst distance = ___;",
+    "reference": "Math.hypot(d.x - x, d.y - y) - (node.kind === \"project\" ? 4 : 0)",
+    "inputs": ["d","x","y","node"],
+    "tests": [
+      [{"x":1,"y":2},4,6,{"kind":"project"},1],
+      [{"x":1,"y":2},1,2,{"kind":"project"},-4],
+      [{"x":0,"y":2},5,14,{"kind":"note"},13]
+    ]
+  },
+  {
+    "id": "phren-16",
+    "repo": "alaarab/phren",
+    "commit": "b0c4e2ff22e5da93fe5eca89403349b8ed652fd8",
+    "parent": "d9efee58d2c84d81993f67497bea06cefe09a71d",
+    "path": "packages/cli/src/graph-core/camera.ts",
+    "line": 15,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Compute the usable bottom edge. From height subtract viewport.bottomInset and the optional viewport.gap (default 24), each independently floored at zero. Never return less than top.\nconst bottom = ___;",
+    "reference": "Math.max(top, height - Math.max(0, viewport.bottomInset) - Math.max(0, viewport.gap ?? 24))",
+    "inputs": ["height","top","viewport"],
+    "tests": [
+      [100,5,{"bottomInset":4},72],
+      [50,20,{"bottomInset":37,"gap":3},20],
+      [100,0,{"bottomInset":-1,"gap":0},100],
+      [100,2,{"bottomInset":8,"gap":-3},92]
+    ]
+  },
+  {
+    "id": "phren-17",
+    "repo": "alaarab/phren",
+    "commit": "8b6f00dfbe3f77f92d31eabab0795b5225da399e",
+    "parent": "1f972dc427518eb9361f486595cbf49b7279aadb",
+    "path": "packages/cli/src/forge/gitlab.ts",
+    "line": 34,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Normalize the GitLab state string \"opened\" to \"open\". Preserve every other state verbatim.\nreturn { ...row, number: row.iid, body: row.description, state: ___ };",
+    "reference": "row.state === \"opened\" ? \"open\" : row.state",
+    "inputs": ["row"],
+    "tests": [
+      [{"state":"opened"},"open"],
+      [{"state":"closed"},"closed"],
+      [{"state":"other"},"other"]
+    ]
+  },
+  {
+    "id": "phren-18",
+    "repo": "alaarab/phren",
+    "commit": "61e3cd54e87e954e1a3092895af13c80626cd486",
+    "parent": "968a105756d313604e20259b3ce1448770402cc2",
+    "path": "packages/code/src/query.ts",
+    "line": 592,
+    "beforeLine": 570,
+    "before": "  return { ...result, value: result.value ?? [] };\n}",
+    "task": "Bound the SQL result limit to [1,5000] and discard the fractional part of the supplied finite number.\nORDER BY r.line ASC, s.name ASC, s.id ASC LIMIT ?`, [filePath, ___])",
+    "reference": "Math.max(1, Math.min(5000, Math.trunc(limit)))",
+    "inputs": ["limit"],
+    "tests": [
+      [-10,1],
+      [0,1],
+      [4.9,4],
+      [4999.5,4999],
+      [9999,5000]
+    ]
+  },
+  {
+    "id": "phren-19",
+    "repo": "alaarab/phren",
+    "commit": "85fa51353f5e6cc99811b8d3e3557f6ca85a8565",
+    "parent": "42ae44fe9386f39c8f005ac53ac28a19533cad88",
+    "path": "packages/code/src/query.ts",
+    "line": 470,
+    "beforeLine": 450,
+    "before": "  return `${hit.file}:${hit.line} ${hit.kind} ${hit.name}${signature}${doc}`;\n}",
+    "task": "Skip sources outside the selected file or directory. Paths are normalized strings, and directories match only on a slash boundary.\nif (___) continue;",
+    "reference": "source !== file && !source.startsWith(file + \"/\")",
+    "inputs": ["source","file"],
+    "tests": [
+      ["src","src",false],
+      ["src/a","src",false],
+      ["src2/a","src",true],
+      ["lib/src/a","src",true]
+    ]
+  },
+  {
+    "id": "phren-20",
+    "repo": "alaarab/phren",
+    "commit": "766c7ff38be83631172e6eea57c43efd08c25f18",
+    "parent": "576e28689419daddf2345108a2bb908ebdf7f6fc",
+    "path": "packages/code/src/indexer.ts",
+    "line": 104,
+    "beforeLine": 99,
+    "before": "export function gitSourceFiles(repoRoot: string): string[] {\n  const output = runGit(repoRoot, [\"ls-files\", \"-z\", \"--cached\", \"--others\", \"--exclude-standard\"], \"buffer\") as Buffer;\n  return output.toString(\"utf8\").split(\"\\0\").filter(Boolean);\n}\n",
+    "task": "Extract the entire path from a porcelain status entry with a one-character code followed by one space. Keep spaces inside and at the edges of the path.\nconst file = ___;",
+    "reference": "entry.slice(2)",
+    "inputs": ["entry"],
+    "tests": [
+      ["? a b","a b"],
+      ["!  x "," x "],
+      ["? z","z"]
+    ]
+  },
+  {
+    "id": "amper-01",
+    "repo": "alaarab/amper",
+    "commit": "6996ab0871bd05df2eabd8197117d3445b666b86",
+    "parent": "0f70be87a19e359852af438ab7d301daf19821a7",
+    "path": "crates/amper_assets/src/font.rs",
+    "line": 97,
+    "beforeLine": 85,
+    "before": "    let location = LocationRef::default();\n    let b = face.glyph_metrics(Size::unscaled(), location).bounds(id)?;\n    let s = f64::from(em) / f64::from(face.head().ok()?.units_per_em());\n    let pad = f64::from(RANGE) / 2. + 1.;",
+    "task": "Reject inverted or zero-area glyph bounds b before computing the tile. The four coordinates x_min, x_max, y_min, y_max can be negative.\nif ___ {",
+    "reference": "b.x_min >= b.x_max || b.y_min >= b.y_max",
+    "inputs": ["b"],
+    "tests": [
+      [{"x_min":-1,"x_max":1,"y_min":-6,"y_max":-3},false],
+      [{"x_min":0,"x_max":0,"y_min":1,"y_max":2},true],
+      [{"x_min":2,"x_max":1,"y_min":1,"y_max":2},true],
+      [{"x_min":0,"x_max":2,"y_min":-1,"y_max":-1},true],
+      [{"x_min":0,"x_max":2,"y_min":4,"y_max":3},true],
+      [{"x_min":0,"x_max":1,"y_min":0,"y_max":1},false]
+    ]
+  },
+  {
+    "id": "amper-02",
+    "repo": "alaarab/amper",
+    "commit": "6996ab0871bd05df2eabd8197117d3445b666b86",
+    "parent": "0f70be87a19e359852af438ab7d301daf19821a7",
+    "path": "crates/amper_assets/src/loader/mod.rs",
+    "line": 437,
+    "beforeLine": 383,
+    "before": "        let slot = &mut self.slots[id.0 as usize];\n        slot.requested = slot.unloaded_through + 1;\n        slot.published = slot.requested;\n        slot.model = Some(Arc::new(model));\n        slot.complete = true;",
+    "task": "Assign the first fresh revision above both slot.requested and slot.unloaded_through. Both are unsigned counters with room to increment.\nlet revision = ___;",
+    "reference": "slot.requested.max(slot.unloaded_through) + 1",
+    "inputs": ["slot"],
+    "tests": [
+      [{"requested":4,"unloaded_through":1},5],
+      [{"requested":2,"unloaded_through":8},9],
+      [{"requested":0,"unloaded_through":0},1],
+      [{"requested":3,"unloaded_through":3},4]
+    ]
+  },
+  {
+    "id": "amper-03",
+    "repo": "alaarab/amper",
+    "commit": "6996ab0871bd05df2eabd8197117d3445b666b86",
+    "parent": "0f70be87a19e359852af438ab7d301daf19821a7",
+    "path": "crates/amper_assets/src/pack/stream.rs",
+    "line": 427,
+    "beforeLine": 398,
+    "before": "                .index\n                .read_level(level, self.input.slice(range.clone()))?;\n            self.input.discard(range.end);\n            self.mips.push(mip);\n            return Ok(PackStep::Mip {",
+    "task": "Compute unsigned mip width from layout.width and level (an integer 0 to 15). Halve and truncate once per level and keep at least one pixel.\nwidth: ___,",
+    "reference": "(layout.width >> level).max(1)",
+    "inputs": ["layout","level"],
+    "tests": [
+      [{"width":65},0,65],
+      [{"width":65},2,16],
+      [{"width":1},6,1],
+      [{"width":12},3,1]
+    ]
+  },
+  {
+    "id": "amper-04",
+    "repo": "alaarab/amper",
+    "commit": "e633012f29d71b933420d7a20724b0de96dfd820",
+    "parent": "1d3f782d1fe96f0725fca603686c7d525cf2cebd",
+    "path": "crates/amper_script/src/client.rs",
+    "line": 138,
+    "beforeLine": 96,
+    "before": "                    if let Some(voice) = cx.audio.play(self.sounds[key], at, &PlayParams::default())\n                    {\n                        self.voices.insert((id, key.clone()), voice);\n                    }\n                }",
+    "task": "Set the next sweep threshold to twice the live voice count (self.voices is a collection) with a floor of 64.\nself.sweep = ___;",
+    "reference": "64.max(self.voices.len() * 2)",
+    "inputs": ["self"],
+    "tests": [
+      [{"voices":[]},64],
+      [{"voices":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},64],
+      [{"voices":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},66],
+      [{"voices":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},100]
+    ]
+  },
+  {
+    "id": "amper-05",
+    "repo": "alaarab/amper",
+    "commit": "1d3f782d1fe96f0725fca603686c7d525cf2cebd",
+    "parent": "143f1817158ab69795b109873a2409da477938e3",
+    "path": "crates/amper_anim/src/feet.rs",
+    "line": 726,
+    "beforeLine": 713,
+    "before": "            let toe = point(global[leg.toe]);\n            let airborne = toe.y > step.ground[side] + 0.08;\n            let was_grounded = state.toe.y <= step.ground[side] + 0.08;\n            let ankle_rotation = rotation(global[leg.ankle]);\n            let toe_offset = toe - ankle;",
+    "task": "Detect an airborne toe. Compare toe.y to ground height step.ground[side] with a tolerance of 0.08 world units multiplied by world_scale. Equality is grounded.\nlet airborne = ___;",
+    "reference": "toe.y > step.ground[side] + 0.08 * world_scale",
+    "inputs": ["toe","step","side","world_scale"],
+    "tests": [
+      [{"y":0.08},{"ground":[0,1]},0,1,false],
+      [{"y":0.09},{"ground":[0,1]},0,1,true],
+      [{"y":0.95},{"ground":[0,1]},1,2,false],
+      [{"y":1.1},{"ground":[0,1]},1,2,false],
+      [{"y":1.2},{"ground":[0,1]},1,2,true]
+    ]
+  },
+  {
+    "id": "amper-06",
+    "repo": "alaarab/amper",
+    "commit": "143f1817158ab69795b109873a2409da477938e3",
+    "parent": "7845bd01be9e561b27944373c44f7fc21767ccba",
+    "path": "crates/amper_platform/src/ios.rs",
+    "line": 849,
+    "beforeLine": 812,
+    "before": "}\n\nfn insets(full: [u32; 2], safe: [u32; 2], offset: [i32; 2], scale: f32) -> [f32; 4] {\n    let axis = |i: usize| {",
+    "task": "Detect leftover upright insets after rotation. Require landscape dimensions (width and height), top at or above CAMERA, and a zero side inset. All quantities are floats.\nif ___ {",
+    "reference": "width > height && top >= CAMERA && side == 0.",
+    "inputs": ["width","height","top","CAMERA","side"],
+    "tests": [
+      [800,400,40,40,0,true],
+      [400,800,60,40,0,false],
+      [500,500,50,40,0,false],
+      [800,400,39,40,0,false],
+      [800,400,60,40,8,false]
+    ]
+  },
+  {
+    "id": "amper-07",
+    "repo": "alaarab/amper",
+    "commit": "9239e13b1eec0b389c3e96181c120a64809eee1d",
+    "parent": "72aa230166d9acfc380e04daf1731bdebb79c494",
+    "path": "crates/amper_net/src/server/connection.rs",
+    "line": 702,
+    "beforeLine": 695,
+    "before": "            .send_frame(peer.conn, Channel::Keyframe, bytes)\n            .is_err()\n        {\n            self.drop_peer(transport, Dropped::KeyframeSendFailed);\n            return;",
+    "task": "Drop a peer after a failed send only while the peer is nonterminal. sent and peer.terminal are booleans.\nif ___ {",
+    "reference": "!sent && !peer.terminal",
+    "inputs": ["sent","peer"],
+    "tests": [
+      [true,{"terminal":true},false],
+      [true,{"terminal":false},false],
+      [false,{"terminal":false},true],
+      [false,{"terminal":true},false]
+    ]
+  },
+  {
+    "id": "amper-08",
+    "repo": "alaarab/amper",
+    "commit": "b61bb8a8065386bfbf25048b1c5877acec505a72",
+    "parent": "618b9abcf162ec5fbc1f5a356442e2f638b69eea",
+    "path": "crates/amper_ui/src/input.rs",
+    "line": 186,
+    "beforeLine": 182,
+    "before": "        }\n        let editing = ui.is_editing();\n        for (id, event) in self.map {\n            if (!editing || matches!(event, UiInput::Accept | UiInput::Back | UiInput::Tab { .. }))\n                && input.state().pressed(id) > 0",
+    "task": "Set the close flag only on the transition out of editing. was_editing and editing are booleans.\nlet closed = ___;",
+    "reference": "was_editing && !editing",
+    "inputs": ["was_editing","editing"],
+    "tests": [
+      [true,false,true],
+      [false,true,false],
+      [true,true,false],
+      [false,false,false]
+    ]
+  },
+  {
+    "id": "amper-09",
+    "repo": "alaarab/amper",
+    "commit": "6730d695a7b0ec00dab1e4b02f9a634723f29199",
+    "parent": "a1f90734a783c327d23953415a0e34c3befb6949",
+    "path": "crates/amper_script/src/lib.rs",
+    "line": 360,
+    "beforeLine": 352,
+    "before": "}\n\n#[derive(Default)]\npub struct Runtime {",
+    "task": "Keep only the zero-argument startup hook called ready. name is a string slice and args is the argument count.\nast.clone_functions_only_filtered(|_, _, _, name, args| ___);",
+    "reference": "name == \"ready\" && args == 0",
+    "inputs": ["name","args"],
+    "tests": [
+      ["ready",0,true],
+      ["ready",1,false],
+      ["start",0,false],
+      ["Ready",0,false]
+    ]
+  },
+  {
+    "id": "amper-10",
+    "repo": "alaarab/amper",
+    "commit": "84f0e1953804bf95637c524f32ce3d16a473e775",
+    "parent": "f30e9c048df957173fe62ec8711cfb19773761f3",
+    "path": "crates/amper_koob/src/table.rs",
+    "line": 294,
+    "beforeLine": 290,
+    "before": "        edits: &mut Vec<(i64, String, Edits)>,\n    ) -> Result<Option<Self>, Error> {\n        let things: Vec<i64> = world.read(&self.list, \"thing\")?;\n        if things == self.things {\n            let mut next = None;",
+    "task": "Reuse the saved table t only if it is fresh and its ordered list of identifiers t.things exactly matches things.\nif let Some(saved) = saved.filter(|t| ___) {",
+    "reference": "!t.stale && t.things == things",
+    "inputs": ["t","things"],
+    "tests": [
+      [{"stale":false,"things":[1,2]},[1,2],true],
+      [{"stale":true,"things":[1]},[1],false],
+      [{"stale":false,"things":[1,2]},[2,1],false],
+      [{"stale":false,"things":[]},[1],false],
+      [{"stale":false,"things":[]},[],true]
+    ]
+  },
+  {
+    "id": "amper-11",
+    "repo": "alaarab/amper",
+    "commit": "11ea902e9a3717c4dd721a0ec323dccac4cd3cec",
+    "parent": "9beba440166c6e37a3767ea4070d2d7c41ceb97d",
+    "path": "crates/amper_assets/src/io.rs",
+    "line": 127,
+    "beforeLine": 132,
+    "before": "                        tag.bytes()\n                            .all(|b| b == b'!' || (0x23..=0x7e).contains(&b) || b >= 0x80)\n                    }))\n    }\n}",
+    "task": "Decide whether a partial download may continue. Require equal DownloadVersion values self and next. A nonzero received count also needs at least one present Option field, etag (weak allowed) or the new modified date.\n___",
+    "reference": "self == next && (received == 0 || self.etag.is_some() || self.modified.is_some())",
+    "inputs": ["self","next","received"],
+    "tests": [
+      [{"etag":null,"modified":null,"total":2},{"etag":null,"modified":null,"total":2},1,false],
+      [{"etag":null,"modified":null,"total":2},{"etag":null,"modified":null,"total":2},0,true],
+      [{"etag":"x","modified":null,"total":2},{"etag":"y","modified":null,"total":2},0,false],
+      [{"etag":"W","modified":null,"total":2},{"etag":"W","modified":null,"total":2},4,true],
+      [{"etag":null,"modified":"d","total":2},{"etag":null,"modified":"d","total":2},2,true],
+      [{"etag":"x","modified":null,"total":2},{"etag":"x","modified":null,"total":3},1,false]
+    ]
+  },
+  {
+    "id": "amper-12",
+    "repo": "alaarab/amper",
+    "commit": "9beba440166c6e37a3767ea4070d2d7c41ceb97d",
+    "parent": "fb5b451057d453585b6f8176919d3655c7440d8b",
+    "path": "crates/amper_input/src/touch.rs",
+    "line": 726,
+    "beforeLine": 721,
+    "before": "            return;\n        };\n        let mut point = self.touches.remove(index);\n        point.position = position;",
+    "task": "Invalidate the pinch if the lifted finger id is either element of the pair pinch.ids (a tuple of integer IDs).\n.is_some_and(|pinch| ___)",
+    "reference": "pinch.ids.0 == id || pinch.ids.1 == id",
+    "inputs": ["pinch","id"],
+    "tests": [
+      [{"ids":[3,7]},3,true],
+      [{"ids":[3,7]},7,true],
+      [{"ids":[3,7]},4,false],
+      [{"ids":[0,2]},0,true]
+    ]
+  },
+  {
+    "id": "amper-13",
+    "repo": "alaarab/amper",
+    "commit": "f532d6676b924205dafc188ab3f911be5dc3faf4",
+    "parent": "601812f8c3e0291bc53541f921dec20cb50175e2",
+    "path": "crates/amper_client/src/app.rs",
+    "line": 1666,
+    "beforeLine": 1652,
+    "before": "            return;\n        }\n        let mute = !focused && self.settings.audio.mute_unfocused;\n        #[cfg(not(target_arch = \"wasm32\"))]\n        self.audio.set_muted(mute);",
+    "task": "Mute audio if the mute_unfocused setting is enabled and the page is hidden or unfocused. The visibility flag is self.visible.\nlet mute = ___;",
+    "reference": "(!self.visible || !focused) && self.settings.audio.mute_unfocused",
+    "inputs": ["self","focused"],
+    "tests": [
+      [{"visible":true,"settings":{"audio":{"mute_unfocused":true}}},true,false],
+      [{"visible":false,"settings":{"audio":{"mute_unfocused":true}}},true,true],
+      [{"visible":true,"settings":{"audio":{"mute_unfocused":true}}},false,true],
+      [{"visible":false,"settings":{"audio":{"mute_unfocused":false}}},false,false],
+      [{"visible":true,"settings":{"audio":{"mute_unfocused":false}}},false,false],
+      [{"visible":false,"settings":{"audio":{"mute_unfocused":false}}},true,false]
+    ]
+  },
+  {
+    "id": "amper-14",
+    "repo": "alaarab/amper",
+    "commit": "d53fe9f94d8e522c7e402272ba2c525f7b6297d0",
+    "parent": "9d3c70d3d7e87d660af40a31a34f14a3f8382dab",
+    "path": "crates/amper_client/src/shell/display.rs",
+    "line": 825,
+    "beforeLine": 819,
+    "before": "            Ok(None) => return false,\n            Ok(Some((surface, result))) => {\n                if !self.destroy_on_return {\n                    self.surface = Some(surface);\n                }",
+    "task": "Retain a display only when neither the destroy_on_return flag nor the intro_lost flag on self is set.\nif ___ {",
+    "reference": "!self.destroy_on_return && !self.intro_lost",
+    "inputs": ["self"],
+    "tests": [
+      [{"destroy_on_return":true,"intro_lost":true},false],
+      [{"destroy_on_return":true,"intro_lost":false},false],
+      [{"destroy_on_return":false,"intro_lost":true},false],
+      [{"destroy_on_return":false,"intro_lost":false},true]
+    ]
+  },
+  {
+    "id": "amper-15",
+    "repo": "alaarab/amper",
+    "commit": "c1fb75fa5735e7f5ec53b9d10c4112772b80caaa",
+    "parent": "ffbde37e7972d8f640c973609f8889d294bf7207",
+    "path": "crates/amper_net/src/client/interpolation.rs",
+    "line": 117,
+    "beforeLine": 113,
+    "before": "        let (past, future) =\n            frames.split_at(frames.partition_point(|entry| f64::from(entry.tick) <= tick));\n        self.fixed = past\n            .last()",
+    "task": "Recognize a stream with no past samples, some future samples and a present fixed interpolation setting. past and future are slices. self.fixed is an Option.\nif ___ {",
+    "reference": "past.is_empty() && !future.is_empty() && self.fixed.is_some()",
+    "inputs": ["past","future","self"],
+    "tests": [
+      [[],[1],{"fixed":0},true],
+      [[],[],{"fixed":2},false],
+      [[1],[2],{"fixed":2},false],
+      [[],[1],{"fixed":null},false]
+    ]
+  },
+  {
+    "id": "amper-16",
+    "repo": "alaarab/amper",
+    "commit": "246786d46d916a03cad860b496b03a9093b1d91a",
+    "parent": "d901f7dce6389e670b08dc10fd2259428989a1b0",
+    "path": "crates/amper_net/src/client/input.rs",
+    "line": 64,
+    "beforeLine": 42,
+    "before": "    }\n\n    pub fn read(bytes: &[u8], protocol: Protocol, cx: &WireCx) -> Result<Self, Bad> {\n        if bytes.len() > MAX_DATAGRAM {",
+    "task": "When trimming packet history, discard a press only if it is newer than the request. On ties discard the request. Both have a tick field.\n(Some(press), Some(request)) if ___ => {",
+    "reference": "press.tick > request.tick",
+    "inputs": ["press","request"],
+    "tests": [
+      [{"tick":0},{"tick":1},false],
+      [{"tick":2},{"tick":1},true],
+      [{"tick":4},{"tick":4},false]
+    ]
+  },
+  {
+    "id": "amper-17",
+    "repo": "alaarab/amper",
+    "commit": "1d3f782d1fe96f0725fca603686c7d525cf2cebd",
+    "parent": "143f1817158ab69795b109873a2409da477938e3",
+    "path": "crates/amper_assets/src/texture/astc.rs",
+    "line": 13,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Use the smaller texture block if the shorter side of the image falls strictly below LARGE. width and height are unsigned dimensions.\nTextureFormat::Astc5x5 if ___ => TextureFormat::Astc4x4,",
+    "reference": "width.min(height) < LARGE",
+    "inputs": ["width","height","LARGE"],
+    "tests": [
+      [128,256,128,false],
+      [129,127,128,true],
+      [64,180,128,true],
+      [200,200,128,false]
+    ]
+  },
+  {
+    "id": "amper-18",
+    "repo": "alaarab/amper",
+    "commit": "1d3f782d1fe96f0725fca603686c7d525cf2cebd",
+    "parent": "143f1817158ab69795b109873a2409da477938e3",
+    "path": "crates/amper_assets/src/texture/ktx.rs",
+    "line": 453,
+    "beforeLine": 381,
+    "before": "}\n\n/// The size of the level below `mip`.\npub(super) fn next_size(mip: &Mip) -> [u32; 2] {",
+    "task": "Recover the straight color channel from premultiplied v and strictly positive alpha. Clamp to the unit interval before sampling. Inputs are floats.\nrgb.map(|v| to_srgb.sample(___))",
+    "reference": "(v / alpha).clamp(0.0, 1.0)",
+    "inputs": ["v","alpha"],
+    "tests": [
+      [0.25,0.5,0.5],
+      [0.8,0.25,1],
+      [-0.1,0.2,0],
+      [0.25,1,0.25]
+    ]
+  },
+  {
+    "id": "amper-19",
+    "repo": "alaarab/amper",
+    "commit": "1d3f782d1fe96f0725fca603686c7d525cf2cebd",
+    "parent": "143f1817158ab69795b109873a2409da477938e3",
+    "path": "crates/amper_client/src/shader_cache.rs",
+    "line": 124,
+    "beforeLine": 79,
+    "before": "    }\n\n    /// Pipelines are built on several threads, and another copy of the game may use the same\n    /// directory. Nobody waits for anyone: each shader has a file of its own, written under a",
+    "task": "Check whether the other cache entries alone exceed DIR_LIMIT. Subtract own_total from total using unsigned saturating arithmetic because sizes can change.\nif ___ {",
+    "reference": "total.saturating_sub(own_total) > DIR_LIMIT",
+    "inputs": ["total","own_total","DIR_LIMIT"],
+    "tests": [
+      [10,8,2,false],
+      [11,8,2,true],
+      [12,8,2,true],
+      [6,9,1,false],
+      [0,0,0,false]
+    ]
+  },
+  {
+    "id": "amper-20",
+    "repo": "alaarab/amper",
+    "commit": "1d3f782d1fe96f0725fca603686c7d525cf2cebd",
+    "parent": "143f1817158ab69795b109873a2409da477938e3",
+    "path": "crates/amper_render/src/lod.rs",
+    "line": 83,
+    "beforeLine": 81,
+    "before": "}\n\npub(crate) fn color(level: u8) -> [u8; 3] {\n    match level {",
+    "task": "Compute the lower endpoint of a projected interval with float center ndc and half-width span. Clip to [-1,1], including a wholly off-screen interval.\nlet low = ___;",
+    "reference": "(ndc - span).clamp(-1., 1.)",
+    "inputs": ["ndc","span"],
+    "floats": ["ndc","span"],
+    "tests": [
+      [0.5,0.25,0.25],
+      [-1,0.25,-1],
+      [2,0.1,1],
+      [0,0.5,-0.5]
+    ]
+  },
+  {
+    "id": "koob-01",
+    "repo": "alaarab/koob",
+    "commit": "7af67785f9de9103565b0ff08e3a8085282537af",
+    "parent": "5f8db24488422ce88b8722f7a936c83731157f64",
+    "path": "examples/json/json.koob",
+    "line": 28,
+    "beforeLine": 26,
+    "before": "function lineOf(s: string, at: int): int {\n  let line = 1\n  for (let i = 0; i < at; i++) { if (s[i] == \"\\n\") { line++ } }\n  return line\n}",
+    "task": "Cap the exclusive loop limit at the byte length of s so a truncated escape cannot cause an invalid index. at is a nonnegative byte offset.\nfor (let i = 0; i < ___; i++) { if (s[i] == \"\\n\") { line++ } }",
+    "reference": "Math.min(at, s.length)",
+    "inputs": ["s","at"],
+    "tests": [
+      ["abc",2,2],
+      ["é",8,2],
+      ["",1,0],
+      ["a🌐",9,5],
+      ["xy",0,0]
+    ]
+  },
+  {
+    "id": "koob-02",
+    "repo": "alaarab/koob",
+    "commit": "4b06394ea1cf78c78b9b322256d667585c503371",
+    "parent": "43bcc4163b7e9952a8f670ed23fdc8da65fd505b",
+    "path": "tests/language.koob",
+    "line": 66,
+    "beforeLine": 59,
+    "before": "  expect(isNumber(\"1.5e3\") && isNumber(\"1.\") && !isNumber(\".\") && parseFloat(\"-0.25\") == -0.25 && Number(\"7\") == 7 && Number.isNaN(Number(\"x\")))\n})\ntest(\"NaN compares the same in shared and copied lists\", () => {\n  const a = [0 / 0]",
+    "task": "In the slice regression test extract the character whose first byte is at i, or the empty string on a continuation byte. Use a slice of the string s.\nexpect(___ == s[i])",
+    "reference": "s.slice(i, i + 1)",
+    "inputs": ["s","i"],
+    "tests": [
+      ["aéz",1,"é"],
+      ["aéz",2,""],
+      ["aéz",3,"z"],
+      ["😀x",0,"😀"],
+      ["😀x",2,""]
+    ]
+  },
+  {
+    "id": "koob-03",
+    "repo": "alaarab/koob",
+    "commit": "5d2efa2d42999c64e7d70169699bab1b265823d8",
+    "parent": "78a692ae8cc42c49a873a182713dab11ab344c43",
+    "path": "tests/change.koob",
+    "line": 438,
+    "beforeLine": 433,
+    "before": "  expect(\"m=\" + { \"x\": [1, 2] } == \"m={ \\\"x\\\": [1, 2] }\")\n})",
+    "task": "For the sort comparator on int[] rows a and b, return the first nonzero difference in ascending key order. Access key 1 only on ties at key 0. Unique rows may lack key 1.\nxs.sort((a, b) => ___)",
+    "reference": "a[0] - b[0] || a[1] - b[1]",
+    "inputs": ["a","b"],
+    "tests": [
+      [[4],[1],3],
+      [[0],[7],-7],
+      [[3,1],[3,5],-4],
+      [[2,3],[2,3],0]
+    ]
+  },
+  {
+    "id": "koob-04",
+    "repo": "alaarab/koob",
+    "commit": "74b7f02467ce093861842a5132c540fcf7dfdaa2",
+    "parent": "5f090d2292d7bf643b3a0bd7639c48bf378479aa",
+    "path": "tests/built/copies/copies.koob",
+    "line": 72,
+    "beforeLine": 69,
+    "before": "  return own.sum(r => r.a) * 1000 + two.sum(r => r.b)\n}",
+    "task": "Write the assignment target for the nested element of w. At each level (mids, then leaves, then xs), select index i, counting negative indices from the end. Use the list method supporting signed indices.\nfunction changeLast(ref w: World, i: int, n: int) { ___ = n }",
+    "reference": "w.mids.at(i).leaves.at(i).xs.at(i)",
+    "inputs": ["w","i"],
+    "place": true,
+    "tests": [
+      [{"mids":[{"leaves":[{"xs":[1,2]},{"xs":[3,4]}]},{"leaves":[{"xs":[5,6]},{"xs":[7,8]}]}]},0,1],
+      [{"mids":[{"leaves":[{"xs":[1,2]},{"xs":[3,4]}]},{"leaves":[{"xs":[5,6]},{"xs":[7,8]}]}]},1,8],
+      [{"mids":[{"leaves":[{"xs":[1,2]},{"xs":[3,4]}]},{"leaves":[{"xs":[5,6]},{"xs":[7,8]}]}]},-1,8],
+      [{"mids":[{"leaves":[{"xs":[1,2]},{"xs":[3,4]}]},{"leaves":[{"xs":[5,6]},{"xs":[7,8]}]}]},-2,1]
+    ]
+  },
+  {
+    "id": "koob-05",
+    "repo": "alaarab/koob",
+    "commit": "fbeaac1f1ca61219b3ec92625e7c82caa10145ca",
+    "parent": "6e3f80a567adbd252d8f8943ad55d38a388524bf",
+    "path": "tests/language.koob",
+    "line": 459,
+    "beforeLine": 438,
+    "before": "  expect(name + test == \"b7\" && kind(\"four\", type => type.length) == 4)\n})",
+    "task": "Classify the final integer sum from the loop. A negative sum gives \"below\", zero and positive totals give \"not below\".\nreturn ___",
+    "reference": "sum < 0 ? \"below\" : \"not below\"",
+    "inputs": ["sum"],
+    "tests": [
+      [-1,"below"],
+      [0,"not below"],
+      [1,"not below"]
+    ]
+  },
+  {
+    "id": "koob-06",
+    "repo": "alaarab/koob",
+    "commit": "71c473e8492bbda786da216c3672a378d3dc6624",
+    "parent": "014eb923e37ae743586f2299971820ddda8adb79",
+    "path": "bench/host/rules/rules.koob",
+    "line": 31,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Increment the integer score for the bucket given by nonnegative u.id modulo 50. w.score is a Record<int, int> and may lack this bucket.\nfor (const u of w.units) if (u.hp <= 0) w.score[u.id % 50] = ___",
+    "reference": "(w.score[u.id % 50] ?? 0) + 1",
+    "inputs": ["w","u"],
+    "tests": [
+      [{"score":{}},{"id":5},1],
+      [{"score":{"0":17}},{"id":50},18],
+      [{"score":{"1":9,"51":4}},{"id":51},10]
+    ]
+  },
+  {
+    "id": "koob-07",
+    "repo": "alaarab/koob",
+    "commit": "08c3732b9c6bba65808fcaab2299ad759e92d9e2",
+    "parent": "f00b36b8881ab79f7f785a4bb590a441f93dd3ae",
+    "path": "tests/built/copies/copies.koob",
+    "line": 54,
+    "beforeLine": 45,
+    "before": "  return own\n}\n// Changes what it got, and then fails.\nfunction fails(w: World, from: World, how: int, then: int): int {",
+    "task": "Return the entire leaves list on the first element of the nonempty mids list of w.\nfunction leaves(w: World): Leaf[] { return ___ }",
+    "reference": "w.mids[0].leaves",
+    "inputs": ["w"],
+    "tests": [
+      [{"mids":[{"leaves":[]},{"leaves":[3]}]},[]],
+      [{"mids":[{"leaves":[{"n":4},{"n":2}]}]},[{"n":4},{"n":2}]],
+      [{"mids":[{"leaves":[1]},{"leaves":[2]}]},[1]]
+    ]
+  },
+  {
+    "id": "koob-08",
+    "repo": "alaarab/koob",
+    "commit": "78a692ae8cc42c49a873a182713dab11ab344c43",
+    "parent": "d96f8d15a399a44d593062c638d61ea3dfae773e",
+    "path": "tests/change.koob",
+    "line": 378,
+    "beforeLine": 372,
+    "before": "  expect(words == [\"ab1\"])\n})",
+    "task": "Consume the first row index from mutable int[] ids and remove and return the first integer in that row of mutable int[][] rows. Each list must be changed exactly once.\nconst x = ___",
+    "reference": "rows[ids.shift()].shift()",
+    "inputs": ["rows","ids"],
+    "after": [{"rows":[[1,3],[6]],"ids":[0]},{"rows":[[],[1,2]],"ids":[1]},{"rows":[[1],[3],[7]],"ids":[]}],
+    "tests": [
+      [[[1,3],[4,6]],[1,0],4],
+      [[[7],[1,2]],[0,1],7],
+      [[[1],[3],[5,7]],[2],5]
+    ]
+  },
+  {
+    "id": "koob-09",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/calendar/main.koob",
+    "line": 6,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Determine whether year y (a positive int) is a leap year under the Gregorian century rule.\nreturn ___",
+    "reference": "y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)",
+    "inputs": ["y"],
+    "tests": [
+      [1900,false],
+      [2000,true],
+      [2024,true],
+      [2023,false],
+      [2100,false]
+    ]
+  },
+  {
+    "id": "koob-10",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/csv/main.koob",
+    "line": 21,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Inside a quoted CSV field, distinguish a doubled quote from a closing quote without reading past chars (a string[]). i points to the current quote.\nelse if (___) {",
+    "reference": "i + 1 < chars.length && chars[i + 1] == \"\\\"\"",
+    "inputs": ["i","chars"],
+    "tests": [
+      [0,["\""],false],
+      [0,["\"","\""],true],
+      [1,["x","\"",","],false],
+      [1,["\"","\""],false],
+      [1,["a","\"","\"","b"],true]
+    ]
+  },
+  {
+    "id": "koob-11",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/wrap/main.koob",
+    "line": 6,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Count Unicode code points in s, including combining marks separately. Do not count bytes.\nreturn ___",
+    "reference": "s.split(\"\").length",
+    "inputs": ["s"],
+    "tests": [
+      ["",0],
+      ["κόσμος",6],
+      ["a🌕b",3],
+      ["é",2]
+    ]
+  },
+  {
+    "id": "koob-12",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/diff/main.koob",
+    "line": 15,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Fill the longest common subsequence length at a mismatch. Either skip the first item (next row at j) or skip the second (current row at j+1). next and row are int[] arrays.\nelse row[j] = ___",
+    "reference": "Math.max(next[j], row[j + 1])",
+    "inputs": ["next","row","j"],
+    "tests": [
+      [[3,2],[0,1],0,3],
+      [[1,0],[0,2],0,2],
+      [[8,1,0],[0,0,1],1,1],
+      [[0,0],[0,0],0,0]
+    ]
+  },
+  {
+    "id": "koob-13",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/routes/main.koob",
+    "line": 48,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "In a shortest-path search update a destination e.dest only for the first route or a strictly cheaper one. distance is a Record<string, int>. alt is the proposed integer cost.\nif (___) {",
+    "reference": "!(e.dest in distance) || alt < distance[e.dest]",
+    "inputs": ["e","distance","alt"],
+    "tests": [
+      [{"dest":"b"},{},5,true],
+      [{"dest":"a"},{"a":9},9,false],
+      [{"dest":"a"},{"a":0},1,false],
+      [{"dest":"b"},{"b":4},2,true]
+    ]
+  },
+  {
+    "id": "koob-14",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/split/main.koob",
+    "line": 25,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Compute the debit in cents for beneficiary index i (zero based) given an integer base share. Distribute one more cent to each of the first extra people.\nconst debit = ___",
+    "reference": "share + (i < extra ? 1 : 0)",
+    "inputs": ["share","i","extra"],
+    "tests": [
+      [3,0,2,4],
+      [3,1,2,4],
+      [3,2,2,3],
+      [1,0,0,1]
+    ]
+  },
+  {
+    "id": "koob-15",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/schedule/main.koob",
+    "line": 17,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Reject a token list a (string[]) when it lacks a job name and duration pair or the duration token is not a valid integer. Additional tokens are allowed.\nif (___) return fail(\"expected name and duration\")",
+    "reference": "a.length < 2 || !isInt(a[1])",
+    "inputs": ["a"],
+    "tests": [
+      [["x"],true],
+      [["x","12"],false],
+      [["x","-1","y"],false],
+      [["x","1.5"],true],
+      [["x","12x"],true]
+    ]
+  },
+  {
+    "id": "koob-16",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/index/main.koob",
+    "line": 47,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Continue the range of consecutive line numbers only if a next entry exists and follows the current one by exactly one. lines is int[], i is valid.\nwhile (___) {",
+    "reference": "i + 1 < lines.length && lines[i + 1] == lines[i] + 1",
+    "inputs": ["i","lines"],
+    "tests": [
+      [0,[1,2],true],
+      [1,[1,2],false],
+      [0,[3,5],false],
+      [1,[1,4,5],true],
+      [0,[1,1],false]
+    ]
+  },
+  {
+    "id": "koob-17",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/runoff/main.koob",
+    "line": 50,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Check for a strict majority of continuing ballots. votes maps candidate names to integer counts, high is the leader’s name, and total counts only continuing ballots.\nif (___) {",
+    "reference": "votes[high] * 2 > total",
+    "inputs": ["votes","high","total"],
+    "tests": [
+      [{"a":4},"a",8,false],
+      [{"a":3},"a",5,true],
+      [{"a":3},"a",9,false],
+      [{"b":0},"b",0,false]
+    ]
+  },
+  {
+    "id": "koob-18",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/queue/main.koob",
+    "line": 46,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Select the wait at one-based percentile rank position from an unsorted nonempty int[] waits. Use ascending numeric order.\nreturn ___",
+    "reference": "waits.sort()[position - 1]",
+    "inputs": ["waits","position"],
+    "tests": [
+      [[11,2,6],1,2],
+      [[7,3,9,1],3,7],
+      [[1],1,1],
+      [[3,10,2],3,10]
+    ]
+  },
+  {
+    "id": "koob-19",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/stack/main.koob",
+    "line": 50,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "After skipping empty inputs recognize undo only as the sole token on the line. words is a nonempty string[].\nif (___) {",
+    "reference": "words.length == 1 && words[0] == \"undo\"",
+    "inputs": ["words"],
+    "tests": [
+      [["undo"],true],
+      [["undo","1"],false],
+      [["1","undo"],false],
+      [["UNDO"],false]
+    ]
+  },
+  {
+    "id": "koob-20",
+    "repo": "alaarab/koob",
+    "commit": "6f3c80d96797186a3565f46cc1182c0c0ab6c8ad",
+    "parent": "dffbb8a8f0d437aa116600d137a8da058c91a632",
+    "path": "examples/wrap/main.koob",
+    "line": 17,
+    "beforeLine": 0,
+    "before": "(new file)",
+    "task": "Break a line before a word of size n if the word plus a space would exceed width given used columns. Never break before the first word, indicated by boolean first.\nif (___) {",
+    "reference": "!first && used + 1 + n > width",
+    "inputs": ["first","used","n","width"],
+    "tests": [
+      [true,0,40,10,false],
+      [false,2,7,10,false],
+      [false,2,8,10,true],
+      [false,2,1,10,false]
+    ]
+  }
+]
