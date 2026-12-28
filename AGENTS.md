@@ -133,12 +133,12 @@ pnpm lint          # lint all packages
 
 ## Current Version
 
-`@phren/cli` 0.4.16 (see `packages/cli/package.json`).
+`@phren/cli` 0.4.17 (see `packages/cli/package.json`).
 
 ## Reference Documentation
 
 Developer docs live in `docs/` (also published to the GitHub Pages site):
-- `api-reference.md` -- the two tool profiles, all MCP tools, parameters, and usage
+- `api-reference.md` -- the four tool profiles, all MCP tools, parameters, and usage
 - `architecture.md` -- system architecture and design patterns
 - `architecture-team-stores.md` -- multi-store / team-store design
 - `environment.md` -- environment variables, directory structure, finding quality rules

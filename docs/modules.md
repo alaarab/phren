@@ -122,7 +122,7 @@ Hook. extracted into optional callbacks without installing a duplicate agent pro
 
 ## The memory-only guarantee
 
-For the default MCP `core` presentation, memory alone exposes exactly:
+In the MCP `core` profile, memory alone exposes exactly:
 
 ```text
 search_knowledge  get_memory_detail  get_project_summary  add_finding

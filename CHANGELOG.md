@@ -5,6 +5,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.17] - 2026-12-27
+
+### Added
+
+- Choose an MCP profile by client and model size. The `small` profile lists two tools and waits for an explicit search. Use `phren_admin` to discover other enabled tools and request their input schemas.
+- The local model guide includes a loopback probe and a benchmark for first-word latency and prompt reuse. The offline exam in `scripts/model-exam` checks 60 expression edits and 20 tool calls.
+
+### Changed
+
+- Claude Code, Codex and OpenCode now default to `lean`, with four tools and shorter memory replies. Existing profile settings take precedence. Other clients keep `core`. See [profile settings](docs/api-reference.md#choosing-a-profile).
+
+### Fixed
+
+- A hand-off can reach a running Codex turn. Phren checks the active turn or an empty terminal input, protects unsent drafts and reports refusals without pasting again.
+- Dispatch follows the current turn when an older completion arrives. Large lists of unread returns are paged, and split panes can be addressed individually.
+- Housekeeping refuses to delete `node_modules` containing a Git checkout, even a clean clone or linked worktree added after the scan.
+- OpenCode transcripts retain tool failures and context overflow messages. Token totals include cached input and reasoning. Claude quota follows the active login.
+
 ## [0.4.16] - 2026-12-27
 
 ### Added

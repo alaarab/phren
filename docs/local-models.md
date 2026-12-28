@@ -43,6 +43,10 @@ tools. The number of registered Phren tools depends on enabled modules.
 | Direct core | 21 | 31,263 | 38,167 |
 | Direct full | 80 | 72,403 | 79,307 |
 
+Phren 0.4.17 defaults to [lean](api-reference.md#choosing-a-profile) for OpenCode.
+Its four tools include `phren_admin` for discovery. The replay below pins `core`
+and filters it to keep the original four direct tools, including `get_project_summary`.
+
 Start with the four direct tools for a memory workflow. They cover search, detail, summary and
 saving a finding. The example excludes issue work, revision, lifecycle and administration. The
 administration schema alone took 6,513 bytes. Enable more when a task needs them. This is a
