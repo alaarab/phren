@@ -90,6 +90,7 @@ export function renderHookOutput(
   phrenPathLocal: string,
   sessionId?: string,
   keywords?: string,
+  lean = false,
 ) {
   const clanker = clankerEnabled(phrenPathLocal);
   let selected = ranked;
@@ -106,11 +107,12 @@ export function renderHookOutput(
     }
     if (selected.length < ranked.length) usedTokens = total;
   }
+  if (lean && !selected.length) return { parts: [] as string[], selected, usedTokens: 0, clanker };
   const projectLabel = detectedProject ? ` \u00b7 ${detectedProject}` : "";
   const resultLabel = selected.length === 1 ? "1 result" : `${selected.length} results`;
   const statusLine = `\u25c6 phren${projectLabel} \u00b7 ${resultLabel}`;
 
-  const parts: string[] = [statusLine, "<phren-context>"];
+  const parts: string[] = lean ? ["<phren-context>"] : [statusLine, "<phren-context>"];
   const impactEntries: Array<{ findingId: string; project: string; sessionId: string }> = [];
   const impactSessionId = sessionId ?? "none";
   const matchedWords = new Set<string>();
@@ -164,7 +166,8 @@ export function renderHookOutput(
       // and this header was the only place the injection pipeline had the
       // key in hand; before it was printed here, the feedback loop was
       // built, wired into ranking, and unreachable.
-      parts.push(`[${getDocSourceKey(doc, phrenPathLocal)}] (${doc.type}) fb:${key}`);
+      const source = getDocSourceKey(doc, phrenPathLocal);
+      parts.push(lean && key.startsWith(source + ":") ? `fb:${key}` : `[${source}] (${doc.type}) fb:${key}`);
       parts.push(snippet);
       parts.push("");
     }
@@ -173,6 +176,8 @@ export function renderHookOutput(
   logImpact(phrenPathLocal, impactEntries);
 
   parts.push("</phren-context>");
+  // Keep volatile timings in the local trace. They don't help the model.
+  if (lean) return { parts, selected, usedTokens, clanker };
   // Up to eight matched prompt words, then a count; nothing at all when no snippet matched any.
   const matched = matchedWords.size ? [...matchedWords].slice(0, 8).join(",") + (matchedWords.size > 8 ? `,+${matchedWords.size - 8}` : "") : "";
   const matchedField = matched ? ` matched=${matched};` : "";

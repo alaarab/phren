@@ -7,16 +7,14 @@ import * as crypto from "crypto";
 import { debugLog, installPreferencesFile } from "../phren-paths.js";
 import { errorMessage } from "../utils.js";
 import { withFileLock } from "../governance/locks.js";
+import type { McpProfile } from "../mcp/context.js";
 import type { CustomHookEntry } from "../hooks.js";
 
 export interface InstallPreferences {
   mcpEnabled?: boolean;
-  /**
-   * Which MCP tool surface clients get. "core" (default) is ten tools with
-   * everything else behind phren_admin; "full" is every tool by name.
-   * PHREN_MCP_PROFILE overrides it. See mcp/profile.ts.
-   */
-  mcpProfile?: "core" | "full";
+  mcpProfile?: McpProfile;
+  /** Overrides by harness, *:size or harness:size. */
+  mcpProfiles?: Record<string, McpProfile>;
   /**
    * Clanker mode: the prompt hook and the search/list tools return compact
    * id/title/keyword rows and agents fetch full text by id. PHREN_CLANKER

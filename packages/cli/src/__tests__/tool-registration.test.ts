@@ -143,6 +143,24 @@ describe("MCP module enablement", () => {
     phrenPath: "/nonexistent", profile: "test", db: () => { throw new Error("not used"); },
     rebuildIndex: async () => {}, updateFileInIndex: () => {}, withWriteQueue: async fn => fn(),
   };
+  it("can describe every enabled action without running a handler", async () => {
+    const gate = createToolGate({
+      profile: "small", modules: BUILTIN_MODULES, register: () => {},
+      wrap: name => () => { throw new Error(`Discovery executed ${name}`); },
+    });
+    for (const register of ALL_REGISTER_FNS) register(gate as never, ctx);
+    gate.finish();
+    const admin = async (args: Record<string, string>) => {
+      const reply = await gate.catalog.get("phren_admin")!.handler(args) as { content: { text: string }[] };
+      return JSON.parse(reply.content[0].text);
+    };
+    const { actions } = await admin({ action: "list_actions" });
+    expect(actions).toEqual([...gate.catalog.keys()].filter(name => name !== "phren_admin").sort());
+    for (const tool of actions) {
+      expect(await admin({ action: "describe", tool })).toMatchObject({ ok: true, name: tool, inputSchema: { type: "object" } });
+    }
+  });
+
   it.each([
     { names: ["memory"], core: 9 },
     { names: ["memory", "git"], core: 9 },

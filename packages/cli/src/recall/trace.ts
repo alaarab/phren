@@ -15,8 +15,8 @@ const ROTATE_BYTES = 4_000_000;
 const MAX_FLOOR_ROWS = 12;
 const MAX_PROMPT_CHARS = 160;
 
-/** Why the hook stopped before recall ran: another agent's message, or a prompt with no keywords. */
-export type RecallSkipReason = "machine-prompt" | "no-keywords";
+/** Why the hook stopped before recall ran: a machine message, a prompt with no keywords or explicit-only memory. */
+export type RecallSkipReason = "machine-prompt" | "no-keywords" | "explicit-only";
 
 export interface RecallTraceFloorRow {
   path: string;

@@ -1,6 +1,6 @@
 # phren: LLM Installation Guide
 
-phren keeps project memory portable across sessions and machines. It runs as an MCP server and a set of lifecycle hooks. The server's default `core` profile exposes nine tools; the tables below list every tool by its full-profile name, and in `core` the folded ones are reached as `revise_finding` / `session` / `phren_admin` with an `action` parameter (see `api-reference.md`).
+Phren provides project memory through MCP and lifecycle hooks. Claude Code, Codex and OpenCode see four tools by default when connected. The tables below use full tool names. For a hidden tool, call `phren_admin` with `action: "describe"` and `tool` set to its name. See [profiles and discovery](api-reference.md).
 
 ## Quick Start
 

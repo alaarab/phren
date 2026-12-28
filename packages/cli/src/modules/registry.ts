@@ -4,8 +4,17 @@ import * as yaml from "js-yaml";
 import { z } from "zod";
 import { VERSION } from "../package-metadata.js";
 import type { ModuleManifest, ModuleRoute, ModulesConfig, ModuleTool } from "./manifest.js";
+import type { McpProfile } from "../mcp/profile.js";
 
-const core = (names: string[]): ModuleTool[] => names.map(name => ({ name, profiles: ["core", "full"] }));
+/** Fixed presentation order. Enabling an optional module changes discovery only. */
+export const LEAN_TOOLS: readonly string[] = ["search_knowledge", "get_memory_detail", "add_finding", "phren_admin"];
+export const SMALL_TOOLS: readonly string[] = ["search_knowledge", "phren_admin"];
+const core = (names: string[]): ModuleTool[] => names.map(name => {
+  const profiles: McpProfile[] = ["core", "full"];
+  if (LEAN_TOOLS.includes(name)) profiles.push("lean");
+  if (SMALL_TOOLS.includes(name)) profiles.push("small");
+  return { name, profiles };
+});
 const full = (names: string[]): ModuleTool[] => names.map(name => ({ name, profiles: ["full"] }));
 const routes = (method: ModuleRoute["method"], paths: string[]): ModuleRoute[] => paths.map(path => ({ method, path }));
 // DELETE is only used by conductor grants today; the manifest type stays open.

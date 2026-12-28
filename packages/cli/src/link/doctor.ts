@@ -752,17 +752,18 @@ export async function runDoctor(phrenPath: string, fix: boolean = false, checkDa
   try {
     const weight = storeWeight(phrenPath);
     const profile = resolveMcpProfile(phrenPath);
+    const toolCount = { core: "9 base tools", full: "all enabled tools", lean: "4 tools", small: "2 tools" }[profile];
     const injection = medianHookInjectionTokens(phrenPath);
     const problems: string[] = [];
     if (weight.globalClaude > CONTEXT_COST_LIMITS.globalClaudeWords) problems.push(`global AGENTS.md is ${weight.globalClaude} words (aim under ${CONTEXT_COST_LIMITS.globalClaudeWords})`);
-    if (profile === "full") problems.push("MCP profile is full (all tools of schema per session); `phren config mcp-profile core` is ~17k");
+    if (profile === "full") problems.push("MCP profile is full. Use `phren config mcp-profile lean` for four tools and discovery.");
     if (injection.medianTokens > CONTEXT_COST_LIMITS.medianInjectionTokens) problems.push(`median hook injection is ${injection.medianTokens} tokens over the last ${injection.prompts} prompts`);
     checks.push({
       name: "context-cost",
       ok: problems.length === 0,
       detail: problems.length
         ? problems.join("; ")
-        : `global AGENTS.md ${weight.globalClaude} words · MCP profile ${profile} (${profile === "core" ? "9 tools" : "all tools"})${injection.prompts ? ` · median injection ${injection.medianTokens} tokens over ${injection.prompts} prompts` : ""} · store: findings ${weight.findings.toLocaleString("en-US")} words, archive ${weight.reference.toLocaleString("en-US")}, skills ${weight.skills.toLocaleString("en-US")}`,
+        : `global AGENTS.md ${weight.globalClaude} words · MCP profile ${profile} (${toolCount})${injection.prompts ? ` · median injection ${injection.medianTokens} tokens over ${injection.prompts} prompts` : ""} · store: findings ${weight.findings.toLocaleString("en-US")} words, archive ${weight.reference.toLocaleString("en-US")}, skills ${weight.skills.toLocaleString("en-US")}`,
     });
   } catch (err: unknown) {
     logger.debug("doctor", `context-cost: ${errorMessage(err)}`);

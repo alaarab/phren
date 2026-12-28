@@ -2,6 +2,94 @@
 
 Practical guide to keeping phren fast as your knowledge base grows.
 
+## What Phren adds to a request
+
+In this four-request replay, switching from `core` to `lean` cut the tool definitions from **3,896 to 337 tokens**. The same search result appeared once in the reply. The `small` profile used 172 tokens of definitions and waited for a search. See [profile settings](api-reference.md#choosing-a-profile).
+
+### Tool list
+
+| Profile | Tools | Marked always loaded | Names | Descriptions | Input schemas | Serialized definitions |
+|---|---:|---:|---:|---:|---:|---:|
+| Before, core | 9 | 9 | 25 | 1,932 | 1,800 | 3,896 |
+| After, lean | 4 | 0 | 12 | 65 | 225 | 337 |
+| After, small | 2 | 0 | 6 | 43 | 104 | 172 |
+
+All three clients received the same list for a given profile.
+
+- Core listed `get_memory_detail`, `search_knowledge`, `get_project_summary`, `add_finding`, `list_issues`, `get_issue`, `revise_finding`, `session` and `phren_admin`.
+- Lean lists `search_knowledge`, `get_memory_detail`, `add_finding` and `phren_admin` in that order.
+- Small lists `search_knowledge` and `phren_admin`. Use `phren_admin` to look up or run a hidden tool without changing the list.
+
+### One request and a whole conversation
+
+The first request asks about a queue lease. The second includes a search answer. The third asks about priority lanes and the fourth asks an unrelated question. Each request includes the earlier messages. The **prompts** column shows the three hook outputs in order. **Total** sums the four inputs. **Fresh** sums the tokens outside the previous request's identical prefix, including the first request in full.
+
+The tracked project produced **0 start-hook tokens** in every run. Separately, the optional global instructions linked for Claude Code went from 754 to 259 tokens in the shipped starter. When loaded verbatim they contribute that many tokens per request, or once per conversation with perfect prefix reuse. Existing custom instructions vary and are excluded from the table.
+
+**Compact rows** (`clanker on`, the setting on fresh installs)
+
+| Client | Profile | Prompts | Search answer | Request inputs 1 / 2 / 3 / 4 | Total | Fresh |
+|---|---|---|---:|---|---:|---:|
+| Claude Code and Codex, each | Before | 124 / 125 / 0 | 112 | 4020 / 4132 / 4257 / 4257 | 16,666 | 4,257 |
+| Claude Code and Codex, each | Lean | 69 / 66 / 0 | 112 | 406 / 518 / 584 / 584 | 2,092 | 584 |
+| OpenCode | Before | 0 / 0 / 0 | 112 | 3896 / 4008 / 4008 / 4008 | 15,920 | 4,008 |
+| OpenCode | Lean | 0 / 0 / 0 | 112 | 337 / 449 / 449 / 449 | 1,684 | 449 |
+| All three, each | Small | 0 / 0 / 0 | 112 | 172 / 284 / 284 / 284 | 1,024 | 284 |
+
+**Text snippets** (`clanker off`)
+
+| Client | Profile | Prompts | Search answer | Request inputs 1 / 2 / 3 / 4 | Total | Fresh |
+|---|---|---|---:|---|---:|---:|
+| Claude Code and Codex, each | Before | 164 / 166 / 0 | 299 | 4060 / 4359 / 4525 / 4525 | 17,469 | 4,525 |
+| Claude Code and Codex, each | Lean | 50 / 48 / 0 | 133 | 387 / 520 / 568 / 568 | 2,043 | 568 |
+| OpenCode | Before | 0 / 0 / 0 | 299 | 3896 / 4195 / 4195 / 4195 | 16,481 | 4,195 |
+| OpenCode | Lean | 0 / 0 / 0 | 133 | 337 / 470 / 470 / 470 | 1,747 | 470 |
+| All three, each | Small | 0 / 0 / 0 | 133 | 172 / 305 / 305 / 305 | 1,087 | 305 |
+
+### What breaks a prefix cache
+
+For a provider or local server that reuses exact prefixes, **zero previous tokens were invalidated** in the append-only replay, before and after. The tool list stayed byte-identical throughout each run. For example, with lean snippets on Codex, requests 2–4 could reuse 387, 520 and 568 tokens. They added 133, 48 and 0 tokens.
+
+If a host replaces the current hook text near the front instead, the first changed token also invalidates any history after it. Comparing the two relevant prompts on Claude Code and Codex gives the following counts, excluding any later history.
+
+| Hook format | Profile | Prefix retained including tools | Previous tokens invalidated | New suffix |
+|---|---|---:|---:|---:|
+| Compact rows | Before | 3,930 | 90 | 91 |
+| Compact rows | Lean | 359 | 47 | 44 |
+| Text snippets | Before | 3,947 | 113 | 115 |
+| Text snippets | Lean | 362 | 25 | 23 |
+
+OpenCode and small had no hook text to replace, so the entire tool list survived. In all profiles, keep variable context after stable tools and prior turns when the host supports it. Actual cache policies, minimum lengths and eviction vary by server.
+
+### Can the agent still find the answer?
+
+The [fixed questions](../packages/cli/fixtures/recall-eval/cases.jsonl) use the 30 `pos-active-*`, `pos-topic-*` and `pos-older-*` cases. Ten questions target current findings, ten target topic files and ten target older archives. The [test](../packages/cli/src/recall/eval/recall-30.test.ts) asks each question verbatim, using the fixture's project when specified. One question searches globally. It checks for a labelled phrase absent from the question. A hit requires the answer to appear in the rendered context or the tool reply.
+
+| Retrieval path | Before, core | After, lean | After, small |
+|---|---:|---:|---:|
+| Automatic prompt recall, text snippets | 30/30 | 30/30 | Off by design |
+| Explicit search, up to three results | 30/30 | 30/30 | 30/30 |
+| Compact search, opening the first three IDs | 30/30 | 30/30 | 30/30 |
+
+For compact search the test reads the returned IDs in order, without consulting the answer key to select a row. Small expands IDs through `phren_admin`. These scores measure answer availability under a fixed calling pattern. No language model chose when to search or judged the answers. OpenCode uses the explicit path.
+
+### How to reproduce the counts
+
+From a checkout with workspace dependencies installed, run the replay with the same tokenizer for all three profiles.
+
+```sh
+npm install --prefix .scratch --ignore-scripts --no-audit --no-fund gpt-tokenizer@3.4.0
+encoder=../.scratch/node_modules/gpt-tokenizer/esm/encoding/o200k_base.js
+pnpm exec tsx scripts/lean-cost.ts --encoder "$encoder" --profile core
+pnpm exec tsx scripts/lean-cost.ts --encoder "$encoder" --check
+pnpm exec tsx scripts/lean-cost.ts --encoder "$encoder" --profile small --check
+pnpm exec vitest run --silent=false packages/cli/src/recall/eval/recall-30.test.ts
+```
+
+Repeat the three replay commands with `--clanker` for compact rows. The before column replays the preserved `core` profile. To reproduce the earlier starter size, use the starter from `dd48c234`. The replay starts a local stdio client and Phren from source with an isolated home and synthetic store. It calls the memory module's registered hooks and asks for the tool list on each request. OpenCode uses an explicitly connected MCP server. Its default memory module registers neither a start nor a prompt hook. The fixture uses a tracked project, an existing finding and no sync failure. Setup notices, custom hooks, optional roles such as conductor, client wrappers and personal instruction files can add text outside this scenario.
+
+All counts use the same `o200k_base` vocabulary so the payloads can be compared across clients. The script normalizes paths, dates, digest values and timing widths, counts each message separately and omits non-Phren content. Individual fields are tokenized separately. Definitions include the serialized JSON array of names, descriptions and input schemas, so the total can differ from the sum of the fields. This assumes the client sends every listed definition. Clients may defer tools, rewrite schemas, add framing or use a different tokenizer. The results measure Phren's contribution under these assumptions. They do not predict billed tokens or actual cache hits.
+
 ## 1. Index Performance
 
 ### 3-Tier Caching System

@@ -2,7 +2,7 @@ import { getPhrenPath, readRootManifest } from "../shared.js";
 import { listMachines as listMachinesStore, listProfiles as listProfilesStore } from "../data/access.js";
 import { setTelemetryEnabled, getTelemetrySummary, resetTelemetry } from "../telemetry.js";
 import { readInstallPreferences, updateInstallPreferences } from "../init/preferences.js";
-import { resolveMcpProfile } from "../mcp/profile.js";
+import { HARNESSES, MODEL_SIZES, isMcpProfile, resolveMcpProfile } from "../mcp/context.js";
 import { resolveClanker } from "../clanker.js";
 import { resolveAccountFailover } from "../bridge/account-choice.js";
 import { parsePullInterval, resolvePullInterval, periodicPullEnabled } from "../sync/pull.js";
@@ -265,21 +265,35 @@ function handleConfigProfiles() {
 
 function handleConfigMcpProfile(args: string[]) {
   const phrenPath = getPhrenPath();
-  const want = args[0]?.trim().toLowerCase();
-  if (want === "core" || want === "full") {
-    updateInstallPreferences(phrenPath, () => ({ mcpProfile: want }));
-    console.log(`MCP profile set to ${want}. Restart your MCP clients (Claude Code, Cursor, …) to pick it up.`);
-    if (want === "core") console.log("Agents see 10 tools; everything else is reachable through phren_admin.");
-    else console.log("Agents see every tool by name, plus the revise_finding / session composites.");
-    return;
+  let want: string | undefined, harness: string | undefined, size: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i].toLowerCase();
+    if (arg === "--harness" && !harness && HARNESSES.some(h => h === args[i + 1])) harness = args[++i];
+    else if (arg === "--size" && !size && MODEL_SIZES.some(s => s === args[i + 1])) size = args[++i];
+    else if (!want && (isMcpProfile(arg) || arg === "default")) want = arg;
+    else {
+      console.error("Usage: phren config mcp-profile [lean|small|core|full|default] [--harness claude|codex|opencode] [--size small|standard|large]");
+      process.exitCode = 1;
+      return;
+    }
   }
-  if (want) { console.error(`Unknown profile "${args[0]}". Use core or full.`); process.exitCode = 1; return; }
-  const current = resolveMcpProfile(phrenPath);
-  const source = process.env.PHREN_MCP_PROFILE ? "PHREN_MCP_PROFILE" : (readInstallPreferences(phrenPath).mcpProfile ? "install preferences" : "default");
-  console.log(`MCP profile: ${current} (${source})`);
-  console.log(current === "core"
-    ? "9 tools: search_knowledge, get_memory_detail, get_project_summary, add_finding, revise_finding, session, phren_admin, list_issues, get_issue."
-    : "Every tool by name. `phren config mcp-profile core` for the compact surface.");
+  const key = size ? `${harness ?? "*"}:${size}` : harness;
+  if (want) {
+    const profile = isMcpProfile(want) ? want : undefined;
+    updateInstallPreferences(phrenPath, current => {
+      if (!key) return { mcpProfile: profile };
+      const mcpProfiles = { ...current.mcpProfiles };
+      if (profile) mcpProfiles[key] = profile;
+      else delete mcpProfiles[key];
+      return { mcpProfiles };
+    });
+    console.log(`MCP profile for ${key ?? "all clients"} set to ${want}. Reconnect MCP to apply it.`);
+  }
+  const env = { ...process.env, PHREN_HARNESS: harness ?? process.env.PHREN_HARNESS, PHREN_MODEL_SIZE: size ?? process.env.PHREN_MODEL_SIZE };
+  console.log(`MCP profile: ${resolveMcpProfile(phrenPath, env)}`);
+  if (!key && !want) {
+    for (const name of HARNESSES) console.log(`  ${name}: ${resolveMcpProfile(phrenPath, { ...env, PHREN_HARNESS: name })}`);
+  }
 }
 
 function handleConfigClanker(args: string[]) {
