@@ -3821,6 +3821,18 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
       expect(page.entries).toHaveLength(1); expect(page.entries[0].line).toBe(1);
       expect(JSON.stringify(page.entries)).toContain("Still readable");
     });
+
+    it("steers a queued hand-off once when the Codex composer appears during the same turn", async () => {
+      const message = { target, deliveryId: "route-steer-001", text: "Check the parser now", mode: "queue" };
+      const sends = () => commands.filter(c => c.method === "agent.prompt" || c.method.startsWith("pane.send_") || c.method === "agent.send_keys");
+      expect((await api("/v1/hand-off", message)).data).toMatchObject({ ok: true, state: "queued" });
+      expect(sends()).toHaveLength(0);
+      paneLines = "Working (esc to interrupt)\n›\nTab to queue message";
+      await waitFor(() => sends().length > 0, 8_000);
+      expect(agentStatus).toBe("working");
+      expect((await api("/v1/hand-off", message)).data).toMatchObject({ replayed: true, submitted: false });
+      expect(sends()).toMatchObject([{ method: "agent.prompt", params: { target: target.pane, text: message.text } }]);
+    });
   });
 });
 

@@ -627,7 +627,8 @@ also accepts `project` for project-scoped grant matching.
 The default `mode: "queue"` waits for idle unless the harness can queue the
 message itself. A working Claude session takes it with Enter. For a busy Codex turn,
 the Hook sends ordinary text through `turn/steer` with the active turn ID
-or uses Enter on a verified empty terminal composer. An unsent draft, an
+or uses Enter on a verified empty terminal composer. While the terminal is blank,
+the message stays queued and can still arrive during that turn. An unsent draft, an
 unconfirmed earlier send to the busy pane, or a refused steer fails the
 new hand-off immediately. Acknowledging the turn ID leaves submission pending
 until the hook or transcript confirms the message.

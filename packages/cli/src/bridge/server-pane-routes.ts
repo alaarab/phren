@@ -696,8 +696,12 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     if (guards.held()) throw new BridgeError(409, "Codex is waiting for an approval or answer before it can take a hand-off.");
     if (server && !activeTurn) throw new BridgeError(409, "Codex is busy but has not reported an active turn id.");
     if (!server) {
-      const screen = await guards.screen().catch(() => "");
-      if (!codexQueueReady(screen) || guards.held()) throw new BridgeError(409, "Cannot verify that the busy Codex composer is ready for input.");
+      const screen = await guards.screen().catch(() => undefined);
+      if (screen === undefined || guards.held()) throw new BridgeError(409, "Cannot verify that the busy Codex composer is ready for input.");
+      // A working pane can still be drawing its first frame. No input was
+      // written, so let the queue try again while this turn is still running.
+      if (!screen.trim()) throw new BridgeError(409, "Waiting for the Codex composer.", { code: "hand-off-busy" });
+      if (!codexQueueReady(screen)) throw new BridgeError(409, "Cannot verify that the busy Codex composer is ready for input.");
       assertComposerReady(screen, "send the hand-off");
     }
   }
