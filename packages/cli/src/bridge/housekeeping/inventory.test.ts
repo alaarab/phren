@@ -152,6 +152,24 @@ describe("handling inventory rows", () => {
       inventory: options, ...extra });
   }
 
+  it.each(["clone", "worktree"])("keeps a clean nested %s even when it appears after the dependency scan", async kind => {
+    const { app, git, options } = await computer();
+    const modules = path.join(app, "node_modules"), lib = path.join(modules, "dep", "vendor", "lib");
+    const housekeeper = await keeper({ ...options, sizeOf: async () => 100 });
+    const action = async () => (await housekeeper.scan()).space.find(row => row.path === modules)!.action!;
+    const original = await action();
+    expect(original).toMatchObject({ allowed: true, label: "Delete node_modules" });
+    await mkdir(path.dirname(lib), { recursive: true });
+    if (kind === "clone") await git(app, "clone", "-q", "-b", "main", app, lib);
+    else await git(app, "worktree", "add", "-q", "--detach", lib, "main");
+    const head = await git(lib, "rev-parse", "HEAD");
+    expect(await git(lib, "status", "--porcelain")).toBe("");
+    const [result] = (await housekeeper.approve([original.id], "phone")).results;
+    expect(result.status).toBe("refused");
+    expect(await git(lib, "rev-parse", "HEAD")).toBe(head);
+    expect(await action()).toMatchObject({ allowed: false, reason: "It contains a Git checkout in node_modules." });
+  });
+
   it.each([false, true])("rechecks node_modules at approval for a new private clone (nested %s)", async nested => {
     const { options, app, git } = await computer();
     const housekeeper = await keeper(options);
@@ -243,11 +261,14 @@ describe("handling inventory rows", () => {
   it.each(["dirty", "unpushed"])("keeps node_modules with a %s clone at scan and approval", async change => {
     const { app, git, options } = await computer();
     const modules = path.join(app, "node_modules"), lib = path.join(modules, "local-lib");
-    await git(app, "clone", "-q", "-b", "main", app, lib);
     const housekeeper = await keeper({ ...options, sizeOf: async () => 100 });
     const modulesAction = async () => (await housekeeper.scan()).space.find(row => row.path === modules)!.action!;
+    // Keep the directory timestamp and action ID stable as the clone appears.
+    await mkdir(lib);
     const original = await modulesAction();
     expect(original.allowed).toBe(true);
+    await git(app, "clone", "-q", "-b", "main", app, lib);
+    expect(await modulesAction()).toMatchObject({ id: original.id, allowed: false, reason: "It contains a Git checkout in node_modules." });
     await writeFile(path.join(lib, "package.json"), "{\"private\":true}\n");
     if (change === "unpushed") await git(lib, "commit", "-qam", "local only");
 
