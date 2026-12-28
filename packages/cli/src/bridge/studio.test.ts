@@ -38,18 +38,25 @@ fs.mkdirSync(folder, { recursive: true }); fs.mkdirSync(path.dirname(file), { re
 const state = row => { fs.writeFileSync(path.join(folder, "s.tmp"), JSON.stringify(row)); fs.renameSync(path.join(folder, "s.tmp"), path.join(folder, "state.json")); };
 if (mode === "fail") { state({ state: "failed", code: "memory", message: request.prompt }); process.exit(1); }
 if (mode === "silently" && fs.existsSync(file)) process.exit(0);
-process.on("SIGTERM", () => { note({ stopped: true }); if (mode === "stubborn") return; state({ state: "cancelled" }); process.exit(130); });
+const stop = () => { state({ state: "cancelled" }); process.exit(130); };
+process.on("SIGTERM", () => {
+  note({ stopped: true });
+  if (mode === "stubborn") return;
+  if (mode !== "held") return stop();
+  // Stays until the test has read the answer to its cancel.
+  setInterval(() => { if (fs.existsSync(path.join(here, "let-go"))) stop(); }, 10);
+});
 if (mode === "waits") state({ state: "waiting", waitingFor: "graphics", piece: 1, pieces: 2 });
 else state({ state: "making", piece: 1, pieces: 2, fraction: 0.5, actualSeconds: request.seconds });
 if (mode === "helped") note({ helper: require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).pid });
 if (mode === "crash") { note({ helper: require("child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).pid }); process.exit(1); }
-if (["slow", "stubborn", "waits", "helped"].includes(mode) && !fs.existsSync(path.join(here, "free"))) setInterval(() => {}, 1000);
+if (["slow", "held", "stubborn", "waits", "helped"].includes(mode) && !fs.existsSync(path.join(here, "free"))) setInterval(() => {}, 1000);
 else {
   const output = mode === "elsewhere" ? path.join(here, "secret-" + job + ".mp4") : mode === "unnamed" ? path.join(path.dirname(file), "other.mp4") : file;
   if (mode === "linked") fs.symlinkSync(path.join(here, "secret.mp4"), file); else if (mode === "second") fs.linkSync(path.join(here, "secret.mp4"), file); else fs.writeFileSync(output, "video of " + job);
   state({ state: "done", output }); process.exit(0);
 }`;
-const MODES = ["crash", "silently", "second", "helped", "quick", "slow", "stubborn", "waits", "fail", "refuse", "busy", "elsewhere", "unnamed", "linked"];
+const MODES = ["crash", "silently", "second", "helped", "quick", "slow", "held", "stubborn", "waits", "fail", "refuse", "busy", "elsewhere", "unnamed", "linked"];
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]).toString("base64");
 const MARKER = "Heliotrope lanterns above Marrowgate";
 
@@ -163,11 +170,14 @@ describe.runIf(process.platform !== "win32")("studio", () => {
   });
 
   it("stops a running program, by force if it does not listen", async () => {
-    const kind = await start("slow");
+    // It ends only when let go here, never by force on a slow computer.
+    studio.close(); studio = boot({ stopMs: 60_000 });
+    const kind = await start("held");
     expect(await until(kind, "making")).toMatchObject({ piece: 1, pieces: 2, fraction: 0.5, actualSeconds: 5 });
     await expect(studio.route("delete", { job: kind })).rejects.toMatchObject({ details: { code: "studio-running" } });
     expect((await studio.route("cancel", { job: kind })).job).toMatchObject({ state: "stopping" });
     await studio.route("cancel", { job: kind });
+    await writeFile(path.join(engine, "let-go"), "");
     await until(kind, "cancelled");
     expect(calls().filter(row => row.stopped)).toHaveLength(1);
 
@@ -228,11 +238,13 @@ describe.runIf(process.platform !== "win32")("studio", () => {
   });
 
   it("stops what runs when the configuration is taken away, and can always be told to", async () => {
-    const job = await start("slow");
+    studio.close(); studio = boot({ stopMs: 60_000 });
+    const job = await start("held");
     await until(job, "making");
     await chmod(path.join(root, "studio.json"), 0o666);
     await vi.waitFor(() => expect(studio.route("jobs", {})).rejects.toMatchObject({ details: { code: "studio-off" } }));
     expect((await studio.route("cancel", { job })).job).toMatchObject({ state: "stopping" });
+    await writeFile(path.join(engine, "let-go"), "");
     await vi.waitFor(async () => expect(await studioProcesses(job)).toEqual([]));
     await chmod(path.join(root, "studio.json"), 0o600);
     const other = await start("slow");
