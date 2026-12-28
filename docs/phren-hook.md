@@ -738,13 +738,12 @@ instead of a Codex the Hook types into. Conductors keep the typed path.
   `codex resume <thread> --remote unix://<socket>`: the TUI is a second client
   of the Hook's thread. A brief is sent as the thread's first turn before the
   pane starts, and its acknowledged turn id is the dispatch receipt.
-- **Sending.** `POST /v1/prompt` to such a pane starts a turn on its thread
-  (`turn/start`) and answers `{ "ok": true, "delivered": true, "turnId": … }`
-  as soon as Codex acknowledges it. Nothing is typed. A slash command is the
-  TUI's own and is still typed; a server that cannot be reached falls back to
-  typing. A message sent while a turn runs steers that turn (Codex takes it at
-  its next step, like a mid-turn Claude message) rather than waiting for it to
-  end.
+- **Sending.** The Hook sends plain text directly to the thread. A new turn
+  uses `turn/start`. During a turn a hand-off uses `turn/steer` with the
+  expected turn ID. A refusal ends that hand-off without a second attempt.
+  Codex can accept input while a tool runs and read it at the next step.
+  The Hook keeps delivery pending until the submission hook or a matching
+  transcript entry confirms it. Slash commands still go through the TUI.
 - **`/new` and `/resume`.** The Hook follows the pane's TUI to the thread it
   switched to, so the phone's messages, approvals and Escape go where the pane
   is.

@@ -642,3 +642,38 @@ it("keeps a transport acknowledgement typed until submission is recorded", async
   expect(await q.status(message().deliveryId, target)).toMatchObject({ state: "delivered", delivered: true, submitted: true });
   expect(send).toHaveBeenCalledTimes(1);
 });
+
+it("reports a definitive refusal even after reserving the send", async () => {
+  pane.agent_status = "idle";
+  send.mockImplementationOnce(async (_t, _s, _i, typing) => {
+    await typing();
+    throw new BridgeError(409, "Codex refused the message: no active turn", { promptNotSent: true });
+  });
+  const q = queue();
+  const request = { ...message(), target: { ...target, source: "codex" } };
+  expect(await q.enqueue(request)).toMatchObject({ state: "failed", error: expect.stringContaining("no active turn") });
+  await q.tick();
+  expect(await q.enqueue(request)).toMatchObject({ state: "failed", replayed: true });
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("reports a blocked Codex steer immediately instead of letting it expire behind an unconfirmed paste", async () => {
+  const request = { ...message(), target: { ...target, source: "codex" } };
+  const q = new HandOffQueue({ root, validate, send, ready: async () => true, inFlight: () => true });
+  expect(await q.enqueue(request)).toMatchObject({ state: "failed", error: expect.stringMatching(/unconfirmed/i) });
+  await q.tick();
+  expect(send).not.toHaveBeenCalled();
+});
+
+it.each([`pr-${"a".repeat(40)}`, `notice-${"b".repeat(32)}`, `handoff-notice-${"c".repeat(40)}`])("keeps %s behind an unconfirmed send", async id => {
+  let holding = true;
+  const request = { ...message(id), target: { ...target, source: "codex" } };
+  const q = new HandOffQueue({ root, validate, send, ready: async () => true, inFlight: () => holding });
+  expect(await q.enqueue(request)).toMatchObject({ state: "queued" });
+  await q.tick();
+  expect(send).not.toHaveBeenCalled();
+  holding = false;
+  await q.tick(); await q.tick();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await q.status(id, request.target)).toMatchObject({ state: "delivered" });
+});

@@ -625,8 +625,17 @@ optional matching grant label. It does not launch a new agent. The MCP input
 also accepts `project` for project-scoped grant matching.
 
 The default `mode: "queue"` waits for idle unless the harness can queue the
-message itself. A working Claude session takes it with Enter. A busy Codex
-terminal that shows it can queue a message takes it with Tab.
+message itself. A working Claude session takes it with Enter. For a busy Codex turn,
+the Hook sends ordinary text through `turn/steer` with the active turn ID
+or uses Enter on a verified empty terminal composer. While a question is
+pending or the Hook cannot verify the composer or active turn ID,
+the message stays queued and can still arrive during that turn. An unsent draft, an
+unconfirmed earlier send to the busy pane, or a refused steer fails the
+new hand-off immediately. Automatic notices and PR reports wait behind a draft or
+an unconfirmed send. They also retry when the final pane check is unavailable
+or the server explicitly refuses the message as a turn ends. Acknowledging
+the turn ID leaves submission pending
+until the hook or transcript confirms the message.
 For Claude the Hook waits for the paste to register before pressing Enter. With `mode: "now"`, the receiving
 Hook interrupts a working turn once, using Escape in Claude and Codex panes.
 The receipt shows `state: "interrupted"` while the Hook waits for the idle
@@ -784,9 +793,11 @@ time, label, computer, state, and the last 120 characters of the final reply,
 the question asked, or why it failed or is blocked), until Ctrl-C; with
 `--json` each return is one JSON object per line, the same object
 `phren dispatch returns` lists. The watch reads the Hook's collected returns
-every 5 seconds without marking them read (the route's `?peek=1`), so an agent
-conductor on the same Hook is still told of them and still takes them; each
-return is printed once, and again only when the worker returns anew. One the
+every 5 seconds without marking them read. Large `?peek=1` replies include a
+`next` offset. The watch and `dispatch wait` follow it with `&offset=<next>`
+to keep each response within 1 MiB. The conductor on the same Hook can
+still collect those returns. The watch prints each return once and prints
+again when the worker returns anew. One the
 agent takes within those 5 seconds, before the watch read it, is not printed. With
 `--consume` the watch takes them as it prints, for a terminal that is the
 conductor itself. Peers are polled by the

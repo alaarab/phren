@@ -1,3 +1,4 @@
+import { resolveMcpProfile } from "../mcp/context.js";
 import { browserHint } from "./browser-hint.js";
 import { moduleEnabled } from "../modules/runtime.js";
 // cli-hooks.ts — Thin orchestrator. Delegates to focused modules:
@@ -112,6 +113,7 @@ export interface HookPromptInput {
   prompt: string;
   cwd?: string;
   sessionId?: string;
+  hookEvent?: string;
 }
 
 export function parseHookInput(raw: string): HookPromptInput | null {
@@ -119,7 +121,7 @@ export function parseHookInput(raw: string): HookPromptInput | null {
     const data = JSON.parse(raw);
     const prompt = data.prompt || "";
     if (!prompt.trim()) return null;
-    return { prompt, cwd: data.cwd, sessionId: data.session_id };
+    return { prompt, cwd: data.cwd, sessionId: data.session_id, ...(data.hook_event_name ? { hookEvent: data.hook_event_name } : {}) };
   } catch (err: unknown) {
     debugLog(`parseHookInput: failed to parse hook JSON: ${errorMessage(err)}`);
     return null;
@@ -156,7 +158,7 @@ export async function handleHookPrompt() {
 
   // Check per-tool hook preference (PHREN_HOOK_TOOL is set by session wrappers;
   // Claude hooks always run as "claude" from settings.json)
-  const hookTool = process.env.PHREN_HOOK_TOOL || "claude";
+  const hookTool = process.env.PHREN_HOOK_TOOL || process.env.PHREN_HARNESS || "claude";
   if (!isToolHookEnabled(getPhrenPath(), hookTool)) {
     appendAuditLog(getPhrenPath(), "hook_prompt", `status=tool_disabled tool=${hookTool}`);
     process.exit(0);
@@ -172,11 +174,28 @@ export async function handleHookPrompt() {
     process.exit(0);
   }
 
+  // Existing Claude commands have no PHREN_HOOK_TOOL. Its lifecycle
+  // payload identifies the event. Bare CLI invocations keep the old format.
+  const presentation = resolveMcpProfile(getPhrenPath(), process.env, input.hookEvent === "UserPromptSubmit" ? hookTool : undefined);
+  const printCustomContext = () => {
+    const custom = runPrePromptHooks(getPhrenPath(), raw);
+    if (custom) console.log(custom);
+  };
+  if (presentation === "small") {
+    recordRecallTrace(getPhrenPath(), skippedTraceEntry(prompt, "explicit-only", detectedProject, sessionId));
+    printCustomContext();
+    return;
+  }
+
+  const lean = presentation === "lean";
   const resolvedConfig = mergeConfig(getPhrenPath(), detectedProject ?? undefined);
-  const watchHint = browserHint(getPhrenPath(), prompt, sessionId,
+  const watchHint = () => browserHint(getPhrenPath(), prompt, sessionId,
     resolvedConfig.proactivity.base ?? getProactivityLevel(getPhrenPath()));
-  // Printed whatever recall finds: browserHint uses up its once-per-session marker.
-  if (watchHint) console.log(watchHint);
+  // Claim the once-only browser hint only when it will be printed.
+  if (!lean) {
+    const hint = watchHint();
+    if (hint) console.log(hint);
+  }
 
   // The pipeline extracts keywords too; the hook needs them first for session momentum,
   // and a prompt with none ends here before the index loads.
@@ -250,10 +269,7 @@ export async function handleHookPrompt() {
       if (seen && sessionId) writeRecallSeen(getPhrenPath(), sessionId, seen);
       recordRecallTrace(getPhrenPath(), traceEntryFromResult(getPhrenPath(), prompt, result, [],
         { session: sessionId, indexMs }));
-      const parts: string[] = [];
-      const prePromptOutput = runPrePromptHooks(getPhrenPath(), raw);
-      if (prePromptOutput) parts.unshift(prePromptOutput);
-      if (parts.length > 0) console.log(parts.join("\n"));
+      printCustomContext();
       process.exit(0);
     }
 
@@ -267,7 +283,7 @@ export async function handleHookPrompt() {
     // summary.md, so the agent gets the shape of a project's archive before
     // individual bullets. Written by `phren maintain summarize`; absent until then.
     let pendingKnowsMarker: string | undefined;
-    if (detectedProject && sessionId) {
+    if (!lean && detectedProject && sessionId) {
       const knowsMarker = sessionMarker(getPhrenPath(), `knows-${sessionId}-${detectedProject}`);
       if (!fs.existsSync(knowsMarker)) {
         const knows = readKnowsBlock(getPhrenPath(), detectedProject);
@@ -306,7 +322,7 @@ export async function handleHookPrompt() {
     }
 
     const { parts, selected: budgetSelected, usedTokens: budgetUsedTokens, clanker } = renderHookOutput(
-      selected, usedTokens, intent, gitCtx, detectedProject, stage, result.tokenBudget, getPhrenPath(), sessionId, keywords,
+      selected, usedTokens, intent, gitCtx, detectedProject, stage, result.tokenBudget, getPhrenPath(), sessionId, keywords, lean,
     );
     if (pendingKnowsMarker && budgetSelected.some(row => row.key === `knows:${detectedProject}`)) {
       try { fs.writeFileSync(pendingKnowsMarker, ""); } catch (err: unknown) { debugLog(`knows marker: ${errorMessage(err)}`); }
@@ -317,6 +333,16 @@ export async function handleHookPrompt() {
       budgetSelected.map((s) => ({ project: s.doc.project, filename: s.doc.filename, type: s.doc.type, path: s.doc.path, key: s.key,
         ...(clanker ? { id: compactRowId(s, getPhrenPath()) } : {}) })),
       { session: sessionId, indexMs }));
+
+    if (lean && !budgetSelected.length) {
+      if (seen && sessionId) writeRecallSeen(getPhrenPath(), sessionId, seen);
+      printCustomContext();
+      return;
+    }
+    if (lean) {
+      const hint = watchHint();
+      if (hint) parts.push(hint);
+    }
 
     // Live activity: what a prompt pulled in is a recall as much as a search
     // hit is, and it is by far the most common kind. Recording it here is what
@@ -351,7 +377,7 @@ export async function handleHookPrompt() {
     try {
       const sensitivity = resolvedConfig.findingSensitivity ?? "balanced";
       const sensitivityConfig = FINDING_SENSITIVITY_CONFIG[sensitivity];
-      if (sensitivityConfig) {
+      if (sensitivityConfig && (!lean || sensitivity !== "balanced")) {
         parts.push("");
         parts.push(`[phren finding-sensitivity=${sensitivity}] ${sensitivityConfig.agentInstruction}`);
       }
@@ -360,7 +386,7 @@ export async function handleHookPrompt() {
     }
 
     // Add budget info to trace
-    if (parts.length > 0) {
+    if (!lean && parts.length > 0) {
       const traceIdx = parts.findIndex(p => p.includes("trace:"));
       if (traceIdx !== -1) {
         parts[traceIdx] = parts[traceIdx].replace(/tokens≈/, `budget=${budgetUsedTokens}/${maxInjectTokens};tokens≈`);
@@ -400,7 +426,7 @@ export async function handleHookPrompt() {
         }
       });
 
-      const needed = checkConsolidationNeeded(getPhrenPath(), profile);
+      const needed = lean ? [] : checkConsolidationNeeded(getPhrenPath(), profile);
       if (needed.length > 0) {
         const notices = needed.map((n) => {
           const since = n.lastConsolidated ? ` since ${n.lastConsolidated}` : "";

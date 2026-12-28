@@ -71,7 +71,7 @@ export async function housekeepingGit(cwd: string, ...args: string[]): Promise<s
 export type BlockerCode =
   | "not-a-checkout" | "symlink" | "inspection-failed" | "main-checkout" | "linked-worktrees" | "locked"
   | "uncommitted-changes" | "untracked-files" | "unpushed-commits" | "stash" | "in-progress-operation"
-  | "dirty-submodule" | "unpushed-submodule" | "live-process" | "bound-pane" | "in-use" | "tracked-files";
+  | "dirty-submodule" | "unpushed-submodule" | "live-process" | "bound-pane" | "in-use" | "tracked-files" | "dependency-checkout";
 
 export interface Blocker { code: BlockerCode; detail: string }
 
@@ -85,6 +85,7 @@ const PLAIN: Record<BlockerCode, string> = {
   "uncommitted-changes": "It has uncommitted changes.",
   "untracked-files": "It has untracked files.",
   "tracked-files": "The parent repository tracks files here.",
+  "dependency-checkout": "It contains a Git checkout in node_modules.",
   "unpushed-commits": "It has commits that aren't on any remote.",
   stash: "The repository has stashed changes.",
   "in-progress-operation": "A rebase, merge or similar is in progress.",
@@ -458,7 +459,7 @@ export async function checkoutsInside(dir: string, sources: InUseSources | "mana
     if (performance.now() >= deadline) throw new Error("Checkout scan timed out.");
     const entries = await readdir(folder, { withFileTypes: true });
     if ((walked += entries.length) > MAX_WALKED) throw new Error("too many files to look through");
-    const git = entries.find(entry => entry.name === ".git");
+    const git = entries.find(entry => entry.name.toLowerCase() === ".git");
     const cloneRoot = sources === "managed-clone" && folder === dir;
     if (cloneRoot && !git?.isDirectory()) throw new Error("Missing clone repository.");
     if (git && !(skipRoot && folder === dir)) {
@@ -471,7 +472,12 @@ export async function checkoutsInside(dir: string, sources: InUseSources | "mana
       const blockers = result?.blockers ?? [];
       if (cloneRoot && !result?.facts?.main && !blockers.length) throw new Error("Could not verify the clone repository.");
       if (result?.submodules) for (const [dir, gitDir] of result.submodules) checked.set(dir, gitDir);
-      if (blockers.length) return blockers.map(blocker => ({ ...blocker, detail: `${path.relative(path.dirname(dir), folder)}: ${blocker.detail}` }));
+      const relative = path.relative(path.dirname(dir), folder);
+      if (blockers.length) return blockers.map(blocker => ({ ...blocker, detail: `${relative}: ${blocker.detail}` }));
+      // A clean checkout cannot be restored by reinstalling dependencies. Apply
+      // this even when the inventory first walks the enclosing worktree.
+      if (sources !== "managed-clone" && relative.split(path.sep).includes("node_modules"))
+        return [{ code: "dependency-checkout", detail: `${relative}: ${PLAIN["dependency-checkout"]}` }];
     } else if (!git && ["HEAD", "objects", "refs"].every(name => entries.some(entry => entry.name === name))) {
       return [{ code: "inspection-failed", detail: `${path.relative(path.dirname(dir), folder)}: a bare repository` }];
     }
@@ -650,7 +656,8 @@ export async function deletionDecision(target: string, context: DeletionContext)
 
 /** Delete what the owner approved, deciding again just before. */
 export async function removeApprovedPath(target: string, context: DeletionContext): Promise<{ removed: boolean; decision: PathDecision }> {
-  const decision = await deletionDecision(target, context);
+  // Approval must never reuse the earlier inventory walk.
+  const decision = await deletionDecision(target, { ...context, dependencyChecks: undefined });
   if (!decision.allowed) return { removed: false, decision };
   if (!await removePath(target)) return { removed: false, decision: { allowed: false, reason: PLAIN["in-use"] } };
   return { removed: true, decision };

@@ -1,7 +1,7 @@
 import { liveClaude } from "./claude-live.js";
 import { codexServers } from "./codex-servers.js";
 import { dispatchStatus } from "./dispatch.js";
-import { snapshot, paneChatState } from "./herdr.js";
+import { snapshot, paneAccountField, paneChatState } from "./herdr.js";
 import { processTable } from "./process-tree.js";
 import { object, objects, type Json } from "./protocol.js";
 import type { WorkspacesReader } from "./server-routes.js";
@@ -33,11 +33,14 @@ export async function fleetOverview(read: WorkspacesReader, names: string[], ins
       const entry = entries.find(e => agent === "codex" && e.server === server && e.pane === pane.pane_id
         && e.workspace === pane.workspace_id && e.tab === pane.tab_id);
       if (entry) seen.add(entry.pid);
+      const known = agent === "claude" ? paneAccountField(server, pane).account : undefined;
+      const account = native && native.tab.account.id !== known?.id ? native.tab.account : known;
+      const accountField = account ? { account } : {};
       if (tab?.agentPaneCount === 1 && tab.agent === agent && pane.agent === agent)
-        return { group, tab: { ...tab, dispatch: entry?.dispatchId } };
+        return { group, tab: { ...tab, ...accountField, dispatch: entry?.dispatchId } };
       const chat = await paneChatState(server, { ...pane, agent }, { tokenWhenIdentified: false }).catch((): Json => ({}));
       const target = chat.sessionId ? { server, workspace: pane.workspace_id, tab: pane.tab_id, pane: pane.pane_id, source: agent, session: chat.sessionId } : undefined;
-      return { group, tab: { agent, target, dispatch: entry?.dispatchId, title: pane.title, cwd: pane.foreground_cwd ?? pane.cwd, agentStatus: pane.agent_status } };
+      return { group, tab: { agent, target, ...accountField, dispatch: entry?.dispatchId, title: pane.title, cwd: pane.foreground_cwd ?? pane.cwd, agentStatus: pane.agent_status } };
     }));
     return objects(view.groups).map(group => ({ label: group.label, children: rows.flatMap(row => row?.group === group && row ? [row.tab] : []) }));
   }));

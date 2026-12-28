@@ -225,6 +225,12 @@ export const herdrTerminal: TerminalProvider = {
     await rpc(server, "pane.send_keys", { pane_id: pane, keys: ["Enter"] });
   },
   async prompt(server, pane, text, signal, submit) {
+    // Once the paste succeeded, even an explicit refusal of the key cannot
+    // mean that nothing was written. Never invite another paste on retry.
+    const finishPaste = async (key: string) => {
+      try { await rpc(server, "pane.send_keys", { pane_id: pane, keys: [key] }, signal); }
+      catch { throw new Error("Hand-off pasted but submission could not be confirmed."); }
+    };
     if (submit) {
       if (!await typableAgent(server, pane, true, submit === "Tab" ? "codex" : "claude")) {
         throw new BridgeError(409, "Waiting for the foreground agent.", { code: "agent_not_ready" });
@@ -235,9 +241,7 @@ export const herdrTerminal: TerminalProvider = {
       const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
       await pause(submit === "Enter" ? 350 : 150);
       if (submit === "Enter") await pasteShown(() => herdrTerminal.readScreen(server, pane, { scope: "pane", source: "visible", lines: 40, format: "ansi", timeoutMs: 1_000 }), text, pause);
-      try { await rpc(server, "pane.send_keys", { pane_id: pane, keys: [submit] }, signal); }
-      catch { throw new Error("Hand-off pasted but submission could not be confirmed."); }
-      return;
+      return finishPaste(submit);
     }
     try {
       if (signal) await rpc(server, "agent.prompt", { target: pane, text }, signal);
@@ -249,7 +253,7 @@ export const herdrTerminal: TerminalProvider = {
       // UserPromptSubmit settles it, as for a prompt Herdr typed.
       await rpc(server, "pane.send_text", { pane_id: pane, text: `\x1b[200~${text}\x1b[201~` }, signal);
       await new Promise(resolve => setTimeout(resolve, 150));
-      await rpc(server, "pane.send_keys", { pane_id: pane, keys: ["Enter"] }, signal);
+      await finishPaste("Enter");
     }
   },
   async create(server, { workspace, label, cwd, env }) {

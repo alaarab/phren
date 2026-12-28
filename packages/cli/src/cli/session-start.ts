@@ -46,6 +46,7 @@ import { firstLine } from "../sync/outcome.js";
 import { runBestEffortGit, countUnsyncedCommits, pullAtSessionStart } from "./session-git.js";
 import { scheduleBackgroundMaintenance, scheduleBackgroundSync } from "./session-background.js";
 import { mayBeUnmanagedWorker, readClaudeHookPayload } from "./claude-hook-payload.js";
+import { resolveMcpProfile } from "../mcp/context.js";
 import { clearRecallSeen } from "../recall/repeat.js";
 
 const SESSION_START_ONBOARDING_MARKER = "session-start-onboarding-v1";
@@ -301,24 +302,27 @@ export async function handleHookSessionStart() {
     debugLog(`sync-intent check failed: ${errorMessage(err)}`);
   }
 
-  // Untracked project detection: suggest `phren add` if CWD looks like a project but isn't tracked
-  try {
-    const notice = getUntrackedProjectNotice(phrenPath, cwd);
-    if (notice) {
-      process.stdout.write(notice);
-      debugLog(`untracked project detected at ${cwd}`);
-    }
-    const onboarding = getSessionStartOnboardingNotice(phrenPath, cwd, activeProject);
-    if (onboarding) {
-      process.stdout.write(onboarding);
-      try {
-        fs.writeFileSync(sessionMarker(phrenPath, SESSION_START_ONBOARDING_MARKER), `${startedAt}\n`);
-      } catch (err: unknown) {
-        debugLog(`session-start onboarding marker write failed: ${errorMessage(err)}`);
+  // Keep lifecycle bookkeeping and actionable sync failures even on small.
+  const presentation = resolveMcpProfile(phrenPath, process.env, payload?.hook_event_name === "SessionStart" ? ctx.hookTool : undefined);
+  if (presentation === "core" || presentation === "full") {
+    try {
+      const notice = getUntrackedProjectNotice(phrenPath, cwd);
+      if (notice) {
+        process.stdout.write(notice);
+        debugLog(`untracked project detected at ${cwd}`);
       }
+      const onboarding = getSessionStartOnboardingNotice(phrenPath, cwd, activeProject);
+      if (onboarding) {
+        process.stdout.write(onboarding);
+        try {
+          fs.writeFileSync(sessionMarker(phrenPath, SESSION_START_ONBOARDING_MARKER), `${startedAt}\n`);
+        } catch (err: unknown) {
+          debugLog(`session-start onboarding marker write failed: ${errorMessage(err)}`);
+        }
+      }
+    } catch (err: unknown) {
+      debugLog(`session-start onboarding detection failed: ${errorMessage(err)}`);
     }
-  } catch (err: unknown) {
-    debugLog(`session-start onboarding detection failed: ${errorMessage(err)}`);
   }
 
   // ── Bridge: create a real session record so session_history tracks hook sessions ──

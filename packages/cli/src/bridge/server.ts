@@ -88,7 +88,7 @@ import { copyClaudeConversation, SessionMover, transcriptTail } from "./session-
 import { harnessInventoryWithin, launchCheckOff } from "./harnesses.js";
 import { paneAccount, paneAccountKey } from "./pane-accounts.js";
 import { readTurn } from "./turn-records.js";
-import { codexPromptReady, codexQueueReady, codexScreen, paneRecord, recordTitle, takesHandOff, takesPrompt } from "./session-activity.js";
+import { codexPromptReady, codexScreen, paneRecord, recordTitle, takesHandOff, takesPrompt } from "./session-activity.js";
 import { freshHousekeepingSession } from "./housekeeping/session.js";
 import { readLaunchBrief } from "./launch-brief.js";
 import { conductorPane, readRoleState } from "./conductor-role.js";
@@ -248,9 +248,9 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
         ?? paneProject(typeof pane.cwd === "string" ? pane.cwd : undefined);
     },
     ready: async (target, pane, immediate, midTurn) => {
-      if (!immediate && target.source === "codex" && pane.agent_status === "working" && !codexServers.forTarget(target)) {
-        return !promptGuards(agentHooks, target).held() && codexQueueReady(await codexScreen(target.server, pane));
-      }
+      // The prompt route checks the exact turn or visible composer immediately before sending.
+      // Let it report why steering is unavailable instead of silently waiting for idle.
+      if (midTurn && target.source === "codex" && pane.agent_status === "working") return true;
       if (!await (midTurn ? takesHandOff : takesPrompt)(target.server, pane, target.session, promptGuards(agentHooks, target))) return false;
       if (!immediate || target.source !== "codex" || codexServers.forTarget(target)) return true;
       // A stale idle snapshot may precede Codex dropping the mid-turn Tab hint.

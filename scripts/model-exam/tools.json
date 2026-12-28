@@ -1,0 +1,461 @@
+{
+  "source": "alaarab/phren@92d4569324f287bcb7a4ed793c1b21cd66d26033",
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "code_search",
+        "description": "Rank declarations by name, signature or documentation.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "query": {"type": "string"},
+            "kind": {
+              "type": "string",
+              "enum": ["function", "method", "class", "struct", "enum", "interface", "type", "variable"]
+            },
+            "limit": {"type": "integer", "minimum": 1, "maximum": 100}
+          },
+          "required": ["project", "query"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "code_definition",
+        "description": "Locate a declaration and return its source excerpt and linked findings.",
+        "parameters": {
+          "type": "object",
+          "properties": {"project": {"type": "string"}, "name": {"type": "string"}},
+          "required": ["project", "name"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "code_references",
+        "description": "Locate resolved uses of a declaration, grouped by file.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "name": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500}
+          },
+          "required": ["project", "name"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "code_outline",
+        "description": "List declarations and signatures in source order for a project-relative path.",
+        "parameters": {
+          "type": "object",
+          "properties": {"project": {"type": "string"}, "path": {"type": "string"}},
+          "required": ["project", "path"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "code_usage",
+        "description": "Rank the most and least used functions and types. The top parameter sets the size of each list.",
+        "parameters": {
+          "type": "object",
+          "properties": {"project": {"type": "string"}, "top": {"type": "integer", "minimum": 1, "maximum": 100}},
+          "required": ["project"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "search_fragments",
+        "description": "Match part of a knowledge graph fragment name and count documents that reference each match.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "query": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+          },
+          "required": ["project", "query"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_related_docs",
+        "description": "Find documents linked to a named fragment. For a wikilink, pass the note name as entity.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "entity": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+          },
+          "required": ["project", "entity"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "read_graph",
+        "description": "Page through graph fragments ranked by reference count, with their connected documents. The offset skips that many fragments.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 2000},
+            "offset": {"type": "integer", "minimum": 0}
+          },
+          "required": ["project"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_topic_summaries",
+        "description": "List archived topics and their summaries. Specify a topic slug for its newest bullets.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "topic": {"type": "string"},
+            "bullets": {"type": "integer", "minimum": 5, "maximum": 200}
+          },
+          "required": ["project"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "set_topic_summary",
+        "description": "Save a supplied paragraph of four to six sentences as the topic archive's ## Now block.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "topic": {"type": "string"},
+            "text": {"type": "string", "minLength": 40}
+          },
+          "required": ["project", "topic", "text"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "list_issues",
+        "description": "Filter forge issues by state, assignee, label or text in the title or body. Defaults to open issues.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "state": {"type": "string", "enum": ["open", "closed", "all"]},
+            "assignee": {"type": "string"},
+            "label": {"type": "string"},
+            "search": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200}
+          },
+          "required": ["project"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "get_issue",
+        "description": "Read one forge issue with its body, state, labels, claim and checklist.",
+        "parameters": {
+          "type": "object",
+          "properties": {"project": {"type": "string"}, "number": {"type": "integer", "minimum": 1}},
+          "required": ["project", "number"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "create_issue",
+        "description": "Open a new forge issue. Checklist strings become unchecked steps.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "title": {"type": "string", "minLength": 1},
+            "body": {"type": "string"},
+            "checklist": {"type": "array", "items": {"type": "string"}},
+            "labels": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["project", "title"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "update_issue",
+        "description": "Edit an existing issue. Supply the entire checklist when replacing it. Label changes are incremental.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "number": {"type": "integer", "minimum": 1},
+            "title": {"type": "string"},
+            "body": {"type": "string"},
+            "checklist": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}, "done": {"type": "boolean"}},
+                "required": ["text"],
+                "additionalProperties": false
+              }
+            },
+            "add_labels": {"type": "array", "items": {"type": "string"}},
+            "remove_labels": {"type": "array", "items": {"type": "string"}},
+            "state": {"type": "string", "enum": ["open", "closed"]}
+          },
+          "required": ["project", "number"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "claim_issue",
+        "description": "Take responsibility for an issue or pass release=true to give up the claim.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "number": {"type": "integer", "minimum": 1},
+            "release": {"type": "boolean"}
+          },
+          "required": ["project", "number"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "comment_issue",
+        "description": "Post a Markdown comment to an issue without changing its state.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "number": {"type": "integer", "minimum": 1},
+            "body": {"type": "string", "minLength": 1}
+          },
+          "required": ["project", "number", "body"],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "close_issue",
+        "description": "Close an issue, optionally leaving a comment first.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "project": {"type": "string"},
+            "number": {"type": "integer", "minimum": 1},
+            "comment": {"type": "string"}
+          },
+          "required": ["project", "number"],
+          "additionalProperties": false
+        }
+      }
+    }
+  ],
+  "tasks": [
+    {
+      "id": "tool-01",
+      "task": "Show me the declarations in packages/cli/src/tools/issues.ts in phren, in the order they appear in the file.",
+      "expected": {
+        "name": "code_outline",
+        "arguments": {"project": "phren", "path": "packages/cli/src/tools/issues.ts"}
+      }
+    },
+    {
+      "id": "tool-02",
+      "task": "Find up to seven closed issues in koob with the label `bug`.",
+      "expected": {
+        "name": "list_issues",
+        "arguments": {"project": "koob", "state": "closed", "label": "bug", "limit": 7}
+      }
+    },
+    {
+      "id": "tool-03",
+      "task": "Search phren's code index for `Issue`. Restrict the results to interfaces and return at most four matches.",
+      "expected": {
+        "name": "code_search",
+        "arguments": {"project": "phren", "query": "Issue", "kind": "interface", "limit": 4}
+      }
+    },
+    {
+      "id": "tool-04",
+      "task": "Which amper documents link to [[parser]]? Show at most six.",
+      "expected": {"name": "get_related_docs", "arguments": {"project": "amper", "entity": "parser", "limit": 6}}
+    },
+    {
+      "id": "tool-05",
+      "task": "Give up my claim on phren issue #910041 and leave the issue open.",
+      "expected": {"name": "claim_issue", "arguments": {"project": "phren", "number": 910041, "release": true}}
+    },
+    {
+      "id": "tool-06",
+      "task": "Where is `getProjectDirs` defined in phren? Include the source excerpt and linked findings.",
+      "expected": {"name": "code_definition", "arguments": {"project": "phren", "name": "getProjectDirs"}}
+    },
+    {
+      "id": "tool-07",
+      "task": "Replace the checklist on phren issue #910042 with exactly two steps in this order. Mark `Index fixtures` complete and explicitly mark `Check ranking` incomplete.",
+      "expected": {
+        "name": "update_issue",
+        "arguments": {
+          "project": "phren",
+          "number": 910042,
+          "checklist": [{"text": "Index fixtures", "done": true}, {"text": "Check ranking", "done": false}]
+        }
+      }
+    },
+    {
+      "id": "tool-08",
+      "task": "Find up to eight fragment names in the koob knowledge graph containing `pars`. I want a document count for each match.",
+      "expected": {"name": "search_fragments", "arguments": {"project": "koob", "query": "pars", "limit": 8}}
+    },
+    {
+      "id": "tool-09",
+      "task": "Fetch the newest twelve bullets from the `indexing` topic archive in phren.",
+      "expected": {
+        "name": "get_topic_summaries",
+        "arguments": {"project": "phren", "topic": "indexing", "bullets": 12}
+      }
+    },
+    {
+      "id": "tool-10",
+      "task": "Leave the following two-line comment on koob issue #910043 exactly as written, keeping the issue open.\nThe parser now accepts \"\".\nPlease check the formatter.",
+      "expected": {
+        "name": "comment_issue",
+        "arguments": {
+          "project": "koob",
+          "number": 910043,
+          "body": "The parser now accepts \"\".\nPlease check the formatter."
+        }
+      }
+    },
+    {
+      "id": "tool-11",
+      "task": "Read the third page of the amper knowledge graph with 25 fragments per page, starting from page one. Include connected documents.",
+      "expected": {"name": "read_graph", "arguments": {"project": "amper", "limit": 25, "offset": 50}}
+    },
+    {
+      "id": "tool-12",
+      "task": "Show where phren calls `getProjectDirs`, grouped by file. Limit the results to eleven reference lines.",
+      "expected": {
+        "name": "code_references",
+        "arguments": {"project": "phren", "name": "getProjectDirs", "limit": 11}
+      }
+    },
+    {
+      "id": "tool-13",
+      "task": "Open a koob issue titled `Keep trailing comments` with the single label `formatter` and an unchecked checklist containing `Add example` followed by `Preserve spacing`. Leave out the body.",
+      "expected": {
+        "name": "create_issue",
+        "arguments": {
+          "project": "koob",
+          "title": "Keep trailing comments",
+          "labels": ["formatter"],
+          "checklist": ["Add example", "Preserve spacing"]
+        }
+      }
+    },
+    {
+      "id": "tool-14",
+      "task": "I need the nine most used and the nine least used functions and types in phren.",
+      "expected": {"name": "code_usage", "arguments": {"project": "phren", "top": 9}}
+    },
+    {
+      "id": "tool-15",
+      "task": "Show the body, labels and current checklist of amper issue #910044.",
+      "expected": {"name": "get_issue", "arguments": {"project": "amper", "number": 910044}}
+    },
+    {
+      "id": "tool-16",
+      "task": "Close amper issue #910045 with the exact comment `Covered by the round-trip test.`",
+      "expected": {
+        "name": "close_issue",
+        "arguments": {"project": "amper", "number": 910045, "comment": "Covered by the round-trip test."}
+      }
+    },
+    {
+      "id": "tool-17",
+      "task": "List all topic archives in koob with their current summaries. Leave the bullets out.",
+      "expected": {"name": "get_topic_summaries", "arguments": {"project": "koob"}}
+    },
+    {
+      "id": "tool-18",
+      "task": "Reopen koob issue #910046, remove the label `blocked`, and add `ready`. Keep the other labels unchanged.",
+      "expected": {
+        "name": "update_issue",
+        "arguments": {
+          "project": "koob",
+          "number": 910046,
+          "state": "open",
+          "remove_labels": ["blocked"],
+          "add_labels": ["ready"]
+        }
+      }
+    },
+    {
+      "id": "tool-19",
+      "task": "Save this paragraph verbatim as the current summary for the `indexing` topic in phren.\nThe index tracks declarations. It records references. Searches rank exact names first. Outlines preserve source order.",
+      "expected": {
+        "name": "set_topic_summary",
+        "arguments": {
+          "project": "phren",
+          "topic": "indexing",
+          "text": "The index tracks declarations. It records references. Searches rank exact names first. Outlines preserve source order."
+        }
+      }
+    },
+    {
+      "id": "tool-20",
+      "task": "Search both open and closed phren issues for the literal phrase `code index` in their title or body. Return at most fifteen.",
+      "expected": {
+        "name": "list_issues",
+        "arguments": {"project": "phren", "state": "all", "search": "code index", "limit": 15}
+      }
+    }
+  ]
+}

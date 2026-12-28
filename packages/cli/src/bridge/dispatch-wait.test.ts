@@ -14,6 +14,18 @@ function run(request: (route: string, data?: Json) => Promise<Json>): Promise<{ 
 }
 
 describe("dispatch wait", () => {
+  it("ends a closed dispatch without following the next worker in its pane", async () => {
+    let probes = 0;
+    const { code, lines } = await run(async route => {
+      if (route === `/v1/dispatch?id=${id}`) return { dispatches: [{ id, target, closedAt: at, worker: { state: "working" } }] };
+      if (route.startsWith("/v1/dispatch/returns?")) return { returns: [] };
+      probes++;
+      return { workers: [{ state: "gone" }] };
+    });
+    expect({ code, probes }).toEqual({ code: 1, probes: 0 });
+    expect(lines.at(-1)).toMatchObject({ state: "gone", final: true });
+  });
+
   it("prints running, needs_you and the final done line with prs, and acknowledges only this dispatch", async () => {
     const acked: Json[] = [];
     let reads = 0;
@@ -220,4 +232,22 @@ describe("dispatch wait", () => {
     expect(code).toBe(0);
     expect(lines.map(line => line.state)).toEqual(["running", "done"]);
   });
+});
+
+it("finds a later page of unread returns and acknowledges only the requested result", async () => {
+  const pages: string[] = [], acknowledgements: Json[] = [];
+  const { code, lines } = await run(async (route, data) => {
+    if (route.includes("?id=")) return { dispatches: [{ id, target }] };
+    if (route.includes("peek")) {
+      pages.push(route);
+      if (route.endsWith("&offset=1")) return { returns: [{ id, at, state: "done", reply: "Ready" }] };
+      return { returns: [{ id: other, at, state: "done" }], next: 1 };
+    }
+    if (route.endsWith("/ack")) { acknowledgements.push(data!); return {}; }
+    return { workers: [{ state: "gone" }] };
+  });
+  expect(code).toBe(0);
+  expect(lines.at(-1)).toMatchObject({ state: "done", final_reply: "Ready" });
+  expect(pages).toHaveLength(2);
+  expect(acknowledgements).toEqual([{ dispatch: id, at }]);
 });

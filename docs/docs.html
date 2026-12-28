@@ -1689,7 +1689,7 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
         </div>
 
         <div class="ref-card">
-          <div class="ref-card-name">phren config mcp-profile [core|full]</div>
+          <div class="ref-card-name">phren config mcp-profile [lean|small|core|full|default] [--harness NAME] [--size SIZE]</div>
           <div class="ref-card-desc">Choose the MCP tool surface. See <a href="#mcp-profiles">Tool Profiles</a>.</div>
         </div>
 
@@ -1741,16 +1741,18 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
       <!-- ============================================================ -->
       <section class="docs-section" id="mcp-tools">
         <h1>MCP Tools</h1>
-        <p class="docs-subtitle">The enabled modules and tool profile determine which tools an agent sees. Every tool returns <code>{ ok, message, data?, error? }</code>.</p>
+        <p class="docs-subtitle">The enabled modules and tool profile determine which tools an agent sees. Compact replies may omit a repeated message when the answer is already in <code>data</code>.</p>
 
         <h2 id="mcp-profiles">Tool Profiles <a href="#mcp-profiles" class="anchor-link">#</a></h2>
-        <p>The server exposes one of two profiles. Switch with <code>phren config mcp-profile core</code> or <code>phren config mcp-profile full</code>, or set <code>PHREN_MCP_PROFILE</code>.</p>
+        <p>Choose a profile with <code>phren config mcp-profile lean</code> or set <code>PHREN_MCP_PROFILE</code>. Reconnect after changing it. In lean and small, use <code>phren_admin</code> with <code>action=list_actions</code> to discover tools and <code>action=describe</code> with a tool name to get its inputs.</p>
         <div class="table-scroll"><table class="docs-table">
           <thead>
             <tr><th>Profile</th><th>What the agent sees</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>core</code></td><td>The default. The memory tools below include composites that reach other enabled tools by <code>action</code>.</td></tr>
+            <tr><td><code>lean</code></td><td>Default for Claude Code, Codex and OpenCode. Search, read memory, save a finding and call <code>phren_admin</code>.</td></tr>
+            <tr><td><code>small</code></td><td>Search and <code>phren_admin</code>. Memory retrieval starts with an explicit search.</td></tr>
+            <tr><td><code>core</code></td><td>Default for other clients. The memory tools below include composites that reach other enabled tools by <code>action</code>.</td></tr>
             <tr><td><code>full</code></td><td>Every tool from your enabled modules, including composites.</td></tr>
           </tbody>
         </table></div>
@@ -2304,7 +2306,7 @@ pnpm test</code></pre>
           <tbody>
             <tr><td><code>packages/cli/src/index.ts</code></td><td>Entry point: invocation routing and the MCP server</td></tr>
             <tr><td><code>packages/cli/src/cli-registry.ts</code></td><td>Command catalog behind help and dispatch</td></tr>
-            <tr><td><code>packages/cli/src/mcp/profile.ts</code></td><td>The core and full tool profiles and the composite tools</td></tr>
+            <tr><td><code>packages/cli/src/mcp/profile.ts</code></td><td>MCP tool profiles and composite tools</td></tr>
             <tr><td><code>packages/cli/src/tools/</code></td><td>MCP tool modules, one file per domain</td></tr>
             <tr><td><code>packages/cli/src/shared/index.ts</code></td><td>FTS5 indexer</td></tr>
             <tr><td><code>packages/cli/src/utils.ts</code></td><td>FTS5 sanitization, synonym expansion, keyword extraction</td></tr>

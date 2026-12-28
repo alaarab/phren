@@ -2,7 +2,7 @@
 
 How project memory flows through the system, from user prompt to repo-backed state and back into bounded retrieval.
 
-Current public surface: 70 MCP tools across 16 modules, exposed through two profiles: `core` (10 tools, the default) and `full`; see `api-reference.md`.
+The [MCP profile](api-reference.md) controls the visible tools. Claude Code, Codex and OpenCode start with four tools. The server resolves other actions through `phren_admin` and checks each call against the enabled tool's schema.
 
 ## System Overview
 

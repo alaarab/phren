@@ -20,7 +20,7 @@ the user's agents, stops an agent they launched.
 | Surface | Previous behavior | Runtime boundary |
 | --- | --- | --- |
 | `packages/cli/src/index.ts` | Imports all 15 `tools/*` registrars and calls `gate.finish()` | Resolve modules before importing optional registrars |
-| `packages/cli/src/mcp/profile.ts` | `core` exposes twelve tools; the catalog keeps all tools, composites dispatch into it | Filter catalog membership by module first, then apply the MCP presentation profile |
+| `packages/cli/src/mcp/profile.ts` | The catalog holds enabled tools. The profile chooses which names to expose directly | Filter catalog membership by module first, then apply the MCP presentation profile |
 | `packages/cli/src/cli-registry.ts` | One unconditional catalog drives dispatch and help | Filter commands, aliases and nested subcommands together |
 | `packages/cli/src/init/config.ts`, `hooks.ts` | Install memory lifecycle callbacks and wrappers | Reconcile only enabled contributions, respecting management presets |
 | `packages/cli/src/bridge/install.ts` | Installs phone callbacks, usage status line and the OpenCode transcript plugin | Split Hook lifecycle callbacks from Git change capture; reconcile by owner |
@@ -122,7 +122,7 @@ Hook. extracted into optional callbacks without installing a duplicate agent pro
 
 ## The memory-only guarantee
 
-For the default MCP `core` presentation, memory alone exposes exactly:
+In the MCP `core` profile, memory alone exposes exactly:
 
 ```text
 search_knowledge  get_memory_detail  get_project_summary  add_finding
@@ -195,7 +195,7 @@ profiles:
 
 Resolution is built-in defaults, then store overrides, then the selected store
 profile's overrides. A store profile (`work`, `personal`) is not the MCP
-presentation profile (`core`, `full`). A profile may enable a module disabled
+presentation profile (`lean`, `small`, `core`, `full`). A profile may enable a module disabled
 at store scope; store settings are defaults, not an access-control ceiling.
 Existing store/project authorization continues to apply independently.
 

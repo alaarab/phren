@@ -345,6 +345,17 @@ export class CodexServers {
     return started;
   }
 
+  /** A hand-off addresses just this turn. A refusal must never start another one
+   * or consume settings held for the next turn. Reconnecting can change both ids. */
+  async steerActive(entry: CodexServerEntry, threadId: string, expectedTurnId: string, text: string): Promise<{ turnId: string }> {
+    const client = await this.client(entry);
+    const current = this.live.get(entry.id)?.entry;
+    if (current?.threadId !== threadId || current.activeTurn !== expectedTurnId) {
+      throw new CodexServerUnavailable("The Codex conversation or active turn changed before the hand-off.");
+    }
+    return client.turnSteer({ threadId, expectedTurnId, input: [{ type: "text", text, text_elements: [] }] });
+  }
+
   /** A phone message, sent as the pane's TUI sends Enter: steered into the
    * running turn, else a new turn. Either way Codex holds it as input until
    * the model's next step takes it (after the tool call that is running, which

@@ -106,6 +106,17 @@ describe("the returns route's peek", () => {
     return { status: res.statusCode, body: JSON.parse(payload) as Json };
   }
 
+  it("pages a large peek within the Hook byte limit without consuming any return", async () => {
+    const rows = Array.from({ length: 100 }, (_, i) => row({ id: String(i), reply: "界".repeat(4000) }));
+    const take = vi.fn(async () => rows);
+    const first = await post("/v1/dispatch/returns?peek=1", { take });
+    expect(Buffer.byteLength(JSON.stringify(first.body))).toBeLessThanOrEqual(1_048_576);
+    expect(first.body.next).toEqual(expect.any(Number));
+    const second = await post(`/v1/dispatch/returns?peek=1&offset=${first.body.next}`, { take });
+    expect([...(first.body.returns as Json[]), ...(second.body.returns as Json[])]).toEqual(rows);
+    expect(take.mock.calls).toEqual([[false], [false]]);
+  });
+
   it("lists the unread returns without marking them read; without it, takes them", async () => {
     const take = vi.fn(async (consume = true) => [row({ consumed: consume })]);
     expect((await post("/v1/dispatch/returns?peek=1", { take })).body).toEqual({ returns: [row({ consumed: false })] });

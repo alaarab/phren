@@ -80,7 +80,9 @@ export function promptKey(text: string): string {
     .replace(/\[Image #\d+\]/g, " ").replace(/\s+/g, " ").trim();
 }
 const PICTURE_PATH_LINE = /^\s*\/.*\.(?:png|jpe?g|gif|webp)\s*$/i;
-export const promptHash = (text: string) => createHash("sha256").update(promptKey(text)).digest("hex");
+// A picture-only send has no words. Keep the exact input in its hash so two
+// different files cannot claim each other's receipt or match a blank callback.
+export const promptHash = (text: string) => createHash("sha256").update(promptKey(text) || text).digest("hex");
 /** A submitted prompt is searched for held messages joined into it over at most this many of its lines. */
 const JOINED_MAX_LINES = 64;
 /** Of the open messages in a pane, at most this many are matched against a joined prompt's lines. */
@@ -311,7 +313,7 @@ export class PromptDeliveries {
    * failed id replaces its record. Aborting (the terminal refused before
    * writing) drops it. */
   expect(target: Target, text: string, waitMs: number, signal?: AbortSignal, id?: string, terminal?: string, sessionBound = false, startingScope?: string): Promise<DeliveryOutcome> {
-    if ((!startingScope && !promptKey(text)) || signal?.aborted) return Promise.resolve("pending");
+    if ((!startingScope && !promptKey(text) && !(id && text.split("\n").some(line => PICTURE_PATH_LINE.test(line)))) || signal?.aborted) return Promise.resolve("pending");
     this.prune();
     if (id) this.records = this.records.filter(record => record.id !== id);
     const record: Record = { ...(id ? { id } : {}), hash: promptHash(text), server: target.server, pane: target.pane, source: target.source,
@@ -360,7 +362,8 @@ export class PromptDeliveries {
   }
   /** Whether `record` still holds its pane: open, and either young or in a pane whose hooks will settle it. */
   private inFlight(record: Record): boolean {
-    return PromptDeliveries.open(record) && (this.now() - record.at < IN_FLIGHT_MS || this.hookPanes.has(this.paneKey(record)) || this.waitingPanes.has(this.paneKey(record)));
+    const age = this.now() - record.at;
+    return PromptDeliveries.open(record) && age <= DELIVERY_RETENTION_MS && (age < IN_FLIGHT_MS || this.hookPanes.has(this.paneKey(record)) || this.waitingPanes.has(this.paneKey(record)));
   }
   /** Whether any message typed into `target`'s pane is still waiting to be taken or refused.
    * A pre-typing guard can exclude only its own freshly registered reservation by id. */
@@ -867,7 +870,7 @@ export class PromptDeliveries {
    * messages the oldest take the entries. `pass` carries the entries still unclaimed within one observe. */
   private async taken(record: Record, pass: Map<string, TranscriptEntry[]>, working = false): Promise<boolean> {
     if (!record.session) return false;
-    if (record.source !== "claude") return this.takenCodex(record);
+    if (record.source !== "claude") return this.takenCodex(record, working);
     if (!this.claimable(record)) return false;
     await this.cursors.get(record);
     await this.refreshClaudeQueue(record);
@@ -979,7 +982,7 @@ export class PromptDeliveries {
    * other message with these words claimed. An earlier message its hook settled whose row was not yet
    * claimed holds the first such row of its own first, but only when everything written after it is still
    * in the scanned tail: otherwise its row may be gone, and the row that is left is this message's. */
-  private async takenCodex(record: Record): Promise<boolean> {
+  private async takenCodex(record: Record, working: boolean): Promise<boolean> {
     const { rows, start } = await this.codexRows(record);
     const used = this.codexClaimed(record);
     let claimed = false;
@@ -991,7 +994,10 @@ export class PromptDeliveries {
       this.claim(other, row); delete other.awaitingRow; used.add(row.offset); claimed = true;
     }
     if (claimed) this.save();
-    const entry = rows.find(row => !used.has(row.offset) && PromptDeliveries.rowIsOwn(record, row));
+    // While a turn is running, require both the pre-send position and a fresh timestamp.
+    const entry = rows.find(row => !used.has(row.offset) && (working
+      ? record.cursor !== undefined && row.offset >= record.cursor && row.at !== undefined && row.at >= record.at
+      : PromptDeliveries.rowIsOwn(record, row)));
     // The record may have settled (its hook came) while the transcript was read.
     if (!entry || !this.claimable(record)) return false;
     this.claim(record, entry);
@@ -1080,9 +1086,9 @@ export class PromptDeliveries {
       }
       if (!["idle", "done"].includes(String(pane.agent_status))) {
         record.idleSince = undefined;
-        // A message the agent took into its running turn (Claude's mid-turn steer) never reaches
-        // its UserPromptSubmit hook; its transcript is the only place that says so.
-        if (record.source === "claude" && (record.checkedAt === undefined || now - record.checkedAt >= LANDED_CHECK_MS)) {
+        // A running turn can take a steer without a submission hook. Check the transcript
+        // while it is still within reach, so the next message can use the pane.
+        if ((record.source === "claude" || record.source === "codex") && (record.checkedAt === undefined || now - record.checkedAt >= LANDED_CHECK_MS)) {
           record.checkedAt = now;
           if (await this.taken(record, pass, true)) { this.settle(record); changed = true; }
         }

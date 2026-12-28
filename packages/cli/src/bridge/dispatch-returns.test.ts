@@ -102,6 +102,42 @@ describe("the receiving Hook's worker states", () => {
     expect(blocked.workers[0]).toEqual({ state: "blocked", session: workerTarget.session });
   });
 
+  it("checks a cached conversation mismatch against the live pane", async () => {
+    const cached = herdrSnapshot();
+    findPane(cached, workerTarget)!.agent_session = { kind: "id", agent: "claude", value: workingTarget.session };
+    const freshSnapshot = vi.fn(async () => herdrSnapshot());
+    const { workers } = await workerStates({ targets: [workerTarget] }, { ...readers(() => cached), freshSnapshot });
+    expect(workers[0].state).toBe("done");
+    expect(freshSnapshot).toHaveBeenCalledTimes(1);
+    expect((await workerStates({ targets: [workerTarget] }, {
+      ...readers(() => cached), freshSnapshot: async () => cached,
+    })).workers[0].state).toBe("gone");
+  });
+
+  it("keeps the visible Codex worker active over a previous final reply", async () => {
+    const owned = vi.spyOn(codexServers, "forTarget").mockReturnValue({
+      threadId: workerTarget.session, activeTurn: "next", dispatchId: remoteID,
+    } as never);
+    try {
+      const target = { ...workerTarget, source: "codex", dispatch: remoteID };
+      const snapshot = herdrSnapshot();
+      findPane(snapshot, workerTarget)!.agent = "codex";
+      const { workers } = await workerStates({ targets: [target] }, readers(() => snapshot, { completed: true, lastAssistant: "Earlier" }));
+      expect(workers[0].state).toBe("working");
+    } finally { owned.mockRestore(); }
+  });
+
+  it("keeps a detached active turn working despite an earlier final reply", async () => {
+    const owned = vi.spyOn(codexServers, "forTarget").mockReturnValue({
+      threadId: workerTarget.session, activeTurn: "next", dispatchId: remoteID,
+    } as never);
+    try {
+      const target = { ...workerTarget, source: "codex", dispatch: remoteID };
+      const { workers } = await workerStates({ targets: [target] }, readers(() => ({ panes: [] }), { completed: true, lastAssistant: "Earlier" }));
+      expect(workers[0].state).toBe("working");
+    } finally { owned.mockRestore(); }
+  });
+
   it("refreshes a cached snapshot once before calling a new Codex pane gone", async () => {
     const freshSnapshot = vi.fn(async () => herdrSnapshot());
     const answer = await workerStates({ targets: [workerTarget, workingTarget] }, {

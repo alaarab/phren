@@ -239,9 +239,8 @@ async function main() {
   const ALWAYS_LOAD_TOOLS = ["add_note", "session_start", "session_end", "get_findings"];
 
   // Every module registers its tools as before; the gate decides what the
-  // client sees. `core` (the default) exposes ten tools and folds the rest
-  // behind phren_admin; `full` is the whole surface. See mcp/profile.ts.
-  const mcpProfile = resolveMcpProfile(phrenPath);
+  // client sees. Register before connect so the SDK advertises tool support.
+  let mcpProfile = resolveMcpProfile(phrenPath);
   type Registration = () => { remove(): void };
   const makeGate = (registrations: Registration[]) => createToolGate({
     profile: mcpProfile,
@@ -337,8 +336,8 @@ async function main() {
   ]);
   let active: Registration[] = [];
   let handles: ReturnType<Registration>[] = [];
-  const installTools = async () => {
-    const toolModules = await loadTools();
+  let toolModules = await loadTools();
+  const installTools = () => {
     const staged: Registration[] = [];
     const gate = makeGate(staged);
     server.registerTool = gate.registerTool as unknown as typeof server.registerTool;
@@ -362,16 +361,26 @@ async function main() {
     finally { server.sendToolListChanged = notify; }
     return gate;
   };
-  const gate = await installTools();
+  let gate = installTools();
+  // The SDK learns the client name during initialize. Swap synchronously
+  // before the first tools/list, then keep this profile across hot reloads.
+  server.server.oninitialized = () => {
+    const profile = resolveMcpProfile(phrenPath, process.env, server.server.getClientVersion()?.name);
+    if (profile !== mcpProfile) {
+      mcpProfile = profile;
+      gate = installTools();
+    }
+    console.error(`phren-mcp running (${phrenPath}) · profile ${mcpProfile} · ${gate.exposed.size} tools`);
+  };
   const { watchToolUpdates } = await import("./mcp/tool-refresh.js");
   const stopWatching = watchToolUpdates(import.meta.url, async () => {
-    await installTools();
+    toolModules = await loadTools();
+    gate = installTools();
     server.sendToolListChanged();
   });
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error(`phren-mcp running (${phrenPath}) · profile ${mcpProfile} · ${gate.exposed.size} tools`);
 
   const { startPullPolling } = await import("./sync/pull.js");
   const { refreshLinkedContext } = await import("./link/refresh.js");

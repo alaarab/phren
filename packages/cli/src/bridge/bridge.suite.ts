@@ -518,6 +518,7 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
     foregroundPID = foregroundJob.pid!;
     return foregroundJob;
   }
+  let extraPaneLines = "";
   let paneLines = "", drawConfirmation = false;
   // The pane's foreground command line, when a test types into the pane directly.
   let foregroundCommand: string | undefined;
@@ -599,7 +600,7 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
     paneCwd = undefined; commands = []; current = session; agentStatus = "working"; reportIdentity = true; foregroundPID = process.pid; terminalID = "term-one"; log = ""; holdSnapshot = false; releaseSnapshot = undefined;
     replaceBeforeMutation = false; deliveries = [];
     extraWorkspaces = []; extraTabs = []; extraPanes = []; agentNames = new Map(); failAgentStart = false; busyAgentStarts = 0; promptNotReady = 0; helperPIDs = []; remoteHook = undefined;
-    mainClosed = false; foregroundCommand = undefined; paneLines = ""; drawConfirmation = false; paneAgent = "codex"; fakeClaude = undefined;
+    mainClosed = false; foregroundCommand = undefined; extraPaneLines = ""; paneLines = ""; drawConfirmation = false; paneAgent = "codex"; fakeClaude = undefined;
     confirmationHasKeys = true;
     menuHighlight = undefined; confirmedMenuRow = undefined; ignoredMenuMoves = 0; menuPane = permissionsMenu;
     loseMenuHighlight = false; replaceMenuAfterMove = false;
@@ -724,7 +725,7 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
         const readPane = (paneId: string) => {
           const pane = panes().find(p => p.pane_id === paneId || agentNames.get(String(p.pane_id)) === paneId)!;
           return { type: "pane_read", read: { pane_id: pane.pane_id, workspace_id: pane.workspace_id, tab_id: pane.tab_id,
-            source: req.params.source, format: req.params.format ?? "text", text: pane.pane_id === "w1:p1" ? paneLines : "", revision: 0, truncated: false } };
+            source: req.params.source, format: req.params.format ?? "text", text: pane.pane_id === "w1:p1" ? paneLines : extraPaneLines, revision: 0, truncated: false } };
         };
         const answer = () => socket.end(JSON.stringify({ id: req.id, result: created
           ?? (req.method === "session.snapshot" ? { type: "session_snapshot", snapshot: fakeSnapshot() }
@@ -3047,7 +3048,8 @@ schedules:
       ]);
     });
 
-    it("reports PRs, queues the integrator, closes after a read and suppresses gone in a real Hook", async () => {
+    it.each(["blank", "draft"])("reports PRs, queues the integrator, closes after a read and suppresses gone in a real Hook (%s)", async screen => {
+      if (screen === "draft") extraPaneLines = "Working (esc to interrupt)\n› unfinished\nTab to queue message";
       disposableForeground();
       const workerId = "70000000-0000-4000-8000-000000000002";
       const hookEvent = (event: string, extra: object = {}) => new Promise<void>((resolve, reject) => {
@@ -3082,6 +3084,12 @@ schedules:
       expect((await api("/v1/dispatch/workers", { targets: [target] })).data.workers[0]).toHaveProperty("state", "closed");
       expect((await api("/v1/dispatch/returns", {})).data.returns).toEqual([]);
       expect(commands.filter(c => c.method === "agent.prompt" && c.params.target === integration.pane)).toHaveLength(0);
+      if (screen === "draft") {
+        extraPaneLines = "Working (esc to interrupt)\n›\nTab to queue message";
+        const reports = () => commands.filter(c => c.method === "agent.prompt" && c.params.target === integration.pane);
+        await waitFor(() => reports().length > 0, 8_000);
+        expect(reports()).toMatchObject([{ params: { text: expect.stringContaining(prs[0].url) } }]);
+      }
       expect((await api("/v1/conductor/integrator", { integrator: null })).status).toBe(200);
     });
 
@@ -3820,6 +3828,18 @@ printf '%s\\n' '{"loggedIn":true,"subscriptionType":"max"}'
       const page = await new TranscriptReader(record, "codex").read();
       expect(page.entries).toHaveLength(1); expect(page.entries[0].line).toBe(1);
       expect(JSON.stringify(page.entries)).toContain("Still readable");
+    });
+
+    it("steers a queued hand-off once when the Codex composer appears during the same turn", async () => {
+      const message = { target, deliveryId: "route-steer-001", text: "Check the parser now", mode: "queue" };
+      const sends = () => commands.filter(c => c.method === "agent.prompt" || c.method.startsWith("pane.send_") || c.method === "agent.send_keys");
+      expect((await api("/v1/hand-off", message)).data).toMatchObject({ ok: true, state: "queued" });
+      expect(sends()).toHaveLength(0);
+      paneLines = "Working (esc to interrupt)\n›\nTab to queue message";
+      await waitFor(() => sends().length > 0, 8_000);
+      expect(agentStatus).toBe("working");
+      expect((await api("/v1/hand-off", message)).data).toMatchObject({ replayed: true, submitted: false });
+      expect(sends()).toMatchObject([{ method: "agent.prompt", params: { target: target.pane, text: message.text } }]);
     });
   });
 });

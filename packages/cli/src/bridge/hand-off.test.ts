@@ -307,3 +307,41 @@ it.each([true, false])("uses the local registry name for sessions and Claude acc
     sessions: [{ computer: "Mini" }], claudeAccounts: [{ computer: "Mini" }],
   });
 });
+
+it("resolves a split conversation once and refuses a duplicate on another pane", async () => {
+  const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "claude",
+    session: "aaaaaaaa-1111-4111-8111-111111111111" };
+  const inspect = (duplicate: boolean) => vi.mocked(hookRequest)
+    .mockResolvedValueOnce({ groups: [{ id: "w1", children: [{ id: "t1", agentPaneCount: 2 },
+      ...(duplicate ? [{ target: { ...target, pane: "p3", tab: "t2" } }] : [])] }] })
+    .mockResolvedValueOnce({ groupId: "w1", childId: "t1", panes: [
+      { id: "p1", sessionId: target.session, agent: "claude", account: { id: "work" } },
+      { id: "p2", sessionId: "bbbbbbbb-1111-4111-8111-111111111111", agent: "claude" },
+    ] });
+  inspect(false).mockResolvedValueOnce({ ok: true, delivered: true });
+  expect(await handOff({ session: target.session, account: "work", text: "Go" })).toMatchObject({ delivered: true, target });
+  inspect(true);
+  await expect(handOff({ session: target.session, text: "Go" })).rejects.toMatchObject({ status: 409 });
+  expect(vi.mocked(hookRequest).mock.calls.filter(([route]) => route === "/v1/hand-off")).toHaveLength(1);
+});
+
+it("refuses ambiguous conversation ids before sending", async () => {
+  const target = { server: "default", workspace: "w1", tab: "t1", pane: "p1", source: "codex",
+    session: "aaaaaaaa-1111-4111-8111-111111111111" };
+  vi.mocked(hookRequest).mockResolvedValueOnce({ groups: [{ children: [{ target }, { target: { ...target, pane: "p2", tab: "t2" } }] }] });
+  await expect(handOff({ session: target.session, text: "Go" })).rejects.toMatchObject({ status: 409 });
+  expect(hookRequest).toHaveBeenCalledTimes(1);
+});
+
+it("matches quota by login across aliases and withholds it after a login change", async () => {
+  vi.mocked(hookRequest).mockResolvedValueOnce({ computer: { name: "local" } })
+    .mockResolvedValueOnce({ groups: [{ children: [
+      { agent: "claude", account: { id: "work", key: "claude:old" } },
+      { agent: "claude", account: { id: "alias", key: "claude:new" } },
+    ] }] }).mockResolvedValueOnce({ accounts: [
+      { source: "claude", account: { id: "work", key: "claude:new" }, windows: [{ id: "five_hour", name: "5-hour", usedPercent: 30 }] },
+    ] });
+  const live = await listLiveSessions({ store: null });
+  expect(live.sessions.map(row => row.quota?.fiveHour?.leftPercent)).toEqual([undefined, 70]);
+  expect(JSON.stringify(live)).not.toContain("claude:new");
+});

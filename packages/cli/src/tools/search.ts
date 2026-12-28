@@ -4,6 +4,7 @@ import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { projectMemoryCounts } from "../content/summarize.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { type McpContext, mcpResponse, resolveStoreForProject } from "./types.js";
+import { compactTool } from "../mcp/answers.js";
 import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
@@ -678,13 +679,17 @@ async function handleGetProjectSummary(ctx: McpContext, { name }: { name: string
   const summary = summaryDoc ? clipText(summaryDoc.content, SUMMARY_MAX_CHARS) : null;
   const summaryTruncated = summaryDoc ? summary !== summaryDoc.content : false;
 
-  const parts: string[] = [`# ${name}`];
+  // Only truths and continuation instructions are absent from data.
+  const compact = compactTool.getStore() === "get_project_summary";
+  const parts: string[] = compact ? [] : [`# ${name}`];
   if (summaryDoc) {
-    parts.push(`\n## Summary\n${summary}${summaryTruncated ? `\n\n[Summary cut at ${SUMMARY_MAX_CHARS} characters; full text: ${detailHint(summaryDoc)}]` : ""}`);
-  } else {
+    const hint = summaryTruncated ? `[Summary cut at ${SUMMARY_MAX_CHARS} characters; full text: ${detailHint(summaryDoc)}]` : "";
+    if (!compact) parts.push(`\n## Summary\n${summary}${hint ? `\n\n${hint}` : ""}`);
+    else if (hint) parts.push(hint);
+  } else if (!compact) {
     parts.push("\n*No summary.md found for this project.*");
   }
-  if (claudeDoc) {
+  if (!compact && claudeDoc) {
     parts.push(`\n## AGENTS.md path\n\`${claudeDoc.path}\``);
   }
   // Show truths if they exist
@@ -697,12 +702,14 @@ async function handleGetProjectSummary(ctx: McpContext, { name }: { name: string
       parts.push(`\n## Truths (${truthLines.length})\n${shown.join("\n")}${more}`);
     }
   }
-  const fileList = indexedFiles.map((f) => `- ${f.filename} (${f.type})`).join("\n");
-  parts.push(`\n## Indexed files\n${fileList}`);
+  if (!compact) {
+    const fileList = indexedFiles.map((f) => `- ${f.filename} (${f.type})`).join("\n");
+    parts.push(`\n## Indexed files\n${fileList}`);
+  }
 
   return mcpResponse({
     ok: true,
-    message: parts.join("\n"),
+    message: parts.join("\n") || undefined,
     data: {
       name,
       summary,

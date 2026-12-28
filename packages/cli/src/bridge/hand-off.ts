@@ -55,20 +55,36 @@ function labelOf(group: Json, tab: Json): string | undefined {
 /** The account id an overview row runs under; a row without one is the default account. */
 const accountOf = (tab: Json): string => typeof object(tab.account).id === "string" ? String(object(tab.account).id) : "default";
 
-async function findInOverview(request: Request, match: (target: Target) => boolean, server?: string): Promise<{ target: Target; label?: string; account: string } | undefined> {
+async function findInOverview(request: Request, match: (target: Target) => boolean, server?: string, includeSplits = false): Promise<{ target: Target; label?: string; account: string } | undefined> {
   const route = server ? `/v1/workspaces?server=${encodeURIComponent(server)}` : "/v1/workspaces";
   const overview = await request(route);
+  let found: { target: Target; label?: string; account: string } | undefined;
+  const consider = (candidate: unknown, group: Json, pane: Json) => {
+    const parsed = targetSchema.safeParse(candidate);
+    if (!parsed.success || !match(parsed.data)) return;
+    if (found) throw new BridgeError(409, "Several live panes match. Specify the complete target.");
+    found = { target: parsed.data, label: labelOf(group, pane), account: accountOf(pane) };
+  };
   for (const group of objects(overview.groups)) for (const tab of objects(group.children)) {
-    const parsed = targetSchema.safeParse(tab.target);
-    if (parsed.success && match(parsed.data)) return { target: parsed.data, label: labelOf(group, tab), account: accountOf(tab) };
+    if (!includeSplits || !(Number(tab.agentPaneCount) > 1)) {
+      consider(tab.target, group, tab);
+      continue;
+    }
+    const name = server ?? "default";
+    const query = new URLSearchParams({ server: name, groupId: String(group.id), childId: String(tab.id) });
+    const split = await request(`/v1/workspaces/panes?${query}`);
+    if (split.groupId !== group.id || split.childId !== tab.id) throw new BridgeError(409, "The split tab changed. Refresh and try again.");
+    for (const pane of objects(split.panes)) {
+      consider({ server: name, workspace: group.id, tab: tab.id, pane: pane.id, source: pane.agent, session: pane.sessionId }, group, pane);
+    }
   }
-  return undefined;
+  return found;
 }
 
 async function targetFromOverview(request: Request, wanted: string | Target, server?: string, account?: string): Promise<{ target: Target; label?: string }> {
   let found = await findInOverview(request, target => typeof wanted === "string" ? target.session === wanted
     : target.server === wanted.server && target.workspace === wanted.workspace && target.tab === wanted.tab
-      && target.pane === wanted.pane && target.source === wanted.source && target.session === wanted.session, server);
+      && target.pane === wanted.pane && target.source === wanted.source && target.session === wanted.session, server, typeof wanted === "string");
   // A split tab has no single target in the overview. Its pane list has each conversation and account.
   if (!found && typeof wanted !== "string") {
     const query = new URLSearchParams({ server: wanted.server, groupId: wanted.workspace, childId: wanted.tab });
@@ -175,7 +191,7 @@ const MOVE_WAIT_MS = 5 * 60_000;
 
 /** The live session in a pane, by the pane id the terminal shows. */
 async function paneTarget(request: Request, pane: string, server?: string): Promise<Target> {
-  const found = await findInOverview(request, target => target.pane === pane, server);
+  const found = await findInOverview(request, target => target.pane === pane, server, true);
   if (!found) throw new BridgeError(404, "No live session in that pane appears in the workspace overview.");
   return found.target;
 }
@@ -265,7 +281,17 @@ export function claudeMoveAccounts(answer: Json): Array<{ id: string; email?: st
   }));
 }
 
-function sessionsFrom(overview: Json, computer: string, local: boolean, now = Date.now()): LiveSession[] {
+function sessionsFrom(overview: Json, computer: string, local: boolean, usage: Json | undefined, accounts: ClaudeAccountRoom[], now = Date.now()): LiveSession[] {
+  const rooms = usage ? claudeAccountRooms(usage, computer, now) : [];
+  accounts.push(...rooms);
+  // Usage can merge several homes for one login. A cached overview can also
+  // name the previous login in a home. Keep login keys out of the public rows.
+  const logins = new Map(objects(usage?.accounts).filter(row => row.source === "claude")
+    .map(row => [object(row.account).id ?? "default", object(row.account).key]));
+  const roomFor = (account: Json) => rooms.find(room => {
+    const key = logins.get(room.account);
+    return key && account.key ? key === account.key : room.account === (account.id ?? "default");
+  });
   const sessions: LiveSession[] = [];
   for (const group of objects(overview.groups)) for (const tab of objects(group.children)) {
     if (typeof tab.agent !== "string" || !tab.agent) continue;
@@ -281,8 +307,10 @@ function sessionsFrom(overview: Json, computer: string, local: boolean, now = Da
       const parsed = liveWorker.safeParse(row);
       return parsed.success ? [{ ...parsed.data, computer }] : [];
     });
+    const room = tab.agent === "claude" ? roomFor(object(tab.account)) : undefined;
+    const quota = room?.fiveHour || room?.week ? { ...(room.fiveHour ? { fiveHour: room.fiveHour } : {}), ...(room.week ? { week: room.week } : {}) } : undefined;
     // A conductor sits in the store, not a project.
-    sessions.push({ computer, local, ...(workers.length ? { workers } : {}), project: tab.role === "conductor" ? undefined : text(tab.project) ?? text(paneProject(cwd)), label: text(label) ?? (tab.headless ? text(tab.label) : undefined),
+    sessions.push({ computer, local, ...(quota ? { quota } : {}), ...(workers.length ? { workers } : {}), project: tab.role === "conductor" ? undefined : text(tab.project) ?? text(paneProject(cwd)), label: text(label) ?? (tab.headless ? text(tab.label) : undefined),
       ...(tab.headless ? { headless: true, session: text(tab.session) } : {}), ...(text(tab.dispatch) ? { dispatch: text(tab.dispatch) } : {}),
       title: text(tab.title), agent: tab.agent, status: text(tab.agentStatus), role: text(tab.role),
       branch: text(tab.branch), model: text(tab.model), ...(typeof object(tab.account).id === "string" ? { account: String(object(tab.account).id) } : {}), ...(target.success ? { target: target.data } : {}),
@@ -337,8 +365,8 @@ export async function listLiveSessions(options: { store?: string | null } = {}):
   const { peers, peerError, ask, localName } = await peersThroughHook(["/v1/workspaces?fleet=1", "/v1/health", CLAUDE_USAGE_ROUTE]);
   const host = object(health.computer).name;
   const here = localName ?? (typeof host === "string" ? host : "this computer");
-  const sessions = sessionsFrom(overview, here, true);
-  const claudeAccounts: ClaudeAccountRoom[] = localUsage ? claudeAccountRooms(localUsage, here) : [];
+  const claudeAccounts: ClaudeAccountRoom[] = [];
+  const sessions = sessionsFrom(overview, here, true, localUsage, claudeAccounts);
   const unreachable: LiveSessions["unreachable"] = [];
   // Names each peer answers to (its hostname, Bonjour name), so a computer
   // registered under another of its names is not reported as unlinked.
@@ -347,8 +375,7 @@ export async function listLiveSessions(options: { store?: string | null } = {}):
     try {
       const [overview, health, usage] = await Promise.all([ask(peer, "/v1/workspaces?fleet=1"), ask(peer, "/v1/health").catch(() => ({})),
         ask(peer, CLAUDE_USAGE_ROUTE).catch(() => undefined)]);
-      sessions.push(...sessionsFrom(overview, peer.name, false));
-      if (usage) claudeAccounts.push(...claudeAccountRooms(usage, peer.name));
+      sessions.push(...sessionsFrom(overview, peer.name, false, usage, claudeAccounts));
       const computer = object(object(health).computer);
       peerNames.set(peer.name, [computer.name, ...(Array.isArray(computer.aliases) ? computer.aliases : [])].filter((name): name is string => typeof name === "string"));
     } catch (error) {
@@ -358,12 +385,6 @@ export async function listLiveSessions(options: { store?: string | null } = {}):
   }));
   const store = options.store !== undefined ? options.store : findPhrenPath();
   const notLinked = notLinkedFrom(store, here, peers.map(peer => ({ name: peer.name, address: peer.address, names: peerNames.get(peer.name) })));
-  // Each Claude session carries its account's room, so the conductor and phone see how long it can keep working.
-  for (const session of sessions) {
-    if (session.agent !== "claude") continue;
-    const room = claudeAccounts.find(item => item.computer === session.computer && item.account === (session.account ?? "default"));
-    if (room?.fiveHour || room?.week) session.quota = { ...(room.fiveHour ? { fiveHour: room.fiveHour } : {}), ...(room.week ? { week: room.week } : {}) };
-  }
   claudeAccounts.sort((a, b) => a.computer.localeCompare(b.computer) || a.account.localeCompare(b.account));
   return { sessions, working: workingCount(sessions), unreachable, notLinked, enrolled: peers.length, ...(claudeAccounts.length ? { claudeAccounts } : {}), ...(peerError ? { peerError } : {}) };
 }

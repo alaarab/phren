@@ -152,7 +152,7 @@ export interface WorkerReaders {
   screen?: typeof codexScreen;
   snapshot: (server: string) => Promise<Json>;
   freshSnapshot?: (server: string) => Promise<Json>;
-  identity: (server: string, pane: Json) => Promise<string | undefined>;
+  identity: (server: string, pane: Json, fresh?: boolean) => Promise<string | undefined>;
   finalTurn: (source: Provider, session: string) => Promise<FinalTurn | undefined>;
   /** The turn record the pane's agent reported through its hooks (or OpenCode's plugin). */
   turn?: (server: string, pane: Json, source: Provider) => Promise<TurnRecord | undefined>;
@@ -202,7 +202,7 @@ const defaultReaders: WorkerReaders = {
   screen: codexScreen,
   snapshot: server => sharedSnapshot(server, SNAPSHOT_AGE_MS),
   freshSnapshot: snapshot,
-  identity: (server, pane) => paneIdentity(server, pane),
+  identity: paneIdentity,
   finalTurn: (source, session) => source === "codex" || source === "claude" || source === "opencode" || source === "copilot" ? readFinalTurn(source, session) : Promise.resolve(undefined),
   turn: paneTurn,
   children: (source, session) => childAgentTree(source, session).then(runningChildAgents).then(children => children.length),
@@ -287,6 +287,9 @@ async function fromTurn(record: TurnRecord, session: string, status: string, sou
   const wokenEnd = wake !== undefined && !!final?.completedAt && final.completedAt > wake;
   const woken = wake !== undefined && (wokenEnd || final?.interrupted === true || now - wake < BACKGROUND_WAIT_MS);
   if (phase.phase === "working" || woken) {
+    // The terminal can still look idle before the transcript records the new prompt.
+    if (phase.phase === "working" && record.prompt && final?.completedAt !== undefined
+        && final.completedAt < Date.parse(record.prompt.at)) return { state: "working", ...base };
     if (final?.interrupted) return { state: "done", ...base, completed: true, interrupted: true };
     if (!final?.completed) return { state: "working", ...base };
     // Until the woken turn ends, the transcript's last end is the old turn's.
@@ -407,15 +410,18 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       s = await snapshots.get(target.server)!;
     } catch { return { state: "unavailable" }; }
     let pane = findPane(s, target);
-    // Never turn a cached pre-launch snapshot into a terminal gone return.
-    if (readers.freshSnapshot && (!pane || await intentionallyClosed(target))) {
+    let current = pane ? await readers.identity(target.server, pane).catch(() => undefined) : undefined;
+    // A cached pre-launch view can show the previous conversation in this pane.
+    if (readers.freshSnapshot && (!pane || (expected && current && current !== expected) || await intentionallyClosed(target))) {
       try {
         if (!freshSnapshots.has(target.server)) freshSnapshots.set(target.server, readers.freshSnapshot(target.server));
         s = await freshSnapshots.get(target.server)!;
         pane = findPane(s, target);
+        current = pane ? await readers.identity(target.server, pane, true) : undefined;
       } catch { return { state: "unavailable" }; }
     }
     if (!pane && expected && owned?.dispatchId && owned.dispatchId === target.dispatch) {
+      if (owned.activeTurn) return { state: "working", session: expected };
       const final = await readers.finalTurn("codex", expected).catch(() => undefined);
       if (final?.interrupted) return { state: "done", session: expected, completed: true, interrupted: true };
       if (final?.completed) return { state: "done", session: expected, completed: true,
@@ -423,7 +429,6 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       return { state: "working", session: expected };
     }
     if (!pane) return { state: await intentionallyClosed(target) ? "closed" : "gone" };
-    const current = await readers.identity(target.server, pane).catch(() => undefined);
     // Another conversation in the same pane means the worker is gone.
     if (expected && current && current !== expected) return { state: await intentionallyClosed(target) ? "closed" : "gone" };
     let status = String(pane.agent_status);
@@ -443,6 +448,11 @@ export async function workerStates(input: unknown, readers: WorkerReaders = defa
       if (named && named.session !== session) return { state: "unknown" };
     }
     const unsure = expected && !current && !own ? { unidentified: true as const } : {};
+    if (owned?.activeTurn && expected && (!target.dispatch || !owned.dispatchId || target.dispatch === owned.dispatchId)
+      && !["blocked", "waiting"].includes(status)) {
+      return { state: "working", session: expected, ...await stallFields({ ...target, session: expected },
+        { ...pane, agent_status: "working" }, liveReader(own, target.source, expected, readers), readers) };
+    }
     const phase = own && turnPhase(own);
     let recovered: FinalTurn | undefined;
     if (target.source === "codex" && session && phase?.phase !== "ended" && !["blocked", "waiting"].includes(status)

@@ -205,7 +205,7 @@ const CONFIG_SUBCOMMANDS: Subcommand[] = [
   { name: "machines", usage: "phren config machines", summary: "Registered machines" },
   { name: "profiles", usage: "phren config profiles", summary: "Profiles and projects" },
   { name: "telemetry", usage: "phren config telemetry [on|off|reset]", summary: "Opt-in usage telemetry" },
-  { name: "mcp-profile", usage: "phren config mcp-profile [core|full]", summary: "MCP tool surface: core or full for enabled modules" },
+  { name: "mcp-profile", usage: "phren config mcp-profile [lean|small|core|full|default] [--harness claude|codex|opencode] [--size small|standard|large]", summary: "Choose visible tools and automatic context by harness and model size" },
   { name: "clanker", usage: "phren config clanker [on|off]", summary: "Compact id/title/keyword rows from the hook and search/list tools; full text by id" },
   { name: "pull-interval", usage: "phren config pull-interval [seconds|off]", summary: "Periodic MCP remote checks (default: off; 0 disables)" },
 ];

@@ -3,7 +3,7 @@ import { lstat, open, readFile, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, type Target, targetSchema, computerName } from "./protocol.js";
-import { deliveryIdSchema } from "./prompt-once.js";
+import { automaticHandOff, deliveryIdSchema } from "./prompt-once.js";
 import { agentNotReady } from "./terminal.js";
 import { unverifiedReason, type DeliveryStatus } from "./prompt-deliveries.js";
 import { ciDigest, ciFailureSchema, type CiFailure } from "./ci-failure-contract.js";
@@ -356,7 +356,16 @@ export class HandOffQueue {
     }
     // Herdr reads a pane idle for a few seconds after a prompt was submitted, while the agent runs its
     // hooks; typing the next message then left both in the input line (2026-10-17, five 5 s apart).
-    if (this.options.inFlight?.(row.target)) return;
+    if (this.options.inFlight?.(row.target)) {
+      // Never combine two pastes. A new steer should report this obstruction
+      // to its sender while the turn is still running. Preserve queued notices.
+      if (initial && midTurn(row) && row.target.source === "codex" && pane.agent_status === "working" && !automaticHandOff(row.deliveryId)) {
+        row.state = "failed";
+        row.error = "An earlier send to this Codex pane is still unconfirmed. Check the conversation before sending more.";
+        await this.save(row);
+      }
+      return;
+    }
     let typed = false;
     try {
       const persistAttempt = async () => {
@@ -369,7 +378,7 @@ export class HandOffQueue {
       row.state = (!receipt || receipt.state === "delivered") && result.delivered === true && result.deliveryUncertain !== true && result.unsubmitted !== true ? "delivered" : "uncertain";
     } catch (error) {
       if (agentNotReady(error) || (error instanceof BridgeError && error.details?.code === "hand-off-busy")) row.state = "queued"; // Herdr guarantees no input was written.
-      else if (row.ciFailure && error instanceof BridgeError && error.details?.promptNotSent === true) {
+      else if (error instanceof BridgeError && error.details?.promptNotSent === true && (row.ciFailure || [404, 409, 422].includes(error.status))) {
         row.state = [404, 409, 422].includes(error.status) ? "failed" : "queued";
       } else if (!typed) {
         if (!(error instanceof BridgeError) || ![404, 409, 422].includes(error.status)) return;

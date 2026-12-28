@@ -1,29 +1,18 @@
-import { toolOwner, disabledHint } from "../modules/registry.js";
-import type { ModuleManifest } from "../modules/manifest.js";
 /**
- * MCP tool profiles.
- *
- * The server used to hand every client 59 tools, about 11k tokens of schema
- * before a word was said, and 59 similar verbs to choose the wrong one from.
- * The `core` profile (the default) exposes the handful an agent reaches for
- * during normal work plus one `phren_admin` tool that reaches everything
- * else by name. `full` is the old surface for anyone who scripted against
- * it, and it also gains the composites.
- *
- * Nothing here knows how a tool works. Modules register tools exactly as
- * before; the server's registerTool wrapper records each one in a catalog and
- * only exposes the core ones, and the composites built here dispatch into
- * that catalog, validating against the target tool's own schema first.
+ * Every profile keeps the same guarded catalog. Lean and small advertise
+ * only common inputs, in a fixed order. The original schemas still validate
+ * calls and supply on-demand help. Core and full keep the older wire format.
  */
-
+import { toolOwner, disabledHint, LEAN_TOOLS, SMALL_TOOLS } from "../modules/registry.js";
+import { compactTool } from "./answers.js";
+import type { ModuleManifest } from "../modules/manifest.js";
 import { z } from "zod";
-import { readInstallPreferences } from "../init/preferences.js";
+import type { McpProfile } from "./context.js";
 import { closestName } from "../text-distance.js";
 
-export type McpProfile = "core" | "full";
-export const MCP_PROFILES: readonly McpProfile[] = ["core", "full"];
+export { type McpProfile, MCP_PROFILES, resolveMcpProfile } from "./context.js";
 
-/** What an agent gets in the core profile. Order is the order clients list them. */
+/** What an agent gets in the core profile. */
 export const CORE_TOOLS: readonly string[] = [
   "search_knowledge",
   "get_memory_detail",
@@ -35,19 +24,6 @@ export const CORE_TOOLS: readonly string[] = [
   "session",
   "phren_admin",
 ];
-
-/** Env wins, then the install preference, then core. */
-export function resolveMcpProfile(phrenPath: string, env: NodeJS.ProcessEnv = process.env): McpProfile {
-  const fromEnv = env.PHREN_MCP_PROFILE?.trim().toLowerCase();
-  if (fromEnv === "core" || fromEnv === "full") return fromEnv;
-  try {
-    const prefs = readInstallPreferences(phrenPath) as { mcpProfile?: string };
-    if (prefs.mcpProfile === "core" || prefs.mcpProfile === "full") return prefs.mcpProfile;
-  } catch {
-    // No preferences yet: the default applies.
-  }
-  return "core";
-}
 
 export interface ToolConfig {
   title?: string;
@@ -130,6 +106,26 @@ export function decorateAddFinding(entry: CatalogEntry, catalog: Catalog): Catal
   return { name: entry.name, config, handler };
 }
 
+// Keep optional filters and citations callable directly via passthrough.
+// dispatch() below applies the real schema, including preprocessors, once.
+const conciseMemory: Record<string, ToolConfig> = {
+  search_knowledge: {
+    description: "Search project memory for decisions, fixes and conventions.",
+    inputSchema: z.object({ query: z.string(), project: z.string().optional(), limit: z.number().optional() }).passthrough(),
+  },
+  get_memory_detail: {
+    description: "Read a fid: or mem: ID. Continue with next_offset.",
+    inputSchema: z.object({ id: z.string(), offset: z.number().optional() }).passthrough(),
+  },
+  add_finding: {
+    description: "Save project knowledge or a daily note.",
+    inputSchema: z.object({
+      project: z.string(), finding: z.union([z.string(), z.array(z.string())]),
+      kind: z.enum(["finding", "note"]).optional(),
+    }).passthrough(),
+  },
+};
+
 export interface ToolGate {
   /** Drop-in for McpServer.registerTool: records every tool, exposes only what the profile allows. */
   registerTool: (name: string, config: ToolConfig, handler: ToolHandler) => void;
@@ -155,6 +151,7 @@ export function createToolGate(opts: {
   /** Extra tools to mark always-loaded for Claude Code, on top of the core set. */
   alwaysLoad?: Iterable<string>;
 }): ToolGate {
+  const compact = opts.profile === "lean" ? LEAN_TOOLS : opts.profile === "small" ? SMALL_TOOLS : undefined;
   const allowed = opts.modules && new Set(opts.modules.flatMap(module => module.tools.map(tool => tool.name)));
   const core = opts.modules ? CORE_TOOLS.filter(name => opts.modules!.some(module => module.tools.some(tool => tool.name === name && tool.profiles.includes("core")))) : CORE_TOOLS;
   const alwaysLoad = new Set<string>([...core, ...(opts.alwaysLoad ?? [])]);
@@ -163,7 +160,7 @@ export function createToolGate(opts: {
   const exposed = new Set<string>();
   const expose = (name: string, config: ToolConfig, handler: ToolHandler) => {
     let finalConfig = config;
-    if (alwaysLoad.has(name)) {
+    if (!compact && alwaysLoad.has(name)) {
       const meta = (config._meta as Record<string, unknown> | undefined) ?? {};
       finalConfig = { ...config, _meta: { ...meta, "anthropic/alwaysLoad": true } };
     }
@@ -174,18 +171,26 @@ export function createToolGate(opts: {
     if (allowed && !allowed.has(name)) return;
     if (catalog.has(name)) throw new Error(`Duplicate MCP tool registration: "${name}"`);
     const wrapped = opts.wrap ? opts.wrap(name, handler) : handler;
-    let entry: CatalogEntry = { name, config, handler: wrapped };
+    const run: ToolHandler = compact ? args => compactTool.run(name, wrapped, args) : wrapped;
+    let entry: CatalogEntry = { name, config, handler: run };
     if (name === "add_finding") entry = decorateAddFinding(entry, catalog);
     catalog.set(name, entry);
+    if (compact) return; // stage until the whole catalog is known
     // Tools an opt-in module lists for core (the browser) show beside the fixed core set, without being always-loaded.
     if (opts.profile === "core" && !core.includes(name) && !moduleCore.has(name)) return;
     expose(name, entry.config, entry.handler);
   };
   const finish = () => {
-    for (const tool of buildCompositeTools(catalog)) {
+    for (const tool of buildCompositeTools(catalog, !!compact)) {
       if (catalog.has(tool.name) || (allowed && !allowed.has(tool.name))) continue;
       catalog.set(tool.name, { name: tool.name, config: tool.config, handler: tool.handler });
-      expose(tool.name, tool.config, tool.handler);
+      if (!compact) expose(tool.name, tool.config, tool.handler);
+    }
+    for (const name of compact ?? []) {
+      const entry = catalog.get(name);
+      if (!entry) continue;
+      if (name === "phren_admin") expose(name, entry.config, entry.handler);
+      else expose(name, { ...entry.config, ...conciseMemory[name] }, args => dispatch(catalog, name, args));
     }
   };
   return { registerTool, finish, catalog, exposed, profile: opts.profile };
@@ -232,6 +237,19 @@ function hasInnerAction(entry: CatalogEntry): boolean {
 function adminParamDocs(entry: CatalogEntry): ParamDoc[] {
   const docs = paramDocs(entry);
   return hasInnerAction(entry) ? docs.map((p) => p.name === "action" ? { ...p, name: INNER_ACTION } : p) : docs;
+}
+
+function describeAction(catalog: Catalog, tool: unknown) {
+  const entry = typeof tool === "string" ? catalog.get(tool) : undefined;
+  if (!entry || tool === "phren_admin") return errorResponse("Pass tool from list_actions.", { errorCode: "INVALID_ARGUMENT" });
+  const inputSchema = z.toJSONSchema(schemaOf(entry) ?? z.object({}), { target: "draft-7", io: "input", unrepresentable: "any" });
+  if (hasInnerAction(entry) && inputSchema.properties) {
+    const { action, ...rest } = inputSchema.properties;
+    inputSchema.properties = { ...rest, [INNER_ACTION]: action };
+    inputSchema.required = inputSchema.required?.map(key => key === "action" ? INNER_ACTION : key);
+  }
+  const body = { ok: true, name: tool, description: entry.config.description, inputSchema };
+  return { content: [{ type: "text", text: JSON.stringify(body) }] };
 }
 
 function actionLine(action: string, entry: CatalogEntry, docs: ParamDoc[] = paramDocs(entry)): string {
@@ -319,7 +337,7 @@ export interface BuiltTool { name: string; config: ToolConfig; handler: ToolHand
  * The composite tools for a catalog. An action that has no registered target
  * (a module not loaded, say) is left out rather than advertised.
  */
-export function buildCompositeTools(catalog: Catalog): BuiltTool[] {
+export function buildCompositeTools(catalog: Catalog, compact = false): BuiltTool[] {
   const out: BuiltTool[] = [];
   for (const [name, composite] of Object.entries(COMPOSITES)) {
     const actions = Object.entries(composite.actions).filter(([, target]) => catalog.has(target));
@@ -347,15 +365,18 @@ export function buildCompositeTools(catalog: Catalog): BuiltTool[] {
   }
 
   const folded = foldedNames();
-  const adminTargets = [...catalog.keys()]
+  const adminTargets = compact ? [...catalog.keys(), ...out.map(tool => tool.name)].sort() : [...catalog.keys()]
     .filter((n) => !CORE_TOOLS.includes(n) && !folded.has(n) && !(n in COMPOSITES))
     .sort();
   if (adminTargets.length) {
-    const lines = adminTargets.map((n) => actionLine(n, catalog.get(n)!, adminParamDocs(catalog.get(n)!)));
+    const lines = compact ? [] : adminTargets.map((n) => actionLine(n, catalog.get(n)!, adminParamDocs(catalog.get(n)!)));
     const actionNames = ["list_actions", ...adminTargets] as [string, ...string[]];
     out.push({
       name: "phren_admin",
-      config: {
+      config: compact ? {
+        description: "Find tools with action=list_actions and optional query. Get inputs with action=describe and tool. Run action=<tool> with its fields (inner action as operation).",
+        inputSchema: z.object({ action: z.string(), query: z.string().optional(), tool: z.string().optional() }).passthrough(),
+      } : {
         title: "◆ phren · admin",
         description:
           "Everything else phren can do — skills, hooks, config, notes, review queue, export/import, doctor, the fragment graph — behind one tool. " +
@@ -365,6 +386,17 @@ export function buildCompositeTools(catalog: Catalog): BuiltTool[] {
       },
       handler: (args) => {
         const { action, ...rest } = args as { action: string } & Record<string, unknown>;
+        if (compact && action === "describe") return describeAction(catalog, rest.tool);
+        if (compact && action === "list_actions") {
+          const terms = typeof rest.query === "string" ? rest.query.toLowerCase().split(/[\s_]+/).filter(Boolean) : [];
+          const actions = adminTargets.filter(name => {
+            const entry = catalog.get(name);
+            if (!entry) return false;
+            const text = `${name} ${entry.config.description ?? ""}`.toLowerCase();
+            return terms.every(term => text.includes(term));
+          });
+          return { content: [{ type: "text", text: JSON.stringify({ ok: true, actions }) }] };
+        }
         if (action === "list_actions") {
           const actions = adminTargets.map((n) => {
             const entry = catalog.get(n)!;
@@ -373,7 +405,9 @@ export function buildCompositeTools(catalog: Catalog): BuiltTool[] {
           return { content: [{ type: "text" as const, text: JSON.stringify({ ok: true, actions }, null, 2) }] };
         }
         if (typeof action !== "string" || (!catalog.has(action) && !toolOwner(action))) {
-          return unknownAction("phren_admin", action, adminTargets, "Call phren_admin with action list_actions for every action and its parameters.");
+          const hint = compact ? "Use list_actions for names and describe for inputs."
+            : "Call phren_admin with action list_actions for every action and its parameters.";
+          return unknownAction("phren_admin", action, adminTargets, hint);
         }
         const entry = catalog.get(action);
         if (entry && hasInnerAction(entry) && INNER_ACTION in rest) {

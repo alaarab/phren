@@ -88,6 +88,15 @@ describe("local dispatch", () => {
       .toContain("PRs against gitboy.example/example/widgets say Closes #42.");
   });
 
+  it("accepts the same multibyte brief from a file and stdin", async () => {
+    const text = "界".repeat(32768);
+    const file = path.join(root, "multibyte");
+    await writeFile(file, text);
+    const args = ["local", "demo", "--prompt-file"];
+    expect((await dispatchInputFromArgs([...args, file])).prompt).toEqual(text);
+    expect((await dispatchInputFromArgs([...args, "-"], Readable.from([text]))).prompt).toEqual(text);
+  });
+
   it("reads the brief from stdin, never argv, and refuses both or an oversized brief", async () => {
     const secret = "SECRET-BRIEF-FROM-STDIN";
     const args = ["local", "demo", "--harness", "claude", "--prompt-file", "-", "--idempotency-key", "gitboy:host:1"];

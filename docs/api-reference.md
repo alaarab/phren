@@ -1,7 +1,43 @@
 # MCP API Reference
 
-Phren exposes 94 MCP tools across 20 modules, through two presentation profiles. Runtime availability is controlled by the eight built-in [Modules](modules.md). **`core`**, the default, exposes the nine memory tools (`list_issues` and `get_issue` are among them) along with core tools from enabled modules. **`full`** exposes only enabled modules' handlers and composites. `phren_admin` and other composites cannot call disabled tools. Switch presentation with `phren config mcp-profile core|full` or `PHREN_MCP_PROFILE`; use `phren modules enable|disable <name>` for enablement and restart the client afterwards.
+Phren exposes 94 MCP tools across 20 modules. Claude Code, Codex and OpenCode start with the **lean** profile when connected to Phren. Other clients keep **core** by default. [Modules](modules.md) determine which handlers are available. No profile or composite can invoke a disabled tool.
 
+| Profile | Tools listed at connection | Automatic memory on a prompt |
+|---|---|---|
+| `lean` | `search_knowledge`, `get_memory_detail`, `add_finding`, `phren_admin` | Relevant snippets, where memory hooks are installed |
+| `small` | `search_knowledge`, `phren_admin` | None. Ask for memory with search |
+| `core` | The nine below plus any enabled module's core tools | Previous output with diagnostics |
+| `full` | Every enabled tool and the composites | Same as core |
+
+Lean keeps the source and feedback handle of each match and writes timing diagnostics to the local recall trace. A miss contributes no Phren memory text. Small bypasses automatic retrieval. Both keep custom pre-prompt hooks, sync warnings and lifecycle bookkeeping. OpenCode has no default memory hooks. The [performance guide](performance.md) covers the offline replay.
+
+## Discovering tools in lean and small
+
+Start with `search_knowledge(query)`. For a tool that isn't listed, call `phren_admin`. Send each object below as a separate call to find a tool, read its schema, then use it.
+
+```json
+[
+  {"action":"list_actions","query":"summary"},
+  {"action":"describe","tool":"get_project_summary"},
+  {"action":"get_project_summary","name":"harbor"}
+]
+```
+
+Pass the target's arguments alongside `action`. If the target has its own `action`, send that as `operation`. With no query, `list_actions` lists names. The catalog stays in the server, so discovery leaves the tool definitions unchanged. Compact responses may omit a redundant `message` when `data` already carries the answer. Read `data.content` for a finding or skill. A title or parsed body already present verbatim in that text may be omitted.
+
+## Choosing a profile
+
+```bash
+phren config mcp-profile lean
+phren config mcp-profile small --harness codex
+phren config mcp-profile full --harness claude --size large
+phren config mcp-profile --harness claude --size large
+phren config mcp-profile default --harness codex
+```
+
+Phren uses the first matching setting in this order. An explicit `PHREN_MCP_PROFILE` wins, followed by a harness and size pair, size alone, harness alone, the global preference and finally the built-in default. Use `default` to remove just the selected override.
+
+Set `PHREN_MODEL_SIZE=small`, `standard` (default) or `large` for the process launching the harness. The MCP handshake identifies the client, but does not tell Phren the size of the model selected in its UI. For custom clients set `PHREN_HARNESS=claude`, `codex` or `opencode`. Pass the same settings to the MCP process and hooks. Reconnect MCP after changing a profile or switching model size. The tool list stays fixed during a connection.
 
 ## Core profile
 
@@ -257,7 +293,7 @@ on a working agent is tried again every 5 seconds, under the same `deliveryId`.
 
 CLI equivalent: `phren dispatch returns`. `phren dispatch returns --watch` prints them as they land, one line each, until Ctrl-C (`--json`: one JSON object per line), without marking them read, so an agent conductor on the same Hook still gets them; `--consume` takes them as it prints.
 
-The Hook route behind it, `POST /v1/dispatch/returns`, takes the unread returns (marks them read). With `?peek=1` it lists the same rows and leaves them unread; a peek is answered by this Hook itself, never forwarded to a conductor's successor, and refused from a peer. `POST /v1/dispatch/returns/ack { "dispatch": "<uuid>" }` marks only that dispatch's return read (used by `phren dispatch wait`), and is refused from a peer the same way.
+The Hook route behind it, `POST /v1/dispatch/returns`, takes the unread returns (marks them read). With `?peek=1` it leaves the rows unread. If the result spans multiple pages, pass the returned `next` number as `&offset=<next>` until the response omits it. Each page reads the current unread list and fits within 1 MiB. This Hook answers peeks locally and refuses them from peers. `POST /v1/dispatch/returns/ack { "dispatch": "<uuid>" }` marks only that dispatch's return read (used by `phren dispatch wait`), and is refused from a peer the same way.
 
 A `needs-you` row includes `questions` with titles and options when a worker
 asks for input or permission. A live request carries an `approval` object with `actionId`, `tool`, and, when known,

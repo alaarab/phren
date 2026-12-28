@@ -195,3 +195,20 @@ it.each(["edit", "cancel"])("keeps the original item in memory and on reload aft
   expect(send.mock.calls[0].slice(0, 3)).toEqual([target, original.text, original.id]);
   expect(new TurnQueue(file, deps).list(target)[0]).toMatchObject({ text: original.text, state: "unknown" });
 });
+
+it("releases later turns after an unconfirmed delivery ages out without a restart", async () => {
+  deliveries = new PromptDeliveries(path.join(root, "deliveries.json"), () => Date.now(), async () => []);
+  await enqueue(); await enqueue("message-0002", "Next");
+  await turn("Stop"); await queue.tick();
+  expect(list().map(item => item.state)).toEqual(["sending", "queued"]);
+  await turn("UserPromptSubmit"); await turn("Stop");
+  await queue.tick();
+  expect(send).toHaveBeenCalledTimes(1);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(Date.now() + 86_400_001);
+  try {
+    await queue.tick();
+    expect(list().map(item => item.state)).toEqual(["failed", "sending"]);
+    expect(send.mock.calls.map(call => call[2])).toEqual(["message-0001", "message-0002"]);
+  } finally { vi.useRealTimers(); }
+});

@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export interface ClaudeHookPayload { session_id?: string; transcript_path?: string; cwd?: string; source?: string }
+export interface ClaudeHookPayload { hook_event_name?: string; session_id?: string; transcript_path?: string; cwd?: string; source?: string }
 
 export function readClaudeHookPayload(): ClaudeHookPayload | undefined {
   if (process.stdin.isTTY) return;

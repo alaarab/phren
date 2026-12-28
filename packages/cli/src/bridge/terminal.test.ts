@@ -257,3 +257,13 @@ it.each([["codex", "Tab"], ["claude", "Enter"]] as const)("submits one bracketed
     ["s", "pane.send_keys", { pane_id: "p", keys: [key] }, undefined],
   ]);
 });
+
+it("keeps the paste uncertain when the foreground fallback loses Enter", async () => {
+  vi.mocked(rpc).mockImplementation(async (_server, method) => {
+    if (method === "agent.prompt") throw new BridgeError(409, "Herdr: agent p is not an active named agent", { herdrCode: "agent_not_ready" });
+    if (method === "pane.send_keys") throw new BridgeError(409, "gone", { herdrCode: "pane_not_found" });
+    return method === "pane.get" ? { pane: { pane_id: "p", agent: "phren" } } : {};
+  });
+  await expect(herdrTerminal.prompt("s", "p", "go")).rejects.toThrow(/pasted but submission could not be confirmed/);
+  expect(vi.mocked(rpc).mock.calls.filter(call => call[1] === "pane.send_text")).toHaveLength(1);
+});

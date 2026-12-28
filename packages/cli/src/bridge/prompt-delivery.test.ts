@@ -4,8 +4,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hookRequest } from "./client.js";
+import { AppServerRpcError } from "./codex-app-server.js";
 import { CodexServerUnavailable, codexServers } from "./codex-servers.js";
 import { handOff } from "./hand-off.js";
+import { HandOffQueue } from "./hand-off-queue.js";
 import { paneIdentity, snapshot, validateStartingTarget, validateTarget } from "./herdr.js";
 import { availablePaneEvidence } from "./session-evidence.js";
 import { resolveEffectiveStatus } from "./session-activity.js";
@@ -462,3 +464,109 @@ describe("startup hand-off", () => {
 });
 
 vi.mock("./terminal.js", async original => ({ ...await original<object>(), terminalPaneFromEnv: async () => undefined }));
+
+describe("hand-offs during an active Codex turn", () => {
+  const send = () => paneRouteOnce(context, new URL("http://phren.local/v1/prompt"),
+    { target, text, deliveryId, hookQueued: true }, {} as never, () => {}, {}, undefined, true);
+  beforeEach(() => { pane.agent_status = "working"; });
+
+  const queueFor = (root: string) => new HandOffQueue({ root, validate: async () => pane, ready: async () => true,
+    send: async (target, text, deliveryId, typing) => await paneRouteOnce(context, new URL("http://phren.local/v1/prompt"),
+      { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, undefined, true) as Json });
+
+  it.each(["refused steer", "final validation"])("retries an unsent automatic report after %s", async condition => {
+    const root = await mkdtemp(path.join(tmpdir(), "report-queue-"));
+    try {
+      const queue = queueFor(root), id = `pr-${"a".repeat(40)}`;
+      readScreen.mockResolvedValue("Working (esc to interrupt)\n›\nTab to queue message");
+      const steer = vi.spyOn(codexServers, "steerActive").mockResolvedValue({ turnId: "working-2" });
+      if (condition === "refused steer") {
+        vi.mocked(codexServers.forTarget).mockReturnValue({ threadId: target.session, activeTurn: "working-1" } as never);
+        steer.mockRejectedValueOnce(new AppServerRpcError(-32600, "turn ended", "turn/steer"));
+      } else {
+        vi.mocked(validateTarget).mockResolvedValueOnce({ ...pane }).mockRejectedValueOnce(new Error("temporary read failure"));
+      }
+      expectDelivery.mockResolvedValue("delivered");
+      expect(await queue.enqueue({ deliveryId: id, target, text })).toMatchObject({ queued: true, state: "queued" });
+      expect(expectDelivery.mock.calls[0][3].aborted).toBe(true);
+      expect(prompt).not.toHaveBeenCalled();
+      if (condition === "refused steer") {
+        vi.mocked(codexServers.forTarget).mockReturnValue({ threadId: target.session, activeTurn: "working-2" } as never);
+      }
+      await queue.tick(); await queue.tick();
+      expect(steer).toHaveBeenCalledTimes(condition === "refused steer" ? 2 : 0);
+      expect(prompt).toHaveBeenCalledTimes(condition === "final validation" ? 1 : 0);
+      expect(await queue.status(id, target)).toMatchObject({ delivered: true, state: "delivered" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+  it.each([
+    ["notice draft", `handoff-notice-${"a".repeat(40)}`],
+    ["dispatch draft", `notice-${"b".repeat(32)}`],
+    ["report draft", `pr-${"c".repeat(40)}`],
+    ["approval", "ordinary-approval"],
+    ["notice approval", `handoff-notice-${"d".repeat(40)}`],
+    ["screen read", "ordinary-screen"],
+    ["turn id", "ordinary-turn"],
+  ])("keeps a hand-off queued through a temporary obstruction (%s)", async (condition, id) => {
+    const root = await mkdtemp(path.join(tmpdir(), "steer-queue-"));
+    try {
+      const queue = queueFor(root);
+      const ready = "Working (esc to interrupt)\n›\nTab to queue message";
+      readScreen.mockResolvedValue(ready);
+      if (condition.endsWith("draft")) readScreen.mockResolvedValue(ready.replace("›", "› local draft"));
+      if (condition.endsWith("approval")) held.approval.mockReturnValue({});
+      if (condition === "screen read") readScreen.mockRejectedValue(new Error("transient"));
+      if (condition === "turn id") vi.mocked(codexServers.forTarget).mockReturnValue({ threadId: target.session } as never);
+      expect(await queue.enqueue({ deliveryId: id, target, text })).toMatchObject({ queued: true, state: "queued" });
+      if (condition === "report draft") pane.agent_status = "idle";
+      await queue.tick();
+      expect(prompt).not.toHaveBeenCalled();
+      expect(expectDelivery).not.toHaveBeenCalled();
+      readScreen.mockResolvedValue(ready);
+      held.approval.mockReturnValue(undefined);
+      vi.mocked(codexServers.forTarget).mockReturnValue(undefined);
+      expectDelivery.mockResolvedValue("delivered");
+      await queue.tick(); await queue.tick();
+      expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text);
+      expect(await queue.status(id, target)).toMatchObject({ delivered: true, state: "delivered" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+  it("steers only the addressed thread and active turn, then waits for submission", async () => {
+    const owned = { threadId: target.session, activeTurn: "working-1" } as never;
+    vi.mocked(codexServers.forTarget).mockReturnValue(owned);
+    const steer = vi.spyOn(codexServers, "steerActive").mockResolvedValue({ turnId: "working-1" });
+    expect(await send()).toMatchObject({ queued: true, turnId: "working-1" });
+    expect(steer).toHaveBeenCalledExactlyOnceWith(owned, target.session, "working-1", text);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+  it("reports a missing turn id without pasting", async () => {
+    vi.mocked(codexServers.forTarget).mockReturnValue({ threadId: target.session } as never);
+    await expect(send()).rejects.toThrow(/active turn id/i);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+  it("refuses to append a hand-off to a draft", async () => {
+    readScreen.mockResolvedValue("Working (esc to interrupt)\n› unfinished text\nTab to queue message");
+    await expect(send()).rejects.toMatchObject({ status: 409, details: { code: "terminal-draft" } });
+    expect(prompt).not.toHaveBeenCalled();
+  });
+  it("checks the terminal again if its conversation changes during the screen read", async () => {
+    readScreen.mockImplementationOnce(async () => {
+      pane.terminal_id = "new-terminal";
+      return "Working (esc to interrupt)\n›\nTab to queue message";
+    });
+    await expect(send()).rejects.toMatchObject({ status: 409 });
+    expect(prompt).not.toHaveBeenCalled();
+  });
+  it("allows a dim placeholder and steers via Enter after the terminal check", async () => {
+    readScreen.mockResolvedValue("Working (esc to interrupt)\n› \x1b[2mAsk Codex to do anything\x1b[0m\nTab to queue message");
+    expectDelivery.mockResolvedValue("delivered");
+    expect(await send()).toMatchObject({ delivered: true });
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text);
+    expect(sendKeys).not.toHaveBeenCalled();
+  });
+  it("reports an unreadable composer without typing", async () => {
+    readScreen.mockRejectedValue(new Error("unavailable"));
+    await expect(send()).rejects.toThrow(/composer/i);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+});

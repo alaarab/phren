@@ -1,3 +1,4 @@
+import { compactAnswer, compactTool } from "../mcp/answers.js";
 import type { SqlJsDatabase } from "../shared/index.js";
 import { parseStoreQualified, resolveProjectForWrite } from "../store-routing.js";
 import { canPushStore, describeUnavailableStore, resolveAllStores, type StoreEntry } from "../store-registry.js";
@@ -134,7 +135,7 @@ export function resolveStoreForProject(
  * Accepts `boolean` for ok (not just literals) to support computed expressions
  * like `ok: added.length > 0`. All MCP tool handlers use this type.
  */
-interface McpToolResult {
+export interface McpToolResult {
   ok: boolean;
   pending?: boolean;
   data?: unknown;
@@ -151,7 +152,9 @@ interface McpToolResult {
  * `compact` drops the indentation (clanker mode, where whitespace is most of a row).
  */
 export function mcpResponse(payload: McpToolResult, opts: { unbounded?: boolean; compact?: boolean } = {}) {
-  const text = opts.compact ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
+  const tool = compactTool.getStore();
+  const text = tool ? JSON.stringify(compactAnswer(tool, payload))
+    : opts.compact ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
   if (opts.unbounded || text.length <= MCP_RESPONSE_MAX_CHARS) return { content: [{ type: "text" as const, text }] };
   // Last resort: a client rejects an oversized result outright, so send a
   // shortened message and say how to narrow the call instead.

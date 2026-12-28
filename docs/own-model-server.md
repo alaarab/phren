@@ -4,6 +4,8 @@ A model served on one of your computers can be picked on the phone like any
 other, on every linked computer. It runs in phren agent (`npm install -g @phren/agent`
 on each computer that should start chats with it).
 
+For OpenCode, see [Qwen4 settings, tool calls and cache measurements](local-models.md).
+
 ## 1. Start the server
 
 Any server with OpenAI's `/v1/models` and `/v1/chat/completions` works:

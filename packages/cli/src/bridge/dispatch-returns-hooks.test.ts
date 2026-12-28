@@ -256,6 +256,12 @@ describe("the worker's Hook answering from turn events", () => {
 
   beforeEach(() => { now = Date.parse("2026-09-27T12:00:00Z"); status = "idle"; final = undefined; record = undefined; });
 
+  it("ignores a completion from before the current prompt while the pane still looks idle", async () => {
+    record = turn(["UserPromptSubmit"]);
+    final = { completed: true, completedAt: now - 1000, lastAssistant: "Earlier reply" };
+    expect(await ask()).toMatchObject({ state: "working" });
+  });
+
   it("keeps a worker whose prompt has no Stop working, however long the pane looks idle", async () => {
     record = turn(["SessionStart"], ["UserPromptSubmit"]);
     now += 60 * 60 * 1000;

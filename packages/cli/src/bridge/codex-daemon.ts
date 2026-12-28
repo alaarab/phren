@@ -15,7 +15,7 @@ import { object, sessionId, type Json } from "./protocol.js";
 
 const DAEMON_COMMAND = /(?:^|\/)codex\s+app-server(?:\s|$)/;
 const ROLLOUT = /rollout-[^/]*-([a-f0-9-]{36})\.jsonl$/i;
-const CACHE_MS = 2_000, META_BYTES = 65_536, MAX_ROLLOUTS = 32, MAX_DAEMONS = 4;
+const CACHE_MS = 2_000, META_BYTES = 65_536, MAX_ROLLOUTS = 32, MAX_HELD_ROLLOUTS = 128, MAX_DAEMONS = 4;
 /** A conversation begins as its TUI starts; allow for clock rounding. */
 export const START_SLACK_MS = 5_000;
 
@@ -169,7 +169,9 @@ export function daemonRollouts(openFiles: (pids: number[]) => Promise<string[]>,
     const daemons = daemonPids(await processTable(now));
     if (!daemons.length) return [];
     countIdentity("codex-daemon");
-    const held = (await openFiles(daemons).catch(() => [] as string[])).filter(file => ROLLOUT.test(file)).slice(0, MAX_ROLLOUTS);
+    // Open descriptors are direct evidence. Keep a larger window for a busy
+    // daemon than for the speculative directory scan.
+    const held = [...new Set(await openFiles(daemons).catch(() => [] as string[]))].filter(file => ROLLOUT.test(file)).slice(0, MAX_HELD_ROLLOUTS);
     const files = held.length ? held : await recentRollouts(now);
     const out: DaemonRollout[] = [];
     for (const file of files) {

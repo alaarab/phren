@@ -1,3 +1,4 @@
+import { codexServers } from "./codex-servers.js";
 import { idleDialog } from "./pane-status.js";
 import { terminalProvider } from "./terminal.js";
 import { liveWorkers, type LiveWorker } from "./live-workers.js";
@@ -59,7 +60,8 @@ export function overviewDialog(server: string, pane: Json): boolean {
 export function availablePaneEvidence(server: string, pane: Json, session: string, record?: TurnRecord, hooks?: AgentHooks): EffectiveStatusInput {
   const target: Target = { server, pane: String(pane.pane_id), workspace: String(pane.workspace_id), tab: String(pane.tab_id), source: pane.agent as Provider, session };
   const held = !!(hooks?.approval?.(target) || hooks?.servedQuestion?.(target));
-  return { paneStatus: pane.agent_status, record, held, dialog: idleDialog(server, pane) || !!hooks?.confirmedTerminalDialog?.(target) };
+  const activeCodexTurn = target.source === "codex" && codexServers.forTarget(target)?.activeTurn;
+  return { paneStatus: pane.agent_status, record, held, ...(activeCodexTurn ? { activeCodexTurn: true } : {}), dialog: idleDialog(server, pane) || !!hooks?.confirmedTerminalDialog?.(target) };
 }
 
 const finalReads = new Map<string, ReturnType<typeof readFinalTurn>>();

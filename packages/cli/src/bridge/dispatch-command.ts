@@ -1,3 +1,4 @@
+import { peekReturns } from "./dispatch-peek.js";
 import { stopSession } from "./session-stop.js";
 import { findPhrenPath } from "../phren-paths.js";
 import { phrenStoreRoot } from "./transcripts.js";
@@ -6,7 +7,6 @@ import { ownerInboxSchema } from "./owner-inbox.js";
 import { acceptAdd } from "./owner-inbox-add.js";
 import { prsSchema } from "./return-contract.js";
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
@@ -51,7 +51,9 @@ export async function runDispatch(args: string[], fleet?: DispatchInput["fleet"]
     // The watch peeks (an agent conductor on this Hook still takes its returns) unless told to take them.
     const peek = args.includes("--watch") && !args.includes("--consume");
     const read = async () => {
-      const answer = await hookRequest(peek ? "/v1/dispatch/returns?peek=1" : "/v1/dispatch/returns", { ...(origin ? { origin } : {}) });
+      const body = origin ? { origin } : {};
+      if (peek) return peekReturns(hookRequest, body);
+      const answer = await hookRequest("/v1/dispatch/returns", body);
       return Array.isArray(answer.returns) ? answer.returns as Json[] : [];
     };
     // `returns --json` is `returns`, whose answer is JSON already.
@@ -109,10 +111,8 @@ export const PROMPT_LIMIT = DISPATCH_PROMPT_LIMIT;
 
 /** A brief from a file, or stdin for `-`. The text never goes through argv. */
 export async function readPromptFile(file: string, stdin: Readable = process.stdin): Promise<string> {
-  if (file !== "-") {
-    const info = await stat(file);
-    if (info.size > PROMPT_LIMIT) throw new Error(`Worker brief is too large: ${info.size} bytes; the limit is ${PROMPT_LIMIT} characters.`);
-  }
+  // Use the same decoded length as dispatchSchema. Each stream chunk is
+  // checked before reading the next, including for files that keep growing.
   const stream: Readable = file === "-" ? stdin : createReadStream(file);
   const decoder = new StringDecoder("utf8");
   let prompt = "";

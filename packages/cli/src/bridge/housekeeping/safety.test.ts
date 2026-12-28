@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  assertHousekeepingGit, cacheDecision, checkoutBlockers, parseLsofCwds, removeApprovedPath, removeCacheEntry, removeWorktreeSafely,
+  assertHousekeepingGit, cacheDecision, checkoutBlockers, deletionDecision, parseLsofCwds, removeApprovedPath, removeCacheEntry, removeWorktreeSafely,
   SafetyViolation, type CacheRule, type InUseSources,
 } from "./safety.js";
 
@@ -236,6 +236,21 @@ describe("cache allowlist", () => {
     await git(job, "switch", "-q", "main");
     expect(await removeCacheEntry(job, context)).toMatchObject({ removed: false, decision: { blockers: [{ code: "unpushed-commits" }] } });
     expect(await git(job, "rev-parse", "snapshot")).toBe(commit);
+  });
+
+  it("discards the inventory walk before approving dependency deletion", async () => {
+    const { job, git, remote, context } = await buildJob();
+    const modules = path.join(job, "node_modules"), lib = path.join(modules, "lib");
+    await mkdir(modules);
+    await writeFile(path.join(job, "package.json"), "{}");
+    const inventory = { ...context, dependencyChecks: new Map() };
+    expect(await deletionDecision(modules, inventory)).toMatchObject({ allowed: true });
+    expect(inventory.dependencyChecks.get(modules)).toEqual([]);
+    await git(job, "clone", "-q", "-b", "main", remote, lib);
+    expect(await removeApprovedPath(modules, inventory)).toMatchObject({
+      removed: false, decision: { blockers: [{ code: "dependency-checkout" }] },
+    });
+    expect(await readFile(path.join(lib, "a.txt"), "utf8")).toBe("one\n");
   });
 
   it.each(["ordinary", "--assume-unchanged", "--skip-worktree"])("keeps edits to vendored files tracked by the parent of node_modules (%s)", async flag => {

@@ -378,6 +378,32 @@ it("writes a conversation as the event log the transcript readers take", async (
   expect(await materializeOpencodeSession("ses_unknown0000000000000000000")).toBeUndefined();
 });
 
+it("restores full OpenCode prompt usage including cache reads and writes", async () => {
+  fake.sessions.push(session(ROOT, "Usage", { time: { created: 1, updated: 3, idle: 3 } }));
+  fake.messages[ROOT] = [{
+    id: "msg_1", type: "assistant", time: { created: 1, completed: 2 }, finish: "stop",
+    tokens: { input: 35, output: 20, cache: { read: 4000, write: 5 } },
+    content: [{ type: "text", text: "hello" }],
+  }];
+  const file = await materializeOpencodeSession(ROOT);
+  expect(JSON.parse(await readFile(file!, "utf8")).data.usage).toEqual({
+    input_tokens: 4040, output_tokens: 20, cached_input_tokens: 4000,
+  });
+});
+
+it("counts reasoning as part of total output without exposing its text", async () => {
+  fake.sessions.push(session(ROOT, "Usage", { time: { created: 1, updated: 3, idle: 3 } }));
+  fake.messages[ROOT] = [{
+    id: "msg_1", type: "assistant", time: { created: 1, completed: 2 }, finish: "stop",
+    tokens: { input: 15, output: 8, reasoning: 12 },
+    content: [{ type: "reasoning", text: "internal" }, { type: "text", text: "answer" }],
+  }];
+  const file = await materializeOpencodeSession(ROOT);
+  const data = JSON.parse(await readFile(file!, "utf8")).data;
+  expect(data.message.content).toEqual([{ type: "text", text: "answer" }]);
+  expect(data.usage).toEqual({ input_tokens: 15, output_tokens: 20, reasoning_output_tokens: 12 });
+});
+
 it("retries transient page failures but restarts a rejected cursor without losing the published history", async () => {
   const time = { created: 1, updated: 2, idle: 2 };
   fake.sessions.push(session(ROOT, "History", { time }));

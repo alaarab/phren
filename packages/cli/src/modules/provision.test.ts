@@ -69,3 +69,10 @@ it("still updates the starter instructions it wrote when a new version ships", (
     expect(fs.readFileSync(dest, "utf8")).toBe(text);
   }
 });
+
+it("the shared starter teaches discovery without assuming hidden tools are directly callable", () => {
+  const instructions = fs.readFileSync(path.join(starter, "global", "AGENTS.md"), "utf8");
+  expect(instructions).toContain("list_actions");
+  expect(instructions).toContain("describe");
+  expect(instructions).not.toContain("get_project_summary(project)");
+});

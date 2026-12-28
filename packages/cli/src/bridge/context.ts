@@ -68,7 +68,7 @@ export class WorkspaceContextUsage {
   private reader = new ContextUsageReader();
   private active?: Promise<void>;
 
-  async read(server: string, snapshot: Json): Promise<ReadonlyMap<Json, number>> {
+  async read(server: string, snapshot: Json, chats?: ReadonlyMap<Json, Json>): Promise<ReadonlyMap<Json, number>> {
     // A timed-out batch may still be draining bounded filesystem/process work.
     // Do not accumulate another batch or apply its observations to a new snapshot.
     if (this.active) return new Map();
@@ -97,9 +97,11 @@ export class WorkspaceContextUsage {
       while (!expired && cursor < candidates.length) {
         const pane = candidates[cursor++];
         try {
-          const session = await paneIdentity(server, pane);
+          // The overview already resolved each pane. An unknown identity must
+          // stay unknown for this snapshot, even if the pane changes mid-read.
+          const session = chats ? chats.get(pane)?.sessionId : await paneIdentity(server, pane);
           if (expired) return;
-          if (!session) continue;
+          if (typeof session !== "string" || !session) continue;
           let reading = sessions.get(session);
           if (!reading) {
             reading = transcriptPath("codex", session).then(file => expired ? undefined : this.reader.read(file, session));
