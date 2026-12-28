@@ -53,12 +53,10 @@ jobs:
       # 22 and 26 the same way), and Windows 22 was the slowest RC job and
       # waited 14 minutes for a runner on 2026-11-26.
       #
-      # macOS splits the suite in two (vitest --shard). After #937 its 3-vCPU
-      # job was the RC's gate at 9.1-14.9m while the rest took 6-10m. Only the
-      # macOS entries have a shard, so the Linux job names (required checks)
-      # stay "build-and-test (ubuntu-latest, 22)".
+      # Split Windows and macOS by test file. Leave the required Linux
+      # check names unchanged by omitting the shard there.
       matrix:
-        include: ${{ fromJSON(needs.ci-mode.outputs.full == 'true' && '[{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26},{"os":"windows-latest","node-version":26},{"os":"macos-latest","node-version":26,"shard":"1/2"},{"os":"macos-latest","node-version":26,"shard":"2/2"}]' || '[{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26}]') }}
+        include: ${{ fromJSON(needs.ci-mode.outputs.full == 'true' && '[{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26},{"os":"windows-latest","node-version":26,"shard":"1/2"},{"os":"windows-latest","node-version":26,"shard":"2/2"},{"os":"macos-latest","node-version":26,"shard":"1/2"},{"os":"macos-latest","node-version":26,"shard":"2/2"}]' || '[{"os":"ubuntu-latest","node-version":22},{"os":"ubuntu-latest","node-version":26}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -78,13 +76,13 @@ jobs:
         run: brew install tmux
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      # Four workers on the 4-vCPU Linux and Windows runners: most test time
-      # waits on git and child processes, so the test step took 5.0-5.5m
-      # instead of 9.1-12.1m (probe 45905523085). macOS runners have 3 vCPUs
-      # and gained nothing reliable, so they keep 2 and split the files in two.
+      # Keep four workers on Linux. On Windows with four workers the
+      # SQLite and pagination tests exceeded their deadlines
+      # on the same tree that passed the RC. Give each shard two workers,
+      # as on macOS, and keep all test and job timeouts.
       - name: Release candidate tests
         if: env.PHREN_RC == 'true'
-        run: pnpm test --coverage --maxWorkers=${{ runner.os == 'macOS' && 2 || 4 }} ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}
+        run: pnpm test --coverage --maxWorkers=${{ matrix.shard && 2 || 4 }} ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}
       - name: Development build summary
         if: env.PHREN_RC != 'true'
         run: echo 'Build passed. Tests deferred to the consolidated release candidate; tests were not run.' >> "$GITHUB_STEP_SUMMARY"
