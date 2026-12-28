@@ -37,7 +37,7 @@ import { sideQuestionText, type SideQuestions } from "./side-questions.js";
 import { PART_BYTES, saveUpload, saveUploadPart, type UploadPart } from "./uploads.js";
 import { writeRepoFile } from "./file-write.js";
 import { fileSearchSchema, listRepositoryFiles, searchRepository } from "./file-search.js";
-import { deliveryIdSchema, PromptOnce, promptScope } from "./prompt-once.js";
+import { automaticHandOff, deliveryIdSchema, PromptOnce, promptScope } from "./prompt-once.js";
 import { promptWithStartupRetry } from "./prompt-startup.js";
 import { sendServedPrompt, servedPane } from "./opencode-panes.js";
 import { claudeSuggestionShown } from "./claude-suggestion.js";
@@ -691,18 +691,26 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
   const server = codexHandOff ? codexServers.forTarget(target) : undefined;
   const activeTurn = server?.activeTurn;
   const steering = codexHandOff && (pane.agent_status === "working" || !!activeTurn);
-  if (steering) {
+  const automatic = codexHandOff && automaticHandOff(data.deliveryId);
+  const busyHandOff = (message: string) => new BridgeError(409, message, { code: "hand-off-busy" });
+  if (steering || automatic) {
     const guards = promptGuards(agentHooks, target);
-    if (guards.held()) throw new BridgeError(409, "Codex is waiting for an approval or answer before it can take a hand-off.");
-    if (server && !activeTurn) throw new BridgeError(409, "Codex is busy but has not reported an active turn id.");
+    if (guards.held()) throw busyHandOff("Codex is waiting for an approval or answer before it can take a hand-off.");
+    if (steering && server && !activeTurn) throw busyHandOff("Codex is busy but has not reported an active turn id.");
     if (!server) {
+      // No input has been written. Retry on a later queue sweep if the pane
+      // is still drawing, the screen read failed or a dialog appeared.
       const screen = await guards.screen().catch(() => undefined);
-      if (screen === undefined || guards.held()) throw new BridgeError(409, "Cannot verify that the busy Codex composer is ready for input.");
-      // A working pane can still be drawing its first frame. No input was
-      // written, so let the queue try again while this turn is still running.
-      if (!screen.trim()) throw new BridgeError(409, "Waiting for the Codex composer.", { code: "hand-off-busy" });
-      if (!codexQueueReady(screen)) throw new BridgeError(409, "Cannot verify that the busy Codex composer is ready for input.");
-      assertComposerReady(screen, "send the hand-off");
+      if (!screen || guards.held() || (steering && !codexQueueReady(screen))) {
+        throw busyHandOff("Cannot verify that the busy Codex composer is ready for input.");
+      }
+      try { assertComposerReady(screen, "send the hand-off"); }
+      catch (error) {
+        // A person can act on a draft refusal. System notices must wait for
+        // the draft to clear, including if the turn ends in the meantime.
+        if (!(error instanceof BridgeError) || (!automatic && error.details?.code === "terminal-draft")) throw error;
+        throw busyHandOff(error.message);
+      }
     }
   }
   const prepareAddressed = sessionTerminal === undefined ? typing : async () => {
@@ -809,6 +817,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         if (error instanceof AppServerRpcError) { refused.abort(); throw new BridgeError(409, `Codex refused the message: ${error.message}`, { promptNotSent: true }); }
         if (error instanceof CodexServerUnavailable) {
           refused.abort();
+          if (automatic) throw busyHandOff(error.message);
           if (steering) throw new BridgeError(409, error.message, { promptNotSent: true });
         }
         else { if (id) agentHooks.deliveries.queue(id, target); return { ok: true, deliveryUncertain: true, ...(id ? { state: "queued" } : {}) }; }
@@ -827,12 +836,13 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       let typed = false;
       try {
         await typing();
-        if (steering) {
+        if (steering || automatic) {
           // A screen read and the durable reservation both yield to pane changes.
           const current = await validateTarget(target, true, true).catch(() => undefined);
-          if (!current || current.terminal_id !== pane.terminal_id || promptGuards(agentHooks, target).held()) {
+          if (!current || current.terminal_id !== pane.terminal_id) {
             throw new BridgeError(409, "Cannot confirm the same Codex terminal is ready for the hand-off.", { promptNotSent: true });
           }
+          if (promptGuards(agentHooks, target).held()) throw busyHandOff("Codex is waiting for an approval or answer.");
         }
         if (await leaveClaudeSubagentView(agentHooks, target)) await checkPromptDialog(target, pane, data.hookQueued === true);
         typed = true;

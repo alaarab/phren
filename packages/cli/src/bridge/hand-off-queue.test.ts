@@ -664,3 +664,16 @@ it("reports a blocked Codex steer immediately instead of letting it expire behin
   await q.tick();
   expect(send).not.toHaveBeenCalled();
 });
+
+it.each([`pr-${"a".repeat(40)}`, `notice-${"b".repeat(32)}`, `handoff-notice-${"c".repeat(40)}`])("keeps %s behind an unconfirmed send", async id => {
+  let holding = true;
+  const request = { ...message(id), target: { ...target, source: "codex" } };
+  const q = new HandOffQueue({ root, validate, send, ready: async () => true, inFlight: () => holding });
+  expect(await q.enqueue(request)).toMatchObject({ state: "queued" });
+  await q.tick();
+  expect(send).not.toHaveBeenCalled();
+  holding = false;
+  await q.tick(); await q.tick();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await q.status(id, request.target)).toMatchObject({ state: "delivered" });
+});

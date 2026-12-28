@@ -6,6 +6,11 @@ import { BridgeError, type Json } from "./protocol.js";
  * send it. Optional: a client that sends none gets the old, single-attempt behavior. */
 export const deliveryIdSchema = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/).optional();
 
+/** Notices and PR reports have no interactive sender to retry a blocked paste. */
+export function automaticHandOff(id: unknown): boolean {
+  return typeof id === "string" && /^(?:(?:handoff-notice|pr)-[a-f0-9]{40}|notice-[a-f0-9]{32})$/.test(id);
+}
+
 type Outcome = { result: Json } | { error: unknown };
 interface Attempt { scope: string; starting: boolean; typed: boolean; settled: boolean; done: Promise<Outcome>; at: number }
 

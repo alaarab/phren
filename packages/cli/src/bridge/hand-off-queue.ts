@@ -3,7 +3,7 @@ import { lstat, open, readFile, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json, type Target, targetSchema, computerName } from "./protocol.js";
-import { deliveryIdSchema } from "./prompt-once.js";
+import { automaticHandOff, deliveryIdSchema } from "./prompt-once.js";
 import { agentNotReady } from "./terminal.js";
 import { unverifiedReason, type DeliveryStatus } from "./prompt-deliveries.js";
 import { ciDigest, ciFailureSchema, type CiFailure } from "./ci-failure-contract.js";
@@ -359,7 +359,7 @@ export class HandOffQueue {
     if (this.options.inFlight?.(row.target)) {
       // Never combine two pastes. A new steer should report this obstruction
       // to its sender while the turn is still running. Preserve queued notices.
-      if (initial && midTurn(row) && row.target.source === "codex" && pane.agent_status === "working" && !NOTICE_ID.test(row.deliveryId)) {
+      if (initial && midTurn(row) && row.target.source === "codex" && pane.agent_status === "working" && !automaticHandOff(row.deliveryId)) {
         row.state = "failed";
         row.error = "An earlier send to this Codex pane is still unconfirmed. Check the conversation before sending more.";
         await this.save(row);

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hookRequest } from "./client.js";
 import { CodexServerUnavailable, codexServers } from "./codex-servers.js";
 import { handOff } from "./hand-off.js";
+import { HandOffQueue } from "./hand-off-queue.js";
 import { paneIdentity, snapshot, validateStartingTarget, validateTarget } from "./herdr.js";
 import { availablePaneEvidence } from "./session-evidence.js";
 import { resolveEffectiveStatus } from "./session-activity.js";
@@ -468,6 +469,40 @@ describe("hand-offs during an active Codex turn", () => {
     { target, text, deliveryId, hookQueued: true }, {} as never, () => {}, {}, undefined, true);
   beforeEach(() => { pane.agent_status = "working"; });
 
+  it.each([
+    ["notice draft", `handoff-notice-${"a".repeat(40)}`],
+    ["dispatch draft", `notice-${"b".repeat(32)}`],
+    ["report draft", `pr-${"c".repeat(40)}`],
+    ["approval", "ordinary-approval"],
+    ["notice approval", `handoff-notice-${"d".repeat(40)}`],
+    ["screen read", "ordinary-screen"],
+    ["turn id", "ordinary-turn"],
+  ])("keeps a hand-off queued through a temporary obstruction (%s)", async (condition, id) => {
+    const root = await mkdtemp(path.join(tmpdir(), "steer-queue-"));
+    try {
+      const queue = new HandOffQueue({ root, validate: async () => pane, ready: async () => true,
+        send: async (target, text, deliveryId, typing) => await paneRouteOnce(context, new URL("http://phren.local/v1/prompt"),
+          { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, undefined, true) as Json });
+      const ready = "Working (esc to interrupt)\n›\nTab to queue message";
+      readScreen.mockResolvedValue(ready);
+      if (condition.endsWith("draft")) readScreen.mockResolvedValue(ready.replace("›", "› local draft"));
+      if (condition.endsWith("approval")) held.approval.mockReturnValue({});
+      if (condition === "screen read") readScreen.mockRejectedValue(new Error("transient"));
+      if (condition === "turn id") vi.mocked(codexServers.forTarget).mockReturnValue({ threadId: target.session } as never);
+      expect(await queue.enqueue({ deliveryId: id, target, text })).toMatchObject({ queued: true, state: "queued" });
+      if (condition === "report draft") pane.agent_status = "idle";
+      await queue.tick();
+      expect(prompt).not.toHaveBeenCalled();
+      expect(expectDelivery).not.toHaveBeenCalled();
+      readScreen.mockResolvedValue(ready);
+      held.approval.mockReturnValue(undefined);
+      vi.mocked(codexServers.forTarget).mockReturnValue(undefined);
+      expectDelivery.mockResolvedValue("delivered");
+      await queue.tick(); await queue.tick();
+      expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text);
+      expect(await queue.status(id, target)).toMatchObject({ delivered: true, state: "delivered" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
   it("steers only the addressed thread and active turn, then waits for submission", async () => {
     const owned = { threadId: target.session, activeTurn: "working-1" } as never;
     vi.mocked(codexServers.forTarget).mockReturnValue(owned);
