@@ -157,7 +157,7 @@ function permissionMessage(input) {
 
 function toolOutput(state) {
   if (!state || typeof state !== "object") return "";
-  const output = state.output ?? state.metadata?.output ?? state.result ?? "";
+  const output = state.output ?? state.metadata?.output ?? state.result ?? (state.status === "error" ? text(state.error) : "");
   const value = typeof output === "string" ? output : JSON.stringify(output ?? "");
   return value.length > MAX_TOOL_OUTPUT ? value.slice(0, MAX_TOOL_OUTPUT) : value;
 }
@@ -229,9 +229,22 @@ function linesFor(session) {
     } else if (info.role === "assistant") {
       const complete = Boolean(info.time?.completed || info.finish);
       const blocks = blocksFor(message).filter(block => complete || block.type !== "text");
+      // A rejected prompt has no text part. Keep only the diagnostic, never the response body.
+      const overflow = info.error?.name === "ContextOverflowError" && text(info.error.data?.message).slice(0, 2000);
+      if (complete && overflow && !blocks.some(block => block.type === "text")) {
+        blocks.push({ type: "text", text: `OpenCode could not finish this turn: ${overflow}` });
+      }
       const data = { stop_reason: STOP_REASONS[info.finish] || info.finish || "end_turn", message: { role: "assistant", content: blocks } };
       if (info.tokens && (typeof info.tokens.input === "number" || typeof info.tokens.output === "number")) {
-        data.usage = { input_tokens: info.tokens.input ?? 0, output_tokens: info.tokens.output ?? 0 };
+        // OpenCode excludes both cache counts from input. The transcript includes them.
+        const { input, output, cache } = info.tokens;
+        const read = typeof cache?.read === "number" ? cache.read : undefined;
+        const write = typeof cache?.write === "number" ? cache.write : 0;
+        const reasoning = typeof info.tokens.reasoning === "number" ? info.tokens.reasoning : undefined;
+        data.usage = {
+          input_tokens: (typeof input === "number" ? input : 0) + (read ?? 0) + write, cached_input_tokens: read,
+          output_tokens: (typeof output === "number" ? output : 0) + (reasoning ?? 0), reasoning_output_tokens: reasoning,
+        };
       }
       if (blocks.length) emit("assistant/message", data, info.time?.created);
       const results = toolResults(message, budget);

@@ -513,6 +513,22 @@ const toolOutput = (state: Json): string => {
   return text.length > MAX_TOOL_OUTPUT ? text.slice(0, MAX_TOOL_OUTPUT) : text;
 };
 
+/** OpenCode excludes cache reads and writes from input. Chat progress expects
+ * the whole prompt and the number of tokens reused within it. */
+function transcriptUsage(tokens: Json): Json | undefined {
+  if (typeof tokens.input !== "number" && typeof tokens.output !== "number") return undefined;
+  const cache = object(tokens.cache);
+  const read = typeof cache.read === "number" ? cache.read : undefined;
+  const write = typeof cache.write === "number" ? cache.write : 0;
+  const input = typeof tokens.input === "number" ? tokens.input : 0;
+  const output = typeof tokens.output === "number" ? tokens.output : 0;
+  const reasoning = typeof tokens.reasoning === "number" ? tokens.reasoning : undefined;
+  return {
+    input_tokens: input + (read ?? 0) + write, cached_input_tokens: read,
+    output_tokens: output + (reasoning ?? 0), reasoning_output_tokens: reasoning,
+  };
+}
+
 /** A session's messages as the plugin's event rows: the three message events
  * the readers show. Reasoning, model switches and system notices stay out,
  * and an assistant's text appears once its message is complete (the live
@@ -533,10 +549,9 @@ function eventLines(messages: Json[]): string[] {
       // A turn the provider refused (no credit, an outage) has no text of its own: its error is the answer.
       const failure = String(object(message.error).message ?? "").slice(0, 2_000);
       if (complete && failure && !blocks.some(block => block.type === "text")) blocks.push({ type: "text", text: `OpenCode could not finish this turn: ${failure}` });
-      const tokens = object(message.tokens);
       if (blocks.length) emit("assistant/message", { stop_reason: STOP_REASONS[String(message.finish)] || message.finish || "end_turn", message: { role: "assistant", content: blocks,
         ...(typeof object(message.model).providerID === "string" && typeof object(message.model).id === "string" ? { model: `${object(message.model).providerID}/${object(message.model).id}` } : {}) },
-        ...(typeof tokens.input === "number" || typeof tokens.output === "number" ? { usage: { input_tokens: tokens.input ?? 0, output_tokens: tokens.output ?? 0 } } : {}) }, time.created);
+        usage: transcriptUsage(object(message.tokens)) }, time.created);
       const results = parts.flatMap((part): Json[] => {
         const state = object(part.state);
         return part.type === "tool" && typeof part.id === "string" && (state.status === "completed" || state.status === "error")
