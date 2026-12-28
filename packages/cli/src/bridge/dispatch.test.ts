@@ -963,6 +963,9 @@ describe("dispatch phase", () => {
   it.each([
     ["a live placement", base, "working"],
     ["a failed placement", { ...base, state: "failed" }, "needs-owner"],
+    ["closed while working", { ...withWorker("working"), closedAt: at(3) }, "done"],
+    ["closed while waiting", { ...withWorker("waiting"), closedAt: at(3) }, "done"],
+    ["closed after a stall", { ...base, closedAt: at(3), returned: { state: "stalled", at: at(2), read: false } }, "done"],
     ["a closed receipt", { ...base, closedAt: at(1) }, "done"],
     ["a done return", { ...base, returned: { state: "done", at: at(1), read: false } }, "done"],
     ["a waiting return", { ...base, returned: { state: "waiting", at: at(1), read: false, waitingOn: "ci" } }, "waiting"],

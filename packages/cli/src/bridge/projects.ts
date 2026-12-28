@@ -271,7 +271,15 @@ const BRANCH_FRESH_MS = 10_000, BRANCH_MAX_MS = 300_000;
  * while HEAD's file and contents are unchanged (a checkout rewrites it), so
  * `git branch` runs again only after a switch or after five minutes. */
 const branches = new Map<string, { at: number; checked: number; head?: string; value?: string }>();
-export async function repositoryBranch(cwd: string): Promise<string | undefined> {
+const branchReads = new Map<string, Promise<string | undefined>>();
+export function repositoryBranch(cwd: string): Promise<string | undefined> {
+  const pending = branchReads.get(cwd);
+  if (pending) return pending;
+  const reading = readBranch(cwd).finally(() => branchReads.delete(cwd));
+  branchReads.set(cwd, reading);
+  return reading;
+}
+async function readBranch(cwd: string): Promise<string | undefined> {
   const cached = branches.get(cwd);
   const now = Date.now();
   if (cached && now - cached.checked < BRANCH_FRESH_MS) return cached.value;

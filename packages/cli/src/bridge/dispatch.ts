@@ -999,10 +999,14 @@ export function dispatchPhase(receipt: Receipt): "working" | "waiting" | "needs-
     : state === "needs-you" || state === "blocked" || state === "failed" || state === "gone" ? "needs-owner"
     : "working";
   const returned = receipt.returned;
+  // Closure stops polling. A worker or waiting return from before it can never advance.
+  if (receipt.closedAt) {
+    if (receipt.state === "failed" || returned?.state === "failed" || returned?.state === "gone") return "needs-owner";
+    return "done";
+  }
   if (returned && !workingAfterReturn(receipt.worker, returned.at)) return fold(returned.state);
   if (receipt.worker) return receipt.worker.state === "working" && receipt.worker.waitingOn ? "waiting" : fold(receipt.worker.state);
   if (receipt.state === "failed") return "needs-owner";
-  if (receipt.closedAt) return "done";
   return "working";
 }
 

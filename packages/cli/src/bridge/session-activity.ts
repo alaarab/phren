@@ -209,6 +209,8 @@ export async function recoverCodexEnd(record: TurnRecord | undefined, read: () =
 export interface EffectiveStatusInput {
   /** The terminal's own snapshot (`pane.agent_status`). */
   paneStatus?: unknown;
+  /** The app-server reports an active turn on this exact pane and thread. */
+  activeCodexTurn?: boolean;
   /** The pane's guarded turn record (turn-records.ts). */
   record?: TurnRecord;
   /** The transcript's final turn, when the caller already read it. */
@@ -251,6 +253,7 @@ export function resolveEffectiveStatus(input: EffectiveStatusInput): string | un
   // The terminal's own blocked/waiting report is real waiting, not an idle
   // snapshot: keep it even when the turn record has no dialog evidence.
   if (terminal === "blocked" || terminal === "waiting") return terminal;
+  if (input.activeCodexTurn) return "working";
   const phase = input.record ? turnPhase(input.record) : undefined;
   if (input.record?.source === "codex" && phase?.phase !== "ended" && currentCompletion(input.record, input.final))
     return input.runningChildren ? "working" : "done";

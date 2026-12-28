@@ -462,3 +462,48 @@ describe("startup hand-off", () => {
 });
 
 vi.mock("./terminal.js", async original => ({ ...await original<object>(), terminalPaneFromEnv: async () => undefined }));
+
+describe("hand-offs during an active Codex turn", () => {
+  const send = () => paneRouteOnce(context, new URL("http://phren.local/v1/prompt"),
+    { target, text, deliveryId, hookQueued: true }, {} as never, () => {}, {}, undefined, true);
+  beforeEach(() => { pane.agent_status = "working"; });
+
+  it("steers only the addressed thread and active turn, then waits for submission", async () => {
+    const owned = { threadId: target.session, activeTurn: "working-1" } as never;
+    vi.mocked(codexServers.forTarget).mockReturnValue(owned);
+    const steer = vi.spyOn(codexServers, "steerActive").mockResolvedValue({ turnId: "working-1" });
+    expect(await send()).toMatchObject({ queued: true, turnId: "working-1" });
+    expect(steer).toHaveBeenCalledExactlyOnceWith(owned, target.session, "working-1", text);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+  it("reports a missing turn id without pasting", async () => {
+    vi.mocked(codexServers.forTarget).mockReturnValue({ threadId: target.session } as never);
+    await expect(send()).rejects.toThrow(/active turn id/i);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+  it("refuses to append a hand-off to a draft", async () => {
+    readScreen.mockResolvedValue("Working (esc to interrupt)\n› unfinished text\nTab to queue message");
+    await expect(send()).rejects.toMatchObject({ status: 409, details: { code: "terminal-draft" } });
+    expect(prompt).not.toHaveBeenCalled();
+  });
+  it("checks the terminal again if its conversation changes during the screen read", async () => {
+    readScreen.mockImplementationOnce(async () => {
+      pane.terminal_id = "new-terminal";
+      return "Working (esc to interrupt)\n›\nTab to queue message";
+    });
+    await expect(send()).rejects.toMatchObject({ status: 409 });
+    expect(prompt).not.toHaveBeenCalled();
+  });
+  it("allows a dim placeholder and steers via Enter after the terminal check", async () => {
+    readScreen.mockResolvedValue("Working (esc to interrupt)\n› \x1b[2mAsk Codex to do anything\x1b[0m\nTab to queue message");
+    expectDelivery.mockResolvedValue("delivered");
+    expect(await send()).toMatchObject({ delivered: true });
+    expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text);
+    expect(sendKeys).not.toHaveBeenCalled();
+  });
+  it("reports an unreadable composer without typing", async () => {
+    readScreen.mockRejectedValue(new Error("unavailable"));
+    await expect(send()).rejects.toThrow(/composer/i);
+    expect(prompt).not.toHaveBeenCalled();
+  });
+});

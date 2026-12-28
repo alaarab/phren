@@ -169,6 +169,19 @@ describe.skipIf(process.platform === "win32")("launching a pane's Codex server",
     expect(changed).toEqual([target]);
   });
 
+  it("steers a hand-off without consuming pending settings or starting another turn on refusal", async () => {
+    const entry = await launched();
+    fakes[0].running = "turn-9";
+    fakes[0].send({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-9" } } });
+    await until(() => entry.activeTurn === "turn-9", "the running turn");
+    servers.setNextTurn(entry, "later");
+    expect(await servers.steerActive(entry, "thread-1", "turn-9", "go")).toEqual({ turnId: "turn-9" });
+    fakes[0].running = undefined;
+    await expect(servers.steerActive(entry, "thread-1", "turn-9", "next")).rejects.toThrow("no active turn");
+    expect(fakes[0].sent("turn/start")).toHaveLength(0);
+    expect(entry.nextTurn?.model).toBe("later");
+  });
+
   it("sends a phone message as the TUI's Enter: a steer into the running turn, else a new turn", async () => {
     const entry = await launched();
     expect(await servers.send(entry, "idle")).toEqual({ turnId: "turn-1" });

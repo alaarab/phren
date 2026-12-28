@@ -1675,3 +1675,34 @@ describe("user text in transcripts", () => {
     expect(userTexts({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "No" }] } })).toEqual([]);
   });
 });
+
+it("releases the pane when a mid-turn Codex message appears without a submission hook", async () => {
+  const store = new PromptDeliveries(file, () => clock, async () => [{ offset: 12, hook: false, at: clock }], async () => 0);
+  stores.push(store);
+  store.stopped(target);
+  await send(store, "codex-midturn", "go");
+  await store.observe(target.server, [pane("working")]);
+  expect(store.status("codex-midturn", target).state).toBe("delivered");
+  expect(store.holding(target)).toBe(false);
+});
+
+it("records a picture-only send across a restart without treating another file as its retry", async () => {
+  const first = deliveries();
+  await send(first, "photo-only", "/tmp/a.png");
+  await first.flush();
+  const again = deliveries();
+  expect(again.status("photo-only", target).state).toBe("queued");
+  expect(again.sameMessage("photo-only", target, "/tmp/b.png")).toBe(false);
+  expect(await readFile(file, "utf8")).not.toContain("/tmp/a.png");
+  await again.submitted(target, "/tmp/a.png");
+  expect(again.status("photo-only", target).state).toBe("delivered");
+});
+
+it("lets go of a hooked pane when its unresolved receipt expires", async () => {
+  const store = deliveries();
+  store.stopped(target); clock++;
+  await send(store, "expired-001", "go");
+  clock += DELIVERY_RETENTION_MS + 1;
+  expect(store.held("expired-001", target)).toBe(false);
+  expect(store.holding(target)).toBe(false);
+});

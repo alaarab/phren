@@ -194,5 +194,7 @@ it.each(["codex", "claude"] as const)("uses the %s hand-off submit key without c
   const check = expect(reply).resolves.not.toHaveProperty("delivered", true);
   await vi.advanceTimersByTimeAsync(2_000);
   await check;
-  expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text, undefined, source === "codex" ? "Tab" : "Enter");
+  if (source === "codex") expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text);
+  else expect(prompt).toHaveBeenCalledExactlyOnceWith(target.server, target.pane, text, undefined, "Enter");
+  expect(sendKeys).not.toHaveBeenCalled();
 });

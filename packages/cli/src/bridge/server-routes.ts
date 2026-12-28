@@ -1,3 +1,4 @@
+import { peekPage } from "./dispatch-peek.js";
 import { fleetOverview } from "./fleet.js";
 import { workingCount, type LiveWorker } from "./live-workers.js";
 import { CI_FAILURE_BODY_CAP, CI_FAILURE_PATH, CI_FAILURE_SCOPE } from "./ci-failure-contract.js";
@@ -334,7 +335,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
   return async (server, s, watchApprovals, live, dialogs = "refresh") => {
     const { generation, stamps: lastChanged } = await tabActivity.observe(server, s);
     if (watchApprovals && (live?.() ?? true)) agentHooks.overview.renew(server);
-    const context = await contextUsage.read(server, s);
+    const terminalSnapshot = s;
     await journal.record(server, objects(s.panes));
     // Only enrich this view. A headless worker must never turn a raw
     // shell snapshot into an agent eligible for terminal input.
@@ -356,6 +357,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
     if (headless.size) s = { ...s, panes };
     const chatStates = new Map(await Promise.all(objects(s.panes).filter(p => p.agent).map(async p =>
       [p, headless.has(p) ? { sessionId: headless.get(p) } : await paneChatState(server, p, { tokenWhenIdentified: false }).catch((): Json => ({}))] as const)));
+    const context = await contextUsage.read(server, terminalSnapshot, chatStates);
     // The Hook's record says which pane is the conductor, whatever the agent is named.
     const conductor = await conductorPane(server, s).catch(() => undefined);
     const workspaces = workspaceSnapshot(s, context, agentHooks.pendingPanes(server, s), lastChanged, conductor ? String(conductor.pane_id) : null);
@@ -410,7 +412,7 @@ export function workspacesReader(ctx: Pick<RouteContext, "modules" | "info" | "a
       if (phase) turnPhases.set(tab, phase);
       if (pane && typeof session === "string") {
         const available = availablePaneEvidence(server, pane, session, record, agentHooks);
-        if (available.held || available.dialog || ["blocked", "waiting"].includes(String(available.paneStatus)) || phase?.phase === "working") {
+        if (available.activeCodexTurn || available.held || available.dialog || ["blocked", "waiting"].includes(String(available.paneStatus)) || phase?.phase === "working") {
           const status = resolveEffectiveStatus(available);
           if (status) tab.agentStatus = status;
         }
@@ -1471,7 +1473,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           // The unread returns, left unread: a watcher (`phren dispatch returns --watch`) beside an agent
           // conductor, which still takes them. Read here, never forwarded to a successor, which would take them.
           if (request.headers?.["x-phren-origin"] === "peer") throw new BridgeError(403, "Peer conductor operations require the authenticated generation-scoped routes.");
-          result = { returns: await ctx.returns!.take(false) };
+          const offset = z.coerce.number().int().min(0).max(1024).parse(url.searchParams.get("offset") ?? 0);
+          result = peekPage(await ctx.returns!.take(false), offset);
         } else if (url.pathname === "/v1/dispatch/returns") {
           const origin = originPaneSchema.optional().parse(data.origin);
           result = await conductorCall("returns", {}, origin, async () => ({ returns: await ctx.returns!.take(true, origin) }));

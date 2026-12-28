@@ -257,7 +257,7 @@ on a working agent is tried again every 5 seconds, under the same `deliveryId`.
 
 CLI equivalent: `phren dispatch returns`. `phren dispatch returns --watch` prints them as they land, one line each, until Ctrl-C (`--json`: one JSON object per line), without marking them read, so an agent conductor on the same Hook still gets them; `--consume` takes them as it prints.
 
-The Hook route behind it, `POST /v1/dispatch/returns`, takes the unread returns (marks them read). With `?peek=1` it lists the same rows and leaves them unread; a peek is answered by this Hook itself, never forwarded to a conductor's successor, and refused from a peer. `POST /v1/dispatch/returns/ack { "dispatch": "<uuid>" }` marks only that dispatch's return read (used by `phren dispatch wait`), and is refused from a peer the same way.
+The Hook route behind it, `POST /v1/dispatch/returns`, takes the unread returns (marks them read). With `?peek=1` it leaves the rows unread. If the result spans multiple pages, pass the returned `next` number as `&offset=<next>` until the response omits it. Each page reads the current unread list and fits within 1 MiB. This Hook answers peeks locally and refuses them from peers. `POST /v1/dispatch/returns/ack { "dispatch": "<uuid>" }` marks only that dispatch's return read (used by `phren dispatch wait`), and is refused from a peer the same way.
 
 A `needs-you` row includes `questions` with titles and options when a worker
 asks for input or permission. A live request carries an `approval` object with `actionId`, `tool`, and, when known,

@@ -1,3 +1,4 @@
+import { peekReturns } from "./dispatch-peek.js";
 import { setTimeout as sleepTimer } from "node:timers/promises";
 import { hookRequest } from "./client.js";
 import { workingAfterReturn } from "./dispatch.js";
@@ -98,8 +99,7 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
       receipt = objects(list.dispatches).find(row => row.id === id);
     } catch (error) { listError = error; }
     try {
-      const peek = await request("/v1/dispatch/returns?peek=1", {});
-      peeked = objects(peek.returns).find(row => row.id === id);
+      peeked = (await peekReturns(request, {}, id)).find(row => row.id === id);
     } catch (error) { peekError = error; }
     if (!listError) {
       if (receipt) unknownSince = undefined;
@@ -111,7 +111,7 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     returned = fromReceipt && String(fromReceipt.at ?? "") > String(peeked?.at ?? "") ? fromReceipt : peeked ?? fromReceipt;
     // Live state is read on every poll, even when a return exists: a historical
     // needs-you return must not mask a worker that has resumed.
-    if (receipt?.target) {
+    if (receipt?.target && !receipt.closedAt) {
       try {
         const answer = await request("/v1/dispatch/workers", { targets: [{ ...object(receipt.target), dispatch: id }] });
         worker = objects(answer.workers)[0];
@@ -150,7 +150,7 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
       return 1;
     }
     const workerState = typeof worker?.state === "string" ? worker.state : typeof object(receipt?.worker).state === "string" ? String(object(receipt?.worker).state) : undefined;
-    if (workerState === "gone" || workerState === "closed") {
+    if (receipt?.closedAt || workerState === "gone" || workerState === "closed") {
       final("gone");
       return 1;
     }

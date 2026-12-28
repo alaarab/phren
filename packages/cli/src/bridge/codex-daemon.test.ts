@@ -372,3 +372,12 @@ describe("codex-daemon helpers", () => {
     expect(await underCodexDaemon({ CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED: "1" }, 1100)).toBe(true);
   });
 });
+
+it("finds a conversation after 39 other rollout files held by the same daemon", async () => {
+  proc(500, 1, 60 * MIN, DAEMON);
+  tui("last", "/work/app", 1000, 20 * MIN);
+  held[500] = [...Array.from({ length: 39 }, (_, n) => path.join(folder,
+    `rollout-2026-09-26T10-03-41-${String(n).padStart(8, "0")}-2df6-7202-aef7-264f5484fbdb.jsonl`)),
+    await rollout(9, "/work/app", 19 * MIN)];
+  expect(await paneIdentity("default", pane("last"), true)).toBe(id(9));
+});

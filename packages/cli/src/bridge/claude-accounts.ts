@@ -243,8 +243,9 @@ export function claudeAccountRef(home: ClaudeHome, labels = readLabels()): Accou
 export function claudeLoginFingerprint(home: ClaudeHome): string | undefined {
   const identity = oauthIdentity(home.configFile);
   // accountUuid is the login; the organization separates two seats of one login. Email only when no uuid.
-  const stable = identity.uuid ? `${identity.uuid}|${identity.organization ?? ""}` : identity.email;
-  if (!stable) return undefined;
+  const login = identity.uuid ?? identity.email;
+  if (!login) return undefined;
+  const stable = identity.uuid || identity.organization ? `${login}|${identity.organization ?? ""}` : login;
   let credentials: { mtimeMs: number; size: number; ino: number } | undefined;
   try {
     const value = statSync(path.join(home.dir, ".credentials.json"));

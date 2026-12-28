@@ -125,8 +125,8 @@ export class TurnQueue {
       await this.save();
     } else if (delivery.state === "failed" && (item.state !== "failed" || item.detail !== delivery.reason)) {
       this.fail(item, "delivery-failed", delivery.reason); await this.save();
-    } else if (delivery.state === "unknown" && item.state === "unknown" && Date.now() - Date.parse(item.updatedAt) > RETENTION_MS) {
-      this.fail(item, "delivery-failed", "The Hook stopped while sending this prompt and never learned whether the agent took it."); await this.save();
+    } else if (item.state !== "failed" && Date.now() - Date.parse(item.updatedAt) > RETENTION_MS) {
+      this.fail(item, "delivery-failed", "Delivery was not confirmed within a day. Check the conversation before resending."); await this.save();
     }
   }
   private eligible(item: TurnQueueItem, current: TurnQueuePane, excludeOwn = false, allowConsumed = false): boolean {

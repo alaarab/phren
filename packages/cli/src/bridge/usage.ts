@@ -805,6 +805,7 @@ export class AccountUsageReader {
   /** `allAccounts`: one Claude row per home. Otherwise only the default home's, as
    *  before accounts existed, since older phones refuse two rows of one source. */
   async read(sources?: Set<string>, allAccounts = false): Promise<{ accounts: AccountUsage[] }> {
+    if (sources?.size === 1 && sources.has("claude")) return { accounts: oneRowPerLogin(await this.claudeRows(allAccounts)) };
     const [limits, spending] = await Promise.all([this.limits(allAccounts),
       this.spending(sources?.has("copilot") ?? true, sources?.has("elevenlabs") ?? true)]);
     return { accounts: [...oneRowPerLogin(limits), ...spending] };
@@ -815,6 +816,10 @@ export class AccountUsageReader {
       this.pending ??= bounded(this.readCodex(), () => unanswered("codex", "Codex")).then(value => { this.cached = { at: this.now(), value }; return value; }).finally(() => { this.pending = undefined; });
     }
     const codex = this.pending ?? Promise.resolve(this.cached!.value);
+    const [codexValue, claude, subscription] = await Promise.all([codex, this.claudeRows(allAccounts), readCodexSubscription(undefined, new Date(this.now()))]);
+    return [{ ...codexValue, ...(subscription ? { subscription } : {}), account: CODEX_ACCOUNT }, ...claude];
+  }
+  private async claudeRows(allAccounts: boolean): Promise<AccountUsage[]> {
     // Every home, default first; the labels and keys are read once per poll.
     const homes = allAccounts ? claudeHomes() : claudeHomes().slice(0, 1);
     const claudeRow = async (home: ClaudeHome): Promise<AccountUsage> => {
@@ -835,8 +840,7 @@ export class AccountUsageReader {
       const withCredit = credit.length ? { ...usage, windows: [...usage.windows, ...credit], ...(apiCredit ? { apiCredit } : {}), message: undefined, updatedAt: usage.updatedAt ?? now.toISOString() } : usage;
       return { ...withCredit, ...(subscription ? { subscription } : {}), account: { ...claudeAccountRef(home), ...(email ? { email } : {}) } };
     };
-    const [codexValue, claude, subscription] = await Promise.all([codex, Promise.all(homes.map(claudeRow)), readCodexSubscription(undefined, new Date(this.now()))]);
-    return [{ ...codexValue, ...(subscription ? { subscription } : {}), account: CODEX_ACCOUNT }, ...claude];
+    return Promise.all(homes.map(claudeRow));
   }
   /** ElevenLabs is read only when the caller shows it: every read spends a request against the key's quota. */
   private async spending(includeCopilot: boolean, includeElevenLabs: boolean): Promise<AccountUsage[]> {

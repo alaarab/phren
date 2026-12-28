@@ -348,3 +348,16 @@ it("accepts an idle Codex composer after launch without borrowing a stale reply"
   expect(await recoverCodexEnd(open, read, async () => composer)).toEqual({ completed: true, screenOnly: true });
   expect(await recoverCodexEnd(open, read, async () => "• Working (1m • esc to interrupt)\n" + composer)).toBeUndefined();
 });
+
+it("keeps an active Codex turn working over a previous Stop while respecting a held question", async () => {
+  const { codexServers } = await import("./codex-servers.js");
+  const { availablePaneEvidence } = await import("./session-evidence.js");
+  const active = vi.spyOn(codexServers, "forTarget").mockReturnValue({ threadId: session, activeTurn: "new" } as never);
+  try {
+    const current = { ...pane, workspace_id: "w1", tab_id: "t1", agent: "codex", agent_status: "done" };
+    const evidence = availablePaneEvidence("default", current, session, record(0, undefined, 1000, "codex"));
+    expect(resolveEffectiveStatus(evidence)).toBe("working");
+    expect(resolveEffectiveStatus({ ...evidence, held: true })).toBe("waiting");
+    expect(resolveEffectiveStatus({ ...evidence, replaced: true })).toBe("done");
+  } finally { active.mockRestore(); }
+});

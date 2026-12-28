@@ -539,6 +539,31 @@ describe("Claude accounts in usage", () => {
       json: async () => ({ limits: [{ kind: "session", percent: (init?.headers as Record<string, string>).authorization === "Bearer work-token" ? 61 : 1, resets_at: null }] }) }) as unknown as Response) as unknown as typeof fetch;
     expect((await fetchClaudeUsage((await readClaudeToken(noKeychain, "linux", work))!, fetchImpl, now)).windows[0].usedPercent).toBe(61);
   });
+  it("changes limits when an email-only login switches organizations", async () => {
+    const login = (organizationUuid: string) => writeFile(path.join(home, ".claude-work", ".claude.json"),
+      JSON.stringify({ oauthAccount: { emailAddress: "same@example.test", organizationUuid, billingType: "claude_pro" } }));
+    let calls = 0;
+    const r = reader("linux", async (date, h) => h.id === "work"
+      ? claudeUsage({ rate_limits: { five_hour: { used_percentage: ++calls === 1 ? 100 : 20 } } }, date) : undefined);
+    const work = async () => (await r.limits()).find(row => row.account?.id === "work")!;
+    await login("first");
+    const first = await work();
+    expect(first.windows[0].usedPercent).toBe(100);
+    await login("second");
+    const second = await work();
+    expect(second.account?.key).not.toBe(first.account?.key);
+    expect(second.windows[0].usedPercent).toBe(20);
+  });
+
+  it("answers Claude-only fleet requests without starting unrelated probes", async () => {
+    const codex = vi.fn(async () => codexUsage({ rateLimits: limits }, now));
+    const stats = vi.fn(openCode), router = vi.fn(noOpenRouter), go = vi.fn(noOpenCodeGo);
+    const r = new AccountUsageReader(codex, () => 0, async () => undefined, stats, router, go, noCopilot, "linux");
+    const rows = await Promise.all(Array.from({ length: 40 }, () => r.read(new Set(["claude"]), true)));
+    expect([codex, stats, router, go].map(probe => probe.mock.calls.length)).toEqual([0, 0, 0, 0]);
+    expect(rows.every(row => row.accounts.length === 2 && row.accounts.every(a => a.source === "claude"))).toBe(true);
+  });
+
   it("caches each home separately for a minute", async () => {
     const calls: Record<string, number> = {};
     let time = 0;
