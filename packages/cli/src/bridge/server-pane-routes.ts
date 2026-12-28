@@ -814,7 +814,13 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         if (id) agentHooks.deliveries.queue(id, target);
         return { ok: true, queued: true, ...(id ? { state: "queued" } : {}), turnId };
       } catch (error) {
-        if (error instanceof AppServerRpcError) { refused.abort(); throw new BridgeError(409, `Codex refused the message: ${error.message}`, { promptNotSent: true }); }
+        if (error instanceof AppServerRpcError) {
+          refused.abort();
+          // The turn can end between lookup and steer. An explicit refusal
+          // confirms no input was accepted, so an automatic report can wait.
+          if (automatic) throw busyHandOff(error.message);
+          throw new BridgeError(409, `Codex refused the message: ${error.message}`, { promptNotSent: true });
+        }
         if (error instanceof CodexServerUnavailable) {
           refused.abort();
           if (automatic) throw busyHandOff(error.message);
@@ -839,6 +845,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         if (steering || automatic) {
           // A screen read and the durable reservation both yield to pane changes.
           const current = await validateTarget(target, true, true).catch(() => undefined);
+          if (!current && automatic) throw busyHandOff("Cannot verify the Codex terminal for the hand-off yet.");
           if (!current || current.terminal_id !== pane.terminal_id) {
             throw new BridgeError(409, "Cannot confirm the same Codex terminal is ready for the hand-off.", { promptNotSent: true });
           }

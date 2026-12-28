@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hookRequest } from "./client.js";
+import { AppServerRpcError } from "./codex-app-server.js";
 import { CodexServerUnavailable, codexServers } from "./codex-servers.js";
 import { handOff } from "./hand-off.js";
 import { HandOffQueue } from "./hand-off-queue.js";
@@ -469,6 +470,35 @@ describe("hand-offs during an active Codex turn", () => {
     { target, text, deliveryId, hookQueued: true }, {} as never, () => {}, {}, undefined, true);
   beforeEach(() => { pane.agent_status = "working"; });
 
+  const queueFor = (root: string) => new HandOffQueue({ root, validate: async () => pane, ready: async () => true,
+    send: async (target, text, deliveryId, typing) => await paneRouteOnce(context, new URL("http://phren.local/v1/prompt"),
+      { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, undefined, true) as Json });
+
+  it.each(["refused steer", "final validation"])("retries an unsent automatic report after %s", async condition => {
+    const root = await mkdtemp(path.join(tmpdir(), "report-queue-"));
+    try {
+      const queue = queueFor(root), id = `pr-${"a".repeat(40)}`;
+      readScreen.mockResolvedValue("Working (esc to interrupt)\n›\nTab to queue message");
+      const steer = vi.spyOn(codexServers, "steerActive").mockResolvedValue({ turnId: "working-2" });
+      if (condition === "refused steer") {
+        vi.mocked(codexServers.forTarget).mockReturnValue({ threadId: target.session, activeTurn: "working-1" } as never);
+        steer.mockRejectedValueOnce(new AppServerRpcError(-32600, "turn ended", "turn/steer"));
+      } else {
+        vi.mocked(validateTarget).mockResolvedValueOnce({ ...pane }).mockRejectedValueOnce(new Error("temporary read failure"));
+      }
+      expectDelivery.mockResolvedValue("delivered");
+      expect(await queue.enqueue({ deliveryId: id, target, text })).toMatchObject({ queued: true, state: "queued" });
+      expect(expectDelivery.mock.calls[0][3].aborted).toBe(true);
+      expect(prompt).not.toHaveBeenCalled();
+      if (condition === "refused steer") {
+        vi.mocked(codexServers.forTarget).mockReturnValue({ threadId: target.session, activeTurn: "working-2" } as never);
+      }
+      await queue.tick(); await queue.tick();
+      expect(steer).toHaveBeenCalledTimes(condition === "refused steer" ? 2 : 0);
+      expect(prompt).toHaveBeenCalledTimes(condition === "final validation" ? 1 : 0);
+      expect(await queue.status(id, target)).toMatchObject({ delivered: true, state: "delivered" });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
   it.each([
     ["notice draft", `handoff-notice-${"a".repeat(40)}`],
     ["dispatch draft", `notice-${"b".repeat(32)}`],
@@ -480,9 +510,7 @@ describe("hand-offs during an active Codex turn", () => {
   ])("keeps a hand-off queued through a temporary obstruction (%s)", async (condition, id) => {
     const root = await mkdtemp(path.join(tmpdir(), "steer-queue-"));
     try {
-      const queue = new HandOffQueue({ root, validate: async () => pane, ready: async () => true,
-        send: async (target, text, deliveryId, typing) => await paneRouteOnce(context, new URL("http://phren.local/v1/prompt"),
-          { target, text, deliveryId, hookQueued: true }, {} as never, typing, {}, undefined, true) as Json });
+      const queue = queueFor(root);
       const ready = "Working (esc to interrupt)\n›\nTab to queue message";
       readScreen.mockResolvedValue(ready);
       if (condition.endsWith("draft")) readScreen.mockResolvedValue(ready.replace("›", "› local draft"));
