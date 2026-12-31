@@ -735,7 +735,7 @@ function globAllFiles(phrenPath: string, profile?: string, onlyProjectDirs?: rea
   // Index global skills so search_knowledge can find them
   const globalSkillsDir = path.join(phrenPath, "global", "skills");
   if (statFileOrDirectory(globalSkillsDir)?.isDirectory()) {
-    const skillFiles = globSync("**/*.md", { cwd: globalSkillsDir, nodir: true });
+    const skillFiles = globSync("**/*.md", { cwd: globalSkillsDir, nodir: true }).sort();
     for (const relFile of skillFiles) {
       if (!skillEnabled(phrenPath, relFile.split("/")[0], profile)) continue;
       const fullPath = path.join(globalSkillsDir, relFile);
