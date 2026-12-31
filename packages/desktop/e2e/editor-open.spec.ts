@@ -179,3 +179,25 @@ test("a reused workspace stays read-only when write permission becomes unknown",
   expect(await page.evaluate(() => (window as any).secondDoc.save())).toBe(false);
   expect(writes).toEqual([]);
 });
+
+test("Markdown, JSON, shell and YAML files from another computer open coloured", async ({ page }) => {
+  await page.evaluate(() => {
+    const el = document.createElement("div");
+    el.id = "kinds";
+    el.style.cssText = "position:fixed;inset:80px;z-index:1000";
+    document.body.append(el);
+  });
+  for (const [path, language] of [["notes.md", "markdown"], ["data.json", "json"], ["run.sh", "shellscript"], ["list.yaml", "yaml"]]) {
+    await page.evaluate((name) => {
+      const w = window as any;
+      w.kindDoc = w.mod.openEditorDoc(document.getElementById("kinds"), {
+        computer: "peer", child: { id: "session", target: { session: "session" } }, path: name,
+      });
+    }, path);
+    await expect(page.locator("#kinds .view-lines")).toContainText("line0");
+    // The text of the fake file is the same each time; what matters is that no kind stays plain text.
+    await expect.poll(() => page.evaluate((name) => (window as any).PhrenEditorHost.monaco.editor.getModels()
+      .find((m: any) => m.uri.path.endsWith(name))?.getLanguageId(), path)).toBe(language);
+    await page.evaluate(() => { (window as any).kindDoc.close(); document.getElementById("kinds")!.replaceChildren(); });
+  }
+});
