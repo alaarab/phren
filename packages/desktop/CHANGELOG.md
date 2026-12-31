@@ -16,6 +16,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- The window no longer stays empty when the network changes (Wi-Fi, a VPN) while Phren opens: it loads again.
 - **The menu shows every section in a small window.** When the row does not fit, its labels and spacing get shorter. Home and Agents could slide out on the left while a page of Fleet was open.
 - **Replace all** is offered only when every match is shown. With more than 500 matches it replaced only the ones listed.
 - **Commit messages and review notes** you had not finished come back when you reopen Changes.

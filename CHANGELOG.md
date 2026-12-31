@@ -5,13 +5,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.18] - 2026-12-31
+
 ### Added
 
 - The Hook reports graphics cards with a computer's resources: how busy, memory, temperature and the programs on them, for AMD and NVIDIA on Linux, NVIDIA on Windows, and Macs. On Linux a powered-down laptop card stays asleep; Windows does not say whether a card sleeps, so there the Hook asks only while someone looks. `GET /v1/resources?history=1` adds the last hour.
+- The manual and the website describe every feature, and a check keeps each command documented.
 
 ### Fixed
 
-- A job waiting in `phren heavy` keeps its place when the queue is busy, instead of ending with a lock error.
+- A job waiting in `phren heavy` keeps its place when the queue is busy, instead of ending with a lock error. If the queue stays busy for a minute, the job says which process holds it and where.
+- Global skills are always listed in the same order.
+- On a computer, the groups in the side bar of the docs page open, so every link can be reached.
+
+### Security
+
+- The Hook's connections use ws 8.23.4. It closes two ways in which somebody who can reach the Hook could overload it from outside ([GHSA-8862-65x6-997w](https://github.com/websockets/ws/security/advisories/GHSA-8862-65x6-997w), [GHSA-25qv-j4h4-x525](https://github.com/websockets/ws/security/advisories/GHSA-25qv-j4h4-x525)).
+
+### Maintenance
+
+- Updated dependencies, among them glob 15, which makes indexing a store faster. Separately versioned work, not part of this package: Phren Studio inside the desktop app, and a VS Code extension without the settings and commands that never worked, where a click opens a review item.
 
 ## [0.4.17] - 2026-12-27
 
