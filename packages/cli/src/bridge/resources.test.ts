@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assess, collectResources, gpusWithPanes, heavyKind, linuxChip, linuxModel, parseMacHardware, heavyProcesses, parseEtime, parseMeminfo, parsePmset, parsePs, parseSwap, parseProcVmstatSwapins, parseVmStatSwapins, type ProcessRow, ResourceMonitor, readMemory, RESOURCES_RETIRE_MS, withStartTimes } from "./resources.js";
+import { assess, collectResources, gpusWithPanes, heavyKind, linuxChip, linuxModel, parseMacHardware, heavyProcesses, parseEtime, parseMeminfo, parsePmset, parsePs, parseSwap, parseProcVmstatSwapins, parseVmStatSwapins, type ProcessRow, ResourceMonitor, RESOURCES_RETIRE_MS, withStartTimes } from "./resources.js";
 import { GpuMonitor } from "./gpus.js";
 
 const GB = 1024 ** 3;
@@ -241,8 +241,7 @@ describe("computer hardware", () => {
       const monitor = new ResourceMonitor({ cards: new GpuMonitor({ platform: "darwin", run: () => new Promise(() => {}) }) });
       await monitor.note();
       // Windows does not say how much memory is free, so its line stays empty.
-      const measured = (await readMemory()).availablePercent !== undefined;
-      expect(monitor.history().memory.at(-1)).toEqual(measured ? expect.any(Number) : null);
+      expect(monitor.history().memory.at(-1)).toEqual(process.platform === "win32" ? null : expect.any(Number));
       expect(monitor.history().gpus).toEqual({});
     } finally { vi.unstubAllEnvs(); }
   });
