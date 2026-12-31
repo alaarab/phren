@@ -2,7 +2,7 @@
 // a native WebContentsView that lies above this section. The page here is only
 // its frame and states; the shell owns the view's bounds and visibility.
 import { el } from "../dom.js";
-import { watchLayers } from "../shell/layers.js";
+import { areaOnTop, watchAreaTop } from "../shell/layers.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { readStudioAddress } from "./settings/prefs.js";
 
@@ -68,7 +68,14 @@ export function mountStudio(root) {
   let failMessage = "";
   let openedAddress = null;
   let visible = false;
-  let layerOpen = false;
+  let covered = false;
+
+  let coverage = null;
+
+  function refreshCoverage() {
+    if (coverage) coverage.check();
+    else covered = !areaOnTop(area, doc);
+  }
 
   function openSettings() {
     showSection("settings");
@@ -91,7 +98,7 @@ export function mountStudio(root) {
 
   function syncView() {
     if (!hasShell) return;
-    const want = visible && !layerOpen && screen === "ready" && !!address;
+    const want = visible && !covered && screen === "ready" && !!address;
     if (want) {
       sendBounds();
       shell.studioShow?.();
@@ -128,6 +135,7 @@ export function mountStudio(root) {
     failMessage = "";
     screen = "opening";
     render();
+    refreshCoverage();
     shell.studioOpen(next, boundsNow());
     syncView();
   }
@@ -147,6 +155,7 @@ export function mountStudio(root) {
       return;
     }
     render();
+    refreshCoverage();
     syncView();
   }
 
@@ -191,16 +200,23 @@ export function mountStudio(root) {
   const onStateEvent = shell?.onStudioState?.((state) => onState(state));
   doc.addEventListener("phren:studio-address", addressChanged);
   const onResize = () => { if (visible && screen === "ready") sendBounds(); };
+  const onScroll = () => { if (visible && screen === "ready") sendBounds(); };
   win.addEventListener?.("resize", onResize);
+  win.addEventListener?.("scroll", onScroll, true);
 
   let observer = null;
   const Observer = win.ResizeObserver ?? globalThis.ResizeObserver;
   if (Observer) {
-    observer = new Observer(() => { if (visible && screen === "ready") sendBounds(); });
+    observer = new Observer(() => {
+      if (!visible) return;
+      refreshCoverage();
+      if (screen === "ready") sendBounds();
+      syncView();
+    });
     observer.observe?.(area);
   }
-  const stopLayers = watchLayers((open) => {
-    layerOpen = open;
+  coverage = watchAreaTop(area, (onTop) => {
+    covered = !onTop;
     syncView();
   }, doc);
 
@@ -214,6 +230,7 @@ export function mountStudio(root) {
         render();
         return;
       }
+      refreshCoverage();
       if (!address) {
         screen = "empty";
         render();
@@ -232,10 +249,11 @@ export function mountStudio(root) {
       if (hasShell) shell.studioHide?.();
     },
     destroy() {
-      stopLayers?.();
+      coverage?.stop?.();
       onStateEvent?.();
       doc.removeEventListener("phren:studio-address", addressChanged);
       win.removeEventListener?.("resize", onResize);
+      win.removeEventListener?.("scroll", onScroll, true);
       observer?.disconnect?.();
     },
   };

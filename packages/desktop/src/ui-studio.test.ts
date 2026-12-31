@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// @ts-expect-error plain browser ESM without types
+import { areaOnTop } from "../ui/shell/layers.js";
 
 // A tiny DOM with enough events and mutation reporting for the Studio section.
 class FakeNode {
@@ -70,7 +72,7 @@ class FakeNode {
   }
   click() { this.dispatchEvent({ type: "click", preventDefault() {}, stopPropagation() {} }); }
   contains(node: FakeNode): boolean { return node === this || this.childNodes.some((child) => child.contains(node)); }
-  getBoundingClientRect() { return this._rect ?? { left: 10, top: 20, width: 300, height: 200 }; }
+  getBoundingClientRect() { return this._rect ?? { left: 0, top: 0, width: 0, height: 0 }; }
   _rect?: { left: number; top: number; width: number; height: number };
   all(): FakeNode[] { return [this, ...this.childNodes.flatMap((child) => child.all())]; }
   querySelector(selector: string): FakeNode | null { return this.querySelectorAll(selector)[0] ?? null; }
@@ -154,6 +156,19 @@ class FakeDocument {
   dispatchEvent(event: any) {
     for (const fn of [...(this.listeners.get(event?.type) ?? [])]) fn(event);
   }
+  elementFromPoint(x: number, y: number): FakeNode | null {
+    if (this.hit) return this.hit(x, y);
+    let found: FakeNode | null = null;
+    const visit = (node: FakeNode) => {
+      if (node.hidden || node.getAttribute("hidden") !== null) return;
+      const rect = node.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.left + rect.width && y >= rect.top && y <= rect.top + rect.height) found = node;
+      for (const child of node.childNodes) visit(child);
+    };
+    visit(this.body);
+    return found;
+  }
+  hit?: (x: number, y: number) => FakeNode | null;
   notify() {
     if (this.notifying) return;
     this.notifying = true;
@@ -195,12 +210,24 @@ function setup({ address = "", shell = true }: { address?: string; shell?: boole
     },
     ResizeObserver: class {
       callback: () => void;
-      static instances: any[] = [];
       constructor(callback: () => void) { this.callback = callback; win.resizeObservers.push(this); }
       observe() {}
       disconnect() {}
     },
     resizeObservers: [] as any[],
+    rafId: 0,
+    rafs: new Map<number, () => void>(),
+    requestAnimationFrame(fn: () => void) {
+      const id = ++this.rafId;
+      this.rafs.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame(id: number) { this.rafs.delete(id); },
+    flushFrame() {
+      const callbacks = [...this.rafs.values()];
+      this.rafs.clear();
+      for (const callback of callbacks) callback();
+    },
   };
   doc.defaultView = win;
   const localStorage = {
@@ -224,6 +251,39 @@ function findText(root: FakeNode, text: string): FakeNode | undefined {
 function button(root: FakeNode, label: string): FakeNode | undefined {
   return root.all().find((node) => node.tagName === "BUTTON" && node.textContent === label);
 }
+function placeArea(root: FakeNode) {
+  const area = root.querySelector(".studio-area")!;
+  area._rect = { left: 10, top: 50, width: 400, height: 300 };
+  return area;
+}
+
+describe("area coverage", () => {
+  const rect = { left: 0, top: 0, width: 400, height: 200 };
+  const area = {
+    getBoundingClientRect: () => rect,
+    contains: (node: any) => node === area || node?.inside === true,
+  };
+  const child = { inside: true };
+  const overlay = { inside: false };
+  const check = (hit: (x: number, y: number) => unknown) => areaOnTop(area, { elementFromPoint: (x: number, y: number) => hit(x, y) });
+
+  it("is on top with nothing over it and with an element inside the area", () => {
+    expect(check(() => area)).toBe(true);
+    expect(check(() => child)).toBe(true);
+  });
+
+  it("is covered in the middle", () => {
+    expect(check((x, y) => (Math.abs(x - 200) < 20 && Math.abs(y - 100) < 20 ? overlay : area))).toBe(false);
+  });
+
+  it("is covered at only a corner", () => {
+    expect(check((x, y) => (x < 20 && y < 20 ? overlay : area))).toBe(false);
+  });
+
+  it("is covered by a menu on only the upper edge between the fixed points", () => {
+    expect(check((x, y) => (y <= 20 && x >= 100 && x <= 180 ? overlay : area))).toBe(false);
+  });
+});
 
 beforeEach(() => { vi.resetModules(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
@@ -264,6 +324,7 @@ describe("Studio section states", () => {
     const { root, phrenDesktop, stateListeners } = setup({ address: "my-mac.tailnet.ts.net" });
     const { mountStudio } = await import("../ui/sections/studio.js");
     const handle = mountStudio(root);
+    placeArea(root);
     handle.show();
     stateListeners[0]({ state: "ready" });
     expect(phrenDesktop.studioShow).toHaveBeenCalled();
@@ -277,29 +338,34 @@ describe("Studio section states", () => {
     expect(phrenDesktop.studioShow).toHaveBeenCalled();
   });
 
-  it("hides the view under an open dialog or menu and shows it again when the layer closes", async () => {
-    const { root, phrenDesktop, stateListeners, doc } = setup({ address: "my-mac.tailnet.ts.net" });
+  it("hides the view while something covers the area and shows it again when uncovered", async () => {
+    const { root, phrenDesktop, stateListeners, doc, win } = setup({ address: "my-mac.tailnet.ts.net" });
     const { mountStudio } = await import("../ui/sections/studio.js");
     const handle = mountStudio(root);
+    placeArea(root);
     handle.show();
     stateListeners[0]({ state: "ready" });
+    expect(phrenDesktop.studioShow).toHaveBeenCalled();
     phrenDesktop.studioHide.mockClear();
     phrenDesktop.studioShow.mockClear();
     const dialog = doc.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-modal", "true");
+    dialog._rect = { left: 0, top: 0, width: 1000, height: 1000 };
     doc.body.append(dialog);
+    win.flushFrame();
     expect(phrenDesktop.studioHide).toHaveBeenCalled();
     expect(phrenDesktop.studioShow).not.toHaveBeenCalled();
     dialog.remove();
+    win.flushFrame();
     expect(phrenDesktop.studioShow).toHaveBeenCalled();
     phrenDesktop.studioHide.mockClear();
     phrenDesktop.studioShow.mockClear();
     const menu = doc.createElement("div");
-    menu.setAttribute("role", "menu");
+    menu._rect = { left: 10, top: 50, width: 120, height: 60 };
     doc.body.append(menu);
+    win.flushFrame();
     expect(phrenDesktop.studioHide).toHaveBeenCalled();
     menu.remove();
+    win.flushFrame();
     expect(phrenDesktop.studioShow).toHaveBeenCalled();
   });
 
@@ -314,7 +380,7 @@ describe("Studio section states", () => {
   });
 
   it("follows the area and the window size with bounds", async () => {
-    const { root, phrenDesktop, stateListeners, doc, win } = setup({ address: "my-mac.tailnet.ts.net" });
+    const { root, phrenDesktop, stateListeners, win } = setup({ address: "my-mac.tailnet.ts.net" });
     const { mountStudio } = await import("../ui/sections/studio.js");
     const handle = mountStudio(root);
     const area = root.querySelector(".studio-area")!;
@@ -334,6 +400,7 @@ describe("Studio section states", () => {
     const { root, phrenDesktop, stateListeners, doc, storage } = setup({ address: "my-mac.tailnet.ts.net" });
     const { mountStudio } = await import("../ui/sections/studio.js");
     const handle = mountStudio(root);
+    placeArea(root);
     handle.show();
     stateListeners[0]({ state: "ready" });
     phrenDesktop.studioClose.mockClear();
