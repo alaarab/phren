@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { linkUi, startHarness, type Harness } from "./helpers.js";
+import { linkUi, openApp, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness;
 let unlink: () => void;
@@ -50,7 +50,7 @@ test.beforeEach(async ({ page }) => {
     }
     return route.continue();
   });
-  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  await openApp(page, h.url);
   await page.evaluate(async () => {
     const w = window as any;
     const { store } = await import("/shell/store.js" as string);

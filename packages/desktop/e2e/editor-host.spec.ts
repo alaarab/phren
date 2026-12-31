@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { linkUi, startHarness, type Harness } from "./helpers.js";
+import { linkUi, openApp, startHarness, type Harness } from "./helpers.js";
 
 // The app falls back to plain Monaco without a word when VS Code's editor
 // cannot start, so this asks the bundle itself.
@@ -11,7 +11,7 @@ test.afterAll(async () => { await h?.close(); unlink(); });
 test("VS Code's editor starts with its theme, colours TypeScript and takes typing", async ({ page }, info) => {
   const problems: string[] = [];
   page.on("pageerror", (error) => problems.push(error.message));
-  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  await openApp(page, h.url);
   await page.evaluate(async () => {
     const w = window as any;
     await import("/editor-host/editor-host.js" as string);
