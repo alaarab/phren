@@ -1,4 +1,10 @@
+import path from "node:path";
 import { defineConfig } from "@playwright/test";
+
+// The specs press the default keys, so the person's own Herdr and desktop key files must not count.
+// Neither file exists. Workers load this config too.
+process.env.HERDR_CONFIG = path.join(import.meta.dirname, "e2e", "no-herdr-config.toml");
+process.env.PHREN_DESKTOP_CONFIG = path.join(import.meta.dirname, "e2e", "no-desktop-config.toml");
 
 // The desktop daemon's own smoke test: a fake Hook and the real daemon, in
 // process, driven through a headless browser.
