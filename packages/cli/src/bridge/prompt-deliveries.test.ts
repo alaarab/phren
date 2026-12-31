@@ -324,6 +324,7 @@ describe("a message the agent never takes fails loudly", () => {
       { type: "response_item", timestamp, payload: { type: "function_call_output", output: "x".repeat(600_000) } },
     ];
     await writeFile(path.join(sessions, `rollout-2026-10-28T12-00-00-${target.session}.jsonl`), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    const locate = vi.spyOn(PromptDeliveries.prototype as unknown as { locate(): Promise<void> }, "locate");
     const restarted = new PromptDeliveries(file, () => clock);
     stores.push(restarted);
     restarted.stopped(target, "term-1");
@@ -332,6 +333,10 @@ describe("a message the agent never takes fails loudly", () => {
     await restarted.observe(target.server, [pane("idle")]);
     await restarted.flush();
     expect(restarted.status(id, target)).toMatchObject({ state: "delivered", session: target.session });
+    // The row's line is looked up in the background and then saved: wait for it, or it writes into the deleted folder.
+    expect(locate).toHaveBeenCalled();
+    await Promise.all(locate.mock.results.map(result => result.value));
+    locate.mockRestore();
   });
 
   describe("in a Codex transcript", () => {

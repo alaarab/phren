@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { makeTempDir } from "../test-helpers.js";
 
 const temps: Array<ReturnType<typeof makeTempDir>> = [];
@@ -66,8 +66,13 @@ function writeNpm(directory: string, source: string): void {
   }
 }
 
-/** A PATH with no real npm on it. */
-const NO_NPM_PATH = process.platform === "win32" ? path.join(path.parse(process.cwd()).root, "phren-no-npm") : "/bin:/usr/bin";
+/** A PATH with no npm on it, whatever the machine has installed: only sh, env and node. */
+const NO_NPM_PATH = process.platform === "win32" ? path.join(path.parse(process.cwd()).root, "phren-no-npm") : makeTempDir("phren-no-npm-").path;
+if (process.platform !== "win32") {
+  for (const program of ["/bin/sh", "/usr/bin/env"]) fs.symlinkSync(program, path.join(NO_NPM_PATH, path.basename(program)));
+  fs.symlinkSync(process.execPath, path.join(NO_NPM_PATH, "node"));
+  afterAll(() => fs.rmSync(NO_NPM_PATH, { recursive: true, force: true }));
+}
 
 function baseEnv(home: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   // A failing npm shadows any real install when a test does not supply one.
@@ -83,6 +88,11 @@ function baseEnv(home: string, overrides: NodeJS.ProcessEnv = {}): NodeJS.Proces
 const LOAD_SCRIPT = (module: string, store?: string) => `const code = await import(${JSON.stringify(pathToFileURL(module).href)});
 const loaded = await code.loadCodePackage(${store === undefined ? "" : JSON.stringify(store)});
 console.log(JSON.stringify({ marker: loaded?.marker, from: code.loadedFrom() }));`;
+
+it("keeps every npm off the no-npm PATH", () => {
+  const names = NO_NPM_PATH.split(path.delimiter).flatMap(directory => fs.existsSync(directory) ? fs.readdirSync(directory) : []);
+  expect(names.filter(name => /^npm(\.|$)/i.test(name))).toEqual([]);
+});
 
 it("resolves PHREN_CODE_PACKAGE first", () => {
   const root = tempDir("code-env-");

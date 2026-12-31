@@ -92,14 +92,16 @@ describe("uninstall: non-interactive sessions", () => {
         } else {
           fs.mkdirSync(path.join(root, marker));
         }
-        const before = fs.readdirSync(root);
+        // Two things appear in any home phren runs with: its own compile cache, and Library on macOS.
+        const files = () => fs.readdirSync(home, { recursive: true }).map(String)
+          .filter(name => name !== ".cache" && !/^(Library|\.cache[\\/]phren)([\\/]|$)/.test(name)).sort();
+        const before = files();
         const result = runCliExec(["uninstall", "--yes"], {
           PHREN_PATH: root, HOME: home, USERPROFILE: home, PATH: "", PHREN_BRIDGE_HOME: path.join(tmp.path, "bridge"),
           CLAUDE_CONFIG_DIR: path.join(home, ".claude"), CODEX_HOME: path.join(home, ".codex"), COPILOT_HOME: path.join(home, ".copilot"),
         });
         expect(result.stdout).toContain("Refusing");
-        // macOS creates Library in any home a program runs with.
-        expect(fs.readdirSync(root).filter(name => name !== "Library")).toEqual(before);
+        expect(files()).toEqual(before);
         expect(fs.readFileSync(file, "utf8")).toBe("keep\n");
       } finally {
         tmp.cleanup();
