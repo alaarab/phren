@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
-import { withFileLock } from "../governance/locks.js";
+import { FileLockBusyError, withFileLock } from "../governance/locks.js";
 import { type Budget, type Pressure, pressureReason } from "./budget.js";
 
 /**
@@ -165,7 +165,16 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
   };
   if (!options.redeem) write();
   const sleep = options.sleep ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
-  let said = "";
+  // Others kept the lock for the whole wait: not an error, this job asks again with the same ticket.
+  type Busy = { lockFile: string };
+  const locked = (target: string, decideNow: () => Decision | Busy): Decision | Busy => {
+    try { return withFileLock<Decision | Busy>(target, decideNow); }
+    catch (error) {
+      if (error instanceof FileLockBusyError) return { lockFile: target + ".lock" };
+      throw error;
+    }
+  };
+  let said = "", busySaid = false, longSaid = false, busySince: number | undefined;
   try {
     for (;;) {
       const pressure = await options.pressure().catch(() => undefined);
@@ -208,15 +217,31 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
         }
         return result;
       };
-      const decision = withFileLock(path.join(dir, ".queue"), () =>
-        paired ? withFileLock(path.join(workers, ".queue"), attempt) : attempt());
-      if (decision.start) {
-        const waited = now() - began;
-        options.report(`${decision.warning ? `warning: ${decision.warning}. ` : ""}started${waited >= 1_000 ? ` after waiting ${minutes(waited)}` : ""}`);
-        return { id, release, waitedMs: waited, setIdle(idle) { ticket.idle = idle || undefined; write(); } };
+      const decision = locked(path.join(dir, ".queue"), () => paired ? locked(path.join(workers, ".queue"), attempt) : attempt());
+      if ("lockFile" in decision) {
+        busySince ??= now();
+        if (!busySaid) { busySaid = true; options.report("queued: the queue is busy, asking again"); }
+        // withFileLock clears a dead process's lock after 30 s, but not one whose pid another program has now,
+        // or that comes from another system. Nobody would ever free that one, so say where it is.
+        if (!longSaid && now() - busySince >= 60_000) {
+          let holder: string | undefined;
+          try { holder = fs.readFileSync(decision.lockFile, "utf8").split("\n", 1)[0]; } catch { /* Released just now. */ }
+          if (holder) {
+            longSaid = true;
+            options.report(`queued: the queue has been busy for ${minutes(now() - busySince)}: pid ${holder} holds ${decision.lockFile}. If that process is not a phren job, delete the file`);
+          }
+        }
+      } else {
+        busySince = undefined;
+        longSaid = false;
+        if (decision.start) {
+          const waited = now() - began;
+          options.report(`${decision.warning ? `warning: ${decision.warning}. ` : ""}started${waited >= 1_000 ? ` after waiting ${minutes(waited)}` : ""}`);
+          return { id, release, waitedMs: waited, setIdle(idle) { ticket.idle = idle || undefined; write(); } };
+        }
+        if (decision.reason !== said) { said = decision.reason; options.report(`queued: ${decision.reason}`); }
       }
-      if (decision.reason !== said) { said = decision.reason; options.report(`queued: ${decision.reason}`); }
-      if (options.timeoutMs !== undefined && now() - began >= options.timeoutMs) throw new QueueTimeout(`gave up after ${minutes(now() - began)} in the queue: ${said}`);
+      if (options.timeoutMs !== undefined && now() - began >= options.timeoutMs) throw new QueueTimeout(`gave up after ${minutes(now() - began)} in the queue: ${said || "the queue is busy"}`);
       await sleep(options.pollMs ?? 5_000);
     }
   } catch (error) { release(); throw error; }
