@@ -1,4 +1,4 @@
-// Electron 44 shell: spawn the daemon and show its UI in a BrowserWindow. From
+// Electron shell: spawn the daemon and show its UI in a BrowserWindow. From
 // a checkout the daemon runs on the system Node; the installed app runs it on
 // Electron's own Node (ELECTRON_RUN_AS_NODE), which loads node-pty's N-API
 // binary too, so an install needs no Node of its own.
