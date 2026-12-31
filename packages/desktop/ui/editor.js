@@ -13,6 +13,7 @@ import { openDiffDoc } from "./diff-doc.js";
 import { createPathMatcher } from "./quick-paths.js";
 
 const MONO = '"JetBrains Mono", ui-monospace, Menlo, monospace';
+const LINE_HEIGHT = 19;
 const THEME = "phren";
 
 let monacoPromise = null;
@@ -64,6 +65,8 @@ function injectStyle() {
 .ed-btn:hover{color:var(--text);border-color:var(--accent);}
 .ed-editors{position:relative;flex:1;min-height:0;}
 .ed-editors>div{position:absolute;inset:0;}
+.ed-preview{overflow:auto;padding-top:8px;white-space:pre;tab-size:4;font:13px/${LINE_HEIGHT}px ${MONO};user-select:text;}
+.ed-preview-gutter{position:sticky;left:0;float:left;text-align:right;color:var(--muted);background:var(--bg);padding-right:26px;user-select:none;pointer-events:none;}
 .ed-close-ask{position:absolute;inset:0;z-index:40;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.4);}
 .ed-close-ask.open{display:flex;}
 dialog.ed-close-ask{width:100%;height:100%;max-width:none;max-height:none;padding:0;border:0;}
@@ -79,6 +82,10 @@ dialog.ed-close-ask::backdrop{background:transparent;}
 /** The editor: VS Code's own (monaco-vscode-api, ui/editor-host/) with its
  * themes, grammars and extensions when that bundle is built, else Monaco's
  * standalone AMD build with the Phren theme defined here. */
+export function warmEditor() {
+  loadMonaco().catch(() => {}); // A real open retries a failed preload.
+}
+
 function loadMonaco() {
   if (monacoPromise) return monacoPromise;
   monacoPromise = import("/editor-host/editor-host.js")
@@ -168,7 +175,9 @@ function languageFor(monaco, path) {
   for (const lang of monaco.languages.getLanguages()) {
     if (lang.extensions && lang.extensions.some((e) => e.toLowerCase() === ext)) return lang.id;
   }
-  return "plaintext";
+  // The VS Code host can infer a language from the URI even when Monaco's
+  // standalone language registry lacks the extension.
+  return usingHost ? undefined : "plaintext";
 }
 
 // The host parses the registered name as a URI, then passes that same name
@@ -478,8 +487,8 @@ function acquireModel(ws, uri, path, file, previous) {
   if (!entry) {
     const language = languageFor(ws.monaco, path);
     let model = ws.monaco.editor.getModel(uri);
-    if (model) ws.monaco.editor.setModelLanguage(model, language);
-    else model = ws.monaco.editor.createModel(file.text, language, uri);
+    if (!model) model = ws.monaco.editor.createModel(file.text, language, uri);
+    else if (language) ws.monaco.editor.setModelLanguage(model, language);
     entry = { model, views: new Set(), referrers: new Set() };
     models.set(key, entry);
   }
@@ -909,6 +918,11 @@ export function openEditorDoc(el, opts) {
     ...(usingHost ? {} : { theme: THEME }),
     fontFamily: MONO,
     fontSize: 13,
+    lineHeight: LINE_HEIGHT,
+    glyphMargin: false,
+    lineNumbersMinChars: 5,
+    lineDecorationsWidth: 10,
+    readOnly: true,
     minimap: { enabled: false },
     automaticLayout: true,
     scrollBeyondLastLine: false,
@@ -1001,10 +1015,36 @@ export function openEditorDoc(el, opts) {
     if (nowDirty !== dirty) { dirty = nowDirty; opts.onDirty?.(dirty); }
   }
 
-  async function load(w, file, baselines) {
+  let preview = null;
+  function showPreview(file) {
+    if (closed || ready || ws || file.binary) return;
+    const pane = document.createElement("div");
+    preview = pane;
+    pane.className = "ed-preview";
+    const gutter = document.createElement("div");
+    gutter.className = "ed-preview-gutter";
+    gutter.setAttribute("aria-hidden", "true");
+    let lines = 1;
+    const newline = /\r\n?|\n/g;
+    while (newline.test(file.text)) lines++;
+    gutter.style.width = `calc(${Math.max(5, String(lines).length)}ch + 26px)`;
+    gutter.style.height = `${lines * LINE_HEIGHT}px`;
+    // Keep one text node even for large files. Only number the visible lines.
+    function numberLines() {
+      const first = Math.floor(pane.scrollTop / LINE_HEIGHT);
+      const count = Math.min(lines - first, Math.ceil(pane.clientHeight / LINE_HEIGHT) + 1);
+      gutter.style.paddingTop = `${first * LINE_HEIGHT}px`;
+      gutter.textContent = Array.from({ length: count }, (_, i) => first + i + 1).join("\n");
+    }
+    pane.append(gutter, document.createTextNode(file.text));
+    editors.append(pane);
+    numberLines();
+    pane.addEventListener("scroll", numberLines);
+  }
+
+  async function load(file) {
     if (closed) return;
-    ws = w;
-    monaco = w.monaco;
+    monaco = ws.monaco;
     const uri = ws.uriFor(opts.path);
     const previous = models.get(uri.toString())?.file;
     buffer = acquireModel(ws, uri, opts.path, file, baselines.has(previous) ? previous : undefined);
@@ -1012,12 +1052,17 @@ export function openEditorDoc(el, opts) {
     buffer.views.add(view);
     if (isDiff) await setUpDiff();
     else setUpEditor();
+    if (preview) {
+      editor.setScrollPosition({ scrollTop: preview.scrollTop, scrollLeft: preview.scrollLeft });
+      preview.remove();
+      preview = null;
+    }
     if (dirty && file.version !== buffer.file.version) showChanged(file.version);
     ready = true;
     renderCrumb();
     applyPendingLine();
     // "No code index" waits for the lookup.
-    ws.indexReady.then(() => { if (model) renderCrumb(); });
+    ws.indexReady.then(() => { if (model) renderCrumb(); }, () => {});
   }
 
   function setUpEditor() {
@@ -1080,8 +1125,13 @@ export function openEditorDoc(el, opts) {
     placeholders: new Set(), refresh, save, closeAsk, onModelChange,
   };
   let readError;
-  Promise.all([workspace.ready, read.catch((err) => { readError = err; throw err; }), capabilities])
-    .then(([w, file]) => load(w, file, baselines))
+  const initialized = Promise.all([workspace.ready, capabilities]).then(([w]) => { ws = w; });
+  const fileReady = read.then((file) => {
+    showPreview(file);
+    return file;
+  }, (err) => { readError = err; throw err; });
+  Promise.all([initialized, fileReady])
+    .then(([, file]) => load(file))
     .catch((err) => {
       if (closed) return;
       ready = true;
