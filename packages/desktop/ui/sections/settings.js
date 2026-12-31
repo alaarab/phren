@@ -9,6 +9,7 @@ import { button, el, heading } from "./settings/ui.js";
 import { buildComputers } from "./settings/computers.js";
 import { buildApprovals } from "./settings/approvals.js";
 import { buildKeys } from "./settings/keys.js";
+import { buildStudio } from "./settings/studio.js";
 import { buildAppearance } from "./settings/appearance.js";
 import { buildNotifications } from "./settings/notifications.js";
 import { buildDiagnostics } from "./settings/diagnostics.js";
@@ -26,6 +27,7 @@ const PAGES = [
   { id: "approvals", label: "Approvals" },
   { id: "keys", label: "Keys" },
   { id: "extensions", label: "Extensions" },
+  { id: "studio", label: "Studio" },
   { id: "appearance", label: "Appearance" },
   { id: "notifications", label: "Notifications" },
   { id: "diagnostics", label: "Diagnostics" },
@@ -85,6 +87,7 @@ export function mountSettings(root) {
     show() { if (current) panes.get(current)?.refresh?.(); },
     hide() { if (current) panes.get(current)?.refresh?.hide?.(); },
     close() { for (const pane of panes.values()) pane.refresh?.close?.(); },
+    open(pageId) { select(pageId); },
   };
 }
 
@@ -93,6 +96,7 @@ const BUILDERS = {
   approvals: buildApprovals,
   keys: buildKeys,
   extensions: buildExtensions,
+  studio: buildStudio,
   appearance: buildAppearance,
   notifications: buildNotifications,
   diagnostics: buildDiagnostics,

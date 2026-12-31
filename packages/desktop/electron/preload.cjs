@@ -68,4 +68,15 @@ contextBridge.exposeInMainWorld("phrenDesktop", {
     }
   }),
   onOpenSession: (fn) => ipcRenderer.on("phren:open-session", (_event, key) => fn(String(key))),
+  studioOpen: (address, bounds) => ipcRenderer.send("phren:studio-open", String(address ?? ""), bounds),
+  studioBounds: (bounds) => ipcRenderer.send("phren:studio-bounds", bounds),
+  studioHide: (covered) => ipcRenderer.send("phren:studio-hide", covered === true),
+  studioShow: (mayFocus) => ipcRenderer.send("phren:studio-show", mayFocus === true),
+  studioReload: () => ipcRenderer.send("phren:studio-reload"),
+  studioClose: () => ipcRenderer.send("phren:studio-close"),
+  studioTest: (address) => ipcRenderer.invoke("phren:studio-test", String(address ?? "")),
+  onStudioState: (fn) => ipcRenderer.on("phren:studio-state", (_event, state) => fn({
+    state: state?.state === "ready" || state?.state === "failed" || state?.state === "closed" ? state.state : "opening",
+    ...(typeof state?.message === "string" ? { message: state.message } : {}),
+  })),
 });

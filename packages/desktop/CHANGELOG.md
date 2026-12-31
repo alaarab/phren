@@ -8,6 +8,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
+- **Studio** shows the web page of Phren Studio from one of your computers inside the app, reached over Tailscale.
 - Approving, rejecting or deleting in the memory view checks the finding it rests on, writes in an order that never loses the only copy, and refuses a note that somebody changed meanwhile.
 - A delete that was open when you switched computers can no longer hit the other computer. Schedules whose folder is missing can be deleted again.
 - A WSL computer stays in the list when a check takes too long.

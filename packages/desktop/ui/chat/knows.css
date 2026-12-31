@@ -196,6 +196,7 @@
   pointer-events: none;
 }
 .knows-toast {
+  pointer-events: auto; /* so that the Studio section sees it on top and makes room */
   padding: 8px 16px;
   border-radius: 999px;
   background: var(--raised);

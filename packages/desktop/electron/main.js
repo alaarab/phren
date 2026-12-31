@@ -2,16 +2,18 @@
 // a checkout the daemon runs on the system Node; the installed app runs it on
 // Electron's own Node (ELECTRON_RUN_AS_NODE), which loads node-pty's N-API
 // binary too, so an install needs no Node of its own.
-import { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, screen, session, shell } from "electron";
+import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, globalShortcut, ipcMain, nativeImage, screen, session, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import os, { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runUpdateAction, startUpdates } from "./updates.js";
 import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
+import { parseStudioAddress, studioProxy, studioRequestAllowed, tailscaleIsUp } from "./studio-address.js";
+import { askStudio, createStudioView, scaleBounds, STUDIO_OFF, studioRequestPasses } from "./studio-view.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -34,6 +36,11 @@ let quitId = 0;
 let editorWindow = null;
 let summonKey = null;
 let tray = null;
+let studio = null;
+let studioSession = null;
+/** The addresses that Settings is testing right now. */
+const studioProbes = [];
+const STUDIO_PARTITION = "phren-studio";
 // Shown notifications, kept until used so their handlers are not collected.
 const liveNotes = new Set();
 
@@ -107,6 +114,7 @@ function showOnReady(win, { themed = false, maximized = false } = {}) {
     }
   });
   win.on("closed", () => {
+    closeStudioView();
     if (mainWindow === win) mainWindow = null;
     if (editorWindow === win) {
       editorWindow = null;
@@ -181,6 +189,12 @@ function createWindow(url) {
       details.preventDefault();
     }
   });
+  win.webContents.on("did-start-navigation", (details) => {
+    // The new page opens Studio again and finds its view, with the work in it.
+    if (details.isMainFrame && !details.isSameDocument) studio?.hide();
+  });
+  win.webContents.on("render-process-gone", () => studio?.hide());
+  win.webContents.on("destroyed", () => closeStudioView());
   win.webContents.setWindowOpenHandler((details) => {
     const referrer = details.referrer && details.referrer.url;
     if (/^https?:\/\//.test(details.url) && referrer && sameOrigin(referrer, origin)) {
@@ -214,7 +228,7 @@ function requestQuit(install) {
       detail: "Unsaved changes will be lost.",
       buttons: ["Cancel", "Quit anyway"], defaultId: 0, cancelId: 0,
     });
-    finishQuit(id, choice === 1);
+    finishQuit(id, choice === 1, true);
     if (choice === 1 && !win.isDestroyed()) win.destroy();
   };
   quitRequest = { id, install, fallback, timer: setTimeout(fallback, 5000) };
@@ -222,7 +236,8 @@ function requestQuit(install) {
   catch { fallback(); }
 }
 
-function finishQuit(id, answer) {
+/** `anyway` when the person let everything unsaved go already. */
+function finishQuit(id, answer, anyway = false) {
   const request = quitRequest;
   if (!request || request.id !== id) return;
   clearTimeout(request.timer);
@@ -234,8 +249,20 @@ function finishQuit(id, answer) {
     request.timer = setTimeout(request.fallback, 190_000);
     return;
   }
+  if (answer === true && studio && !anyway) {
+    // The app itself may go. The request stays open while Studio is asked, so that nothing asks twice.
+    void studio.leave().then((left) => {
+      if (quitRequest !== request) return;
+      quitRequest = null;
+      if (left) quitNow(id, request);
+    });
+    return;
+  }
   quitRequest = null;
-  if (answer !== true) return;
+  if (answer === true) quitNow(id, request);
+}
+
+function quitNow(id, request) {
   quitting = true;
   if (!request.install) { app.quit(); return; }
 
@@ -394,6 +421,158 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function getStudioSession() {
+  if (studioSession) return studioSession;
+  const created = session.fromPartition(STUDIO_PARTITION);
+  created.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  created.setPermissionCheckHandler(() => false);
+  created.webRequest.onBeforeRequest((details, callback) => {
+    const origins = { origin: studio?.origin(), probes: studioProbes };
+    studioRequestPasses(details, origins, (host) => created.resolveHost(host), tailscaleUp)
+      .then((passes) => callback({ cancel: !passes }), () => callback({ cancel: true }));
+  });
+  created.on("will-download", (event, item) => {
+    let allowed = false;
+    const expected = studio?.origin();
+    if (expected) {
+      try {
+        const initiator = typeof item.getInitiatorOrigin === "function" ? item.getInitiatorOrigin() : "";
+        allowed = initiator ? new URL(initiator).origin === expected : new URL(item.getURL()).origin === expected;
+      } catch { allowed = false; }
+    }
+    // Leaving savePath unset keeps Electron's own save dialog.
+    if (!allowed) event.preventDefault();
+  });
+  studioSession = created;
+  return created;
+}
+
+/** Studio's document URL: its origin over http, never a blob or data document. */
+function studioDocumentAllowed(url, origin, isMainFrame = true) {
+  if (!studioRequestAllowed(url, origin)) return false;
+  if (isMainFrame) {
+    try {
+      const protocol = new URL(url).protocol;
+      if (protocol === "blob:" || protocol === "data:") return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
+function createStudioWebContentsView(origin) {
+  getStudioSession();
+  const view = new WebContentsView({
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      partition: STUDIO_PARTITION,
+    },
+  });
+  const wc = view.webContents;
+  wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+  wc.setWindowOpenHandler(() => ({ action: "deny" }));
+  wc.on("will-attach-webview", (event) => event.preventDefault());
+  wc.on("will-navigate", (details) => {
+    if (!studioDocumentAllowed(details.url, origin, true)) details.preventDefault();
+  });
+  wc.on("will-frame-navigate", (details) => {
+    if (!studioDocumentAllowed(details.url, origin, details.isMainFrame ?? true)) details.preventDefault();
+  });
+  wc.on("will-redirect", (details) => {
+    if (!studioDocumentAllowed(details.url, origin, details.isMainFrame ?? true)) details.preventDefault();
+  });
+  const win = mainWindow;
+  if (win && !win.isDestroyed()) win.contentView.addChildView(view);
+  view.remove = () => {
+    try {
+      if (win && !win.isDestroyed()) win.contentView.removeChildView(view);
+    } catch { /* the window or view is already gone */ }
+  };
+  return view;
+}
+
+function emitStudioState(state) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.webContents.send("phren:studio-state", state); } catch { /* closing */ }
+  }
+}
+
+/** Read through `os`, so that a test can say what this computer's network looks like. */
+const tailscaleUp = () => tailscaleIsUp(os.networkInterfaces());
+
+const closeOffStudio = () => getStudioSession().setProxy(studioProxy([studio?.origin(), ...studioProbes]));
+
+/** Whether unsaved work in Studio may go. Electron wants the answer before the page unloads, so this waits. */
+const confirmStudioLeave = () => askAboutStudio(["Stay", "Leave"], "Studio has unsaved work.", "If you leave the page, that work is lost.");
+const confirmStudioHung = () => askAboutStudio(["Wait", "Close anyway"], "Studio is not responding. Close anyway?", "Unsaved work in it is lost.");
+
+function askAboutStudio(buttons, message, detail) {
+  const options = { type: "warning", buttons, defaultId: 0, cancelId: 0, noLink: true, message, detail };
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  // Quit from the menu bar can come while the window is hidden.
+  if (win && !win.isVisible()) showWindow();
+  return (win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) === 1;
+}
+
+/** The question to /api comes before every page, so the session is closed off by then. */
+const studioFetch = async (url, options) => {
+  await closeOffStudio();
+  return getStudioSession().fetch(url, options);
+};
+
+function getStudio() {
+  if (!studio) {
+    studio = createStudioView({
+      createView: (origin) => createStudioWebContentsView(origin),
+      request: studioFetch,
+      resolveHost: (host) => getStudioSession().resolveHost(host),
+      onState: (state) => emitStudioState(state),
+      tailscaleUp,
+      confirmLeave: confirmStudioLeave,
+      confirmHung: confirmStudioHung,
+      focusApp: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus(); },
+      contentSize: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return null;
+        const [width, height] = mainWindow.getContentSize();
+        return { width, height };
+      },
+    });
+  }
+  return studio;
+}
+
+function closeStudioView() {
+  if (studio) {
+    studio.close();
+    studio = null;
+  }
+}
+
+function studioZoomFactor() {
+  if (!mainWindow || mainWindow.isDestroyed()) return 1;
+  try { return mainWindow.webContents.getZoomFactor(); } catch { return 1; }
+}
+
+async function testStudioAddress(address) {
+  let origin;
+  try {
+    ({ origin } = parseStudioAddress(address));
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
+  if (!tailscaleUp()) return { ok: false, message: STUDIO_OFF };
+  studioProbes.push(origin);
+  try {
+    return await askStudio(origin, studioFetch);
+  } finally {
+    // Only this test's own entry: another one of the same address may still run.
+    studioProbes.splice(studioProbes.indexOf(origin), 1);
+    void closeOffStudio();
+  }
+}
+
 function registerIpc() {
   const fromMainWindow = (event) =>
     mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents;
@@ -461,6 +640,37 @@ function registerIpc() {
   ipcMain.handle("phren:summon-key", (event, accel) => {
     if (!fromMainWindow(event) || typeof accel !== "string" || accel.length > 64) return false;
     return setSummon(accel);
+  });
+  const isStudioBounds = (bounds) =>
+    !!bounds && typeof bounds === "object" &&
+    ["x", "y", "width", "height"].every((key) => typeof bounds[key] === "number" && Number.isFinite(bounds[key]));
+  ipcMain.on("phren:studio-open", (event, address, bounds) => {
+    if (!pageOrigin(event) || typeof address !== "string" || !isStudioBounds(bounds)) return;
+    void getStudio().open(address, scaleBounds(bounds, studioZoomFactor()));
+  });
+  ipcMain.on("phren:studio-bounds", (event, bounds) => {
+    if (!pageOrigin(event) || !isStudioBounds(bounds)) return;
+    studio?.setBounds(scaleBounds(bounds, studioZoomFactor()));
+  });
+  ipcMain.on("phren:studio-hide", (event, covered) => {
+    if (!pageOrigin(event)) return;
+    studio?.hide(covered === true);
+  });
+  ipcMain.on("phren:studio-show", (event, mayFocus) => {
+    if (!pageOrigin(event)) return;
+    studio?.show(mayFocus === true);
+  });
+  ipcMain.on("phren:studio-reload", (event) => {
+    if (!pageOrigin(event)) return;
+    studio?.reload();
+  });
+  ipcMain.on("phren:studio-close", (event) => {
+    if (!pageOrigin(event)) return;
+    void studio?.leave();
+  });
+  ipcMain.handle("phren:studio-test", (event, address) => {
+    if (!pageOrigin(event) || typeof address !== "string") return null;
+    return testStudioAddress(address);
   });
 }
 

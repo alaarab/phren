@@ -127,7 +127,23 @@ The titlebar pills:
 | Code | What changed, most used and code notes from the code index |
 | Schedules | Scheduled prompts, the next runs, history, run now, edit |
 | Previews | Every computer's local web servers and simulators |
+| Studio | Phren Studio from one of your computers over Tailscale, in a view of its own |
 | Settings | Computers and their health, keys, extensions, themes, notifications |
+
+Studio shows the web page of Phren Studio running on one of your computers.
+Set its Tailscale address in Settings › Studio: only an address ending in
+`.ts.net` or in `100.64.0.0/10` is accepted, over http on port 8470 unless
+another port is given, and Studio is reached only from devices signed in to
+your Tailscale account. Tailscale must be on, on this computer too, and the
+name must lead to a Tailscale address; Studio is not opened otherwise. The app
+looks for this computer's address on Tailscale's own interface (`tailscale…`,
+`utun…`), so Tailscale under another interface name counts as off. The page
+runs in its own in-memory session, only from that address, with no preload and
+no permissions; it keeps its page while you look at another section and hides
+while a dialog, menu or the palette is open over it. When the page has unsaved
+work, the app asks before a reload, another address or quitting lets it go, and
+a page that does not answer is closed only when you say so. In the desktop app
+it opens there; in a browser it says to use the app.
 
 Changes shows a **Phren remembers** card over the changed files, like
 gitboy's pull request card: the findings that cite those files or a function

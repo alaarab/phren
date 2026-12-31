@@ -8,6 +8,7 @@ export const PR_KEY = "phren.desktop.notify-pr";
 export const STALL_KEY = "phren.desktop.notify-stalled";
 export const RECENT_KEY = "phren.desktop.recent-switch";
 export const TITLE_CHAT_KEY = "phren.desktop.title-chat";
+export const STUDIO_ADDRESS_KEY = "phren.desktop.studio-address";
 export const SIZES = [12, 13, 14];
 
 // ------------------------------------------------------------ preferences
@@ -41,4 +42,16 @@ applyTranscriptSize(readTranscriptSize());
 export function readSidebarRows() {
   try { return localStorage.getItem(SIDEBAR_ROWS_KEY) === "compact" ? "compact" : "detailed"; }
   catch { return "detailed"; }
+}
+
+export function readStudioAddress() {
+  try { return localStorage.getItem(STUDIO_ADDRESS_KEY) ?? ""; }
+  catch { return ""; }
+}
+
+export function writeStudioAddress(address) {
+  try {
+    if (address) localStorage.setItem(STUDIO_ADDRESS_KEY, address);
+    else localStorage.removeItem(STUDIO_ADDRESS_KEY);
+  } catch { /* private window: this session only */ }
 }
