@@ -212,7 +212,7 @@ describe("studio view", () => {
     expect(view.webContents.loadURL).not.toHaveBeenCalled();
     expect(view.setBounds).toHaveBeenLastCalledWith({ x: 4, y: 5, width: 200, height: 150 });
     expect(view.setVisible).toHaveBeenLastCalledWith(true);
-    expect(states).toEqual([{ state: "opening" }, { state: "ready" }]);
+    expect(states).toEqual([{ state: "opening" }, { state: "ready" }, { state: "ready" }]);
   });
 
   it("closes the old view before asking the next address", async () => {
@@ -588,6 +588,23 @@ describe("askStudio", () => {
       ok: false,
       message: "Studio does not answer. Is Tailscale on, on this device and on the computer?",
     });
+  });
+});
+
+describe("asking again for the address that is open", () => {
+  it("tells the page where the view stands, so that it never waits for a message that was sent before", async () => {
+    const states: string[] = [];
+    const view = makeView(ORIGIN, []);
+    const studio = makeStudio({ createView: () => view, request: vi.fn(async () => response(200, info())), onState: (state: { state: string }) => states.push(state.state) });
+    const box = { x: 0, y: 0, width: 100, height: 100 };
+    const opening = studio.open(ORIGIN, box);
+    await studio.open(ORIGIN, box);
+    expect(states).toEqual(["opening", "opening"]);
+    await opening;
+    view.webContents.emit("did-finish-load");
+    await studio.open(ORIGIN, box);
+    expect(states).toEqual(["opening", "opening", "ready", "ready"]);
+    expect(view.webContents.loadURL).toHaveBeenCalledTimes(1);
   });
 });
 

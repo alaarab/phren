@@ -321,6 +321,7 @@ export function createStudioView({ createView, request, onState, contentSize, re
     if (origin === nextOrigin && (view || pendingController)) {
       view?.setBounds?.(bounds);
       if (view && ready) view.setVisible?.(true);
+      emit({ state: ready ? "ready" : "opening" });
       return;
     }
     resetViewState();

@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { runUpdateAction, startUpdates } from "./updates.js";
 import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
-import { addWebrtcPolicy, studioRequestAllowed, parseStudioAddress } from "./studio-address.js";
+import { studioProxy, studioRequestAllowed, parseStudioAddress } from "./studio-address.js";
 import { askStudio, createStudioView, scaleBounds, studioRequestPasses } from "./studio-view.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
@@ -417,9 +417,6 @@ function getStudioSession() {
     studioRequestPasses(details, origins, (host) => created.resolveHost(host))
       .then((passes) => callback({ cancel: !passes }), () => callback({ cancel: true }));
   });
-  created.webRequest.onHeadersReceived((details, callback) => {
-    callback({ responseHeaders: addWebrtcPolicy(details.responseHeaders) });
-  });
   created.on("will-download", (event, item) => {
     let allowed = false;
     if (studioAllowedOrigin) {
@@ -489,7 +486,13 @@ function emitStudioState(state) {
   }
 }
 
-const studioFetch = (url, options) => getStudioSession().fetch(url, options);
+const closeOffStudio = () => getStudioSession().setProxy(studioProxy([studioAllowedOrigin, studioProbeOrigin]));
+
+/** The question to /api comes before every page, so the session is closed off by then. */
+const studioFetch = async (url, options) => {
+  await closeOffStudio();
+  return getStudioSession().fetch(url, options);
+};
 
 function getStudio() {
   if (!studio) {
@@ -533,6 +536,7 @@ async function testStudioAddress(address) {
     return await askStudio(origin, studioFetch);
   } finally {
     if (studioProbeOrigin === origin) studioProbeOrigin = null;
+    void closeOffStudio();
   }
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error -- plain JavaScript of the Electron shell
-import { addWebrtcPolicy, isTailnetAddress, parseStudioAddress, readStudioInfo, studioRequestAllowed } from "../electron/studio-address.js";
+import { isTailnetAddress, parseStudioAddress, readStudioInfo, studioProxy, studioRequestAllowed } from "../electron/studio-address.js";
 
 const REFUSED = "Studio needs the computer's Tailscale address, like my-mac.tailnet.ts.net or 100.64.0.1.";
 const BAD_PORT = "The port has to be between 1 and 65535.";
@@ -111,20 +111,14 @@ describe("isTailnetAddress", () => {
   });
 });
 
-describe("addWebrtcPolicy", () => {
-  it("adds the directive without dropping or renaming existing headers", () => {
-    const headers = { "content-type": ["text/html"], "content-security-policy": ["default-src 'self'"] };
-    const updated = addWebrtcPolicy(headers);
-    expect(updated["content-type"]).toEqual(["text/html"]);
-    expect(Object.keys(updated).filter((key) => key.toLowerCase() === "content-security-policy")).toEqual(["content-security-policy"]);
-    expect(updated["content-security-policy"]).toEqual(["default-src 'self'; webrtc 'block'"]);
-  });
-
-  it("adds the header when it is absent, keeping its own casing", () => {
-    const updated = addWebrtcPolicy({ "Content-Security-Policy": ["script-src 'self'"], "x-test": ["1"] });
-    expect(updated["Content-Security-Policy"]).toEqual(["script-src 'self'; webrtc 'block'"]);
-    expect(updated["x-test"]).toEqual(["1"]);
-    expect(addWebrtcPolicy({ "x-test": ["1"] })["Content-Security-Policy"]).toEqual(["webrtc 'block'"]);
+describe("studioProxy", () => {
+  it("lets only the given origins past a proxy that is not there, this computer included", () => {
+    expect(studioProxy(["http://my-mac.tailnet.ts.net:8470", null])).toEqual({
+      proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>,my-mac.tailnet.ts.net:8470",
+    });
+    expect(studioProxy([null, null]).proxyBypassRules).toBe("<-loopback>");
+    // An address on port 80 has no port in its origin, and must not open every port of that computer.
+    expect(studioProxy(["http://my-mac.tailnet.ts.net:80"]).proxyBypassRules).toBe("<-loopback>,my-mac.tailnet.ts.net:80");
   });
 });
 

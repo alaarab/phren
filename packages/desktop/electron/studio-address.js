@@ -47,23 +47,14 @@ export function isTailnetAddress(address) {
   return !!parts && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
 }
 
-/** Add webrtc 'block' to the CSP header, preserving all other headers and their casing. */
-export function addWebrtcPolicy(responseHeaders) {
-  const headers = { ...(responseHeaders ?? {}) };
-  const directive = "webrtc 'block'";
-  const key = Object.keys(headers).find((name) => name.toLowerCase() === "content-security-policy");
-  if (!key) {
-    headers["Content-Security-Policy"] = [directive];
-    return headers;
-  }
-  const value = headers[key];
-  const values = Array.isArray(value) ? value : [String(value ?? "")];
-  const next = values.map((entry) => {
-    const text = String(entry ?? "").trim();
-    return text ? `${text}; ${directive}` : directive;
+/** The proxy rules of the Studio session: everything goes to a proxy that is not there, except these
+ * origins. webRequest does not see WebRTC; the proxy holds it as well. */
+export function studioProxy(origins) {
+  const direct = origins.filter(Boolean).map((origin) => {
+    const { hostname, port } = new URL(origin);
+    return `${hostname}:${port || 80}`;
   });
-  headers[key] = next.length ? next : [directive];
-  return headers;
+  return { proxyRules: "http://127.0.0.1:9", proxyBypassRules: ["<-loopback>", ...direct].join(",") };
 }
 
 /** Why Studio at `status` is not usable, or null when its answer is right. */
