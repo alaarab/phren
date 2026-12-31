@@ -1075,6 +1075,8 @@ section {
   overflow: hidden;
 }
 
+.skills-grid--three { grid-template-columns: repeat(3, 1fr); }
+
 .skill-card {
   background: var(--bg);
   padding: 24px 28px;
@@ -1782,7 +1784,7 @@ section {
 
   .features-grid { grid-template-columns: 1fr; }
 
-  .skills-grid { grid-template-columns: 1fr; }
+  .skills-grid, .skills-grid--three { grid-template-columns: 1fr; }
 
   .footer-bar {
     flex-direction: column;
