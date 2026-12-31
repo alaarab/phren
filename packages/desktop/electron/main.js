@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 import { runUpdateAction, startUpdates } from "./updates.js";
 import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
-import { studioRequestAllowed, parseStudioAddress, readStudioInfo } from "./studio-address.js";
-import { createStudioView } from "./studio-view.js";
+import { studioRequestAllowed, parseStudioAddress } from "./studio-address.js";
+import { askStudio, createStudioView, scaleBounds } from "./studio-view.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -40,7 +40,6 @@ let studio = null;
 let studioSession = null;
 let studioAllowedOrigin = null;
 const STUDIO_PARTITION = "phren-studio";
-const STUDIO_NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
 // Shown notifications, kept until used so their handlers are not collected.
 const liveNotes = new Set();
 
@@ -456,6 +455,7 @@ function createStudioWebContentsView(origin) {
     },
   });
   const wc = view.webContents;
+  wc.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
   wc.setWindowOpenHandler(() => ({ action: "deny" }));
   wc.on("will-attach-webview", (event) => event.preventDefault());
   wc.on("will-navigate", (details) => {
@@ -483,11 +483,13 @@ function emitStudioState(state) {
   }
 }
 
+const studioFetch = (url, options) => net.fetch(url, options);
+
 function getStudio() {
   if (!studio) {
     studio = createStudioView({
       createView: (origin) => createStudioWebContentsView(origin),
-      request: (url, options) => net.fetch(url, options),
+      request: studioFetch,
       onState: (state) => emitStudioState(state),
       contentSize: () => {
         if (!mainWindow || mainWindow.isDestroyed()) return null;
@@ -507,6 +509,11 @@ function closeStudioView() {
   studioAllowedOrigin = null;
 }
 
+function studioZoomFactor() {
+  if (!mainWindow || mainWindow.isDestroyed()) return 1;
+  try { return mainWindow.webContents.getZoomFactor(); } catch { return 1; }
+}
+
 async function testStudioAddress(address) {
   let origin;
   try {
@@ -514,32 +521,7 @@ async function testStudioAddress(address) {
   } catch (error) {
     return { ok: false, message: error.message };
   }
-  const controller = new AbortController();
-  let timer = null;
-  const timeout = new Promise((resolve) => {
-    timer = setTimeout(() => { controller.abort(); resolve({ timedOut: true }); }, 8000);
-  });
-  try {
-    const result = await Promise.race([
-      (async () => {
-        const response = await net.fetch(`${origin}/api`, {
-          method: "GET",
-          headers: { "X-Phren-Studio": "app" },
-          redirect: "manual",
-          signal: controller.signal,
-        });
-        return { status: response.status, text: await response.text() };
-      })(),
-      timeout,
-    ]);
-    if (result.timedOut) return { ok: false, message: STUDIO_NO_ANSWER };
-    const message = readStudioInfo(result.status, result.text);
-    return message ? { ok: false, message } : { ok: true };
-  } catch {
-    return { ok: false, message: STUDIO_NO_ANSWER };
-  } finally {
-    clearTimeout(timer);
-  }
+  return askStudio(origin, studioFetch);
 }
 
 function registerIpc() {
@@ -615,11 +597,11 @@ function registerIpc() {
     ["x", "y", "width", "height"].every((key) => typeof bounds[key] === "number" && Number.isFinite(bounds[key]));
   ipcMain.on("phren:studio-open", (event, address, bounds) => {
     if (!pageOrigin(event) || typeof address !== "string" || !isStudioBounds(bounds)) return;
-    void getStudio().open(address, bounds);
+    void getStudio().open(address, scaleBounds(bounds, studioZoomFactor()));
   });
   ipcMain.on("phren:studio-bounds", (event, bounds) => {
     if (!pageOrigin(event) || !isStudioBounds(bounds)) return;
-    studio?.setBounds(bounds);
+    studio?.setBounds(scaleBounds(bounds, studioZoomFactor()));
   });
   ipcMain.on("phren:studio-hide", (event) => {
     if (!pageOrigin(event)) return;

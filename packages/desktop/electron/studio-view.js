@@ -4,11 +4,107 @@
 import { parseStudioAddress, readStudioInfo } from "./studio-address.js";
 
 const NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
+const STOPPED = "Studio stopped. Try again.";
 const PROBE_TIMEOUT_MS = 8000;
+const MAX_RESPONSE_BYTES = 65536;
+const TIMEOUT = { timeout: true };
 
 function whole(value) {
   const number = Number(value);
   return Number.isFinite(number) ? Math.max(0, Math.round(number)) : 0;
+}
+
+/** Page pixels to window pixels at the page's zoom factor, whole and non-negative. */
+export function scaleBounds(bounds, zoom) {
+  const factor = Number.isFinite(Number(zoom)) && Number(zoom) > 0 ? Number(zoom) : 1;
+  const scaled = (value) => {
+    const number = Number(value);
+    return Math.max(0, Math.round((Number.isFinite(number) ? number : 0) * factor));
+  };
+  return { x: scaled(bounds?.x), y: scaled(bounds?.y), width: scaled(bounds?.width), height: scaled(bounds?.height) };
+}
+
+function bytesOf(value) {
+  if (value instanceof Uint8Array) return value;
+  if (typeof value === "string") return new TextEncoder().encode(value);
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  return new TextEncoder().encode(String(value ?? ""));
+}
+
+async function readBounded(response, limit) {
+  const body = response?.body;
+  if (body && typeof body.getReader === "function") {
+    const reader = body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = bytesOf(value);
+        if (total + chunk.byteLength > limit) {
+          try { await reader.cancel(); } catch { /* already closed */ }
+          return { tooLarge: true };
+        }
+        chunks.push(chunk);
+        total += chunk.byteLength;
+      }
+    } finally {
+      try { reader.releaseLock?.(); } catch { /* reader already gone */ }
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+    return { text: new TextDecoder().decode(bytes) };
+  }
+  if (typeof response?.text === "function") {
+    const text = await response.text();
+    return new TextEncoder().encode(text).byteLength > limit ? { tooLarge: true } : { text };
+  }
+  return { tooLarge: true };
+}
+
+/** Ask one Studio origin's API, with the shared time limit, cookies and cache off, and a bounded body. */
+export async function askStudio(origin, request, { timeoutMs = PROBE_TIMEOUT_MS, controller = new AbortController() } = {}) {
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      try { controller.abort(); } catch { /* already aborted */ }
+      resolve(TIMEOUT);
+    }, timeoutMs);
+  });
+  try {
+    const asking = (() => {
+      try {
+        return Promise.resolve(request(`${origin}/api`, {
+          method: "GET",
+          headers: { "X-Phren-Studio": "app" },
+          redirect: "manual",
+          credentials: "omit",
+          cache: "no-store",
+          signal: controller.signal,
+        }));
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    })();
+    const response = await Promise.race([asking, timeout]);
+    if (response === TIMEOUT) return { ok: false, message: NO_ANSWER };
+    if (response.status !== 200) {
+      try { await response.body?.cancel?.(); } catch { /* no body to cancel */ }
+      return { ok: false, message: readStudioInfo(response.status, "") };
+    }
+    const body = await Promise.race([readBounded(response, MAX_RESPONSE_BYTES), timeout]);
+    if (body === TIMEOUT) return { ok: false, message: NO_ANSWER };
+    if (body.tooLarge) return { ok: false, message: readStudioInfo(200, null) };
+    const message = readStudioInfo(response.status, body.text);
+    return message ? { ok: false, message } : { ok: true };
+  } catch {
+    return { ok: false, message: NO_ANSWER };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function normalizeBounds(bounds, max) {
@@ -106,42 +202,12 @@ export function createStudioView({ createView, request, onState, contentSize }) 
 
     const controller = new AbortController();
     pendingController = controller;
-    let timer = null;
-    const timeout = new Promise((_, reject) => {
-      timer = setTimeout(() => { controller.abort(); reject(new Error("Timed out")); }, PROBE_TIMEOUT_MS);
-    });
-    let response;
-    let text;
-    try {
-      const asking = (() => {
-        try {
-          return Promise.resolve(request(`${nextOrigin}/api`, {
-            method: "GET",
-            headers: { "X-Phren-Studio": "app" },
-            redirect: "manual",
-            signal: controller.signal,
-          }));
-        } catch (error) {
-          return Promise.reject(error);
-        }
-      })();
-      response = await Promise.race([asking, timeout]);
-      text = await Promise.race([Promise.resolve().then(() => response.text()), timeout]);
-    } catch {
-      clearTimeout(timer);
-      if (pendingController === controller) pendingController = null;
-      if (token !== generation) return;
-      origin = null;
-      emit({ state: "failed", message: NO_ANSWER });
-      return;
-    }
-    clearTimeout(timer);
+    const answer = await askStudio(nextOrigin, request, { controller });
     if (pendingController === controller) pendingController = null;
     if (token !== generation) return;
-    const message = readStudioInfo(response.status, text);
-    if (message) {
+    if (!answer.ok) {
       origin = null;
-      emit({ state: "failed", message });
+      emit({ state: "failed", message: answer.message });
       return;
     }
 
@@ -169,8 +235,13 @@ export function createStudioView({ createView, request, onState, contentSize }) 
       if (isMainFrame === false || errorCode === -3) return;
       fail(token, NO_ANSWER);
     };
+    const onCrash = () => {
+      if (token !== generation || view !== nextView) return;
+      fail(token, STOPPED);
+    };
     wc?.on?.("did-finish-load", onFinish);
     wc?.on?.("did-fail-load", onFail);
+    wc?.on?.("render-process-gone", onCrash);
     let loading;
     try {
       loading = wc.loadURL(`${nextOrigin}/`);

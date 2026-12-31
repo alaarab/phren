@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error -- plain JavaScript of the Electron shell
-import { createStudioView } from "../electron/studio-view.js";
+import { askStudio, createStudioView, scaleBounds } from "../electron/studio-view.js";
 
 const ORIGIN = "http://my-mac.tailnet.ts.net:8470";
 const NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
@@ -46,6 +46,8 @@ describe("studio view", () => {
       method: "GET",
       headers: { "X-Phren-Studio": "app" },
       redirect: "manual",
+      credentials: "omit",
+      cache: "no-store",
     }));
     expect(request.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
     expect(createView).not.toHaveBeenCalled();
@@ -288,5 +290,93 @@ describe("studio view", () => {
     await studio.open("https://my-mac.tailnet.ts.net", { x: 0, y: 0, width: 10, height: 10 });
     expect(createView).not.toHaveBeenCalled();
     expect(states).toEqual([{ state: "failed", message: "Studio needs the computer's Tailscale address, like my-mac.tailnet.ts.net or 100.64.0.1." }]);
+  });
+
+  it("treats a crashed Studio page as failed and ignores an old view's events", async () => {
+    const order: string[] = [];
+    const first = makeView("http://my-mac.tailnet.ts.net:8470", order);
+    const second = makeView("http://box.tailnet.ts.net:8470", order);
+    const views = [first, second];
+    const createView = vi.fn(() => views.shift()!);
+    const states: Array<{ state: string; message?: string }> = [];
+    const studio = createStudioView({ createView, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => states.push(state) });
+    await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    first.webContents.emit("did-finish-load");
+    await studio.open("box.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    second.webContents.emit("did-finish-load");
+    expect(states.at(-1)).toEqual({ state: "ready" });
+    first.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    expect(states.at(-1)).toEqual({ state: "ready" });
+    expect(second.remove).not.toHaveBeenCalled();
+    second.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+    expect(states.at(-1)).toEqual({ state: "failed", message: "Studio stopped. Try again." });
+    expect(second.remove).toHaveBeenCalled();
+    expect(second.webContents.close).toHaveBeenCalled();
+  });
+
+  it("scales page bounds to window pixels at 1, 1.25 and 0.8 zoom", () => {
+    const bounds = { x: 20, y: 40, width: 400, height: 200 };
+    expect(scaleBounds(bounds, 1)).toEqual({ x: 20, y: 40, width: 400, height: 200 });
+    expect(scaleBounds(bounds, 1.25)).toEqual({ x: 25, y: 50, width: 500, height: 250 });
+    expect(scaleBounds(bounds, 0.8)).toEqual({ x: 16, y: 32, width: 320, height: 160 });
+    expect(scaleBounds({ x: 13, y: 7, width: 101, height: 51 }, 1.25)).toEqual({ x: 16, y: 9, width: 126, height: 64 });
+  });
+});
+
+describe("askStudio", () => {
+  it("asks once with no credentials or cache, and reports 403, redirect, too long, timeout and a broken connection", async () => {
+    vi.useFakeTimers();
+    const request = vi.fn(async (_url: string, _options: any) => ({ status: 403, body: { cancel: async () => {} } }));
+    expect(await askStudio(ORIGIN, request)).toEqual({
+      ok: false,
+      message: "Studio does not know this device. Sign in to Tailscale on it with the same account as the computer.",
+    });
+    expect(request.mock.calls[0][0]).toBe(`${ORIGIN}/api`);
+    expect(request.mock.calls[0][1]).toMatchObject({
+      method: "GET",
+      headers: { "X-Phren-Studio": "app" },
+      redirect: "manual",
+      credentials: "omit",
+      cache: "no-store",
+    });
+
+    expect(await askStudio(ORIGIN, vi.fn(async () => ({ status: 302, body: { cancel: async () => {} } })))).toEqual({
+      ok: false,
+      message: "Something else answers at this address, not Phren Studio.",
+    });
+
+    let reads = 0;
+    let cancelled = false;
+    const oversized = {
+      status: 200,
+      body: {
+        getReader: () => ({
+          read: async () => {
+            reads += 1;
+            return { done: false, value: new Uint8Array(10_000) };
+          },
+          cancel: async () => { cancelled = true; },
+          releaseLock: () => {},
+        }),
+      },
+    };
+    expect(await askStudio(ORIGIN, vi.fn(async () => oversized))).toEqual({
+      ok: false,
+      message: "Something else answers at this address, not Phren Studio.",
+    });
+    expect(reads).toBeLessThanOrEqual(7);
+    expect(cancelled).toBe(true);
+
+    const hanging = askStudio(ORIGIN, vi.fn(() => new Promise(() => {})));
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(await hanging).toEqual({
+      ok: false,
+      message: "Studio does not answer. Is Tailscale on, on this device and on the computer?",
+    });
+
+    expect(await askStudio(ORIGIN, vi.fn(async () => { throw new Error("connection refused"); }))).toEqual({
+      ok: false,
+      message: "Studio does not answer. Is Tailscale on, on this device and on the computer?",
+    });
   });
 });
