@@ -1,0 +1,23 @@
+/* Studio: a native WebContentsView fills the area below the bar; the page
+   shows only the frames it is in. Phren Charcoal, desktop density. */
+
+.section-studio { height: 100%; overflow: hidden; }
+.studio { height: 100%; display: flex; flex-direction: column; }
+
+.studio-head { display: flex; align-items: center; gap: 8px; padding: 16px 24px; border-bottom: 1px solid var(--border); }
+.studio-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--text); }
+.studio-spacer { flex: 1; }
+
+.studio-stage { position: relative; flex: 1; min-height: 0; background: var(--sunken); }
+.studio-area { position: absolute; inset: 0; }
+.studio-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; color: var(--muted); font-size: 13px; }
+.studio-empty[hidden] { display: none; }
+.studio-empty-text { margin: 0; max-width: 460px; color: var(--text-2); line-height: 1.5; }
+.studio-opening { color: var(--text-2); }
+.studio-failed .studio-failed-text { margin: 0; max-width: 460px; color: var(--danger); line-height: 1.5; }
+.studio-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+
+.studio-btn { height: 32px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--raised); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; transition: background .18s ease, color .18s ease; }
+.studio-btn:hover { color: var(--accent-hover); }
+.studio-btn[disabled] { opacity: 0.4; cursor: default; }
+@media (prefers-reduced-motion: reduce) { .studio-btn { transition: none; } }
