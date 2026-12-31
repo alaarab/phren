@@ -2,12 +2,14 @@
 // interface comes or goes (Wi-Fi, a VPN, a container), even to localhost, and one cancelled module
 // leaves the page empty for good. So a start that lost a module or a stylesheet loads again, at most
 // three times within half a minute: a file that is really missing must not reload the page for ever.
+// Once the app has drawn its menu this does nothing any more: the window may hold unsaved work.
 (() => {
   const KEY = "phren.desktop.start-retry", TRIES = 3, WITHIN_MS = 30_000;
+  const started = () => !!document.getElementById("section-pills")?.childElementCount;
   let retrying = false;
   document.addEventListener("error", (event) => {
     const el = event.target;
-    if (retrying || !(el?.matches?.('script[type="module"], link[rel="stylesheet"]'))) return;
+    if (retrying || started() || !(el?.matches?.('script[type="module"], link[rel="stylesheet"]'))) return;
     try {
       const last = JSON.parse(sessionStorage.getItem(KEY)) ?? { count: 0, since: 0 };
       const now = Date.now();
