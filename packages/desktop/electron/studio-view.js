@@ -2,7 +2,7 @@
 // addresses, ask the API, then load its page in a WebContentsView that the
 // shell builds and secures. Electron stays outside so order, failures, time
 // limits and late answers can be tested.
-import { isTailnetAddress, parseStudioAddress, readStudioInfo } from "./studio-address.js";
+import { isTailnetAddress, parseStudioAddress, readStudioInfo, studioRequestAllowed } from "./studio-address.js";
 
 const NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
 const STOPPED = "Studio stopped. Try again.";
@@ -114,7 +114,7 @@ function addressesOf(result) {
   return null;
 }
 
-async function hostIsTailnet(host, resolveHost, controller) {
+async function hostIsTailnet(host, resolveHost, controller = new AbortController()) {
   if (typeof resolveHost !== "function") return false;
   let resolving;
   try {
@@ -130,6 +130,16 @@ async function hostIsTailnet(host, resolveHost, controller) {
   } catch {
     return false;
   }
+}
+
+/** Whether a request of the Studio session may go out: to the view's origin, or without a page to the
+ * address under test, and only while that name leads to a Tailscale address. The name is asked again for
+ * each request: Tailscale may go off while the page is open. */
+export async function studioRequestPasses(details, { origin, probe }, resolveHost) {
+  const { url } = details;
+  if (!studioRequestAllowed(url, origin) && (details.webContentsId || !studioRequestAllowed(url, probe))) return false;
+  const { protocol, hostname } = new URL(url);
+  return protocol === "http:" || protocol === "ws:" ? hostIsTailnet(hostname, resolveHost) : true;
 }
 
 /** Ask one Studio origin's API, with the shared time limit, cookies and cache off, and a bounded body. */

@@ -22,13 +22,14 @@ export function areaOnTop(area, doc = document) {
   const height = Number(rect.height);
   let columns = Math.max(1, Math.ceil(width / ACROSS_STEP));
   let rows = Math.max(1, Math.ceil(height / DOWN_STEP));
+  // A pixel inside the borders: on the window's own edge elementFromPoint finds nothing.
   // An even number of gaps keeps the middle of the area on the grid.
   if (columns % 2 === 1) columns += 1;
   if (rows % 2 === 1) rows += 1;
   for (let row = 0; row <= rows; row += 1) {
-    const y = top + (height * row) / rows;
+    const y = top + 1 + (Math.max(0, height - 2) * row) / rows;
     for (let column = 0; column <= columns; column += 1) {
-      const x = left + (width * column) / columns;
+      const x = left + 1 + (Math.max(0, width - 2) * column) / columns;
       if (!hitInside(area, doc, x, y)) return false;
     }
   }

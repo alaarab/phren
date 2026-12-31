@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it, vi } from "vitest";
 // @ts-expect-error -- plain JavaScript of the Electron shell
-import { askStudio, createStudioView, scaleBounds } from "../electron/studio-view.js";
+import { askStudio, createStudioView, scaleBounds, studioRequestPasses } from "../electron/studio-view.js";
 
 const ORIGIN = "http://my-mac.tailnet.ts.net:8470";
 const NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
@@ -588,5 +588,32 @@ describe("askStudio", () => {
       ok: false,
       message: "Studio does not answer. Is Tailscale on, on this device and on the computer?",
     });
+  });
+});
+
+describe("every request of the Studio session", () => {
+  const OTHER = "http://other-mac.tailnet.ts.net:8470";
+  const passes = (details: Record<string, unknown>, addresses = ["100.64.0.1"], origins: Record<string, unknown> = { origin: ORIGIN, probe: OTHER }) => {
+    const resolveHost = resolver(addresses);
+    return studioRequestPasses(details, origins, resolveHost).then((passed: boolean) => ({ passed, asked: resolveHost.mock.calls.length }));
+  };
+
+  it("goes out only while the name leads to a Tailscale address", async () => {
+    expect(await passes({ url: `${ORIGIN}/api/upload`, webContentsId: 3 })).toEqual({ passed: true, asked: 1 });
+    expect(await passes({ url: "ws://my-mac.tailnet.ts.net:8470/live", webContentsId: 3 })).toEqual({ passed: true, asked: 1 });
+    expect((await passes({ url: `${ORIGIN}/api/upload`, webContentsId: 3 }, ["192.168.1.20"])).passed).toBe(false);
+    expect((await passes({ url: `${ORIGIN}/api/upload`, webContentsId: 3 }, [])).passed).toBe(false);
+  });
+
+  it("lets a connection test reach its own address, and the page never that one", async () => {
+    expect((await passes({ url: `${OTHER}/api` })).passed).toBe(true);
+    expect((await passes({ url: `${OTHER}/api` }, ["10.0.0.5"])).passed).toBe(false);
+    expect(await passes({ url: `${OTHER}/api`, webContentsId: 3 })).toEqual({ passed: false, asked: 0 });
+  });
+
+  it("asks no name server for what is refused anyway or never leaves the page", async () => {
+    expect(await passes({ url: "http://other.example/", webContentsId: 3 })).toEqual({ passed: false, asked: 0 });
+    expect(await passes({ url: "data:text/plain,a", webContentsId: 3 })).toEqual({ passed: true, asked: 0 });
+    expect(await passes({ url: `${ORIGIN}/`, webContentsId: 3 }, ["100.64.0.1"], { origin: null, probe: null })).toEqual({ passed: false, asked: 0 });
   });
 });

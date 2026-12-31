@@ -13,7 +13,7 @@ import { runUpdateAction, startUpdates } from "./updates.js";
 import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
 import { addWebrtcPolicy, studioRequestAllowed, parseStudioAddress } from "./studio-address.js";
-import { askStudio, createStudioView, scaleBounds } from "./studio-view.js";
+import { askStudio, createStudioView, scaleBounds, studioRequestPasses } from "./studio-view.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -413,9 +413,9 @@ function getStudioSession() {
   created.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   created.setPermissionCheckHandler(() => false);
   created.webRequest.onBeforeRequest((details, callback) => {
-    const allowed = studioRequestAllowed(details.url, studioAllowedOrigin) ||
-      (!details.webContentsId && studioRequestAllowed(details.url, studioProbeOrigin));
-    callback({ cancel: !allowed });
+    const origins = { origin: studioAllowedOrigin, probe: studioProbeOrigin };
+    studioRequestPasses(details, origins, (host) => created.resolveHost(host))
+      .then((passes) => callback({ cancel: !passes }), () => callback({ cancel: true }));
   });
   created.webRequest.onHeadersReceived((details, callback) => {
     callback({ responseHeaders: addWebrtcPolicy(details.responseHeaders) });

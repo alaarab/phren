@@ -295,6 +295,13 @@ describe("area coverage", () => {
     expect(result).toBe(false);
   });
 
+  it("is on top when it reaches the right and lower edge of the window, where the page ends", () => {
+    const whole = { left: 0, top: 105, width: 1599, height: 895 };
+    const wholeArea = { getBoundingClientRect: () => whole, contains: (node: any) => node === wholeArea };
+    const inWindow = (x: number, y: number) => (x >= 0 && y >= 0 && x < 1599 && y < 1000 ? wholeArea : null);
+    expect(areaOnTop(wholeArea, { elementFromPoint: inWindow })).toBe(true);
+  });
+
   it("is covered by a 32 px toast 28 px above the lower edge", () => {
     const big = { left: 0, top: 0, width: 800, height: 600 };
     const bigArea = { getBoundingClientRect: () => big, contains: (node: any) => node === bigArea || node?.inside === true };
