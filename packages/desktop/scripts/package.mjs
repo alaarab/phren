@@ -9,7 +9,7 @@
 // folders. Installers land in packages/desktop/release/.
 import { prepareCommand } from "../../cli/dist/process-launch.js";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,6 +57,18 @@ for (const dir of existsSync(prebuilds) ? readdirSync(prebuilds) : []) {
   if (existsSync(helper)) chmodSync(helper, 0o755);
 }
 
+// The app's What's new reads latest*.yml, so this version's changelog lines go in there.
+// Plain text, and no headings: the app shows the first 12 lines as they are.
+const { version } = require("./package.json");
+const section = readFileSync(path.join(pkgDir, "CHANGELOG.md"), "utf8").split(/^## /m).find((part) => part.startsWith(`[${version}]`)) ?? "";
+const notes = section.split(/\r?\n/).filter((line) => line.startsWith("- ")).map((line) => line.replace(/\*\*|`/g, ""));
+if (!notes.length) {
+  console.error(`packages/desktop/CHANGELOG.md has no notes for ${version}.`);
+  process.exit(1);
+}
+const notesFile = path.join(stage, "release-notes.md");
+writeFileSync(notesFile, `${notes.join("\n")}\n`);
+
 const electronVersion = require("electron/package.json").version;
 const builder = path.join(path.dirname(require.resolve("electron-builder/package.json")), "cli.js");
 const args = [
@@ -66,6 +78,7 @@ const args = [
   `-c.electronVersion=${electronVersion}`,
   `-c.directories.output=${path.join(pkgDir, "release")}`,
   `-c.directories.buildResources=${path.join(pkgDir, "build")}`,
+  `-c.releaseInfo.releaseNotesFile=${notesFile}`,
   "--publish", "never",
   // Without a Developer ID (CSC_LINK / CSC_NAME), sign ad hoc: Apple Silicon
   // refuses to launch an app whose signature electron-builder left broken.
