@@ -283,6 +283,28 @@ describe("area coverage", () => {
   it("is covered by a menu on only the upper edge between the fixed points", () => {
     expect(check((x, y) => (y <= 20 && x >= 100 && x <= 180 ? overlay : area))).toBe(false);
   });
+
+  it("is covered by a 280 x 160 popover in the lower right that touches none of the old points", () => {
+    const big = { left: 0, top: 0, width: 800, height: 600 };
+    const bigArea = { getBoundingClientRect: () => big, contains: (node: any) => node === bigArea || node?.inside === true };
+    const popover = { left: 500, top: 420, width: 280, height: 160 };
+    const result = areaOnTop(bigArea, {
+      elementFromPoint: (x: number, y: number) =>
+        x >= popover.left && x <= popover.left + popover.width && y >= popover.top && y <= popover.top + popover.height ? overlay : bigArea,
+    });
+    expect(result).toBe(false);
+  });
+
+  it("is covered by a 32 px toast 28 px above the lower edge", () => {
+    const big = { left: 0, top: 0, width: 800, height: 600 };
+    const bigArea = { getBoundingClientRect: () => big, contains: (node: any) => node === bigArea || node?.inside === true };
+    const toast = { left: 100, top: 600 - 28 - 32, width: 600, height: 32 };
+    const result = areaOnTop(bigArea, {
+      elementFromPoint: (x: number, y: number) =>
+        x >= toast.left && x <= toast.left + toast.width && y >= toast.top && y <= toast.top + toast.height ? overlay : bigArea,
+    });
+    expect(result).toBe(false);
+  });
 });
 
 beforeEach(() => { vi.resetModules(); });
@@ -405,8 +427,48 @@ describe("Studio section states", () => {
     stateListeners[0]({ state: "ready" });
     phrenDesktop.studioClose.mockClear();
     storage.delete("phren.desktop.studio-address");
-    doc.dispatchEvent({ type: "phren:studio-address" });
+    doc.dispatchEvent({ type: "phren:studio-address", detail: "" });
     expect(phrenDesktop.studioClose).toHaveBeenCalled();
     expect(findText(root, "Make pictures, materials and 3D shapes")).toBeDefined();
+  });
+
+  it("uses the address in the event detail even when storage still holds the old one", async () => {
+    const { root, phrenDesktop, stateListeners, doc, storage } = setup({ address: "my-mac.tailnet.ts.net" });
+    const { mountStudio } = await import("../ui/sections/studio.js");
+    const handle = mountStudio(root);
+    placeArea(root);
+    handle.show();
+    stateListeners[0]({ state: "ready" });
+    phrenDesktop.studioClose.mockClear();
+    doc.dispatchEvent({ type: "phren:studio-address", detail: "" });
+    expect(phrenDesktop.studioClose).toHaveBeenCalled();
+    expect(findText(root, "Make pictures, materials and 3D shapes")).toBeDefined();
+    expect(storage.get("phren.desktop.studio-address")).toBe("my-mac.tailnet.ts.net");
+  });
+
+  it("reopens the address after the shell closes the view while shown, or when shown next, without looping on failure", async () => {
+    const visible = setup({ address: "my-mac.tailnet.ts.net" });
+    const { mountStudio } = await import("../ui/sections/studio.js");
+    const shown = mountStudio(visible.root);
+    placeArea(visible.root);
+    shown.show();
+    visible.stateListeners[0]({ state: "ready" });
+    visible.phrenDesktop.studioOpen.mockClear();
+    visible.stateListeners[0]({ state: "closed" });
+    expect(visible.phrenDesktop.studioOpen).toHaveBeenCalledTimes(1);
+    visible.stateListeners[0]({ state: "failed", message: "Studio does not answer." });
+    expect(visible.phrenDesktop.studioOpen).toHaveBeenCalledTimes(1);
+
+    const hidden = setup({ address: "my-mac.tailnet.ts.net" });
+    const mounted = mountStudio(hidden.root);
+    placeArea(hidden.root);
+    mounted.show();
+    hidden.stateListeners[0]({ state: "ready" });
+    mounted.hide();
+    hidden.phrenDesktop.studioOpen.mockClear();
+    hidden.stateListeners[0]({ state: "closed" });
+    expect(hidden.phrenDesktop.studioOpen).not.toHaveBeenCalled();
+    mounted.show();
+    expect(hidden.phrenDesktop.studioOpen).toHaveBeenCalledTimes(1);
   });
 });

@@ -140,12 +140,31 @@ describe("Settings › Studio", () => {
   });
 
   it("closes the open view and clears the preference when the field is emptied", async () => {
-    const { page, shell, storage } = setup("my-mac.tailnet.ts.net");
+    const { page, shell, storage, doc } = setup("my-mac.tailnet.ts.net");
+    let detail: string | undefined;
+    doc.addEventListener("phren:studio-address", (event: any) => { detail = event.detail; });
     const { buildStudio } = await import("../ui/sections/settings/studio.js");
     buildStudio(page);
     type(page, "");
     expect(storage.has("phren.desktop.studio-address")).toBe(false);
+    expect(detail).toBe("");
     expect(shell.studioClose).toHaveBeenCalled();
     expect(inputOf(page).value).toBe("");
+  });
+
+  it("still sends an empty address in the event when storage cannot be written", async () => {
+    const { page, shell, doc } = setup("my-mac.tailnet.ts.net");
+    vi.stubGlobal("localStorage", {
+      getItem: () => "my-mac.tailnet.ts.net",
+      setItem: () => { throw new Error("read only"); },
+      removeItem: () => { throw new Error("read only"); },
+    });
+    let detail: string | undefined;
+    doc.addEventListener("phren:studio-address", (event: any) => { detail = event.detail; });
+    const { buildStudio } = await import("../ui/sections/settings/studio.js");
+    buildStudio(page);
+    type(page, "");
+    expect(detail).toBe("");
+    expect(shell.studioClose).toHaveBeenCalled();
   });
 });

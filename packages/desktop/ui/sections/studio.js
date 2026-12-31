@@ -72,7 +72,21 @@ export function mountStudio(root) {
 
   let coverage = null;
 
+  function startCoverage() {
+    if (!hasShell || coverage || !visible) return;
+    coverage = watchAreaTop(area, (onTop) => {
+      covered = !onTop;
+      syncView();
+    }, doc);
+  }
+
+  function stopCoverage() {
+    coverage?.stop?.();
+    coverage = null;
+  }
+
   function refreshCoverage() {
+    if (!visible || !hasShell) return;
     if (coverage) coverage.check();
     else covered = !areaOnTop(area, doc);
   }
@@ -142,6 +156,20 @@ export function mountStudio(root) {
 
   function onState(next) {
     if (!hasShell) return;
+    if (next?.state === "closed") {
+      const failed = screen === "failed";
+      openedAddress = null;
+      failMessage = "";
+      if (visible && address && !failed) {
+        openAddress(address);
+        return;
+      }
+      if (!failed || !visible) screen = hasShell ? "empty" : "browser";
+      render();
+      if (visible) refreshCoverage();
+      syncView();
+      return;
+    }
     if (next?.state === "opening") {
       screen = "opening";
       failMessage = "";
@@ -155,12 +183,12 @@ export function mountStudio(root) {
       return;
     }
     render();
-    refreshCoverage();
+    if (visible) refreshCoverage();
     syncView();
   }
 
-  function addressChanged() {
-    const next = readStudioAddress();
+  function addressChanged(event) {
+    const next = typeof event?.detail === "string" ? event.detail : readStudioAddress();
     if (next === address) return;
     address = next;
     openedAddress = null;
@@ -215,10 +243,6 @@ export function mountStudio(root) {
     });
     observer.observe?.(area);
   }
-  coverage = watchAreaTop(area, (onTop) => {
-    covered = !onTop;
-    syncView();
-  }, doc);
 
   render();
 
@@ -230,6 +254,7 @@ export function mountStudio(root) {
         render();
         return;
       }
+      startCoverage();
       refreshCoverage();
       if (!address) {
         screen = "empty";
@@ -246,10 +271,11 @@ export function mountStudio(root) {
     },
     hide() {
       visible = false;
+      stopCoverage();
       if (hasShell) shell.studioHide?.();
     },
     destroy() {
-      coverage?.stop?.();
+      stopCoverage();
       onStateEvent?.();
       doc.removeEventListener("phren:studio-address", addressChanged);
       win.removeEventListener?.("resize", onResize);

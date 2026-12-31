@@ -25,8 +25,10 @@ export function buildStudio(page) {
   let testId = 0;
   let closed = false;
 
-  function announce() {
-    const event = typeof Event === "function" ? new Event("phren:studio-address") : { type: "phren:studio-address" };
+  function announce(value) {
+    const event = typeof CustomEvent === "function"
+      ? new CustomEvent("phren:studio-address", { detail: value })
+      : { type: "phren:studio-address", detail: value };
     document.dispatchEvent?.(event);
   }
 
@@ -37,14 +39,14 @@ export function buildStudio(page) {
       writeStudioAddress("");
       showNotice(notice, "", false);
       window.phrenDesktop?.studioClose?.();
-      announce();
+      announce("");
       return;
     }
     try {
       parseStudioAddress(raw);
       writeStudioAddress(raw);
       showNotice(notice, "", false);
-      announce();
+      announce(raw);
     } catch (error) {
       showNotice(notice, error.message, true);
     }
@@ -75,7 +77,7 @@ export function buildStudio(page) {
     if (result?.ok) {
       writeStudioAddress(raw);
       showNotice(notice, "Phren Studio answers.", false);
-      announce();
+      announce(raw);
     } else {
       showNotice(notice, result?.message ?? NO_ANSWER, true);
     }

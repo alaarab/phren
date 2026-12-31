@@ -3,8 +3,8 @@
 // page what elementFromPoint hits across the area. No layer names are listed:
 // a backdrop, menu or future dialog is simply something else on top.
 
-const INSET = 4;
-const EDGE_STEP = 80;
+const ACROSS_STEP = 64;
+const DOWN_STEP = 24;
 
 function hitInside(area, doc, x, y) {
   if (typeof doc?.elementFromPoint !== "function") return false;
@@ -20,33 +20,17 @@ export function areaOnTop(area, doc = document) {
   const top = Number(rect.top ?? rect.y ?? 0);
   const width = Number(rect.width);
   const height = Number(rect.height);
-  const right = left + width;
-  const bottom = top + height;
-  const midX = left + width / 2;
-  const midY = top + height / 2;
-  const dx = Math.min(INSET, width / 2);
-  const dy = Math.min(INSET, height / 2);
-  const points = [
-    [midX, midY],
-    [left + dx, top + dy],
-    [right - dx, top + dy],
-    [left + dx, bottom - dy],
-    [right - dx, bottom - dy],
-    [midX, top + dy],
-    [midX, bottom - dy],
-    [left + dx, midY],
-    [right - dx, midY],
-  ];
-  for (const [x, y] of points) {
-    if (!hitInside(area, doc, x, y)) return false;
-  }
-  // Menus open from the bar above: walk the upper edge so a narrow menu between
-  // the fixed points cannot slip through.
-  const span = Math.max(0, width - dx * 2);
-  const steps = Math.max(1, Math.ceil(span / EDGE_STEP));
-  for (let i = 0; i <= steps; i += 1) {
-    const x = left + dx + (span * i) / steps;
-    if (!hitInside(area, doc, x, top + dy)) return false;
+  let columns = Math.max(1, Math.ceil(width / ACROSS_STEP));
+  let rows = Math.max(1, Math.ceil(height / DOWN_STEP));
+  // An even number of gaps keeps the middle of the area on the grid.
+  if (columns % 2 === 1) columns += 1;
+  if (rows % 2 === 1) rows += 1;
+  for (let row = 0; row <= rows; row += 1) {
+    const y = top + (height * row) / rows;
+    for (let column = 0; column <= columns; column += 1) {
+      const x = left + (width * column) / columns;
+      if (!hitInside(area, doc, x, y)) return false;
+    }
   }
   return true;
 }

@@ -134,11 +134,12 @@ Studio shows the web page of Phren Studio running on one of your computers.
 Set its Tailscale address in Settings › Studio: only an address ending in
 `.ts.net` or in `100.64.0.0/10` is accepted, over http on port 8470 unless
 another port is given, and Studio is reached only from devices signed in to
-your Tailscale account. The page runs in its own in-memory session, only from
-that address, with no preload and no permissions; it keeps its page while you
-look at another section and hides while a dialog, menu or the palette is open
-over it. In the desktop app it opens there; in a browser it says to use the
-app.
+your Tailscale account. The name must lead to a Tailscale address, and Studio
+is not opened otherwise. The page runs in its own in-memory session,
+only from that address, with no preload and no permissions; it keeps its page
+while you look at another section and hides while a dialog, menu or the
+palette is open over it. In the desktop app it opens there; in a browser it
+says to use the app.
 
 Changes shows a **Phren remembers** card over the changed files, like
 gitboy's pull request card: the findings that cite those files or a function
