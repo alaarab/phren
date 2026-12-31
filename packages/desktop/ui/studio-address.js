@@ -6,7 +6,7 @@ const BAD_PORT = "The port has to be between 1 and 65535.";
 const DEFAULT_PORT = 8470;
 
 const refuse = () => { throw new Error(REFUSED); };
-const isLabel = (label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label);
+const isLabel = (label) => label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label);
 const isTailnetName = (host) => {
   if (!host.endsWith(".ts.net")) return false;
   const prefix = host.slice(0, -".ts.net".length);
@@ -38,7 +38,7 @@ export function parseStudioAddress(text) {
   }
   if (!value) refuse();
   const colon = value.indexOf(":");
-  const host = colon === -1 ? value : value.slice(0, colon);
+  let host = colon === -1 ? value : value.slice(0, colon);
   const portText = colon === -1 ? null : value.slice(colon + 1);
   let port = DEFAULT_PORT;
   if (portText !== null) {
@@ -46,6 +46,7 @@ export function parseStudioAddress(text) {
     port = Number(portText);
     if (port < 1 || port > 65535) throw new Error(BAD_PORT);
   }
-  if (!isHost(host)) refuse();
+  if (host.endsWith(".")) host = host.slice(0, -1);
+  if (!host || host.length > 253 || !isHost(host)) refuse();
   return { origin: `http://${host}:${port}` };
 }
