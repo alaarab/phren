@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assess, collectResources, heavyKind, linuxChip, linuxModel, parseMacHardware, heavyProcesses, parseEtime, parseMeminfo, parsePmset, parsePs, parseSwap, parseProcVmstatSwapins, parseVmStatSwapins, type ProcessRow, ResourceMonitor, RESOURCES_RETIRE_MS, withStartTimes } from "./resources.js";
+import { assess, collectResources, gpusWithPanes, heavyKind, linuxChip, linuxModel, parseMacHardware, heavyProcesses, parseEtime, parseMeminfo, parsePmset, parsePs, parseSwap, parseProcVmstatSwapins, parseVmStatSwapins, type ProcessRow, ResourceMonitor, RESOURCES_RETIRE_MS, withStartTimes } from "./resources.js";
+import { GpuMonitor } from "./gpus.js";
 
 const GB = 1024 ** 3;
 const row = (pid: number, ppid: number, cpu: number, rssMB: number, command: string, args = command, pgid = pid): ProcessRow =>
@@ -217,5 +218,37 @@ describe("computer hardware", () => {
     const report = await collectResources({ now: () => 0, home: () => process.cwd(), platform: "freebsd", processes: async () => [],
       owners: async () => new Map(), panes: async () => undefined, hardware: async () => ({ model: "Dell XPS 13 9310", memoryBytes: 32 * 1024 ** 3, cores: 8 }) });
     expect(report.hardware).toEqual({ model: "Dell XPS 13 9310", memoryBytes: 32 * 1024 ** 3, cores: 8 });
+  });
+
+  it("passes the cards on with the pane behind each program, and leaves pressure and level alone", async () => {
+    const pane = { server: "default", pane: "w1:p1", workspace: "phren" };
+    const base = { now: () => 0, home: () => process.cwd(), platform: "freebsd" as NodeJS.Platform, hardware: async () => undefined,
+      jobs: { list: async () => [], reconcile: async () => [] } as never,
+      processes: async () => [row(10, 1, 0, 1, "/bin/zsh"), row(11, 10, 0, 1, "/bin/python")], owners: async () => new Map([[10, pane]]) };
+    const gpus = [{ id: "a", name: "Card", busyPercent: 100, jobs: [{ name: "train.py", pid: 11, memoryBytes: GB }, { name: "gone", pid: 99, memoryBytes: GB }] }, { id: "b", name: "Other", state: "asleep" as const }];
+    const value = await collectResources({ ...base, gpus: () => gpus, cpuBusy: () => 0.9 });
+    expect(value.gpus).toEqual([{ ...gpus[0], jobs: [{ ...gpus[0].jobs![0], pane }, gpus[0].jobs![1]] }, gpus[1]]);
+    expect(value.cpu.busy).toBe(0.9);
+    const without = await collectResources({ ...base, gpus: () => undefined });
+    expect(without).not.toHaveProperty("gpus");
+    expect(without.cpu).not.toHaveProperty("busy");
+    expect(value.level).toBe(without.level);
+  });
+
+  it("notes the last hour while a card's driver hangs", async () => {
+    vi.stubEnv("PHREN_HEALTH_PROBES", "on");
+    try {
+      const monitor = new ResourceMonitor({ cards: new GpuMonitor({ platform: "darwin", run: () => new Promise(() => {}) }) });
+      await monitor.note();
+      expect(monitor.history().memory.at(-1)).toBeTypeOf("number");
+      expect(monitor.history().gpus).toEqual({});
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("clips the names people give, so cards never fill a phone's 16 KB frame", () => {
+    const long = "x".repeat(5_000), pane = { server: "default", pane: "w1:p1", workspace: long, label: long };
+    const jobs = Array.from({ length: 12 }, (_, i) => ({ name: "n".repeat(60), pid: 100 + i, memoryBytes: GB }));
+    const gpus = gpusWithPanes([{ id: "a", name: "Card", jobs }], jobs.map(job => row(job.pid, 1, 0, 1, "/bin/x")), new Map(jobs.map(job => [job.pid, pane])), []);
+    expect(JSON.stringify(gpus).length).toBeLessThan(4_096);
   });
 });
