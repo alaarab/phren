@@ -155,13 +155,16 @@ test("the rail stays clear of the scrollbar and the Jump to latest button", asyn
   expect(jump!.x + jump!.width).toBeLessThan(rail!.x);
 });
 
-test("the rail is hidden in a narrow pane and in Console mode, and Alt+Arrow does nothing then", async ({ page }) => {
+test("the rail is hidden in a narrow pane and in Console mode, and Alt+Arrow is left to the browser then", async ({ page }) => {
   await openLongChat(page, 420, 800);
   await expect(page.locator(".ct-outline")).toBeHidden();
-  const before = await page.locator(".ct-scroll").evaluate((s) => s.scrollTop);
-  await page.locator(".ct-scroll").focus();
-  await page.keyboard.press("Alt+ArrowUp");
-  expect(await page.locator(".ct-scroll").evaluate((s) => s.scrollTop)).toBe(before);
+  // The key is the browser's then: Chromium scrolls most of a page with it.
+  const prevented = await page.locator(".ct-scroll").evaluate((s) => {
+    const ev = new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true, cancelable: true });
+    s.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(prevented).toBe(false);
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await expect(page.locator(".ct-outline")).toBeVisible();

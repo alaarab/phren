@@ -127,6 +127,12 @@ export function overviewFrame(children: object[]) {
   };
 }
 
+/** Open the app and wait until it has started. Before that it may load the page again (start-retry.js), and what a test put in the page is gone. */
+export async function openApp(page: Page, url: string) {
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await expect(page.locator('.section-pill[data-section="agents"]')).toBeVisible({ timeout: 15_000 });
+}
+
 /** Open the Agents section, click the sidebar row titled `title` and wait for `text` in its transcript. */
 export async function openChat(page: Page, url: string, title: string, text: string) {
   await page.goto(url, { waitUntil: "domcontentloaded" });
