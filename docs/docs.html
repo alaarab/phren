@@ -440,8 +440,7 @@
       opacity: 0.5;
     }
 
-    .sidebar-group.open > .sidebar-group-toggle .sidebar-chevron,
-    .sidebar-group-toggle.active .sidebar-chevron {
+    .sidebar-group.open > .sidebar-group-toggle .sidebar-chevron {
       transform: rotate(90deg);
       opacity: 0.8;
     }
@@ -455,7 +454,7 @@
       display: block;
     }
 
-    /* On desktop, groups are still collapsed by default; only .open groups expand */
+    /* Only .open groups expand; on a computer the script opens the one being read */
 
     @media (max-width: 900px) {
       /* minmax(0, 1fr): a plain 1fr column grows to its widest code block or table */
@@ -2983,14 +2982,35 @@ sidebarToggle.addEventListener('click', () => {
 });
 
 // Collapsible sidebar groups
-const groupToggles = document.querySelectorAll('.sidebar-group-toggle');
-groupToggles.forEach(toggle => {
-  toggle.addEventListener('click', (e) => {
-    if (!isMobileSidebar()) return;
-    const group = toggle.closest('.sidebar-group');
-    group.classList.toggle('open');
+const isGroupOpen = group => group.classList.contains('open');
+function setGroupOpen(group, open) {
+  group.classList.toggle('open', open);
+  group.querySelector('.sidebar-group-toggle').setAttribute('aria-expanded', String(open));
+}
+document.querySelectorAll('.sidebar-group').forEach(group => {
+  setGroupOpen(group, isGroupOpen(group));
+  group.querySelector('.sidebar-group-toggle').addEventListener('click', () => {
+    setGroupOpen(group, !isGroupOpen(group));
+    if (group === openedByReading) openedByReading = null;
   });
 });
+
+// On a computer the group being read opens by itself, and shuts when reading moves on.
+// A group opened or shut by hand is left as the reader put it.
+const firstGroup = document.querySelector('.sidebar-group');
+let readingGroup = null;
+let openedByReading = isMobileSidebar() ? null : firstGroup;
+function setReadingGroup(group) {
+  if (isMobileSidebar() || group === readingGroup) return;
+  readingGroup = group;
+  if (group === openedByReading) return;
+  if (openedByReading) setGroupOpen(openedByReading, false);
+  openedByReading = null;
+  if (group && !isGroupOpen(group)) {
+    setGroupOpen(group, true);
+    openedByReading = group;
+  }
+}
 
 // Sub-links close mobile sidebar
 document.querySelectorAll('.sidebar-group-items .sidebar-link').forEach(link => {
@@ -3017,6 +3037,8 @@ function setActiveSidebarLink(targetId) {
 
   if (sectionLink) sectionLink.classList.add('active');
   if (detailLink) detailLink.classList.add('active');
+
+  setReadingGroup((sectionLink || detailLink)?.closest('.sidebar-group') ?? null);
 }
 
 function updateActiveSidebarLink() {
@@ -3035,10 +3057,6 @@ function updateActiveSidebarLink() {
 
   setActiveSidebarLink(activeTarget.id);
 }
-
-// Open the first group by default on mobile only.
-const firstGroup = document.querySelector('.sidebar-group');
-if (firstGroup && isMobileSidebar()) firstGroup.classList.add('open');
 
 // Nav scroll effect
 const nav = document.getElementById('nav');
