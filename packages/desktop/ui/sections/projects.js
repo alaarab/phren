@@ -110,29 +110,26 @@ export function mountProjects(root) {
     try {
       const caps = await store.capabilities(computer);
       const projects = new Map();
-      let tree = [];
-      try {
-        const body = await repositories.read(computer, { force });
+      const [body, tree] = await Promise.all([
+        repositories.read(computer, { force }).catch(() => null),
+        caps.memoryStore ? hookGet(computer, "/v1/store/head")
+          .then((head) => storeTree(computer, head.sha)).catch(() => []) : [],
+      ]);
+      if (body) {
         for (const repo of body.repos ?? []) {
           if (repo.registered) projects.set(repo.name, { name: repo.name, directory: repo.directory, computer, lastSeen: repo.lastSeen });
         }
-      } catch { /* a Hook without the route still lists projects from its store */ }
-      if (caps.memoryStore) {
-        try {
-          const head = await hookGet(computer, "/v1/store/head");
-          tree = await storeTree(computer, head.sha);
-          for (const node of tree) {
-            if (node.type !== "blob") continue;
-            // A project is a top-level folder of the store; skip loose files and dot folders.
-            const slash = node.path.indexOf("/");
-            if (slash <= 0) continue;
-            const name = node.path.slice(0, slash);
-            // Only folders holding Phren's own files are projects (not profiles/, scripts/, templates/).
-            const file = node.path.slice(slash + 1);
-            if (!/^(FINDINGS\.md|summary\.md|phren\.project\.yaml)$/.test(file)) continue;
-            if (name !== "global" && !name.startsWith(".") && !projects.has(name)) projects.set(name, { name, computer });
-          }
-        } catch { /* the store is unavailable; repos remain */ }
+      }
+      for (const node of tree) {
+        if (node.type !== "blob") continue;
+        // A project is a top-level folder of the store; skip loose files and dot folders.
+        const slash = node.path.indexOf("/");
+        if (slash <= 0) continue;
+        const name = node.path.slice(0, slash);
+        // Only folders holding Phren's own files are projects (not profiles/, scripts/, templates/).
+        const file = node.path.slice(slash + 1);
+        if (!/^(FINDINGS\.md|summary\.md|phren\.project\.yaml)$/.test(file)) continue;
+        if (name !== "global" && !name.startsWith(".") && !projects.has(name)) projects.set(name, { name, computer });
       }
       const wasDetail = state.detail && state.detail.computer === computer ? state.detail.name : null;
       // Show the cards as soon as the list is known; summaries and counts fill in after.

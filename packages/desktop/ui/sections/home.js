@@ -1,4 +1,4 @@
-import { dispatches, schedules } from "../shell/resources.js";
+import { readWork } from "./home/work.js";
 import { createSavedToday } from "./home/saved-today.js";
 import { projectOf, sessions, store } from "../shell/store.js";
 import { approvals } from "../shell/approvals.js";
@@ -133,50 +133,22 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     void Promise.resolve(projects?.load?.()).catch(() => {}).then(() => projects?.open?.({ computer: pull.computer, name: pull.project }));
   }
 
-  /** Reads receipts and runs; resolves false when a computer's dispatch list could not be read (its old rows stay). */
-  async function pollReceipts(force = false) {
-    let ok = true;
-    const online = (state.merged?.computers ?? []).filter((c) => c.state === "online");
-    const answers = await Promise.all(online.map(async (c) => {
-      try {
-        const body = await dispatches.read(c.computer, { force });
-        const list = Array.isArray(body.dispatches) ? body.dispatches : [];
-        return [c.computer, list.map((receipt) => ({ receipt, computer: receipt.computer || c.computer }))];
-      } catch (error) {
-        if (error?.status !== 404) ok = false; // an older Hook without the route is not a failure
-        return [c.computer, receipts.get(c.computer) ?? []];
-      }
-    }));
-    receipts.clear();
-    for (const [computer, list] of answers) receipts.set(computer, list);
-    if (!visible) return ok;
-    // Finished runs of the schedules each computer owns.
-    const scheduled = await Promise.all(online.map(async (c) => {
-      try {
-        const body = await schedules.read(c.computer, { force });
-        const out = [];
-        const list = Array.isArray(body.schedules) ? body.schedules : [];
-        scheduleLists.set(c.computer, list);
-        for (const schedule of list) {
-          if (schedule.owned === false) continue;
-          for (const run of Array.isArray(schedule.lastRuns) ? schedule.lastRuns : []) {
-            if (run.status === "launched" || run.status === "running") continue;
-            out.push({ id: `run:${run.id}`, at: String(run.finishedAt ?? run.startedAt ?? ""), run, schedule, computer: c.computer });
-          }
-        }
-        return [c.computer, out];
-      } catch {
-        scheduleLists.delete(c.computer);
-        return [c.computer, []];
-      }
-    }));
-    for (const computer of [...scheduleLists.keys()]) if (!online.some((c) => c.computer === computer)) scheduleLists.delete(computer);
-    runs.clear();
-    for (const [computer, list] of scheduled) runs.set(computer, list);
-    finished.seed(online);
+  let generation = 0;
+  function paintWork() {
+    if (!visible) return;
     finished.renderReturns();
     renderUpNext();
     renderConductor();
+  }
+  async function pollReceipts(force = false) {
+    const mine = ++generation;
+    const current = () => mine === generation;
+    const online = (state.merged?.computers ?? []).filter((c) => c.state === "online");
+    const ok = await readWork(online, { receipts, runs, scheduleLists, force, current, changed: paintWork });
+    if (current() && visible) {
+      finished.seed(online);
+      paintWork();
+    }
     return ok;
   }
 
@@ -256,7 +228,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     if (left) return; // drawn again by show()
     render();
     const online = (value?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer).sort().join("\n");
-    if (visible && online && online !== polledFor) { polledFor = online; void pollReceipts(); pulls.update(); }
+    if (visible && online !== polledFor) { polledFor = online; void pollReceipts(); pulls.update(); }
   });
   const unsubscribeApprovals = approvals.subscribe(() => { if (!left) needs.render(); });
 

@@ -1,4 +1,4 @@
-import { createLedger, reviewItem } from './changes/review.js';
+import { createLedger, reviewItem, readChanges } from './changes/review.js';
 import { changeDraftKey, noteDraft, notesTray } from './changes/notes.js';
 import { watchChanges } from './changes/live.js';
 import { openWorktreeSessions, removalSheet } from './changes/worktrees.js';
@@ -322,8 +322,7 @@ export function openChanges(el, ctx) {
   }
 
   async function loadChanges(read, current) {
-    const res = await read("/v1/git/status");
-    const diff = await read("/v1/diff");
+    const [res, diff] = await readChanges(read);
     const diffs = Object.fromEntries((diff.files || []).map(f => [f.path,f]));
     const truncated = diff.truncated === true;
     const checkout = reviewCheckout(res.repository);
