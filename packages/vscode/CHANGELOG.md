@@ -14,6 +14,7 @@ changelog is at the repository root. The Marketplace listing shows this file.
 - Opening VS Code no longer changes your Phren preferences. Only settings you set yourself are applied, and through Phren's own configuration, so finding sensitivity now takes effect. Before, the defaults turned disabled hooks back on and raised a low proactivity.
 - A lock file that cannot be removed no longer freezes VS Code.
 - The extension starts when it has a backend and a store, also without an MCP entry in Claude or VS Code Server. Setup and "Track Project" use the store path you configured.
+- Clicking a review queue item opens it, with Approve, Edit and Reject. Delete in the finding view works again. The auto-extract and auto-capture settings and four session commands are gone; they never did anything.
 
 ## [0.8.0] - 2026-11-28
 
