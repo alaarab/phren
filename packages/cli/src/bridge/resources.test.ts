@@ -218,4 +218,19 @@ describe("computer hardware", () => {
       owners: async () => new Map(), panes: async () => undefined, hardware: async () => ({ model: "Dell XPS 13 9310", memoryBytes: 32 * 1024 ** 3, cores: 8 }) });
     expect(report.hardware).toEqual({ model: "Dell XPS 13 9310", memoryBytes: 32 * 1024 ** 3, cores: 8 });
   });
+
+  it("passes the cards on with the pane behind each program, and leaves pressure and level alone", async () => {
+    const pane = { server: "default", pane: "w1:p1", workspace: "phren" };
+    const base = { now: () => 0, home: () => process.cwd(), platform: "freebsd" as NodeJS.Platform, hardware: async () => undefined,
+      jobs: { list: async () => [], reconcile: async () => [] } as never,
+      processes: async () => [row(10, 1, 0, 1, "/bin/zsh"), row(11, 10, 0, 1, "/bin/python")], owners: async () => new Map([[10, pane]]) };
+    const gpus = [{ id: "a", name: "Card", busyPercent: 100, jobs: [{ name: "train.py", pid: 11, memoryBytes: GB }, { name: "gone", pid: 99, memoryBytes: GB }] }, { id: "b", name: "Other", state: "asleep" as const }];
+    const value = await collectResources({ ...base, gpus: () => gpus, cpuBusy: () => 0.9 });
+    expect(value.gpus).toEqual([{ ...gpus[0], jobs: [{ ...gpus[0].jobs![0], pane }, gpus[0].jobs![1]] }, gpus[1]]);
+    expect(value.cpu.busy).toBe(0.9);
+    const without = await collectResources({ ...base, gpus: () => undefined });
+    expect(without).not.toHaveProperty("gpus");
+    expect(without.cpu).not.toHaveProperty("busy");
+    expect(value.level).toBe(without.level);
+  });
 });

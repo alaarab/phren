@@ -12,6 +12,8 @@ import { intervalFromEnv } from "./limits.js";
 import { type Json, objects } from "./protocol.js";
 import { MachineHealth, type HealthFinding } from "./machine-health.js";
 import { PlatformProbes } from "./machine-probes.js";
+import { type Gpu, type GpuJob, GpuMonitor } from "./gpus.js";
+import { CpuMeter, HISTORY_EVERY_MS, ResourceHistory, type ResourceHistoryAnswer } from "./resource-history.js";
 
 
 /**
@@ -57,7 +59,9 @@ export interface ComputerResources {
   collectedAt: string;
   platform: string;
   uptimeSeconds: number;
-  cpu: { cores: number; load1: number; load5: number; load15: number; loadPerCore: number; utilization?: number };
+  cpu: { cores: number; load1: number; load5: number; load15: number; loadPerCore: number; utilization?: number;
+    /** 0 to 1 of all cores since the reading before. For showing only: placement and `pressure` keep to load and `utilization`. */
+    busy?: number };
   memory: {
     totalBytes: number; availablePercent?: number; pressure?: "normal" | "warn" | "critical"; swapUsedBytes?: number;
     swapTotalBytes?: number;
@@ -76,6 +80,8 @@ export interface ComputerResources {
   health?: HealthFinding[];
   /** The budget for agent work and its two pools (heavy/budget-status.ts). */
   budget?: AgentBudget;
+  /** Graphics cards (gpus.ts); absent until the first reading, empty when there are none. */
+  gpus?: Array<Omit<Gpu, "jobs"> & { jobs?: Array<GpuJob & { pane?: PaneRef }> }>;
   /** Launchable CLI names only. Account details stay on the capacity route. */
   usableHarnesses?: string[];
 }
@@ -191,6 +197,29 @@ export function heavyKind(row: ProcessRow): { kind: HeavyKind; name: string } | 
   return undefined;
 }
 
+/** The pane that owns a process: by the registered process group first, then
+ * by following its ancestry to a pane's shell or foreground process. */
+function owningPane(row: ProcessRow, byPid: Map<number, ProcessRow>, owners: Map<number, PaneRef>, jobsByPgid: ReturnType<typeof jobPgids>): PaneRef | undefined {
+  for (let at: ProcessRow | undefined = row, hops = 0; at && hops < 64; at = byPid.get(at.ppid), hops++) {
+    const pane = owners.get(at.pid);
+    if (pane) return pane;
+    const job = jobsByPgid.get(at.pgid);
+    if (job?.pane) return job.pane;
+    if (at.ppid === at.pid || at.ppid <= 1) break;
+  }
+  return jobsByPgid.get(row.pgid)?.pane;
+}
+
+/** The cards with the pane that started each program on them. */
+export function gpusWithPanes(gpus: readonly Gpu[], rows: ProcessRow[], owners: Map<number, PaneRef>, jobs: readonly TrackedJob[]): ComputerResources["gpus"] {
+  const byPid = new Map(rows.map(row => [row.pid, row]));
+  const jobsByPgid = jobPgids(jobs);
+  return gpus.map(gpu => gpu.jobs ? { ...gpu, jobs: gpu.jobs.map(job => {
+    const row = byPid.get(job.pid), pane = row && owningPane(row, byPid, owners, jobsByPgid);
+    return pane ? { ...job, pane } : job;
+  }) } : gpu);
+}
+
 /**
  * The heavy jobs in a process table. Every process counts toward its nearest
  * heavy ancestor-or-self, so a Codex worker running xcodebuild shows both,
@@ -227,18 +256,7 @@ export function heavyProcesses(rows: ProcessRow[], owners: Map<number, PaneRef> 
     }
     return undefined;
   };
-  // The pane that owns a process: by the registered process group first, then
-  // by following its ancestry to a pane's shell or foreground process.
-  const owner = (row: ProcessRow): PaneRef | undefined => {
-    for (let at: ProcessRow | undefined = row, hops = 0; at && hops < 64; at = byPid.get(at.ppid), hops++) {
-      const pane = owners.get(at.pid);
-      if (pane) return pane;
-      const job = jobsByPgid.get(at.pgid);
-      if (job?.pane) return job.pane;
-      if (at.ppid === at.pid || at.ppid <= 1) break;
-    }
-    return jobsByPgid.get(row.pgid)?.pane;
-  };
+  const owner = (row: ProcessRow) => owningPane(row, byPid, owners, jobsByPgid);
   const trackedRoots = new Set<number>();
   for (const row of rows) {
     const root = claim(row);
@@ -482,6 +500,10 @@ export interface ResourceDeps {
   health?: (value: ComputerResources, rows: ProcessRow[]) => HealthFinding[];
   /** The agent budget for this read's memory and load. */
   budget?: (pressure: Pressure) => AgentBudget;
+  /** The graphics cards as last read; must return at once. */
+  gpus?: () => Gpu[] | undefined;
+  /** The share of all cores in use since the reading before. */
+  cpuBusy?: () => number | undefined;
 }
 
 export async function collectResources(deps: ResourceDeps): Promise<ComputerResources> {
@@ -501,16 +523,19 @@ export async function collectResources(deps: ResourceDeps): Promise<ComputerReso
   ]);
   // Pane pids cost one terminal call per pane: only when there is a job to name.
   const preliminary = heavyProcesses(rows, new Map(), registered);
-  const owners = preliminary.length || registered.length ? await deps.owners().catch(() => new Map<number, PaneRef>()) : new Map<number, PaneRef>();
+  const gpus = deps.gpus?.();
+  const owners = preliminary.length || registered.length || gpus?.some(gpu => gpu.jobs) ? await deps.owners().catch(() => new Map<number, PaneRef>()) : new Map<number, PaneRef>();
   // Resolve registered workers' process groups and pane names from the table,
   // so a detached job keeps the agent that owns it.
   const jobs = owners.size ? await registry.reconcile(rows, owners).catch(() => registered) : registered;
   const round = (n: number) => Math.round(n * 100) / 100;
+  const busy = deps.cpuBusy?.();
   const value = {
     collectedAt: new Date(deps.now()).toISOString(), platform, uptimeSeconds: Math.round(uptime()),
-    cpu: { cores, load1: round(one), load5: round(five), load15: round(fifteen), loadPerCore: round(one / cores), ...(utilization !== undefined ? { utilization } : {}) },
+    cpu: { cores, load1: round(one), load5: round(five), load15: round(fifteen), loadPerCore: round(one / cores), ...(utilization !== undefined ? { utilization } : {}), ...(busy !== undefined ? { busy } : {}) },
     memory, ...(disk ? { disk } : {}), ...(battery ? { battery } : {}), ...(hardware ? { hardware } : {}),
     heavy: owners.size || jobs.length ? heavyProcesses(rows, owners, jobs) : preliminary,
+    ...(gpus ? { gpus: gpusWithPanes(gpus, rows, owners, jobs) } : {}),
   };
   const pressureNow: Pressure = { totalBytes: memory.totalBytes, load1: one, cores, utilization,
     ...(memory.availablePercent !== undefined ? { availableBytes: Math.round(memory.totalBytes * memory.availablePercent / 100) } : {}) };
@@ -529,12 +554,28 @@ export class ResourceMonitor {
   private generation = 0;
   private readonly deps: ResourceDeps;
   private readonly registry: JobSource;
+  private readonly hour: ResourceHistory;
+  private readonly hourCpu: CpuMeter;
+  private readonly cpu: CpuMeter;
+  private readonly gpus?: GpuMonitor;
   constructor(deps: Partial<ResourceDeps> & { primaryStore?: string } = {}, private maxAgeMs = RESOURCES_MAX_AGE_MS) {
     this.registry = deps.jobs ?? new JobRegistry();
+    const now = deps.now ?? Date.now;
+    this.hour = new ResourceHistory(now); this.hourCpu = new CpuMeter(now); this.cpu = new CpuMeter(now);
+    this.gpus = process.env.PHREN_HEALTH_PROBES === "off" ? undefined : new GpuMonitor();
     const health = new MachineHealth(process.env.PHREN_HEALTH_PROBES === "off" ? undefined : new PlatformProbes(), deps.primaryStore);
     this.deps = { platform: process.platform, now: Date.now, home: homeDir, processes: processTable, owners: paneOwners, panes: livePanes,
-      health: (value, rows) => health.assess(value, rows, this.deps.now()), budget: pressure => agentBudget(pressure, this.deps.now()), ...deps, jobs: this.registry };
+      health: (value, rows) => health.assess(value, rows, this.deps.now()), budget: pressure => agentBudget(pressure, this.deps.now()),
+      gpus: () => this.gpus?.current(), cpuBusy: () => this.cpu.busy(), ...deps, jobs: this.registry };
   }
+  /** Notes one point of the last hour, once a minute (server.ts). */
+  async note(): Promise<void> {
+    this.cpu.renew(HISTORY_EVERY_MS / 2);
+    const cpu = this.hourCpu.busy();
+    const [memory] = await Promise.all([readMemory(this.deps.platform).catch(() => undefined), this.gpus?.refresh()]);
+    this.hour.add({ cpu, memory: memory?.availablePercent === undefined ? undefined : 1 - memory.availablePercent / 100, gpus: this.deps.gpus?.() });
+  }
+  history(): ResourceHistoryAnswer { return this.hour.answer(); }
   private retire(entry: { generation: number; reject: (error: Error) => void }): void {
     if (this.pending !== entry) return;
     this.pending = undefined;

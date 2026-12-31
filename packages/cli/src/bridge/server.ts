@@ -70,6 +70,7 @@ import { PermissionModeSwitcher } from "./permission-mode.js";
 import { SideQuestions } from "./side-questions.js";
 import { AccountUsageReader } from "./usage.js";
 import { paneOwners, processTable, ResourceMonitor } from "./resources.js";
+import { HISTORY_EVERY_MS } from "./resource-history.js";
 import { ALERT_CHECK_MS, HealthAlerts } from "./machine-health-alerts.js";
 import { ownerFindings } from "./machine-health.js";
 import { createScheduleLauncher, Scheduler, scheduleRunsFile } from "./schedules.js";
@@ -511,6 +512,9 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     healthAlerts.observe(ownerFindings(value.health, value.disk?.freeBytes), Date.now());
     void housekeeper?.observe(value)?.catch(() => {});
   }).catch(() => {}); }, ALERT_CHECK_MS);
+  // The last hour behind the phone's small lines (resource-history.ts), a point a minute.
+  const historyTimer = setInterval(() => { countTick("resource-history"); void resources.note().catch(() => {}); }, HISTORY_EVERY_MS);
+  void resources.note().catch(() => {});
   const housekeepingTimer = setInterval(() => { countTick("housekeeping"); void housekeeper?.run().catch(() => {}); }, HOUSEKEEPING_TICK_MS);
   setTimeout(() => { void housekeeper?.run().catch(() => {}); }, 60_000).unref();
   // The inventory (sizes are slow, niced): hourly, the first a few minutes after start.
@@ -573,7 +577,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
       const macWindowsStopped = stopMacWindows();
       closeMacWindowStreams();
       browsers.close(); void browserHost?.stop(); void ownerBrowser.stop(); studio?.close(); gitboyWebhooks.stop(); storePulls.stop(); storeSync.stop(); fanoutMessages.close(); stopRetention();
-      for (const timer of [linkTimer, scheduleTimer, dreamTimer, canaryTimer, healthTimer, housekeepingTimer, inventoryTimer, codexAuthTimer, activityTimer]) clearInterval(timer);
+      for (const timer of [linkTimer, scheduleTimer, dreamTimer, canaryTimer, healthTimer, historyTimer, housekeepingTimer, inventoryTimer, codexAuthTimer, activityTimer]) clearInterval(timer);
       scheduler?.close(); codeReindexer?.close(); codexServers.close(); gitWatch.close(); agentHooks.close();
       for (const server of [ws, browserWs]) server.clients.forEach(c => c.terminate());
       terminateClosing(); ws.close(); browserWs.close(); http.close(() => resolve(macWindowsStopped)); http.closeAllConnections();
