@@ -6,7 +6,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-31
+## [0.2.1] - 2026-12-31
 
 ### Highlights
 
