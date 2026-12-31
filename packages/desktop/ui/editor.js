@@ -380,6 +380,7 @@ function workspaceFor(computer, child, worktree) {
       if (workspaces.get(key) !== slot) return;
       workspaces.delete(key);
       if (computer === "This computer") return;
+      slot.ready.then((w) => w.forgetWritable(), () => {}); // the next tab asks again
       slot.timer = setTimeout(() => forgetIdle(key), IDLE_MS);
       idleWorkspaces.set(key, slot);
       if (idleWorkspaces.size > MAX_IDLE) forgetIdle(idleWorkspaces.keys().next().value);
@@ -450,6 +451,7 @@ async function createWorkspace(computer, child, root, worktree) {
     computer, child, target, monaco, get repoRoot() { return repoRoot; }, useRemote,
     // Once a computer said yes, one failed health read must not lock an open file.
     get canWrite() { return writable ||= store.can(computer, "fileWrite") === true; },
+    forgetWritable() { writable = false; },
     uriFor, pathFromUri, index: null, project: null, indexAvailable: false,
   };
   // Files open without waiting for the project lookup (a slow Hook can take a
