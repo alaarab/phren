@@ -1,7 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-// The finished app, as people install it. Build it first (scripts/package.mjs), then:
-//   PHREN_PACKAGED_APP=<program in the package> playwright test -c packages/desktop/playwright.package.config.ts
+// The finished app, as people install it. Build it first: node packages/desktop/scripts/package.mjs
 export default defineConfig({
   testDir: "./e2e",
   testMatch: "packaged-app.spec.ts",

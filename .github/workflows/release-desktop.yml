@@ -18,6 +18,8 @@ on:
       - packages/desktop/electron-builder.yml
       - packages/desktop/scripts/package.mjs
       - packages/desktop/scripts/check-pty.mjs
+      - packages/desktop/e2e/packaged-app.spec.ts
+      - packages/desktop/playwright.package.config.ts
       - packages/desktop/build/**
   workflow_dispatch:
     inputs:
@@ -95,6 +97,21 @@ jobs:
       # app's own Electron and run a shell, on every platform.
       - name: Check node-pty in the packaged app
         run: node packages/desktop/scripts/check-pty.mjs
+
+      # Opens the finished app with an empty home, against a stand-in Hook and
+      # Studio. No window, no release.
+      - name: Start the packaged app
+        timeout-minutes: 5
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }} pnpm exec playwright test -c packages/desktop/playwright.package.config.ts
+
+      - name: Keep the pictures of the packaged app
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: started-${{ runner.os }}
+          retention-days: 7
+          path: coverage/desktop-package/
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
