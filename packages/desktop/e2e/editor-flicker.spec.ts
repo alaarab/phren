@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { linkUi, startHarness, type Harness } from "./helpers.js";
+import { linkUi, openApp, startHarness, type Harness } from "./helpers.js";
 
 // The Changes pane, diff and file tabs, search and terminal under repeated,
 // slow and out-of-order answers. Each pane is mounted alone over the page, and
@@ -35,7 +35,7 @@ test.beforeEach(async ({ page }) => {
     const answer = await git[name](route.request().postDataJSON?.() ?? Object.fromEntries(url.searchParams)) as any;
     await route.fulfill({ status: answer?.__status ?? 200, json: answer }).catch(() => {});
   });
-  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  await openApp(page, h.url);
 });
 test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); await page.close(); await h?.close(); });
 
