@@ -1491,6 +1491,27 @@ test("a project page opens with Today: its chats, pull request and memory from t
   await expect(page).toHaveURL(/#\/agents$/);
 });
 
+for (const width of [960, 1024, 1280]) {
+  test(`the titlebar shows every section and page in a ${width} px Mac window, also when agents need you`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 640 });
+    await page.addInitScript(() => document.addEventListener("DOMContentLoaded", () => document.documentElement.classList.add("electron", "platform-darwin")));
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("#needs-pill")).toBeVisible();
+    for (const group of ["fleet", "work"]) {
+      await page.locator(`.section-pill[data-group="${group}"]`).click();
+      await page.locator(".section-sub").last().click();
+      await expect.poll(() => page.locator(".section-nav").evaluate((nav) => {
+        const room = nav.getBoundingClientRect();
+        return [...nav.querySelectorAll<HTMLElement>(".section-pill, .section-sub")].filter((one) => {
+          const box = one.getBoundingClientRect();
+          return box.left < room.left - 1 || box.right > room.right + 1;
+        }).map((one) => one.innerText || one.getAttribute("aria-label"));
+      }), { message: `cut off with ${group} open` }).toEqual([]);
+      await page.screenshot({ path: test.info().outputPath(`${group}.png`), clip: { x: 0, y: 0, width, height: 60 } });
+    }
+  });
+}
+
 for (const width of [320, 360, 390, 420]) {
   test(`a chat fits a ${width} px window: title, send, pane actions and an on-demand Changes panel`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
