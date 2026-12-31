@@ -141,13 +141,16 @@ it("passes exact argv to TypeScript, pnpm and electron-builder in a spaced check
   const out = path.join(cli, "build output");
   compileCli(root, out);
   file("package.json", '{"type":"module"}');
+  file("packages/desktop/package.json", '{"version":"9.8.7"}');
+  file("packages/desktop/CHANGELOG.md", "## [9.8.7] - 2026-01-02\n\n### Fixed\n\n- **One** fix in `code`.\n- Another.\n\n## [9.8.6] - 2026-01-01\n\n- Older.\n");
   file("packages/desktop/dist/src/main.js");
   file("packages/desktop-kit/dist/index.js");
   file("packages/cli/dist/memory-ui-graph.runtime.js");
   file("node_modules/electron/package.json", '{"version":"1.2.3"}');
   file("node_modules/electron-builder/package.json", '{"type":"commonjs"}');
   file("node_modules/electron-builder/cli.js", capture);
-  file("tool bin/pnpm.cjs", capture);
+  // The real `pnpm deploy` creates the folder it is given last.
+  file("tool bin/pnpm.cjs", `${capture} require("node:fs").mkdirSync(process.argv.at(-1), { recursive: true });`);
   batch("pnpm", `"${process.execPath}" "%~dp0pnpm.cjs" %*`, `exec "${process.execPath}" "$PATH/pnpm.cjs" "$@"`);
   const source = (name: string) => fs.readFileSync(new URL("../../../../" + name, import.meta.url), "utf8");
   file("packages/desktop/scripts/package.mjs", source("packages/desktop/scripts/package.mjs"));
@@ -164,6 +167,7 @@ it("passes exact argv to TypeScript, pnpm and electron-builder in a spaced check
     ["--filter", "@phren/desktop", "deploy", "--prod", "--config.node-linker=hoisted", stage],
     ["--projectDir", stage, "--config", path.join(desktop, "electron-builder.yml"), "-c.electronVersion=1.2.3",
       "-c.directories.output=" + path.join(desktop, "release"), "-c.directories.buildResources=" + path.join(desktop, "build"),
-      "--publish", "never", "-c.mac.identity=-", "--sample", "two words"],
+      "-c.releaseInfo.releaseNotesFile=" + path.join(stage, "release-notes.md"), "--publish", "never", "-c.mac.identity=-", "--sample", "two words"],
   ]);
+  expect(fs.readFileSync(path.join(stage, "release-notes.md"), "utf8")).toBe("- One fix in code.\n- Another.\n");
 }, 25_000);
