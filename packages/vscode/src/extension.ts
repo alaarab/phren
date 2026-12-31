@@ -142,8 +142,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     if (
       e.affectsConfiguration("phren.proactivity") ||
       e.affectsConfiguration("phren.proactivityFindings") ||
-      e.affectsConfiguration("phren.autoExtract") ||
-      e.affectsConfiguration("phren.autoCapture") ||
       e.affectsConfiguration("phren.hooksEnabled") ||
       e.affectsConfiguration("phren.semanticDedup") ||
       e.affectsConfiguration("phren.semanticConflict") ||

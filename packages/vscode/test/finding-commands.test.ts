@@ -218,7 +218,14 @@ describe("finding-commands: removeFinding", () => {
     viewer.showFindingDetail(client, {
       projectName: "app", id: "L1", stableId: "abcd1234", date: "2026-01-01", text: "Use WAL for writes",
     }, refresh);
-    await vi.mocked(showPreview).mock.calls[0][0].onMessage!({ type: "delete" });
+    const { html, onMessage } = vi.mocked(showPreview).mock.calls[0][0];
+    // VS Code blocks confirm() in a page, so the question comes from the extension.
+    expect(html).not.toContain("confirm(");
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce(undefined);
+    await onMessage!({ type: "delete" });
+    expect(client.removeFinding).not.toHaveBeenCalled();
+    vi.mocked(vscode.window.showWarningMessage).mockResolvedValueOnce("Delete" as never);
+    await onMessage!({ type: "delete" });
 
     expect(client.removeFinding).toHaveBeenCalledWith("app", "fid:abcd1234");
     expect(vscode.window.showErrorMessage).toHaveBeenCalled();

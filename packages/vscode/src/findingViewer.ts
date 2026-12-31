@@ -32,6 +32,9 @@ export function showFindingDetail(client: PhrenClient, finding: FindingData, onR
         }
       }
       if (msg.type === "delete") {
+        // Asked here and not in the page: VS Code blocks confirm() inside a webview.
+        const confirmed = await vscode.window.showWarningMessage("Delete this finding?", { modal: true }, "Delete");
+        if (confirmed !== "Delete") return;
         try {
           await client.removeFinding(finding.projectName, findingRemovalSelector(finding));
           vscode.window.showInformationMessage(`Finding "${finding.id}" removed.`);
@@ -173,9 +176,7 @@ function renderFindingHtml(finding: FindingData): string {
       vscode.postMessage({ type: "resolveContradiction" });
     });
     document.getElementById("btnDelete").addEventListener("click", function() {
-      if (confirm("Delete this finding?")) {
-        vscode.postMessage({ type: "delete" });
-      }
+      vscode.postMessage({ type: "delete" });
     });
   </script>
 </body>

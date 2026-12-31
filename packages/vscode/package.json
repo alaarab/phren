@@ -109,16 +109,6 @@
         "title": "Phren: Toggle Project Hook"
       },
       {
-        "command": "phren.openSessionOverview",
-        "title": "Phren: Open Session Overview",
-        "icon": "$(preview)"
-      },
-      {
-        "command": "phren.copySessionId",
-        "title": "Phren: Copy Session ID",
-        "icon": "$(copy)"
-      },
-      {
         "command": "phren.filterFindingsByDate",
         "title": "Phren: Filter Findings by Date",
         "icon": "$(calendar)"
@@ -232,14 +222,6 @@
         "title": "Phren: Open Machines Config"
       },
       {
-        "command": "phren.sessionStart",
-        "title": "Phren: Start Session"
-      },
-      {
-        "command": "phren.sessionEnd",
-        "title": "Phren: End Session"
-      },
-      {
         "command": "phren.showLog",
         "title": "Phren: Show Log",
         "icon": "$(output)"
@@ -274,14 +256,6 @@
         },
         {
           "command": "phren.toggleProjectHook",
-          "when": "false"
-        },
-        {
-          "command": "phren.openSessionOverview",
-          "when": "false"
-        },
-        {
-          "command": "phren.copySessionId",
           "when": "false"
         },
         {
@@ -421,16 +395,6 @@
           "command": "phren.resolveContradiction",
           "when": "viewItem == phren.finding.contradicted",
           "group": "lifecycle"
-        },
-        {
-          "command": "phren.openSessionOverview",
-          "when": "viewItem == phren.session",
-          "group": "inline"
-        },
-        {
-          "command": "phren.copySessionId",
-          "when": "viewItem == phren.session",
-          "group": "navigation"
         },
         {
           "command": "phren.toggleProject",
@@ -638,18 +602,6 @@
               "Low — Never auto-capture findings. Only saved via explicit add_finding calls."
             ],
             "markdownDescription": "**Override proactivity for findings only.** When set, this takes priority over the global `#phren.proactivity#` for finding capture. Leave at the same level as global proactivity if you don't need a separate override."
-          },
-          "phren.autoExtract": {
-            "type": "boolean",
-            "default": true,
-            "order": 6,
-            "markdownDescription": "**Extract insights from project context on each prompt.** When enabled, the hook-prompt pipeline scans the current project for keywords and injects relevant phren findings into the agent's context. Disable if you want phren to be purely manual (search_knowledge only)."
-          },
-          "phren.autoCapture": {
-            "type": "boolean",
-            "default": false,
-            "order": 7,
-            "markdownDescription": "**Extract insights from conversation transcripts at session end.** When enabled, phren analyzes the full conversation after a session ends and captures findings it missed during the session. Useful for catching patterns that only become apparent in retrospect. Requires an active LLM endpoint."
           }
         }
       },

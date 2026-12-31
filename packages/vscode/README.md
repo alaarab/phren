@@ -27,8 +27,6 @@ The extension finds the MCP server on its own. `phren.nodePath` defaults to `nod
 | `phren.findingSensitivity` | `balanced` | `minimal`, `conservative`, `balanced`, `aggressive` | When explicitly set in VS Code, saved to Phren's `findingSensitivity` config. Defaults are never sent. Changing it shows a notification with that level's capture limit. |
 | `phren.proactivity` | `high` | `high`, `medium`, `low` | When explicitly set in VS Code, saved to Phren's `proactivity` config. Defaults are never sent. |
 | `phren.proactivityFindings` | `high` | `high`, `medium`, `low` | When explicitly set in VS Code, saved to Phren's findings proactivity (`scope: "findings"`). Defaults are never sent. |
-| `phren.autoExtract` | `true` | `true`, `false` | **Not read** — no code reads its value or applies it. |
-| `phren.autoCapture` | `false` | `true`, `false` | **Not read** — no code reads its value or applies it. |
 | `phren.hooksEnabled` | `true` | `true`, `false` | When explicitly set in VS Code, enables or disables all Phren hooks through `toggle_hooks`. Defaults are never sent. |
 | `phren.semanticDedup` | `false` | `true`, `false` | Read only to show a notification when turned on. Not sent to Phren and does not change Phren's dedup setting. |
 | `phren.semanticConflict` | `false` | `true`, `false` | Read only to show a notification when turned on. Not sent to Phren and does not change Phren's conflict setting. |
@@ -58,7 +56,7 @@ The main view, structured around real Phren objects:
 - **Fragment Graph** — opens the fragment graph.
 - **Manage** — health and sync state for each store.
 
-Project rows show the active star, review or conflict counts, and the project brief. Finding rows show a date, or `(superseded)`, `(conflict)` or `(possible duplicate)`, with details in the tooltip. Note rows show the time and `promoted`. Clicking a finding opens its detail panel; clicking a note, skill, truth or reference file opens that item. Actions in rows, menus and the title bar add findings, notes and projects; filter findings by date; promote, edit or remove notes; remove, supersede or retract findings; toggle hooks and project hooks; and archive or restore projects. Queue item clicks call `phren.openQueueItem`, which has no registered handler. Session rows expand into their findings.
+Project rows show the active star, review or conflict counts, and the project brief. Finding rows show a date, or `(superseded)`, `(conflict)` or `(possible duplicate)`, with details in the tooltip. Note rows show the time and `promoted`. Clicking a finding opens its detail panel; clicking a note, skill, truth or reference file opens that item. Actions in rows, menus and the title bar add findings, notes and projects; filter findings by date; promote, edit or remove notes; remove, supersede or retract findings; toggle hooks and project hooks; and archive or restore projects. Clicking a review queue item opens its detail panel, with approve, edit and reject actions. Session rows expand into their findings.
 
 ### Activity
 
@@ -108,8 +106,6 @@ Available via `Ctrl+Shift+P` / `Cmd+Shift+P`:
 | `Phren: Initialize Store` | — | Run `npx @phren/cli init --yes` for the configured store, with new-store or clone-URL choice; offers reload on success. |
 | `Phren: Advanced Setup` | — | Open the setup webview. Apply saves finding sensitivity and proactivity to Phren; the other fields are not applied. |
 | `Phren: Getting Started` | — | Open the Get Started with Phren walkthrough. |
-| `Phren: Start Session` | — | Declared in `package.json`; no handler is registered. |
-| `Phren: End Session` | — | Declared in `package.json`; no handler is registered. |
 | `Phren: Search Memory for Selection` | — | Open the search quick pick for the selected text or the word under the cursor. Also in the editor context menu; in the Command Palette when an editor is open. |
 | `Phren: Uninstall Phren and Delete Store` | — | Confirm with the store path and counts, run Phren's `uninstall --yes`, delete the store, remove the global package if installed, and reset onboarding. |
 
@@ -122,8 +118,6 @@ These fire from the Phren sidebar, a tree item, or the editor context menu:
 | `Phren: Toggle Skill` | Hidden from Command Palette; no menu entry (the skill editor has its own toggle button) | Toggle a skill's enabled state when invoked with a skill name, source and current state. |
 | `Phren: Toggle Hook` | Hook row inline action and click | Toggle hooks for one tool. |
 | `Phren: Toggle Project Hook` | Project hook row inline action and click | Cycle a project hook override: inherit, override off, override on, inherit. |
-| `Phren: Open Session Overview` | Session item inline action in `package.json`; no handler registered | Declared only; no handler is registered. Session rows expand into their findings. |
-| `Phren: Copy Session ID` | Session item context menu in `package.json`; no handler registered | Declared only; no handler is registered. |
 | `Phren: Filter Findings by Date` | Findings category inline action | Set Today, Last 7 days, Last 30 days or a custom YYYY-MM-DD range on the findings list, or clear the filter. |
 | `Phren: Remove Finding` | Finding row inline action | Confirm and remove that finding by stable ID or text. |
 | `Phren: Supersede Finding` | Finding item context menu | Ask for replacement text and mark the finding superseded. |

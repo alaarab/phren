@@ -16,42 +16,41 @@ export interface QueueItemData {
 }
 
 export function showQueueItemDetail(client: PhrenClient, item: QueueItemData, onRefresh: () => void): void {
+  let busy = false;
+  // A changed item has another line in the queue, so the view closes after every action that worked.
+  // When one fails it stays as it is, with the text being edited.
+  const act = async (action: "approve" | "reject" | "edit", done: string, newText?: string) => {
+    if (busy) return;
+    busy = true;
+    try {
+      await client.manageReviewItem(item.projectName, item.line, action, newText);
+      vscode.window.showInformationMessage(`Queue item "${item.id}" ${done}.`);
+      closePreview();
+      onRefresh();
+    } catch (e) {
+      vscode.window.showErrorMessage(`Failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      busy = false;
+    }
+  };
+  // Asked here and not in the page: VS Code blocks confirm() inside a webview.
+  const confirmed = async (question: string, button: string) =>
+    (await vscode.window.showWarningMessage(question, { modal: true }, button)) === button;
+
   showPreview({
     key: `queue:${item.projectName}:${item.id}`,
     title: `Queue: ${item.projectName} · ${item.id}`,
     html: renderQueueItemHtml(item),
     onMessage: async (msg: Record<string, unknown>) => {
-      if (msg.type === "approve") {
-        try {
-          await client.manageReviewItem(item.projectName, item.line, "approve");
-          vscode.window.showInformationMessage(`Queue item "${item.id}" approved.`);
-          closePreview();
-          onRefresh();
-        } catch (e) {
-          vscode.window.showErrorMessage(`Failed: ${e instanceof Error ? e.message : String(e)}`);
-        }
+      if (msg.type === "approve" && await confirmed("Approve this item? It will be removed from the review queue.", "Approve")) {
+        await act("approve", "approved");
       }
-      if (msg.type === "reject") {
-        try {
-          await client.manageReviewItem(item.projectName, item.line, "reject");
-          vscode.window.showInformationMessage(`Queue item "${item.id}" rejected.`);
-          closePreview();
-          onRefresh();
-        } catch (e) {
-          vscode.window.showErrorMessage(`Failed: ${e instanceof Error ? e.message : String(e)}`);
-        }
+      if (msg.type === "reject" && await confirmed("Reject this item? It will be removed from the review queue AND from findings.", "Reject")) {
+        await act("reject", "rejected");
       }
       if (msg.type === "save" && typeof msg.newText === "string") {
-        try {
-          const nextText = msg.newText.trim();
-          if (!nextText || nextText === item.text.trim()) return;
-          await client.manageReviewItem(item.projectName, item.line, "edit", nextText);
-          item.text = nextText;
-          vscode.window.showInformationMessage(`Queue item "${item.id}" updated.`);
-          onRefresh();
-        } catch (e) {
-          vscode.window.showErrorMessage(`Failed: ${e instanceof Error ? e.message : String(e)}`);
-        }
+        const nextText = msg.newText.trim();
+        if (nextText && nextText !== item.text.trim()) await act("edit", "updated", nextText);
       }
     },
   });
@@ -117,24 +116,11 @@ function renderQueueItemHtml(item: QueueItemData): string {
   <textarea id="editMode" class="hidden">${esc(item.text)}</textarea>
   <script>
     const vscode = acquireVsCodeApi();
-    let busy = false;
-    function disableActions() {
-      busy = true;
-      document.querySelectorAll("button").forEach(b => b.disabled = true);
-    }
     function approve() {
-      if (busy) return;
-      if (confirm("Approve this item? It will be removed from the review queue.")) {
-        disableActions();
-        vscode.postMessage({ type: "approve" });
-      }
+      vscode.postMessage({ type: "approve" });
     }
     function reject() {
-      if (busy) return;
-      if (confirm("Reject this item? It will be removed from the review queue AND from findings.")) {
-        disableActions();
-        vscode.postMessage({ type: "reject" });
-      }
+      vscode.postMessage({ type: "reject" });
     }
     function startEdit() {
       document.getElementById("viewMode").classList.add("hidden");
@@ -152,12 +138,7 @@ function renderQueueItemHtml(item: QueueItemData): string {
       document.getElementById("btnCancel").classList.add("hidden");
     }
     function save() {
-      if (busy) return;
-      const text = document.getElementById("editMode").value;
-      disableActions();
-      vscode.postMessage({ type: "save", newText: text });
-      document.getElementById("viewMode").textContent = text;
-      cancelEdit();
+      vscode.postMessage({ type: "save", newText: document.getElementById("editMode").value });
     }
   </script>
 </body>

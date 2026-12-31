@@ -2,8 +2,9 @@ import { FINDING_MAX_CHARS, buildCitation, truncateToOneLine, workspaceFolderPat
 import * as vscode from "vscode";
 import { type ExtensionContext, toErrorMessage, asRecord, asArraySafe } from "../extensionContext";
 import { showFindingDetail } from "../findingViewer";
+import { showQueueItemDetail } from "../queueViewer";
 import { findingRemovalSelector } from "../phrenClient";
-import type { FindingNode } from "../providers/tree-types";
+import type { FindingNode, QueueItemNode } from "../providers/tree-types";
 
 export function registerFindingCommands(ctx: ExtensionContext): vscode.Disposable[] {
   const { phrenClient, statusBar, treeDataProvider } = ctx;
@@ -67,6 +68,11 @@ export function registerFindingCommands(ctx: ExtensionContext): vscode.Disposabl
     (finding: FindingNode) => {
       showFindingDetail(phrenClient, finding, refreshTree);
     },
+  );
+
+  const openQueueItem = vscode.commands.registerCommand(
+    "phren.openQueueItem",
+    (item: QueueItemNode) => showQueueItemDetail(phrenClient, item, refreshTree),
   );
 
   const removeFinding = vscode.commands.registerCommand(
@@ -286,6 +292,7 @@ export function registerFindingCommands(ctx: ExtensionContext): vscode.Disposabl
   return [
     addFinding,
     openFinding,
+    openQueueItem,
     removeFinding,
     supersedeFinding,
     retractFinding,
