@@ -421,6 +421,7 @@ async function createWorkspace(computer, child, root, worktree) {
   // Only the local extension host needs a repository before it can name a file.
   const local = computer === "This computer";
   let repoRoot = null;
+  let writable = false;
   const repository = hookPost(computer, "/v1/git/status", { target, ...(worktree ? { worktree } : {}) })
     .then((status) => { repoRoot = status.repository || null; }, () => {});
   if (local) await repository;
@@ -447,7 +448,8 @@ async function createWorkspace(computer, child, root, worktree) {
 
   const ws = {
     computer, child, target, monaco, get repoRoot() { return repoRoot; }, useRemote,
-    get canWrite() { return store.can(computer, "fileWrite") === true; },
+    // Once a computer said yes, one failed health read must not lock an open file.
+    get canWrite() { return writable ||= store.can(computer, "fileWrite") === true; },
     uriFor, pathFromUri, index: null, project: null, indexAvailable: false,
   };
   // Files open without waiting for the project lookup (a slow Hook can take a
