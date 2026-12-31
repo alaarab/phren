@@ -25,6 +25,10 @@ function makeView(origin: string, order: string[]) {
   };
 }
 
+const resolver = (addresses: string[] = ["100.64.0.1"]) => vi.fn(async () => addresses);
+const makeStudio = (options: Record<string, any> = {}) =>
+  createStudioView({ resolveHost: resolver(), ...options });
+
 const settle = async () => {
   for (let i = 0; i < 8; i += 1) await Promise.resolve();
 };
@@ -39,9 +43,10 @@ describe("studio view", () => {
     const createView = vi.fn(() => view);
     let resolveRequest!: (value: { status: number; text: () => Promise<string> }) => void;
     const request = vi.fn(() => new Promise((resolve) => { resolveRequest = resolve; }));
-    const studio = createStudioView({ createView, request, onState: (state: { state: string; message?: string }) => states.push(state) });
+    const studio = makeStudio({ createView, request, onState: (state: { state: string; message?: string }) => states.push(state) });
     const opening = studio.open("my-mac.tailnet.ts.net", { x: 1.4, y: -2, width: 100.6, height: 50 });
     expect(states).toEqual([{ state: "opening" }]);
+    await settle();
     expect(request).toHaveBeenCalledWith(`${ORIGIN}/api`, expect.objectContaining({
       method: "GET",
       headers: { "X-Phren-Studio": "app" },
@@ -68,7 +73,7 @@ describe("studio view", () => {
   it("reports a network error or the 8 second timeout as no answer", async () => {
     const states: Array<{ state: string; message?: string }> = [];
     const createView = vi.fn();
-    const broken = createStudioView({
+    const broken = makeStudio({
       createView,
       request: vi.fn(async () => { throw new Error("offline"); }),
       onState: (state: { state: string; message?: string }) => states.push(state),
@@ -79,7 +84,7 @@ describe("studio view", () => {
 
     vi.useFakeTimers();
     const timed = [];
-    const hanging = createStudioView({
+    const hanging = makeStudio({
       createView,
       request: vi.fn(() => new Promise(() => {})),
       onState: (state: { state: string; message?: string }) => timed.push(state),
@@ -102,7 +107,7 @@ describe("studio view", () => {
   ])("reports the API answer %i %s", async (status, body, message) => {
     const states: Array<{ state: string; message?: string }> = [];
     const createView = vi.fn();
-    const studio = createStudioView({
+    const studio = makeStudio({
       createView,
       request: vi.fn(async () => response(status, body)),
       onState: (state: { state: string; message?: string }) => states.push(state),
@@ -116,7 +121,7 @@ describe("studio view", () => {
     const order: string[] = [];
     const view = makeView(ORIGIN, order);
     const states: Array<{ state: string; message?: string }> = [];
-    const studio = createStudioView({
+    const studio = makeStudio({
       createView: () => view,
       request: vi.fn(async () => response(200, info())),
       onState: (state: { state: string; message?: string }) => states.push(state),
@@ -131,7 +136,7 @@ describe("studio view", () => {
     const rejectView = makeView(ORIGIN, rejectingOrder);
     rejectView.webContents.loadURL.mockImplementation(() => Promise.reject(new Error("load failed")));
     const rejected: Array<{ state: string; message?: string }> = [];
-    const second = createStudioView({
+    const second = makeStudio({
       createView: () => rejectView,
       request: vi.fn(async () => response(200, info())),
       onState: (state: { state: string; message?: string }) => rejected.push(state),
@@ -146,14 +151,16 @@ describe("studio view", () => {
     const requests: Array<(value: { status: number; text: () => Promise<string> }) => void> = [];
     const createView = vi.fn((origin: string) => makeView(origin, order));
     const states: Array<{ state: string; message?: string }> = [];
-    const studio = createStudioView({
+    const studio = makeStudio({
       createView,
       request: vi.fn(() => new Promise((resolve) => { requests.push(resolve); })),
       onState: (state: { state: string; message?: string }) => states.push(state),
     });
     const first = studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    await settle();
     const second = studio.open("box.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
     expect(states).toEqual([{ state: "opening" }, { state: "opening" }]);
+    await settle();
     requests[1](response(200, info()));
     await second;
     expect(createView.mock.calls.map(([origin]) => origin)).toEqual(["http://box.tailnet.ts.net:8470"]);
@@ -164,21 +171,22 @@ describe("studio view", () => {
 
     const pendingStates: Array<{ state: string; message?: string }> = [];
     let late!: (value: { status: number; text: () => Promise<string> }) => void;
-    const closed = createStudioView({
+    const closed = makeStudio({
       createView,
       request: vi.fn(() => new Promise((resolve) => { late = resolve; })),
       onState: (state: { state: string; message?: string }) => pendingStates.push(state),
     });
     const opening = closed.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    await settle();
     closed.close();
     late(response(200, info()));
     await opening;
-    expect(pendingStates).toEqual([{ state: "opening" }]);
+    expect(pendingStates).toEqual([{ state: "opening" }, { state: "closed" }]);
 
     const oldView = createView.mock.results[0].value;
     studio.close();
     oldView.webContents.emit("did-fail-load", {}, -105, "x", `${ORIGIN}/`, true);
-    expect(states.at(-1)).toEqual({ state: "opening" });
+    expect(states.at(-1)).toEqual({ state: "closed" });
   });
 
   it("shows the same open address again without loading it twice", async () => {
@@ -187,7 +195,7 @@ describe("studio view", () => {
     const request = vi.fn(async () => response(200, info()));
     const createView = vi.fn(() => view);
     const states: Array<{ state: string; message?: string }> = [];
-    const studio = createStudioView({ createView, request, onState: (state: { state: string; message?: string }) => states.push(state) });
+    const studio = makeStudio({ createView, request, onState: (state: { state: string; message?: string }) => states.push(state) });
     await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
     view.webContents.emit("did-finish-load");
     expect(states).toEqual([{ state: "opening" }, { state: "ready" }]);
@@ -220,7 +228,7 @@ describe("studio view", () => {
       order.push(`request:${url}`);
       return response(200, info());
     });
-    const studio = createStudioView({ createView, request, onState: () => {} });
+    const studio = makeStudio({ createView, request, onState: () => {} });
     await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
     const first = views.get(ORIGIN)!;
     first.webContents.emit("did-finish-load");
@@ -234,7 +242,7 @@ describe("studio view", () => {
   it("keeps bounds whole, non-negative and inside the window", async () => {
     const order: string[] = [];
     const view = makeView(ORIGIN, order);
-    const studio = createStudioView({
+    const studio = makeStudio({
       createView: () => view,
       request: vi.fn(async () => response(200, info())),
       onState: () => {},
@@ -254,7 +262,7 @@ describe("studio view", () => {
     const request = vi.fn(async () => response(200, info()));
     const createView = vi.fn(() => views.shift()!);
     const states: Array<{ state: string; message?: string }> = [];
-    const studio = createStudioView({ createView, request, onState: (state: { state: string; message?: string }) => states.push(state) });
+    const studio = makeStudio({ createView, request, onState: (state: { state: string; message?: string }) => states.push(state) });
     await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
     first.webContents.emit("did-finish-load");
     studio.hide();
@@ -263,6 +271,7 @@ describe("studio view", () => {
     expect(first.setVisible).toHaveBeenLastCalledWith(true);
     studio.reload();
     expect(states.at(-1)).toEqual({ state: "opening" });
+    await settle();
     expect(first.webContents.reload).toHaveBeenCalledOnce();
     first.webContents.emit("did-finish-load");
     expect(states.at(-1)).toEqual({ state: "ready" });
@@ -286,7 +295,7 @@ describe("studio view", () => {
   it("fails the address sentence without a view", async () => {
     const states: Array<{ state: string; message?: string }> = [];
     const createView = vi.fn();
-    const studio = createStudioView({ createView, request: vi.fn(), onState: (state: { state: string; message?: string }) => states.push(state) });
+    const studio = makeStudio({ createView, request: vi.fn(), onState: (state: { state: string; message?: string }) => states.push(state) });
     await studio.open("https://my-mac.tailnet.ts.net", { x: 0, y: 0, width: 10, height: 10 });
     expect(createView).not.toHaveBeenCalled();
     expect(states).toEqual([{ state: "failed", message: "Studio needs the computer's Tailscale address, like my-mac.tailnet.ts.net or 100.64.0.1." }]);
@@ -299,7 +308,7 @@ describe("studio view", () => {
     const views = [first, second];
     const createView = vi.fn(() => views.shift()!);
     const states: Array<{ state: string; message?: string }> = [];
-    const studio = createStudioView({ createView, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => states.push(state) });
+    const studio = makeStudio({ createView, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => states.push(state) });
     await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
     first.webContents.emit("did-finish-load");
     await studio.open("box.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
@@ -312,6 +321,207 @@ describe("studio view", () => {
     expect(states.at(-1)).toEqual({ state: "failed", message: "Studio stopped. Try again." });
     expect(second.remove).toHaveBeenCalled();
     expect(second.webContents.close).toHaveBeenCalled();
+  });
+
+  it("gives each load and each reload 20 seconds, cleared by ready, close and a newer load", async () => {
+    vi.useFakeTimers();
+    const order: string[] = [];
+    const view = makeView(ORIGIN, order);
+    const states: Array<{ state: string; message?: string }> = [];
+    const studio = makeStudio({
+      createView: () => view,
+      request: vi.fn(async () => response(200, info())),
+      onState: (state: { state: string; message?: string }) => states.push(state),
+    });
+    const opening = studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(view.webContents.loadURL).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(states).toEqual([{ state: "opening" }]);
+    await vi.advanceTimersByTimeAsync(1);
+    await opening;
+    expect(states.at(-1)).toEqual({ state: "failed", message: NO_ANSWER });
+
+    const reloadOrder: string[] = [];
+    const reloadView = makeView(ORIGIN, reloadOrder);
+    const reloadStates: Array<{ state: string; message?: string }> = [];
+    const reloadStudio = makeStudio({
+      createView: () => reloadView,
+      request: vi.fn(async () => response(200, info())),
+      onState: (state: { state: string; message?: string }) => reloadStates.push(state),
+    });
+    await reloadStudio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    await vi.advanceTimersByTimeAsync(0);
+    reloadView.webContents.emit("did-finish-load");
+    expect(reloadStates.at(-1)).toEqual({ state: "ready" });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reloadStates.at(-1)).toEqual({ state: "ready" });
+    reloadStudio.reload();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reloadView.webContents.reload).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reloadStates.at(-1)).toEqual({ state: "failed", message: NO_ANSWER });
+
+    const closeView = makeView(ORIGIN, []);
+    const closeStates: Array<{ state: string; message?: string }> = [];
+    const closeStudio = makeStudio({
+      createView: () => closeView,
+      request: vi.fn(async () => response(200, info())),
+      onState: (state: { state: string; message?: string }) => closeStates.push(state),
+    });
+    const pending = closeStudio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    await vi.advanceTimersByTimeAsync(0);
+    closeStudio.close();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await pending;
+    expect(closeStates).toEqual([{ state: "opening" }, { state: "closed" }]);
+  });
+
+  it("fails an aborted main load (-3) unless a newer load replaced it", async () => {
+    const order: string[] = [];
+    const view = makeView(ORIGIN, order);
+    const states: Array<{ state: string; message?: string }> = [];
+    const studio = makeStudio({
+      createView: () => view,
+      request: vi.fn(async () => response(200, info())),
+      onState: (state: { state: string; message?: string }) => states.push(state),
+    });
+    await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    view.webContents.emit("did-fail-load", {}, -3, "ABORTED", `${ORIGIN}/`, true);
+    expect(states.at(-1)).toEqual({ state: "failed", message: NO_ANSWER });
+
+    const replaceOrder: string[] = [];
+    const replaceView = makeView(ORIGIN, replaceOrder);
+    let rejectOld!: (reason?: unknown) => void;
+    replaceView.webContents.loadURL.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject; }));
+    const replacedStates: Array<{ state: string; message?: string }> = [];
+    const replacing = makeStudio({
+      createView: () => replaceView,
+      request: vi.fn(async () => response(200, info())),
+      onState: (state: { state: string; message?: string }) => replacedStates.push(state),
+    });
+    await replacing.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    replacing.reload();
+    await settle();
+    rejectOld(new Error("aborted"));
+    await settle();
+    expect(replacedStates.at(-1)).toEqual({ state: "opening" });
+    replaceView.webContents.emit("did-finish-load");
+    expect(replacedStates.at(-1)).toEqual({ state: "ready" });
+  });
+
+  it("tells the page closed once when the shell closes or the view is destroyed, never for a replaced view", async () => {
+    const view = makeView(ORIGIN, []);
+    const states: Array<{ state: string; message?: string }> = [];
+    const studio = makeStudio({ createView: () => view, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => states.push(state) });
+    await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    view.webContents.emit("did-finish-load");
+    studio.close();
+    studio.close();
+    view.webContents.emit("destroyed");
+    expect(states.filter((state) => state.state === "closed")).toHaveLength(1);
+    expect(states.at(-1)).toEqual({ state: "closed" });
+
+    const destroyedView = makeView(ORIGIN, []);
+    const destroyedStates: Array<{ state: string; message?: string }> = [];
+    const destroyed = makeStudio({ createView: () => destroyedView, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => destroyedStates.push(state) });
+    await destroyed.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    destroyedView.webContents.emit("did-finish-load");
+    destroyedView.webContents.emit("destroyed");
+    destroyedView.webContents.emit("destroyed");
+    expect(destroyedStates.filter((state) => state.state === "closed")).toHaveLength(1);
+
+    const oldView = makeView(ORIGIN, []);
+    const newView = makeView("http://box.tailnet.ts.net:8470", []);
+    const views = [oldView, newView];
+    const replacedStates: Array<{ state: string; message?: string }> = [];
+    const replaced = makeStudio({ createView: () => views.shift()!, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => replacedStates.push(state) });
+    await replaced.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    oldView.webContents.emit("did-finish-load");
+    await replaced.open("box.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    newView.webContents.emit("did-finish-load");
+    oldView.webContents.emit("destroyed");
+    expect(replacedStates.at(-1)).toEqual({ state: "ready" });
+    expect(replacedStates.some((state) => state.state === "closed")).toBe(false);
+  });
+
+  it("resolves the host before asking, again before loading, and refuses unresolved or mixed addresses", async () => {
+    const order: string[] = [];
+    const view = makeView(ORIGIN, order);
+    const resolveHost = vi.fn(async (host: string) => { order.push(`resolve:${host}`); return ["100.64.0.1"]; });
+    const request = vi.fn(async (url: string) => { order.push(`request:${url}`); return response(200, info()); });
+    const createView = vi.fn((origin: string) => { order.push(`create:${origin}`); return view; });
+    const studio = createStudioView({ resolveHost, request, createView, onState: () => {} });
+    await studio.open("100.64.0.1", { x: 0, y: 0, width: 100, height: 100 });
+    expect(order).toEqual([
+      "resolve:100.64.0.1",
+      `request:http://100.64.0.1:8470/api`,
+      "resolve:100.64.0.1",
+      "create:http://100.64.0.1:8470",
+      "load:http://100.64.0.1:8470/",
+    ]);
+
+    const noneStates: Array<{ state: string; message?: string }> = [];
+    const noneRequest = vi.fn();
+    const none = makeStudio({ resolveHost: vi.fn(async () => []), request: noneRequest, createView: vi.fn(), onState: (state: { state: string; message?: string }) => noneStates.push(state) });
+    await none.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    expect(noneStates.at(-1)).toEqual({ state: "failed", message: NO_ANSWER });
+    expect(noneRequest).not.toHaveBeenCalled();
+
+    const mixedStates: Array<{ state: string; message?: string }> = [];
+    const mixedRequest = vi.fn();
+    const mixed = makeStudio({ resolveHost: resolver(["100.64.0.1", "100.128.0.1"]), request: mixedRequest, createView: vi.fn(), onState: (state: { state: string; message?: string }) => mixedStates.push(state) });
+    await mixed.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    expect(mixedStates.at(-1)).toEqual({ state: "failed", message: NO_ANSWER });
+    expect(mixedRequest).not.toHaveBeenCalled();
+
+    const ipv6States: Array<{ state: string; message?: string }> = [];
+    const ipv6View = makeView(ORIGIN, []);
+    const ipv6 = makeStudio({ resolveHost: resolver(["fd7a:115c:a1e0::1"]), createView: () => ipv6View, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => ipv6States.push(state) });
+    await ipv6.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    expect(ipv6States).toEqual([{ state: "opening" }]);
+    expect(ipv6View.webContents.loadURL).toHaveBeenCalledOnce();
+  });
+
+  it("gives a slow resolution the 8 second limit and drops one that resolves after close", async () => {
+    vi.useFakeTimers();
+    const slowStates: Array<{ state: string; message?: string }> = [];
+    const slowRequest = vi.fn();
+    const slow = makeStudio({ resolveHost: vi.fn(() => new Promise(() => {})), request: slowRequest, createView: vi.fn(), onState: (state: { state: string; message?: string }) => slowStates.push(state) });
+    const slowOpen = slow.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    await vi.advanceTimersByTimeAsync(8000);
+    await slowOpen;
+    expect(slowStates).toEqual([{ state: "opening" }, { state: "failed", message: NO_ANSWER }]);
+    expect(slowRequest).not.toHaveBeenCalled();
+
+    let finish!: (value: string[]) => void;
+    const afterStates: Array<{ state: string; message?: string }> = [];
+    const afterRequest = vi.fn();
+    const afterCreate = vi.fn();
+    const after = makeStudio({ resolveHost: vi.fn(() => new Promise((resolve) => { finish = resolve; })), request: afterRequest, createView: afterCreate, onState: (state: { state: string; message?: string }) => afterStates.push(state) });
+    const opening = after.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    await settle();
+    after.close();
+    finish(["100.64.0.1"]);
+    await opening;
+    await settle();
+    expect(afterRequest).not.toHaveBeenCalled();
+    expect(afterCreate).not.toHaveBeenCalled();
+    expect(afterStates).toEqual([{ state: "opening" }, { state: "closed" }]);
+  });
+
+  it("resolves the host again before a reload and fails when it is not a Tailscale address", async () => {
+    const view = makeView(ORIGIN, []);
+    const resolveHost = vi.fn();
+    resolveHost.mockResolvedValueOnce(["100.64.0.1"]).mockResolvedValueOnce(["100.64.0.1"]).mockResolvedValueOnce(["100.128.0.1"]);
+    const states: Array<{ state: string; message?: string }> = [];
+    const studio = createStudioView({ resolveHost, createView: () => view, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => states.push(state) });
+    await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
+    view.webContents.emit("did-finish-load");
+    studio.reload();
+    await settle();
+    expect(states.at(-1)).toEqual({ state: "failed", message: NO_ANSWER });
+    expect(view.webContents.reload).not.toHaveBeenCalled();
   });
 
   it("scales page bounds to window pixels at 1, 1.25 and 0.8 zoom", () => {

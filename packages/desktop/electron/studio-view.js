@@ -1,13 +1,14 @@
-// The Studio view's lifecycle: check the address's API, then load its page in a
-// WebContentsView that the shell builds and secures. Electron stays outside so
-// the order, failures and late answers can be tested.
-import { parseStudioAddress, readStudioInfo } from "./studio-address.js";
+// The Studio view's lifecycle: check the address and its resolved Tailscale
+// addresses, ask the API, then load its page in a WebContentsView that the
+// shell builds and secures. Electron stays outside so order, failures, time
+// limits and late answers can be tested.
+import { isTailnetAddress, parseStudioAddress, readStudioInfo } from "./studio-address.js";
 
 const NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
 const STOPPED = "Studio stopped. Try again.";
 const PROBE_TIMEOUT_MS = 8000;
+const LOAD_TIMEOUT_MS = 20000;
 const MAX_RESPONSE_BYTES = 65536;
-const TIMEOUT = { timeout: true };
 
 function whole(value) {
   const number = Number(value);
@@ -22,6 +23,22 @@ export function scaleBounds(bounds, zoom) {
     return Math.max(0, Math.round((Number.isFinite(number) ? number : 0) * factor));
   };
   return { x: scaled(bounds?.x), y: scaled(bounds?.y), width: scaled(bounds?.width), height: scaled(bounds?.height) };
+}
+
+function normalizeBounds(bounds, max) {
+  let x = whole(bounds?.x);
+  let y = whole(bounds?.y);
+  let width = whole(bounds?.width);
+  let height = whole(bounds?.height);
+  if (max) {
+    const maxWidth = Math.max(0, Math.floor(max.width));
+    const maxHeight = Math.max(0, Math.floor(max.height));
+    x = Math.min(x, maxWidth);
+    y = Math.min(y, maxHeight);
+    width = Math.min(width, maxWidth - x);
+    height = Math.min(height, maxHeight - y);
+  }
+  return { x, y, width, height };
 }
 
 function bytesOf(value) {
@@ -65,16 +82,59 @@ async function readBounded(response, limit) {
   return { tooLarge: true };
 }
 
-/** Ask one Studio origin's API, with the shared time limit, cookies and cache off, and a bounded body. */
-export async function askStudio(origin, request, { timeoutMs = PROBE_TIMEOUT_MS, controller = new AbortController() } = {}) {
-  let timer = null;
-  const timeout = new Promise((resolve) => {
+function runWithLimit(work, controller, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      controller.signal.removeEventListener?.("abort", onAbort);
+      fn(value);
+    };
+    const onAbort = () => finish(reject, new Error("Aborted"));
+    if (controller.signal.aborted) { onAbort(); return; }
+    controller.signal.addEventListener?.("abort", onAbort, { once: true });
     timer = setTimeout(() => {
       try { controller.abort(); } catch { /* already aborted */ }
-      resolve(TIMEOUT);
+      finish(reject, new Error("Timed out"));
     }, timeoutMs);
+    Promise.resolve(work).then((value) => finish(resolve, value), (error) => finish(reject, error));
   });
+}
+
+function addressesOf(result) {
+  if (Array.isArray(result)) {
+    return result.map((entry) => (typeof entry === "string" ? entry : typeof entry?.address === "string" ? entry.address : null));
+  }
+  if (result && Array.isArray(result.endpoints)) {
+    return result.endpoints.map((entry) => (typeof entry?.address === "string" ? entry.address : null));
+  }
+  return null;
+}
+
+async function hostIsTailnet(host, resolveHost, controller) {
+  if (typeof resolveHost !== "function") return false;
+  let resolving;
   try {
+    resolving = Promise.resolve(resolveHost(host));
+  } catch {
+    return false;
+  }
+  try {
+    const result = await runWithLimit(resolving, controller, PROBE_TIMEOUT_MS);
+    const addresses = addressesOf(result);
+    return Array.isArray(addresses) && addresses.length > 0 &&
+      addresses.every((address) => typeof address === "string" && isTailnetAddress(address));
+  } catch {
+    return false;
+  }
+}
+
+/** Ask one Studio origin's API, with the shared time limit, cookies and cache off, and a bounded body. */
+export async function askStudio(origin, request, { timeoutMs = PROBE_TIMEOUT_MS, controller = new AbortController() } = {}) {
+  const work = (async () => {
     const asking = (() => {
       try {
         return Promise.resolve(request(`${origin}/api`, {
@@ -89,48 +149,35 @@ export async function askStudio(origin, request, { timeoutMs = PROBE_TIMEOUT_MS,
         return Promise.reject(error);
       }
     })();
-    const response = await Promise.race([asking, timeout]);
-    if (response === TIMEOUT) return { ok: false, message: NO_ANSWER };
+    const response = await asking;
     if (response.status !== 200) {
       try { await response.body?.cancel?.(); } catch { /* no body to cancel */ }
       return { ok: false, message: readStudioInfo(response.status, "") };
     }
-    const body = await Promise.race([readBounded(response, MAX_RESPONSE_BYTES), timeout]);
-    if (body === TIMEOUT) return { ok: false, message: NO_ANSWER };
+    const body = await readBounded(response, MAX_RESPONSE_BYTES);
     if (body.tooLarge) return { ok: false, message: readStudioInfo(200, null) };
     const message = readStudioInfo(response.status, body.text);
     return message ? { ok: false, message } : { ok: true };
+  })();
+  try {
+    return await runWithLimit(work, controller, timeoutMs);
   } catch {
     return { ok: false, message: NO_ANSWER };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
-function normalizeBounds(bounds, max) {
-  let x = whole(bounds?.x);
-  let y = whole(bounds?.y);
-  let width = whole(bounds?.width);
-  let height = whole(bounds?.height);
-  if (max) {
-    const maxWidth = Math.max(0, Math.floor(max.width));
-    const maxHeight = Math.max(0, Math.floor(max.height));
-    x = Math.min(x, maxWidth);
-    y = Math.min(y, maxHeight);
-    width = Math.min(width, maxWidth - x);
-    height = Math.min(height, maxHeight - y);
-  }
-  return { x, y, width, height };
-}
-
-export function createStudioView({ createView, request, onState, contentSize }) {
+export function createStudioView({ createView, request, onState, contentSize, resolveHost }) {
   let view = null;
   let origin = null;
   let generation = 0;
+  let loadSeq = 0;
   let ready = false;
   let desiredVisible = false;
+  let active = false;
   let bounds = normalizeBounds(null);
   let pendingController = null;
+  let loadTimer = null;
+  let loadCleanup = null;
 
   const emit = (state) => { onState?.(state); };
   const maxSize = () => {
@@ -143,6 +190,14 @@ export function createStudioView({ createView, request, onState, contentSize }) 
   const setBounds = (next) => {
     bounds = normalizeBounds(next, maxSize());
     view?.setBounds?.(bounds);
+  };
+  const addListener = (target, name, fn) => {
+    if (target?.on) target.on(name, fn);
+    else target?.addListener?.(name, fn);
+  };
+  const removeListener = (target, name, fn) => {
+    if (target?.off) target.off(name, fn);
+    else target?.removeListener?.(name, fn);
   };
   const closeView = (target) => {
     try { target?.remove?.(); } catch { /* the window is gone */ }
@@ -158,17 +213,43 @@ export function createStudioView({ createView, request, onState, contentSize }) 
     try { pendingController?.abort(); } catch { /* already settled */ }
     pendingController = null;
   };
+  const stopLoad = () => {
+    if (loadTimer) {
+      clearTimeout(loadTimer);
+      loadTimer = null;
+    }
+    if (loadCleanup) {
+      try { loadCleanup(); } catch { /* the view is already gone */ }
+      loadCleanup = null;
+    }
+  };
+  const resetViewState = () => {
+    generation += 1;
+    loadSeq += 1;
+    origin = null;
+    ready = false;
+    desiredVisible = false;
+    abortPending();
+    stopLoad();
+    dropView();
+  };
   const fail = (token, message) => {
     if (token !== generation) return;
     generation += 1;
+    loadSeq += 1;
     origin = null;
+    ready = false;
+    desiredVisible = false;
     abortPending();
+    stopLoad();
     dropView();
+    active = false;
     emit({ state: "failed", message });
   };
-  const markReady = (token, target) => {
-    if (token !== generation || view !== target || !view) return;
+  const markReady = (token, target, seq) => {
+    if (token !== generation || view !== target || !view || seq !== loadSeq) return;
     if (ready) return;
+    stopLoad();
     ready = true;
     if (desiredVisible) {
       setBounds(bounds);
@@ -177,12 +258,51 @@ export function createStudioView({ createView, request, onState, contentSize }) 
     emit({ state: "ready" });
   };
 
+  function beginLoad(token, target, seq, start) {
+    stopLoad();
+    const wc = target.webContents;
+    const stillActive = () => token === generation && view === target && seq === loadSeq;
+    loadTimer = setTimeout(() => {
+      loadTimer = null;
+      if (stillActive()) fail(token, NO_ANSWER);
+    }, LOAD_TIMEOUT_MS);
+    let loading;
+    try {
+      loading = start();
+    } catch {
+      if (stillActive()) fail(token, NO_ANSWER);
+      return;
+    }
+    const onFinish = () => { if (stillActive()) markReady(token, target, seq); };
+    const onFail = (_event, errorCode, _description, _url, isMainFrame) => {
+      if (!stillActive()) return;
+      if (isMainFrame === false) return;
+      if (errorCode === -3 && wc?.isLoading?.() === true) return;
+      fail(token, NO_ANSWER);
+    };
+    addListener(wc, "did-finish-load", onFinish);
+    addListener(wc, "did-fail-load", onFail);
+    loadCleanup = () => {
+      removeListener(wc, "did-finish-load", onFinish);
+      removeListener(wc, "did-fail-load", onFail);
+    };
+    if (loading?.then) {
+      loading.then(
+        () => { if (stillActive()) markReady(token, target, seq); },
+        () => { if (stillActive()) fail(token, NO_ANSWER); },
+      );
+    }
+  }
+
   async function open(addressText, nextBounds) {
     let nextOrigin;
+    let host;
     try {
       ({ origin: nextOrigin } = parseStudioAddress(addressText));
+      host = new URL(nextOrigin).hostname;
     } catch (error) {
-      close();
+      resetViewState();
+      active = false;
       emit({ state: "failed", message: error.message });
       return;
     }
@@ -193,32 +313,51 @@ export function createStudioView({ createView, request, onState, contentSize }) 
       if (view && ready) view.setVisible?.(true);
       return;
     }
-    close();
+    resetViewState();
     desiredVisible = true;
-    const token = ++generation;
+    const token = generation;
     origin = nextOrigin;
-    ready = false;
+    active = true;
     emit({ state: "opening" });
 
     const controller = new AbortController();
     pendingController = controller;
+    const firstAllowed = await hostIsTailnet(host, resolveHost, controller);
+    if (token !== generation) return;
+    if (!firstAllowed) {
+      pendingController = null;
+      origin = null;
+      active = false;
+      emit({ state: "failed", message: NO_ANSWER });
+      return;
+    }
     const answer = await askStudio(nextOrigin, request, { controller });
-    if (pendingController === controller) pendingController = null;
     if (token !== generation) return;
     if (!answer.ok) {
+      pendingController = null;
       origin = null;
+      active = false;
       emit({ state: "failed", message: answer.message });
       return;
     }
+    const stillAllowed = await hostIsTailnet(host, resolveHost, controller);
+    if (token !== generation) return;
+    if (!stillAllowed) {
+      pendingController = null;
+      origin = null;
+      active = false;
+      emit({ state: "failed", message: NO_ANSWER });
+      return;
+    }
+    pendingController = null;
 
     let nextView;
     try {
       nextView = createView(nextOrigin);
     } catch {
-      if (token === generation) {
-        origin = null;
-        emit({ state: "failed", message: NO_ANSWER });
-      }
+      origin = null;
+      active = false;
+      emit({ state: "failed", message: NO_ANSWER });
       return;
     }
     if (token !== generation) {
@@ -229,41 +368,60 @@ export function createStudioView({ createView, request, onState, contentSize }) 
     view.setBounds?.(bounds);
     view.setVisible?.(false);
     const wc = view.webContents;
-    const onFinish = () => markReady(token, nextView);
-    const onFail = (_event, errorCode, _description, _url, isMainFrame) => {
-      if (token !== generation || view !== nextView) return;
-      if (isMainFrame === false || errorCode === -3) return;
-      fail(token, NO_ANSWER);
-    };
     const onCrash = () => {
       if (token !== generation || view !== nextView) return;
       fail(token, STOPPED);
     };
-    wc?.on?.("did-finish-load", onFinish);
-    wc?.on?.("did-fail-load", onFail);
-    wc?.on?.("render-process-gone", onCrash);
-    let loading;
-    try {
-      loading = wc.loadURL(`${nextOrigin}/`);
-    } catch {
+    const onDestroyed = () => {
+      if (token !== generation || view !== nextView) return;
+      const wasActive = active;
+      generation += 1;
+      loadSeq += 1;
+      origin = null;
+      ready = false;
+      desiredVisible = false;
+      abortPending();
+      stopLoad();
+      const old = view;
+      view = null;
+      try { old?.remove?.(); } catch { /* the window is gone */ }
+      active = false;
+      if (wasActive) emit({ state: "closed" });
+    };
+    addListener(wc, "render-process-gone", onCrash);
+    addListener(wc, "destroyed", onDestroyed);
+    const seq = ++loadSeq;
+    beginLoad(token, nextView, seq, () => wc.loadURL(`${nextOrigin}/`));
+  }
+
+  async function reload() {
+    const target = view;
+    if (!target || !origin) return;
+    const token = generation;
+    const host = new URL(origin).hostname;
+    stopLoad();
+    ready = false;
+    target.setVisible?.(false);
+    const seq = ++loadSeq;
+    emit({ state: "opening" });
+    abortPending();
+    const controller = new AbortController();
+    pendingController = controller;
+    const allowed = await hostIsTailnet(host, resolveHost, controller);
+    if (pendingController === controller) pendingController = null;
+    if (token !== generation || view !== target || seq !== loadSeq) return;
+    if (!allowed) {
       fail(token, NO_ANSWER);
       return;
     }
-    if (loading?.then) {
-      loading.then(
-        () => markReady(token, nextView),
-        () => { if (token === generation && view === nextView) fail(token, NO_ANSWER); },
-      );
-    }
+    beginLoad(token, target, seq, () => target.webContents.reload());
   }
 
   function close() {
-    generation += 1;
-    origin = null;
-    ready = false;
-    desiredVisible = false;
-    abortPending();
-    dropView();
+    const wasActive = active;
+    resetViewState();
+    active = false;
+    if (wasActive) emit({ state: "closed" });
   }
 
   return {
@@ -280,25 +438,7 @@ export function createStudioView({ createView, request, onState, contentSize }) 
         view.setVisible?.(true);
       }
     },
-    reload() {
-      if (!view || !origin) return;
-      ready = false;
-      view.setVisible?.(false);
-      emit({ state: "opening" });
-      try {
-        const loading = view.webContents.reload();
-        const token = generation;
-        const target = view;
-        if (loading?.then) {
-          loading.then(
-            () => markReady(token, target),
-            () => { if (token === generation && view === target) fail(token, NO_ANSWER); },
-          );
-        }
-      } catch {
-        fail(generation, NO_ANSWER);
-      }
-    },
+    reload,
     close,
   };
 }

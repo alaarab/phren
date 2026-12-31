@@ -2,7 +2,7 @@
 // a checkout the daemon runs on the system Node; the installed app runs it on
 // Electron's own Node (ELECTRON_RUN_AS_NODE), which loads node-pty's N-API
 // binary too, so an install needs no Node of its own.
-import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, globalShortcut, ipcMain, nativeImage, net, screen, session, shell } from "electron";
+import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, globalShortcut, ipcMain, nativeImage, screen, session, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { runUpdateAction, startUpdates } from "./updates.js";
 import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
-import { studioRequestAllowed, parseStudioAddress } from "./studio-address.js";
+import { addWebrtcPolicy, studioRequestAllowed, parseStudioAddress } from "./studio-address.js";
 import { askStudio, createStudioView, scaleBounds } from "./studio-view.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
@@ -39,6 +39,7 @@ let tray = null;
 let studio = null;
 let studioSession = null;
 let studioAllowedOrigin = null;
+let studioProbeOrigin = null;
 const STUDIO_PARTITION = "phren-studio";
 // Shown notifications, kept until used so their handlers are not collected.
 const liveNotes = new Set();
@@ -412,7 +413,12 @@ function getStudioSession() {
   created.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   created.setPermissionCheckHandler(() => false);
   created.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: !studioRequestAllowed(details.url, studioAllowedOrigin) });
+    const allowed = studioRequestAllowed(details.url, studioAllowedOrigin) ||
+      (!details.webContentsId && studioRequestAllowed(details.url, studioProbeOrigin));
+    callback({ cancel: !allowed });
+  });
+  created.webRequest.onHeadersReceived((details, callback) => {
+    callback({ responseHeaders: addWebrtcPolicy(details.responseHeaders) });
   });
   created.on("will-download", (event, item) => {
     let allowed = false;
@@ -483,13 +489,14 @@ function emitStudioState(state) {
   }
 }
 
-const studioFetch = (url, options) => net.fetch(url, options);
+const studioFetch = (url, options) => getStudioSession().fetch(url, options);
 
 function getStudio() {
   if (!studio) {
     studio = createStudioView({
       createView: (origin) => createStudioWebContentsView(origin),
       request: studioFetch,
+      resolveHost: (host) => getStudioSession().resolveHost(host),
       onState: (state) => emitStudioState(state),
       contentSize: () => {
         if (!mainWindow || mainWindow.isDestroyed()) return null;
@@ -521,7 +528,12 @@ async function testStudioAddress(address) {
   } catch (error) {
     return { ok: false, message: error.message };
   }
-  return askStudio(origin, studioFetch);
+  studioProbeOrigin = origin;
+  try {
+    return await askStudio(origin, studioFetch);
+  } finally {
+    if (studioProbeOrigin === origin) studioProbeOrigin = null;
+  }
 }
 
 function registerIpc() {
@@ -597,6 +609,11 @@ function registerIpc() {
     ["x", "y", "width", "height"].every((key) => typeof bounds[key] === "number" && Number.isFinite(bounds[key]));
   ipcMain.on("phren:studio-open", (event, address, bounds) => {
     if (!pageOrigin(event) || typeof address !== "string" || !isStudioBounds(bounds)) return;
+    try {
+      studioAllowedOrigin = parseStudioAddress(address).origin;
+    } catch {
+      studioAllowedOrigin = null;
+    }
     void getStudio().open(address, scaleBounds(bounds, studioZoomFactor()));
   });
   ipcMain.on("phren:studio-bounds", (event, bounds) => {
