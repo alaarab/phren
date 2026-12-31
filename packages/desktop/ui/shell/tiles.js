@@ -51,7 +51,20 @@ export function createTiles(rootEl, { onActivate, onBlank, onEmpty, onClose, req
     emptyBtn.className = "tile-empty-btn";
     emptyBtn.textContent = "New agent";
     emptyBtn.addEventListener("click", () => document.dispatchEvent(new CustomEvent("phren:new-agent")));
-    empty.append(emptyTitle, emptyHint, emptyBtn);
+    // Without tabs there is no tab to close, so an empty split carries its own × (hidden while it is the only tile).
+    const emptyClose = document.createElement("button");
+    emptyClose.type = "button";
+    emptyClose.className = "icon-button tile-empty-close";
+    emptyClose.title = "Close split";
+    emptyClose.setAttribute("aria-label", "Close split");
+    emptyClose.textContent = "\u00d7";
+    emptyClose.addEventListener("click", () => closeEmpty(leaf));
+    empty.append(emptyTitle, emptyHint, emptyBtn, emptyClose);
+    leaf.body.addEventListener("contextmenu", (ev) => {
+      if (leaf.tabs.size() || leaves().length < 2) return;
+      ev.preventDefault();
+      openTabMenu({ items: [{ id: "close-split", label: "Close split", run: () => closeEmpty(leaf) }], x: ev.clientX, y: ev.clientY, label: "Split menu", returnTo: document.activeElement });
+    });
     leaf.body.append(empty);
     leaf.el.append(leaf.bar, leaf.body);
     leaf.tabs = createTabs(leaf.bar, leaf.body, {
@@ -152,6 +165,14 @@ export function createTiles(rootEl, { onActivate, onBlank, onEmpty, onClose, req
     return fresh;
   }
 
+  /** Close a split that never got a tab; the last tile stays. False when there is nothing to close. */
+  function closeEmpty(leaf) {
+    if (leaf.tabs.size() || leaves().length < 2 || !leaves().includes(leaf)) return false;
+    tileEmptied(leaf);
+    focused.tabs.activeHandle()?.focus?.();
+    return true;
+  }
+
   function tileEmptied(leaf) {
     if (restoring) return;
     const all = leaves();
@@ -161,6 +182,7 @@ export function createTiles(rootEl, { onActivate, onBlank, onEmpty, onClose, req
     const sibling = parent.a === leaf ? parent.b : parent.a;
     replace(parent, sibling);
     if (focused === leaf) focused = leaves(sibling)[0];
+    if (leaves().length === 1) zoomed = false; // or the next split would open zoomed
     render();
     const doc = focused.tabs.active();
     if (doc) onActivate?.(doc, focused.tabs.activeHandle());
@@ -423,7 +445,11 @@ export function createTiles(rootEl, { onActivate, onBlank, onEmpty, onClose, req
   return {
     open, moveDoc, split: (side = "auto") => split(focused, side), focusDir, moveDir, swapDir, resize, zoom, restore, saved,
     activate(docId) { const l = find(docId); if (l) { focus(l); l.tabs.activate(docId); } },
-    close(docId) { const l = docId ? find(docId) : focused; if (l) l.tabs.close(docId ?? l.tabs.activeId()); },
+    /** Close a tab; without an id the focused tile's active tab, or the tile itself when it is an empty split. */
+    close(docId) {
+      const l = docId ? find(docId) : focused;
+      if (l && !l.tabs.close(docId ?? l.tabs.activeId()) && !docId) closeEmpty(l);
+    },
     step(delta) { return focused.tabs.step(delta); },
     setTitle(docId, title, subtitle) { find(docId)?.tabs.setTitle(docId, title, subtitle); },
     has: (docId) => !!find(docId),

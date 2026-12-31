@@ -9,6 +9,7 @@ GitHub release notes, and the app shows them when that version is available.
 ### Fixed
 
 - **The Changes, Files and Search panel stays closed** when you closed it, also when you open another session or restart. In a wide window it opened again with every session. **Changes** in the bar above the chat opens it again.
+- **An empty split can be closed**: with its ×, with **Close split** in its right-click menu, or with the key that closes a tab. Before, it stayed until you opened something in it.
 
 ## [0.2.1] - 2026-12-31
 
