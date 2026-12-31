@@ -23,6 +23,7 @@ import { showSection } from "../shell/sections.js";
 const PANES = [["changes", "Changes"], ["files", "Files"], ["search", "Search"]];
 
 const SIDE_WIDTH_KEY = "phren.desktop.side-width";
+const PANEL_OPEN_KEY = "phren.desktop.panel-open";
 const SIDE_DEFAULT = 360;
 const SIDE_MIN = 300;
 const TERM_HEIGHT_KEY = "phren.desktop.terminal-height";
@@ -96,7 +97,8 @@ export function mountAgents(root) {
   let session = null; // { computer, child } of the active tab
   let focusedDoc = null; // the focused tab of any kind (files, terminals and consoles have no child, so activeDoc skips them)
   let activeDoc = null; // the active chat tab; carries its own `panelOpen` while narrow
-  let widePanelOpen = true; // the panel's state at wide widths, restored on widening
+  let widePanelOpen = true; // the panel's state at wide widths, kept across tabs and restarts
+  try { widePanelOpen = localStorage.getItem(PANEL_OPEN_KEY) !== "0"; } catch { /* private window */ }
 
   // ------------------------------------------------------------ sidebar
   // Auto-collapse below SIDEBAR_COLLAPSE; the toggle pins a choice either way.
@@ -263,7 +265,11 @@ export function mountAgents(root) {
   function syncPanelBtn() {
     const open = !sideEl.hidden;
     panelBtn.setAttribute("aria-expanded", String(open));
-    if (narrowWindow()) { if (activeDoc) activeDoc.panelOpen = open; } else widePanelOpen = open;
+    if (narrowWindow()) { if (activeDoc) activeDoc.panelOpen = open; return; }
+    // Without a session the panel is hidden because it has nothing to show, not by choice.
+    if (!session || widePanelOpen === open) return;
+    widePanelOpen = open;
+    try { localStorage.setItem(PANEL_OPEN_KEY, open ? "1" : "0"); } catch { /* private window: this session only */ }
   }
 
   // ------------------------------------------------------------ bottom terminal
@@ -383,7 +389,7 @@ export function mountAgents(root) {
         if (doc.panelOpen) { if (changed || sideEl.hidden) showPane(bench.pane ?? "changes"); }
         else if (!sideEl.hidden) closePanel();
         else syncPanelBtn();
-      } else if (changed) showPane(bench.pane ?? "changes");
+      } else if (changed && widePanelOpen) showPane(bench.pane ?? "changes");
       syncTerminal();
       void quotaWarning.check();
     },
