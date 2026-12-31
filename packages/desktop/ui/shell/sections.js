@@ -64,6 +64,12 @@ export function installSections(pills, host, { sub = null, icons = null } = {}) 
   window.addEventListener("resize", () => {
     if (window.innerWidth <= 760) revealActiveSection();
   });
+  // Every part of the titlebar can grow: a badge, "2 need you", the usage rings, a group's pages.
+  const bar = pills.closest(".titlebar");
+  if (bar) {
+    const room = new ResizeObserver(() => fitTitlebar(bar, pills.parentElement));
+    for (const part of [bar, ...bar.children, ...pills.parentElement.children]) room.observe(part);
+  }
   window.addEventListener("hashchange", () => {
     const id = location.hash.replace(/^#\/?/, "");
     if (sections.has(id) && id !== current) showSection(id);
@@ -213,6 +219,16 @@ function renderPills() {
     (group.icon && iconEl ? iconEl : pillsEl).append(b);
   }
   markSelected();
+}
+
+/** Give the navigation room before it has to scroll: shorter status and padding first, then icons for the closed sections. */
+function fitTitlebar(bar, nav) {
+  bar.classList.remove("tight", "tighter");
+  for (const step of ["tight", "tighter"]) {
+    if (nav.scrollWidth <= nav.clientWidth) break;
+    bar.classList.add(step);
+  }
+  revealActiveSection();
 }
 
 // Group pages share the navigation scroller with the main pills. Reveal the
