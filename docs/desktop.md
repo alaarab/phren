@@ -54,7 +54,8 @@ Bump `version` in `packages/desktop/package.json` and add its section to
 `packages/desktop/CHANGELOG.md` (the release notes and the app's What's new;
 the workflow fails without one), then push a
 `desktop-v<version>` tag or run the **Release desktop app** workflow with that
-version. Put what matters most first in the section. The commit needs a green CI run with
+version. The app shows only a section's first 12 lines that start with `- `,
+so put what matters most first. The commit needs a green CI run with
 `release_candidate=true` first. The workflow builds the three installers and
 publishes them, with the `latest*.yml` files the updater reads, as the
 repository's latest release. To build locally after building the packages

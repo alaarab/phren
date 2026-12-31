@@ -29,6 +29,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- **What's new** shows what changed when an update is offered. It was empty.
 - **Approving, rejecting or deleting a memory** first checks the finding it belongs to, never loses the only copy, and leaves a note alone that somebody changed meanwhile.
 - **A delete that was open when you switched computers** can no longer hit the other computer.
 - **Schedules** whose folder is missing can be deleted again.
