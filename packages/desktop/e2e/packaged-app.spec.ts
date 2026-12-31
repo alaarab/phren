@@ -8,7 +8,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron, expect, test } from "@playwright/test";
-import yaml from "js-yaml";
+import { load } from "js-yaml";
 import { noteLines } from "../electron/updates.js";
 import { startFakeHook } from "../src/testing/fake-hook.js";
 
@@ -29,7 +29,7 @@ const running = (home: string) => (windows
 test("the update file holds this version's notes for What's new", () => {
   const file = path.join(release, mac ? "latest-mac.yml" : windows ? "latest.yml" : "latest-linux.yml");
   expect(existsSync(file), "build the installers first, without --dir").toBe(true);
-  const update = yaml.load(readFileSync(file, "utf8")) as { version: string; releaseNotes?: string };
+  const update = load(readFileSync(file, "utf8")) as { version: string; releaseNotes?: string };
   const { version } = JSON.parse(readFileSync(path.join(import.meta.dirname, "../package.json"), "utf8"));
   expect(update.version).toBe(version);
   const changelog = readFileSync(path.join(import.meta.dirname, "../CHANGELOG.md"), "utf8");
