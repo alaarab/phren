@@ -330,6 +330,15 @@ function ensureProviders(monaco) {
 // and the tree. It owns the URI mapping, the code index and the capabilities.
 
 const workspaces = new Map(); // session key -> shared workspace load and tab count
+// Keep only remote workspace metadata. Closed tabs release models and reader routes.
+const idleWorkspaces = new Map();
+const IDLE_MS = 3 * 60_000;
+const MAX_IDLE = 8;
+function forgetIdle(key) {
+  clearTimeout(idleWorkspaces.get(key)?.timer);
+  idleWorkspaces.delete(key);
+}
+
 let wsSeq = 0;
 let treeGroupId = 0;
 let saveOverrideInstalled = false;
@@ -338,25 +347,33 @@ let saveOverrideInstalled = false;
 const checkoutOf = (target, worktree) => (worktree ? { ...target, worktree } : target);
 
 function workspaceFor(computer, child, worktree) {
-  const key = JSON.stringify([computer, child?.id, worktree]);
-  let slot = workspaces.get(key);
+  const key = JSON.stringify([computer, child?.id, worktree, child?.target]);
+  let slot = workspaces.get(key) ?? idleWorkspaces.get(key);
   if (!slot) {
     const root = `w${++wsSeq}`;
     slot = { root, refs: 0, ready: createWorkspace(computer, child, root, worktree) };
-    workspaces.set(key, slot);
-    phrenRoots.set(root, { computer, target: checkoutOf(child?.target, worktree) });
-    slot.ready.catch(() => { if (workspaces.get(key) === slot) workspaces.delete(key); });
+    slot.ready.catch(() => {
+      if (workspaces.get(key) === slot) workspaces.delete(key);
+      if (idleWorkspaces.get(key) === slot) forgetIdle(key);
+    });
   } else {
-    // The project may have been registered or indexed since the last tab.
+    forgetIdle(key);
     slot.ready.then((w) => { if (!w.index) w.findIndex(); }, () => {});
   }
+  workspaces.set(key, slot);
+  phrenRoots.set(slot.root, { computer, target: checkoutOf(child?.target, worktree) });
   slot.refs++;
   return {
     ready: slot.ready,
     release() {
       if (--slot.refs) return;
-      if (workspaces.get(key) === slot) workspaces.delete(key);
       phrenRoots.delete(slot.root);
+      if (workspaces.get(key) !== slot) return;
+      workspaces.delete(key);
+      if (computer === "This computer") return;
+      slot.timer = setTimeout(() => forgetIdle(key), IDLE_MS);
+      idleWorkspaces.set(key, slot);
+      if (idleWorkspaces.size > MAX_IDLE) forgetIdle(idleWorkspaces.keys().next().value);
     },
   };
 }
@@ -383,11 +400,6 @@ async function createWorkspace(computer, child, root, worktree) {
   const monaco = await loadMonaco();
   installPhrenReader();
 
-  // The Hook's own flags decide save and quick-open, not a 404.
-  // Asked again until it says yes: a workspace opened while the computer was unreachable had none.
-  let writable = false;
-  await store.capabilities(computer);
-
   // One save path: with the VS Code host up, its own save command would write
   // vscode-remote files through the REH filesystem, bypassing the Hook's
   // compare-and-swap. Override it once to call the active doc's save.
@@ -397,13 +409,13 @@ async function createWorkspace(computer, child, root, worktree) {
     catch { /* the document key handler still saves */ }
   }
 
-  // repoRoot is resolved once; a computer without a repository keeps phren:.
+  // Only the local extension host needs a repository before it can name a file.
+  const local = computer === "This computer";
   let repoRoot = null;
-  try {
-    const status = await hookPost(computer, "/v1/git/status", { target, ...(worktree ? { worktree } : {}) });
-    repoRoot = status.repository || null;
-  } catch { /* no repository */ }
-  const useRemote = !!(window.PhrenEditorHost?.remote) && computer === "This computer" && !!repoRoot;
+  const repository = hookPost(computer, "/v1/git/status", { target, ...(worktree ? { worktree } : {}) })
+    .then((status) => { repoRoot = status.repository || null; }, () => {});
+  if (local) await repository;
+  const useRemote = local && !!window.PhrenEditorHost?.remote && !!repoRoot;
 
   function uriFor(path) {
     if (useRemote && repoRoot.startsWith("/")) {
@@ -425,19 +437,25 @@ async function createWorkspace(computer, child, root, worktree) {
   }
 
   const ws = {
-    computer, child, target, monaco, repoRoot, useRemote,
-    get canWrite() { return writable ||= store.can(computer, "fileWrite") === true; },
+    computer, child, target, monaco, get repoRoot() { return repoRoot; }, useRemote,
+    get canWrite() { return store.can(computer, "fileWrite") === true; },
     uriFor, pathFromUri, index: null, project: null, indexAvailable: false,
   };
   // Files open without waiting for the project lookup (a slow Hook can take a
   // minute); go-to-definition and references join once it answers.
+  let looking = false;
   ws.findIndex = () => {
-    ws.indexReady = resolveProject(computer, target, repoRoot).then((resolved) => {
+    if (looking) return;
+    looking = true;
+    ws.indexReady = repository.then(async () => {
+      // Don't let resolveProject fall back to the default checkout on a failed status.
+      if (!repoRoot) return;
+      const resolved = await resolveProject(computer, target, repoRoot);
       ws.project = resolved.project;
       ws.indexAvailable = resolved.available;
       ws.index = resolved.available && resolved.project ? makeIndex(computer, resolved.project) : null;
       if (ws.index) ensureProviders(monaco);
-    });
+    }).finally(() => { looking = false; });
   };
   ws.findIndex();
   return ws;
@@ -983,14 +1001,13 @@ export function openEditorDoc(el, opts) {
     if (nowDirty !== dirty) { dirty = nowDirty; opts.onDirty?.(dirty); }
   }
 
-  async function load() {
+  async function load(w, file, baselines) {
+    if (closed) return;
+    ws = w;
+    monaco = w.monaco;
     const uri = ws.uriFor(opts.path);
     const previous = models.get(uri.toString())?.file;
-    let file;
-    try { file = await readRepoFile(computer, source, opts.path, { preview: true }); }
-    catch (err) { ready = true; showBanner("danger", err.message || "Could not open the file."); return; }
-    if (closed) return; // nothing would ever dispose the model and editor made below
-    buffer = acquireModel(ws, uri, opts.path, file, previous);
+    buffer = acquireModel(ws, uri, opts.path, file, baselines.has(previous) ? previous : undefined);
     model = buffer.model;
     buffer.views.add(view);
     if (isDiff) await setUpDiff();
@@ -1049,16 +1066,27 @@ export function openEditorDoc(el, opts) {
     actions.push(modified.addAction(askAction(modified)));
   }
 
+  // The URI may be unknown until after the read. Only refresh a shared model
+  // whose baseline is still the one we saw when the read began.
+  const baselines = new WeakSet();
+  for (const entry of models.values()) if (entry.file) baselines.add(entry.file);
+  const read = readRepoFile(computer, source, opts.path, { preview: true });
   const workspace = workspaceFor(computer, child, worktree);
+  const capabilities = store.capabilities(computer);
   const view = {
     path: opts.path, get index() { return ws.index; }, get ws() { return ws; },
     get active() { return activeDoc === handle; },
     get error() { return banner.firstElementChild?.textContent || ""; },
     placeholders: new Set(), refresh, save, closeAsk, onModelChange,
   };
-  workspace.ready
-    .then((w) => { if (closed) return; ws = w; monaco = w.monaco; return load(); })
-    .catch(() => { ready = true; showBanner("danger", "Could not open the editor."); });
+  let readError;
+  Promise.all([workspace.ready, read.catch((err) => { readError = err; throw err; }), capabilities])
+    .then(([w, file]) => load(w, file, baselines))
+    .catch((err) => {
+      if (closed) return;
+      ready = true;
+      showBanner("danger", err === readError ? err.message || "Could not open the file." : "Could not open the editor.");
+    });
 
   // ------------------------------------------------------------- save
   async function save(overwriteVersion) {
