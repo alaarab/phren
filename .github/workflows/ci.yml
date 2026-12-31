@@ -197,7 +197,8 @@ jobs:
           pnpm --filter @phren/desktop build
           pnpm --filter @phren/desktop-editor build
       - name: Desktop e2e
-        run: pnpm exec playwright test -c packages/desktop/playwright.config.ts
+        # The Studio spec starts the real app, which needs a display.
+        run: xvfb-run -a pnpm exec playwright test -c packages/desktop/playwright.config.ts
       - name: Upload desktop Playwright failures
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

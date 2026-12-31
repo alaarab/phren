@@ -185,9 +185,10 @@ export async function askStudio(origin, request, { timeoutMs = PROBE_TIMEOUT_MS,
  * The one Studio view.
  *
  * `confirmLeave()` asks the person, at once and in the way of everything else, whether unsaved work in the
- * page may go. `focusApp()` gives the keyboard to the app's own page.
+ * page may go, and `confirmHung()` whether a page that does not answer may be closed with what is in it.
+ * `focusApp()` gives the keyboard to the app's own page.
  */
-export function createStudioView({ createView, request, onState, contentSize, resolveHost, tailscaleUp, confirmLeave, focusApp }) {
+export function createStudioView({ createView, request, onState, contentSize, resolveHost, tailscaleUp, confirmLeave, confirmHung, focusApp }) {
   let view = null;
   let origin = null;
   // The address asked for last. The page of an older one stays while the person keeps its work.
@@ -196,16 +197,31 @@ export function createStudioView({ createView, request, onState, contentSize, re
   let openSeq = 0;
   let loadSeq = 0;
   let ready = false;
-  // A whole page that is hidden because Tailscale is off.
-  let held = false;
+  // Told to load itself again, but still the old page, with what is in it.
+  let unloading = false;
+  // Why a whole page is hidden, when Tailscale is off.
+  let held = null;
+  // Something of the app covers the view, which had the keyboard.
+  let coveredFocus = false;
   let desiredVisible = false;
   let active = false;
   let leaving = null;
   let stayed = null;
   let bounds = normalizeBounds(null);
   let pendingController = null;
-  let loadTimer = null;
   let loadCleanup = null;
+  /** A time limit that can wait for the person to answer a question. */
+  const timeLimit = (ms) => {
+    let timer = null;
+    let over = null;
+    const stop = () => { clearTimeout(timer); timer = null; };
+    const start = (fn) => { stop(); over = fn; timer = setTimeout(() => { timer = null; fn(); }, ms); };
+    return { start, stop, pause: () => { const running = timer !== null; stop(); return () => { if (running) start(over); }; } };
+  };
+  const loadLimit = timeLimit(LOAD_TIMEOUT_MS);
+  const leaveLimit = timeLimit(LEAVE_TIMEOUT_MS);
+  /** Whether there is a page that may have work in it. */
+  const hasPage = () => !!view && (ready || unloading);
 
   const emit = (state) => { onState?.(state); };
   const maxSize = () => {
@@ -235,7 +251,10 @@ export function createStudioView({ createView, request, onState, contentSize, re
   };
   const setShown = (shown) => {
     // A hidden view would keep the keyboard, and typing would go nowhere.
-    if (!shown && view?.webContents?.isFocused?.()) focusApp?.();
+    if (!shown && view?.webContents?.isFocused?.()) {
+      coveredFocus = true;
+      focusApp?.();
+    }
     view?.setVisible?.(shown);
   };
   const closeView = (target) => {
@@ -247,7 +266,9 @@ export function createStudioView({ createView, request, onState, contentSize, re
     if (old) setShown(false);
     view = null;
     ready = false;
-    held = false;
+    unloading = false;
+    held = null;
+    coveredFocus = false;
     closeView(old);
   };
   const abortPending = () => {
@@ -255,10 +276,7 @@ export function createStudioView({ createView, request, onState, contentSize, re
     pendingController = null;
   };
   const stopLoad = () => {
-    if (loadTimer) {
-      clearTimeout(loadTimer);
-      loadTimer = null;
-    }
+    loadLimit.stop();
     if (loadCleanup) {
       try { loadCleanup(); } catch { /* the view is already gone */ }
       loadCleanup = null;
@@ -291,6 +309,7 @@ export function createStudioView({ createView, request, onState, contentSize, re
     if (token !== generation || view !== target || !view || seq !== loadSeq) return;
     if (ready) return;
     stopLoad();
+    unloading = false;
     ready = true;
     showReady();
   };
@@ -305,8 +324,10 @@ export function createStudioView({ createView, request, onState, contentSize, re
   const stay = () => {
     stopLoad();
     loadSeq += 1;
+    unloading = false;
     ready = true;
-    showReady();
+    if (held) emit({ state: "failed", message: held });
+    else showReady();
   };
 
   function beginLoad(token, target, seq, start) {
@@ -318,12 +339,19 @@ export function createStudioView({ createView, request, onState, contentSize, re
       // A page that goes on to another while it loads aborts the first load. The next one ends it, or the time limit.
       if (stillActive() && error?.code !== "ERR_ABORTED") fail(token, noAnswer());
     };
-    loadTimer = setTimeout(() => {
-      loadTimer = null;
-      failed();
-    }, LOAD_TIMEOUT_MS);
+    const begun = (details) => {
+      if (stillActive() && details?.isMainFrame && !details.isSameDocument) unloading = false;
+    };
+    loadLimit.start(() => {
+      if (stillActive() && unloading && !confirmHung?.()) stay();
+      else failed();
+    });
     addListener(wc, "did-finish-load", finished);
-    loadCleanup = () => removeListener(wc, "did-finish-load", finished);
+    addListener(wc, "did-start-navigation", begun);
+    loadCleanup = () => {
+      removeListener(wc, "did-finish-load", finished);
+      removeListener(wc, "did-start-navigation", begun);
+    };
     try {
       Promise.resolve(start()).catch(failed);
     } catch (error) {
@@ -339,6 +367,7 @@ export function createStudioView({ createView, request, onState, contentSize, re
       ({ origin: nextOrigin } = parseStudioAddress(addressText));
       host = new URL(nextOrigin).hostname;
     } catch (error) {
+      if (hasPage() && !(await leave())) return;
       resetViewState();
       active = false;
       emit({ state: "failed", message: error.message });
@@ -354,7 +383,7 @@ export function createStudioView({ createView, request, onState, contentSize, re
       return;
     }
     const opened = openSeq;
-    if (view && ready) {
+    if (hasPage()) {
       // The page goes for another one, which the section need not hear about.
       active = false;
       const left = await leave();
@@ -408,7 +437,9 @@ export function createStudioView({ createView, request, onState, contentSize, re
       loadSeq += 1;
       origin = null;
       ready = false;
-      held = false;
+      unloading = false;
+      held = null;
+      coveredFocus = false;
       desiredVisible = false;
       abortPending();
       stopLoad();
@@ -423,7 +454,12 @@ export function createStudioView({ createView, request, onState, contentSize, re
       if (token === generation && view === nextView && isMainFrame !== false && errorCode !== -3) fail(token, noAnswer());
     };
     const onPreventUnload = (event) => {
-      if (confirmLeave?.()) { event.preventDefault(); return; }
+      const goOn = [loadLimit.pause(), leaveLimit.pause()];
+      if (confirmLeave?.()) {
+        event.preventDefault();
+        for (const resume of goOn) resume();
+        return;
+      }
       if (token !== generation || view !== nextView) return;
       stay();
       stayed?.();
@@ -445,7 +481,7 @@ export function createStudioView({ createView, request, onState, contentSize, re
     const refused = await refusal(host, controller);
     if (pendingController === controller) pendingController = null;
     if (token !== generation || view !== target || seq !== loadSeq || controller.signal.aborted) return false;
-    held = !!refused;
+    held = refused;
     if (refused) {
       setShown(false);
       emit({ state: "failed", message: refused });
@@ -464,7 +500,7 @@ export function createStudioView({ createView, request, onState, contentSize, re
     if (wanted && wanted !== origin) { await open(wanted, bounds); return; }
     const token = generation;
     const host = new URL(origin).hostname;
-    if (ready) {
+    if (hasPage()) {
       if (!(await mayGoOn(host))) return;
     } else {
       stopLoad();
@@ -473,6 +509,7 @@ export function createStudioView({ createView, request, onState, contentSize, re
       if (token !== generation || view !== target) return;
       if (refused) { fail(token, refused); return; }
     }
+    unloading = hasPage();
     ready = false;
     setShown(false);
     const seq = ++loadSeq;
@@ -482,13 +519,13 @@ export function createStudioView({ createView, request, onState, contentSize, re
 
   /** Close the view for good, unless its page has unsaved work that the person keeps. Whether it is gone. */
   function leave() {
-    if (!view || !ready) { close(); return Promise.resolve(true); }
+    if (!hasPage()) { close(); return Promise.resolve(true); }
     const target = view;
     if (leaving) return leaving;
     let over = false;
     const going = new Promise((resolve) => {
       const done = (left) => {
-        clearTimeout(limit);
+        leaveLimit.stop();
         over = true;
         stayed = null;
         leaving = null;
@@ -496,8 +533,13 @@ export function createStudioView({ createView, request, onState, contentSize, re
         resolve(left);
       };
       const gone = () => done(true);
-      // A page that hangs can save nothing any more.
-      const limit = setTimeout(() => { if (view === target) close(); done(true); }, LEAVE_TIMEOUT_MS);
+      leaveLimit.start(() => {
+        if (view === target) {
+          if (!confirmHung?.()) { stay(); done(false); return; }
+          close();
+        }
+        done(true);
+      });
       stayed = () => done(false);
       addListener(target.webContents, "destroyed", gone);
       target.webContents.close({ waitForBeforeUnload: true });
@@ -518,15 +560,20 @@ export function createStudioView({ createView, request, onState, contentSize, re
   return {
     open,
     setBounds(next) { setBounds(next); },
-    hide() {
+    /** `covered` when something of the app lies over the view for a while, and the keyboard is to come back. */
+    hide(covered = false) {
       desiredVisible = false;
       setShown(false);
+      if (!covered) coveredFocus = false;
     },
-    show() {
+    /** `mayFocus` unless the person is typing in the app. */
+    show(mayFocus = false) {
       desiredVisible = true;
       if (view && ready && !held) {
         setBounds(bounds);
         setShown(true);
+        if (coveredFocus && mayFocus) view.webContents.focus();
+        coveredFocus = false;
       }
     },
     reload,

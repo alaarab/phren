@@ -14,8 +14,9 @@ function electronPath(): string | null {
   try { return createRequire(import.meta.url)("electron") as string; } catch { return null; }
 }
 
-test.skip(!electronPath(), "Electron's program is not installed");
-test.skip(process.platform === "linux" && !process.env.DISPLAY, "the app needs a display");
+// In the checks both have to be there: a skipped test would look like a passed one.
+test.skip(!process.env.CI && !electronPath(), "Electron's program is not installed");
+test.skip(!process.env.CI && process.platform === "linux" && !process.env.DISPLAY, "the app needs a display");
 
 const NAME = "my-mac.tailnet.ts.net";
 const HOSTILE = `<!doctype html><title>Studio</title><h1>Studio</h1><input id=work><iframe srcdoc="<p>frame</p>"></iframe><script>
@@ -85,11 +86,11 @@ test.beforeAll(async () => {
   // This computer has no Tailscale: say what its network looks like, and where the name leads.
   await app.evaluate(({ dialog, session }) => {
     const state = globalThis as any;
-    state.up = true; state.answer = 0; state.asked = 0;
+    state.up = true; state.answer = 0; state.asked = 0; state.questions = [];
     const os = process.getBuiltinModule("node:os") as any;
     os.networkInterfaces = () => (state.up ? { tailscale0: [{ address: "100.64.0.9", netmask: "255.255.255.255", family: "IPv4", internal: false }] } : {});
     (session.fromPartition("phren-studio") as any).resolveHost = async () => ({ endpoints: [{ address: "100.64.0.1", family: "ipv4" }] });
-    (dialog as any).showMessageBoxSync = () => { state.asked += 1; return state.answer; };
+    (dialog as any).showMessageBoxSync = (_win: unknown, options: { message: string }) => { state.asked += 1; state.questions.push(options.message); return state.answer; };
   });
   await page.locator('.section-pill[data-group="fleet"]').click();
   await page.locator('.section-sub[data-section="studio"]').click();
@@ -105,6 +106,7 @@ test.afterAll(async () => {
 });
 
 const setState = (values: Record<string, unknown>) => app.evaluate((_electron, next) => { Object.assign(globalThis, next); }, values);
+const questions = () => app.evaluate(() => (globalThis as any).questions as string[]);
 const asked = () => app.evaluate(() => (globalThis as any).asked as number);
 const view = () => app.evaluate(({ BrowserWindow }) => {
   const [win] = BrowserWindow.getAllWindows();
@@ -194,6 +196,7 @@ test("Studio stays in its box and keeps unsaved work", async () => {
     expect(await view()).toMatchObject({ focused: false, appFocused: true });
     await page.keyboard.press("Escape");
     await shown();
+    await expect.poll(async () => (await view())?.focused).toBe(true);
   });
 
   await test.step("Reload asks, and Stay keeps the work", async () => {
@@ -227,10 +230,26 @@ test("Studio stays in its box and keeps unsaved work", async () => {
     expect(await work()).toBe("a lighthouse");
   });
 
-  await test.step("Leave lets the page go", async () => {
+  await test.step("a busy page is asked about, not closed", async () => {
+    await inStudio("setTimeout(() => { const end = Date.now() + 7000; while (Date.now() < end); }, 0); 1");
+    await app.evaluate(({ app: self }) => { self.quit(); });
+    await expect.poll(async () => (await questions()).at(-1), { timeout: 8000 }).toBe("Studio is not responding. Close anyway?");
+    // Once it answers, it says that it has unsaved work.
+    await expect.poll(async () => (await questions()).at(-1), { timeout: 8000 }).toBe("Studio has unsaved work.");
+    await shown();
+    expect(await work()).toBe("a lighthouse");
+    expect(await asked()).toBe(4);
+  });
+
+  await test.step("Leave lets the page go, and only then the reload begins", async () => {
     await setState({ answer: 1 });
+    await app.evaluate(({ BrowserWindow }) => {
+      const [win] = BrowserWindow.getAllWindows();
+      const found: any = win.contentView.children.find((child: any) => child.webContents && child.webContents !== win.webContents);
+      found.webContents.once("did-start-navigation", () => { (globalThis as any).questions.push("began"); });
+    });
     await page.getByRole("button", { name: "Reload" }).click();
-    await expect.poll(asked).toBe(3);
+    await expect.poll(questions).toEqual(["Studio has unsaved work.", "Studio has unsaved work.", "Studio is not responding. Close anyway?", "Studio has unsaved work.", "Studio has unsaved work.", "began"]);
     await expect.poll(async () => { try { return await work(); } catch { return "loading"; } }).toBe("");
     await shown();
   });

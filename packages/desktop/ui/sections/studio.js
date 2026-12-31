@@ -110,14 +110,21 @@ export function mountStudio(root) {
     shell.studioBounds?.(boundsNow());
   }
 
+  /** Whether the keyboard is in a field of the app that can be seen. */
+  function typing() {
+    const at = doc.activeElement;
+    return !!at && (/^(?:INPUT|TEXTAREA|SELECT)$/.test(at.tagName) || at.isContentEditable === true) &&
+      (at.getClientRects?.().length ?? 0) > 0;
+  }
+
   function syncView() {
     if (!hasShell) return;
     const want = visible && !covered && screen === "ready" && !!address;
     if (want) {
       sendBounds();
-      shell.studioShow?.();
+      shell.studioShow?.(!typing());
     } else {
-      shell.studioHide?.();
+      shell.studioHide?.(visible && covered);
     }
   }
 
@@ -193,18 +200,19 @@ export function mountStudio(root) {
     address = next;
     openedAddress = null;
     failMessage = "";
-    if (hasShell) shell.studioClose?.();
     if (!hasShell) {
       screen = "browser";
       render();
       return;
     }
     if (!address) {
+      shell.studioClose?.();
       screen = "empty";
       render();
       syncView();
       return;
     }
+    // The old page stays until Studio is looked at: only then is it asked about.
     screen = "empty";
     render();
     if (visible) openAddress(address);
@@ -272,7 +280,7 @@ export function mountStudio(root) {
     hide() {
       visible = false;
       stopCoverage();
-      if (hasShell) shell.studioHide?.();
+      if (hasShell) shell.studioHide?.(false);
     },
     destroy() {
       stopCoverage();

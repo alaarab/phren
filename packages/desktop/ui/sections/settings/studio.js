@@ -5,6 +5,8 @@ import { button, el, heading, noticeLine, showNotice } from "./ui.js";
 
 const NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
 
+const PAUSE_MS = 1000;
+
 export function buildStudio(page) {
   const [head] = heading("Studio");
   const intro = el("div", "settings-note", "Type the Tailscale address of the computer that runs Phren Studio.");
@@ -32,25 +34,44 @@ export function buildStudio(page) {
     document.dispatchEvent?.(event);
   }
 
-  address.addEventListener("input", () => {
-    testId += 1;
-    const raw = address.value.trim();
-    if (!raw) {
-      writeStudioAddress("");
-      showNotice(notice, "", false);
-      window.phrenDesktop?.studioClose?.();
-      announce("");
-      return;
-    }
+  let applied = address.value.trim();
+  let pause = null;
+
+  /** Whether the field holds something to use: an address, or nothing. Says what is wrong otherwise. */
+  function usable(raw) {
     try {
-      parseStudioAddress(raw);
-      writeStudioAddress(raw);
+      if (raw) parseStudioAddress(raw);
       showNotice(notice, "", false);
-      announce(raw);
+      return true;
     } catch (error) {
       showNotice(notice, error.message, true);
+      return false;
     }
+  }
+
+  function use(raw) {
+    clearTimeout(pause);
+    if (raw === applied) return;
+    applied = raw;
+    writeStudioAddress(raw);
+    if (!raw) window.phrenDesktop?.studioClose?.();
+    announce(raw);
+  }
+
+  /** Take the address once it is whole. Half of one can be right as well, and another one closes the open page. */
+  function commit() {
+    clearTimeout(pause);
+    const raw = address.value.trim();
+    if (raw !== applied && usable(raw)) use(raw);
+  }
+
+  address.addEventListener("input", () => {
+    testId += 1;
+    clearTimeout(pause);
+    if (usable(address.value.trim())) pause = setTimeout(commit, PAUSE_MS);
   });
+  address.addEventListener("keydown", (event) => { if (event.key === "Enter") commit(); });
+  address.addEventListener("blur", commit);
 
   test.addEventListener("click", async () => {
     const raw = address.value.trim();
@@ -75,13 +96,12 @@ export function buildStudio(page) {
     }
     if (closed || id !== testId || address.value.trim() !== raw) return;
     if (result?.ok) {
-      writeStudioAddress(raw);
+      use(raw);
       showNotice(notice, "Phren Studio answers.", false);
-      announce(raw);
     } else {
       showNotice(notice, result?.message ?? NO_ANSWER, true);
     }
   });
 
-  return { close() { closed = true; testId += 1; } };
+  return { close() { commit(); closed = true; testId += 1; } };
 }

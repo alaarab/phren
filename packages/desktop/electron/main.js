@@ -110,7 +110,7 @@ function showOnReady(win, { themed = false, maximized = false } = {}) {
       win.hide();
     } else if (themed && !quitting) {
       event.preventDefault();
-      void askToQuit();
+      requestQuit();
     }
   });
   win.on("closed", () => {
@@ -213,13 +213,6 @@ function createErrorWindow(reason, detail) {
   return showOnReady(win);
 }
 
-/** Quit or restart, once Studio has let go of its page. Unsaved work in it that the person keeps stops both. */
-async function askToQuit(install) {
-  if (quitting || quitRequest) return;
-  if (studio && !(await studio.leave())) return;
-  requestQuit(install);
-}
-
 // Close, Quit and Restart all need the same decision while the Hook can still
 // save. Keep startup error windows (which have no preload) out of this path.
 function requestQuit(install) {
@@ -235,7 +228,7 @@ function requestQuit(install) {
       detail: "Unsaved changes will be lost.",
       buttons: ["Cancel", "Quit anyway"], defaultId: 0, cancelId: 0,
     });
-    finishQuit(id, choice === 1);
+    finishQuit(id, choice === 1, true);
     if (choice === 1 && !win.isDestroyed()) win.destroy();
   };
   quitRequest = { id, install, fallback, timer: setTimeout(fallback, 5000) };
@@ -243,7 +236,8 @@ function requestQuit(install) {
   catch { fallback(); }
 }
 
-function finishQuit(id, answer) {
+/** `anyway` when the person let everything unsaved go already. */
+function finishQuit(id, answer, anyway = false) {
   const request = quitRequest;
   if (!request || request.id !== id) return;
   clearTimeout(request.timer);
@@ -255,8 +249,20 @@ function finishQuit(id, answer) {
     request.timer = setTimeout(request.fallback, 190_000);
     return;
   }
+  if (answer === true && studio && !anyway) {
+    // The app itself may go. The request stays open while Studio is asked, so that nothing asks twice.
+    void studio.leave().then((left) => {
+      if (quitRequest !== request) return;
+      quitRequest = null;
+      if (left) quitNow(id, request);
+    });
+    return;
+  }
   quitRequest = null;
-  if (answer !== true) return;
+  if (answer === true) quitNow(id, request);
+}
+
+function quitNow(id, request) {
   quitting = true;
   if (!request.install) { app.quit(); return; }
 
@@ -499,12 +505,14 @@ const tailscaleUp = () => tailscaleIsUp(os.networkInterfaces());
 const closeOffStudio = () => getStudioSession().setProxy(studioProxy([studio?.origin(), ...studioProbes]));
 
 /** Whether unsaved work in Studio may go. Electron wants the answer before the page unloads, so this waits. */
-function confirmStudioLeave() {
-  const options = {
-    type: "warning", buttons: ["Stay", "Leave"], defaultId: 0, cancelId: 0, noLink: true,
-    message: "Studio has unsaved work.", detail: "If you leave the page, that work is lost.",
-  };
+const confirmStudioLeave = () => askAboutStudio(["Stay", "Leave"], "Studio has unsaved work.", "If you leave the page, that work is lost.");
+const confirmStudioHung = () => askAboutStudio(["Wait", "Close anyway"], "Studio is not responding. Close anyway?", "Unsaved work in it is lost.");
+
+function askAboutStudio(buttons, message, detail) {
+  const options = { type: "warning", buttons, defaultId: 0, cancelId: 0, noLink: true, message, detail };
   const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  // Quit from the menu bar can come while the window is hidden.
+  if (win && !win.isVisible()) showWindow();
   return (win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) === 1;
 }
 
@@ -523,6 +531,7 @@ function getStudio() {
       onState: (state) => emitStudioState(state),
       tailscaleUp,
       confirmLeave: confirmStudioLeave,
+      confirmHung: confirmStudioHung,
       focusApp: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus(); },
       contentSize: () => {
         if (!mainWindow || mainWindow.isDestroyed()) return null;
@@ -643,13 +652,13 @@ function registerIpc() {
     if (!pageOrigin(event) || !isStudioBounds(bounds)) return;
     studio?.setBounds(scaleBounds(bounds, studioZoomFactor()));
   });
-  ipcMain.on("phren:studio-hide", (event) => {
+  ipcMain.on("phren:studio-hide", (event, covered) => {
     if (!pageOrigin(event)) return;
-    studio?.hide();
+    studio?.hide(covered === true);
   });
-  ipcMain.on("phren:studio-show", (event) => {
+  ipcMain.on("phren:studio-show", (event, mayFocus) => {
     if (!pageOrigin(event)) return;
-    studio?.show();
+    studio?.show(mayFocus === true);
   });
   ipcMain.on("phren:studio-reload", (event) => {
     if (!pageOrigin(event)) return;
@@ -796,7 +805,7 @@ async function start(starting) {
     createWindow(url);
     startUpdates({
       app, dialog, shell,
-      requestRestart: (install) => void askToQuit(install),
+      requestRestart: requestQuit,
       parentWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
       // The titlebar's update chip; false (no window) falls back to a dialog.
       showInUi: (state) => {
@@ -839,7 +848,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", (event) => {
     if (!quitting && editorWindow && !editorWindow.isDestroyed()) {
       event.preventDefault();
-      void askToQuit();
+      requestQuit();
       return;
     }
     quitting = true;

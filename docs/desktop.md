@@ -141,8 +141,9 @@ looks for this computer's address on Tailscale's own interface (`tailscale…`,
 runs in its own in-memory session, only from that address, with no preload and
 no permissions; it keeps its page while you look at another section and hides
 while a dialog, menu or the palette is open over it. When the page has unsaved
-work, the app asks before a reload, another address or quitting lets it go. In
-the desktop app it opens there; in a browser it says to use the app.
+work, the app asks before a reload, another address or quitting lets it go, and
+a page that does not answer is closed only when you say so. In the desktop app
+it opens there; in a browser it says to use the app.
 
 Changes shows a **Phren remembers** card over the changed files, like
 gitboy's pull request card: the findings that cite those files or a function

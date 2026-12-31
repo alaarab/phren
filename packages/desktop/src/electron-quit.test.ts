@@ -20,6 +20,7 @@ const event = () => ({ sender: win.webContents, preventDefault: vi.fn() });
 const requests = () => win.webContents.send.mock.calls.filter(([name]) => name === "phren:quit-request");
 const reply = (answer: boolean | "pending") => ipc.emit("phren:quit-reply", event(), requests().at(-1)?.[1], answer);
 const install = vi.fn();
+const studio = { open: vi.fn(), close: vi.fn(), hide: vi.fn(), leave: vi.fn(async () => true) };
 const buildMenu = vi.fn();
 
 beforeEach(async () => {
@@ -37,6 +38,7 @@ beforeEach(async () => {
   }));
   vi.doMock("node:child_process", () => ({ spawn: () => child }));
   vi.doMock("../electron/window-state.js", () => ({ readWindowState() {}, restoredBounds: () => ({ bounds: {} }), trackWindowState() {} }));
+  vi.doMock("../electron/studio-view.js", () => ({ createStudioView: () => studio, scaleBounds: (bounds: unknown) => bounds }));
   vi.doMock("../electron/shell-state.js", () => ({ readShellState: () => ({}), saveShellState() {} }));
   vi.doMock("../electron/updates.js", () => {
     let restart: (run: () => void) => void;
@@ -70,6 +72,28 @@ it("keeps the daemon alive through cancellation and coalesces quit with close", 
   expect(child.kill).not.toHaveBeenCalled();
   win.emit("closed");
   expect(child.kill).toHaveBeenCalledWith("SIGTERM");
+});
+
+it("asks Studio only once the app itself may go, and stays when Studio does", async () => {
+  const page = { url: "http://localhost:4567/" };
+  Object.assign(win.webContents, { mainFrame: page, getZoomFactor: () => 1 });
+  ipc.emit("phren:studio-open", { ...event(), senderFrame: page }, "my-mac.tailnet.ts.net", { x: 0, y: 0, width: 1, height: 1 });
+  app.emit("before-quit", event());
+  reply(false);
+  expect(studio.leave).not.toHaveBeenCalled();
+  studio.leave.mockResolvedValueOnce(false);
+  app.emit("before-quit", event());
+  expect(studio.leave).not.toHaveBeenCalled();
+  reply(true);
+  app.emit("before-quit", event());
+  expect(requests()).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(studio.leave).toHaveBeenCalledOnce();
+  expect(app.quit).not.toHaveBeenCalled();
+  app.emit("before-quit", event());
+  reply(true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(app.quit).toHaveBeenCalledOnce();
 });
 
 it("only installs the update after a successful decision", () => {

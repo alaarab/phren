@@ -425,6 +425,47 @@ describe("Studio section states", () => {
     expect(phrenDesktop.studioBounds).toHaveBeenLastCalledWith({ x: 1, y: 2, width: 300, height: 250 });
   });
 
+  it("says whether it is only covered, and gives the keyboard back unless the person types in the app", async () => {
+    const { root, phrenDesktop, stateListeners, doc, win } = setup({ address: "my-mac.tailnet.ts.net" });
+    const { mountStudio } = await import("../ui/sections/studio.js");
+    const handle = mountStudio(root);
+    placeArea(root);
+    handle.show();
+    stateListeners[0]({ state: "ready" });
+    const cover = () => {
+      const toast = doc.createElement("div");
+      toast._rect = { left: 0, top: 0, width: 1000, height: 1000 };
+      doc.body.append(toast);
+      win.flushFrame();
+      expect(phrenDesktop.studioHide).toHaveBeenLastCalledWith(true);
+      return () => { toast.remove(); win.flushFrame(); };
+    };
+    cover()();
+    expect(phrenDesktop.studioShow).toHaveBeenLastCalledWith(true);
+    const uncover = cover();
+    (doc as any).activeElement = { tagName: "TEXTAREA", getClientRects: () => [{}] };
+    uncover();
+    expect(phrenDesktop.studioShow).toHaveBeenLastCalledWith(false);
+    handle.hide();
+    expect(phrenDesktop.studioHide).toHaveBeenLastCalledWith(false);
+  });
+
+  it("leaves the open page alone while another address is set, until Studio is looked at", async () => {
+    const { root, phrenDesktop, stateListeners, doc } = setup({ address: "my-mac.tailnet.ts.net" });
+    const { mountStudio } = await import("../ui/sections/studio.js");
+    const handle = mountStudio(root);
+    placeArea(root);
+    handle.show();
+    stateListeners[0]({ state: "ready" });
+    handle.hide();
+    phrenDesktop.studioOpen.mockClear();
+    doc.dispatchEvent({ type: "phren:studio-address", detail: "box.tailnet.ts.net" });
+    expect(phrenDesktop.studioClose).not.toHaveBeenCalled();
+    expect(phrenDesktop.studioOpen).not.toHaveBeenCalled();
+    handle.show();
+    expect(phrenDesktop.studioOpen).toHaveBeenCalledWith("box.tailnet.ts.net", expect.anything());
+  });
+
   it("closes the view when the address preference is emptied", async () => {
     const { root, phrenDesktop, stateListeners, doc, storage } = setup({ address: "my-mac.tailnet.ts.net" });
     const { mountStudio } = await import("../ui/sections/studio.js");

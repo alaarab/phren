@@ -72,6 +72,10 @@ function type(page: FakeNode, value: string) {
   input.value = value;
   input.dispatch("input");
 }
+function enter(page: FakeNode, value: string) {
+  type(page, value);
+  inputOf(page).dispatch("keydown", { key: "Enter" });
+}
 
 beforeEach(() => { vi.resetModules(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
@@ -103,7 +107,7 @@ describe("Settings › Studio", () => {
     type(page, "my-mac.tailnet.ts.net:0");
     expect(noticeOf(page).textContent).toBe("The port has to be between 1 and 65535.");
     expect(storage.get("phren.desktop.studio-address")).toBe("box.tailnet.ts.net");
-    type(page, "my-mac.tailnet.ts.net");
+    enter(page, "my-mac.tailnet.ts.net");
     expect(storage.get("phren.desktop.studio-address")).toBe("my-mac.tailnet.ts.net");
     expect(noticeOf(page).hidden).toBe(true);
   });
@@ -145,11 +149,40 @@ describe("Settings › Studio", () => {
     doc.addEventListener("phren:studio-address", (event: any) => { detail = event.detail; });
     const { buildStudio } = await import("../ui/sections/settings/studio.js");
     buildStudio(page);
-    type(page, "");
+    enter(page, "");
     expect(storage.has("phren.desktop.studio-address")).toBe(false);
     expect(detail).toBe("");
     expect(shell.studioClose).toHaveBeenCalled();
     expect(inputOf(page).value).toBe("");
+  });
+
+  it("takes the address once it is whole: on Enter, on leaving the field or after a pause", async () => {
+    vi.useFakeTimers();
+    const { page, shell, storage, doc } = setup("my-mac.tailnet.ts.net");
+    const sent: string[] = [];
+    doc.addEventListener("phren:studio-address", (event: any) => { sent.push(event.detail); });
+    const { buildStudio } = await import("../ui/sections/settings/studio.js");
+    const handle = buildStudio(page);
+    for (const text of [":8", ":84", ":847", ":8471"]) type(page, `my-mac.tailnet.ts.net${text}`);
+    expect(sent).toEqual([]);
+    expect(storage.get("phren.desktop.studio-address")).toBe("my-mac.tailnet.ts.net");
+    vi.advanceTimersByTime(1000);
+    expect(sent).toEqual(["my-mac.tailnet.ts.net:8471"]);
+    inputOf(page).dispatch("blur");
+    expect(sent).toHaveLength(1);
+    type(page, "box.tailnet.ts.net");
+    inputOf(page).dispatch("blur");
+    enter(page, "box.tailnet.ts.net");
+    expect(sent.slice(1)).toEqual(["box.tailnet.ts.net"]);
+    // A field that is being emptied to type another one closes nothing yet.
+    type(page, "");
+    type(page, "100.64.0.1");
+    handle.close();
+    vi.advanceTimersByTime(5000);
+    expect(sent.slice(2)).toEqual(["100.64.0.1"]);
+    expect(storage.get("phren.desktop.studio-address")).toBe("100.64.0.1");
+    expect(shell.studioClose).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 
   it("still sends an empty address in the event when storage cannot be written", async () => {
@@ -163,7 +196,7 @@ describe("Settings › Studio", () => {
     doc.addEventListener("phren:studio-address", (event: any) => { detail = event.detail; });
     const { buildStudio } = await import("../ui/sections/settings/studio.js");
     buildStudio(page);
-    type(page, "");
+    enter(page, "");
     expect(detail).toBe("");
     expect(shell.studioClose).toHaveBeenCalled();
   });

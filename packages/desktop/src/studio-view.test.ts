@@ -17,8 +17,12 @@ function makeView(origin: string, order: string[]) {
     // A page without unsaved work goes at once.
     close: vi.fn((_options?: unknown) => { order.push(`close:${origin}`); wc.emit("destroyed"); }),
     isFocused: vi.fn(() => false),
+    focus: vi.fn(),
     loadURL: vi.fn((url: string) => { order.push(`load:${url}`); }),
-    reload: vi.fn(() => { order.push(`reload:${origin}`); }),
+    reload: vi.fn(() => {
+      order.push(`reload:${origin}`);
+      wc.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    }),
   });
   return {
     webContents: wc,
@@ -700,7 +704,7 @@ describe("work in the Studio page", () => {
     expect(states.map((state) => state.state)).not.toContain("closed");
   });
 
-  it("asks before it is left for good, and does not wait for a page that hangs", async () => {
+  it("asks before it is left for good", async () => {
     vi.useFakeTimers();
     const { studio, wc, states, confirmLeave } = await working();
     expect(await studio.leave()).toBe(false);
@@ -709,14 +713,86 @@ describe("work in the Studio page", () => {
     expect(await studio.leave()).toBe(true);
     expect(states.at(-1)).toEqual({ state: "closed" });
     expect(await studio.leave()).toBe(true);
+    expect(wc.close).toHaveBeenCalledTimes(2);
+  });
 
-    const hung = await working();
-    hung.wc.close.mockImplementation(() => {});
-    const leaving = hung.studio.leave();
+  it("never closes a page that does not answer without asking", async () => {
+    vi.useFakeTimers();
+    const confirmHung = vi.fn(() => false);
+    const { studio, wc, states } = await working({ confirmHung });
+    wc.close.mockImplementation(() => {});
+    wc.reload.mockImplementation(() => {});
+    let leaving = studio.leave();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(confirmHung).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(confirmHung).toHaveBeenCalledTimes(1);
+    expect(await leaving).toBe(false);
+    expect(studio.origin()).toBe(ORIGIN);
+    expect(states.at(-1)).toEqual({ state: "ready" });
+
+    // Nor when it does not even begin a reload, whatever is asked of it meanwhile.
+    void studio.reload();
+    await settle();
+    expect(states.at(-1)).toEqual({ state: "opening" });
+    leaving = studio.leave();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await leaving).toBe(false);
+    void studio.reload();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(confirmHung).toHaveBeenCalledTimes(3);
+    expect(studio.origin()).toBe(ORIGIN);
+    expect(states.at(-1)).toEqual({ state: "ready" });
+
+    confirmHung.mockReturnValue(true);
+    leaving = studio.leave();
     await vi.advanceTimersByTimeAsync(5000);
     expect(await leaving).toBe(true);
-    expect(wc.close).toHaveBeenCalled();
-    expect(hung.studio.origin()).toBe(null);
+    expect(studio.origin()).toBe(null);
+  });
+
+  it("does not count the time the person takes to answer", async () => {
+    vi.useFakeTimers();
+    const confirmHung = vi.fn(() => true);
+    const { studio, wc, states, confirmLeave, unload } = await working({ confirmHung });
+    confirmLeave.mockImplementation(() => { vi.advanceTimersByTime(60_000); return true; });
+    wc.reload.mockImplementation(() => { unload(); wc.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false }); });
+    await studio.reload();
+    expect(states.at(-1)).toEqual({ state: "opening" });
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(states.at(-1)).toEqual({ state: "opening" });
+    // The old page is gone by now: nothing is left to ask about.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(states.at(-1)).toEqual({ state: "failed", message: NO_ANSWER });
+    expect(confirmHung).not.toHaveBeenCalled();
+
+    const other = await working({ confirmHung });
+    other.confirmLeave.mockImplementation(() => { vi.advanceTimersByTime(60_000); return false; });
+    expect(await other.studio.leave()).toBe(false);
+    expect(confirmHung).not.toHaveBeenCalled();
+    expect(other.studio.origin()).toBe(ORIGIN);
+  });
+
+  it("asks before a wrong address takes the page away", async () => {
+    const { studio, states, confirmLeave } = await working();
+    await studio.open("example.com", box);
+    expect(confirmLeave).toHaveBeenCalledTimes(1);
+    expect(studio.origin()).toBe(ORIGIN);
+    expect(states.at(-1)).toEqual({ state: "ready" });
+  });
+
+  it("goes on saying that Tailscale is off when the page is kept meanwhile", async () => {
+    let up = true;
+    const { studio, view, states } = await working({ tailscaleUp: () => up });
+    up = false;
+    await studio.reload();
+    expect(await studio.leave()).toBe(false);
+    expect(states.at(-1)).toEqual({ state: "failed", message: OFF });
+    expect(view.setVisible).toHaveBeenLastCalledWith(false);
+    up = true;
+    await studio.open(ORIGIN, box);
+    expect(states.at(-1)).toEqual({ state: "ready" });
+    expect(view.setVisible).toHaveBeenLastCalledWith(true);
   });
 });
 
@@ -763,6 +839,24 @@ describe("a Studio page that moves by itself", () => {
     wc.isFocused.mockReturnValue(true);
     studio.hide();
     expect(focusApp).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the keyboard back after a cover goes, unless the person left it or types in the app", async () => {
+    const { studio, wc } = await opened();
+    wc.emit("did-finish-load");
+    const cover = () => { wc.isFocused.mockReturnValue(true); studio.hide(true); wc.isFocused.mockReturnValue(false); studio.hide(true); };
+    cover();
+    studio.show(true);
+    expect(wc.focus).toHaveBeenCalledTimes(1);
+    studio.show(true);
+    expect(wc.focus).toHaveBeenCalledTimes(1);
+    cover();
+    studio.show(false);
+    studio.show(true);
+    cover();
+    studio.hide(false);
+    studio.show(true);
+    expect(wc.focus).toHaveBeenCalledTimes(1);
   });
 });
 
