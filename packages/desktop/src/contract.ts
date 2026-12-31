@@ -146,6 +146,8 @@ export interface TerminalSession {
   /** Stop and restart reading the program's output, for a reader that cannot keep up. */
   pause?(): void;
   resume?(): void;
+  /** Whether a command runs in the shell's foreground; undefined when that cannot be known (a remote shell). */
+  busy?(): Promise<boolean | undefined>;
 }
 /** Attach a terminal to multiplexer `server` on computer c.
  * Remote: node-pty spawn "ssh" with sshArgs(c, `phren-hook v1 terminal ${server}`, {tty:true}).

@@ -339,6 +339,7 @@ export function toast(message, { tone, ms = 4200 } = {}) {
   el.className = `pt-toast${tone === "danger" ? " danger" : ""}`;
   el.textContent = String(message);
   el.setAttribute("role", "status");
+  document.querySelector(".pt-toast[data-passing]")?.remove(); // they share one place
   document.body.append(el);
   const remove = () => { el.classList.add("fade"); setTimeout(() => el.remove(), 200); };
   const timer = setTimeout(remove, ms);

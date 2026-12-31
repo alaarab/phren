@@ -3016,6 +3016,23 @@ schedules:
       expect((await api("/v1/dispatch/workers", { targets: [target] })).data.workers[0]).toHaveProperty("state", "closed");
     });
 
+    it("closes a plain shell only when it was asked to, and never an agent's pane", async () => {
+      expect((await api("/v1/health")).data.capabilities.shellClose).toBe(1);
+      const agent = await api("/v1/workspaces/close", { paneId: target.pane, shell: "any" });
+      expect(agent).toMatchObject({ status: 409, data: { code: "agent-running" } });
+      extraWorkspaces.push(workspaceInfo("w9", "Shell", 2)); extraTabs.push(tabInfo("w9", "w9:t1", "1", 1));
+      extraPanes.push(paneInfo("w9", "w9:t1", "w9:p1", "shell-terminal", root));
+      const job = disposableForeground();
+      const busy = await api("/v1/workspaces/close", { paneId: "w9:p1", shell: "idle" });
+      expect(busy).toMatchObject({ status: 409, data: { code: "shell-busy" } });
+      expect(job.signalCode).toBeNull();
+      expect(commands.filter(c => c.method === "pane.close")).toHaveLength(0);
+      expect((await api("/v1/workspaces/close", { paneId: "w9:p1", shell: "maybe" })).status).toBeGreaterThanOrEqual(400);
+      expect((await api("/v1/workspaces/close", { paneId: "w9:p1", shell: "any" })).status).toBe(200);
+      await waitFor(async () => job.signalCode === "SIGTERM");
+      expect(commands.filter(c => c.method === "pane.close").map(c => c.params.pane_id)).toEqual(["w9:p1"]);
+    });
+
     it("adds, lists and resolves owner inbox items through the real Hook routes", async () => {
       const id = "70000000-0000-4000-8000-000000000001";
       const added = await api("/v1/owner-inbox", { action: "add", id, title: "Restart the router", project: "phren" });
