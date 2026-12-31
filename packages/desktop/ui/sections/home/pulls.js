@@ -83,7 +83,7 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
     computers, active, ready,
     onUpdate(update) {
       result = update;
-      changed();
+      changed(update.loading);
     },
     canRead: () => isVisible() && document.visibilityState !== "hidden",
     now,

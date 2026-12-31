@@ -111,15 +111,22 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   const onlineNames = () => (state.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
   const WEEK_MS = 7 * 86_400_000;
   const paint = createPaint(paintWork);
+  // Requests and saved memory answer project by project for several seconds:
+  // collect them, and show the rest as soon as the round is complete.
+  const slowPaint = createPaint(() => {
+    if (!visible) return;
+    pulls.render();
+    savedToday.render();
+  }, 1500);
   const pulls = createPulls({
-    changed: paint.schedule,
+    changed: (loading) => { slowPaint.schedule(); if (!loading) slowPaint.flush(); },
     block, computers: onlineNames, isVisible: () => visible, openProject: openPullProject,
     // A session there moved in the last week; and not a computer that is stressed or low on battery.
     active: (computer, project) => sessions(state.merged).some((row) => row.computer === computer && projectOf(row.child) === project && Date.now() - (Date.parse(row.child.lastChangedAt ?? "") || 0) < WEEK_MS),
     ready: (computer) => computerReady(computer, state.merged),
   });
   const renderUpNext = createUpNext({ block, scheduleLists, state });
-  const savedToday = createSavedToday({ block, state, changed: paint.schedule });
+  const savedToday = createSavedToday({ block, state, changed: slowPaint.schedule });
   const renderComputers = createComputers(shared);
   const renderConductor = createConductor({ root, state, receipts, open });
   const unsubscribeAway = finished.subscribe();
@@ -143,8 +150,6 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     finished.renderReturns();
     renderUpNext();
     renderConductor();
-    pulls.render();
-    savedToday.render();
   }
   async function pollReceipts(force = false) {
     const mine = ++generation;
@@ -270,6 +275,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     },
     destroy() {
       paint.cancel();
+      slowPaint.cancel();
       schedules.clear();
       visible = false;
       stopUpdatedTicks();
