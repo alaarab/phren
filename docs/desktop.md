@@ -29,7 +29,7 @@ Download the newest build from the
   [WSL](#wsl).
 - Linux, x86-64:
   [Phren-linux-x86_64.AppImage](https://github.com/alaarab/phren/releases/latest/download/Phren-linux-x86_64.AppImage).
-  `chmod +x` it and run it. AppImages need FUSE 2 (`fuse2` on Arch).
+  `chmod +x` it and run it. It carries its own FUSE runtime.
 
 The app brings its own Node. It needs this computer's Hook (the `phren` CLI
 with its Hook running), plus `ssh` for other computers and Herdr or tmux for
@@ -54,8 +54,10 @@ Bump `version` in `packages/desktop/package.json` and add its section to
 `packages/desktop/CHANGELOG.md` (the release notes and the app's What's new;
 the workflow fails without one), then push a
 `desktop-v<version>` tag or run the **Release desktop app** workflow with that
-version. It builds both installers and publishes them, with the
-`latest-mac.yml` / `latest-linux.yml` files the updater reads, as the
+version. The app shows only the first 12 lines of a section, its headings
+included, so put what matters most first. The commit needs a green CI run with
+`release_candidate=true` first. The workflow builds the three installers and
+publishes them, with the `latest*.yml` files the updater reads, as the
 repository's latest release. To build locally after building the packages
 below: `node packages/desktop/scripts/package.mjs --mac` (or `--linux`); the
 files land in `packages/desktop/release/`.

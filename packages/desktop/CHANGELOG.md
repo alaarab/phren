@@ -6,27 +6,40 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
+### Highlights
+
+- **Studio**: open Phren Studio from one of your computers inside the app. It needs Tailscale; set the address in Settings › Studio.
+- **Your settings survive a restart.** The theme, drafts, open tabs, mutes, snoozes and other choices were lost each time the app started, because it opened on a new local port every time. It now keeps its port.
+- **Quitting asks first.** Closing the window, quitting or restarting for an update asks once to save, discard or cancel when files have unsaved edits, also in hidden tabs. If the window does not answer, the app asks too.
+- **When the background service stops**, the window stays open so you can copy unsaved text. It was replaced by an error page before.
+- **A tab whose session was replaced** shows the new conversation with its own draft. It kept the old chat and could send your text to the new one.
+- **The same file open in two sessions** shares its saved version, so saving one can no longer overwrite a newer version with the other's.
+- **Open file** and **side-by-side diff** in another worktree open that worktree's file, and saving writes there. Before, they opened and changed your own checkout.
+- The window no longer stays empty when the network changes (Wi-Fi, a VPN) while Phren opens: it loads again.
+- **File tree by keyboard**: arrow keys, Home, End and Enter move through the files and open them. Closing Quick Open returns to where you were.
+- **Less flicker.** Home, the sidebar, Changes and the other sections redraw only what changed, so focus, hover, scroll and open menus stay. An unreachable computer no longer flips between Offline and Connecting.
+
 ### Added
 
-- **Studio** shows the web page of Phren Studio from one of your computers inside the app, reached over Tailscale.
-- Approving, rejecting or deleting in the memory view checks the finding it rests on, writes in an order that never loses the only copy, and refuses a note that somebody changed meanwhile.
-- A delete that was open when you switched computers can no longer hit the other computer. Schedules whose folder is missing can be deleted again.
-- A WSL computer stays in the list when a check takes too long.
-- **File tree by keyboard**: arrow keys, Home, End and Enter move through the files and open them. Closing Quick Open returns to where you were.
+- **Audio in chats**: a path or link to an audio file on a line of its own plays right there.
+- **Pins and unread replies are shared** between your devices, from Hook 0.4.3 on, and a session's menu can mark a reply seen or unread.
+- **Schedules that wait for your approval** can be approved from the Inbox, from Hook 0.4.3 on.
 
 ### Fixed
 
-- The window no longer stays empty when the network changes (Wi-Fi, a VPN) while Phren opens: it loads again.
+- **Approving, rejecting or deleting a memory** first checks the finding it belongs to, never loses the only copy, and leaves a note alone that somebody changed meanwhile.
+- **A delete that was open when you switched computers** can no longer hit the other computer.
+- **Schedules** whose folder is missing can be deleted again.
+- **A WSL computer** stays in the list when a check takes too long.
+- **Git actions** run in the checkout you see. They are refused when it changed meanwhile.
 - **The menu shows every section in a small window.** When the row does not fit, its labels and spacing get shorter. Home and Agents could slide out on the left while a page of Fleet was open.
 - **Replace all** is offered only when every match is shown. With more than 500 matches it replaced only the ones listed.
 - **Commit messages and review notes** you had not finished come back when you reopen Changes.
-- **Quitting asks first.** Closing the window, quitting or restarting for an update asks once to save, discard or cancel when files have unsaved edits, also in hidden tabs. If the window does not answer, the app asks too.
-- **When the background service stops**, the window stays open so you can copy unsaved text. It was replaced by an error page before.
-- **The same file open in two sessions** shares its saved version, so saving one can no longer overwrite a newer version with the other's.
 - **Files with % or spaces in their names** open and save as themselves.
 - **Reload after a conflict** keeps what you typed while it loaded. Closed tabs release their files and code index.
 - **Send now** on a waiting message delivers it even when you close the tab right away, and reopening the chat shows its state.
-- **A tab whose session was replaced** shows the new conversation with its own draft. It kept the old chat and could send your text to the new one.
 - **Large pasted text** stays in the draft when you close and reopen a chat.
 - **Jump to latest** after reading far back loads the newest messages. Before, newer ones could be missing.
 - **Markdown export** contains the whole chat, however long, and no longer moves what you are reading.
@@ -37,7 +50,6 @@ GitHub release notes, and the app shows them when that version is available.
 - **A slow WSL distribution** no longer keeps the app from starting.
 - **Memory** no longer sends a change that failed to reach a computer along with your next, unrelated one. A note whose removal failed comes back in the list.
 - **Two computers with similar names**, such as "WSL: Ubuntu" and "WSL_Ubuntu", no longer share one copy of the store. The copy is downloaded once more after this update.
-- **Open file** and **side-by-side diff** in another worktree open that worktree's file, and saving writes there. Before, they opened and changed your own checkout.
 - **Very large files** (over 4 MB) open their first part read-only instead of downloading all of it and freezing the window.
 - **Replace** leaves a file alone when it changed after the search, and says so.
 - **Unsaved edits** are safe when you mirror a tab, which now asks you to save or close those files first, and in files opened from Code, which now ask before they close.
@@ -48,7 +60,6 @@ GitHub release notes, and the app shows them when that version is available.
 - **Replace all** asks again if you change the search, filters or replacement text.
 - **Home replies** stay with the conversation you started typing in when a terminal tab gets a new agent.
 - **Replace in files** skips binary files and files with no matches, and keeps the UTF-8 byte order mark.
-- **Your settings survive a restart.** The theme, drafts, open tabs, mutes, snoozes and other choices were lost each time the app started, because it opened on a new local port every time. It now keeps its port.
 - **Drafts and settings follow you to another port.** When another program held the app's usual port, it opened with empty drafts, tabs and settings. They now come along, and what you change there is kept for the next start.
 - **Replace in files** uses the search the results came from. Editing the query while a replace ran could write the wrong text.
 - **Approve and Deny** appear on sidebar rows that wait for an approval, and their tooltip says what is asked.
@@ -59,13 +70,13 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Improved
 
-- **Less flicker.** Home, the sidebar, Changes and the other sections redraw only what changed, so focus, hover, scroll and open menus stay. An unreachable computer no longer flips between Offline and Connecting.
 - **The window opens in your theme** instead of Charcoal.
 - **One slow computer** no longer holds up the others in Conductor, Review, Trains, Schedules and Browsers. After a failed read these keep the last answer.
 - **Long chats** take new messages several times faster, and screens rest while the window is hidden.
 - **Quick open** in large repositories and searching thousands of findings keep up with typing.
 - **Ctrl-C** works at once during heavy terminal output.
 - **Memory and disk:** closed diff tabs release their memory, and old cached memory files are cleaned up.
+- **Electron 45 and the editor of VS Code 1.148.** If you built the optional server for Node extensions, build it again with `packages/desktop-editor/scripts/build-reh.sh`.
 
 ## [0.2.0] - 2026-11-28
 
