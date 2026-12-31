@@ -18,7 +18,7 @@ import { createForge } from "./projects/forge.js";
 import { createToday } from "./projects/today.js";
 import { createDetail } from "./projects/detail.js";
 import { createGrid } from "./projects/grid.js";
-import { patchChildren } from "./refresh.js";
+import { createPaint, patchChildren } from "./refresh.js";
 
 const STYLE_ID = "projects-styles";
 
@@ -92,7 +92,8 @@ export function mountProjects(root) {
   }
 
 
-  // The read in flight per computer, so a second caller (⌘K) waits for it instead of returning early.
+  const paint = createPaint(render);
+  // A second caller (⌘K) waits for the same read instead of returning early.
   const inflight = new Map();
   function loadComputer(computer, options = {}) {
     if (inflight.has(computer)) return inflight.get(computer);
@@ -106,7 +107,7 @@ export function mountProjects(root) {
     if (state.data.has(computer) && !force) return;
     state.loading.add(computer);
     state.failures.delete(computer);
-    render();
+    paint.schedule();
     try {
       const caps = await store.capabilities(computer);
       const projects = new Map();
@@ -141,13 +142,13 @@ export function mountProjects(root) {
       }
       state.data.set(computer, { projects, tree, at: Date.now() });
       if (wasDetail) state.detail = { computer, name: wasDetail };
-      render();
+      paint.schedule();
       await Promise.all([...projects.values()].map((project) => hydrate(computer, project)));
     } catch (err) {
       state.failures.set(computer, err?.message ?? String(err));
     } finally {
       state.loading.delete(computer);
-      render();
+      paint.schedule();
     }
   }
 
@@ -241,8 +242,8 @@ export function mountProjects(root) {
 
   const unsubscribe = store.subscribe((merged) => {
     state.merged = merged;
-    render();
     ensureLoaded();
+    paint.schedule();
   });
   ensureLoaded();
   render();
@@ -274,6 +275,6 @@ export function mountProjects(root) {
       loadToday();
       render();
     },
-    destroy() { unsubscribe(); closeSheet(); },
+    destroy() { paint.cancel(); unsubscribe(); closeSheet(); },
   };
 }

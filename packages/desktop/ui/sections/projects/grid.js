@@ -2,7 +2,7 @@
 import { el } from "../../dom.js";
 import { skeleton } from "../../shell/skeleton.js";
 import { age } from "./data.js";
-import { patchChildren } from "../refresh.js";
+import { patchChildren, stableOrder } from "../refresh.js";
 import { countOf } from "../../text.js";
 
 export function createGrid(ctx) {
@@ -24,9 +24,11 @@ export function createGrid(ctx) {
     rows.sort((a, b) => a.name.localeCompare(b.name) || a.computer.localeCompare(b.computer));
     return rows;
   }
+  const order = stableOrder();
+  const key = (project) => `${project.computer}/${project.name}`;
   function renderGrid() {
     if (!state.visible) return;
-    const rows = visibleProjects();
+    const rows = order(visibleProjects(), key);
     const loading = onlineComputers().some((c) => state.loading.has(c.computer));
     const failures = [...state.failures.values()];
     if (!rows.length) {
@@ -39,7 +41,16 @@ export function createGrid(ctx) {
     // Overview frames arrive on every agent change: only the cards that changed are swapped.
     const live = patchChildren(body, [{ key: "grid", node: el("div", "pj-grid") },
       ...failures.map((message) => ({ key: `failure:${message}`, node: el("div", "pj-error", message) }))]);
-    patchChildren(live.get("grid"), rows.map((project) => ({ key: `${project.computer}/${project.name}`, node: projectCard(project) })));
+    const cards = rows.map((project) => ({ key: key(project), node: projectCard(project) }));
+    for (const { computer } of onlineComputers()) {
+      if (state.computer !== "all" && state.computer !== computer) continue;
+      if (state.loading.has(computer) && !state.data.has(computer)) {
+        const node = el("div", "pj-card");
+        node.setAttribute("aria-hidden", "true");
+        cards.push({ key: `pending:${computer}`, node });
+      }
+    }
+    patchChildren(live.get("grid"), cards);
   }
 
   function projectCard(project) {

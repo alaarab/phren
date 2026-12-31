@@ -6,7 +6,7 @@ import { el } from "../dom.js";
 // ask-first; pressing one confirms the action through the Hook.
 import { hookGet, hookPost } from "../api.js";
 import { projectOf, sessions, store } from "../shell/store.js";
-import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
+import { createPaint, createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "trains-css";
 const POLL_MS = 15_000;
@@ -132,7 +132,8 @@ export function mountTrains(container) {
 
   // Reads go to every computer at once and each lands as it answers, one at a time per computer and
   // route. A failed read keeps the last answer; only a Hook without the route (404) has none.
-  const reader = (read) => createReads(async (computer) => { await read(computer); render(); });
+  const paint = createPaint(render);
+  const reader = (read) => createReads(async (computer) => { await read(computer); paint.schedule(); });
 
   const loadReturns = reader(async (computer) => {
     try {
@@ -191,7 +192,8 @@ export function mountTrains(container) {
     render();
     await Promise.all([loadReturns(computers), loadAuthority(computers), loadIntegrator(computers), loadPulls()]);
     if (computers.length) state.settled = true;
-    render();
+    paint.schedule();
+    paint.flush();
   }
 
   // ---- grouping -------------------------------------------------------
@@ -515,6 +517,6 @@ export function mountTrains(container) {
   return {
     show() { state.visible = true; timer.start(); void poll(); },
     hide() { state.visible = false; timer.stop(); },
-    destroy() { timer.stop(); unsubscribe(); },
+    destroy() { paint.cancel(); timer.stop(); unsubscribe(); },
   };
 }

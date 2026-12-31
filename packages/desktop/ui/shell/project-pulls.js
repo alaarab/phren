@@ -160,30 +160,33 @@ export function createPullsFeed({
 
   async function round(force) {
     settled = false;
-    const entries = [];
+    // Start with every known repository, including computers still queued.
+    const hosts = computers();
+    const entries = new Map();
+    function replace(computer, list) {
+      entries.set(computer, list.map(({ name, directory }) => ({ computer, project: name, directory })));
+    }
+    for (const computer of hosts) replace(computer, registered(repositories.peek(computer)));
     let attempted = 0;
     let failed = 0;
     failedComputers.clear();
     const emit = (loading) => {
-      const { pulls, unread, readable } = snapshot(entries);
+      const { pulls, unread, readable } = snapshot([...entries.values()].flat());
       onUpdate({ pulls, loading, unread, unreadComputers: failedComputers.size,
         failed: !loading && !pulls.length && (failedComputers.size > 0 || (readable > 0 && unread === readable)) && attempted > 0 && failed === attempted });
     };
     emit(true);
     const hotTtl = force ? 0 : cadence();
-    await Promise.all(computers().map(async (computer) => {
-      if (!force && !ready(computer)) {
-        // Not read now; keep showing what was read, and the repos it listed.
-        for (const repo of registered(repositories.peek(computer))) entries.push({ computer, project: repo.name, directory: repo.directory });
-        return;
-      }
+    await Promise.all(hosts.map(async (computer) => {
+      if (!force && !ready(computer)) return;
       let list;
       try { list = await repos(computer, force); } catch (error) {
         if (error !== CANCELLED) { attempted++; failed++; failedComputers.add(computer); }
         return;
       }
+      replace(computer, list);
+      emit(true);
       await Promise.all(list.map(async (repo) => {
-        entries.push({ computer, project: repo.name, directory: repo.directory });
         const k = key(computer, repo.name);
         const prev = cache.get(k);
         const hot = active(computer, repo.name) || prev?.hadPulls === true;

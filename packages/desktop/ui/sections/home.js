@@ -1,3 +1,5 @@
+import { schedules } from "../shell/resources.js";
+import { createPaint } from "./refresh.js";
 import { readWork } from "./home/work.js";
 import { createSavedToday } from "./home/saved-today.js";
 import { projectOf, sessions, store } from "../shell/store.js";
@@ -108,14 +110,16 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   const checks = createChecks({ block, openPrs });
   const onlineNames = () => (state.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
   const WEEK_MS = 7 * 86_400_000;
+  const paint = createPaint(paintWork);
   const pulls = createPulls({
+    changed: paint.schedule,
     block, computers: onlineNames, isVisible: () => visible, openProject: openPullProject,
     // A session there moved in the last week; and not a computer that is stressed or low on battery.
     active: (computer, project) => sessions(state.merged).some((row) => row.computer === computer && projectOf(row.child) === project && Date.now() - (Date.parse(row.child.lastChangedAt ?? "") || 0) < WEEK_MS),
     ready: (computer) => computerReady(computer, state.merged),
   });
   const renderUpNext = createUpNext({ block, scheduleLists, state });
-  const savedToday = createSavedToday({ block, state });
+  const savedToday = createSavedToday({ block, state, changed: paint.schedule });
   const renderComputers = createComputers(shared);
   const renderConductor = createConductor({ root, state, receipts, open });
   const unsubscribeAway = finished.subscribe();
@@ -139,15 +143,17 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     finished.renderReturns();
     renderUpNext();
     renderConductor();
+    pulls.render();
+    savedToday.render();
   }
   async function pollReceipts(force = false) {
     const mine = ++generation;
     const current = () => mine === generation;
     const online = (state.merged?.computers ?? []).filter((c) => c.state === "online");
-    const ok = await readWork(online, { receipts, runs, scheduleLists, force, current, changed: paintWork });
+    const ok = await readWork(online, { receipts, runs, scheduleLists, force, current, changed: paint.schedule });
     if (current() && visible) {
       finished.seed(online);
-      paintWork();
+      paint.schedule();
     }
     return ok;
   }
@@ -247,6 +253,10 @@ export function mountHome(root, { openSession, openPulls } = {}) {
       document.addEventListener("keydown", onKeydown);
     },
     hide() {
+      // A focused Run confirmation must recheck its revision on return.
+      if (block("upnext").querySelector(".home-list").contains(document.activeElement)) {
+        for (const computer of scheduleLists.keys()) schedules.invalidate(computer);
+      }
       visible = false;
       left = true;
       stopUpdatedTicks();
@@ -259,6 +269,8 @@ export function mountHome(root, { openSession, openPulls } = {}) {
       document.removeEventListener("keydown", onKeydown);
     },
     destroy() {
+      paint.cancel();
+      schedules.clear();
       visible = false;
       stopUpdatedTicks();
       stopPolling();

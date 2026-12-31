@@ -10,7 +10,7 @@ import { stateChip } from "../shell/returns.js";
 import { sessions, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { readAhead } from "../shell/read-ahead.js";
-import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
+import { createPaint, createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "conductor-css";
 const POLL_MS = 15_000;
@@ -728,6 +728,11 @@ export function mountConductor(root) {
   const names = () => onlineComputers().map((c) => c.computer);
 
   // Each computer's receipts land as it answers; a failed read keeps the last ones.
+  const paint = createPaint(() => {
+    if (state.tab === "dispatches") renderDispatches();
+    renderTabs();
+    updateSub();
+  });
   const readDispatches = createReads(async (computer) => {
     try {
       const body = await dispatches.read(computer);
@@ -737,8 +742,7 @@ export function mountConductor(root) {
       if (err?.status === 404 || !state.receipts.has(computer)) state.receipts.set(computer, []);
     }
     if (!isOnline(computer)) state.receipts.delete(computer);
-    if (state.tab === "dispatches") renderDispatches();
-    renderTabs();
+    paint.schedule();
   });
 
   async function loadDispatches() {
@@ -753,7 +757,7 @@ export function mountConductor(root) {
     let found = null;
     try { found = (await hookGet(computer, "/v1/conductor"))?.conductor ?? null; } catch { /* no conductor module, or no answer */ }
     state.hookConductors.set(computer, found);
-    updateSub();
+    paint.schedule();
   });
 
   async function loadConductorStatus() {
@@ -840,6 +844,7 @@ export function mountConductor(root) {
     const jobs = [loadDispatches(), loadConductorStatus()];
     if (state.tab !== "dispatches") jobs.push(loadActiveTab());
     await Promise.all(jobs);
+    paint.flush();
   }
 
   // ---- grant, set, authority, inbox actions ---------------------------
@@ -974,6 +979,6 @@ export function mountConductor(root) {
     prefetch: ahead.prefetch,
     show() { state.visible = true; onlineKey = names().sort().join("\n"); conductorCard({ load: false }); timer.start(); ahead.show(); },
     hide() { state.visible = false; timer.stop(); },
-    destroy() { timer.stop(); unsubscribe(); },
+    destroy() { paint.cancel(); timer.stop(); unsubscribe(); },
   };
 }
