@@ -10,7 +10,7 @@
 <div class="eyebrow">phren for Android</div>
 <h1>The same phren.<br>On Android.</h1>
 <p class="lead">Your memory and the coding agents on your own computers, on an Android phone. It uses the same store format, the same sync and the same Phren Hook as the iPhone app, so you can use both side by side.</p>
-<p><span class="status">Early testing · version 1.0.18 · Android 8.0 or later</span></p>
+<p><span class="status">Early testing · Android 8.0 or later</span></p>
 <div class="cta"><a class="button" href="get-started.html">Get started</a><a class="button secondary" href="support.html">Support</a></div>
 <p class="note">Screenshots use sample projects and sample computers.</p>
 
@@ -30,7 +30,8 @@
 <ul>
 <li><strong>Projects, Memory and Settings</strong>: the project grid, the review queue, the store's files and skills.</li>
 <li><strong>Agents</strong>: every saved computer's sessions, pins, Busy versus Offline, and the last known list shown greyed while it reconnects. Add a computer by scanning its pairing code.</li>
-<li><strong>Terminal</strong>: the computer's Herdr panes with a key bar for Esc, Tab, Ctrl and arrows, and Herdr workspaces to focus, rename, add and close.</li>
+<li><strong>Terminal</strong>: the computer's Herdr panes or tmux sessions with a key bar for Esc, Tab, Ctrl and arrows, and Herdr workspaces to focus, rename, add and close.</li>
+<li><strong>Web servers</strong>: open a development server that runs on your computer. The connection goes over SSH, only this app can use it, and it closes when you leave.</li>
 <li><strong>Start an agent</strong> on a computer, from a project, and <strong>Pause all agents</strong>.</li>
 <li><strong>Schedules</strong>, <strong>Code</strong> (what changed, files, most used, find by name), <strong>Simulators</strong> on a Mac, <strong>account usage</strong> and conductor grants.</li>
 </ul>
@@ -49,7 +50,7 @@
 <h2>What you need</h2>
 <ul>
 <li><strong>Phren Hook on each computer</strong> that runs your agents. <code>npx --yes @phren/cli@latest pair</code> installs it and shows a pairing code. Scan it from <strong>Agents → Add computer</strong>, or open it with the camera app.</li>
-<li><strong>Herdr</strong> on that computer for chat, status, approvals and starting agents. <a href="get-started.html#herdr">What works without Herdr</a>.</li>
+<li><strong>Herdr</strong> or tmux on that computer for chat, status, approvals and starting agents. <a href="get-started.html#herdr">What works without Herdr</a>.</li>
 <li><strong>SSH</strong> turned on, and <strong>Tailscale</strong> when you are away from home.</li>
 <li><strong>A phren store</strong>, read from a paired computer or synced through a GitHub repository you own.</li>
 </ul>
@@ -57,7 +58,7 @@
 <h2>Not there yet</h2>
 <p>Some iPhone features are still coming to Android, including the newest iPhone releases: Continue in… by Claude account, and the conductor sheet.</p>
 <ul>
-<li>Web server previews. We have not shipped them because a local tunnel on the phone could be reached by other apps, and we want a safe design first.</li>
+<li>The Inbox, Housekeeping, watching and steering an agent's browser, and Mac windows.</li>
 <li>On-device reply summaries.</li>
 <li>Siri, Live Activities and Control Center controls are iPhone features. Android has the share target, tile and widget above instead.</li>
 </ul>

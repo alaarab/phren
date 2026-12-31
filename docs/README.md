@@ -18,6 +18,7 @@ tectonic docs/whitepaper.tex --outdir docs
 - `docs/architecture.md`: Data flow diagrams for hooks, MCP server, FTS5 index, and memory governance.
 - `docs/architecture-team-stores.md`: Team-store and multi-store architecture notes.
 - `docs/llms-install.md`: Installation guide, MCP setup, hooks and memory governance pipeline.
+- [Command reference](cli.md): Every `phren` command, by what you want to do.
 - `docs/environment.md`: Full reference for all environment variables with types and defaults.
 - `docs/governance.md`: Governance model, review flows, and access controls.
 - `docs/ide-setup.md`: IDE and editor integration setup notes.
@@ -30,9 +31,18 @@ tectonic docs/whitepaper.tex --outdir docs
 - `docs/conductor.md`: Conductor launch, verified computers, dispatch, hand-off, standing grants and Siri controls.
 - `docs/fanout.md`: Worker selection, manifests, permission failures, phone visibility and archive retention.
 - `docs/schedules.md`: Scheduled prompts, run history and local reminders.
-- `docs/browser-agent.md`: The browser agent (design): a Hook-supervised Chromium profile, harness-neutral browser tools, threat model and guardrails.
+- `docs/browser-agent.md`: The browser agent: tasks, sign-ins, checks, a Hook-supervised Chromium profile, harness-neutral browser tools, threat model and guardrails.
+- [Modules](modules.md): What each optional module adds, and how one is turned on.
+- [Housekeeping](housekeeping.md): What the Hook watches and cleans on each computer, and what it leaves for you to decide.
+- [Harnesses and accounts](accounts.md): Agents and Claude accounts per computer, and continuing on another account.
+- [Release authority](authority.md): What agents may merge, publish or deploy without asking, per project.
+- [Your own model server](own-model-server.md): A model on your own graphics card, used from every linked computer. [Local models](local-models.md) has a worked setup.
+- [Studio](studio.md): Offer the phone a program that runs on this computer.
+- [Conductor sets](conductor-sets.md): Design of linked computers and the conductor role.
+- [Provider catalogues](agent-providers.md): Where `phren agent` gets its model lists.
+- [Store format](store-format.md): The markdown that every phren program reads and writes.
 - `docs/dreaming.md`: Dreaming, the offline pass that corrects and reorganizes a project's memory from recent transcripts: config, cadences, propose vs apply, proposal acceptance, pages, the injected budget, outputs, undo and the eval.
-- `docs/desktop.md`: Phren desktop (owner-only, unreleased): linking computers, sections, tiles and keys, desk-first approvals, trust model, what needs the next CLI release.
+- `docs/desktop.md`: Phren desktop: installing, linking computers, sections, tiles and keys, desk-first approvals, trust model.
 - `docs/api-reference.md`: MCP tools and Hook routes, including Code notes, model catalogues, file reads and live previews.
 - `docs/footprint.md`: Files phren writes and external files Hook reads, including Claude Code's cached model catalogue.
 - `docs/agent.md`: phren's coding agent (`@phren/agent`, run with `phren agent`): install, providers, MCP servers, permissions, memory, headless runs and the phone app.
