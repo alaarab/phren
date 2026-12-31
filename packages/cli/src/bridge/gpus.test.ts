@@ -170,15 +170,18 @@ describe("graphics cards", () => {
   });
 
   it("reads a Mac's graphics from the driver's statistics", () => {
-    const text = `+-o AGXAcceleratorG13X  <class AGXAcceleratorG13X, id 0x100000abc, registered, matched, active, busy 0 (0 ms), retain 90>
+    // Recorded on two Macs, cut to the lines that are read.
+    const mac = (kind: string, model: string, statistics: string) => `+-o ${kind}  <class ${kind}, registered, matched, active, busy 0>
     {
-      "IOClass" = "AGXAcceleratorG13X"
-      "model" = "Apple M1 Max"
-      "PerformanceStatistics" = {"In use system memory (driver)"=0,"Alloc system memory"=9179889664,"Tiler Utilization %"=11,"Renderer Utilization %"=12,"Device Utilization %"=14,"In use system memory"=742342656}
-      "gpu-core-count" = 32
+      "PerformanceStatistics" = {${statistics}}
+      "model" = "${model}"
+      "IOClass" = "${kind}"
     }
 `;
-    expect(parseIoreg(text)).toEqual([{ id: "0", name: "M1 Max", integrated: true, busyPercent: 14, memoryUsedBytes: 742342656 }]);
+    const m4 = mac("AGXAcceleratorG16G", "Apple M4", '"In use system memory (driver)"=0,"Alloc system memory"=1457160192,"Tiler Utilization %"=45,"recoveryCount"=0,"lastRecoveryTime"=0,"Renderer Utilization %"=45,"TiledSceneBytes"=2523136,"Device Utilization %"=46,"SplitSceneCount"=0,"Allocated PB Size"=57671680,"In use system memory"=798507008');
+    const m1 = mac("AGXAcceleratorG13X", "Apple M1 Max", '"In use system memory (driver)"=0,"Alloc system memory"=1518059520,"Tiler Utilization %"=30,"recoveryCount"=0,"lastRecoveryTime"=0,"Renderer Utilization %"=29,"TiledSceneBytes"=21626880,"Device Utilization %"=30,"SplitSceneCount"=0,"Allocated PB Size"=44302336,"In use system memory"=292634624');
+    expect(parseIoreg(m4)).toEqual([{ id: "0", name: "M4", integrated: true, busyPercent: 46, memoryUsedBytes: 798507008 }]);
+    expect(parseIoreg(m1)).toEqual([{ id: "0", name: "M1 Max", integrated: true, busyPercent: 30, memoryUsedBytes: 292634624 }]);
     expect(parseIoreg("")).toEqual([]);
   });
 
