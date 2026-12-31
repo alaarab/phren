@@ -19,6 +19,7 @@ import { createClosedStack } from "../shell/closed-tabs.js";
 import { openLaunchSheet } from "../shell/launch.js";
 import { layoutTree } from "../shell/herdr-layout.js";
 import { showSection } from "../shell/sections.js";
+import { canEndAgent, endAgent, endPaneShell, mayEndOwnShell, reopened, sayGoesOn } from "../shell/end-session.js";
 
 const PANES = [["changes", "Changes"], ["files", "Files"], ["search", "Search"]];
 
@@ -350,6 +351,18 @@ export function mountAgents(root) {
   });
   // The last closed chats of this window, for Reopen closed chat (⌘⇧O). Not saved across launches.
   const closedChats = createClosedStack();
+  // Tabs closed in one go (Close others) are told about together.
+  let goingOn = [];
+  function noteGoesOn(doc) {
+    const row = store.sessions().find((r) => r.computer === doc.computer && r.child.id === doc.child.id);
+    if (!row || !sameBinding(sessionBinding(doc.child), sessionBinding(row.child))) return;
+    if (!goingOn.length) queueMicrotask(() => { const rows = goingOn; goingOn = []; void sayGoesOn(rows); });
+    goingOn.push(row);
+  }
+  document.addEventListener("phren:agent-ended", ({ detail }) => {
+    const doc = tabs.list().find((d) => d.kind === "chat" && d.computer === detail.computer && d.child?.target?.session === detail.session);
+    if (doc) { doc.ended = true; tabs.close(doc.id); }
+  });
   let bulkClose = false; // Mirror tab closes every tile at once; that is not the owner closing chats
   const tabs = createTiles(tilesRoot, {
     // The tab menu closes through the same paths as the close button: a file with unsaved changes asks first.
@@ -360,11 +373,13 @@ export function mountAgents(root) {
       const extras = [];
       const session = doc.kind === "chat" ? String(doc.child?.target?.session ?? "").trim() : "";
       if (session) extras.push({ id: "copy-session", label: "Copy session id", run: () => void copySessionIdToClipboard(session) });
+      if (doc.kind === "chat" && canEndAgent(doc.child)) extras.push({ id: "end-agent", label: "End agent\u2026", run: () => void endAgent(doc.computer, doc.child) });
       if (closedChats.size() > 0) extras.push({ id: "reopen", label: "Reopen closed chat", run: () => reopenClosedChat() });
       return extras;
     },
     onClose(doc, where) {
-      if (bulkClose || doc.kind !== "chat" || !doc.child) return;
+      if (bulkClose || doc.kind !== "chat" || !doc.child || doc.ended) return;
+      noteGoesOn(doc);
       closedChats.push({ computer: doc.computer, id: doc.child.id, tile: where?.tile, index: where?.index, after: where?.after, mode: doc.persist?.mode });
     },
     emptyText: "Pick a session, or press \u2318K.",
@@ -647,13 +662,21 @@ export function mountAgents(root) {
 
   /** One Herdr pane's own terminal as a tile (a pane that runs no agent). */
   function consoleDoc(computer, server, pane) {
+    const id = `console:${computer}/${server}/${pane}`;
     return {
-      id: `console:${computer}/${server}/${pane}`,
+      id,
       kind: "console",
       title: `Pane ${pane}`,
       subtitle: computer,
       persist: { computer, server, pane },
-      mount: (el) => openTerminal(el, computer, server, { pane }),
+      mount: (el) => ({
+        ...openTerminal(el, computer, server, { pane }),
+        async tryClose() {
+          const agent = store.sessions().find((r) => r.computer === computer && r.child.target.server === server && r.child.target.pane === pane);
+          if (agent) { tabs.close(id); void sayGoesOn([agent]); return; }
+          if (await endPaneShell(computer, server, pane) === "close") tabs.close(id);
+        },
+      }),
     };
   }
 
@@ -708,13 +731,23 @@ export function mountAgents(root) {
   /** A terminal tile: a login shell in a project folder, or a whole Herdr/tmux server. */
   function terminalDoc(computer, { server, folder }) {
     const name = folder ? folder.split("/").filter(Boolean).pop() || folder : server;
+    const id = `terminal:${computer}/${folder ?? server}/${Date.now().toString(36)}`;
     return {
-      id: `terminal:${computer}/${folder ?? server}/${Date.now().toString(36)}`,
+      id,
       kind: "terminal",
       title: folder ? `Shell \u00b7 ${name}` : `Terminal \u00b7 ${server}`,
       subtitle: computer,
       persist: { computer, ...(folder ? { folder } : { server }) },
-      mount: (el) => openTerminal(el, computer, server ?? "default", folder ? { folder } : {}),
+      mount(el) {
+        const handle = openTerminal(el, computer, server ?? "default", folder ? { folder } : {});
+        if (!folder) return handle; // a view of a whole server: closing it ends nothing there
+        let asking = false;
+        return { ...handle, async tryClose() {
+          if (asking) return;
+          asking = true;
+          try { if (await mayEndOwnShell(handle)) tabs.close(id); } finally { asking = false; }
+        } };
+      },
     };
   }
 
@@ -748,6 +781,7 @@ export function mountAgents(root) {
       else if (!sawOpen) toastNotice("No closed chats to reopen"); // a chat that is already open is neither
       return false;
     }
+    reopened(row.computer, row.child);
     tabs.open(chatDoc(row.computer, row.child, entry.mode === "console" ? "console" : "chat"), { tile: entry.tile, at: entry.index, after: entry.after });
     return true;
   }
@@ -755,6 +789,7 @@ export function mountAgents(root) {
   function openSession(computer, child, options) {
     const current = store.find(computer, child.id)?.child;
     if (current && !sameBinding(sessionBinding(child), sessionBinding(current))) return null;
+    reopened(computer, current ?? child);
     const doc = chatDoc(computer, current ?? child);
     tabs.list().find(open => open.id === doc.id)?.rebind?.(doc.child);
     return tabs.open(doc, options);

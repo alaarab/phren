@@ -8,9 +8,10 @@ import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
 import { request as httpRequest } from "node:http";
 import { WebSocket } from "ws";
-import type { Computer, HookRequest, HookWebSocket, MergedOverview, OverviewHub } from "../src/contract.js";
+import type { AttachTerminal, Computer, HookRequest, HookWebSocket, MergedOverview, OverviewHub } from "../src/contract.js";
 import { hookRequest as localHookRequest, hookWebSocket as localHookWebSocket } from "../src/hook-client.js";
 import { createOverviewHub } from "../src/overview.js";
+import type { attachShell } from "../src/pty-bridge.js";
 import { startServer } from "../src/server.js";
 import { startFakeHook, type FakeHook, type FakeHookOptions } from "../src/testing/fake-hook.js";
 
@@ -39,8 +40,8 @@ export interface Harness {
 }
 
 /** A fake Hook plus the real daemon over it, in a short temp directory (a Unix socket path must stay under ~100 bytes). */
-export async function startHarness(name: string, options: Omit<FakeHookOptions, "dir"> & { peer?: Peer } = {}): Promise<Harness> {
-  const { peer, ...hookOptions } = options;
+export async function startHarness(name: string, options: Omit<FakeHookOptions, "dir"> & { peer?: Peer; attachShell?: (...args: Parameters<typeof attachShell>) => ReturnType<AttachTerminal> } = {}): Promise<Harness> {
+  const { peer, attachShell: shell, ...hookOptions } = options;
   const saved = { bridge: process.env.PHREN_BRIDGE_HOME, config: process.env.XDG_CONFIG_HOME };
   const undo: Array<() => unknown> = [];
   // Closes whatever has started, newest first, then restores the environment; one failing step does not skip the rest.
@@ -79,6 +80,7 @@ export async function startHarness(name: string, options: Omit<FakeHookOptions, 
     const server = await startServer({
       port: 0, token: `desktop-${name}-token`, computers, hub, hookRequest, hookWebSocket,
       attachTerminal: () => ({ write() {}, resize() {}, onData() {}, onExit() {}, kill() {} }),
+      ...(shell ? { attachShell: shell } : {}),
     });
     undo.push(() => server.close());
     return { url: server.url, hook, peerHook, close };

@@ -539,6 +539,10 @@ export const startServer: StartServer = async (o) => {
         const msg = JSON.parse(rawToBuffer(data).toString("utf8")) as { type?: string; cols?: number; rows?: number; chars?: number };
         if (msg.type === "resize") {
           term.resize(intParam(String(msg.cols), cols), intParam(String(msg.rows), rows));
+        } else if (msg.type === "busy") {
+          // Binary, so it can never be taken for the terminal's output.
+          const answer = (busy?: boolean) => { if (ws.readyState === WebSocket.OPEN) ws.send(Buffer.from(JSON.stringify({ busy: busy ?? null }))); };
+          void Promise.resolve(term.busy?.()).then(answer, () => answer());
         } else if (msg.type === "ack") {
           undrawn = Math.max(0, undrawn - intParam(String(msg.chars), 0));
           if (paused && undrawn < TERM_LOW_WATER) { paused = false; term.resume?.(); }
