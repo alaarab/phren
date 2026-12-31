@@ -401,7 +401,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     info: () => ({ ...info, capabilities: info.capabilities }),
     renew: server => agentHooks.overview.renew(server),
     // The overview's resources frame carries the housekeeping badge; the phone re-fetches /v1/housekeeping when its revision changes.
-    resources: async () => { const value = await resources.read(); const badge = await overviewBadge(); return badge ? { ...value, housekeeping: badge } : value; },
+    resources: async () => { const value = await resources.watched(); const badge = await overviewBadge(); return badge ? { ...value, housekeeping: badge } : value; },
     sudo: agentHooks.sudo,
     secrets: agentHooks.secrets,
     ownerConfirms: agentHooks.ownerConfirms,

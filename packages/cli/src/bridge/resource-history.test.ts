@@ -23,6 +23,19 @@ describe("the last hour", () => {
     expect(answer.gpus.a.slice(-3)).toEqual([80, null, 30]);
   });
 
+  it("adds the cards to their own minute once they are read, and never to another", () => {
+    let now = 100 * MIN;
+    const history = new ResourceHistory(() => now), card = [{ id: "a", name: "A", busyPercent: 80 }];
+    history.add({ cpu: 0.5 });
+    history.addGpus(now, card);
+    expect(history.answer().gpus.a.at(-1)).toBe(80);
+    const asked = now += MIN;
+    history.add({ cpu: 0.5 });
+    now += 3 * MIN;
+    history.addGpus(asked, card);
+    expect(history.answer().gpus.a.slice(-5)).toEqual([80, null, null, null, null]);
+  });
+
   it("forgets after an hour and never grows", () => {
     let now = 0;
     const history = new ResourceHistory(() => now);

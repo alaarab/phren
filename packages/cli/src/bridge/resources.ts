@@ -210,13 +210,16 @@ function owningPane(row: ProcessRow, byPid: Map<number, ProcessRow>, owners: Map
   return jobsByPgid.get(row.pgid)?.pane;
 }
 
+const clipped = (pane: PaneRef): PaneRef => ({ ...pane, ...(pane.workspace ? { workspace: pane.workspace.slice(0, 40) } : {}), ...(pane.label ? { label: pane.label.slice(0, 40) } : {}) });
+
 /** The cards with the pane that started each program on them. */
 export function gpusWithPanes(gpus: readonly Gpu[], rows: ProcessRow[], owners: Map<number, PaneRef>, jobs: readonly TrackedJob[]): ComputerResources["gpus"] {
   const byPid = new Map(rows.map(row => [row.pid, row]));
   const jobsByPgid = jobPgids(jobs);
   return gpus.map(gpu => gpu.jobs ? { ...gpu, jobs: gpu.jobs.map(job => {
     const row = byPid.get(job.pid), pane = row && owningPane(row, byPid, owners, jobsByPgid);
-    return pane ? { ...job, pane } : job;
+    // Names people give are clipped: a phone refuses the whole reading over 16 KB.
+    return pane ? { ...job, pane: clipped(pane) } : job;
   }) } : gpu);
 }
 
@@ -558,11 +561,11 @@ export class ResourceMonitor {
   private readonly hourCpu: CpuMeter;
   private readonly cpu: CpuMeter;
   private readonly gpus?: GpuMonitor;
-  constructor(deps: Partial<ResourceDeps> & { primaryStore?: string } = {}, private maxAgeMs = RESOURCES_MAX_AGE_MS) {
+  constructor(deps: Partial<ResourceDeps> & { primaryStore?: string; cards?: GpuMonitor } = {}, private maxAgeMs = RESOURCES_MAX_AGE_MS) {
     this.registry = deps.jobs ?? new JobRegistry();
     const now = deps.now ?? Date.now;
     this.hour = new ResourceHistory(now); this.hourCpu = new CpuMeter(now); this.cpu = new CpuMeter(now);
-    this.gpus = process.env.PHREN_HEALTH_PROBES === "off" ? undefined : new GpuMonitor();
+    this.gpus = process.env.PHREN_HEALTH_PROBES === "off" ? undefined : deps.cards ?? new GpuMonitor();
     const health = new MachineHealth(process.env.PHREN_HEALTH_PROBES === "off" ? undefined : new PlatformProbes(), deps.primaryStore);
     this.deps = { platform: process.platform, now: Date.now, home: homeDir, processes: processTable, owners: paneOwners, panes: livePanes,
       health: (value, rows) => health.assess(value, rows, this.deps.now()), budget: pressure => agentBudget(pressure, this.deps.now()),
@@ -572,9 +575,14 @@ export class ResourceMonitor {
   async note(): Promise<void> {
     this.cpu.renew(HISTORY_EVERY_MS / 2);
     const cpu = this.hourCpu.busy();
-    const [memory] = await Promise.all([readMemory(this.deps.platform).catch(() => undefined), this.gpus?.refresh()]);
-    this.hour.add({ cpu, memory: memory?.availablePercent === undefined ? undefined : 1 - memory.availablePercent / 100, gpus: this.deps.gpus?.() });
+    const memory = await readMemory(this.deps.platform).catch(() => undefined);
+    const at = this.deps.now();
+    this.hour.add({ cpu, memory: memory?.availablePercent === undefined ? undefined : 1 - memory.availablePercent / 100 });
+    // The cards follow when they are read: a driver that hangs must not cost the processor its line.
+    void this.gpus?.refresh().then(() => this.hour.addGpus(at, this.deps.gpus?.()));
   }
+  /** A reading for someone who looks at it, not for the Hook's own checks. */
+  watched(): Promise<ComputerResources> { this.gpus?.watch(); return this.read(); }
   history(): ResourceHistoryAnswer { return this.hour.answer(); }
   private retire(entry: { generation: number; reject: (error: Error) => void }): void {
     if (this.pending !== entry) return;

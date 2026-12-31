@@ -17,7 +17,8 @@ import { execProbe } from "./probe-processes.js";
  *
  * A card that is powered down is reported `asleep` from its runtime status
  * alone: asking the driver, as nvidia-smi does, would wake it and cost a
- * laptop its battery.
+ * laptop its battery. Windows does not tell, so a laptop there is asked only
+ * while someone looks at its numbers.
  */
 
 export const GPU_REFRESH_MS = 10_000;
@@ -25,6 +26,8 @@ export const GPU_REFRESH_MS = 10_000;
 export const GPU_STALE_MS = 90_000;
 /** Which program holds which card changes slowly and costs a walk over /proc. */
 export const GPU_JOBS_MS = 30_000;
+/** How long one look at the numbers counts as watching them. */
+export const GPU_WATCHED_MS = 60_000;
 /** Phones refuse a resources frame over 16 KB, so the list is bounded. */
 export const GPU_LIMIT = 8, GPU_JOBS_PER_CARD = 3, GPU_JOBS_LIMIT = 12;
 /** gpu_busy_percent is the state of one moment: this many are averaged. */
@@ -71,6 +74,7 @@ const number = (text: string | undefined): number | undefined => {
   return trimmed && Number.isFinite(Number(trimmed)) ? Number(trimmed) : undefined;
 };
 const clean = (name: string) => name.replace(/\s+/g, " ").trim().slice(0, 60);
+const silent = ({ id, name, integrated }: Gpu): Gpu => ({ id, name, ...(integrated ? { integrated } : {}), state: "silent" });
 const defined = <T extends object>(value: T): T =>
   Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
 
@@ -104,7 +108,9 @@ export function parseSmiJobs(csv: string): Map<string, GpuJob[]> {
     const match = /^\s*([0-9A-Fa-f:.]+)\s*,\s*(\d+)\s*,\s*([^,]+),\s*(.+)$/.exec(line);
     if (!match) continue;
     const slot = pciSlot(match[1]);
-    const name = clean(match[4].split(/[\\/]/).pop() ?? "");
+    // Some drivers give the whole command line: keep the program alone.
+    const program = /^.*?\.exe(?=\s|$)/i.exec(match[4])?.[0] ?? match[4].split(/\s/)[0];
+    const name = clean(program.split(/[\\/]/).pop() ?? "").replace(/^\[.*/, "") || "program";
     jobs.set(slot, [...jobs.get(slot) ?? [], { name, pid: Number(match[2]), memoryBytes: (number(match[3]) ?? 0) * MIB }]);
   }
   return jobs;
@@ -122,10 +128,12 @@ export function parseFdinfo(text: string): { slot: string; client: string; bytes
 /** "blender", or the script an interpreter runs ("train.py"). Never its arguments, which can hold anything. */
 export function jobName(comm: string, cmdline: string): string {
   const argv = cmdline.split("\0");
-  const program = path.basename(argv[0] ?? "") || comm.trim();
+  // A program that rewrites its title puts its arguments in the first part, so anything with a space is not trusted.
+  const program = argv[0] && !/\s/.test(argv[0]) ? path.basename(argv[0]) : comm.trim();
   if (/^(python|node|ruby|perl)[\d.]*$/.test(program)) {
-    const script = argv.slice(1).find(arg => !arg.startsWith("-"));
-    if (script && /\.(py|m?js|cjs|ts|rb|pl)$/.test(script)) return clean(path.basename(script));
+    const at = argv.findIndex((arg, index) => index > 0 && !arg.startsWith("-"));
+    const script = at > 0 && !/^(-c|-e|-p|--eval|--print)$/.test(argv[at - 1]) ? argv[at] : undefined;
+    if (script && /^\S+\.(py|m?js|cjs|ts|rb|pl)$/.test(script)) return clean(path.basename(script));
   }
   return clean(program);
 }
@@ -168,8 +176,9 @@ async function amdCards(deps: GpuDeps): Promise<Gpu[]> {
       samples.push(busy);
     }
     const sensor = (await deps.list(`${dir}/hwmon`))[0];
-    const [used, total, heat] = await Promise.all([read("mem_info_vram_used"), read("mem_info_vram_total"),
-      sensor ? read(`hwmon/${sensor}/temp1_input`) : undefined]);
+    // One at a time: a card that hangs then holds one of Node's four file threads, not three.
+    const used = await read("mem_info_vram_used"), total = await read("mem_info_vram_total");
+    const heat = sensor ? await read(`hwmon/${sensor}/temp1_input`) : undefined;
     return defined<Gpu>({ ...base, ...(integrated ? { integrated: true as const } : {}),
       busyPercent: samples.length ? Math.round(samples.reduce((a, b) => a + b, 0) / samples.length) : undefined,
       memoryUsedBytes: used, memoryTotalBytes: total, temperatureC: heat === undefined ? undefined : Math.round(heat / 1000) });
@@ -200,15 +209,19 @@ export async function fdinfoJobs(deps: Pick<GpuDeps, "list" | "link" | "text" | 
   return jobs;
 }
 
-async function nvidiaCards(deps: GpuDeps, withJobs: boolean): Promise<{ cards: Gpu[]; jobs?: Map<string, GpuJob[]> }> {
+async function nvidiaName(deps: GpuDeps, slot: string): Promise<string> {
+  const model = /^Model:\s*(.+)$/m.exec(await deps.text(`/proc/driver/nvidia/gpus/${slot}/information`) ?? "")?.[1];
+  return clean((model ?? "NVIDIA graphics").replace(/^NVIDIA\s+(?=GeForce|RTX|Quadro|Tesla)/, ""));
+}
+
+async function nvidiaCards(deps: GpuDeps, withJobs: boolean): Promise<Reading> {
   const slots = deps.platform === "linux" ? (await deps.list(NVIDIA)).filter(name => SLOT.test(name)) : [];
   const inWindows = deps.platform === "linux" && !slots.length && deps.exists(WSL_SMI);
   if (deps.platform === "linux" && !slots.length && !inWindows) return { cards: [] };
   const asleep: Gpu[] = [], awake: string[] = [];
   for (const slot of slots) {
     if ((await deps.text(`/sys/bus/pci/devices/${slot}/power/runtime_status`))?.trim() !== "suspended") { awake.push(slot); continue; }
-    const model = /^Model:\s*(.+)$/m.exec(await deps.text(`/proc/driver/nvidia/gpus/${slot}/information`) ?? "")?.[1];
-    asleep.push({ id: slot, name: clean((model ?? "NVIDIA graphics").replace(/^NVIDIA\s+(?=GeForce|RTX|Quadro|Tesla)/, "")), state: "asleep" });
+    asleep.push({ id: slot, name: await nvidiaName(deps, slot), state: "asleep" });
   }
   if (slots.length && !awake.length) return { cards: asleep };
   // Name the awake ones only when another sleeps; the plain question is the one every driver knows.
@@ -216,6 +229,10 @@ async function nvidiaCards(deps: GpuDeps, withJobs: boolean): Promise<{ cards: G
   const smi = inWindows ? WSL_SMI : "nvidia-smi";
   const cards = parseSmiCards(await deps.run(smi, smiArgs("gpu", SMI_CARDS, only)));
   const jobs = withJobs && !inWindows ? await deps.run(smi, smiArgs("compute-apps", SMI_JOBS, only)).then(parseSmiJobs, () => undefined) : undefined;
+  // The process table names a script by its file, where the driver says only "python".
+  if (deps.platform === "linux") for (const job of [...jobs?.values() ?? []].flat()) {
+    job.name = jobName(await deps.text(`/proc/${job.pid}/comm`) ?? "", await deps.text(`/proc/${job.pid}/cmdline`) ?? "") || job.name;
+  }
   return { cards: [...cards, ...asleep], ...(jobs ? { jobs } : {}) };
 }
 
@@ -258,65 +275,98 @@ const defaultDeps: GpuDeps = {
   pciName,
 };
 
+type Kind = "amd" | "nvidia" | "mac";
+interface Reading { cards: Gpu[]; jobs?: Map<string, GpuJob[]> }
+interface Source {
+  last?: { at: number; cards: Gpu[] };
+  jobs: { at: number; byCard: Map<string, GpuJob[]> };
+  pending?: Promise<void>;
+  triedAt: number;
+}
+
 export class GpuMonitor {
-  private last?: { at: number; cards: Gpu[] };
-  private jobs: { at: number; byCard: Map<string, GpuJob[]> } = { at: -Infinity, byCard: new Map() };
-  private pending?: Promise<void>;
-  private triedAt = -Infinity;
+  /** Each kind of card is read by itself: a broken driver never hides another maker's card. */
+  private readonly sources = new Map<Kind, Source>();
+  private watchedAt = -Infinity;
   private readonly deps: GpuDeps;
-  constructor(deps: Partial<GpuDeps> = {}) { this.deps = { ...defaultDeps, ...deps }; }
+  constructor(deps: Partial<GpuDeps> = {}) {
+    this.deps = { ...defaultDeps, ...deps };
+    const kinds: Partial<Record<NodeJS.Platform, Kind[]>> = { darwin: ["mac"], linux: ["amd", "nvidia"], win32: ["nvidia"] };
+    for (const kind of kinds[this.deps.platform] ?? []) this.sources.set(kind, { jobs: { at: -Infinity, byCard: new Map() }, triedAt: -Infinity });
+  }
+
+  /** Someone is looking at this computer's numbers now. */
+  watch(): void { this.watchedAt = this.deps.now(); }
 
   /** What is known now, at once; starts a new reading when one is due.
    * Undefined until the first reading has ended. */
   current(): Gpu[] | undefined {
     void this.refresh();
-    if (!this.last) return undefined;
-    if (this.deps.now() - this.last.at <= GPU_STALE_MS) return this.last.cards;
-    // Old numbers are not passed on as new ones.
-    return this.last.cards.map(({ id, name, integrated }) => ({ id, name, ...(integrated ? { integrated } : {}), state: "silent" as const }));
-  }
-
-  /** One reading at a time: a driver that hangs is not asked again on top. */
-  refresh(): Promise<void> {
-    if (this.pending) return this.pending;
-    const now = this.deps.now();
-    if (now - this.triedAt < GPU_REFRESH_MS) return Promise.resolve();
-    this.triedAt = now;
-    this.pending = this.collect().then(cards => { this.last = { at: this.deps.now(), cards }; }, () => {})
-      .finally(() => { this.pending = undefined; });
-    return this.pending;
-  }
-
-  private async collect(): Promise<Gpu[]> {
-    const { platform } = this.deps;
-    if (platform === "darwin") {
-      return parseIoreg(await this.deps.run("/usr/sbin/ioreg", ["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"])).slice(0, GPU_LIMIT);
-    }
-    if (platform !== "linux" && platform !== "win32") return [];
-    const jobsDue = this.deps.now() - this.jobs.at >= GPU_JOBS_MS;
-    const [amd, nvidia] = await Promise.all([
-      platform === "linux" ? amdCards(this.deps) : [],
-      // No driver at all is an answer: no such card. Any other failure keeps the last reading until it is too old.
-      nvidiaCards(this.deps, jobsDue).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return { cards: [] as Gpu[], jobs: undefined };
-        throw error;
-      }),
-    ]);
-    if (jobsDue) {
-      const own = amd.some(card => !card.state) ? await fdinfoJobs(this.deps) : new Map<string, GpuJob[]>();
-      this.jobs = { at: this.deps.now(), byCard: new Map([...own, ...nvidia.jobs ?? []]) };
-    }
+    const sources = [...this.sources.values()];
+    const cards = sources.flatMap(source => {
+      if (!source.last) return [];
+      // Old numbers are not passed on as new ones.
+      if (this.deps.now() - source.last.at > GPU_STALE_MS) return source.last.cards.map(silent);
+      return source.last.cards.map(card => {
+        const jobs = card.state ? undefined : source.jobs.byCard.get(card.id);
+        return jobs?.length ? { ...card, jobs } : card;
+      });
+    });
+    // No cards is an answer only once every driver has given one.
+    if (!cards.length && sources.some(source => !source.last)) return undefined;
     let room = GPU_JOBS_LIMIT;
     // Real cards first, each kind in slot order.
-    return [...amd, ...nvidia.cards]
+    return cards
       .sort((a, b) => Number(a.integrated ?? false) - Number(b.integrated ?? false) || a.id.localeCompare(b.id))
       .slice(0, GPU_LIMIT)
-      .map(card => {
-        if (card.state) return card;
-        const jobs = [...this.jobs.byCard.get(card.id) ?? []].sort((a, b) => b.memoryBytes - a.memoryBytes)
-          .slice(0, Math.min(GPU_JOBS_PER_CARD, room));
+      .map(({ jobs: all, ...card }) => {
+        const jobs = [...all ?? []].sort((a, b) => b.memoryBytes - a.memoryBytes).slice(0, Math.min(GPU_JOBS_PER_CARD, room));
         room -= jobs.length;
         return jobs.length ? { ...card, jobs } : card;
       });
+  }
+
+  /** One reading of a kind at a time: a driver that hangs is not asked again on top. */
+  async refresh(): Promise<void> {
+    const now = this.deps.now();
+    await Promise.all([...this.sources].map(([kind, source]) => {
+      if (source.pending || now - source.triedAt < GPU_REFRESH_MS) return source.pending;
+      source.triedAt = now;
+      return source.pending = this.collect(kind, source).catch(() => {}).finally(() => { source.pending = undefined; });
+    }));
+  }
+
+  private async collect(kind: Kind, source: Source): Promise<void> {
+    if (kind === "nvidia" && await this.leaveAlone()) { source.last = undefined; return; }
+    const jobsDue = this.deps.now() - source.jobs.at >= GPU_JOBS_MS;
+    const { cards, jobs } = await this.read(kind, jobsDue, source.last !== undefined);
+    source.last = { at: this.deps.now(), cards };
+    if (jobsDue) source.jobs = { at: this.deps.now(), byCard: jobs ?? new Map() };
+  }
+
+  private async read(kind: Kind, jobsDue: boolean, known: boolean): Promise<Reading> {
+    if (kind === "mac") return { cards: parseIoreg(await this.deps.run("/usr/sbin/ioreg", ["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"])) };
+    if (kind === "amd") {
+      const cards = await amdCards(this.deps);
+      return { cards, ...(jobsDue && cards.some(card => !card.state) ? { jobs: await fdinfoJobs(this.deps) } : {}) };
+    }
+    try { return await nvidiaCards(this.deps, jobsDue); }
+    catch (error) {
+      // No driver at all is an answer: no such card. Any other failure keeps the last reading until it is too old.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { cards: [] };
+      if (known) throw error;
+      const slots = this.deps.platform === "linux" ? (await this.deps.list(NVIDIA)).filter(name => SLOT.test(name)) : [];
+      if (!slots.length) throw error;
+      return { cards: await Promise.all(slots.map(async slot => ({ id: slot, name: await nvidiaName(this.deps, slot), state: "silent" as const }))) };
+    }
+  }
+
+  /** Windows does not say whether a card sleeps, and asking could wake it. A
+   * computer that may run on a battery is therefore asked only while someone looks. */
+  private async leaveAlone(): Promise<boolean> {
+    const { platform, now, list, exists } = this.deps;
+    if (now() - this.watchedAt <= GPU_WATCHED_MS) return false;
+    if (platform === "win32") return true;
+    return !(await list(NVIDIA)).some(name => SLOT.test(name)) && exists(WSL_SMI) && (await list("/sys/class/power_supply")).some(name => name.startsWith("BAT"));
   }
 }

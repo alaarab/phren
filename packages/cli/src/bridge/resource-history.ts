@@ -42,14 +42,23 @@ export class CpuMeter {
 
 interface Point { minute: number; cpu?: number; memory?: number; gpus: Record<string, number> }
 
+const busyByCard = (gpus: readonly Gpu[]): Record<string, number> =>
+  Object.fromEntries(gpus.flatMap(gpu => gpu.busyPercent === undefined ? [] : [[gpu.id, Math.round(gpu.busyPercent)]]));
+
 export class ResourceHistory {
   private points: Point[] = [];
   constructor(private readonly now: () => number = Date.now) {}
   private minute(): number { return Math.floor(this.now() / HISTORY_EVERY_MS); }
 
+  /** The cards of the minute that began at `at`, once they are read. Too late is a gap, never the wrong minute. */
+  addGpus(at: number, gpus: readonly Gpu[] | undefined): void {
+    const point = this.points.at(-1);
+    if (point && gpus && point.minute === Math.floor(at / HISTORY_EVERY_MS) && Math.abs(this.now() - at) < HISTORY_EVERY_MS) point.gpus = busyByCard(gpus);
+  }
+
   add(value: { cpu?: number; memory?: number; gpus?: readonly Gpu[] }): void {
     const minute = this.minute();
-    const gpus = Object.fromEntries((value.gpus ?? []).flatMap(gpu => gpu.busyPercent === undefined ? [] : [[gpu.id, Math.round(gpu.busyPercent)]]));
+    const gpus = busyByCard(value.gpus ?? []);
     // A clock set back drops what now lies ahead of it.
     this.points = [...this.points.filter(p => p.minute < minute && p.minute > minute - HISTORY_POINTS),
       { minute, gpus, ...(value.cpu !== undefined ? { cpu: Math.round(value.cpu * 100) } : {}),

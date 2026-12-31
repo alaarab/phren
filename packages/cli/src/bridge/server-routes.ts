@@ -1056,7 +1056,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
             result = await readPeers(fanoutRoutes(url.searchParams.getAll("route"))); break;
           }
           case "/v1/resources": {
-            const [reading, inventory] = await Promise.all([resources.read(), launchCheckOff() ? undefined : harnessInventoryWithin(2_500)]);
+            const [reading, inventory] = await Promise.all([resources.watched(), launchCheckOff() ? undefined : harnessInventoryWithin(2_500)]);
             const usableHarnesses = inventory?.harnesses.filter(h => h.installed && h.usable).map(h => h.source) ?? [];
             result = { computer: info.computer, resources: { ...reading, ...(launchCheckOff() ? {} : { usableHarnesses }) } };
             if (url.searchParams.get("history") === "1") result = { ...result as Json, history: resources.history() };

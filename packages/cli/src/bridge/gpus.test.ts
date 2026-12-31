@@ -115,7 +115,10 @@ describe("graphics cards", () => {
     expect(monitor.current()).toBeUndefined();
     await monitor.refresh();
     expect(monitor.current()).toEqual([]);
-    expect(await read({ ...machine({}).deps, platform: "win32" })).toEqual([]);
+    const windows = new GpuMonitor({ ...machine({}).deps, platform: "win32" });
+    windows.watch();
+    await windows.refresh();
+    expect(windows.current()).toEqual([]);
   });
 
   it("answers at once while the driver hangs, asks it once, and withholds old numbers", async () => {
@@ -136,6 +139,31 @@ describe("graphics cards", () => {
     expect(asked).toBe(2);
     now = GPU_STALE_MS + 1;
     expect(monitor.current()).toEqual([{ id: "0000:01:00.0", name: "RTX A2000", state: "silent" }]);
+  });
+
+  it("still reads an AMD card when the NVIDIA driver is broken or hangs, and says so of the NVIDIA card", async () => {
+    let now = 0, hang = false;
+    const { deps } = machine({ ...workstation, [`${NV}/0000:01:00.0/uevent`]: "", "/proc/driver/nvidia/gpus/0000:01:00.0/information": "Model: \t\t NVIDIA RTX A2000\n" });
+    const monitor = new GpuMonitor({ ...deps, now: () => now, run: () => hang ? new Promise(() => {}) : Promise.reject(new Error("driver/library version mismatch")) });
+    await monitor.refresh();
+    expect(monitor.current()?.map(c => [c.id, c.state])).toEqual([["0000:01:00.0", "silent"], ["0000:03:00.0", undefined], ["0000:07:00.0", undefined], ["0000:7e:00.0", undefined]]);
+    hang = true;
+    for (now = GPU_REFRESH_MS; now <= GPU_STALE_MS * 2; now += GPU_REFRESH_MS) { monitor.current(); await new Promise(r => setTimeout(r, 2)); }
+    expect(monitor.current()?.find(c => c.id === "0000:07:00.0")?.busyPercent).toBeTypeOf("number");
+  });
+
+  it("asks a card that may sleep unseen only while someone looks: Windows does not say whether it sleeps", async () => {
+    const line = "00000000:01:00.0, NVIDIA GeForce RTX 3080, 6, 1202, 10240, 43\n";
+    const laptop = { "/usr/lib/wsl/lib/nvidia-smi": "", "/sys/class/power_supply/BAT1/status": "" };
+    for (const [platform, files, unseen] of [["linux", laptop, false], ["win32", {}, false], ["linux", { "/usr/lib/wsl/lib/nvidia-smi": "" }, true]] as const) {
+      let asked = 0, now = 0;
+      const monitor = new GpuMonitor({ ...machine(files).deps, platform, now: () => now, run: async () => { asked++; return line; } });
+      await monitor.refresh();
+      expect(asked > 0).toBe(unseen);
+      monitor.watch(); now = GPU_REFRESH_MS;
+      await monitor.refresh();
+      expect(monitor.current()?.[0].busyPercent).toBe(6);
+    }
   });
 
   it("keeps the last reading through one failure", async () => {
@@ -198,6 +226,12 @@ describe("graphics cards", () => {
     expect(jobName("python", "python\0-m\0http.server\0")).toBe("python");
     expect(jobName("node", "/usr/bin/node\0/srv/render.mjs\0--key=1\0")).toBe("render.mjs");
     expect(jobName("llama-server\n", "")).toBe("llama-server");
+    // Programs that rewrite their title leave one text with spaces.
+    expect(jobName("app\n", "/opt/app/app --type=gpu-process --token=abc123\0\0\0")).toBe("app");
+    expect(jobName("app\n", "/opt/app/app --user-data-dir=/srv/private/client --lang=en")).toBe("app");
+    expect(jobName("python3\n", "python3\0-c\0open('/srv/private.py\0")).toBe("python3");
+    const jobs = parseSmiJobs("00000000:01:00.0, 7, 900, /usr/bin/python3 /srv/private/run --token=abc\n00000000:01:00.0, 8, 900, C:\\Program Files\\Tool\\tool.exe --key abc\n00000000:01:00.0, 9, 900, [Not Found]\n");
+    expect(jobs.get("0000:01:00.0")?.map(j => j.name)).toEqual(["python3", "tool.exe", "program"]);
     expect(parseFdinfo("pos:\t0\nflags:\t02\n")).toBeUndefined();
   });
 

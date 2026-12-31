@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assess, collectResources, heavyKind, linuxChip, linuxModel, parseMacHardware, heavyProcesses, parseEtime, parseMeminfo, parsePmset, parsePs, parseSwap, parseProcVmstatSwapins, parseVmStatSwapins, type ProcessRow, ResourceMonitor, RESOURCES_RETIRE_MS, withStartTimes } from "./resources.js";
+import { assess, collectResources, gpusWithPanes, heavyKind, linuxChip, linuxModel, parseMacHardware, heavyProcesses, parseEtime, parseMeminfo, parsePmset, parsePs, parseSwap, parseProcVmstatSwapins, parseVmStatSwapins, type ProcessRow, ResourceMonitor, RESOURCES_RETIRE_MS, withStartTimes } from "./resources.js";
+import { GpuMonitor } from "./gpus.js";
 
 const GB = 1024 ** 3;
 const row = (pid: number, ppid: number, cpu: number, rssMB: number, command: string, args = command, pgid = pid): ProcessRow =>
@@ -232,5 +233,22 @@ describe("computer hardware", () => {
     expect(without).not.toHaveProperty("gpus");
     expect(without.cpu).not.toHaveProperty("busy");
     expect(value.level).toBe(without.level);
+  });
+
+  it("notes the last hour while a card's driver hangs", async () => {
+    vi.stubEnv("PHREN_HEALTH_PROBES", "on");
+    try {
+      const monitor = new ResourceMonitor({ cards: new GpuMonitor({ platform: "darwin", run: () => new Promise(() => {}) }) });
+      await monitor.note();
+      expect(monitor.history().memory.at(-1)).toBeTypeOf("number");
+      expect(monitor.history().gpus).toEqual({});
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it("clips the names people give, so cards never fill a phone's 16 KB frame", () => {
+    const long = "x".repeat(5_000), pane = { server: "default", pane: "w1:p1", workspace: long, label: long };
+    const jobs = Array.from({ length: 12 }, (_, i) => ({ name: "n".repeat(60), pid: 100 + i, memoryBytes: GB }));
+    const gpus = gpusWithPanes([{ id: "a", name: "Card", jobs }], jobs.map(job => row(job.pid, 1, 0, 1, "/bin/x")), new Map(jobs.map(job => [job.pid, pane])), []);
+    expect(JSON.stringify(gpus).length).toBeLessThan(4_096);
   });
 });
