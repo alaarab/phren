@@ -5,9 +5,11 @@
 import { isTailnetAddress, parseStudioAddress, readStudioInfo, studioRequestAllowed } from "./studio-address.js";
 
 const NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
+export const STUDIO_OFF = "Tailscale is off on this computer.";
 const STOPPED = "Studio stopped. Try again.";
 const PROBE_TIMEOUT_MS = 8000;
 const LOAD_TIMEOUT_MS = 20000;
+const LEAVE_TIMEOUT_MS = 5000;
 const MAX_RESPONSE_BYTES = 65536;
 
 function whole(value) {
@@ -132,14 +134,16 @@ async function hostIsTailnet(host, resolveHost, controller = new AbortController
   }
 }
 
-/** Whether a request of the Studio session may go out: to the view's origin, or without a page to the
- * address under test, and only while that name leads to a Tailscale address. The name is asked again for
- * each request: Tailscale may go off while the page is open. */
-export async function studioRequestPasses(details, { origin, probe }, resolveHost) {
+/** Whether a request of the Studio session may go out: to the view's origin, or without a page to /api of an
+ * address under test, and only while Tailscale is up here and that name leads to a Tailscale address. Both
+ * are asked again for each request: Tailscale may go off while the page is open. */
+export async function studioRequestPasses(details, { origin, probes }, resolveHost, tailscaleUp) {
   const { url } = details;
-  if (!studioRequestAllowed(url, origin) && (details.webContentsId || !studioRequestAllowed(url, probe))) return false;
+  const tested = !details.webContentsId && probes.some((probe) => url === `${probe}/api`);
+  if (!tested && !studioRequestAllowed(url, origin)) return false;
   const { protocol, hostname } = new URL(url);
-  return protocol === "http:" || protocol === "ws:" ? hostIsTailnet(hostname, resolveHost) : true;
+  if (protocol !== "http:" && protocol !== "ws:") return true;
+  return tailscaleUp() && hostIsTailnet(hostname, resolveHost);
 }
 
 /** Ask one Studio origin's API, with the shared time limit, cookies and cache off, and a bounded body. */
@@ -171,19 +175,33 @@ export async function askStudio(origin, request, { timeoutMs = PROBE_TIMEOUT_MS,
   })();
   try {
     return await runWithLimit(work, controller, timeoutMs);
-  } catch {
-    return { ok: false, message: NO_ANSWER };
+  } catch (error) {
+    // Electron's fetch rejects a redirect under `redirect: "manual"`.
+    return { ok: false, message: /redirect/i.test(error?.message) ? readStudioInfo(302, "") : NO_ANSWER };
   }
 }
 
-export function createStudioView({ createView, request, onState, contentSize, resolveHost }) {
+/**
+ * The one Studio view.
+ *
+ * `confirmLeave()` asks the person, at once and in the way of everything else, whether unsaved work in the
+ * page may go. `focusApp()` gives the keyboard to the app's own page.
+ */
+export function createStudioView({ createView, request, onState, contentSize, resolveHost, tailscaleUp, confirmLeave, focusApp }) {
   let view = null;
   let origin = null;
+  // The address asked for last. The page of an older one stays while the person keeps its work.
+  let wanted = null;
   let generation = 0;
+  let openSeq = 0;
   let loadSeq = 0;
   let ready = false;
+  // A whole page that is hidden because Tailscale is off.
+  let held = false;
   let desiredVisible = false;
   let active = false;
+  let leaving = null;
+  let stayed = null;
   let bounds = normalizeBounds(null);
   let pendingController = null;
   let loadTimer = null;
@@ -209,14 +227,27 @@ export function createStudioView({ createView, request, onState, contentSize, re
     if (target?.off) target.off(name, fn);
     else target?.removeListener?.(name, fn);
   };
+  const noAnswer = () => (tailscaleUp() ? NO_ANSWER : STUDIO_OFF);
+  /** Why `host` may not be asked, or null when it may. */
+  const refusal = async (host, controller) => {
+    if (!tailscaleUp()) return STUDIO_OFF;
+    return (await hostIsTailnet(host, resolveHost, controller)) ? null : NO_ANSWER;
+  };
+  const setShown = (shown) => {
+    // A hidden view would keep the keyboard, and typing would go nowhere.
+    if (!shown && view?.webContents?.isFocused?.()) focusApp?.();
+    view?.setVisible?.(shown);
+  };
   const closeView = (target) => {
     try { target?.remove?.(); } catch { /* the window is gone */ }
     try { target?.webContents?.close?.(); } catch { /* already gone */ }
   };
   const dropView = () => {
     const old = view;
+    if (old) setShown(false);
     view = null;
     ready = false;
+    held = false;
     closeView(old);
   };
   const abortPending = () => {
@@ -261,50 +292,47 @@ export function createStudioView({ createView, request, onState, contentSize, re
     if (ready) return;
     stopLoad();
     ready = true;
+    showReady();
+  };
+  const showReady = () => {
     if (desiredVisible) {
       setBounds(bounds);
-      view.setVisible?.(true);
+      setShown(true);
     }
     emit({ state: "ready" });
+  };
+  /** The person keeps the page: what was going to replace it is off. */
+  const stay = () => {
+    stopLoad();
+    loadSeq += 1;
+    ready = true;
+    showReady();
   };
 
   function beginLoad(token, target, seq, start) {
     stopLoad();
     const wc = target.webContents;
     const stillActive = () => token === generation && view === target && seq === loadSeq;
+    const finished = () => { if (stillActive()) markReady(token, target, seq); };
+    const failed = (error) => {
+      // A page that goes on to another while it loads aborts the first load. The next one ends it, or the time limit.
+      if (stillActive() && error?.code !== "ERR_ABORTED") fail(token, noAnswer());
+    };
     loadTimer = setTimeout(() => {
       loadTimer = null;
-      if (stillActive()) fail(token, NO_ANSWER);
+      failed();
     }, LOAD_TIMEOUT_MS);
-    let loading;
+    addListener(wc, "did-finish-load", finished);
+    loadCleanup = () => removeListener(wc, "did-finish-load", finished);
     try {
-      loading = start();
-    } catch {
-      if (stillActive()) fail(token, NO_ANSWER);
-      return;
-    }
-    const onFinish = () => { if (stillActive()) markReady(token, target, seq); };
-    const onFail = (_event, errorCode, _description, _url, isMainFrame) => {
-      if (!stillActive()) return;
-      if (isMainFrame === false) return;
-      if (errorCode === -3 && wc?.isLoading?.() === true) return;
-      fail(token, NO_ANSWER);
-    };
-    addListener(wc, "did-finish-load", onFinish);
-    addListener(wc, "did-fail-load", onFail);
-    loadCleanup = () => {
-      removeListener(wc, "did-finish-load", onFinish);
-      removeListener(wc, "did-fail-load", onFail);
-    };
-    if (loading?.then) {
-      loading.then(
-        () => { if (stillActive()) markReady(token, target, seq); },
-        () => { if (stillActive()) fail(token, NO_ANSWER); },
-      );
+      Promise.resolve(start()).catch(failed);
+    } catch (error) {
+      failed(error);
     }
   }
 
   async function open(addressText, nextBounds) {
+    openSeq += 1;
     let nextOrigin;
     let host;
     try {
@@ -316,13 +344,23 @@ export function createStudioView({ createView, request, onState, contentSize, re
       emit({ state: "failed", message: error.message });
       return;
     }
+    wanted = nextOrigin;
     setBounds(nextBounds);
     desiredVisible = true;
     if (origin === nextOrigin && (view || pendingController)) {
-      view?.setBounds?.(bounds);
-      if (view && ready) view.setVisible?.(true);
-      emit({ state: ready ? "ready" : "opening" });
+      if (held) await showHeld(host);
+      else if (ready) showReady();
+      else emit({ state: "opening" });
       return;
+    }
+    const opened = openSeq;
+    if (view && ready) {
+      // The page goes for another one, which the section need not hear about.
+      active = false;
+      const left = await leave();
+      if (view) active = true;
+      if (!left) return;
+      if (opened !== openSeq) return;
     }
     resetViewState();
     desiredVisible = true;
@@ -333,42 +371,22 @@ export function createStudioView({ createView, request, onState, contentSize, re
 
     const controller = new AbortController();
     pendingController = controller;
-    const firstAllowed = await hostIsTailnet(host, resolveHost, controller);
+    const refused = await refusal(host, controller);
     if (token !== generation) return;
-    if (!firstAllowed) {
-      pendingController = null;
-      origin = null;
-      active = false;
-      emit({ state: "failed", message: NO_ANSWER });
-      return;
-    }
+    if (refused) { fail(token, refused); return; }
     const answer = await askStudio(nextOrigin, request, { controller });
     if (token !== generation) return;
-    if (!answer.ok) {
-      pendingController = null;
-      origin = null;
-      active = false;
-      emit({ state: "failed", message: answer.message });
-      return;
-    }
-    const stillAllowed = await hostIsTailnet(host, resolveHost, controller);
+    if (!answer.ok) { fail(token, answer.message); return; }
+    const refusedSince = await refusal(host, controller);
     if (token !== generation) return;
-    if (!stillAllowed) {
-      pendingController = null;
-      origin = null;
-      active = false;
-      emit({ state: "failed", message: NO_ANSWER });
-      return;
-    }
+    if (refusedSince) { fail(token, refusedSince); return; }
     pendingController = null;
 
     let nextView;
     try {
       nextView = createView(nextOrigin);
     } catch {
-      origin = null;
-      active = false;
-      emit({ state: "failed", message: NO_ANSWER });
+      fail(token, NO_ANSWER);
       return;
     }
     if (token !== generation) {
@@ -390,6 +408,7 @@ export function createStudioView({ createView, request, onState, contentSize, re
       loadSeq += 1;
       origin = null;
       ready = false;
+      held = false;
       desiredVisible = false;
       abortPending();
       stopLoad();
@@ -399,37 +418,98 @@ export function createStudioView({ createView, request, onState, contentSize, re
       active = false;
       if (wasActive) emit({ state: "closed" });
     };
+    // Also after the page is ready: it may follow a link, or load itself again, while nothing answers.
+    const onFailLoad = (_event, errorCode, _description, _url, isMainFrame) => {
+      if (token === generation && view === nextView && isMainFrame !== false && errorCode !== -3) fail(token, noAnswer());
+    };
+    const onPreventUnload = (event) => {
+      if (confirmLeave?.()) { event.preventDefault(); return; }
+      if (token !== generation || view !== nextView) return;
+      stay();
+      stayed?.();
+    };
+    addListener(wc, "did-fail-load", onFailLoad);
+    addListener(wc, "will-prevent-unload", onPreventUnload);
     addListener(wc, "render-process-gone", onCrash);
     addListener(wc, "destroyed", onDestroyed);
     const seq = ++loadSeq;
     beginLoad(token, nextView, seq, () => wc.loadURL(`${nextOrigin}/`));
   }
 
-  async function reload() {
-    const target = view;
-    if (!target || !origin) return;
-    const token = generation;
-    const host = new URL(origin).hostname;
-    stopLoad();
-    ready = false;
-    target.setVisible?.(false);
-    const seq = ++loadSeq;
-    emit({ state: "opening" });
+  /** Whether the whole page may be used now. If not, it is kept out of sight, with the work in it. */
+  async function mayGoOn(host) {
+    const [token, target, seq] = [generation, view, loadSeq];
     abortPending();
     const controller = new AbortController();
     pendingController = controller;
-    const allowed = await hostIsTailnet(host, resolveHost, controller);
+    const refused = await refusal(host, controller);
     if (pendingController === controller) pendingController = null;
-    if (token !== generation || view !== target || seq !== loadSeq) return;
-    if (!allowed) {
-      fail(token, NO_ANSWER);
-      return;
+    if (token !== generation || view !== target || seq !== loadSeq || controller.signal.aborted) return false;
+    held = !!refused;
+    if (refused) {
+      setShown(false);
+      emit({ state: "failed", message: refused });
     }
+    return !refused;
+  }
+
+  async function showHeld(host) {
+    emit({ state: "opening" });
+    if (await mayGoOn(host)) showReady();
+  }
+
+  async function reload() {
+    const target = view;
+    if (!target || !origin) return;
+    if (wanted && wanted !== origin) { await open(wanted, bounds); return; }
+    const token = generation;
+    const host = new URL(origin).hostname;
+    if (ready) {
+      if (!(await mayGoOn(host))) return;
+    } else {
+      stopLoad();
+      loadSeq += 1;
+      const refused = await refusal(host);
+      if (token !== generation || view !== target) return;
+      if (refused) { fail(token, refused); return; }
+    }
+    ready = false;
+    setShown(false);
+    const seq = ++loadSeq;
+    emit({ state: "opening" });
     beginLoad(token, target, seq, () => target.webContents.reload());
+  }
+
+  /** Close the view for good, unless its page has unsaved work that the person keeps. Whether it is gone. */
+  function leave() {
+    if (!view || !ready) { close(); return Promise.resolve(true); }
+    const target = view;
+    if (leaving) return leaving;
+    let over = false;
+    const going = new Promise((resolve) => {
+      const done = (left) => {
+        clearTimeout(limit);
+        over = true;
+        stayed = null;
+        leaving = null;
+        removeListener(target.webContents, "destroyed", gone);
+        resolve(left);
+      };
+      const gone = () => done(true);
+      // A page that hangs can save nothing any more.
+      const limit = setTimeout(() => { if (view === target) close(); done(true); }, LEAVE_TIMEOUT_MS);
+      stayed = () => done(false);
+      addListener(target.webContents, "destroyed", gone);
+      target.webContents.close({ waitForBeforeUnload: true });
+    });
+    // The page may have answered at once.
+    if (!over) leaving = going;
+    return going;
   }
 
   function close() {
     const wasActive = active;
+    openSeq += 1;
     resetViewState();
     active = false;
     if (wasActive) emit({ state: "closed" });
@@ -440,16 +520,19 @@ export function createStudioView({ createView, request, onState, contentSize, re
     setBounds(next) { setBounds(next); },
     hide() {
       desiredVisible = false;
-      view?.setVisible?.(false);
+      setShown(false);
     },
     show() {
       desiredVisible = true;
-      if (view && ready) {
+      if (view && ready && !held) {
         setBounds(bounds);
-        view.setVisible?.(true);
+        setShown(true);
       }
     },
     reload,
+    leave,
     close,
+    /** The origin of the view, or of the one being opened. */
+    origin: () => origin,
   };
 }

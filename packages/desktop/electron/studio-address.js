@@ -47,6 +47,17 @@ export function isTailnetAddress(address) {
   return !!parts && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
 }
 
+const TAILSCALE_INTERFACE = /^(?:tailscale|utun)/i;
+const ONE_ADDRESS = new Set(["255.255.255.255", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"]);
+
+/** Whether Tailscale is up on this computer, from `os.networkInterfaces()`: its own interface has this
+ * computer's one Tailscale address. The address range alone proves nothing, since any network may hand
+ * it out. An interface that Tailscale was given another name for counts as off. */
+export function tailscaleIsUp(interfaces) {
+  return Object.entries(interfaces ?? {}).some(([name, addresses]) => TAILSCALE_INTERFACE.test(name) &&
+    (addresses ?? []).some(({ address, netmask }) => ONE_ADDRESS.has(netmask) && isTailnetAddress(address)));
+}
+
 /** The proxy rules of the Studio session: everything goes to a proxy that is not there, except these
  * origins. webRequest does not see WebRTC; the proxy holds it as well. */
 export function studioProxy(origins) {

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { askStudio, createStudioView, scaleBounds, studioRequestPasses } from "../electron/studio-view.js";
 
 const ORIGIN = "http://my-mac.tailnet.ts.net:8470";
+const OFF = "Tailscale is off on this computer.";
 const NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
 const info = (extra: Record<string, unknown> = {}) => JSON.stringify({ name: "Phren Studio", interface: 1, ...extra });
 
@@ -12,8 +13,10 @@ function response(status: number, body: string) {
 }
 
 function makeView(origin: string, order: string[]) {
-  const wc = Object.assign(new EventEmitter(), {
-    close: vi.fn(() => order.push(`close:${origin}`)),
+  const wc: any = Object.assign(new EventEmitter(), {
+    // A page without unsaved work goes at once.
+    close: vi.fn((_options?: unknown) => { order.push(`close:${origin}`); wc.emit("destroyed"); }),
+    isFocused: vi.fn(() => false),
     loadURL: vi.fn((url: string) => { order.push(`load:${url}`); }),
     reload: vi.fn(() => { order.push(`reload:${origin}`); }),
   });
@@ -27,7 +30,7 @@ function makeView(origin: string, order: string[]) {
 
 const resolver = (addresses: string[] = ["100.64.0.1"]) => vi.fn(async () => addresses);
 const makeStudio = (options: Record<string, any> = {}) =>
-  createStudioView({ resolveHost: resolver(), ...options });
+  createStudioView({ resolveHost: resolver(), tailscaleUp: () => true, ...options });
 
 const settle = async () => {
   for (let i = 0; i < 8; i += 1) await Promise.resolve();
@@ -234,7 +237,7 @@ describe("studio view", () => {
     first.webContents.emit("did-finish-load");
     order.length = 0;
     await studio.open("box.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
-    expect(order.slice(0, 2)).toEqual(["remove:http://my-mac.tailnet.ts.net:8470", "close:http://my-mac.tailnet.ts.net:8470"]);
+    expect(order.slice(0, 2)).toEqual(["close:http://my-mac.tailnet.ts.net:8470", "remove:http://my-mac.tailnet.ts.net:8470"]);
     expect(order).toContain("request:http://box.tailnet.ts.net:8470/api");
     expect(order.indexOf("close:http://my-mac.tailnet.ts.net:8470")).toBeLessThan(order.indexOf("create:http://box.tailnet.ts.net:8470"));
   });
@@ -270,8 +273,8 @@ describe("studio view", () => {
     studio.show();
     expect(first.setVisible).toHaveBeenLastCalledWith(true);
     studio.reload();
-    expect(states.at(-1)).toEqual({ state: "opening" });
     await settle();
+    expect(states.at(-1)).toEqual({ state: "opening" });
     expect(first.webContents.reload).toHaveBeenCalledOnce();
     first.webContents.emit("did-finish-load");
     expect(states.at(-1)).toEqual({ state: "ready" });
@@ -377,7 +380,8 @@ describe("studio view", () => {
     expect(closeStates).toEqual([{ state: "opening" }, { state: "closed" }]);
   });
 
-  it("fails an aborted main load (-3) unless a newer load replaced it", async () => {
+  it("goes on after an aborted main load (-3), and fails when nothing follows for 20 seconds", async () => {
+    vi.useFakeTimers();
     const order: string[] = [];
     const view = makeView(ORIGIN, order);
     const states: Array<{ state: string; message?: string }> = [];
@@ -388,6 +392,8 @@ describe("studio view", () => {
     });
     await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
     view.webContents.emit("did-fail-load", {}, -3, "ABORTED", `${ORIGIN}/`, true);
+    expect(states.at(-1)).toEqual({ state: "opening" });
+    await vi.advanceTimersByTimeAsync(20_000);
     expect(states.at(-1)).toEqual({ state: "failed", message: NO_ANSWER });
 
     const replaceOrder: string[] = [];
@@ -451,7 +457,7 @@ describe("studio view", () => {
     const resolveHost = vi.fn(async (host: string) => { order.push(`resolve:${host}`); return ["100.64.0.1"]; });
     const request = vi.fn(async (url: string) => { order.push(`request:${url}`); return response(200, info()); });
     const createView = vi.fn((origin: string) => { order.push(`create:${origin}`); return view; });
-    const studio = createStudioView({ resolveHost, request, createView, onState: () => {} });
+    const studio = makeStudio({ resolveHost, request, createView, onState: () => {} });
     await studio.open("100.64.0.1", { x: 0, y: 0, width: 100, height: 100 });
     expect(order).toEqual([
       "resolve:100.64.0.1",
@@ -515,7 +521,7 @@ describe("studio view", () => {
     const resolveHost = vi.fn();
     resolveHost.mockResolvedValueOnce(["100.64.0.1"]).mockResolvedValueOnce(["100.64.0.1"]).mockResolvedValueOnce(["100.128.0.1"]);
     const states: Array<{ state: string; message?: string }> = [];
-    const studio = createStudioView({ resolveHost, createView: () => view, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => states.push(state) });
+    const studio = makeStudio({ resolveHost, createView: () => view, request: vi.fn(async () => response(200, info())), onState: (state: { state: string; message?: string }) => states.push(state) });
     await studio.open("my-mac.tailnet.ts.net", { x: 0, y: 0, width: 100, height: 100 });
     view.webContents.emit("did-finish-load");
     studio.reload();
@@ -550,7 +556,7 @@ describe("askStudio", () => {
       cache: "no-store",
     });
 
-    expect(await askStudio(ORIGIN, vi.fn(async () => ({ status: 302, body: { cancel: async () => {} } })))).toEqual({
+    expect(await askStudio(ORIGIN, vi.fn(async () => { throw new Error("Redirect was cancelled"); }))).toEqual({
       ok: false,
       message: "Something else answers at this address, not Phren Studio.",
     });
@@ -608,11 +614,175 @@ describe("asking again for the address that is open", () => {
   });
 });
 
+describe("work in the Studio page", () => {
+  const box = { x: 0, y: 0, width: 100, height: 100 };
+  const flush = async () => { for (let i = 0; i < 30; i += 1) await Promise.resolve(); };
+  /** An open Studio whose page has unsaved work: it goes only when the person says so. */
+  async function working(options: Record<string, any> = {}) {
+    const states: Array<{ state: string; message?: string }> = [];
+    const order: string[] = [];
+    const view = makeView(ORIGIN, order);
+    const wc = view.webContents;
+    const unload = () => {
+      const event = { preventDefault: vi.fn() };
+      wc.emit("will-prevent-unload", event);
+      return event.preventDefault.mock.calls.length > 0;
+    };
+    wc.close.mockImplementation((how?: { waitForBeforeUnload?: boolean }) => {
+      if (!how?.waitForBeforeUnload || unload()) wc.emit("destroyed");
+    });
+    const confirmLeave = vi.fn(() => false);
+    const next = makeView("next", order);
+    const views = [view, next];
+    const studio = makeStudio({
+      createView: vi.fn(() => views.shift()), request: vi.fn(async () => response(200, info())),
+      onState: (state: { state: string }) => states.push(state), confirmLeave, ...options,
+    });
+    await studio.open(ORIGIN, box);
+    wc.emit("did-finish-load");
+    expect(states.at(-1)).toEqual({ state: "ready" });
+    return { studio, view, wc, states, confirmLeave, unload, next };
+  }
+
+  it("asks before a reload, and stays on the page when told to", async () => {
+    vi.useFakeTimers();
+    const { studio, view, wc, states, confirmLeave, unload } = await working();
+    let went = null as boolean | null;
+    wc.reload.mockImplementation(() => { went = unload(); });
+    await studio.reload();
+    expect(confirmLeave).toHaveBeenCalledTimes(1);
+    expect(went).toBe(false);
+    expect(states.at(-1)).toEqual({ state: "ready" });
+    expect(view.setVisible).toHaveBeenLastCalledWith(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(states.at(-1)).toEqual({ state: "ready" });
+    expect(wc.close).not.toHaveBeenCalled();
+
+    confirmLeave.mockReturnValue(true);
+    await studio.reload();
+    expect(went).toBe(true);
+    expect(states.at(-1)).toEqual({ state: "opening" });
+    wc.emit("did-finish-load");
+    expect(states.at(-1)).toEqual({ state: "ready" });
+  });
+
+  it("keeps the page when Tailscale is off at a reload, and shows it again once Tailscale is back", async () => {
+    let up = true;
+    const { studio, view, wc, states } = await working({ tailscaleUp: () => up });
+    up = false;
+    await studio.reload();
+    expect(states.at(-1)).toEqual({ state: "failed", message: OFF });
+    expect(view.setVisible).toHaveBeenLastCalledWith(false);
+    await studio.open(ORIGIN, box);
+    expect(states.at(-1)).toEqual({ state: "failed", message: OFF });
+    up = true;
+    await studio.open(ORIGIN, box);
+    expect(states.at(-1)).toEqual({ state: "ready" });
+    expect(view.setVisible).toHaveBeenLastCalledWith(true);
+    expect([wc.reload, wc.close].map((fn) => fn.mock.calls.length)).toEqual([0, 0]);
+    expect(wc.loadURL).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks before it goes to another address, keeps the old page and its origin when told to stay", async () => {
+    const { studio, view, states, confirmLeave, next } = await working();
+    await studio.open("other-mac.tailnet.ts.net", box);
+    expect(confirmLeave).toHaveBeenCalledTimes(1);
+    expect(studio.origin()).toBe(ORIGIN);
+    expect(states.at(-1)).toEqual({ state: "ready" });
+    expect(view.setVisible).toHaveBeenLastCalledWith(true);
+
+    // Reload then goes to the address of the settings.
+    confirmLeave.mockReturnValue(true);
+    await studio.reload();
+    await flush();
+    expect(studio.origin()).toBe("http://other-mac.tailnet.ts.net:8470");
+    expect(next.webContents.loadURL).toHaveBeenCalledWith("http://other-mac.tailnet.ts.net:8470/");
+    expect(states.map((state) => state.state)).not.toContain("closed");
+  });
+
+  it("asks before it is left for good, and does not wait for a page that hangs", async () => {
+    vi.useFakeTimers();
+    const { studio, wc, states, confirmLeave } = await working();
+    expect(await studio.leave()).toBe(false);
+    expect(studio.origin()).toBe(ORIGIN);
+    confirmLeave.mockReturnValue(true);
+    expect(await studio.leave()).toBe(true);
+    expect(states.at(-1)).toEqual({ state: "closed" });
+    expect(await studio.leave()).toBe(true);
+
+    const hung = await working();
+    hung.wc.close.mockImplementation(() => {});
+    const leaving = hung.studio.leave();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await leaving).toBe(true);
+    expect(wc.close).toHaveBeenCalled();
+    expect(hung.studio.origin()).toBe(null);
+  });
+});
+
+describe("a Studio page that moves by itself", () => {
+  const box = { x: 0, y: 0, width: 100, height: 100 };
+  async function opened(load?: () => unknown) {
+    const states: Array<{ state: string; message?: string }> = [];
+    const view = makeView(ORIGIN, []);
+    if (load) view.webContents.loadURL.mockImplementation(load as any);
+    const focusApp = vi.fn();
+    const studio = makeStudio({
+      createView: () => view, request: vi.fn(async () => response(200, info())), focusApp,
+      onState: (state: { state: string }) => states.push(state),
+    });
+    await studio.open(ORIGIN, box);
+    await settle();
+    return { studio, view, wc: view.webContents, states, focusApp };
+  }
+
+  it("may redirect while it loads", async () => {
+    const aborted = Object.assign(new Error("ERR_ABORTED (-3) loading"), { code: "ERR_ABORTED", errno: -3 });
+    const { wc, states } = await opened(() => Promise.reject(aborted));
+    expect(states.at(-1)).toEqual({ state: "opening" });
+    wc.emit("did-finish-load");
+    expect(states.at(-1)).toEqual({ state: "ready" });
+  });
+
+  it("offers Try again when a later page does not come, and minds neither frames nor stopped loads", async () => {
+    const { wc, states } = await opened();
+    wc.emit("did-finish-load");
+    wc.emit("did-fail-load", {}, -102, "REFUSED", `${ORIGIN}/frame`, false);
+    wc.emit("did-fail-load", {}, -3, "ABORTED", `${ORIGIN}/file`, true);
+    expect(states.at(-1)).toEqual({ state: "ready" });
+    wc.emit("did-fail-load", {}, -102, "REFUSED", `${ORIGIN}/next`, true);
+    expect(states.at(-1)).toEqual({ state: "failed", message: NO_ANSWER });
+  });
+
+  it("gives the keyboard back to the app when it hides with it", async () => {
+    const { studio, wc, focusApp } = await opened();
+    wc.emit("did-finish-load");
+    studio.hide();
+    expect(focusApp).not.toHaveBeenCalled();
+    studio.show();
+    wc.isFocused.mockReturnValue(true);
+    studio.hide();
+    expect(focusApp).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Studio with Tailscale off", () => {
+  it("says so and asks nobody", async () => {
+    const states: unknown[] = [];
+    const [request, resolveHost] = [vi.fn(), resolver()];
+    const studio = makeStudio({ tailscaleUp: () => false, createView: vi.fn(), request, resolveHost, onState: (state: unknown) => states.push(state) });
+    await studio.open("100.64.0.1", { x: 0, y: 0, width: 100, height: 100 });
+    expect(states).toEqual([{ state: "opening" }, { state: "failed", message: OFF }]);
+    expect(request).not.toHaveBeenCalled();
+    expect(resolveHost).not.toHaveBeenCalled();
+  });
+});
+
 describe("every request of the Studio session", () => {
   const OTHER = "http://other-mac.tailnet.ts.net:8470";
-  const passes = (details: Record<string, unknown>, addresses = ["100.64.0.1"], origins: Record<string, unknown> = { origin: ORIGIN, probe: OTHER }) => {
+  const passes = (details: Record<string, unknown>, addresses = ["100.64.0.1"], origins: Record<string, unknown> = { origin: ORIGIN, probes: [OTHER] }, up = true) => {
     const resolveHost = resolver(addresses);
-    return studioRequestPasses(details, origins, resolveHost).then((passed: boolean) => ({ passed, asked: resolveHost.mock.calls.length }));
+    return studioRequestPasses(details, origins, resolveHost, () => up).then((passed: boolean) => ({ passed, asked: resolveHost.mock.calls.length }));
   };
 
   it("goes out only while the name leads to a Tailscale address", async () => {
@@ -620,17 +790,20 @@ describe("every request of the Studio session", () => {
     expect(await passes({ url: "ws://my-mac.tailnet.ts.net:8470/live", webContentsId: 3 })).toEqual({ passed: true, asked: 1 });
     expect((await passes({ url: `${ORIGIN}/api/upload`, webContentsId: 3 }, ["192.168.1.20"])).passed).toBe(false);
     expect((await passes({ url: `${ORIGIN}/api/upload`, webContentsId: 3 }, [])).passed).toBe(false);
+    expect(await passes({ url: `${ORIGIN}/api/upload`, webContentsId: 3 }, ["100.64.0.1"], undefined, false)).toEqual({ passed: false, asked: 0 });
   });
 
   it("lets a connection test reach its own address, and the page never that one", async () => {
     expect((await passes({ url: `${OTHER}/api` })).passed).toBe(true);
     expect((await passes({ url: `${OTHER}/api` }, ["10.0.0.5"])).passed).toBe(false);
     expect(await passes({ url: `${OTHER}/api`, webContentsId: 3 })).toEqual({ passed: false, asked: 0 });
+    // Nor a worker of the page, which has no page number either: the test asks for nothing but /api.
+    expect(await passes({ url: `${OTHER}/api/upload` })).toEqual({ passed: false, asked: 0 });
   });
 
   it("asks no name server for what is refused anyway or never leaves the page", async () => {
     expect(await passes({ url: "http://other.example/", webContentsId: 3 })).toEqual({ passed: false, asked: 0 });
     expect(await passes({ url: "data:text/plain,a", webContentsId: 3 })).toEqual({ passed: true, asked: 0 });
-    expect(await passes({ url: `${ORIGIN}/`, webContentsId: 3 }, ["100.64.0.1"], { origin: null, probe: null })).toEqual({ passed: false, asked: 0 });
+    expect(await passes({ url: `${ORIGIN}/`, webContentsId: 3 }, ["100.64.0.1"], { origin: null, probes: [] })).toEqual({ passed: false, asked: 0 });
   });
 });

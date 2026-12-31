@@ -6,14 +6,14 @@ import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, 
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import os, { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runUpdateAction, startUpdates } from "./updates.js";
 import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
-import { studioProxy, studioRequestAllowed, parseStudioAddress } from "./studio-address.js";
-import { askStudio, createStudioView, scaleBounds, studioRequestPasses } from "./studio-view.js";
+import { parseStudioAddress, studioProxy, studioRequestAllowed, tailscaleIsUp } from "./studio-address.js";
+import { askStudio, createStudioView, scaleBounds, STUDIO_OFF, studioRequestPasses } from "./studio-view.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -38,8 +38,8 @@ let summonKey = null;
 let tray = null;
 let studio = null;
 let studioSession = null;
-let studioAllowedOrigin = null;
-let studioProbeOrigin = null;
+/** The addresses that Settings is testing right now. */
+const studioProbes = [];
 const STUDIO_PARTITION = "phren-studio";
 // Shown notifications, kept until used so their handlers are not collected.
 const liveNotes = new Set();
@@ -110,7 +110,7 @@ function showOnReady(win, { themed = false, maximized = false } = {}) {
       win.hide();
     } else if (themed && !quitting) {
       event.preventDefault();
-      requestQuit();
+      void askToQuit();
     }
   });
   win.on("closed", () => {
@@ -190,9 +190,10 @@ function createWindow(url) {
     }
   });
   win.webContents.on("did-start-navigation", (details) => {
-    if (details.isMainFrame && !details.isSameDocument) closeStudioView();
+    // The new page opens Studio again and finds its view, with the work in it.
+    if (details.isMainFrame && !details.isSameDocument) studio?.hide();
   });
-  win.webContents.on("render-process-gone", () => closeStudioView());
+  win.webContents.on("render-process-gone", () => studio?.hide());
   win.webContents.on("destroyed", () => closeStudioView());
   win.webContents.setWindowOpenHandler((details) => {
     const referrer = details.referrer && details.referrer.url;
@@ -210,6 +211,13 @@ function createErrorWindow(reason, detail) {
   const win = new BrowserWindow(baseWindowOptions());
   win.loadURL(errorPage(reason, detail));
   return showOnReady(win);
+}
+
+/** Quit or restart, once Studio has let go of its page. Unsaved work in it that the person keeps stops both. */
+async function askToQuit(install) {
+  if (quitting || quitRequest) return;
+  if (studio && !(await studio.leave())) return;
+  requestQuit(install);
 }
 
 // Close, Quit and Restart all need the same decision while the Hook can still
@@ -413,15 +421,15 @@ function getStudioSession() {
   created.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   created.setPermissionCheckHandler(() => false);
   created.webRequest.onBeforeRequest((details, callback) => {
-    const origins = { origin: studioAllowedOrigin, probe: studioProbeOrigin };
-    studioRequestPasses(details, origins, (host) => created.resolveHost(host))
+    const origins = { origin: studio?.origin(), probes: studioProbes };
+    studioRequestPasses(details, origins, (host) => created.resolveHost(host), tailscaleUp)
       .then((passes) => callback({ cancel: !passes }), () => callback({ cancel: true }));
   });
   created.on("will-download", (event, item) => {
     let allowed = false;
-    if (studioAllowedOrigin) {
+    const expected = studio?.origin();
+    if (expected) {
       try {
-        const expected = new URL(studioAllowedOrigin).origin;
         const initiator = typeof item.getInitiatorOrigin === "function" ? item.getInitiatorOrigin() : "";
         allowed = initiator ? new URL(initiator).origin === expected : new URL(item.getURL()).origin === expected;
       } catch { allowed = false; }
@@ -446,7 +454,6 @@ function studioDocumentAllowed(url, origin, isMainFrame = true) {
 }
 
 function createStudioWebContentsView(origin) {
-  studioAllowedOrigin = origin;
   getStudioSession();
   const view = new WebContentsView({
     webPreferences: {
@@ -486,7 +493,20 @@ function emitStudioState(state) {
   }
 }
 
-const closeOffStudio = () => getStudioSession().setProxy(studioProxy([studioAllowedOrigin, studioProbeOrigin]));
+/** Read through `os`, so that a test can say what this computer's network looks like. */
+const tailscaleUp = () => tailscaleIsUp(os.networkInterfaces());
+
+const closeOffStudio = () => getStudioSession().setProxy(studioProxy([studio?.origin(), ...studioProbes]));
+
+/** Whether unsaved work in Studio may go. Electron wants the answer before the page unloads, so this waits. */
+function confirmStudioLeave() {
+  const options = {
+    type: "warning", buttons: ["Stay", "Leave"], defaultId: 0, cancelId: 0, noLink: true,
+    message: "Studio has unsaved work.", detail: "If you leave the page, that work is lost.",
+  };
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  return (win ? dialog.showMessageBoxSync(win, options) : dialog.showMessageBoxSync(options)) === 1;
+}
 
 /** The question to /api comes before every page, so the session is closed off by then. */
 const studioFetch = async (url, options) => {
@@ -501,6 +521,9 @@ function getStudio() {
       request: studioFetch,
       resolveHost: (host) => getStudioSession().resolveHost(host),
       onState: (state) => emitStudioState(state),
+      tailscaleUp,
+      confirmLeave: confirmStudioLeave,
+      focusApp: () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.focus(); },
       contentSize: () => {
         if (!mainWindow || mainWindow.isDestroyed()) return null;
         const [width, height] = mainWindow.getContentSize();
@@ -516,7 +539,6 @@ function closeStudioView() {
     studio.close();
     studio = null;
   }
-  studioAllowedOrigin = null;
 }
 
 function studioZoomFactor() {
@@ -531,11 +553,13 @@ async function testStudioAddress(address) {
   } catch (error) {
     return { ok: false, message: error.message };
   }
-  studioProbeOrigin = origin;
+  if (!tailscaleUp()) return { ok: false, message: STUDIO_OFF };
+  studioProbes.push(origin);
   try {
     return await askStudio(origin, studioFetch);
   } finally {
-    if (studioProbeOrigin === origin) studioProbeOrigin = null;
+    // Only this test's own entry: another one of the same address may still run.
+    studioProbes.splice(studioProbes.indexOf(origin), 1);
     void closeOffStudio();
   }
 }
@@ -613,11 +637,6 @@ function registerIpc() {
     ["x", "y", "width", "height"].every((key) => typeof bounds[key] === "number" && Number.isFinite(bounds[key]));
   ipcMain.on("phren:studio-open", (event, address, bounds) => {
     if (!pageOrigin(event) || typeof address !== "string" || !isStudioBounds(bounds)) return;
-    try {
-      studioAllowedOrigin = parseStudioAddress(address).origin;
-    } catch {
-      studioAllowedOrigin = null;
-    }
     void getStudio().open(address, scaleBounds(bounds, studioZoomFactor()));
   });
   ipcMain.on("phren:studio-bounds", (event, bounds) => {
@@ -638,7 +657,7 @@ function registerIpc() {
   });
   ipcMain.on("phren:studio-close", (event) => {
     if (!pageOrigin(event)) return;
-    closeStudioView();
+    void studio?.leave();
   });
   ipcMain.handle("phren:studio-test", (event, address) => {
     if (!pageOrigin(event) || typeof address !== "string") return null;
@@ -777,7 +796,7 @@ async function start(starting) {
     createWindow(url);
     startUpdates({
       app, dialog, shell,
-      requestRestart: requestQuit,
+      requestRestart: (install) => void askToQuit(install),
       parentWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
       // The titlebar's update chip; false (no window) falls back to a dialog.
       showInUi: (state) => {
@@ -820,7 +839,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("before-quit", (event) => {
     if (!quitting && editorWindow && !editorWindow.isDestroyed()) {
       event.preventDefault();
-      requestQuit();
+      void askToQuit();
       return;
     }
     quitting = true;

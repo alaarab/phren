@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 // @ts-expect-error -- plain JavaScript of the Electron shell
-import { isTailnetAddress, parseStudioAddress, readStudioInfo, studioProxy, studioRequestAllowed } from "../electron/studio-address.js";
+import { isTailnetAddress, parseStudioAddress, readStudioInfo, studioProxy, studioRequestAllowed, tailscaleIsUp } from "../electron/studio-address.js";
 
 const REFUSED = "Studio needs the computer's Tailscale address, like my-mac.tailnet.ts.net or 100.64.0.1.";
 const BAD_PORT = "The port has to be between 1 and 65535.";
@@ -211,5 +211,24 @@ describe("studioRequestAllowed", () => {
     expect(studioRequestAllowed("http://my-mac.tailnet.ts.net:8470/", null)).toBe(false);
     expect(studioRequestAllowed("data:text/plain,hi", "https://my-mac.tailnet.ts.net:8470")).toBe(false);
     expect(studioRequestAllowed("data:text/plain,hi", "not a url")).toBe(false);
+  });
+});
+
+describe("tailscaleIsUp", () => {
+  const V4 = { address: "100.101.102.103", netmask: "255.255.255.255", family: "IPv4", internal: false };
+  const V6 = { address: "fd7a:115c:a1e0::1", netmask: "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", family: "IPv6", internal: false };
+
+  it("sees this computer's own Tailscale address on Tailscale's interface", () => {
+    expect(tailscaleIsUp({ lo: [], tailscale0: [V4] })).toBe(true);
+    expect(tailscaleIsUp({ utun4: [{ ...V6, address: "fe80::1", netmask: "ffff:ffff:ffff:ffff::" }, V6] })).toBe(true);
+    expect(tailscaleIsUp({ Tailscale: [V4, V6] })).toBe(true);
+  });
+
+  it("does not take the address of a strange network for it", () => {
+    expect(tailscaleIsUp({ wlan0: [{ ...V4, netmask: "255.192.0.0" }], en0: [V4, V6] })).toBe(false);
+    expect(tailscaleIsUp({ utun3: [{ ...V4, address: "10.8.0.2" }], tailscale0: [] })).toBe(false);
+    expect(tailscaleIsUp({ utun3: [{ ...V4, netmask: "255.192.0.0" }] })).toBe(false);
+    expect(tailscaleIsUp({})).toBe(false);
+    expect(tailscaleIsUp(undefined)).toBe(false);
   });
 });
