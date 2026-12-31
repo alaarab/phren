@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+// @ts-expect-error -- plain JavaScript of the Electron shell
+import { parseStudioAddress, readStudioInfo, studioRequestAllowed } from "../electron/studio-address.js";
+
+const REFUSED = "Studio needs the computer's Tailscale address, like my-mac.tailnet.ts.net or 100.64.0.1.";
+const BAD_PORT = "The port has to be between 1 and 65535.";
+const OTHER = "Something else answers at this address, not Phren Studio.";
+const ORIGIN = "http://my-mac.tailnet.ts.net:8470";
+
+describe("parseStudioAddress", () => {
+  it("turns a Tailscale name or 100.64/10 address into an http origin on 8470 by default", () => {
+    expect(parseStudioAddress("my-mac.tailnet.ts.net")).toEqual({ origin: "http://my-mac.tailnet.ts.net:8470" });
+    expect(parseStudioAddress("  BOX.TAILNET.TS.NET  ")).toEqual({ origin: "http://box.tailnet.ts.net:8470" });
+    expect(parseStudioAddress("http://my-mac.tailnet.ts.net/")).toEqual({ origin: "http://my-mac.tailnet.ts.net:8470" });
+    expect(parseStudioAddress("HTTP://MY-MAC.TAILNET.TS.NET:9000/")).toEqual({ origin: "http://my-mac.tailnet.ts.net:9000" });
+    expect(parseStudioAddress("box.tailnet.ts.net:9001")).toEqual({ origin: "http://box.tailnet.ts.net:9001" });
+    expect(parseStudioAddress("http://100.64.0.1:65535/")).toEqual({ origin: "http://100.64.0.1:65535" });
+    expect(parseStudioAddress("100.127.255.254")).toEqual({ origin: "http://100.127.255.254:8470" });
+    expect(parseStudioAddress("100.64.0.1:1")).toEqual({ origin: "http://100.64.0.1:1" });
+  });
+
+  it.each([
+    "",
+    "   ",
+    "https://my-mac.tailnet.ts.net",
+    "ftp://my-mac.tailnet.ts.net",
+    "file:///etc/hosts",
+    "file:/etc/hosts",
+    "javascript:alert(1)",
+    "data:text/html,hi",
+    "my-mac.tailnet.ts.net.example.com",
+    "box.ts.net.example.com",
+    "ts.net",
+    ".ts.net",
+    "my-mac.ts.net.example.com",
+    "my-mac.tailnet.ts.net/path",
+    "my-mac.tailnet.ts.net/?q=1",
+    "my-mac.tailnet.ts.net?q=1",
+    "my-mac.tailnet.ts.net#frag",
+    "user@my-mac.tailnet.ts.net",
+    "user:pass@my-mac.tailnet.ts.net",
+    "http://user@my-mac.tailnet.ts.net",
+    "100.63.255.255",
+    "100.128.0.1",
+    "101.64.0.1",
+    "99.64.0.1",
+    "100.64.0",
+    "100.64.0.1.1",
+    "100.64.0.256",
+    "100.64.000.1",
+    "100.64.0.0x1",
+    "100.64.0.1:abc",
+    "100.64.0.1:",
+    "my-mac.tailnet.ts.net..example",
+    "my_mac.tailnet.ts.net",
+    "http://",
+  ])("refuses %j with the address sentence", (input) => {
+    expect(() => parseStudioAddress(input)).toThrow(REFUSED);
+  });
+
+  it.each(["my-mac.tailnet.ts.net:0", "my-mac.tailnet.ts.net:65536", "100.64.0.1:70000", "box.tailnet.ts.net:00000"])(
+    "refuses port in %j with the port sentence",
+    (input) => {
+      expect(() => parseStudioAddress(input)).toThrow(BAD_PORT);
+    },
+  );
+});
+
+describe("readStudioInfo", () => {
+  const good = JSON.stringify({ name: "Phren Studio", interface: 1 });
+
+  it("accepts the app's interface", () => {
+    expect(readStudioInfo(200, good)).toBeNull();
+  });
+
+  it("explains a Tailscale refusal", () => {
+    expect(readStudioInfo(403, good)).toBe(
+      "Studio does not know this device. Sign in to Tailscale on it with the same account as the computer.",
+    );
+  });
+
+  it.each([
+    [404, good],
+    [500, good],
+    [200, "{not json"],
+    [200, JSON.stringify({ name: "Something else", interface: 1 })],
+    [200, JSON.stringify({ name: "Phren Studio", interface: 1, extra: "x".repeat(65536) })],
+    [200, "[]"],
+    [200, "null"],
+  ])("refuses another answer at status %i", (status, body) => {
+    expect(readStudioInfo(status, body)).toBe(OTHER);
+  });
+
+  it("asks for updates in both directions", () => {
+    expect(readStudioInfo(200, JSON.stringify({ name: "Phren Studio", interface: 2 }))).toBe(
+      "This Studio is newer than the app. Update Phren.",
+    );
+    expect(readStudioInfo(200, JSON.stringify({ name: "Phren Studio", interface: 1.5 }))).toBe(
+      "This Studio is newer than the app. Update Phren.",
+    );
+    expect(readStudioInfo(200, JSON.stringify({ name: "Phren Studio", interface: 0 }))).toBe(
+      "This Studio is older than the app needs. Update Phren Studio.",
+    );
+    expect(readStudioInfo(200, JSON.stringify({ name: "Phren Studio", interface: "1" }))).toBe(
+      "This Studio is older than the app needs. Update Phren Studio.",
+    );
+    expect(readStudioInfo(200, JSON.stringify({ name: "Phren Studio" }))).toBe(
+      "This Studio is older than the app needs. Update Phren Studio.",
+    );
+  });
+});
+
+describe("studioRequestAllowed", () => {
+  const allowed = [
+    "http://my-mac.tailnet.ts.net:8470/",
+    "http://my-mac.tailnet.ts.net:8470/app.js?v=1",
+    "HTTP://MY-MAC.TAILNET.TS.NET:8470/Path",
+    "ws://my-mac.tailnet.ts.net:8470/ws",
+    "WS://MY-MAC.TAILNET.TS.NET:8470/socket",
+    "blob:http://my-mac.tailnet.ts.net:8470/abc",
+    "data:text/plain,hello",
+  ];
+
+  it.each(allowed)("allows %s for that origin", (url) => {
+    expect(studioRequestAllowed(url, ORIGIN)).toBe(true);
+  });
+
+  it.each([
+    "https://my-mac.tailnet.ts.net:8470/",
+    "wss://my-mac.tailnet.ts.net:8470/ws",
+    "http://my-mac.tailnet.ts.net:8471/",
+    "http://my-mac.tailnet.ts.net/",
+    "ws://my-mac.tailnet.ts.net:8471/ws",
+    "ws://my-mac.tailnet.ts.net/ws",
+    "http://box.tailnet.ts.net:8470/",
+    "http://my-mac.tailnet.ts.net.example.com:8470/",
+    "http://ts.net:8470/",
+    "http://example.com:8470/",
+    "http://user@my-mac.tailnet.ts.net:8470/",
+    "http://user:pass@my-mac.tailnet.ts.net:8470/",
+    "ws://user@my-mac.tailnet.ts.net:8470/ws",
+    "http://my-mac.tailnet.ts.net:8470@example.com/",
+    "http://100.64.0.1:8470/",
+    "file:///etc/hosts",
+    "javascript:alert(1)",
+    "about:blank",
+    "blob:http://example.com/abc",
+    "blob:null/abc",
+    "not a url",
+  ])("refuses %s", (url) => {
+    expect(studioRequestAllowed(url, ORIGIN)).toBe(false);
+  });
+
+  it("allows nothing without a valid http origin", () => {
+    expect(studioRequestAllowed("http://my-mac.tailnet.ts.net:8470/", null)).toBe(false);
+    expect(studioRequestAllowed("data:text/plain,hi", "https://my-mac.tailnet.ts.net:8470")).toBe(false);
+    expect(studioRequestAllowed("data:text/plain,hi", "not a url")).toBe(false);
+  });
+});
