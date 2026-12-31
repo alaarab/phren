@@ -26,12 +26,12 @@
 
 <h2 id="first">Check these first</h2>
 <p>Most problems come down to one of these. On the computer, run:</p>
-<pre><code>npx --yes @phren/cli@0.3.67 bridge doctor</code></pre>
+<pre><code>npx --yes @phren/cli@latest bridge doctor</code></pre>
 <p>It checks Phren Hook, SSH, Herdr and the phone's authorization line, and says what to fix. Then check that:</p>
 <ol>
 <li>the computer is awake, and SSH is on (Remote Login on a Mac);</li>
 <li>the phone and computer are on the same Wi-Fi, or Tailscale is connected on both;</li>
-<li>your agents run inside <a href="https://herdr.dev">Herdr</a>, and were started after Phren Hook was installed.</li>
+<li>your agents run inside <a href="https://herdr.dev">Herdr</a> or tmux, and were started after Phren Hook was installed.</li>
 </ol>
 
 <h2 id="computers">Computers and agents</h2>
@@ -40,14 +40,14 @@
 <ul>
 <li>Keep Tailscale connected on the phone and the computer when you are away from home. At home, check both are on the same network.</li>
 <li>Check SSH: on a Mac, System Settings → General → Sharing → Remote Login. On Linux, <code>sudo systemctl enable --now sshd</code>.</li>
-<li>Run <code>bridge doctor</code> (above). If Phren Hook is not installed or not running, install it again with <code>npx --yes @phren/cli@0.3.67 bridge install</code>.</li>
+<li>Run <code>bridge doctor</code> (above). If Phren Hook is not installed or not running, install it again with <code>npx --yes @phren/cli@latest bridge install</code>.</li>
 <li>On Linux, run <code>loginctl enable-linger $USER</code> if Phren Hook should keep running after you log out.</li>
 <li>Logs: <code>~/.local/share/phren/bridge/service.log</code> on a Mac, <code>journalctl --user -u phren-hook</code> on Linux.</li>
 </ul>
 <p><strong>Busy</strong> is different from Offline. It means the computer answered but was too loaded to list its sessions in time. Its sessions still open, and the details fill in when it catches up.</p>
 
 <h3 id="starting">A chat stays on "Starting…"</h3>
-<p>The agent isn't reporting its session to Phren Hook. Phren Hook adds callbacks to your agents, and an agent only loads them when it starts. Quit the agent and start it again inside Herdr. In Codex, also open <code>/hooks</code> and approve phren's callbacks; Codex doesn't trust new hooks on its own.</p>
+<p>The agent isn't reporting its session to Phren Hook. Phren Hook adds callbacks to your agents, and an agent only loads them when it starts. Quit the agent and start it again inside Herdr or tmux. In Codex, also open <code>/hooks</code> and approve phren's callbacks; Codex doesn't trust new hooks on its own.</p>
 <p>If you started the agent from the phone, give it up to a minute. If it still says Starting, open the terminal from the chat header to see what the agent is doing; it may be asking a question on screen.</p>
 
 <h3 id="opencode">OpenCode sessions don't show chat</h3>
@@ -55,9 +55,9 @@
 
 <h3 id="no-sessions">No sessions show up</h3>
 <ul>
-<li>Agents need to run inside Herdr. An agent in a plain terminal window is invisible to Phren Hook.</li>
+<li>Agents need to run inside Herdr or tmux 3.0+. An agent in a plain terminal window is invisible to Phren Hook.</li>
 <li>If you use a named Herdr server, enter its name on the computer's page in the app.</li>
-<li>Without Herdr you still have memory and an SSH terminal: open a project on the computer and choose <strong>Open a terminal instead</strong>. That terminal ends when the connection drops. Support for tmux without Herdr is planned but does not work yet.</li>
+<li>Without Herdr or tmux you still have memory and an SSH terminal: open a project on the computer and choose <strong>Open a terminal instead</strong>. That terminal ends when the connection drops.</li>
 </ul>
 
 <h3 id="approvals">A permission request only shows in the terminal</h3>

@@ -88,6 +88,9 @@ These control how much context the UserPromptSubmit hook injects into each promp
 | `PHREN_CONTEXT_TOKEN_BUDGET` | integer | `550` | Maximum approximate tokens injected per prompt. |
 | `PHREN_CONTEXT_SNIPPET_LINES` | integer | `6` | Maximum lines per injected snippet. |
 | `PHREN_CONTEXT_SNIPPET_CHARS` | integer | `520` | Maximum characters per injected snippet. |
+| `PHREN_MIN_QUERY_RELEVANCE` | float | `0.12` | How well a memory must match the prompt before it is injected, from 0 to 1. `0` turns the check off, so weak matches come through too. |
+| `PHREN_CROSS_PROJECT_DECAY_DAYS` | integer | `30` | Findings from other projects count less with age. At this many days they keep the least weight, one tenth. |
+| `PHREN_LOW_VALUE_PATTERNS` | list | `fixed stuff,updated things,misc,temp,wip,todo,placeholder,cleanup` | Comma-separated words that mark a finding as thin. Findings files made up mostly of such entries rank lower. Your list replaces the default one. |
 | `PHREN_MAX_INJECT_TOKENS` | integer | `2000` | Maximum tokens injected per prompt (overrides token budget). Range: 200-20000. |
 | `PHREN_PROACTIVITY` | `high`/`medium`/`low` | `high` | Auto-capture level for findings. Configured with `phren config proactivity <level>`; overrides the stored value. |
 | `PHREN_PROACTIVITY_FINDINGS` | `high`/`medium`/`low` | base level | Finding-only override. Set it with `phren config proactivity <level> --scope findings`, optionally with `--project`, or use the MCP `set_config` proactivity domain with scope `findings`. The global preference is `proactivityFindings` in `.config/install-preferences.json`. |
@@ -139,6 +142,7 @@ older form. See [store-format.md](store-format.md#3-metadata-comments).
 | `PHREN_FILE_LOCK_MAX_WAIT_MS` | integer | `5000` | Maximum time to wait for a file lock before giving up. |
 | `PHREN_FILE_LOCK_POLL_MS` | integer | `100` | How often to poll for lock availability. |
 | `PHREN_FILE_LOCK_STALE_MS` | integer | `30000` | Age after which a lock file is considered stale and auto-recovered. |
+| `PHREN_INDEX_DEBOUNCE_MS` | integer | `5000` | How long a search index that was just built is reused before phren checks the files again (max 60000, `0` always checks). |
 | `PHREN_INDEX_BUSY_WAIT_MS` | integer | `5000` | How long an MCP search waits for another process's index rebuild before answering from the last good index (max 30000, `0` skips the wait). |
 
 ## GitHub Integration (extract-memories)
@@ -184,6 +188,7 @@ Feature flags follow a convention: set to `0`, `false`, `off`, or `no` to disabl
 | `PHREN_FEATURE_AUTO_EXTRACT` | enabled | Automatically extract memory candidates from git/GitHub signals once per session per project during hook-prompt. |
 | `PHREN_FEATURE_DAILY_MAINTENANCE` | enabled | Schedule background maintenance (pruning and canonical lock enforcement) once per day during hook-session-start. |
 | `PHREN_FEATURE_AUTO_CAPTURE` | disabled | Set to `1` to extract insights from conversation transcripts at session end (Stop hook). Enabled during `phren init` walkthrough. |
+| `PHREN_CONVERSATION_CONTEXT` | (unset) | Text that auto-capture reads instead of the session's transcript. For your own hook scripts. |
 | `PHREN_FEATURE_SEMANTIC_DEDUP` | disabled | Set to `1` to enable LLM-based paraphrase dedup when adding findings. |
 | `PHREN_FEATURE_SEMANTIC_CONFLICT` | disabled | Set to `1` to enable LLM-based contradiction detection when adding findings. |
 | `PHREN_FEATURE_GH_MINING` | disabled | Set to `1` to mine GitHub signals in `phren maintain extract`. |

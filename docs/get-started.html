@@ -15,7 +15,7 @@
 <p>There is no phren server and no phren account. The app talks to two things you already own:</p>
 <ul>
 <li><strong>Your computers.</strong> The phone connects over SSH to <strong>Phren Hook</strong>, a small helper you install on each computer. Phren Hook reads your agents through <a href="https://herdr.dev">Herdr</a>, a terminal workspace manager, and passes chat, status and approvals to the phone.</li>
-<li><strong>Your memory.</strong> Your phren store (findings, notes, tasks) comes either from a paired computer or from a GitHub repository you own.</li>
+<li><strong>Your memory.</strong> Your phren store (findings and notes) comes either from a paired computer or from a GitHub repository you own.</li>
 </ul>
 <p>At home, the phone reaches your computer on your Wi-Fi. Away from home, <a href="https://tailscale.com">Tailscale</a> connects them privately. Nothing needs a public port.</p>
 
@@ -97,7 +97,7 @@ It installs Phren Hook if it is missing and prints a QR code. The app shows the 
 <li><strong>The phone can't reach the computer</strong>: put both on the same Wi-Fi, or turn on Tailscale on both (step 4).</li>
 <li>You prefer to set up SSH yourself: under Add computer choose <strong>Enter details</strong>, copy the line the app shows into <code>~/.ssh/authorized_keys</code>, then confirm the fingerprint. The <a href="phren-hook.html">Phren Hook page</a> covers this.</li>
 </ul>
-<p>To check the helper at any time, run <code>npx --yes @phren/cli@0.3.67 bridge doctor</code> on the computer.</p>
+<p>To check the helper at any time, run <code>npx --yes @phren/cli@latest bridge doctor</code> on the computer.</p>
 </section>
 
 <section class="step" id="away">
@@ -172,7 +172,7 @@ It installs Phren Hook if it is missing and prints a QR code. The app shows the 
 <p><a href="https://herdr.dev">Herdr</a> is a terminal workspace manager. It runs your agents in named workspaces, tabs and panes, and it knows which agent is in which pane. Phren Hook uses that to find each session, read its conversation and send your messages to the right place. On a computer without Herdr, Phren Hook uses <a href="https://github.com/tmux/tmux">tmux</a> 3.0 or newer instead, if it is installed.</p>
 <div class="table-wrap"><table>
 <tr><th>Feature</th><th>With Herdr</th><th>With tmux, no Herdr</th><th>Neither</th></tr>
-<tr><td>Memory: projects, findings, notes, tasks</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Memory: projects, findings, notes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
 <tr><td>Agent list and status</td><td>Yes</td><td>Yes, from the agents' own reports</td><td>No</td></tr>
 <tr><td>Chat with a running agent</td><td>Yes</td><td>Yes</td><td>No</td></tr>
 <tr><td>Approvals from the phone</td><td>Yes</td><td>Yes</td><td>No</td></tr>

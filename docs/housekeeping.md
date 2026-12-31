@@ -11,8 +11,8 @@ This page holds the safety rules and the `GET /v1/housekeeping` contract that th
 | 1 | Safety rules (`bridge/housekeeping/safety.ts`) | built |
 | 2 | Report model, store, `GET /v1/housekeeping`, approve/dismiss/restore, overview badge, `phren housekeeping`, owner-inbox entries | built; warnings from machine health; approve runs `remove-worktree` and `delete-path` |
 | 3 | Safe cache auto-clean (the disk-janitor's rules, daily and below 20 GB free) | shipped |
-| 4 | Worktree and `/tmp` audit (suggest only) | planned |
-| 5 | Idle panes, orphan jobs, simulators, docker | planned |
+| 4 | Inventory of worktrees, large folders, `/tmp`, panes, simulators, docker and the busiest programs, each with an action you approve | shipped |
+| 5 | Suggestions of its own for these (today they are only in the inventory) | planned |
 | 6 | Sustained load and memory watch | planned |
 | 7 | `housekeeping` MCP tool for the conductor (read, approve), phone screen, doctor check | planned |
 

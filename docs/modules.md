@@ -86,10 +86,11 @@ descendants appear in help or dispatch.
 | `git` | Off | `auto_extract_findings`, `maintain extract`/`extract-memories`, repository diffs and `/v1/git/*`, change capture and Changes UI |
 | `schedules` | Off | `schedule`, project `schedules.yaml`, scheduler, run history and Schedules UI |
 | `conductor` | Off | `dispatch` and `hand_off` MCP tools, dispatch and hand-off CLI commands, `bridge enroll-computer`, dispatch routes, receipts, peer configuration and the `conductor` skill |
+| `fanout` | Off | `phren fanout`, the live record of local worker runs, and the `fanout` skill. Needs `hook` |
 | `code` | Off | Code index for a project: `code_search`, `code_definition`, `code_references`, `code_outline` and `code_usage`; `phren code index`/`status`/`search`/`outline`/`refs`/`def`/`usage`; a grammar-backed index of functions, types, variables and their uses under `<store>/.runtime/code/*.sqlite`; `GET /v1/code/*` read routes; a change-driven re-index; the Code phone screen; and the `code` skill |
 | `browser` | Off | The Hook's own browser: a persistent Chromium profile the Hook launches in a child process and closes when idle; the owner's own browser (`GET`/`POST /v1/browser/owner`), started from the phone; the guarded `browser_*` MCP tools (shown in the `core` profile too once enabled), `phren browser do`, `POST /v1/browser/act`, `GET`/`POST /v1/browser/host`, browser tasks (`GET`/`POST /v1/browser/tasks`, `phren browser task`; these also need `conductor`), `phren browser host` and `phren browser install`. Requires Hook. See `docs/browser-agent.md` |
 
-All optional modules require memory; conductor and browser also require Hook. Git and
+All optional modules require memory; conductor, fanout and browser also require Hook. Git and
 schedules can manage their local/store data without Hook. Their phone routes
 and host services require both the owner and Hook. A disabled Hook does not
 prevent editing schedule definitions; it does prevent running their scheduler.
@@ -118,7 +119,7 @@ Claude runs the small `claude-hook.mjs claude` forwarder beside it. Copilot gets
 `SessionStart` and `UserPromptSubmit`. The manifest assigns the two tool-use
 events to Git because `AgentHooks` uses them for before/after change snapshots.
 The OpenCode transcript/approval plugin and Claude usage status line belong to
-Hook. extracted into optional callbacks without installing a duplicate agent process.
+Hook.
 
 ## The memory-only guarantee
 

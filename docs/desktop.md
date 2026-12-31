@@ -1,6 +1,6 @@
 # Phren desktop
 
-Phren desktop is the owner's cockpit for every computer in the fleet. It shows
+Phren desktop is a cockpit for all your computers. It shows
 what needs you, the agents that are working, and the conductor, and it does
 everything the phone app does. It also adds tiled chats and consoles, a
 review station and a code editor.
@@ -9,9 +9,8 @@ It is a client of each computer's Phren Hook, like the phone. Nothing new
 listens on the other computers: the desktop reaches them over SSH with its own
 key.
 
-Status: owner-only. Installers are on GitHub releases. Several features need
-Hook changes that ship with the next CLI release; see
-[What needs the next CLI release](#what-needs-the-next-cli-release).
+Installers are on GitHub releases. The computer needs a current Phren Hook. When a
+Hook is too old for something, the desktop shows that control disabled, with the reason.
 
 ## Install
 
@@ -233,22 +232,6 @@ once the desk has been idle for 60 seconds.
   folders are separate, so the key stays readable there.
 - Electron grants notifications, the clipboard and the microphone to the
   app's own origin only.
-
-## What needs the next CLI release
-
-These rely on Hook routes that are on this branch but not in the released
-CLI. Until then, the desktop shows a disabled control with a reason, or falls
-back:
-
-| Feature | Hook change | Capability |
-|---|---|---|
-| Console (one pane's terminal) on other computers | `phren-hook v1 pane` | `paneTerminal` |
-| Desk-first approvals | `POST /v1/push/presence` | `deskPresence` |
-| The desktop's own socket pool (it never evicts the phone's) | `X-Phren-Client` pools | — |
-| Fast memory sync | `POST /v1/store/blobs` | `memoryStoreBatch` |
-| Mirror tab on other computers | `GET /v1/workspaces/layout` | `paneLayout` |
-| Safe concurrent saves | per-file write lock in `file-write.ts` | — |
-| What an agent said last on Home rows, sidebar rows that need you and notifications | `lastReply` on overview rows | — (absent field) |
 
 ## Packages
 
