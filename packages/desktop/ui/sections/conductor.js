@@ -1,10 +1,11 @@
+import { dispatches } from "../shell/resources.js";
 import { el } from "../dom.js";
 import { HARNESS_LABELS } from "../harness.js";
 // Conductor: the running conductor and its dispatches, the owner inbox,
 // standing grants, linked computer sets and the release authority policy.
 // This is the phone's Conductor screens, drawn with the desktop shell's CSS.
 // Everything reads through each computer's Hook (the daemon's /hosts proxy).
-import { DISPATCH_LIST, hookGet, hookPost } from "../api.js";
+import { hookGet, hookPost } from "../api.js";
 import { stateChip } from "../shell/returns.js";
 import { sessions, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
@@ -729,7 +730,7 @@ export function mountConductor(root) {
   // Each computer's receipts land as it answers; a failed read keeps the last ones.
   const readDispatches = createReads(async (computer) => {
     try {
-      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST);
+      const body = await dispatches.read(computer);
       const list = Array.isArray(body?.dispatches) ? body.dispatches : [];
       state.receipts.set(computer, list.map((receipt) => ({ receipt, computer: receipt.computer || computer })));
     } catch (err) {
@@ -939,6 +940,7 @@ export function mountConductor(root) {
     if (!computer || !item.dispatch || !item.actionId) return;
     try {
       await hookPost(computer, "/v1/dispatch/approve", { id: item.dispatch, decision, actionId: item.actionId });
+      dispatches.invalidate(computer);
       await loadInbox();
     } catch (err) {
       setError(err?.status === 409 ? "That approval changed or is gone." : `Could not answer: ${err?.message || err}`);
@@ -947,7 +949,10 @@ export function mountConductor(root) {
 
   // ---- wiring ---------------------------------------------------------
 
-  root.querySelector("[data-refresh]").addEventListener("click", () => { void poll(); });
+  root.querySelector("[data-refresh]").addEventListener("click", () => {
+    for (const c of store.merged?.computers ?? []) dispatches.invalidate(c.computer);
+    void poll();
+  });
 
   const timer = createPoll(poll, POLL_MS);
 

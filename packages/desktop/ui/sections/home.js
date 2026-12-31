@@ -1,5 +1,5 @@
+import { dispatches, schedules } from "../shell/resources.js";
 import { createSavedToday } from "./home/saved-today.js";
-import { DISPATCH_LIST, hookGet, hookPost } from "../api.js";
 import { projectOf, sessions, store } from "../shell/store.js";
 import { approvals } from "../shell/approvals.js";
 import { followUsage } from "../shell/usage-rings.js";
@@ -134,12 +134,12 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   }
 
   /** Reads receipts and runs; resolves false when a computer's dispatch list could not be read (its old rows stay). */
-  async function pollReceipts() {
+  async function pollReceipts(force = false) {
     let ok = true;
     const online = (state.merged?.computers ?? []).filter((c) => c.state === "online");
     const answers = await Promise.all(online.map(async (c) => {
       try {
-        const body = await hookGet(c.computer, "/v1/dispatch", DISPATCH_LIST);
+        const body = await dispatches.read(c.computer, { force });
         const list = Array.isArray(body.dispatches) ? body.dispatches : [];
         return [c.computer, list.map((receipt) => ({ receipt, computer: receipt.computer || c.computer }))];
       } catch (error) {
@@ -153,7 +153,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     // Finished runs of the schedules each computer owns.
     const scheduled = await Promise.all(online.map(async (c) => {
       try {
-        const body = await hookPost(c.computer, "/v1/schedules", {});
+        const body = await schedules.read(c.computer, { force });
         const out = [];
         const list = Array.isArray(body.schedules) ? body.schedules : [];
         scheduleLists.set(c.computer, list);
@@ -199,7 +199,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     refreshBtn.setAttribute("aria-busy", "true");
     let ok = true;
     try {
-      const results = await Promise.all([pollReceipts(), pulls.reload(), savedToday.reload()]);
+      const results = await Promise.all([pollReceipts(true), pulls.reload(), savedToday.reload()]);
       ok = results[0] !== false;
     } catch { ok = false; }
     loading = false;

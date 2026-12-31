@@ -1,9 +1,10 @@
+import { dispatches } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Review: the review station. Every finished worker return across the online
 // computers becomes a queue item; each opens to its report and its diff, where
 // the owner leaves line comments that go back to that worker as one prompt, or
 // marks the work reviewed. Reads each computer's Hook through the daemon proxy.
-import { DISPATCH_LIST, hookGet, hookPost, readRepoFile } from "../api.js";
+import { hookPost, readRepoFile } from "../api.js";
 import { stateChip } from "../shell/returns.js";
 import { sessions, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
@@ -310,7 +311,7 @@ export function mountReview(root) {
   // Each computer's returns land as it answers; a failed read keeps the last ones, so the queue does not blink out.
   const read = createReads(async (computer) => {
     try {
-      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST);
+      const body = await dispatches.read(computer);
       const list = Array.isArray(body?.dispatches) ? body.dispatches : [];
       state.receipts.set(computer, list.map((receipt) => ({ receipt, computer: receipt.computer || computer })));
     } catch (err) {

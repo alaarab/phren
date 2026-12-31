@@ -1,4 +1,5 @@
 // The Projects section's sheets: connect a git host, add a project, edit knobs.
+import { repositories } from "../../shell/resources.js";
 import { el } from "../../dom.js";
 import { hookGet, hookPost } from "../../api.js";
 import { connectProjectHost, hostTokenError, tokenDestinationText } from "../../project-host-token.js";
@@ -91,7 +92,7 @@ export function createDialogs(ctx) {
     async function loadRepos() {
       clear(repos);
       try {
-        const found = await hookGet(computer.value, "/v1/projects/repos");
+        const found = await repositories.read(computer.value);
         const list = (found.repos ?? []).filter((repo) => !repo.registered);
         if (!list.length) { repos.append(el("div", "pj-empty slim", "Every repository here is already in phren.")); return; }
         for (const repo of list.slice(0, 40)) {

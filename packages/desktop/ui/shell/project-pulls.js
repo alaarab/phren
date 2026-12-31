@@ -13,6 +13,7 @@
 //    never replaces what was read before: the old rows stay, marked stale.
 // The Projects page writes the same cache. Plain browser ES module.
 
+import { repositories } from "./resources.js";
 import { hookGet } from "../api.js";
 
 export const CADENCE_FOCUSED_MS = 300_000;
@@ -23,7 +24,7 @@ export const ACTIVE_MS = 7 * 86_400_000;
 export const DROP_MS = 1_200_000;
 export const SKIP_MS = 600_000;
 // Which projects a computer registers changes rarely; one read per computer per ten minutes.
-export const REPOS_FRESH_MS = 600_000;
+export { REPOS_FRESH_MS } from "./resources.js";
 /** How long the Projects page treats an answer as fresh. */
 export const PAGE_FRESH_MS = 120_000;
 export const PER_COMPUTER = 2;
@@ -32,7 +33,7 @@ export const IN_TOTAL = 4;
 const key = (computer, project) => `${computer}\u0000${project}`;
 // key -> { at, tried, data, stale, failed, skipUntil, hadPulls }; shared with the Projects page.
 const cache = new Map();
-const repoLists = new Map(); // computer -> { at, repos }
+
 
 /** "ok" (a host listed requests), "permanent" (no host, no sign-in: nothing to retry soon) or "transient". */
 export function classify(data) {
@@ -149,13 +150,12 @@ export function createPullsFeed({
     return { pulls, unread, readable };
   }
 
+  const registered = (body) => (Array.isArray(body?.repos) ? body.repos : []).filter((r) => r.registered && r.name);
   async function repos(computer, force) {
-    const hit = repoLists.get(computer);
-    if (hit && !force && now() - hit.at < REPOS_FRESH_MS) return hit.repos;
-    const body = await limit(computer, () => { guard(); return get(computer, "/v1/projects/repos"); });
-    const list = (Array.isArray(body?.repos) ? body.repos : []).filter((r) => r.registered && r.name);
-    repoLists.set(computer, { at: now(), repos: list });
-    return list;
+    const body = await repositories.read(computer, {
+      force, now, load: () => limit(computer, () => { guard(); return get(computer, "/v1/projects/repos"); }),
+    });
+    return registered(body);
   }
 
   async function round(force) {
@@ -174,7 +174,7 @@ export function createPullsFeed({
     await Promise.all(computers().map(async (computer) => {
       if (!force && !ready(computer)) {
         // Not read now; keep showing what was read, and the repos it listed.
-        for (const repo of repoLists.get(computer)?.repos ?? []) entries.push({ computer, project: repo.name, directory: repo.directory });
+        for (const repo of registered(repositories.peek(computer))) entries.push({ computer, project: repo.name, directory: repo.directory });
         return;
       }
       let list;
@@ -221,4 +221,4 @@ export function createPullsFeed({
 }
 
 /** For tests. */
-export function resetProjectPulls() { cache.clear(); repoLists.clear(); }
+export function resetProjectPulls() { cache.clear(); repositories.clear(); }

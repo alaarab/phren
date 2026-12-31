@@ -1,3 +1,4 @@
+import { repositories } from "../shell/resources.js";
 import { openForge } from "./forge.js";
 import { el } from "../dom.js";
 // Projects: every project across the computers as a grid of cards. Each card
@@ -111,7 +112,7 @@ export function mountProjects(root) {
       const projects = new Map();
       let tree = [];
       try {
-        const body = await hookGet(computer, "/v1/projects/repos");
+        const body = await repositories.read(computer, { force });
         for (const repo of body.repos ?? []) {
           if (repo.registered) projects.set(repo.name, { name: repo.name, directory: repo.directory, computer, lastSeen: repo.lastSeen });
         }

@@ -1,9 +1,10 @@
+import { dispatches } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Trains: release trains. Groups the open PRs waiting to ship per repository,
 // along with the head commit's checks, the integrator for that computer and the
 // owner's release authority. Merge and Publish appear only where the policy is
 // ask-first; pressing one confirms the action through the Hook.
-import { DISPATCH_LIST, hookGet, hookPost } from "../api.js";
+import { hookGet, hookPost } from "../api.js";
 import { projectOf, sessions, store } from "../shell/store.js";
 import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
@@ -135,7 +136,7 @@ export function mountTrains(container) {
 
   const loadReturns = reader(async (computer) => {
     try {
-      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST);
+      const body = await dispatches.read(computer);
       state.returns.set(computer, Array.isArray(body?.dispatches) ? body.dispatches : []);
     } catch (err) { if (err?.status === 404) state.returns.delete(computer); }
   });

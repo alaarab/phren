@@ -1,3 +1,4 @@
+import { schedules } from "../shell/resources.js";
 import { el } from "../dom.js";
 import { harnessLabel } from "../harness.js";
 // Schedules: every scheduled prompt across computers with its next run, last
@@ -345,13 +346,18 @@ export function mountSchedules(root) {
   // Each computer's schedules land as it answers, one read at a time; a failed read keeps its last ones.
   const read = createReads(async (computer) => {
     try {
-      const body = await hookPost(computer, "/v1/schedules", {});
+      const body = await schedules.read(computer);
       state.answers.set(computer, { schedules: Array.isArray(body.schedules) ? body.schedules : [], error: null });
     } catch (err) {
       state.answers.set(computer, { schedules: err?.status === 404 ? [] : state.answers.get(computer)?.schedules ?? [], error: err });
     }
     land();
   });
+
+  function refreshSchedules(options) {
+    for (const computer of state.online) schedules.invalidate(computer);
+    return loadAll(options);
+  }
 
   async function loadAll({ keepError = false } = {}) {
     if (!keepError) setError("");
@@ -609,19 +615,19 @@ export function mountSchedules(root) {
     } catch (err) {
       setError(err?.status === 409 ? (err.message || "This schedule is already running.") : (err?.message ?? String(err)));
     }
-    await loadAll({ keepError: true });
+    await refreshSchedules({ keepError: true });
   }
 
   async function toggleEnabled(entry) {
     const next = { ...entry.schedule, enabled: !entry.schedule.enabled, updatedAt: new Date().toISOString() };
     const result = await mergeSchedule(entry, entry.schedule, next);
     if (result) {
-      await loadAll();
+      await refreshSchedules();
       if (result.latest) openEditor({ ...entry, schedule: result.latest }, result.error);
       else if (result.error) setError(result.error);
       return;
     }
-    if (await persistSchedule(entry.project, entry.id, next, ownerName(entry.schedule), entry.schedule)) await loadAll();
+    if (await persistSchedule(entry.project, entry.id, next, ownerName(entry.schedule), entry.schedule)) await refreshSchedules();
   }
 
   async function mergeSchedule(entry, before, after) {
@@ -1044,7 +1050,7 @@ export function mountSchedules(root) {
             openEditor({ ...entry, schedule: result.latest }, result.error);
           } else if (result.saved || result.removed) {
             close();
-            await loadAll();
+            await refreshSchedules();
             if (result.error) setError(result.error);
           } else {
             error.hidden = false;
@@ -1053,14 +1059,14 @@ export function mountSchedules(root) {
           }
           return;
         }
-        if (await persistSchedule(form.project, schedule.id, schedule, form.computer, form.original)) { close(); await loadAll(); }
+        if (await persistSchedule(form.project, schedule.id, schedule, form.computer, form.original)) { close(); await refreshSchedules(); }
         else save.disabled = false;
       })();
     });
 
     async function deleteSchedule() {
       save.disabled = true;
-      if (await persistSchedule(form.project, form.id, null, form.computer, form.original)) { close(); await loadAll(); }
+      if (await persistSchedule(form.project, form.id, null, form.computer, form.original)) { close(); await refreshSchedules(); }
       else save.disabled = false;
     }
 
@@ -1110,7 +1116,7 @@ export function mountSchedules(root) {
 
   // ---- wiring ----------------------------------------------------------
 
-  root.querySelector("[data-refresh]").addEventListener("click", () => { void loadAll(); setStatus("Loading…"); });
+  root.querySelector("[data-refresh]").addEventListener("click", () => { void refreshSchedules(); });
   root.querySelector("[data-new]").addEventListener("click", () => openEditor(null));
 
   let onlineSig = "";
