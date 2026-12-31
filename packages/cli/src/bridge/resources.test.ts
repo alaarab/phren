@@ -240,7 +240,8 @@ describe("computer hardware", () => {
     try {
       const monitor = new ResourceMonitor({ cards: new GpuMonitor({ platform: "darwin", run: () => new Promise(() => {}) }) });
       await monitor.note();
-      expect(monitor.history().memory.at(-1)).toBeTypeOf("number");
+      // Windows does not say how much memory is free, so its line stays empty.
+      expect(monitor.history().memory.at(-1)).toEqual(process.platform === "win32" ? null : expect.any(Number));
       expect(monitor.history().gpus).toEqual({});
     } finally { vi.unstubAllEnvs(); }
   });
