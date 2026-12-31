@@ -553,6 +553,23 @@
         </div>
 
         <div class="sidebar-group">
+          <a href="#running-agents" class="sidebar-section-link sidebar-group-toggle" data-group="running">
+            <svg class="sidebar-chevron" width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l4 3-4 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Running Agents
+          </a>
+          <div class="sidebar-group-items" data-group="running">
+            <a href="#ra-inbox" class="sidebar-link sub">What needs you</a>
+            <a href="#ra-dreaming" class="sidebar-link sub">Dreaming</a>
+            <a href="#ra-housekeeping" class="sidebar-link sub">Housekeeping</a>
+            <a href="#ra-computers" class="sidebar-link sub">Computers</a>
+            <a href="#ra-failover" class="sidebar-link sub">Accounts</a>
+            <a href="#ra-browser" class="sidebar-link sub">Browser agent</a>
+            <a href="#ra-models" class="sidebar-link sub">Your own models</a>
+            <a href="#ra-more" class="sidebar-link sub">Also there</a>
+          </div>
+        </div>
+
+        <div class="sidebar-group">
           <a href="#concepts" class="sidebar-section-link sidebar-group-toggle" data-group="concepts">
             <svg class="sidebar-chevron" width="10" height="10" viewBox="0 0 10 10"><path d="M3 2l4 3-4 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
             Concepts
@@ -995,7 +1012,7 @@ phren store sync</code></pre>
         <h3>Node.js Version Mismatch</h3>
         <p>phren requires Node.js 22.19+. If you see syntax errors:</p>
         <pre><code>node --version   # must be v22.19.0 or later
-nvm use 20       # if using nvm</code></pre>
+nvm install 24   # if using nvm</code></pre>
 
         <h3>Permission Errors</h3>
         <p>If <code>npm install -g</code> fails with <code>EACCES</code>:</p>
@@ -1039,16 +1056,102 @@ phren hooks errors --limit 5</code></pre>
         <p>It needs:</p>
         <ul>
           <li><strong>Phren Hook</strong> on each computer that runs your agents. <code>npx --yes @phren/cli@latest pair</code> installs it and pairs the phone.</li>
-          <li><strong><a href="https://herdr.dev">Herdr</a></strong> on that computer for chat, status, approvals and starting agents. Without it you get memory and an SSH terminal that ends when the connection drops.</li>
+          <li><strong><a href="https://herdr.dev">Herdr</a></strong> or tmux on that computer for chat, status, approvals and starting agents. Without either you get memory and an SSH terminal that ends when the connection drops.</li>
           <li><strong>SSH</strong> to each computer, and <strong>Tailscale</strong> when you are away from home. No public port is needed.</li>
           <li><strong>Your store</strong>, read from a paired computer or synced through GitHub. <a href="support.html#memory">Support</a> lists the GitHub token permissions.</li>
         </ul>
 
         <h2 id="ios-hook">Phren Hook <a href="#ios-hook" class="anchor-link">#</a></h2>
-        <p>Phren Hook is a local helper that connects your phone to the agents on a computer. It needs macOS or Linux, Node.js 22.19+, <a href="https://herdr.dev">Herdr</a>, SSH, and <code>lsof</code>. Install it as the user who runs your agents:</p>
-        <pre><code>npx --yes @phren/cli@0.3.67 bridge install
-npx --yes @phren/cli@0.3.67 bridge doctor</code></pre>
+        <p>Phren Hook is a local helper that connects your phone to the agents on a computer. It needs macOS or Linux, Node.js 22.19+, <a href="https://herdr.dev">Herdr</a> or tmux 3.0+, SSH, and <code>lsof</code>. Install it as the user who runs your agents:</p>
+        <pre><code>npx --yes @phren/cli@latest bridge install
+npx --yes @phren/cli@latest bridge doctor</code></pre>
         <p>Then open <strong>Agents &rarr; Add computer</strong> in the app and follow the steps. <a href="phren-hook.html">The Phren Hook page</a> covers setup, updates, and troubleshooting.</p>
+      </section>
+
+      <!-- ============================================================ -->
+      <!--  RUNNING AGENTS                                               -->
+      <!-- ============================================================ -->
+      <section class="docs-section" id="running-agents">
+        <h1>Running Agents</h1>
+        <p class="docs-subtitle">What Phren does around your agents: work for several computers, one list of what needs you, and upkeep while you are away. These need <a href="phren-hook.html">Phren Hook</a>, except dreaming by hand.</p>
+
+        <h2 id="ra-inbox">What needs you <a href="#ra-inbox" class="anchor-link">#</a></h2>
+        <p>The owner Inbox is one list for all linked computers: questions from agents, approvals they wait for, a merge or a login only you can do, a disk that is nearly full. Most items carry one recommendation and one button. The button sends your answer, opens a page or runs the command that is shown. Only items that stop work alert your phone. Others close by themselves after 14 days without a change. The iPhone app shows the Inbox at the top of Agents. <a href="https://github.com/alaarab/phren/blob/main/docs/conductor.md#owner-inbox">Owner inbox guide</a></p>
+        <div class="ref-card">
+          <div class="ref-card-name">phren owner-inbox list [--all]</div>
+          <div class="ref-card-desc">List what waits on you, on every linked computer.</div>
+        </div>
+
+        <h2 id="ra-dreaming">Dreaming <a href="#ra-dreaming" class="anchor-link">#</a></h2>
+        <p>Dreaming tidies a project's memory between sessions. It reads recent conversations, checks findings and truths against them, then corrects wrong notes, merges doubles and saves decisions nobody wrote down. Each change that asserts something cites its evidence. It is off by default, and at first it only proposes: new findings go to the review queue, the rest waits for you to apply it. <a href="https://github.com/alaarab/phren/blob/main/docs/dreaming.md">Dreaming guide</a></p>
+        <pre><code>phren config dreaming set --project my-app --enabled=true
+phren dream run --project my-app --dry-run   # look first
+phren dream log --project my-app             # what past dreams did</code></pre>
+
+        <h2 id="ra-housekeeping">Housekeeping <a href="#ra-housekeeping" class="anchor-link">#</a></h2>
+        <p>The Hook watches disk, memory and leftovers on each computer. By itself it clears only old entries of a short list of caches, once a day and when less than 20 GB is free. Everything else is a list you decide on: worktrees, large folders, idle agent panes, simulators and the programs that use the most memory. Work that is not committed and pushed is never removed. <a href="https://github.com/alaarab/phren/blob/main/docs/housekeeping.md">Housekeeping guide</a></p>
+        <div class="ref-card">
+          <div class="ref-card-name">phren housekeeping [--local]</div>
+          <div class="ref-card-desc">Show the report and the list for every linked computer, or only this one.</div>
+        </div>
+        <div class="ref-card">
+          <div class="ref-card-name">phren housekeeping --apply &lt;action ids&gt;</div>
+          <div class="ref-card-desc">Remove or close what you name. Each item is checked again first.</div>
+        </div>
+        <div class="ref-card">
+          <div class="ref-card-name">phren reap</div>
+          <div class="ref-card-desc">List dev servers, test watchers and other programs that agents left running. It stops nothing.</div>
+        </div>
+
+        <h2 id="ra-computers">Computers and graphics cards <a href="#ra-computers" class="anchor-link">#</a></h2>
+        <p>See each computer's load, memory, disk, battery and heavy jobs, and how much of each agent's limit is used. The Hook also reads graphics cards: how busy they are, their memory, temperature and the programs on them. It covers AMD and NVIDIA on Linux, NVIDIA on Windows, and Macs, as far as the driver tells. <a href="https://github.com/alaarab/phren/blob/main/docs/api-reference.md#get-v1resources">What is read</a></p>
+        <div class="ref-card">
+          <div class="ref-card-name">phren computers [&lt;name&gt;] [--resources] [--pick mac|linux|any]</div>
+          <div class="ref-card-desc">One line per computer, the full numbers of one, or the least busy one.</div>
+        </div>
+        <div class="ref-card">
+          <div class="ref-card-name">phren usage [--per-computer]</div>
+          <div class="ref-card-desc">Limits, resets and spend per agent, across computers.</div>
+        </div>
+        <div class="ref-card">
+          <div class="ref-card-name">phren heavy -- &lt;command&gt;</div>
+          <div class="ref-card-desc">Run a full test run or a native build when this computer has room. With <code>--anywhere</code> it may go to another one.</div>
+        </div>
+
+        <h2 id="ra-failover">Continue on another account <a href="#ra-failover" class="anchor-link">#</a></h2>
+        <p>With more than one Claude account on a computer, a launch that names none uses the account with the most room. You can also let a dispatched worker that hits its usage limit go on in a new session under another account you signed in. That part is off by default. <a href="https://github.com/alaarab/phren/blob/main/docs/accounts.md#choosing-an-account-and-continuing-on-another-signed-in-account">Accounts guide</a></p>
+        <div class="ref-card">
+          <div class="ref-card-name">phren config account-failover [on|off]</div>
+          <div class="ref-card-desc">Let stopped workers continue on another of your accounts.</div>
+        </div>
+        <div class="ref-card">
+          <div class="ref-card-name">phren bridge accounts</div>
+          <div class="ref-card-desc">List the agents and Claude accounts on this computer.</div>
+        </div>
+
+        <h2 id="ra-browser">Browser agent <a href="#ra-browser" class="anchor-link">#</a></h2>
+        <p>Give an everyday task to an agent with a browser: check an order, renew a library book, fill in a form. It runs on your own computer in a separate Chromium profile that stays signed in. Passwords come from your password manager, and the agent never sees them. You can watch from the phone, take over, or be asked for help. Needs the <code>browser</code> module, which is off by default. <a href="https://github.com/alaarab/phren/blob/main/docs/browser-agent.md">Browser agent guide</a></p>
+        <pre><code>phren modules enable browser
+phren browser install
+phren browser task "Is my library book due this week?"
+phren browser check "Anything to pay on the utility site?" --every weekly</code></pre>
+
+        <h2 id="ra-models">Your own models <a href="#ra-models" class="anchor-link">#</a></h2>
+        <p>Run a model on your own graphics card with <code>llama-server</code>, Ollama, LM Studio or vLLM and use it in <code>phren agent</code> from every linked computer and from the phone. Only private network addresses are accepted. <a href="https://github.com/alaarab/phren/blob/main/docs/own-model-server.md">Model server guide</a></p>
+        <div class="ref-card">
+          <div class="ref-card-name">phren model-server set &lt;url&gt; [--computer &lt;name&gt;]</div>
+          <div class="ref-card-desc">Tell every linked computer where the model runs.</div>
+        </div>
+
+        <h2 id="ra-more">Also there <a href="#ra-more" class="anchor-link">#</a></h2>
+        <ul>
+          <li><strong>Start a chat over.</strong> <code>phren move</code> hands a session to another agent or account.</li>
+          <li><strong>Passwords from the phone.</strong> <code>phren sudo</code> and <code>phren secret-exec</code> show the exact command on your phone. What you type goes to that command, not to the agent.</li>
+          <li><strong>Mac windows.</strong> <code>phren mac-windows on</code> lets your paired iPhone see and control windows on a Mac. It is off by default.</li>
+          <li><strong>Release rules.</strong> <code>phren authority</code> says per project what agents may merge, publish or deploy without asking. <a href="https://github.com/alaarab/phren/blob/main/docs/authority.md">Release authority</a></li>
+          <li><strong>Obsidian.</strong> <a href="#cli-general">Export and import</a> your memory as a vault.</li>
+        </ul>
+        <p>Every command is in the <a href="https://github.com/alaarab/phren/blob/main/docs/cli.md">command reference</a>.</p>
       </section>
 
       <!-- ============================================================ -->
@@ -1164,7 +1267,7 @@ stateDiagram-v2
         <p>Findings repeatedly confirmed accumulate a <strong>decay-resistance boost</strong> and decay 3x slower. Pin permanent knowledge to <code>truths.md</code> with <code>revise_finding</code> (action <code>pin</code>) or <code>phren pin</code>.</p>
 
         <h2 id="c-consolidation">Consolidation <a href="#c-consolidation" class="anchor-link">#</a></h2>
-        <p>As <code>FINDINGS.md</code> grows, phren triggers consolidation. It deduplicates entries, archives older ones into collapsed <code>&lt;details&gt;</code> blocks, and promotes patterns appearing in 2+ projects to <code>global/FINDINGS.md</code>.</p>
+        <p>As <code>FINDINGS.md</code> grows, phren triggers consolidation. It deduplicates entries, moves older ones to topic pages under <code>reference/topics/</code>, where search still finds them, and promotes patterns appearing in 2+ projects to <code>global/FINDINGS.md</code>.</p>
         <p><strong>Automatic triggers:</strong></p>
         <ul>
           <li>25 entries added since the last consolidation marker, or</li>
@@ -1680,7 +1783,7 @@ phren hooks add-custom Stop "curl -s http://localhost:9090/notify"</code></pre>
 
         <div class="ref-card">
           <div class="ref-card-name">phren modules enable|disable &lt;name&gt; [--profile &lt;name&gt;]</div>
-          <div class="ref-card-desc">Enable or disable a module: <code>hook</code>, <code>git</code>, <code>schedules</code>, <code>conductor</code>, <code>fanout</code>, <code>code</code>.</div>
+          <div class="ref-card-desc">Enable or disable a module: <code>hook</code>, <code>git</code>, <code>schedules</code>, <code>conductor</code>, <code>fanout</code>, <code>code</code>, <code>browser</code>.</div>
         </div>
 
         <div class="ref-card">
@@ -2003,7 +2106,7 @@ phren skills remove my-project deploy         # Delete</code></pre>
         <p class="docs-subtitle">A terminal UI for browsing and managing your entire project store. Launch with <code>phren</code> or <code>phren shell</code>.</p>
 
         <h2 id="sh-views">Views <a href="#sh-views" class="anchor-link">#</a></h2>
-        <p>The shell has eight views. Switch between them with single-key shortcuts or the <kbd>:</kbd> palette.</p>
+        <p>The shell has a view for each of these, and a Graph view (<kbd>g</kbd>). Switch between them with single-key shortcuts or the <kbd>:</kbd> palette.</p>
 
         <h3 id="sh-projects">Projects <kbd>p</kbd></h3>
         <div class="shell-view-card">
@@ -2065,8 +2168,6 @@ phren skills remove my-project deploy         # Delete</code></pre>
           <thead><tr><th>Command</th><th>Description</th></tr></thead>
           <tbody>
             <tr><td><code>:open &lt;project&gt;</code></td><td>Set active project context</td></tr>
-            <tr><td><code>:work next</code></td><td>Promote top Queue item to Active</td></tr>
-            <tr><td><code>:tidy [keep]</code></td><td>Archive Done items</td></tr>
             <tr><td><code>:find add &lt;text&gt;</code></td><td>Add a finding</td></tr>
             <tr><td><code>:find remove &lt;id&gt;</code></td><td>Remove a finding</td></tr>
             <tr><td><code>:run fix</code></td><td>Run doctor --fix</td></tr>
@@ -2435,8 +2536,8 @@ refactor: extract keyword logic from hook-prompt</code></pre>
           </div>
           <div class="security-card">
             <span class="card-icon">&#x1f511;</span>
-            <div class="card-title">No Credentials Stored</div>
-            <p>Phren never stores API keys, tokens, or passwords. All credentials come from environment variables at runtime.</p>
+            <div class="card-title">Credentials Stay on This Computer</div>
+            <p>Memory features read keys from environment variables. Keys you save for optional features stay in files only your user can read, and are never synced.</p>
           </div>
           <div class="security-card">
             <span class="card-icon">&#x1f6e1;</span>
@@ -2467,7 +2568,7 @@ refactor: extract keyword logic from hook-prompt</code></pre>
         </div>
 
         <h3 id="credential-handling">Credential Handling</h3>
-        <p>Phren reads credentials exclusively from environment variables. It never writes secrets to disk.</p>
+        <p>The memory features read credentials from environment variables. Optional features can save a key you give them: provider keys for <code>phren agent</code>, a GitLab or gitboy token, an ElevenLabs key and a model server key. Those files are readable only by your user (mode 600) and stay out of the synced store.</p>
         <div class="table-scroll"><table class="docs-table">
           <thead>
             <tr><th>Variable</th><th>Purpose</th></tr>
@@ -2505,9 +2606,8 @@ refactor: extract keyword logic from hook-prompt</code></pre>
           <thead><tr><th>Role</th><th>Permissions</th></tr></thead>
           <tbody>
             <tr><td><code>admin</code></td><td>Full access: read, write, delete, policy changes</td></tr>
-            <tr><td><code>maintainer</code></td><td>Read, write, delete. No policy changes.</td></tr>
-            <tr><td><code>contributor</code></td><td>Read and write. No delete or policy changes.</td></tr>
-            <tr><td><code>viewer</code></td><td>Read only</td></tr>
+            <tr><td><code>contributor</code></td><td>Add, edit and remove findings and notes. No configuration changes.</td></tr>
+            <tr><td><code>reader</code></td><td>Read only</td></tr>
           </tbody>
         </table></div>
         <p>All write, policy, and delete operations are checked against RBAC before mutation. Unauthorized attempts are logged in <code>.runtime/audit.log</code>.</p>
@@ -2705,14 +2805,13 @@ phren graph link web-app "Turbo builds avoid dist races" "build-system"</code></
         <p>The <code>search_knowledge</code> MCP tool searches across all indexed projects by default. Cross-project findings from <code>global/FINDINGS.md</code> are included in all searches.</p>
 
         <h2 id="rbac">RBAC Roles <a href="#rbac" class="anchor-link">#</a></h2>
-        <p>Phren supports four role levels. The actor is identified by <code>PHREN_ACTOR</code> (defaults to <code>$USER</code>).</p>
+        <p>Phren has three roles. The actor is identified by <code>PHREN_ACTOR</code> (defaults to <code>$USER</code>).</p>
         <div class="table-scroll"><table class="docs-table">
           <thead><tr><th>Role</th><th>Permissions</th></tr></thead>
           <tbody>
             <tr><td><code>admin</code></td><td>Full access. Can modify governance, access control, workflow policies, and all project data.</td></tr>
-            <tr><td><code>maintainer</code></td><td>Can add/edit/remove findings and skills. Cannot modify governance or access control.</td></tr>
-            <tr><td><code>contributor</code></td><td>Can add findings. Cannot remove or edit existing entries.</td></tr>
-            <tr><td><code>viewer</code></td><td>Read-only access.</td></tr>
+            <tr><td><code>contributor</code></td><td>Can add, edit and remove findings and notes. Cannot change configuration.</td></tr>
+            <tr><td><code>reader</code></td><td>Read-only access.</td></tr>
           </tbody>
         </table></div>
         <p>Access control is configured in <code>~/.phren/.config/access-control.json</code>. If no file exists, all users have full access.</p>
@@ -2726,7 +2825,7 @@ phren graph link web-app "Turbo builds avoid dist races" "build-system"</code></
           <li><strong>Create a shared git remote</strong> for <code>~/.phren</code></li>
           <li><strong>Define profiles</strong> per team role (e.g. <code>frontend.yaml</code>, <code>backend.yaml</code>)</li>
           <li><strong>Register each machine</strong> in <code>machines.yaml</code>, then run <code>phren init</code></li>
-          <li><strong>Set up RBAC</strong> so team leads are admins, developers are maintainers or contributors</li>
+          <li><strong>Set up RBAC</strong> so team leads are admins, developers are contributors</li>
         </ol>
 
         <h3 id="two-person-team">Example: Two-Person Team</h3>
@@ -2834,8 +2933,6 @@ phren team join git@github.com:example-org/phren-forge.git
       <span>made with love by <a href="https://github.com/alaarab" style="color:var(--text-muted);text-decoration:none;">@alaarab</a> &amp; claude</span>
       <span class="dot-sep">•</span>
       <span>by <a href="https://alastack.com" style="color:var(--text-muted);text-decoration:none;">Alastack</a></span>
-      <span class="dot-sep">•</span>
-      <span style="opacity:0.5;font-size:11px">v0.3.67</span>
     </div>
     <div class="footer-right">
       <a href="https://github.com/alaarab/phren" target="_blank" rel="noopener">GitHub</a>

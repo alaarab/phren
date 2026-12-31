@@ -10,7 +10,7 @@
 <div class="eyebrow">phren for iPhone</div>
 <h1>Your memory.<br>Your agents.<br>In your pocket.</h1>
 <p class="lead">A native iPhone app for your phren store and for the coding agents running on your own computers. Talk to them, approve what they ask, send them work and see what they know. Nothing goes through a phren server, because there isn't one.</p>
-<p><span class="status">In TestFlight testing · version 1.0.26 · iOS 17 or later</span></p>
+<p><span class="status">In TestFlight testing · iOS 17 or later</span></p>
 <div class="cta"><a class="button" href="get-started.html">Get started</a><a class="button secondary" href="support.html">Support</a></div>
 <p class="note">Screenshots use sample projects and sample computers.</p>
 
@@ -31,6 +31,10 @@
 <h2>More in the app</h2>
 <ul>
 <li><strong>A conductor for all your computers.</strong> Start a conductor and tell it what you want done. It sees the live sessions on every linked computer, hands work to one or starts a new worker, and tells you when a worker finishes, needs you or stops. Computers shows each machine's load, memory and disk.</li>
+<li><strong>Inbox.</strong> At the top of Agents: the questions, approvals and jobs that wait for you, from every computer. Answer, resolve or dismiss each one.</li>
+<li><strong>Housekeeping</strong>, on each computer's page: what is wrong, what can be cleaned with your approval, and the programs that use the most memory, with a button to end them.</li>
+<li><strong>Browsers.</strong> Watch an agent's browser live, take over with taps and typing, or replay a recent run. Find it under Web servers.</li>
+<li><strong>Mac windows.</strong> See and control a Mac's windows, after you run <code>phren mac-windows on</code> on that Mac.</li>
 <li><strong>Start an agent</strong> in a project folder on any computer, in a new worktree if you like, with the agent, model, effort and permission mode in one sheet. Quick chat asks about a project from its memory.</li>
 <li><strong>Terminal</strong> opens the exact Herdr pane, with a key bar, shortcut panels, pinch to resize and image uploads. Servers with only SSH open a plain terminal, and Set up a new server gets a fresh machine ready in one pass.</li>
 <li><strong>Search.</strong> Search across every store.</li>
@@ -54,7 +58,7 @@
 <h2>What you need</h2>
 <ul>
 <li><strong>Phren Hook on each computer</strong> that runs your agents. <code>npx --yes @phren/cli@latest pair</code> installs it and pairs the phone in one step. See <a href="phren-hook.html">Phren Hook</a>.</li>
-<li><strong>Herdr</strong> on that computer for chat, status, approvals and starting agents. <a href="get-started.html#herdr">What works without Herdr</a>.</li>
+<li><strong>Herdr</strong> or tmux on that computer for chat, status, approvals and starting agents. <a href="get-started.html#herdr">What works without Herdr</a>.</li>
 <li><strong>SSH</strong> turned on, and <strong>Tailscale</strong> when you are away from home. No public port, Funnel or relay.</li>
 <li><strong>A phren store</strong>, read from a paired computer or synced through a GitHub repository you own. Agents and terminals work without GitHub.</li>
 </ul>

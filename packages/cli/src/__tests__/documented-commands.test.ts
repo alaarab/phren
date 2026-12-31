@@ -1,7 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { lookupCommand } from "../cli-registry.js";
-import { runCliSpawn, setupIsolatedCliEnv, grantAdmin } from "../test-helpers.js";
+import { lookupCommand, REGISTRY } from "../cli-registry.js";
+import { grantAdmin, runCliSpawn, setupIsolatedCliEnv } from "../test-helpers.js";
 
 const read = (file: string) => readFileSync(new URL("../../../../" + file, import.meta.url), "utf8");
 const site = read("docs/docs.html");
@@ -23,6 +23,17 @@ it("keeps the quick reference, site and text reference on real CLI commands", ()
       for (const option of sub.split("|")) expect(names, line).toContain(option);
     }
   }
+});
+
+it("names every visible CLI command in a page of the manual", () => {
+  const docs = new URL("../../../../docs/", import.meta.url);
+  const manual = readdirSync(docs).filter(file => file.endsWith(".md"))
+    .map(file => readFileSync(new URL(file, docs), "utf8")).join("\n");
+  const visible = REGISTRY.filter(command => !command.hidden)
+    .flatMap(command => [command.name, ...(command.subcommands ?? []).map(sub => `${command.name} ${sub.name}`)]);
+  const missing = visible.filter(command =>
+    !new RegExp(`phren ${command.replaceAll(".", "\\.")}(?![\\w.-]*\\w)`).test(manual));
+  expect(missing, "add these to docs/cli.md").toEqual([]);
 });
 
 it("documents the required text and project for note edits and team promotion", () => {
