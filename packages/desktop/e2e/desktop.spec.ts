@@ -26,6 +26,7 @@ function fixture(name: string): Promise<unknown> {
 }
 
 let dir: string;
+let savedConfig: string | undefined;
 let hook: FakeHook;
 let hub: OverviewHub;
 let closeServer: (() => Promise<void>) | undefined;
@@ -42,6 +43,8 @@ test.beforeAll(async () => {
 
   dir = await mkdtemp(path.join(tmpdir(), "desktop-smoke-"));
   process.env.PHREN_BRIDGE_HOME = dir;
+  savedConfig = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = dir; // not the Herdr shortcuts of whoever runs this
 
   const [overview, transcript, gitStatus, diff] = await Promise.all([
     fixture("overview.json"),
@@ -109,6 +112,8 @@ test.afterAll(async () => {
     try { unlinkSync(UI_LINK); } catch { /* already gone */ }
   }
   delete process.env.PHREN_BRIDGE_HOME;
+  if (savedConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+  else process.env.XDG_CONFIG_HOME = savedConfig;
 });
 
 test("sidebar, chat and changes render against the fake Hook", async ({ page }) => {
