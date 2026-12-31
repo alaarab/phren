@@ -196,6 +196,7 @@
 .pc-held-queue { border-bottom: 1px solid var(--border); padding: var(--space-sm); }
 .pc-held-row + .pc-held-row { border-top: 1px solid var(--border); margin-top: var(--space-sm); padding-top: var(--space-sm); }
 .pc-held-text { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 100px; overflow: auto; font-size: var(--font-ui); }
+.pc-held-files, .pc-pending-files { color: var(--text-2); font-size: var(--font-meta); overflow-wrap: anywhere; }
 .pc-held-state { color: var(--muted); font-size: var(--font-meta); margin: var(--space-xs) 0; }
 .pc-queue-action, .pc-send-choice { font: inherit; color: var(--text-2); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); padding: 5px 9px; cursor: pointer; }
 .pc-queue-action { margin: var(--space-xs) var(--space-xs) 0 0; }

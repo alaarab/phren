@@ -133,6 +133,8 @@ describe("chat delivery reconciliation", () => {
     const c = chat();
     await c.send("yes");
     const removed = c.echoes()[0].id;
+    expect(c.el.find("pc-pending-x")).toBeUndefined(); // it certainly still goes: nothing that reads as Cancel
+    c.socket.frame({ type: "delivery", deliveryId: removed, state: "unknown" });
     c.el.find("pc-pending-x")!.fire("click");
     expect(c.echoes()).toHaveLength(0);
     expect(c.el.find("pc-pending")!.hidden).toBe(true);
@@ -201,13 +203,29 @@ describe("chat delivery reconciliation", () => {
     const id = c.echoes()[0].id;
     const queued = user(0, "next step");
     c.socket.frame({ type: "append", totalLines: 1, entries: [{ ...queued, raw: { ...queued.raw, phrenQueued: true } }] });
-    expect(c.echoes().map(e => e.id)).toEqual([id]);
-    expect(c.el.find("pc-pending-state queued")?.textContent).toBe("Queued");
+    expect(c.echoes()).toMatchObject([{ id, waits: true }]);
+    expect(c.el.find("pc-pending-state queued")).toBeUndefined();
+    expect(c.el.find("pc-held-state")?.textContent).toBe("Queued in the agent");
     await vi.advanceTimersByTimeAsync(2000);
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/v1/prompt/status"))).toHaveLength(1);
     c.socket.frame({ type: "delivery", deliveryId: id, state: "failed", reason: "Cancelled before consumption" });
     expect(c.el.find("pc-pending-state failed")?.textContent).toBe("Failed: Cancelled before consumption");
     expect(c.echoes()[0].deliveryState).toBe("failed");
+  });
+
+  it("pairs rows with submissions by the Hook's id, never by the same words of another one", async () => {
+    const c = chat();
+    await c.send("yes");
+    await c.send("yes");
+    const [one, two] = c.echoes().map(e => e.id);
+    const raw = user(0, "yes").raw;
+    c.socket.frame({ type: "append", totalLines: 1, entries: [{ line: 0, raw: { ...raw, phrenQueued: true, phrenDeliveryId: two } }] });
+    expect(c.echoes().map(e => e.waits)).toEqual([true, true]);
+    expect(c.el.find("pc-pending-msg")?.textContent).toBe("yes"); // the first one, which the agent does not list
+    c.socket.frame({ type: "append", totalLines: 2, entries: [{ line: 1, raw: { ...raw, phrenDeliveryId: "somebody-else" } }] });
+    expect(c.echoes().map(e => e.id)).toEqual([one, two]);
+    c.socket.frame({ type: "append", totalLines: 3, entries: [{ line: 2, raw: { ...raw, phrenDeliveryId: two } }] });
+    expect(c.echoes().map(e => e.id)).toEqual([one]);
   });
 
   it.each([false, true])("settles a consumed queued submission once when its real row arrives later (reconnect: %s)", async (reconnect) => {
@@ -225,7 +243,8 @@ describe("chat delivery reconciliation", () => {
     expect(c.echoes().map(e => e.id)).toEqual([two]);
     c.socket.frame({ type: "append", totalLines: 4, entries: [user(3, "yes")] });
     expect(c.echoes().map(e => e.id)).toEqual([two]);
-    expect(c.el.find("pc-pending-state queued")?.textContent).toBe("Queued");
+    expect(c.el.find("pc-pending-state queued")).toBeUndefined();
+    expect(c.el.find("pc-held-text")?.textContent).toBe("yes");
     if (reconnect) {
       // The reconnect window retains A's real row but neither original queue row.
       c.socket.frame({ type: "backlog", reset: true, startLine: 3, totalLines: 100, entries: [user(3, "yes")] });

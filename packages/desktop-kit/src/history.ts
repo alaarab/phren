@@ -89,6 +89,18 @@ export const AgentQueuedMessages = {
     return value.split(WHITESPACE).filter(part => part.length > 0).join(" ");
   },
 
+  /** The words as written, for showing: line breaks kept, picture labels and the attachment footer gone. */
+  shownText(text: string): string {
+    return text.replace(IMAGE_MARKER, "").replace(/Attached files on this computer:(?:\s+~?\/[^\n]*)*/g, "").trim();
+  },
+
+  /** How many pictures or files the text says it carries. */
+  attachmentCount(text: string): number {
+    const footers = text.match(/Attached files on this computer:(?:\s+~?\/[^\n]*)*/g) ?? [];
+    const files = footers.reduce((count, footer) => count + footer.split("\n").slice(1).filter(line => line.trim().length > 0).length, 0);
+    return Math.max(files, text.match(IMAGE_MARKER)?.length ?? 0);
+  },
+
   /** Pairs one real turn with one earlier queue row, preferring its key; text fallback only within the page. */
   replacements(messages: TranscriptMessage[], pageIDs: Set<string>, acknowledgedRealIDs: Set<string>): Map<string, string> {
     const pending: TranscriptMessage[] = [];

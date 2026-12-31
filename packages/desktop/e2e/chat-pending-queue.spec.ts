@@ -212,3 +212,103 @@ test("a rejected replacement recovered and sent once stays out of the draft on r
   await expect(input).toHaveValue("");
   await expect(page.locator(".pc-pending-row")).toHaveCount(0);
 });
+
+/** A chat whose Claude lists the queued rows the test pushes; every send is accepted as queued. */
+async function openAgentQueue(page: Page) {
+  const overview = overviewFrame([chatRow("queue", "Review", "working")]);
+  overview.phren.capabilities = { ...overview.phren.capabilities, ...{ queuedMessageActions: ["claude"] } };
+  harness = await startHarness("agent-queue", {
+    overviewFrames: [overview],
+    transcriptFrames: [{ raw: { type: "user", uuid: "start", message: { role: "user", content: "Start here" } } }],
+    routes: {
+      "POST /v1/prompt": () => ({ json: { state: "queued" } }),
+      "POST /v1/prompt/status": () => ({ json: { state: "queued" } }),
+      "POST /v1/prompt/queue": () => ({ json: { messages: ["Look at this\n\nAttached files on this computer:\n/tmp/shot.png"] } }),
+      "POST /v1/upload": () => ({ json: { path: "/tmp/shot.png" } }),
+    },
+  });
+  await openChat(page, harness.url, "Review", "Start here");
+  const sends = () => harness!.hook.calls.filter(call => call.path === "/v1/prompt").map(call => call.body as { text: string; deliveryId: string });
+  const row = (line: number, content: string, extra = {}) => harness!.hook.pushTranscript(undefined, {
+    type: "append", totalLines: line + 1, entries: [{ line, raw: { type: "user", message: { role: "user", content }, ...extra } }],
+  });
+  return { input: page.locator(".pc-input"), queue: page.locator(".pc-held-queue"), sends, row };
+}
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+
+test("a queued message is shown once, from sending it until its turn starts", async ({ page }) => {
+  const { input, queue, sends, row } = await openAgentQueue(page);
+  await input.fill("Then run the tests");
+  await input.press("Enter");
+  await expect(page.locator(".pc-pending-state")).toHaveText("Queued");
+  await expect(page.getByText("Then run the tests")).toHaveCount(1);
+  const [{ deliveryId }] = sends();
+  row(20, "Then run the tests", { phrenQueued: true, phrenDeliveryId: deliveryId });
+  await expect(queue.getByRole("button", { name: "Send now", exact: true })).toBeVisible();
+  await expect(page.getByText("Then run the tests")).toHaveCount(1);
+  row(21, "Then run the tests", { phrenDeliveryId: deliveryId });
+  await expect(page.locator(".ct-user-bubble", { hasText: "Then run the tests" })).toBeVisible();
+  await expect(queue).toBeHidden();
+  await expect(page.getByText("Then run the tests")).toHaveCount(1);
+  expect(sends()).toHaveLength(1);
+});
+
+test("a queued picture is named once, and Edit brings the picture itself back", async ({ page }) => {
+  const { input, queue, sends, row } = await openAgentQueue(page);
+  await page.locator('input[type="file"]').first().setInputFiles({ name: "shot.png", mimeType: "image/png", buffer: PNG });
+  await input.fill("Look at this");
+  await expect(page.locator(".pc-primary")).toBeEnabled();
+  await input.press("Enter");
+  await expect.poll(sends).toHaveLength(1);
+  row(20, "[Image #1] Look at this\n\nAttached files on this computer:\n/tmp/shot.png", { phrenQueued: true });
+  await expect(page.locator(".pc-held-text")).toHaveText("Look at this");
+  await expect(page.locator(".pc-held-files")).toHaveText("Attached: shot.png");
+  await expect(page.getByText("Look at this")).toHaveCount(1);
+  await queue.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(input).toHaveValue("Look at this");
+  await expect(page.locator(".pc-attach")).toHaveCount(1);
+  await expect(page.locator(".pc-pending-row")).toHaveCount(0);
+  await expect(page.getByText("Look at this")).toHaveCount(0);
+  expect(sends()).toHaveLength(1);
+});
+
+for (const from of ["sending", "unknown"]) {
+  test(`Send now on a message that is ${from} by then does not send it again`, async ({ page }) => {
+    const item = { id: "held", text: "Only once", state: "queued" };
+    const { input, queue } = await openQueue(page, item);
+    await expect(queue).toContainText(item.text);
+    if (from === "sending") item.state = from;
+    // It got lost between the last look and the cancel: the Hook says what it was.
+    else await page.route("**/v1/prompt/after-turn/cancel", route => route.fulfill({ json: { item: { ...item, state: "cancelled" }, from } }));
+    await queue.getByRole("button", { name: "Send now" }).click();
+    if (from === "sending") await expect(queue).toContainText("already on its way");
+    else await expect(input).toHaveValue("Only once");
+    expect(harness!.hook.calls.filter(call => call.path === "/v1/prompt")).toHaveLength(0);
+  });
+}
+
+test("Send now after a queue request without an answer takes the queued one back first", async ({ page }) => {
+  const { input, queue, items } = await openQueue(page);
+  let id = "", late: { id: string; text: string; state: string };
+  await page.route("**/v1/prompt/after-turn", route => {
+    late = { ...route.request().postDataJSON(), state: "queued" };
+    id = late.id;
+    return route.fulfill({ status: 504, json: { error: "No answer" } });
+  });
+  await input.fill("Only once");
+  await input.press("Enter");
+  await page.getByRole("button", { name: "After this turn", exact: true }).click();
+  // It reached the Hook after all, too late for the list the app has seen.
+  await page.route("**/v1/prompt/after-turn/cancel", route => { items.push(late); return route.fallback(); });
+  await expect(input).toHaveValue("Only once");
+  await expect.poll(() => id).not.toBe("");
+  await expect(page.locator(".pc-primary")).toBeEnabled();
+  await input.press("Enter");
+  await page.locator(".pc-send-choice", { hasText: "Send now" }).click();
+  await expect.poll(() => harness!.hook.calls.filter(call => call.path === "/v1/prompt").length).toBe(1);
+  // The same id, so the Hook refuses the queue request should it still arrive.
+  expect(harness!.hook.calls.find(call => call.path === "/v1/prompt")!.body).toMatchObject({ text: "Only once", deliveryId: id });
+  expect(items).toHaveLength(0);
+  await expect(queue).toBeHidden();
+});

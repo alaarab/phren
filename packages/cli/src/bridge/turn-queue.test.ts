@@ -106,7 +106,8 @@ it("does not hold back a new terminal, or a prompt behind a lost send that was l
   let restarted = await lost();
   await restarted.tick(); expect(send).not.toHaveBeenCalled();
   await expect(restarted.change(target, "message-0001", "Other words")).rejects.toMatchObject({ status: 409 });
-  expect(await restarted.change(target, "message-0001")).toMatchObject({ state: "cancelled" });
+  // A client that wants to send the words again learns that they may already have been typed.
+  expect(await turnQueueRoute(restarted, "/v1/prompt/after-turn/cancel", { target, id: "message-0001" })).toMatchObject({ item: { state: "cancelled" }, from: "unknown" });
   await restarted.tick(); expect(send.mock.calls.map(call => call[2])).toEqual(["message-0002"]);
 
   await deliveries.submitted(target, "Review this"); await restarted.tick();
