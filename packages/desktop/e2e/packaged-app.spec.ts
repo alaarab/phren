@@ -8,6 +8,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { _electron, expect, test } from "@playwright/test";
+import { load } from "js-yaml";
+import { noteLines } from "../electron/updates.js";
 import { startFakeHook } from "../src/testing/fake-hook.js";
 
 const mac = process.platform === "darwin", windows = process.platform === "win32";
@@ -23,6 +25,20 @@ const running = (home: string) => (windows
   ? execFileSync("powershell.exe", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }"], { encoding: "utf8" })
   : execFileSync("ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8" }))
   .split("\n").map((line) => line.trim()).filter((line) => line.includes(home) || line.includes(program));
+
+test("the update file holds this version's notes for What's new", () => {
+  const file = path.join(release, mac ? "latest-mac.yml" : windows ? "latest.yml" : "latest-linux.yml");
+  expect(existsSync(file), "build the installers first, without --dir").toBe(true);
+  const update = load(readFileSync(file, "utf8")) as { version: string; releaseNotes?: string };
+  const { version } = JSON.parse(readFileSync(path.join(import.meta.dirname, "../package.json"), "utf8"));
+  expect(update.version).toBe(version);
+  const changelog = readFileSync(path.join(import.meta.dirname, "../CHANGELOG.md"), "utf8");
+  const section = changelog.slice(changelog.indexOf(`## [${version}]`)).split(/\n## /)[0];
+  const lines = section.split(/\r?\n/).filter((line) => line.startsWith("- ")).map((line) => line.replaceAll("**", "").replaceAll("`", ""));
+  expect(lines.length).toBeGreaterThan(0);
+  expect(update.releaseNotes?.trim().split("\n")).toEqual(lines);
+  expect(noteLines(update.releaseNotes)).toEqual(lines.slice(0, 12));
+});
 
 test("the packaged app opens, shows a chat and Studio, and quits cleanly", async ({}, info) => {
   expect(program, "build the package first: node packages/desktop/scripts/package.mjs").toBeTruthy();
