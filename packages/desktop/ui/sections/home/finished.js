@@ -1,3 +1,4 @@
+import { stableOrder } from "../refresh.js";
 import { el } from "../../dom.js";
 import { projectOf, sessions, store } from "../../shell/store.js";
 import { age, rowShell, replySub, setText } from "./rows.js";
@@ -43,7 +44,10 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
         return more;
       }]);
     }
-    fill("finished", rows.map((row) => cacheOf("finished").get(...row)), "Nothing finished yet.", awayRows.length + returnTotal);
+    const waiting = !state.merged || state.reading || state.merged.computers.some((c) =>
+      c.state === "online" && (!receipts.has(c.computer) || !runs.has(c.computer)));
+    scope.classList.toggle?.("awaiting-work", Boolean(waiting));
+    fill("finished", rows.map((row) => cacheOf("finished").get(...row)), waiting ? "" : "Nothing finished yet.", awayRows.length + returnTotal);
   }
 
   function renderAway() {
@@ -171,12 +175,15 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
     return match ? decorateHomeHandoff(shell.button, match.computer, match.child, sessions(state.merged, { includeOffline: true })) : shell.button;
   }
 
+  const order = stableOrder();
   function renderReturns() {
     const rows = [];
     for (const list of receipts.values()) for (const entry of list) if (entry.receipt?.returned) rows.push({ kind: "return", at: String(entry.receipt.returned.at), entry });
     for (const list of runs.values()) for (const entry of list) rows.push({ kind: "run", at: entry.at, entry });
     rows.sort((a, b) => b.at.localeCompare(a.at));
-    returnRows = rows.slice(0, MAX_RETURNS).map(({ kind, entry }) => {
+    const shown = order(rows.slice(0, MAX_RETURNS), ({ kind, entry }) =>
+      kind === "run" ? entry.id : returnId(entry.receipt));
+    returnRows = shown.map(({ kind, entry }) => {
       const id = kind === "run" ? entry.id : returnId(entry.receipt);
       const match = kind === "run" ? launched(entry) : overviewChild(entry.receipt.target);
       const sig = JSON.stringify([entry, seen.has(id), age(kind === "run" ? entry.at : entry.receipt.returned.at), match ? rowSig(match) : null]);

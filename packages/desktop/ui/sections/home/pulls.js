@@ -1,3 +1,4 @@
+import { stableOrder } from "../refresh.js";
 import { el } from "../../dom.js";
 import { rowShell, age, rowCache, setText } from "./rows.js";
 import { checksWord, hostTerms, pullStanding } from "../../git-review.js";
@@ -73,13 +74,17 @@ export function inboxWords(rows) {
 
 const capital = (text) => text[0].toUpperCase() + text.slice(1);
 
-export function createPulls({ block, computers, openProject, isVisible, active, ready, now = () => Date.now() }) {
+export function createPulls({ changed, block, computers, openProject, isVisible, active, ready, now = () => Date.now() }) {
   let result = { pulls: [], loading: false, failed: false, unread: 0, unreadComputers: 0 };
   let expanded = false;
   let timer = null;
+  const order = stableOrder();
   const feed = createPullsFeed({
     computers, active, ready,
-    onUpdate(update) { result = update; render(); },
+    onUpdate(update) {
+      result = update;
+      changed(update.loading);
+    },
     canRead: () => isVisible() && document.visibilityState !== "hidden",
     now,
   });
@@ -136,10 +141,13 @@ export function createPulls({ block, computers, openProject, isVisible, active, 
   function render() {
     const scope = block("pulls");
     if (!scope) return;
-    const rows = inboxRows(result.pulls);
+    const rows = order(inboxRows(result.pulls), (item) => item.key);
+    // A failed refresh must still rank stale answers below current ones.
+    rows.sort((a, b) => Number(a.stale) - Number(b.stale));
     const words = inboxWords(rows.length ? rows : [{ terms: hostTerms(null) }]);
     const loadingOnly = result.loading && !rows.length;
     const hidden = !(rows.length || loadingOnly || result.failed);
+    scope.classList.toggle?.("awaiting-work", loadingOnly);
     if (scope.hidden !== hidden) scope.hidden = hidden;
     setText(scope.querySelector(".pulls-title"), capital(rows.length ? words.plural : "pull requests"));
     setText(scope.querySelector(".count"), rows.length ? String(rows.length) : "");

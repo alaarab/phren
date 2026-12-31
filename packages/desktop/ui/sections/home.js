@@ -1,5 +1,7 @@
+import { schedules } from "../shell/resources.js";
+import { createPaint } from "./refresh.js";
+import { readWork } from "./home/work.js";
 import { createSavedToday } from "./home/saved-today.js";
-import { DISPATCH_LIST, hookGet, hookPost } from "../api.js";
 import { projectOf, sessions, store } from "../shell/store.js";
 import { approvals } from "../shell/approvals.js";
 import { followUsage } from "../shell/usage-rings.js";
@@ -108,14 +110,23 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   const checks = createChecks({ block, openPrs });
   const onlineNames = () => (state.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
   const WEEK_MS = 7 * 86_400_000;
+  const paint = createPaint(paintWork);
+  // Requests and saved memory answer project by project for several seconds:
+  // collect them, and show the rest as soon as the round is complete.
+  const slowPaint = createPaint(() => {
+    if (!visible) return;
+    pulls.render();
+    savedToday.render();
+  }, 1500);
   const pulls = createPulls({
+    changed: (loading) => { slowPaint.schedule(); if (!loading) slowPaint.flush(); },
     block, computers: onlineNames, isVisible: () => visible, openProject: openPullProject,
     // A session there moved in the last week; and not a computer that is stressed or low on battery.
     active: (computer, project) => sessions(state.merged).some((row) => row.computer === computer && projectOf(row.child) === project && Date.now() - (Date.parse(row.child.lastChangedAt ?? "") || 0) < WEEK_MS),
     ready: (computer) => computerReady(computer, state.merged),
   });
   const renderUpNext = createUpNext({ block, scheduleLists, state });
-  const savedToday = createSavedToday({ block, state });
+  const savedToday = createSavedToday({ block, state, changed: slowPaint.schedule });
   const renderComputers = createComputers(shared);
   const renderConductor = createConductor({ root, state, receipts, open });
   const unsubscribeAway = finished.subscribe();
@@ -133,50 +144,22 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     void Promise.resolve(projects?.load?.()).catch(() => {}).then(() => projects?.open?.({ computer: pull.computer, name: pull.project }));
   }
 
-  /** Reads receipts and runs; resolves false when a computer's dispatch list could not be read (its old rows stay). */
-  async function pollReceipts() {
-    let ok = true;
-    const online = (state.merged?.computers ?? []).filter((c) => c.state === "online");
-    const answers = await Promise.all(online.map(async (c) => {
-      try {
-        const body = await hookGet(c.computer, "/v1/dispatch", DISPATCH_LIST);
-        const list = Array.isArray(body.dispatches) ? body.dispatches : [];
-        return [c.computer, list.map((receipt) => ({ receipt, computer: receipt.computer || c.computer }))];
-      } catch (error) {
-        if (error?.status !== 404) ok = false; // an older Hook without the route is not a failure
-        return [c.computer, receipts.get(c.computer) ?? []];
-      }
-    }));
-    receipts.clear();
-    for (const [computer, list] of answers) receipts.set(computer, list);
-    if (!visible) return ok;
-    // Finished runs of the schedules each computer owns.
-    const scheduled = await Promise.all(online.map(async (c) => {
-      try {
-        const body = await hookPost(c.computer, "/v1/schedules", {});
-        const out = [];
-        const list = Array.isArray(body.schedules) ? body.schedules : [];
-        scheduleLists.set(c.computer, list);
-        for (const schedule of list) {
-          if (schedule.owned === false) continue;
-          for (const run of Array.isArray(schedule.lastRuns) ? schedule.lastRuns : []) {
-            if (run.status === "launched" || run.status === "running") continue;
-            out.push({ id: `run:${run.id}`, at: String(run.finishedAt ?? run.startedAt ?? ""), run, schedule, computer: c.computer });
-          }
-        }
-        return [c.computer, out];
-      } catch {
-        scheduleLists.delete(c.computer);
-        return [c.computer, []];
-      }
-    }));
-    for (const computer of [...scheduleLists.keys()]) if (!online.some((c) => c.computer === computer)) scheduleLists.delete(computer);
-    runs.clear();
-    for (const [computer, list] of scheduled) runs.set(computer, list);
-    finished.seed(online);
+  let generation = 0;
+  function paintWork() {
+    if (!visible) return;
     finished.renderReturns();
     renderUpNext();
     renderConductor();
+  }
+  async function pollReceipts(force = false) {
+    const mine = ++generation;
+    const current = () => mine === generation;
+    const online = (state.merged?.computers ?? []).filter((c) => c.state === "online");
+    const ok = await readWork(online, { receipts, runs, scheduleLists, force, current, changed: paint.schedule });
+    if (current() && visible) {
+      finished.seed(online);
+      paint.schedule();
+    }
     return ok;
   }
 
@@ -199,7 +182,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     refreshBtn.setAttribute("aria-busy", "true");
     let ok = true;
     try {
-      const results = await Promise.all([pollReceipts(), pulls.reload(), savedToday.reload()]);
+      const results = await Promise.all([pollReceipts(true), pulls.reload(), savedToday.reload()]);
       ok = results[0] !== false;
     } catch { ok = false; }
     loading = false;
@@ -256,7 +239,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     if (left) return; // drawn again by show()
     render();
     const online = (value?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer).sort().join("\n");
-    if (visible && online && online !== polledFor) { polledFor = online; void pollReceipts(); pulls.update(); }
+    if (visible && online !== polledFor) { polledFor = online; void pollReceipts(); pulls.update(); }
   });
   const unsubscribeApprovals = approvals.subscribe(() => { if (!left) needs.render(); });
 
@@ -275,6 +258,10 @@ export function mountHome(root, { openSession, openPulls } = {}) {
       document.addEventListener("keydown", onKeydown);
     },
     hide() {
+      // A focused Run confirmation must recheck its revision on return.
+      if (block("upnext").querySelector(".home-list").contains(document.activeElement)) {
+        for (const computer of scheduleLists.keys()) schedules.invalidate(computer);
+      }
       visible = false;
       left = true;
       stopUpdatedTicks();
@@ -287,6 +274,9 @@ export function mountHome(root, { openSession, openPulls } = {}) {
       document.removeEventListener("keydown", onKeydown);
     },
     destroy() {
+      paint.cancel();
+      slowPaint.cancel();
+      schedules.clear();
       visible = false;
       stopUpdatedTicks();
       stopPolling();

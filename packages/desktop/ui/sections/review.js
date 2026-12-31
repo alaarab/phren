@@ -1,9 +1,10 @@
+import { dispatches } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Review: the review station. Every finished worker return across the online
 // computers becomes a queue item; each opens to its report and its diff, where
 // the owner leaves line comments that go back to that worker as one prompt, or
 // marks the work reviewed. Reads each computer's Hook through the daemon proxy.
-import { DISPATCH_LIST, hookGet, hookPost, readRepoFile } from "../api.js";
+import { hookPost, readRepoFile } from "../api.js";
 import { stateChip } from "../shell/returns.js";
 import { sessions, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
@@ -12,7 +13,7 @@ import { renderMarkdown } from "../chat/markdown.js";
 import { mountTrains } from "./trains.js";
 import { readAhead } from "../shell/read-ahead.js";
 import { countOf } from "../text.js";
-import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
+import { createPaint, stableOrder, createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "review-css";
 const POLL_MS = 15_000;
@@ -199,6 +200,7 @@ export function mountReview(root) {
     for (const item of state.items) item.group = groupOf(item);
   }
 
+  const order = stableOrder();
   function buildItems() {
     const items = [];
     const seen = new Set();
@@ -260,7 +262,7 @@ export function mountReview(root) {
   function renderQueue() {
     const groups = [["review", "Needs review"], ["done", "Done"], ["failed", "Failed"]];
     const nodes = [];
-    const shown = state.items.slice(0, MAX_ITEMS);
+    const shown = order(state.items.slice(0, MAX_ITEMS), (item) => item.key);
     for (const [id, label] of groups) {
       const rows = shown.filter((i) => i.group === id);
       if (!rows.length) continue;
@@ -308,32 +310,41 @@ export function mountReview(root) {
   const waiting = () => !store.merged || onlineComputers().some((c) => !state.receipts.has(c.computer));
 
   // Each computer's returns land as it answers; a failed read keeps the last ones, so the queue does not blink out.
+  const paint = createPaint(() => {
+    render();
+    prefetch();
+  });
   const read = createReads(async (computer) => {
     try {
-      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST);
+      const body = await dispatches.read(computer);
       const list = Array.isArray(body?.dispatches) ? body.dispatches : [];
       state.receipts.set(computer, list.map((receipt) => ({ receipt, computer: receipt.computer || computer })));
     } catch (err) {
       if (err?.status === 404 || !state.receipts.has(computer)) state.receipts.set(computer, []);
     }
     if (!onlineComputers().some((c) => c.computer === computer)) state.receipts.delete(computer);
-    render();
-    prefetch();
+    paint.schedule();
   });
 
   async function poll() {
     if (state.mode !== "queue") return;
     const online = onlineComputers().map((c) => c.computer);
     for (const computer of [...state.receipts.keys()]) if (!online.includes(computer)) state.receipts.delete(computer);
-    render();
+    if (!online.length || !state.items.length) render();
     await read(online);
+    paint.flush();
   }
+
+  const diffPaint = createPaint(() => {
+    regroup();
+    renderQueue();
+    updateSub();
+  });
 
   async function loadDiff(item) {
     if (state.diffs.has(item.key)) return state.diffs.get(item.key);
     const entry = { loading: true, files: [], error: "" };
     state.diffs.set(item.key, entry);
-    renderQueue();
     const target = item.receipt.target;
     if (!target) { entry.loading = false; entry.error = "This return has no worker target."; }
     else {
@@ -350,21 +361,21 @@ export function mountReview(root) {
       } catch (err) { entry.error = err?.message || String(err); }
       entry.loading = false;
     }
-    regroup();
-    renderQueue();
-    updateSub();
+    diffPaint.schedule();
+    if (![...state.diffs.values()].some((diff) => diff.loading)) diffPaint.flush();
     if (state.selected === item.key) renderDetail();
-    prefetch();
     return entry;
   }
 
+  // A fixed preview window, not a pool that keeps draining the whole queue.
+  const previews = new Set();
   function prefetch() {
-    const loading = [...state.diffs.values()].filter((d) => d.loading).length;
-    const slots = Math.max(0, PREFETCH - loading);
-    // Recent "done" returns need their diff before they can be placed.
-    const pending = state.items.filter((i) => (i.group === "review" || (i.group === "done" && isRecent(i) && !state.reviewed.has(i.key)))
-      && !state.diffs.has(i.key)).slice(0, slots);
-    for (const item of pending) void loadDiff(item);
+    for (const item of state.items) {
+      if (previews.size >= PREFETCH) break;
+      if (item.group !== "review" || previews.has(item.key)) continue;
+      previews.add(item.key);
+      if (!state.diffs.has(item.key)) void loadDiff(item);
+    }
   }
 
   async function loadPulls(item) {
@@ -392,8 +403,8 @@ export function mountReview(root) {
     // A computer dropping out for a moment does not take away the return being commented on.
     if (open && state.editor && !state.items.some((i) => i.key === open.key)) state.items.push(open);
     if (state.selected && !state.items.some((i) => i.key === state.selected)) state.selected = null;
-    if (!state.selected && state.items.length) {
-      const first = state.items.find((i) => i.group === "review") ?? state.items[0];
+    const first = state.items.find((i) => i.group === "review");
+    if (!state.selected && first) {
       state.selected = first.key;
       state.cursor = { file: 0, line: 0 };
       void loadDiff(first);
@@ -998,6 +1009,6 @@ export function mountReview(root) {
     },
     hide() { state.visible = false; timer.stop(); closeComment(); state.trains?.hide?.(); },
     focus() { if (state.mode === "trains") state.trains?.focus?.(); else queueEl.querySelector(".review-row.selected")?.focus(); },
-    destroy() { timer.stop(); unsubscribe(); document.removeEventListener("keydown", onKeydown); closeComment(); clearTimeout(state.hintTimer); state.trains?.destroy?.(); },
+    destroy() { diffPaint.cancel(); paint.cancel(); timer.stop(); unsubscribe(); document.removeEventListener("keydown", onKeydown); closeComment(); clearTimeout(state.hintTimer); state.trains?.destroy?.(); },
   };
 }

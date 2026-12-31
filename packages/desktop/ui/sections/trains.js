@@ -1,11 +1,12 @@
+import { dispatches } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Trains: release trains. Groups the open PRs waiting to ship per repository,
 // along with the head commit's checks, the integrator for that computer and the
 // owner's release authority. Merge and Publish appear only where the policy is
 // ask-first; pressing one confirms the action through the Hook.
-import { DISPATCH_LIST, hookGet, hookPost } from "../api.js";
+import { hookGet, hookPost } from "../api.js";
 import { projectOf, sessions, store } from "../shell/store.js";
-import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
+import { createPaint, createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "trains-css";
 const POLL_MS = 15_000;
@@ -131,11 +132,12 @@ export function mountTrains(container) {
 
   // Reads go to every computer at once and each lands as it answers, one at a time per computer and
   // route. A failed read keeps the last answer; only a Hook without the route (404) has none.
-  const reader = (read) => createReads(async (computer) => { await read(computer); render(); });
+  const paint = createPaint(render);
+  const reader = (read) => createReads(async (computer) => { await read(computer); paint.schedule(); });
 
   const loadReturns = reader(async (computer) => {
     try {
-      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST);
+      const body = await dispatches.read(computer);
       state.returns.set(computer, Array.isArray(body?.dispatches) ? body.dispatches : []);
     } catch (err) { if (err?.status === 404) state.returns.delete(computer); }
   });
@@ -190,7 +192,8 @@ export function mountTrains(container) {
     render();
     await Promise.all([loadReturns(computers), loadAuthority(computers), loadIntegrator(computers), loadPulls()]);
     if (computers.length) state.settled = true;
-    render();
+    paint.schedule();
+    paint.flush();
   }
 
   // ---- grouping -------------------------------------------------------
@@ -514,6 +517,6 @@ export function mountTrains(container) {
   return {
     show() { state.visible = true; timer.start(); void poll(); },
     hide() { state.visible = false; timer.stop(); },
-    destroy() { timer.stop(); unsubscribe(); },
+    destroy() { paint.cancel(); timer.stop(); unsubscribe(); },
   };
 }

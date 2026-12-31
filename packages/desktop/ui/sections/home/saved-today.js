@@ -62,7 +62,7 @@ export function openSaved(entry) {
   showSection("memory")?.open?.({ computer: entry.computer, project: entry.project, segment: "findings", search: memorySearchFor(entry.text) });
 }
 
-export function createSavedToday({ block, state }) {
+export function createSavedToday({ block, state, changed }) {
   const scope = block("saved-today");
   const list = scope.querySelector(".home-list");
   const more = el("button", "home-more");
@@ -159,43 +159,57 @@ export function createSavedToday({ block, state }) {
     let ok = 0;
     try {
       const computers = (state.merged?.computers ?? []).filter(row => row.state === "online");
-      const sources = (await Promise.all(computers.map(async ({ computer }) => {
+      const claimed = new Set();
+      const findings = [];
+      // Give a local copy first choice of shared projects, but never strand
+      // another computer behind a slow directory or a slow project.
+      const directories = computers.map(async ({ computer }) => {
         try {
           const { stores = [] } = await hookGet(computer, "/v1/store/directory");
-          return stores.filter(store => store.available && store.id).map(store => ({ ...store, computer }));
+          return stores.filter((store) => store.available && store.id);
         } catch { return []; }
-      }))).flat();
-      // One read per store and project: a store synced to several computers is read from the preferred one.
-      const jobs = new Map();
-      for (const source of sources) {
-        for (const project of source.projects) {
-          const key = JSON.stringify([source.id, project]);
-          const kept = jobs.get(key);
-          if (!kept || rankOf(source.computer) < rankOf(kept.computer)) jobs.set(key, { computer: source.computer, storeId: source.id, project });
+      });
+      const local = computers.findIndex(({ computer }) => rankOf(computer) === 0);
+      const preferred = local < 0 ? null : Promise.race([
+        directories[local], new Promise((resolve) => setTimeout(resolve, 150)),
+      ]);
+      await Promise.all(computers.map(async ({ computer }, index) => {
+        const stores = await directories[index];
+        if (preferred && index !== local) await preferred;
+        const jobs = [];
+        for (const store of stores) {
+          for (const project of store.projects) {
+            const key = JSON.stringify([store.id, project]);
+            if (claimed.has(key)) continue;
+            claimed.add(key);
+            jobs.push({ computer, storeId: store.id, project });
+          }
         }
+        await pool(jobs, PER_COMPUTER, alive, readProject);
+      }));
+      if (alive()) {
+        if (!attempts || ok) entries = findings;
+        failed = attempts > 0 && ok === 0;
+        changed();
       }
-      const byComputer = new Map();
-      for (const job of jobs.values()) byComputer.set(job.computer, [...(byComputer.get(job.computer) ?? []), job]);
-      const findings = [];
-      await Promise.all([...byComputer.values()].map((group) => pool(group, PER_COMPUTER, alive, async ({ computer, storeId, project }) => {
+
+      async function readProject({ computer, storeId, project }) {
         const known = reads.get(readKey(computer, project));
         if (mode === "tick" && !known) return;
         attempts++;
         try {
           const read = mode === "tick" ? known.value : await loadFindings(computer, project, { fetchStale: mode === "show" || mode === "force", force: mode === "force" });
           ok++;
-          for (const f of read) {
-            findings.push({
-              kind: "finding", key: `finding:${computer}:${project}:${f.id}`, dedupe: `finding|${storeId}|${project}|${f.id}`, rank: rankOf(computer),
-              text: f.text, created: f.created, computer, storeId, project, id: f.id,
-            });
+          const rows = read.map((f) => ({
+            kind: "finding", key: `finding:${computer}:${project}:${f.id}`, dedupe: `finding|${storeId}|${project}|${f.id}`, rank: rankOf(computer),
+            text: f.text, created: f.created, computer, storeId, project, id: f.id,
+          }));
+          findings.push(...rows);
+          if (alive() && rows.length) {
+            entries = [...entries.filter((e) => e.storeId !== storeId || e.project !== project), ...rows];
+            changed();
           }
         } catch { /* counted by attempts */ }
-      })));
-      if (alive()) {
-        entries = findings;
-        failed = attempts > 0 && ok === 0;
-        render();
       }
     } finally {
       running = false;

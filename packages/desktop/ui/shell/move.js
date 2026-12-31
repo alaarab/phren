@@ -1,3 +1,4 @@
+import { repositories } from "./resources.js";
 import { el } from "../dom.js";
 import { harnessLabel } from "../harness.js";
 import { resetLabel } from "./usage-windows.js";
@@ -309,7 +310,7 @@ export async function openMoveSheet({ computer, child, to = {}, notice = "", sel
   try {
     let project = typeof child.project === "string" ? child.project.trim() : "";
     if (!project) {
-      const { repos = [] } = await hookGet(computer, "/v1/projects/repos");
+      const { repos = [] } = await repositories.read(computer);
       const cwd = (child.cwd ?? "").replace(/\/+$/, "");
       const checkout = repos.filter((repo) => {
         const root = repo.directory?.replace(/\/+$/, "");

@@ -1,15 +1,16 @@
+import { dispatches } from "../shell/resources.js";
 import { el } from "../dom.js";
 import { HARNESS_LABELS } from "../harness.js";
 // Conductor: the running conductor and its dispatches, the owner inbox,
 // standing grants, linked computer sets and the release authority policy.
 // This is the phone's Conductor screens, drawn with the desktop shell's CSS.
 // Everything reads through each computer's Hook (the daemon's /hosts proxy).
-import { DISPATCH_LIST, hookGet, hookPost } from "../api.js";
+import { hookGet, hookPost } from "../api.js";
 import { stateChip } from "../shell/returns.js";
 import { sessions, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { readAhead } from "../shell/read-ahead.js";
-import { createPoll, createReads, patchChildren, setText } from "./refresh.js";
+import { createPaint, createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "conductor-css";
 const POLL_MS = 15_000;
@@ -727,17 +728,21 @@ export function mountConductor(root) {
   const names = () => onlineComputers().map((c) => c.computer);
 
   // Each computer's receipts land as it answers; a failed read keeps the last ones.
+  const paint = createPaint(() => {
+    if (state.tab === "dispatches") renderDispatches();
+    renderTabs();
+    updateSub();
+  });
   const readDispatches = createReads(async (computer) => {
     try {
-      const body = await hookGet(computer, "/v1/dispatch", DISPATCH_LIST);
+      const body = await dispatches.read(computer);
       const list = Array.isArray(body?.dispatches) ? body.dispatches : [];
       state.receipts.set(computer, list.map((receipt) => ({ receipt, computer: receipt.computer || computer })));
     } catch (err) {
       if (err?.status === 404 || !state.receipts.has(computer)) state.receipts.set(computer, []);
     }
     if (!isOnline(computer)) state.receipts.delete(computer);
-    if (state.tab === "dispatches") renderDispatches();
-    renderTabs();
+    paint.schedule();
   });
 
   async function loadDispatches() {
@@ -752,7 +757,7 @@ export function mountConductor(root) {
     let found = null;
     try { found = (await hookGet(computer, "/v1/conductor"))?.conductor ?? null; } catch { /* no conductor module, or no answer */ }
     state.hookConductors.set(computer, found);
-    updateSub();
+    paint.schedule();
   });
 
   async function loadConductorStatus() {
@@ -839,6 +844,7 @@ export function mountConductor(root) {
     const jobs = [loadDispatches(), loadConductorStatus()];
     if (state.tab !== "dispatches") jobs.push(loadActiveTab());
     await Promise.all(jobs);
+    paint.flush();
   }
 
   // ---- grant, set, authority, inbox actions ---------------------------
@@ -939,6 +945,7 @@ export function mountConductor(root) {
     if (!computer || !item.dispatch || !item.actionId) return;
     try {
       await hookPost(computer, "/v1/dispatch/approve", { id: item.dispatch, decision, actionId: item.actionId });
+      dispatches.invalidate(computer);
       await loadInbox();
     } catch (err) {
       setError(err?.status === 409 ? "That approval changed or is gone." : `Could not answer: ${err?.message || err}`);
@@ -947,7 +954,10 @@ export function mountConductor(root) {
 
   // ---- wiring ---------------------------------------------------------
 
-  root.querySelector("[data-refresh]").addEventListener("click", () => { void poll(); });
+  root.querySelector("[data-refresh]").addEventListener("click", () => {
+    for (const c of store.merged?.computers ?? []) dispatches.invalidate(c.computer);
+    void poll();
+  });
 
   const timer = createPoll(poll, POLL_MS);
 
@@ -969,6 +979,6 @@ export function mountConductor(root) {
     prefetch: ahead.prefetch,
     show() { state.visible = true; onlineKey = names().sort().join("\n"); conductorCard({ load: false }); timer.start(); ahead.show(); },
     hide() { state.visible = false; timer.stop(); },
-    destroy() { timer.stop(); unsubscribe(); },
+    destroy() { paint.cancel(); timer.stop(); unsubscribe(); },
   };
 }
