@@ -29,25 +29,32 @@ export function normalizeExecCommand(
   return { command: resolved, shell: needsCommandShell(resolved) };
 }
 
-export function resolveExecCommand(cmd: string): ResolvedExecCommand {
-  if (process.platform !== "win32" || /[\\/]/.test(cmd) || path.extname(cmd)) return normalizeExecCommand(cmd);
+/** What where.exe prints for a command. Null when it is not on PATH; throws when the search did not finish. */
+function where(cmd: string, timeout: number): string | null {
+  const program = process.env.SystemRoot ? path.join(process.env.SystemRoot, "System32", "where.exe") : "where.exe";
   try {
-    const where = process.env.SystemRoot ? path.join(process.env.SystemRoot, "System32", "where.exe") : "where.exe";
-    const whereOutput = execFileSync(where, [cmd], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      timeout: 5000,
-    });
-    return normalizeExecCommand(cmd, process.platform, whereOutput);
-  } catch {
-    return normalizeExecCommand(cmd, process.platform, null);
+    return execFileSync(program, [cmd], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout });
+  } catch (error) {
+    const { status, code, message } = error as { status?: number | null; code?: string; message: string };
+    if (status === 1) return null;
+    throw new Error(`Could not look up ${cmd} on PATH: ${code === "ETIMEDOUT" ? `where.exe gave no answer in ${timeout / 1000} seconds. The computer may be busy; try again.` : message}`);
   }
+}
+
+const isPlainName = (cmd: string) => process.platform === "win32" && !/[\\/]/.test(cmd) && !path.extname(cmd);
+
+/** For optional tools: a search that fails leaves the plain name, which still starts an .exe. */
+export function resolveExecCommand(cmd: string): ResolvedExecCommand {
+  let found: string | null = null;
+  if (isPlainName(cmd)) try { found = where(cmd, 5000); } catch { /* the plain name */ }
+  return normalizeExecCommand(cmd, process.platform, found);
 }
 
 // Use argv directly for executables. A batch file needs an explicit cmd.exe:
 // /s removes one outer pair of quotes, and Node must leave the inner ones alone.
 export function prepareCommand(name: string, args: string[]) {
-  const { command, shell } = resolveExecCommand(name);
+  // A busy computer can need many seconds. The plain name would not start a batch file such as pnpm.cmd.
+  const { command, shell } = normalizeExecCommand(name, process.platform, isPlainName(name) ? where(name, 30_000) : null);
   if (!shell) return { command, args, windowsVerbatimArguments: false };
   const quote = (arg: string) => {
     // Paired quotes keep metacharacters inside the quoted argument in
