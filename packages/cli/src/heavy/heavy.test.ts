@@ -3,9 +3,15 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../test-helpers.js";
 import { defaultBudget, readBudget, type Pressure } from "./budget.js";
+import { FileLockBusyError, tryFileLock, withFileLock } from "../governance/locks.js";
 import { acquire, PRIORITIES, poolStatus, QueueTimeout, workerTag } from "./slots.js";
 import { elsewhereHint, runHeavy } from "./command.js";
 import type { ComputerReport } from "../computers/read.js";
+
+vi.mock("../governance/locks.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../governance/locks.js")>();
+  return { ...actual, withFileLock: vi.fn(actual.withFileLock) };
+});
 
 const GB = 1024 ** 3;
 const budget = defaultBudget(31 * GB);
@@ -19,6 +25,21 @@ function pool(overrides: Partial<Parameters<typeof acquire>[0]> = {}) {
   const take = (label: string, more: Partial<Parameters<typeof acquire>[0]> = {}) => acquire({ pool: "heavy", slots: 1, priority: PRIORITIES.normal, label, budget,
     pressure: async () => calm, report: m => messages.push(`${label}: ${m}`), pollMs: 5, root: temp!.path, ...overrides, ...more });
   return { take, messages };
+}
+
+function fastLocks() {
+  vi.stubEnv("PHREN_FILE_LOCK_MAX_WAIT_MS", "20");
+  vi.stubEnv("PHREN_FILE_LOCK_POLL_MS", "5");
+}
+
+async function within<T>(promise: Promise<T>, ms = 2_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no result within ${ms}ms`)), ms); }),
+    ]);
+  } finally { if (timer) clearTimeout(timer); }
 }
 
 describe("per-machine budget", () => {
@@ -125,6 +146,177 @@ describe("heavy-job slots", () => {
     await expect(take("late", { timeoutMs: 15 })).rejects.toBeInstanceOf(QueueTimeout);
     expect(poolStatus("heavy", temp!.path).map(t => t.label)).toEqual(["first"]);
     held.release();
+  });
+});
+
+describe("a busy queue lock", () => {
+  it("never starts a waiting job while the lock is busy, then starts it after release", async () => {
+    fastLocks();
+    temp = makeTempDir("heavy-busy-");
+    const { take } = pool();
+    const unlock = tryFileLock(path.join(temp.path, "heavy", ".queue"));
+    expect(unlock).toBeTypeOf("function");
+    let started = false;
+    const waiting = take("busy").then(held => { started = true; return held; });
+    waiting.catch(() => {});
+    try {
+      await vi.waitFor(() => {
+        expect(poolStatus("heavy", temp!.path).map(t => ({ label: t.label, state: t.state }))).toEqual([{ label: "busy", state: "waiting" }]);
+      }, { timeout: 1_500, interval: 5 });
+      await new Promise(resolve => setTimeout(resolve, 90));
+      expect(started).toBe(false);
+      expect(poolStatus("heavy", temp!.path)).toMatchObject([{ label: "busy", state: "waiting" }]);
+      unlock!();
+      const held = await within(waiting);
+      expect(started).toBe(true);
+      held.release();
+    } finally { unlock?.(); }
+  });
+
+  it("keeps A's place ahead of B and its ticket unchanged while the lock is busy", async () => {
+    fastLocks();
+    temp = makeTempDir("heavy-busy-order-");
+    const { take } = pool();
+    const holder = await take("holder");
+    const unlock = tryFileLock(path.join(temp.path, "heavy", ".queue"));
+    expect(unlock).toBeTypeOf("function");
+    const order: string[] = [];
+    let a: Promise<Awaited<ReturnType<typeof take>>> | undefined;
+    let b: Promise<Awaited<ReturnType<typeof take>>> | undefined;
+    try {
+      a = take("A").then(held => { order.push("A"); return held; });
+      a.catch(() => {});
+      await vi.waitFor(() => {
+        expect(poolStatus("heavy", temp!.path).some(t => t.label === "A" && t.state === "waiting")).toBe(true);
+      }, { timeout: 1_500, interval: 5 });
+      const before = poolStatus("heavy", temp!.path).find(t => t.label === "A")!;
+      await new Promise(resolve => setTimeout(resolve, 5));
+      b = take("B").then(held => { order.push("B"); return held; });
+      b.catch(() => {});
+      await vi.waitFor(() => {
+        expect(poolStatus("heavy", temp!.path).some(t => t.label === "B" && t.state === "waiting")).toBe(true);
+      }, { timeout: 1_500, interval: 5 });
+      await new Promise(resolve => setTimeout(resolve, 90));
+      expect(poolStatus("heavy", temp!.path).find(t => t.label === "A")).toMatchObject({ id: before.id, createdAt: before.createdAt, state: "waiting" });
+      unlock!();
+      holder.release();
+      const heldA = await within(a);
+      expect(order).toEqual(["A"]);
+      expect(poolStatus("heavy", temp!.path).find(t => t.label === "A")).toMatchObject({ id: before.id, createdAt: before.createdAt, state: "running" });
+      heldA.release();
+      const heldB = await within(b);
+      expect(order).toEqual(["A", "B"]);
+      heldB.release();
+    } finally { unlock?.(); holder.release(); }
+  });
+
+  it("times out with QueueTimeout while the lock stays busy and leaves no ticket", async () => {
+    fastLocks();
+    temp = makeTempDir("heavy-busy-timeout-");
+    const { take } = pool();
+    const unlock = tryFileLock(path.join(temp.path, "heavy", ".queue"));
+    expect(unlock).toBeTypeOf("function");
+    try {
+      const error = await within(take("late", { timeoutMs: 80 }).catch(error => error));
+      expect(error).toBeInstanceOf(QueueTimeout);
+      expect(error.message).toMatch(/in the queue: the queue is busy$/);
+      expect(poolStatus("heavy", temp!.path)).toEqual([]);
+    } finally { unlock?.(); }
+  });
+
+  it("waits for the inner lock of a paired job and names that inner lock", async () => {
+    fastLocks();
+    temp = makeTempDir("heavy-inner-busy-");
+    let clock = 1_000_000;
+    const { take, messages } = pool();
+    const unlock = tryFileLock(path.join(temp.path, "workers", ".queue"));
+    expect(unlock).toBeTypeOf("function");
+    let started = false;
+    const waiting = take("paired", { fleet: true, now: () => clock, timeoutMs: 10 * 60_000 }).then(held => { started = true; return held; });
+    waiting.catch(() => {});
+    try {
+      await vi.waitFor(() => {
+        expect(poolStatus("heavy", temp!.path).map(t => t.state)).toEqual(["waiting"]);
+        expect(messages).toContain("paired: queued: the queue is busy, asking again");
+      }, { timeout: 1_500, interval: 5 });
+      clock += 60_000;
+      const inner = path.join(temp!.path, "workers", ".queue.lock");
+      const outer = path.join(temp!.path, "heavy", ".queue.lock");
+      await vi.waitFor(() => {
+        expect(messages.some(m => m.includes(inner) && m.includes(`pid ${process.pid}`))).toBe(true);
+      }, { timeout: 1_500, interval: 5 });
+      const long = messages.filter(m => m.includes(inner));
+      expect(long).toHaveLength(1);
+      expect(long[0]).not.toContain(outer);
+      unlock!();
+      const held = await within(waiting);
+      expect(started).toBe(true);
+      held.release();
+    } finally { unlock?.(); }
+  });
+
+  it("reports the busy queue once, then once a minute names the owner and lock file", async () => {
+    fastLocks();
+    temp = makeTempDir("heavy-busy-report-");
+    let clock = 1_000_000;
+    let tries = 0;
+    const { take, messages } = pool({ now: () => clock, timeoutMs: 10 * 60_000, pressure: async () => { tries++; return calm; } });
+    const unlock = tryFileLock(path.join(temp.path, "heavy", ".queue"));
+    expect(unlock).toBeTypeOf("function");
+    let started = false;
+    const waiting = take("busy").then(held => { started = true; return held; });
+    waiting.catch(() => {});
+    const busyLine = "busy: queued: the queue is busy, asking again";
+    const lockPath = path.join(temp!.path, "heavy", ".queue.lock");
+    try {
+      await vi.waitFor(() => {
+        expect(messages).toContain(busyLine);
+        expect(tries).toBeGreaterThanOrEqual(3);
+      }, { timeout: 1_500, interval: 5 });
+      expect(messages.filter(m => m === busyLine)).toHaveLength(1);
+      clock += 60_000;
+      const beforeLong = tries;
+      await vi.waitFor(() => {
+        expect(messages.some(m => m.includes(lockPath) && m.includes(`pid ${process.pid}`) && m.includes("1m"))).toBe(true);
+      }, { timeout: 1_500, interval: 5 });
+      const long = messages.find(m => m.includes(lockPath))!;
+      expect(long).toMatch(/If that process is not a phren job, delete the file$/);
+      await vi.waitFor(() => expect(tries).toBeGreaterThanOrEqual(beforeLong + 2), { timeout: 1_500, interval: 5 });
+      expect(messages.filter(m => m.includes(lockPath))).toHaveLength(1);
+      expect(messages.filter(m => m === busyLine)).toHaveLength(1);
+      unlock!();
+      const held = await within(waiting);
+      expect(started).toBe(true);
+      expect(messages.at(-1)).toMatch(/^busy: started/);
+      held.release();
+    } finally { unlock?.(); }
+  });
+
+  it("clears a stale lock left by a dead process and starts the job", async () => {
+    fastLocks();
+    temp = makeTempDir("heavy-stale-lock-");
+    const dir = path.join(temp.path, "heavy");
+    fs.mkdirSync(dir, { recursive: true });
+    const lockPath = path.join(dir, ".queue.lock");
+    fs.writeFileSync(lockPath, "2147483647\n" + (Date.now() - 60_000) + "\nold\n", { mode: 0o600 });
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(lockPath, old, old);
+    const { take } = pool();
+    const held = await within(take("after-stale", { timeoutMs: 2_000 }));
+    held.release();
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
+
+  it("ends the job on a lock error that is not the queue being busy", async () => {
+    fastLocks();
+    temp = makeTempDir("heavy-lock-error-");
+    vi.mocked(withFileLock).mockImplementationOnce(() => { throw new Error("disk full"); });
+    const { take } = pool();
+    const error = await within(take("broken").catch(error => error));
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(FileLockBusyError);
+    expect((error as Error).message).toBe("disk full");
+    expect(poolStatus("heavy", temp!.path)).toEqual([]);
   });
 });
 

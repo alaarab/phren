@@ -9,6 +9,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 - The Hook reports graphics cards with a computer's resources: how busy, memory, temperature and the programs on them, for AMD and NVIDIA on Linux, NVIDIA on Windows, and Macs. On Linux a powered-down laptop card stays asleep; Windows does not say whether a card sleeps, so there the Hook asks only while someone looks. `GET /v1/resources?history=1` adds the last hour.
 
+### Fixed
+
+- A job waiting in `phren heavy` keeps its place when the queue is busy, instead of ending with a lock error.
+
 ## [0.4.17] - 2026-12-27
 
 ### Added
