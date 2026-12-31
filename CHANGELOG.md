@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Windows:** starting a program such as `pnpm` waits up to 30 seconds for Windows to find it, and says so when the search does not finish. On a busy computer it gave up after 5 seconds and failed with `spawnSync pnpm ENOENT`.
+
 ## [0.4.18] - 2026-12-31
 
 ### Added
