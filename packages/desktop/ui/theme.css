@@ -847,6 +847,13 @@ button.handoff-link:hover { color: var(--accent); }
 .section-symbol { display: none; }
 .titlebar > :not(.section-nav):not(.spacer) { flex-shrink: 0; }
 .titlebar .conn { white-space: nowrap; }
+/* The navigation does not fit (shell/sections.js): "tight", then "tighter". */
+.titlebar.tight { gap: var(--space-sm); }
+.titlebar.tight .wordmark, .titlebar.tight .status-long { display: none; }
+.titlebar.tight .section-pills, .titlebar.tight .nav-arrows, .titlebar.tight .section-icons { margin-left: 0; }
+.titlebar.tight .section-pill:not(.icon), .titlebar.tight .section-sub { padding: 4px 8px; }
+.titlebar.tighter .section-pill:not(.selected) .section-symbol { display: grid; place-items: center; height: 1.5em; }
+.titlebar.tighter .section-pill:not(.selected) .section-name { display: none; }
 @media (max-width: 760px) {
   .titlebar { gap: var(--space-xs); padding-right: var(--space-sm); }
   .titlebar .wordmark, .titlebar .status-long { display: none; }
