@@ -22,13 +22,24 @@ class Node {
   dataset: Record<string, string> = {};
   attributes: Record<string, string> = {};
   children: Node[] = [];
+  parentElement: Node | null = null;
+  scrollWidth = 0;
+  clientWidth = 0;
   setAttribute(key: string, value: string) { this.attributes[key] = value; }
-  append(...nodes: Node[]) { this.children.push(...nodes); }
-  replaceChildren(...nodes: Node[]) { this.children = nodes; }
+  append(...nodes: Node[]) { for (const n of nodes) n.parentElement = this; this.children.push(...nodes); }
+  replaceChildren(...nodes: Node[]) { this.children = []; this.append(...nodes); }
   addEventListener() {}
   hidden = false;
-  classList = { toggle: vi.fn() };
+  classes = new Set<string>();
+  classList = {
+    toggle: vi.fn(),
+    add: (...names: string[]) => { for (const n of names) this.classes.add(n); },
+    remove: (...names: string[]) => { for (const n of names) this.classes.delete(n); },
+  };
   scrollIntoView = vi.fn();
+  closest(selector: string): Node | null {
+    return selector === `.${this.className}` ? this : this.parentElement?.closest(selector) ?? null;
+  }
   querySelector(selector: string): Node | null {
     return this.children.find((n) => selector === ".section-sub.selected"
       ? n.className === "section-sub selected"
@@ -36,12 +47,27 @@ class Node {
   }
 }
 
+/** The menu where the page has it: titlebar > navigation > pills. `resized` reports a size change like the browser does. */
+function titlebar() {
+  const [bar, nav, pills] = [new Node(), new Node(), new Node()];
+  bar.className = "titlebar";
+  bar.append(nav);
+  nav.append(pills);
+  const observed: Node[] = [];
+  let resized = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { resized = callback; }
+    observe(node: Node) { observed.push(node); }
+  });
+  return { bar, nav, pills, observed, resized: () => resized() };
+}
+
 afterEach(() => vi.unstubAllGlobals());
 
 it("keeps every compact navigation icon named and keyboard shortcuts discoverable", () => {
   vi.stubGlobal("document", { createElement: () => new Node(), querySelectorAll: () => [] });
   vi.stubGlobal("window", { addEventListener() {} });
-  const pills = new Node();
+  const { pills } = titlebar();
   installSections(pills, new Node());
   expect(pills.children).toHaveLength(5);
   for (const [i, label] of ["Home", "Agents", "Review", "Projects", "Fleet"].entries()) {
@@ -56,7 +82,7 @@ it("keeps every compact navigation icon named and keyboard shortcuts discoverabl
 });
 
 it("reveals sections opened by shortcuts, hash changes and compact resizing, including group pages", () => {
-  const pills = new Node();
+  const { pills } = titlebar();
   const sub = new Node();
   const events: Record<string, () => void> = {};
   const win = { innerWidth: 420, addEventListener: (name: string, fn: () => void) => { events[name] = fn; } };
@@ -84,6 +110,26 @@ it("reveals sections opened by shortcuts, hash changes and compact resizing, inc
   win.innerWidth = 360;
   events.resize();
   expect(home.scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+});
+
+it("makes the titlebar tighter only as far as the navigation needs, and wide again", () => {
+  vi.stubGlobal("document", { createElement: () => new Node(), querySelectorAll: () => [] });
+  vi.stubGlobal("window", { addEventListener() {} });
+  const { bar, nav, pills, observed, resized } = titlebar();
+  installSections(pills, new Node());
+  expect(observed).toEqual([bar, nav, pills]);
+  nav.clientWidth = 500;
+  // What the navigation needs with no step, with "tight", and with both.
+  let needs = [600, 500, 400];
+  Object.defineProperty(nav, "scrollWidth", { get: () => needs[bar.classes.size] });
+  resized();
+  expect([...bar.classes]).toEqual(["tight"]);
+  needs = [700, 600, 400];
+  resized();
+  expect([...bar.classes]).toEqual(["tight", "tighter"]);
+  needs = [500, 400, 300];
+  resized();
+  expect([...bar.classes]).toEqual([]);
 });
 
 it("gives the compact computers fraction readable text without naming a generic span", () => {
