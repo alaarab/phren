@@ -16,36 +16,41 @@
 <h2>The short version</h2>
 <ul>
 <li>There is no phren account and no phren server. We receive <strong>no data from the app</strong>: no analytics, no crash reports, no telemetry, no advertising identifiers.</li>
-<li>Store data moves between your phone and <strong>GitHub</strong>, with your own sign-in, or between your phone and <strong>your own computer</strong>.</li>
+<li><strong>Store data</strong> moves between your phone and the Git host you chose (GitHub, gitboy or GitLab), with your own sign-in, or between your phone and your own computer.</li>
 <li>Session data moves between your phone and <strong>your own computers</strong>, over SSH, with a key the phone made itself.</li>
 <li>Some optional features use Apple, Google, ElevenLabs or Hugging Face. Each is listed below with when it applies.</li>
-<li>Signing out or forgetting a computer removes what the app kept for it.</li>
+<li>Signing out of GitHub removes that sign-in and the store copies that came with it. Forgetting a computer removes its keys and the passwords you saved for it.</li>
 </ul>
 
 <h2>What the app keeps on your phone</h2>
 <div class="table-wrap"><table>
 <tr><th>Item</th><th>Where</th><th>Why, and how it is protected</th></tr>
 <tr><td>Your GitHub sign-in (a token)</td><td>iPhone: the Keychain, this device only. Android: encrypted with a key in the Android Keystore.</td><td>Sent only to GitHub, as an authorization header. Never in backups, never synced to another device.</td></tr>
+<tr><td>Your gitboy or GitLab sign-in (a token), if you use one</td><td>As above.</td><td>Sent only to the host you signed in to. Never in backups.</td></tr>
+<tr><td>Passwords you choose to save</td><td>iPhone: the Keychain, this device only. Android: encrypted with an Android Keystore key.</td><td>A computer's sudo password, so you can answer an agent's request for it. It opens only with your face or fingerprint, and goes only to that computer, over SSH. On iPhone, also the password or key of a computer you reach by plain SSH. Never in backups.</td></tr>
 <tr><td>One SSH private key per computer you add</td><td>iPhone: the Keychain, this device only, readable only while the phone is unlocked. Android: encrypted with a non-exportable Android Keystore key.</td><td>Identifies this phone to that computer. The private key never leaves the phone; only its public half is shown for you to authorize. Never in backups.</td></tr>
-<tr><td>A copy of your store's files</td><td>The app's private storage</td><td>So the app works offline and searches locally: findings, notes, tasks, truths, the review queue, summaries, skills, agent instructions, and the store's own registry files (<code>stores.yaml</code>, <code>machines.yaml</code>, <code>profiles/</code>, each project's <code>phren.project.yaml</code>).</td></tr>
-<tr><td>Changes not yet pushed</td><td>The app's private storage</td><td>Edits you made offline, sent to GitHub or your computer when you are back online.</td></tr>
+<tr><td>A copy of your store's files</td><td>The app's private storage</td><td>So the app works offline and searches locally: findings, notes, truths, the review queue, summaries, skills, agent instructions, and the store's own registry files (<code>stores.yaml</code>, <code>machines.yaml</code>, <code>profiles/</code>, each project's <code>phren.project.yaml</code>).</td></tr>
+<tr><td>Changes not yet pushed</td><td>The app's private storage</td><td>Edits you made offline, sent to your Git host or your computer when you are back online.</td></tr>
 <tr><td>Computer connections</td><td>App preferences</td><td>Addresses, usernames, the SSH host-key fingerprint you trusted, pinned sessions, and which folder on each computer belongs to which project. The last known session list, so the Agents tab can show it at launch.</td></tr>
 <tr><td>Chat drafts and attached images</td><td>The app's private storage</td><td>So an unsent message survives a relaunch.</td></tr>
-<tr><td>Preferences</td><td>App preferences</td><td>Theme, fonts, terminal toolbar and shortcut layouts, voice settings, task view choices, the default project for quick capture, and a short log of recent captures.</td></tr>
-<tr><td>Widget snapshot</td><td>iPhone: the app group shared with the widget. Android: the app's private storage.</td><td>Counts, your top active task and the last sync time, so the widget can draw without opening the app.</td></tr>
-<tr><td>Downloads you choose</td><td>The app's private storage</td><td>On iPhone, terminal fonts and the Whisper speech model, if you pick them in Settings.</td></tr>
+<tr><td>Preferences</td><td>App preferences</td><td>Theme, fonts, terminal toolbar and shortcut layouts, voice settings, the default project for quick capture, and a short log of recent captures. On iPhone, a copy of your saved computers, themes and store list is also in the Keychain, this device only, so they come back if you install the app again.</td></tr>
+<tr><td>Widget snapshot</td><td>iPhone: the app group shared with the widget. Android: the app's private storage.</td><td>Agents with their project, computer and state, the Conductor's last line and, on iPhone, account usage, so the widget can draw without opening the app.</td></tr>
+<tr><td>Downloads you choose</td><td>The app's private storage</td><td>Terminal fonts and, on iPhone, the Whisper speech model, if you pick them in Settings.</td></tr>
 </table></div>
 
 <h3 id="backups">Backups</h3>
-<p>Your GitHub token and SSH keys are never included in a backup. Other app data is treated like most apps' data. On iPhone, an iCloud or computer backup can include the store copy and preferences. On Android, Android's backup to your Google account can include them; you can turn this off in Android's backup settings.</p>
+<p>Your sign-ins, saved passwords and SSH keys are never included in a backup. Other app data is treated like most apps' data. On iPhone, an iCloud or computer backup can include the store copy and preferences. On Android, Android's backup to your Google account can include preferences, but not the store copy; you can turn this off in Android's backup settings.</p>
 
 <h3>Removing it</h3>
-<p><strong>Sign out</strong> deletes the GitHub token and every local store copy. <strong>Forget computer</strong> deletes that computer's SSH key. Deleting the app removes its storage and preferences; on iPhone, Keychain items can outlive the app, so sign out first if you want them gone. To revoke a phone on a computer, remove its <code>phren-iphone</code> or <code>phren-android</code> line from <code>~/.ssh/authorized_keys</code> on that computer.</p>
+<p><strong>Sign out</strong> deletes the GitHub token and the local copies of the stores you opened through GitHub. Your computers, their keys, the memory read from them, and your settings stay. A gitboy sign-in has its own Sign out. <strong>Forget computer</strong> deletes that computer's SSH key, its saved passwords and its saved session list. Deleting the app removes its storage and preferences; on iPhone, Keychain items (keys, saved passwords, sign-ins and the copy of your settings) can outlive the app, so sign out and forget your computers first if you want them gone. To revoke a phone on a computer, remove its <code>phren-iphone</code> or <code>phren-android</code> line from <code>~/.ssh/authorized_keys</code> on that computer.</p>
 
 <h2>What leaves your phone, and to whom</h2>
 
 <h3>GitHub</h3>
-<p>If you connect memory through GitHub, the app talks directly to <code>github.com</code> (to sign in) and <code>api.github.com</code> (repository contents). It reads the repositories you attach and writes your edits back as commits authored by your GitHub account. If you download a terminal font on iPhone, it comes from <code>raw.githubusercontent.com</code>. GitHub handles that traffic under <a href="https://docs.github.com/site-policy/privacy-policies">GitHub's privacy policies</a>.</p>
+<p>If you connect memory through GitHub, the app talks directly to <code>github.com</code> (to sign in) and <code>api.github.com</code> (repository contents). It reads the repositories you attach and writes your edits back as commits authored by your GitHub account. It also reads and changes issues and pull requests there when you use those screens. If you download a terminal font, it comes from <code>raw.githubusercontent.com</code>. GitHub handles that traffic under <a href="https://docs.github.com/site-policy/privacy-policies">GitHub's privacy policies</a>.</p>
+
+<h3>gitboy or GitLab (optional)</h3>
+<p>If you sign in to a gitboy or GitLab host, the app talks directly to that host, with the token it gave you, to read and write the store you keep there. On iPhone, a gitboy sign-in is also used for issues, pull requests and pipelines. Whoever runs that host sees that traffic. <code>gitboy.dev</code> is run by the developer of phren, so if you use it, that server holds what you store there. [OWNER DECIDES: this is an exception to "we receive no data from the app" above.]</p>
 
 <h3>Your own computers</h3>
 <p>When you pair or add a computer, the app connects over SSH to the address you gave, checks the host key against the fingerprint you trusted, and talks to Phren Hook, a helper you installed and run there. Over that connection the app:</p>
@@ -54,17 +59,20 @@
 <li>reads and writes your phren store, if you chose to use memory from that computer;</li>
 <li>sends the messages, images, files, approvals and keystrokes you submit, to the computer and agent you chose. The agent may send that content to its AI provider under that provider's privacy policy. The app has no part in that;</li>
 <li>starts or pauses agents, and creates workspaces, when you ask it to;</li>
+<li>on iPhone, lists what waits on you there (the Inbox) and what fills or slows the computer (programs, folders, worktrees), and cleans or ends what you approve;</li>
+<li>sends a password an agent's command asks for, when you enter it or unlock a saved one;</li>
+<li>on iPhone, shows live pictures of a browser an agent runs, and of a Mac's windows if you switched that on at the Mac, and sends your taps and typing to them;</li>
 <li>registers the phone for notifications, if you turn them on.</li>
 </ul>
-<p>Images you upload stay on that computer for up to 14 days. Your GitHub credentials are never sent over this connection. Web previews (iPhone) load a development server from the computer in an isolated in-app browser; pages can load whatever outside resources they include.</p>
+<p>Images you upload stay on that computer for up to 14 days. Your GitHub credentials are never sent over this connection. Web previews load a development server from the computer in an isolated in-app browser; pages can load whatever outside resources they include.</p>
 <p>If you use <strong>Tailscale</strong> to reach your computers, the Tailscale app on your phone carries that connection under <a href="https://tailscale.com/privacy-policy">Tailscale's privacy policy</a>. phren does not talk to Tailscale.</p>
 
 <h3>ElevenLabs, through your computer (optional)</h3>
-<p>Talk mode can read replies aloud with an ElevenLabs voice, and on iPhone dictation can use ElevenLabs Scribe. Both only work if you saved your own ElevenLabs key on a computer. The phone never talks to ElevenLabs: it sends the reply text, or your voice for Scribe, to your computer, and your computer sends it to ElevenLabs with your key, under <a href="https://elevenlabs.io/privacy-policy">ElevenLabs' privacy policy</a>. Without a key, or if you choose the phone's voice, replies are read on the phone.</p>
+<p>Talk mode can read replies aloud with an ElevenLabs voice, and dictation can use ElevenLabs Scribe. Both only work if you saved your own ElevenLabs key on a computer. The phone never talks to ElevenLabs: it sends the reply text, or your voice for Scribe, to your computer, and your computer sends it to ElevenLabs with your key, under <a href="https://elevenlabs.io/privacy-policy">ElevenLabs' privacy policy</a>. Without a key, or if you choose the phone's voice, replies are read on the phone.</p>
 
 <h3>Apple (iPhone)</h3>
 <ul>
-<li><strong>Dictation</strong> uses Apple's speech recognition on the phone wherever the device supports it; otherwise iOS may send the audio to Apple. Audio is not stored; only the text you keep becomes a message, note or task.</li>
+<li><strong>Dictation</strong> uses Apple's speech recognition on the phone wherever the device supports it; otherwise iOS may send the audio to Apple. Audio is not stored; only the text you keep becomes a message or note.</li>
 <li><strong>Siri and Shortcuts</strong> are handled by Siri under Apple's policy and pass your words to the app.</li>
 <li><strong>Live Activities and widgets</strong> carry display text and an opaque local identifier, never credentials or commands.</li>
 <li><strong>Reply summaries</strong> on iPhones with Apple Intelligence are written by Apple's on-device model.</li>
@@ -91,6 +99,8 @@
 <ul>
 <li><strong>Camera</strong>: to scan a computer's pairing code, and when you take a photo for an agent.</li>
 <li><strong>Microphone and Speech Recognition</strong>: only while you dictate or use talk mode.</li>
+<li><strong>Face ID</strong>: to open a saved password and to confirm changes to approval rules.</li>
+<li><strong>Adding to Photos</strong>: when you save a picture or video from a computer.</li>
 <li><strong>Local Network</strong>: to reach computers on your Wi-Fi over SSH.</li>
 <li><strong>Notifications</strong>: if you turn on alerts for agents waiting on you and for schedules.</li>
 </ul>
@@ -99,7 +109,7 @@
 <ul>
 <li><strong>Microphone</strong>: only while you dictate or use talk mode.</li>
 <li><strong>Notifications</strong>: if you turn on alerts for agents waiting on you and for schedules.</li>
-<li><strong>Internet and network state</strong>: to reach GitHub and your computers. Android grants these without asking.</li>
+<li><strong>Internet, network state and fingerprint</strong>: to reach your Git host and your computers, and to open a saved password. Android grants these without asking.</li>
 </ul>
 <p>The app does not ask for the camera on Android; the pairing scanner runs in Google Play services. Photos come through Android's photo picker.</p>
 <p>On both platforms, declining a permission turns off only the feature that needs it.</p>
@@ -109,6 +119,7 @@
 
 <h2>Changes to this policy</h2>
 <p>We publish changes at this address with a new effective date and note them in the app's release notes.</p>
+<p><strong>[DRAFT, DATE BY THE OWNER]:</strong> added: gitboy and GitLab as places for your store; saved passwords and Face ID; the copy of your settings in the iPhone's Keychain; the Inbox, housekeeping, live browsers and Mac windows; Scribe, web previews and terminal fonts on Android. Corrected: what Sign out removes, what widgets show, and what Android backs up. Removed: tasks.</p>
 <p><strong>25 September 2026:</strong> one policy for iPhone and Android. Added: phren for Android and what Google's services see; memory read from a paired computer instead of GitHub; ElevenLabs talk mode and Scribe dictation through your own computer; the optional Whisper model download from Hugging Face; terminal font downloads; notifications, including a computer's own Apple push key and the push relay that current builds do not use; and how backups treat app data. The statement that we receive nothing is unchanged.</p>
 <p><strong>12 September 2026:</strong> the iPhone app began mirroring the store's <code>machines.yaml</code>, <code>profiles/</code> and per-project <code>phren.project.yaml</code>; reading a computer's name and a folder's git branch from Phren Hook; and starting an agent in a project folder on request.</p>
 
