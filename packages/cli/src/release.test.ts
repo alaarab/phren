@@ -72,8 +72,10 @@ describe("1.10.x release hardening gates", () => {
         shell: process.platform === "win32",
         stdio: ["ignore", "pipe", "pipe"],
       });
-      const packInfo = JSON.parse(raw) as Array<{ files: Array<{ path: string }> }>;
-      const files = packInfo[0]?.files?.map((file) => file.path) || [];
+      // A list up to npm 11, an object by package name from npm 12 on.
+      const packed = Object.values(JSON.parse(raw) as Record<string, { files: Array<{ path: string }> }>);
+      expect(packed).toHaveLength(1);
+      const files = packed[0].files.map((file) => file.path);
 
       expect(files).toContain("package.json");
       expect(files).toContain("dist/index.js");
