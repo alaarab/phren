@@ -2,7 +2,7 @@
 // a checkout the daemon runs on the system Node; the installed app runs it on
 // Electron's own Node (ELECTRON_RUN_AS_NODE), which loads node-pty's N-API
 // binary too, so an install needs no Node of its own.
-import { app, BrowserWindow, Menu, Notification, Tray, dialog, globalShortcut, ipcMain, nativeImage, screen, session, shell } from "electron";
+import { app, BrowserWindow, Menu, Notification, Tray, WebContentsView, dialog, globalShortcut, ipcMain, nativeImage, net, screen, session, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -12,6 +12,8 @@ import { fileURLToPath } from "node:url";
 import { runUpdateAction, startUpdates } from "./updates.js";
 import { createPageState } from "./page-state.js";
 import { readShellState, saveShellState } from "./shell-state.js";
+import { studioRequestAllowed, parseStudioAddress, readStudioInfo } from "./studio-address.js";
+import { createStudioView } from "./studio-view.js";
 import { readWindowState, restoredBounds, trackWindowState } from "./window-state.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -34,6 +36,11 @@ let quitId = 0;
 let editorWindow = null;
 let summonKey = null;
 let tray = null;
+let studio = null;
+let studioSession = null;
+let studioAllowedOrigin = null;
+const STUDIO_PARTITION = "phren-studio";
+const STUDIO_NO_ANSWER = "Studio does not answer. Is Tailscale on, on this device and on the computer?";
 // Shown notifications, kept until used so their handlers are not collected.
 const liveNotes = new Set();
 
@@ -107,6 +114,7 @@ function showOnReady(win, { themed = false, maximized = false } = {}) {
     }
   });
   win.on("closed", () => {
+    closeStudioView();
     if (mainWindow === win) mainWindow = null;
     if (editorWindow === win) {
       editorWindow = null;
@@ -181,6 +189,11 @@ function createWindow(url) {
       details.preventDefault();
     }
   });
+  win.webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) closeStudioView();
+  });
+  win.webContents.on("render-process-gone", () => closeStudioView());
+  win.webContents.on("destroyed", () => closeStudioView());
   win.webContents.setWindowOpenHandler((details) => {
     const referrer = details.referrer && details.referrer.url;
     if (/^https?:\/\//.test(details.url) && referrer && sameOrigin(referrer, origin)) {
@@ -394,6 +407,141 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function getStudioSession() {
+  if (studioSession) return studioSession;
+  const created = session.fromPartition(STUDIO_PARTITION);
+  created.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+  created.setPermissionCheckHandler(() => false);
+  created.webRequest.onBeforeRequest((details, callback) => {
+    callback({ cancel: !studioRequestAllowed(details.url, studioAllowedOrigin) });
+  });
+  created.on("will-download", (event, item) => {
+    let allowed = false;
+    if (studioAllowedOrigin) {
+      try {
+        const expected = new URL(studioAllowedOrigin).origin;
+        const initiator = typeof item.getInitiatorOrigin === "function" ? item.getInitiatorOrigin() : "";
+        allowed = initiator ? new URL(initiator).origin === expected : new URL(item.getURL()).origin === expected;
+      } catch { allowed = false; }
+    }
+    // Leaving savePath unset keeps Electron's own save dialog.
+    if (!allowed) event.preventDefault();
+  });
+  studioSession = created;
+  return created;
+}
+
+/** Studio's document URL: its origin over http, never a blob or data document. */
+function studioDocumentAllowed(url, origin, isMainFrame = true) {
+  if (!studioRequestAllowed(url, origin)) return false;
+  if (isMainFrame) {
+    try {
+      const protocol = new URL(url).protocol;
+      if (protocol === "blob:" || protocol === "data:") return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
+function createStudioWebContentsView(origin) {
+  studioAllowedOrigin = origin;
+  getStudioSession();
+  const view = new WebContentsView({
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      partition: STUDIO_PARTITION,
+    },
+  });
+  const wc = view.webContents;
+  wc.setWindowOpenHandler(() => ({ action: "deny" }));
+  wc.on("will-attach-webview", (event) => event.preventDefault());
+  wc.on("will-navigate", (details) => {
+    if (!studioDocumentAllowed(details.url, origin, true)) details.preventDefault();
+  });
+  wc.on("will-frame-navigate", (details) => {
+    if (!studioDocumentAllowed(details.url, origin, details.isMainFrame ?? true)) details.preventDefault();
+  });
+  wc.on("will-redirect", (details) => {
+    if (!studioDocumentAllowed(details.url, origin, details.isMainFrame ?? true)) details.preventDefault();
+  });
+  const win = mainWindow;
+  if (win && !win.isDestroyed()) win.contentView.addChildView(view);
+  view.remove = () => {
+    try {
+      if (win && !win.isDestroyed()) win.contentView.removeChildView(view);
+    } catch { /* the window or view is already gone */ }
+  };
+  return view;
+}
+
+function emitStudioState(state) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try { mainWindow.webContents.send("phren:studio-state", state); } catch { /* closing */ }
+  }
+}
+
+function getStudio() {
+  if (!studio) {
+    studio = createStudioView({
+      createView: (origin) => createStudioWebContentsView(origin),
+      request: (url, options) => net.fetch(url, options),
+      onState: (state) => emitStudioState(state),
+      contentSize: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return null;
+        const [width, height] = mainWindow.getContentSize();
+        return { width, height };
+      },
+    });
+  }
+  return studio;
+}
+
+function closeStudioView() {
+  if (studio) {
+    studio.close();
+    studio = null;
+  }
+  studioAllowedOrigin = null;
+}
+
+async function testStudioAddress(address) {
+  let origin;
+  try {
+    ({ origin } = parseStudioAddress(address));
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
+  const controller = new AbortController();
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => { controller.abort(); resolve({ timedOut: true }); }, 8000);
+  });
+  try {
+    const result = await Promise.race([
+      (async () => {
+        const response = await net.fetch(`${origin}/api`, {
+          method: "GET",
+          headers: { "X-Phren-Studio": "app" },
+          redirect: "manual",
+          signal: controller.signal,
+        });
+        return { status: response.status, text: await response.text() };
+      })(),
+      timeout,
+    ]);
+    if (result.timedOut) return { ok: false, message: STUDIO_NO_ANSWER };
+    const message = readStudioInfo(result.status, result.text);
+    return message ? { ok: false, message } : { ok: true };
+  } catch {
+    return { ok: false, message: STUDIO_NO_ANSWER };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function registerIpc() {
   const fromMainWindow = (event) =>
     mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents;
@@ -461,6 +609,37 @@ function registerIpc() {
   ipcMain.handle("phren:summon-key", (event, accel) => {
     if (!fromMainWindow(event) || typeof accel !== "string" || accel.length > 64) return false;
     return setSummon(accel);
+  });
+  const isStudioBounds = (bounds) =>
+    !!bounds && typeof bounds === "object" &&
+    ["x", "y", "width", "height"].every((key) => typeof bounds[key] === "number" && Number.isFinite(bounds[key]));
+  ipcMain.on("phren:studio-open", (event, address, bounds) => {
+    if (!pageOrigin(event) || typeof address !== "string" || !isStudioBounds(bounds)) return;
+    void getStudio().open(address, bounds);
+  });
+  ipcMain.on("phren:studio-bounds", (event, bounds) => {
+    if (!pageOrigin(event) || !isStudioBounds(bounds)) return;
+    studio?.setBounds(bounds);
+  });
+  ipcMain.on("phren:studio-hide", (event) => {
+    if (!pageOrigin(event)) return;
+    studio?.hide();
+  });
+  ipcMain.on("phren:studio-show", (event) => {
+    if (!pageOrigin(event)) return;
+    studio?.show();
+  });
+  ipcMain.on("phren:studio-reload", (event) => {
+    if (!pageOrigin(event)) return;
+    studio?.reload();
+  });
+  ipcMain.on("phren:studio-close", (event) => {
+    if (!pageOrigin(event)) return;
+    closeStudioView();
+  });
+  ipcMain.handle("phren:studio-test", (event, address) => {
+    if (!pageOrigin(event) || typeof address !== "string") return null;
+    return testStudioAddress(address);
   });
 }
 
