@@ -194,6 +194,7 @@ export async function runTurn(
         status(`\x1b[2m[cleared ${cleared.length === 1 ? "old tool output in 1 message" : `old tool output in ${cleared.length} messages`}: ~${Math.round(before / 1000)}k → ~${Math.round(after / 1000)}k tokens]\x1b[0m\n`);
       }
       if (after > contextLimit * 0.6) await compactHistory(6, "");
+      if (costTracker?.isOverBudget()) continue; // report the budget stop before the next request
     }
 
     // For plan mode first turn, pass empty tools so LLM can't call any

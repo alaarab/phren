@@ -328,6 +328,42 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
     expect(stderr).toContain("needs --output-format stream-json");
   }, 30_000);
 
+  function meteredProject(replies: string[]) {
+    const fixture = path.join(workDir, "stream-cost.events.jsonl");
+    fs.mkdirSync(path.join(storeDir, "app"));
+    fs.writeFileSync(path.join(storeDir, "app", "phren.project.yaml"), "sourcePath: " + workDir + "\n");
+    const lines = [
+      { type: "header", version: 1, sessionId: "cost", cwd: workDir, createdAt: "t" },
+      ...replies.map((text, seq) => ({
+        seq, time: "t", type: "assistant/message",
+        data: { message: { role: "assistant", content: [{ type: "text", text }] }, stop_reason: "end_turn",
+          turn: seq, usage: { input_tokens: 10, output_tokens: 0 } },
+      })),
+    ];
+    fs.writeFileSync(fixture, lines.map(line => JSON.stringify(line)).join("\n") + "\n");
+    return { PHREN_PATH: storeDir, PHREN_AGENT_REPLAY: fixture, PHREN_AGENT_PRICE_IN: "100000" };
+  }
+
+  it("counts one reflection in a project stream without spending again per prompt", async () => {
+    const { stdout } = await run(
+      ["--project", "app", "--no-subagents", "--input-format", "stream-json", "--output-format", "stream-json"],
+      workDir, meteredProject(["one", "reflection", "two", "extra"]),
+      ["one", "two"].map(content => JSON.stringify({ type: "user", message: { role: "user", content } })).join("\n"),
+    );
+    const results = stdout.trim().split("\n").map(line => JSON.parse(line)).filter(event => event.type === "result");
+    expect(results.map(r => [r.result, r.total_cost_usd])).toEqual([["one", 2], ["two", 3]]);
+  }, 90_000);
+
+  it.each([1, 10])("publishes schema and reflection usage within budget %i", async (budget) => {
+    const { stdout } = await run(
+      ["--project", "app", "--no-subagents", "--output-format", "json", "--budget", String(budget), "--json-schema", "{}", "answer"],
+      workDir, meteredProject(["answer", "{}", "reflection"]),
+    );
+    expect(JSON.parse(stdout)).toMatchObject(budget === 1
+      ? { subtype: "error_budget", total_cost_usd: 1, usage: { input_tokens: 10 } }
+      : { subtype: "success", total_cost_usd: 3, usage: { input_tokens: 30 } });
+  }, 90_000);
+
   it("--json-schema ends a run with structured_output matching it, in the documented result shape", async () => {
     const fixture = path.join(workDir, "structured.events.jsonl");
     const lines = [

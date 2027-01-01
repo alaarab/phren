@@ -269,3 +269,22 @@ it("returns no earlier answer when the next turn has no budget", async () => {
   expect(await runTurn("second", session, config(provider, { costTracker }), quiet))
     .toMatchObject({ text: "", turns: 0, stopReason: "budget" });
 });
+
+it("stops when automatic compaction spends the remaining budget", async () => {
+  const { createCostTracker } = await import("../cost.js");
+  const { seedFromMessages } = await import("../session/log.js");
+  const session = createSession(2000);
+  seedFromMessages(session.log, Array.from({ length: 40 }, (_, i) => ({
+    role: i % 2 ? "assistant" as const : "user" as const, content: "words ".repeat(100),
+  })));
+  let calls = 0;
+  const provider: LlmProvider = { name: "mock", contextWindow: 2000, async chat() {
+    calls++;
+    return { content: [{ type: "text", text: "summary" }], stop_reason: "end_turn", usage: { input_tokens: 100, output_tokens: 1 } };
+  } };
+  const result = await runTurn("next", session, config(provider, {
+    costTracker: createCostTracker("gpt-4o", 1e-8), compaction: { enabled: true, minPrunedTokens: 1 },
+  }), quiet);
+  expect(calls).toBe(1);
+  expect(result.stopReason).toBe("budget");
+});

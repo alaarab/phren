@@ -4,6 +4,7 @@
  */
 import * as fs from "fs";
 import * as path from "path";
+import { recordTokenUsage, type CostTracker } from "../cost.js";
 import type { PhrenContext } from "./context.js";
 import type { LlmProvider, LlmMessage } from "../providers/types.js";
 
@@ -42,10 +43,10 @@ export async function evolveProjectContext(
   ctx: PhrenContext,
   provider: LlmProvider,
   sessionMessages: LlmMessage[],
-  opts?: { sessionId?: string | null },
+  opts?: { sessionId?: string | null; costTracker?: CostTracker | null },
 ): Promise<void> {
   const file = contextPath(ctx);
-  if (!file) return;
+  if (!file || opts?.costTracker?.isOverBudget()) return;
 
   // Build a condensed conversation summary for the reflection prompt
   const condensed = sessionMessages
@@ -78,6 +79,8 @@ export async function evolveProjectContext(
       [{ role: "user", content: reflectionPrompt }],
       [],
     );
+
+    if (response.usage && opts?.costTracker) recordTokenUsage(opts.costTracker, response.usage);
 
     const fullText = response.content
       .filter((b) => b.type === "text")
