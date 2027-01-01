@@ -1,3 +1,4 @@
+import hosts from "../../git-hosts.json" with { type: "json" };
 import { execProbe as exec } from "./probe-processes.js";
 import type { Json } from "./protocol.js";
 import { git } from "./projects.js";
@@ -21,7 +22,7 @@ import { mergeableWord, type ForgeItem } from "../forge/links.js";
 export { HOST_KINDS, kindFromDomain, parseRemoteUrl, type HostKind } from "./git-remote-url.js";
 import { HOST_KINDS, kindFromDomain, parseRemoteUrl, type HostKind } from "./git-remote-url.js";
 
-export interface HostTerms { short: string; long: string; ref: string }
+export type HostTerms = Pick<typeof hosts.github.request, "short" | "long" | "ref">;
 
 export interface GitHost {
   kind: HostKind | null;
@@ -81,7 +82,7 @@ export interface MergeRequest { number: number; method: MergeMethod; expectedHea
   /** `domain/owner/repo` checked against the reviewed card: the merge acts there and nowhere else. */
   repository?: string }
 
-const PULL_TERMS: HostTerms = { short: "PR", long: "pull request", ref: "#" };
+const PULL_TERMS: HostTerms = hosts.github.request;
 
 
 function asKind(value: string): HostKind | null {
@@ -199,7 +200,7 @@ const ghState = (value: unknown): ForgeItem["state"] => String(value).toUpperCas
 
 const github: GitHostProvider = {
   kind: "github",
-  name: "GitHub",
+  name: hosts.github.name,
   terms: PULL_TERMS,
   supported: true,
 

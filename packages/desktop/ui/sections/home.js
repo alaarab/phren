@@ -11,6 +11,7 @@ import { createNeeds } from "./home/needs-you.js";
 import { createRunningLow } from "./home/running-low.js";
 import { createWorking } from "./home/working.js";
 import { createFinished } from "./home/finished.js";
+import { homeHosts } from "./home/hosts.js";
 import { createChecks } from "./home/checks.js";
 import { createPulls } from "./home/pulls.js";
 import { computerReady } from "../shell/transcript-prefetch.js";
@@ -37,7 +38,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   const open = typeof openSession === "function" ? openSession : () => {};
   const openPrs = typeof openPulls === "function" ? openPulls : open;
   root.innerHTML = `
-    <div class="home">
+    <div class="home git-home">
       <div class="home-bar">
         <span class="home-updated" role="status"></span>
         <button class="home-refresh" type="button" title="Refresh Home" aria-label="Refresh Home">\u21bb</button>
@@ -67,14 +68,21 @@ export function mountHome(root, { openSession, openPulls } = {}) {
             <h2 class="section-label">Working <span class="count"></span><span class="home-head-acts"><button class="home-pause-all" type="button">Pause all\u2026</button></span></h2>
             <div class="home-list"></div>
           </section>
-          <section class="home-block" data-block="checks" hidden>
-            <h2 class="section-label">Checks <span class="count"></span></h2>
-            <div class="home-checks"></div>
-          </section>
+          <div class="home-git">
+          <div data-block="filter"></div>
           <section class="home-block" data-block="pulls" hidden>
             <h2 class="section-label"><span class="pulls-title">Pull requests</span> <span class="count"></span></h2>
             <div class="home-list"></div>
           </section>
+          <section class="home-block" data-block="checks" hidden>
+            <h2 class="section-label"><span class="checks-title">Checks</span> <span class="count"></span></h2>
+            <div class="home-checks"></div>
+          </section>
+          <section class="home-block" data-block="issues" hidden>
+            <h2 class="section-label">Issues <span class="count"></span></h2>
+            <div class="home-list"></div>
+          </section>
+          </div>
           <section class="home-block" data-block="upnext" hidden>
             <h2 class="section-label">Next <span class="count"></span></h2>
             <div class="home-list"></div>
@@ -105,7 +113,8 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   const needs = createNeeds({ ...shared, isVisible: () => visible });
   const low = createRunningLow(shared);
   const finished = createFinished({ ...shared, openPrs, receipts, runs, isVisible: () => visible });
-  const checks = createChecks({ block, openPrs });
+  const hosts = homeHosts(block, () => { if (visible) pulls.render(); });
+  const checks = createChecks({ block, openPrs, hosts, changed: () => pulls.render() });
   const onlineNames = () => (state.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
   const WEEK_MS = 7 * 86_400_000;
   const paint = createPaint(paintWork);
@@ -116,6 +125,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     pulls.render();
   }, 1500);
   const pulls = createPulls({
+    hosts, checks,
     changed: (loading) => {
       slowPaint.schedule();
       // With the rows above it, or the card would move when those settle.
@@ -135,18 +145,31 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   function openPullProject(pull) {
     const rows = sessions(state.merged).filter((row) => row.computer === pull.computer && projectOf(row.child) === pull.project);
     const inside = sessionsForProject(sessions(state.merged), { name: pull.project, checkouts: new Map([[pull.computer, pull.directory ? [pull.directory] : []]]) });
-    const row = rows[0] ?? inside[0];
+    const row = inside[0] ?? (pull.directory ? undefined : rows[0]);
     if (row) { openPrs(pull.computer, row.child); return; }
     showSection("projects");
     const projects = sectionHandle("projects");
     // The page can only open a project whose computer it has read.
-    void Promise.resolve(projects?.load?.()).catch(() => {}).then(() => projects?.open?.({ computer: pull.computer, name: pull.project }));
+    void Promise.resolve(projects?.load?.()).catch(() => {}).then(() => projects?.open?.({ computer: pull.computer, name: pull.project, ref: pull.project }));
   }
 
   let generation = 0;
+  function placeGit() {
+    const group = root.querySelector(".home-git");
+    if (!group?.parentElement) return;
+    const noNeeds = block("needs").querySelector(".home-keys").hidden;
+    const finished = block("finished");
+    // Keep the first paint in its final column while the returns list settles.
+    const waiting = noNeeds && finished.classList.contains("awaiting-work") && !finished.querySelector(".count").textContent;
+    if (group.hidden !== waiting) group.hidden = waiting;
+    const quiet = noNeeds && finished.hidden;
+    const above = block(quiet ? "finished" : "working");
+    if (group.previousElementSibling !== above) above.after(group);
+  }
   function paintWork() {
     if (!visible) return;
     finished.renderReturns();
+    placeGit();
     renderUpNext();
     // The list says how many jobs are out, where the conductor's page is.
     let out = 0;
@@ -181,6 +204,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     refreshBtn.setAttribute("aria-busy", "true");
     let ok = true;
     try {
+      hosts.invalidate();
       const results = await Promise.all([pollReceipts(true), pulls.reload()]);
       ok = results[0] !== false;
     } catch { ok = false; }
@@ -220,9 +244,9 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     finished.renderAway();
     low.render();
     working.render();
-    checks.render();
     pulls.render();
     finished.renderReturns();
+    placeGit();
     renderUpNext();
     renderQuiet();
   }

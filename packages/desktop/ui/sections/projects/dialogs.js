@@ -1,3 +1,4 @@
+import { words } from "../../git-words.js";
 import { folderName } from "../../shell/folders.js";
 // The Projects section's sheets: connect a git host, add a project, edit knobs.
 import { repositories } from "../../shell/resources.js";
@@ -27,7 +28,7 @@ export function createDialogs(ctx) {
     bodyEl.append(el("div", "pj-notice", `${tokenDestinationText(host)}. Saved only on ${detail.computer}.`));
     const page = el("button", "pj-btn", "Open token page ↗");
     page.addEventListener("click", () => window.open(tokenPage(host), "_blank", "noopener"));
-    bodyEl.append(el("div", "pj-notice", host.kind === "gitlab" ? "Create a personal access token with the api scope." : "Use gitboy's Phren Hook token preset (read:user, read:repo, write:repo)."), page);
+    bodyEl.append(el("div", "pj-notice", words(host).token.instruction), page);
     const input = el("input", "pj-input");
     input.type = "password"; input.autocomplete = "off"; input.spellcheck = false;
     bodyEl.append(field("Token", input));

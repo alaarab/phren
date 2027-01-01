@@ -1,3 +1,5 @@
+import { words } from "../git-words.js";
+import { capitalize } from "../git-review.js";
 import { repositories } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Projects: every project of every store once (shell/store-projects.js). Each row
@@ -230,8 +232,12 @@ export function mountProjects(root) {
     }
     if (!open) return;
 
-    const pulls = copyAt(state.detail)?.forge?.data?.pulls?.length;
+    const data = copyAt(state.detail)?.forge?.data;
+    const pulls = data?.pulls?.length;
+    const info = words(data?.host);
     patchChildren(tabRow, TABS.map(([id, label]) => {
+      if (id === "pulls") label = capitalize(info.request.plural);
+      if (id === "checks" && info.checks.one === "pipeline") label = info.checks.heading;
       const button = el("button", `segment${id === page ? " selected" : ""}`, label);
       button.type = "button";
       button.dataset.tab = id;

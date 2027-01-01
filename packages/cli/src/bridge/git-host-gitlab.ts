@@ -1,3 +1,4 @@
+import hosts from "../../git-hosts.json" with { type: "json" };
 import type { GitHost, GitHostProvider, HostTerms, MergeRequest, RequestList } from "./git-hosts.js";
 import { resolveHostToken } from "./git-host-auth.js";
 import { apiRoot, HostApiError, hostJson, safeLink } from "./git-host-http.js";
@@ -9,7 +10,7 @@ import type { Json } from "./protocol.js";
  * is optional. Merge requests come back in the same shape as GitHub's pull
  * requests; pipeline jobs are the checks, and the stage reads as the workflow. */
 
-export const MERGE_TERMS: HostTerms = { short: "MR", long: "merge request", ref: "!" };
+export const MERGE_TERMS: HostTerms = hosts.gitlab.request;
 
 type Order = "failing" | "pending" | "passing" | "skipped" | "neutral";
 const ORDER: Record<Order, number> = { failing: 0, pending: 1, passing: 2, skipped: 3, neutral: 4 };
@@ -161,7 +162,7 @@ export async function fillFromCommits(root: string, baseRef: string, branch: str
 
 export const gitlab: GitHostProvider = {
   kind: "gitlab",
-  name: "GitLab",
+  name: hosts.gitlab.name,
   terms: MERGE_TERMS,
   supported: true,
 

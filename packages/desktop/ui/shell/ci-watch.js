@@ -4,6 +4,7 @@
 // now or active in the last two hours, and only while notifications are on or
 // a view is showing the strip. Plain browser ES module.
 
+import { words } from "../git-words.js";
 import { hookPost } from "../api.js";
 import { projectOf, store } from "./store.js";
 
@@ -196,9 +197,9 @@ export function startCiWatch({ notify, enabled, reviewEnabled = () => false }) {
         const pull = body.current;
         if (!pull || !pull.number || (pull.state && pull.state !== "OPEN")) return;
         current.set(`${w.key}\u0000${pull.number}`, { ...w, number: pull.number, title: pull.title || "", checks: pull.checks ?? null,
-          url: pull.url,
-          ref: body.host?.terms?.ref || "#" });
-        seen.push({ w, pull, ref: body.host?.terms?.ref || "#" });
+          url: pull.url, host: body.host,
+          ref: body.host?.terms?.ref || words(body.host).request.ref });
+        seen.push({ w, pull, ref: body.host?.terms?.ref || words(body.host).request.ref });
       }));
       const settled = ciTransitions(previous, current);
       for (const fn of settledListeners) for (const pull of settled) fn(pull);

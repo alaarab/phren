@@ -1,3 +1,4 @@
+import hosts from "../../git-hosts.json" with { type: "json" };
 import type { GitHost, GitHostProvider, HostTerms, MergeRequest, RequestList } from "./git-hosts.js";
 import { resolveHostToken } from "./git-host-auth.js";
 import { fillFromCommits } from "./git-host-gitlab.js";
@@ -18,7 +19,7 @@ import { mergeableWord } from "../forge/links.js";
  * sha filters gets them; an older one ignores them and the client filters below
  * still pick the right rows. */
 
-export const PULL_TERMS: HostTerms = { short: "PR", long: "pull request", ref: "#" };
+export const PULL_TERMS: HostTerms = hosts.gitboy.request;
 
 type Order = "failing" | "pending" | "passing" | "skipped" | "neutral";
 const ORDER: Record<Order, number> = { failing: 0, pending: 1, passing: 2, skipped: 3, neutral: 4 };
@@ -224,7 +225,7 @@ async function contextOrThrow(root: string, host: GitHost): Promise<Ctx> {
 
 export const gitboy: GitHostProvider = {
   kind: "gitboy",
-  name: "gitboy",
+  name: hosts.gitboy.name,
   terms: PULL_TERMS,
   supported: true,
 

@@ -1,3 +1,4 @@
+import { words } from "../git-words.js";
 import { el } from "../dom.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { createFixture } from "./forge/fixture.js";
@@ -9,10 +10,16 @@ export function openForge(scope) {
   showSection("forge");
   sectionHandle("forge")?.open(scope);
 }
+function requestLabel(scope) {
+  const request = words(scope.host).request;
+  return `${request.short} ${request.ref}${scope.pull}`;
+}
+
 export function runsButton(scope, className = "") {
-  const button = el("button", className, "Runs");
+  const label = words(scope.host).checks.heading;
+  const button = el("button", className, label);
   button.type = "button";
-  button.setAttribute("aria-label", `Runs for ${scope.pull ? `PR #${scope.pull}` : scope.project}`);
+  button.setAttribute("aria-label", `${label} for ${scope.pull ? requestLabel(scope) : scope.project}`);
   button.addEventListener("click", (event) => { event.stopPropagation(); openForge(scope); });
   return button;
 }
@@ -36,16 +43,17 @@ export function mountForge(root, { scoped = false } = {}) {
     controls.append(button(`Open on ${host} ↗`, () => window.open(safe, "_blank", "noopener,noreferrer")));
   }
   function heading() {
-    header.replaceChildren(scoped ? el("h2", "", "Runs and logs") : el("h1", "", `${scope.project || "Project"} · CI`), el("span", "forge-meta", [scope.computer, scope.pull && `PR #${scope.pull}`, scope.branch].filter(Boolean).join(" · ")));
-    banner.textContent = source ? `Preview · ${source.hostName} sample data. These are not this project's runs.` : "CI runs and job logs need new Phren Hook routes. This computer currently exposes PR checks only.";
+    header.replaceChildren(scoped ? el("h2", "", `${words(scope.host).checks.heading} and logs`) : el("h1", "", `${scope.project || "Project"} · CI`), el("span", "forge-meta", [scope.computer, scope.pull && requestLabel(scope), scope.branch].filter(Boolean).join(" · ")));
+    banner.textContent = source ? `Preview · ${source.hostName} sample data. These are not this project's runs.` : `CI runs and job logs need new Phren Hook routes. This computer currently exposes ${words(scope.host).request.short} checks only.`;
   }
   function unavailable() {
     stop(); source = null; run = null; job = null; heading(); controls.replaceChildren();
     // On a project's page only what is real: the host has the runs and their logs.
-    banner.hidden = scoped;
-    if (scoped) {
+    banner.hidden = scoped || !!scope.host?.kind;
+    if (banner.hidden) {
+      const runs = words(scope.host).checks.heading.toLowerCase();
       const host = scope.host?.name || "code host";
-      body.replaceChildren(el("p", "forge-meta", webUrl(scope.webUrl) ? `The runs and their logs are on ${host}.` : "This project's runs and logs are on its code host."));
+      body.replaceChildren(el("p", "forge-meta", webUrl(scope.webUrl) ? `The ${runs} and their logs are on ${host}.` : `This project's ${runs} and logs are on its code host.`));
       openWeb(scope.webUrl, host);
       return;
     }
@@ -54,7 +62,7 @@ export function mountForge(root, { scoped = false } = {}) {
     controls.append(disabled);
     openWeb(scope.webUrl, scope.host?.name || "code host");
     body.replaceChildren(el("p", "forge-meta", "Preview the CI interface with sample runs, jobs and logs:"));
-    body.append(button("Preview GitHub", () => preview("github")), button("Preview gitboy", () => preview("gitboy")));
+    body.append(...["github", "gitboy"].map(kind => button(`Preview ${words({ kind }).name}`, () => preview(kind))));
   }
   function preview(kind) { stop(); source = createFixture(kind); run = null; job = null; heading(); void list(); }
   function status(raw) { const word = statusOf(raw); return el("span", `forge-status ${word}`, word[0].toUpperCase() + word.slice(1)); }
@@ -66,7 +74,7 @@ export function mountForge(root, { scoped = false } = {}) {
     try {
       const page = await source.runs(scope);
       if (ticket !== generation) return;
-      body.replaceChildren(el("h2", "", source.hostName === "gitboy" ? "Pipelines" : "Runs"));
+      body.replaceChildren(el("h2", "", words(source).checks.heading));
       if (!page.items.length) body.append(el("p", "forge-meta", "No runs yet."));
       for (const item of page.items) {
         const row = button("", () => void detail(item)); row.className = "forge-row";
@@ -148,7 +156,7 @@ export function mountForge(root, { scoped = false } = {}) {
         while (start && (bytes[start] & 0xc0) === 0x80) start++;
         const text = trimmed ? `… earlier output trimmed\n${new TextDecoder().decode(bytes.subarray(start))}` : data.text;
         spans = ansiSpans(text); logText = spans.map((span) => span.text).join(""); paintLog();
-        state.textContent = data.finished ? "Log complete" : currentSource.hostName === "GitHub" ? "Waiting for GitHub logs · available when the job finishes" : "Live log · checking every 5 seconds";
+        state.textContent = data.finished ? "Log complete" : !words(currentSource).actions.liveLogs ? `Waiting for ${currentSource.hostName} logs · available when the job finishes` : "Live log · checking every 5 seconds";
         if (!data.finished) timer = setTimeout(poll, currentSource.cadence);
       } catch (error) {
         if (ticket !== generation) return;

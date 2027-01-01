@@ -1,8 +1,8 @@
+import { words } from "../../git-words.js";
 // The Projects page's Code block: the checkout's host, branch and open pull
 // requests with checks and the token connect.
 import { el } from "../../dom.js";
 import { hookGet } from "../../api.js";
-import { hostMark } from "../../changes.js";
 import { capitalize, checksWord, fixItPrompt, hostTerms, tokenPage } from "../../git-review.js";
 import { openLaunchSheet } from "../../shell/launch.js";
 import { belongsTo, releaseSource } from "../../shell/repository.js";
@@ -21,7 +21,7 @@ export function pullRow(pull, terms) {
   sub.textContent = [pull.draft ? "Draft" : "", pull.head || "", pull.author ? `@${pull.author}` : ""].filter(Boolean).join(" \u00b7 ");
   main.append(sub);
   const meta = el("span", "pj-row-meta");
-  const pill = checksPill(pull.checks);
+  const pill = checksPill(pull.checks, terms);
   if (pill) meta.append(pill);
   const when = age(pull.updated);
   if (when) meta.append(el("span", "", when));
@@ -54,9 +54,9 @@ export function fixButton(shown, { source, title, prompt }) {
   return fix;
 }
 
-export function checksPill(checks) {
+export function checksPill(checks, terms) {
   if (!["passing", "failing", "pending"].includes(checks)) return "";
-  return el("span", `pj-checks ${checks}`, checksWord(checks));
+  return el("span", `pj-checks ${checks}`, checksWord(checks, terms?.checks));
 }
 
 export function createForge(ctx) {
@@ -104,7 +104,7 @@ export function createForge(ctx) {
     const res = forge.data;
     const host = res?.host;
     const label = el("h2", "section-label", "Code");
-    if (host?.kind) label.append(hostMark(host.kind, 14), el("span", "pj-forge-host", host.domain && !/^(github|gitlab)\.com$/.test(host.domain) ? `${host.name} · ${host.domain}` : host.name));
+    if (host?.kind) label.append(el("span", "pj-forge-host", host.domain && host.domain !== words(host).publicDomain ? `${host.name} · ${host.domain}` : host.name));
     head.append(label, el("span", "pj-spacer"));
     if (host?.webUrl) {
       const open = el("button", "pj-btn", `Open on ${host.name} \u2197`);
@@ -124,7 +124,7 @@ export function createForge(ctx) {
     const terms = hostTerms(host);
     const branch = el("div", "pj-forge-branch");
     branch.append(el("span", "pj-chip pj-mono", res.branch || "detached"));
-    if (res.current) branch.append(el("span", "pj-row-sub", `${terms.ref}${res.current.number} ${res.current.state === "OPEN" || !res.current.state ? "open" : String(res.current.state).toLowerCase()}`), checksPill(res.current.checks));
+    if (res.current) branch.append(el("span", "pj-row-sub", `${terms.ref}${res.current.number} ${res.current.state === "OPEN" || !res.current.state ? "open" : String(res.current.state).toLowerCase()}`), checksPill(res.current.checks, terms));
     if (res.current?.checks === "failing" && forge.fix) branch.append(el("span", "pj-spacer"), fixButton(ctx.shown, forge.fix));
     list.append(branch);
     if (res.available === false) {
@@ -134,11 +134,11 @@ export function createForge(ctx) {
         connect.addEventListener("click", () => openHostConnect(detail, host, res.directory));
         list.append(connect);
       }
-      list.append(el("div", "pj-empty slim", res.message || `${capitalize(terms.long)}s are not available from this computer.`));
+      list.append(el("div", "pj-empty slim", res.message || `${capitalize(words(host).request.plural)} are not available from this computer.`));
       return block;
     }
     const pulls = Array.isArray(res.pulls) ? res.pulls : [];
-    if (!pulls.length) { list.append(el("div", "pj-empty slim", `No open ${terms.long}s.`)); return block; }
+    if (!pulls.length) { list.append(el("div", "pj-empty slim", `No open ${words(host).request.plural}.`)); return block; }
     for (const pull of pulls.slice(0, FORGE_PULLS)) list.append(pullRow(pull, terms));
     if (pulls.length > FORGE_PULLS) list.append(el("div", "pj-empty slim", `${pulls.length - FORGE_PULLS} more on ${host?.name || "the host"}.`));
     return block;
