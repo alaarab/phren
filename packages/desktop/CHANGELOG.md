@@ -13,6 +13,7 @@ GitHub release notes, and the app shows them when that version is available.
 ### Changed
 
 - **The agents’ list shows who asks for you.** Those agents have a second line with the branch and why: a question, an error or a new result. Working agents keep one line, with the branch where it fits. Everything done and looked at is in one line at the foot, **12 done**, and comes back when something happens. Snoozed agents and those on an offline computer no longer count as needing you there, as on Home.
+- **An agent that stopped says why**: its usage limit, with the time it is back, a server fault, signed out or another error. Before, it looked done or still at work. It needs a Hook with this feature on that computer.
 
 ## [0.3.0] - 2027-01-01
 

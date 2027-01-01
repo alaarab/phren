@@ -123,8 +123,8 @@ all computers (Previews, Browsers) opens from ⌘K. ⌘1 to ⌘8 open the pages 
 Code and ⌘, Settings. ⌘[ and ⌘] go back and forward.
 
 An agent that asks for you has two lines: its title, and under it the branch and
-why: its question, an error, or a result you have not looked at. A working agent
-has one line. What is finished and looked at, or idle with nothing new, stands in
+why: its question, a result you have not looked at, or what stopped it, such as
+**Stopped: usage limit, back 5:10 PM**. A working agent has one line. What is finished and looked at, or idle with nothing new, stands in
 one line at the foot of the agents, such as **12 done**. Press it to see them; a
 row comes back by itself when something happens. Pinned chats, chats with a draft
 and the open chat stay where they are.

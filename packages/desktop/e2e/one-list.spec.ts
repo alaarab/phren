@@ -10,8 +10,8 @@ test.afterEach(async ({ page }) => { await page.close(); await h?.close(); h = u
 
 const START = Date.now();
 const iso = (minutesAgo: number) => new Date(START - minutesAgo * 60_000).toISOString();
-const chat = (id: string, title: string, project: string, agentStatus: string, minutes = 5) =>
-  chatRow(id, title, agentStatus, { label: project, project, cwd: `/Users/you/${project}`, lastChangedAt: iso(minutes) });
+const chat = (id: string, title: string, project: string, agentStatus: string, minutes = 5, more: object = {}) =>
+  chatRow(id, title, agentStatus, { label: project, project, cwd: `/Users/you/${project}`, lastChangedAt: iso(minutes), ...more });
 const receipt = (id: string, label: string, minutesAgo: number) => ({
   id, label, project: "phren", harness: "claude", createdAt: iso(minutesAgo + 5),
   target: { server: "default", workspace: "1", tab: id, pane: id, source: "claude", session: id },
@@ -270,4 +270,25 @@ test("in the narrow strip every page stays in reach, and the sidebar key folds t
     await expect(page.locator(`.section-${address}`)).toBeVisible();
     await expect(page.locator(`.section-pill[data-section="${parent}"]`)).toHaveClass(/selected/);
   }
+});
+
+test("an agent whose turn broke off says why in fixed words, in the list and on Home", async ({ page }) => {
+  const broke = (id: string, title: string, minutes: number, reason: string, more = {}) => chat(id, title, "shop", "idle", minutes,
+    { lastReply: "raw words of the error", stopped: { reason, at: new Date(Date.now() - minutes * 60_000).toISOString(), ...more } });
+  h = await startHarness("broke", { overviewFrames: [overviewFrame([
+    broke("limit", "Load prices", 3, "usage-limit", { until: new Date(Date.now() + 3 * 86_400_000).toISOString() }),
+    broke("server", "Load sizes", 5, "server"), broke("sign", "Write the guide", 8, "sign-in"), broke("new", "Tidy the docs", 9, "other"),
+    chat("work", "Fix login", "shop", "working", 1)])] });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  const list = page.locator("#sidebar"), needs = page.locator('[data-block="needs"]');
+  await expect(list.locator(".sb-calls")).toHaveCount(4);
+  for (const place of [list, needs]) {
+    await expect(place).toContainText(/Stopped: usage limit, back \S+ \d+:\d\d/);
+    await expect(place).toContainText("Stopped: server fault");
+    await expect(place).toContainText("Stopped: signed out");
+    await expect(place).toContainText("Stopped with an error");
+  }
+  await expect(page.locator("body")).not.toContainText("raw words of the error");
+  if (process.env.ROWS_SHOTS) await page.screenshot({ path: `${process.env.ROWS_SHOTS}/agent-stopped-why.png` });
 });

@@ -1,3 +1,4 @@
+import { stopWords } from "./stopped.js";
 import { sessionBinding, sameBinding } from "./session-binding.js";
 // Native notifications for sessions that start needing you. Clicking one opens
 // that session; on a Mac, one for an agent that finished its turn and waits on
@@ -15,7 +16,7 @@ import { parsePullsKey } from "./ci-watch.js";
  * an approval or a blocked agent needs its own card, not more text. */
 export function needsNotice({ key, computer, child }, { stillWaiting = false } = {}) {
   return {
-    title: redactNotice(stillWaiting ? `Still waiting: ${child.title ?? child.label ?? projectOf(child)}` : child.agentStatus === "error" && !child.approvalPending ? `${projectOf(child)} stopped with an error` : `${projectOf(child)} needs you`),
+    title: redactNotice(stillWaiting ? `Still waiting: ${child.title ?? child.label ?? projectOf(child)}` : child.agentStatus === "error" && !child.approvalPending ? `${projectOf(child)} ${stopWords(child)}` : `${projectOf(child)} needs you`),
     body: redactNotice(`${child.title ?? child.label} · ${computer}${child.lastReply && child.agentStatus !== "error" ? `\n${child.lastReply}` : ""}`),
     key,
     reply: ["waiting", "error"].includes(child.agentStatus) && !child.approvalPending && !!child.target,

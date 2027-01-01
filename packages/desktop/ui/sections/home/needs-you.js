@@ -1,3 +1,4 @@
+import { stopLine } from "../../shell/stopped.js";
 import { waitBadge } from "../../chat/wait-clock.js";
 import { el } from "../../dom.js";
 import { asksForYou, needsYou, sessions, projectOf } from "../../shell/store.js";
@@ -21,7 +22,7 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
   function needsSub(row) {
     const info = approvals.approval(row.key);
     if (info?.summary) return el("span", "home-row-sub", info.summary);
-    if (stopped(row)) return el("span", "home-row-sub", "Stopped with an error"); // its last words can be the raw error
+    if (stopped(row)) return el("span", "home-row-sub", stopLine(row.child)); // its last words can be the raw error
     return replySub(row.child);
   }
 

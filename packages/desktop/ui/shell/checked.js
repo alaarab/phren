@@ -65,7 +65,7 @@ export function countLines(files) {
 }
 
 /** One ended turn's stable key: the session and the moment it ended. */
-export const turnKey = (row) => `turn:${row.computer}/${row.child.id}@${row.child.completion?.id ?? row.child.statusSince ?? ""}`;
+export const turnKey = (row) => `turn:${row.computer}/${row.child.id}@${row.child.stopped?.at ?? row.child.completion?.id ?? row.child.statusSince ?? ""}`;
 
 /** The other computers and the phone learn that this turn was looked at. */
 export function tellSeen({ computer, child: { completion, target } }) {
