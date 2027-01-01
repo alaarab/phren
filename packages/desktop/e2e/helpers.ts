@@ -136,9 +136,17 @@ export async function openApp(page: Page, url: string) {
 }
 
 /** Open the Agents section, click the sidebar row titled `title` and wait for `text` in its transcript. */
+/** Show the agents that are done: the list keeps them in one line at its foot. */
+export async function showDone(page: Page) {
+  const fold = page.locator("#sidebar .sb-fold");
+  await page.locator("#sidebar").locator(".sb-row, .sb-fold").first().waitFor();
+  if (await fold.count() && await fold.getAttribute("aria-expanded") !== "true") await fold.click();
+}
+
 export async function openChat(page: Page, url: string, title: string, text: string) {
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await page.locator(".sb-row", { hasText: title }).first().click();
   await expect(page.locator(".ct-column")).toContainText(text);
 }

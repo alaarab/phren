@@ -28,8 +28,13 @@ online", rendered by `shell/titlebar.js`. `shell/host-color.js` gives each
 computer its colour everywhere.
 
 The agents group by project by default (`sidebar.js`, `buildProjectModel`):
-projects keep a stable order, idle agents and quiet projects fold when the list
-passes 14 rows. Status and computer grouping keep the detailed rows.
+projects keep a stable order. `callOf` says which agents ask for the person
+(needs you, stopped with an error, a result not looked at); those have two lines
+(`.sb-calls`), all others one. "Needs you" is `store.needsYou()`, the count Home
+and its badge show, in every grouping. Finished and looked at, or idle with
+nothing new, is behind one `.sb-fold` ("12 done") for all projects; pinned,
+drafted and open chats, and agents with background tasks, never fold, and a
+filter shows every match. Status and computer grouping keep the detailed rows.
 
 `shell/checked.js` is the one record of finished work the person has checked
 (per viewer, `checked.has/return/run/add/subscribe`). Home and the Finished work

@@ -1,6 +1,6 @@
 import { waitBadge } from "../../chat/wait-clock.js";
 import { el } from "../../dom.js";
-import { needsYou, sessions, projectOf } from "../../shell/store.js";
+import { asksForYou, needsYou, sessions, projectOf } from "../../shell/store.js";
 import { snoozes, snoozable, snoozeChoices } from "../../shell/snooze.js";
 import { approvals } from "../../shell/approvals.js";
 import { sessionBinding } from "../../shell/session-binding.js";
@@ -14,11 +14,14 @@ export function wakeLabel(until, now = Date.now()) {
   return at.toDateString() === new Date(now).toDateString() ? time : `${at.toLocaleDateString([], { weekday: "short" })} ${time}`;
 }
 
+const stopped = ({ child }) => child.agentStatus === "error" && !child.approvalPending;
+
 export function createNeeds({ root, state, open, block, sessionRow, rowSig, cacheOf, fill, isVisible }) {
   let selected = 0;
   function needsSub(row) {
     const info = approvals.approval(row.key);
     if (info?.summary) return el("span", "home-row-sub", info.summary);
+    if (stopped(row)) return el("span", "home-row-sub", "Stopped with an error"); // its last words can be the raw error
     return replySub(row.child);
   }
 
@@ -104,8 +107,9 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
     const form = el("form", "home-reply");
     const input = el("input", "home-reply-input");
     input.type = "text";
-    input.placeholder = `Reply to ${row.child.title || row.child.label || "the agent"}…`;
-    input.setAttribute("aria-label", `Reply to ${row.child.title || row.child.label || "the agent"}`);
+    const label = `${stopped(row) ? "Send a message to" : "Reply to"} ${row.child.title || row.child.label || "the agent"}`;
+    input.placeholder = `${label}…`;
+    input.setAttribute("aria-label", label);
     input.value = drafts.get(key) ?? "";
     input.addEventListener("input", () => { drafts.set(key, input.value); replyNotes.delete(key); });
     input.addEventListener("blur", () => { if (needsDirty) setTimeout(() => { if (!typingReply()) renderNeeds(); }, 0); });
@@ -147,15 +151,15 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
   }
 
   function needsRow(row, index) {
-    const button = sessionRow(row, { tone: "waiting", selected: index === selected, sub: needsSub(row) });
-    const badge = waitBadge(el("span", "home-age"), row.child.statusSince);
+    const button = sessionRow(row, { tone: stopped(row) ? "failed" : "waiting", selected: index === selected, sub: needsSub(row) });
+    const badge = !stopped(row) && waitBadge(el("span", "home-age"), row.child.statusSince);
     if (badge) {
       const age = button.querySelector(".home-age");
       const why = button.querySelector(".home-why");
       if (why?.textContent === "Blocked") why.remove(); // the wait says it
       if (age) age.replaceWith(badge); else button.querySelector(".home-row-meta")?.append(badge);
     }
-    const waiting = row.child.agentStatus === "waiting" && !row.child.approvalPending && row.child.target;
+    const waiting = ["waiting", "error"].includes(row.child.agentStatus) && !row.child.approvalPending && row.child.target;
     const info = approvals.approval(row.key);
     if (info) {
       const acts = el("div", "home-acts");
@@ -185,7 +189,7 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
   function renderSnoozed() {
     const footer = block("needs").querySelector(".home-snoozed");
     if (!footer) return;
-    const rows = snoozes.snoozed(sessions(state.merged).filter(({ child }) => snoozable(child)));
+    const rows = snoozes.snoozed(sessions(state.merged).filter((row) => asksForYou(row) && snoozable(row.child)));
     if (footer.hidden !== !rows.length) footer.hidden = !rows.length;
     setText(footer.querySelector(".home-snoozed-label"), `Snoozed (${rows.length})`);
     snoozedRows.place(footer.querySelector(".home-snoozed-list"), rows.map((row) => snoozedRows.get(row.key, JSON.stringify([row.child.title, row.child.label, projectOf(row.child), wakeLabel(row.until)]), () => {

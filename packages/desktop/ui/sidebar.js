@@ -4,6 +4,7 @@ import { waitBadge } from "./chat/wait-clock.js";
 import { el, placeChildren } from "./dom.js";
 import { sessionBinding, sameBinding } from "./shell/session-binding.js";
 import { approvals } from "./shell/approvals.js";
+import { checked, turnKey } from "./shell/checked.js";
 import { handoffRow } from "./shell/handoff.js";
 import { renderHandoffRow } from "./shell/handoff-view.js";
 // Sessions sidebar: the phone's Live sessions list at desktop density.
@@ -24,7 +25,7 @@ import { mutedMark } from "./shell/muted-mark.js";
 import { eye } from "./pull-watch.js";
 import { filterSessionRows, filterWords } from "./shell/sidebar-filter.js";
 import { filterButtonLabel } from "./keys.js";
-import { store, projectOf, sessions, sessionKind as kindOf } from "./shell/store.js";
+import { needsYou, store, projectOf, sessions, sessionKind as kindOf } from "./shell/store.js";
 import { countOf } from "./text.js";
 import { endAgent } from "./shell/end-session.js";
 import { isShown } from "./shown.js";
@@ -32,8 +33,6 @@ import { hostColor } from "./shell/host-color.js";
 import { stableOrder } from "./sections/refresh.js";
 
 const MODES = [["project", "Project"], ["status", "Status"], ["computer", "Computer"]];
-// A list longer than this folds the chats that are idle; a shorter one shows everything.
-const FOLD_OVER = 14;
 const GROUP_KEY = "phren.desktop.sidebar.group";
 const PULL_TTL_MS = 60_000;
 const SEEN_KEY = "phren.desktop.sidebar.seen";
@@ -130,6 +129,9 @@ function isUnread(sb, computer, child, kind) {
 }
 
 function markSeen(sb, computer, child) {
+  // An agent that stopped with an error no longer asks for the person, here and on Home.
+  const stop = turnKey({ computer, child });
+  if (kindOf(child) === "error" && !checked.has(stop)) queueMicrotask(() => checked.add(stop));
   if (child.completion?.id || !child.lastChangedAt) return;
   const key = keyOf(computer, child);
   if (sb.seen[key] === child.lastChangedAt) return;
@@ -223,11 +225,11 @@ function buildModel(sb) {
   if (sb.mode === "project") return buildProjectModel(sb, rows, filtering);
   if (sb.rows === "compact") return buildCompactModel(sb, rows);
 
-  const groups = { needs: [], working: [], error: [], unknown: [], idle: [], done: [] };
+  const groups = { needs: [], working: [], error: [], unknown: [], later: [], idle: [], done: [] };
   const pinned = [];
   for (const row of rows) {
     if (isPinned(sb, row.computer, row.child)) pinned.push(row);
-    else groups[kindOf(row.child)].push(row);
+    else groups[asks(sb, row) ? "needs" : kindOf(row.child) === "needs" ? "later" : kindOf(row.child)].push(row);
   }
   pinned.sort(newestFirst);
   for (const list of Object.values(groups)) list.sort(newestFirst);
@@ -235,8 +237,8 @@ function buildModel(sb) {
     desired.push(header("pinned", "Pinned", pinned.length));
     for (const row of pinned) desired.push(rowDesc(sb, row));
   }
-  const titles = { needs: "Needs you", working: "Working", error: "Error", unknown: "Unknown", idle: "Idle", done: "Done" };
-  for (const kind of ["needs", "working", "error", "unknown", "idle", "done"]) {
+  const titles = { needs: "Needs you", working: "Working", error: "Error", unknown: "Unknown", later: "Snoozed or offline", idle: "Idle", done: "Done" };
+  for (const kind of ["needs", "working", "error", "unknown", "later", "idle", "done"]) {
     if (!groups[kind].length) continue;
     desired.push(header(kind, titles[kind], groups[kind].length));
     for (const row of groups[kind]) desired.push(rowDesc(sb, row));
@@ -269,12 +271,12 @@ function buildCompactModel(sb, rows) {
     for (const row of pinned) desired.push(rowDesc(sb, row));
   }
   for (const kind of ["needs", "working"]) {
-    const list = rest.filter((r) => kindOf(r.child) === kind).sort(newestFirst);
+    const list = rest.filter((r) => kind === "needs" ? asks(sb, r) : kindOf(r.child) === kind).sort(newestFirst);
     if (!list.length) continue;
     desired.push(header(kind, kind === "needs" ? "Needs you" : "Working", list.length));
     for (const row of list) desired.push(rowDesc(sb, row));
   }
-  const remaining = rest.filter((r) => kindOf(r.child) !== "needs" && kindOf(r.child) !== "working");
+  const remaining = rest.filter((r) => !asks(sb, r) && kindOf(r.child) !== "working");
   const projects = new Map();
   for (const row of remaining) {
     const name = projectOf(row.child) || row.child.label || "Sessions";
@@ -291,52 +293,58 @@ function buildCompactModel(sb, rows) {
   return desired;
 }
 
-// The default: one block per project, its agents one line each, then its open shells.
-// What needs you, is finished or works comes first; a long list folds the idle ones.
-const RANK = { needs: 0, error: 1, done: 2, working: 3, unknown: 4, idle: 5 };
+/** Needs the person now, exactly as Home counts it: not while snoozed, nor on a computer that is offline. */
+function asks(sb, row) { return sb.needKeys.has(keyOf(row.computer, row.child)); }
+
+/** What asks for the person, or null: "needs" and "error" (it stopped with one) as above, "new" for a result nobody has opened or found good on Home yet. */
+function callOf(sb, row, active) {
+  const key = keyOf(row.computer, row.child), kind = kindOf(row.child);
+  if (kind === "needs" || kind === "error") return asks(sb, row) ? kind : null;
+  return key !== active && (kind === "done" || kind === "idle") && isUnread(sb, row.computer, row.child, kind) && !checked.has(turnKey(row)) ? "new" : null;
+}
+
+// The default: one block per project, then its open shells. An agent that asks for the person has two lines, every other
+// one line; what is finished and looked at, or idle with nothing new, stands in one line at the foot, for all projects.
+const CALL_RANK = { needs: 0, error: 1, new: 2 };
+const KIND_RANK = { needs: 3, error: 3, working: 4, unknown: 5, done: 6, idle: 7 };
 function buildProjectModel(sb, rows, filtering) {
   const desired = [];
-  const open = (id) => sb.unfolded.has(id);
+  const active = document.getElementById("sidebar")?.dataset?.active;
   // Rows and projects keep their place between updates: only a change of state moves one.
   const ordered = sb.rowOrder([...rows].sort(newestFirst), (row) => keyOf(row.computer, row.child));
+  const line = (row, more) => ({ ...rowDesc(sb, row), call: callOf(sb, row, active), ...more });
   const pinned = ordered.filter((row) => isPinned(sb, row.computer, row.child));
   if (pinned.length) {
     desired.push(header("pinned", "Pinned", pinned.length));
-    for (const row of pinned) desired.push(rowDesc(sb, row));
+    for (const row of pinned) desired.push(line(row));
   }
-  const projects = new Map();
+  // A draft, work left running and a chat open in this window keep a row in its place.
+  const open = new Set([active, ...(sb.handlers.openChats?.() ?? [])]);
+  const settled = (row) => !filtering && ["done", "idle", "error"].includes(kindOf(row.child)) && !callOf(sb, row, active)
+    && !open.has(keyOf(row.computer, row.child)) && !sb.drafted?.has(keyOf(row.computer, row.child)) && !row.child.backgroundTasks;
+  const projects = new Map(), folded = [];
   // A folder's upper and lower case is one project.
   const at = (name) => { const key = name.toLowerCase(); if (!projects.has(key)) projects.set(key, { name, rows: [], shells: [] }); return projects.get(key); };
-  for (const row of ordered) if (!pinned.includes(row)) at(projectOf(row.child) || "Chats").rows.push(row);
+  for (const row of ordered) {
+    if (pinned.includes(row)) continue;
+    if (settled(row)) folded.push(row); else at(projectOf(row.child) || "Chats").rows.push(row);
+  }
   if (!filtering) for (const shell of sb.handlers.shells?.() ?? []) at(shell.project || "Terminals").shells.push(shell);
-  const fold = !filtering && rows.length > FOLD_OVER;
-  const active = document.getElementById("sidebar")?.dataset?.active;
-  const quiet = (row) => fold && kindOf(row.child) === "idle" && !(row.child.completion?.id && row.child.completion.id !== row.child.seenCompletion) && keyOf(row.computer, row.child) !== active;
-  const list = sb.projectOrder([...projects.values()], (p) => p.name);
-  const still = [];
-  for (const project of list) {
-    const shown = project.rows.filter((row) => !quiet(row));
-    if (!shown.length && !project.shells.length) still.push(project);
-    else pushProject(project);
-  }
-  if (still.length) {
-    const idle = still.reduce((n, p) => n + p.rows.length, 0);
-    desired.push({ id: "fold:projects", kind: "fold", fold: "projects", open: open("projects"), text: `${countOf(still.length, "quiet project")}, ${idle} idle` });
-    if (open("projects")) for (const project of still) pushProject(project, true);
-  }
-  return desired;
-
-  function pushProject(project, all = false) {
-    const unfolded = all || open(project.name);
-    const mine = [...project.rows].sort((a, b) => RANK[kindOf(a.child)] - RANK[kindOf(b.child)]);
-    const idle = all ? 0 : mine.filter(quiet).length;
-    desired.push({ id: `proj:${project.name}`, kind: "project", text: project.name, idle, open: unfolded });
-    for (const row of mine) if (unfolded || !quiet(row)) desired.push(rowDesc(sb, row));
+  const rank = (row) => CALL_RANK[callOf(sb, row, active)] ?? KIND_RANK[kindOf(row.child)];
+  for (const project of sb.projectOrder([...projects.values()], (p) => p.name)) {
+    desired.push({ id: `proj:${project.name}`, kind: "project", text: project.name });
+    for (const row of project.rows.sort((a, b) => rank(a) - rank(b))) desired.push(line(row));
     for (const shell of project.shells) desired.push({ id: `shell:${shell.id}`, kind: "shell", shell });
   }
+  if (folded.length) {
+    const unfolded = sb.unfolded.has("done");
+    desired.push({ id: "fold:done", kind: "fold", fold: "done", open: unfolded, text: `${folded.length} done` });
+    // The rows of every project stand together here, so each names its project.
+    if (unfolded) for (const row of folded) desired.push(line(row, { folded: true }));
+  }
+  return desired;
 }
 
-// ---------------------------------------------------------------- reconcile
 function nodeFor(sb, desc) {
   const hit = sb.nodes.get(desc.id);
   if (hit) return hit;
@@ -372,10 +380,7 @@ function makeNode(sb, desc) {
     const name = el("button", "sb-project-name");
     name.type = "button";
     name.addEventListener("click", () => sb.handlers.onOpenProject?.(node.__sig.text));
-    const idle = el("button", "sb-idle");
-    idle.type = "button";
-    idle.addEventListener("click", () => toggleFold(sb, node.__sig.text));
-    node.append(folderGlyph(), name, idle);
+    node.append(folderGlyph(), name);
     return node;
   }
   if (desc.kind === "fold") {
@@ -448,20 +453,16 @@ function updateNode(sb, node, desc) {
     return;
   }
   if (desc.kind === "project") {
-    const old = node.__sig;
-    if (old?.text === desc.text && old.idle === desc.idle && old.open === desc.open) return;
-    node.__sig = { text: desc.text, idle: desc.idle, open: desc.open };
-    const [, name, idle] = node.children;
+    if (node.__sig?.text === desc.text) return;
+    node.__sig = { text: desc.text };
+    const name = node.children[1];
     name.textContent = desc.text;
     name.title = `Open ${desc.text}`;
-    idle.hidden = !desc.idle;
-    idle.textContent = desc.idle ? `${desc.idle} idle` : "";
-    idle.setAttribute("aria-expanded", String(Boolean(desc.open)));
     return;
   }
   if (desc.kind === "fold") {
-    if (node.textContent !== desc.text) node.textContent = desc.text;
-    node.setAttribute("aria-expanded", String(desc.open));
+    if (node.textContent !== desc.text) { node.textContent = desc.text; node.title = desc.text; }
+    if (node.getAttribute("aria-expanded") !== String(desc.open)) node.setAttribute("aria-expanded", String(desc.open));
     return;
   }
   if (desc.kind === "shell") {
@@ -578,7 +579,7 @@ function rowSig(sb, desc) {
   const c = desc.child;
   return [hostColor(desc.computer), c.label, c.target.source, desc.computer, c.id, kindOf(c), c.title, c.cwd, c.branch, c.lastChangedAt, c.statusSince, c.lastReply ?? "", c.stalled ? c.stalledSince : "", c.backgroundTasks ?? "",
     JSON.stringify(rowHandoff(sb, desc)), c.approvalPending === true, c.watching ? `${c.watching.ref}|${c.watching.wakes}` : "", desc.pr, sb.rows, sb.mode,
-    isPinned(sb, desc.computer, c) ? "p" : "",
+    isPinned(sb, desc.computer, c) ? "p" : "", desc.call ?? "", desc.folded ? "f" : "", desc.call === "needs" ? callWords(desc) : "",
     isUnread(sb, desc.computer, c, kindOf(c)) ? "u" : "",
     snoozes.until({ key: keyOf(desc.computer, c), child: c }) ?? "",
     muted.has(keyOf(desc.computer, c)) ? "m" : "",
@@ -629,6 +630,7 @@ function updateRow(sb, node, desc) {
   // One line by project: the computer and the branch are on the hover.
   node.title = sb.mode === "project" ? [name, [desc.computer, desc.child.branch].filter(Boolean).join(" \u00b7 "), backgroundLabel(desc.child)].filter(Boolean).join("\n") : name;
   node.classList.toggle("handed-off", rowHandoff(sb, desc).dimmed);
+  node.classList.toggle("sb-calls", Boolean(desc.call));
   placeChildren(node, [...rowContent(sb, node, desc), node.__term, node.__actions, node.__menu]);
 }
 
@@ -712,7 +714,17 @@ function rowContent(sb, node, desc) {
   return out;
 }
 
-// By project: a state dot, the title and the age; what is unusual gets its mark.
+/** Why an agent asks for the person, in one line. */
+function callWords({ call, computer, child }) {
+  if (call === "error") return "Stopped with an error";
+  if (call === "new") return "Done, not looked at";
+  if (child.approvalPending) return approvals.approval(keyOf(computer, child))?.summary || "Wants your approval";
+  const reply = (child.lastReply ?? "").trim();
+  // The question is usually the last thing it says.
+  return reply.match(/[^.!?\n]+\?(?=\s|$)/g)?.at(-1)?.trim() || reply.split("\n")[0] || "Waits for you";
+}
+
+// By project: a state dot, the title and the age; what is unusual gets its mark. With `desc.call` a second line says why.
 function lineRowContent(sb, node, desc) {
   const { computer, child } = desc;
   const kind = kindOf(child);
@@ -721,30 +733,47 @@ function lineRowContent(sb, node, desc) {
   node.__age = null;
   // Hidden bars keep keys.js's needs query working.
   if (kind === "needs" || kind === "working") out.push(el("span", "sb-bar " + kind));
-  out.push(keptMark(node, `dot|${kind}`, () => {
-    const dot = el("span", "sb-state " + kind);
+  const state = desc.call === "new" ? "done" : kind; // an idle agent with a new result is finished too
+  out.push(keptMark(node, `dot|${state}`, () => {
+    const dot = el("span", "sb-state " + state);
     dot.setAttribute("role", "img");
-    dot.setAttribute("aria-label", STATE_WORDS[kind] ?? kind);
+    dot.setAttribute("aria-label", STATE_WORDS[state] ?? state);
     return dot;
   }));
-  out.push(el("span", "sb-title" + (unread ? " unread" : "") + (kind === "needs" ? " needs" : ""), child.title || folderName(child.cwd) || child.label || ""));
+  const head = [], title = el("span", "sb-title" + (unread ? " unread" : "") + (desc.call === "needs" ? " needs" : ""), child.title || folderName(child.cwd) || child.label || "");
+  const beside = desc.folded ? projectOf(child) : child.branch;
+  if (desc.call || !beside) head.push(title);
+  else {
+    // The branch stands beside the title when all of it fits, and not at all otherwise.
+    const one = el("span", "sb-one");
+    one.append(title, el("span", "sb-beside", beside));
+    head.push(one);
+  }
   if (child.handedOffTo || child.handedOffFrom) {
     const handoffs = el("span", "sb-handoffs");
     renderHandoffRow(handoffs, computer, rowHandoff(sb, desc));
-    out.push(handoffs);
+    head.push(handoffs);
   }
   const stalled = stalledMinutes(child);
   const watching = watchMark(child);
-  if (watching) out.push(watching);
-  if (muted.has(keyOf(computer, child))) out.push(mutedMark("sb-muted"));
+  if (watching) head.push(watching);
+  if (muted.has(keyOf(computer, child))) head.push(mutedMark("sb-muted"));
   const snooze = snoozeMark(desc);
-  if (snooze) out.push(snooze);
+  if (snooze) head.push(snooze);
   const draft = draftMark(sb, computer, child);
-  if (draft) out.push(draft);
-  out.push(stalled !== null
+  if (draft) head.push(draft);
+  head.push(stalled !== null
     ? ageMark(node, "sb-stalled", (c) => stallLabel(stalledMinutes(c) ?? stalled))
     : ageMark(node, "sb-cage", (c) => age((kind === "needs" && c.statusSince) || c.lastChangedAt, "")));
-  return out;
+  if (!desc.call) return [...out, ...head];
+  const two = el("span", "sb-two"), first = el("span", "sb-call"), second = el("span", "sb-call");
+  const words = callWords(desc), why = el("span", `sb-why ${desc.call}`, words);
+  why.title = words;
+  first.append(...head);
+  if (child.branch) second.append(el("span", "sb-call-branch", child.branch));
+  second.append(why);
+  two.append(first, second);
+  return [...out, two];
 }
 
 // One-line Codex-style row: host dot, title, then the status mark or age.
@@ -1048,6 +1077,7 @@ export function renderSidebar(element, merged, handlers = {}) {
   }
 
   if (!sb.approvalsListener) sb.approvalsListener = approvals.subscribe(() => requestRender(sb));
+  if (!sb.checkedListener) sb.checkedListener = checked.subscribe(() => requestRender(sb));
   if (!sb.draftsListener) sb.draftsListener = drafts.subscribe(() => { sb.drafted = draftedRows(sb.merged); requestRender(sb); });
 
   if (!element.querySelector(":scope > .sb-filter")) element.append(filterBox(sb));
@@ -1071,6 +1101,13 @@ export function renderSidebar(element, merged, handlers = {}) {
   let scroller = element.querySelector(":scope > .sb-scroll");
   if (!scroller) { scroller = el("div", "sb-scroll"); element.append(scroller); }
 
+  sb.needKeys = new Set(needsYou(merged).map((row) => row.key));
+  // What changes in the chat on screen is looked at as it happens.
+  const active = element.dataset.active;
+  if (active && document.visibilityState === "visible") {
+    const open = sessions(merged, { includeOffline: true }).find((row) => row.key === active);
+    if (open) markSeen(sb, open.computer, open.child);
+  }
   const model = buildModel(sb);
   const previousScroll = scroller.scrollTop;
   if (reconcile(sb, scroller, model)) scroller.scrollTop = previousScroll;
