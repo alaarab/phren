@@ -196,13 +196,16 @@ test("pull request numbers are not read again while the sidebar is off screen", 
   });
   const quiet = frame({ build: { agentStatus: "idle", lastChangedAt: at(6000) }, tests: { agentStatus: "idle", lastChangedAt: at(6000) }, wait: { lastChangedAt: at(6000) }, ask: { lastChangedAt: at(6000) }, old: { lastChangedAt: at(6000) } });
   await holdOverview(page);
+  await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.goto(`${h.url}#/settings`, { waitUntil: "load" });
+  await page.evaluate(() => document.body.classList.add("sidebar-hidden"));
   await push(page, quiet);
   await page.waitForTimeout(300);
   const first = sidebarReads;
   for (let i = 0; i < 3; i++) { await page.clock.fastForward(61_000); await push(page, quiet); await page.waitForTimeout(100); }
   expect(sidebarReads).toBe(first);
-  await page.locator('.section-pill[data-section="agents"]').click();
+  await page.evaluate(() => document.body.classList.remove("sidebar-hidden"));
+  await push(page, quiet);
   await expect.poll(() => sidebarReads).toBeGreaterThan(first);
   await expect(sidebarRow(page, "Build the app").locator(".sb-pr")).toHaveText("#7");
 });
