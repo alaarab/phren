@@ -70,6 +70,7 @@ export function openChanges(el, ctx) {
     const key = changeDraftKey("commit", computer, target, state.worktree, repository);
     if (key === commitKey) return;
     commitKey = key;
+    state.draftTree = state.status?.indexTree;
     state.draft = "";
     try { state.draft = localStorage.getItem(key) || ""; } catch { /* storage unavailable */ }
     stopNotes();
@@ -78,6 +79,7 @@ export function openChanges(el, ctx) {
   }
 
   function setDraft(text) {
+    if (!state.draft) state.draftTree = state.status?.indexTree;
     state.draft = text;
     try {
       if (text) localStorage.setItem(commitKey, text);
@@ -452,10 +454,16 @@ export function openChanges(el, ctx) {
 
   async function doCommit() {
     if (state.busy) return;
+    if (state.draftTree !== state.status.indexTree) {
+      state.draftTree = state.status.indexTree;
+      state.notice = { title: "The staged files changed", message: "Review the staged changes before committing again." };
+      render();
+      return;
+    }
     state.busy = "commit";
     const key = commitKey, submitted = state.draft;
     try {
-      const res = await hookPost(computer, "/v1/git/commit", scopeBody({ message: submitted.trim(), expectedRepository: repo() }));
+      const res = await hookPost(computer, "/v1/git/commit", scopeBody({ message: submitted.trim(), indexTree: state.status.indexTree, expectedRepository: repo() }));
       if (res && res.ok === false) { state.notice = { title: "The commit was refused", message: res.output || "git commit failed." }; }
       else {
         // A late commit must not clear another checkout's message or a new edit.

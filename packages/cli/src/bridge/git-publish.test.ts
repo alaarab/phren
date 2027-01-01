@@ -96,6 +96,18 @@ describe("git publish routes", () => {
     expect((error as BridgeError).message).toMatch(text);
   }
 
+  it("rejects a changed staged snapshot without moving HEAD", async () => {
+    const { root, git } = await clone();
+    const head = await git("rev-parse", "HEAD");
+    await writeFile(path.join(root, "a"), "reviewed");
+    await git("add", "a");
+    const { indexTree } = await gitStatus(root);
+    await writeFile(path.join(root, "b"), "unrelated");
+    await git("add", "b");
+    await expect(gitCommit(root, "Only A", indexTree)).rejects.toMatchObject({ status: 409 });
+    expect(await git("rev-parse", "HEAD")).toBe(head);
+  });
+
   it("commits only what is staged and needs a message and a staged change", async () => {
     const { root, git } = await clone();
     await rejects(gitCommit(root, "Nothing yet"), 409, /Nothing is staged/);
@@ -104,7 +116,7 @@ describe("git publish routes", () => {
     await git("add", "staged.txt");
     await rejects(gitCommit(root, "   "), 400, /commit message/);
     await rejects(gitCommit(root, 42), 400, /commit message/);
-    const result = await gitCommit(root, "Add the staged file\n\nWith a body.");
+    const result = await gitCommit(root, "Add the staged file\n\nWith a body.", (await gitStatus(root)).indexTree);
     expect(result).toMatchObject({ ok: true, subject: "Add the staged file", branch: "main" });
     expect(String(result.sha)).toMatch(/^[0-9a-f]{40}$/);
     expect(await git("show", "--name-only", "--format=%B", "HEAD")).toContain("With a body.");
@@ -120,13 +132,13 @@ describe("git publish routes", () => {
     await chmod(hook, 0o755);
     await writeFile(path.join(root, "a.ts"), "x\n");
     await git("add", "a.ts");
-    const refused = await gitCommit(root, "Should not land");
+    const refused = await gitCommit(root, "Should not land", (await gitStatus(root)).indexTree);
     expect(refused).toEqual({ ok: false, output: "lint: 2 problems\n  src/a.ts:1  missing semicolon" });
     expect((await git("log", "--format=%s")).trim()).toBe("start");
     // Still staged, so the person can fix and try again.
     expect((await git("diff", "--cached", "--name-only")).trim()).toBe("a.ts");
     await writeFile(hook, "#!/bin/sh\nexit 0\n");
-    expect(await gitCommit(root, "Lands")).toMatchObject({ ok: true, subject: "Lands" });
+    expect(await gitCommit(root, "Lands", (await gitStatus(root)).indexTree)).toMatchObject({ ok: true, subject: "Lands" });
   });
 
   it("pushes a new branch to origin and sets its upstream, then pushes to that upstream", async () => {
@@ -134,7 +146,7 @@ describe("git publish routes", () => {
     await git("checkout", "-q", "-b", "feature/finish");
     await writeFile(path.join(root, "b.txt"), "b\n");
     await git("add", "b.txt");
-    await gitCommit(root, "Feature work");
+    await gitCommit(root, "Feature work", (await gitStatus(root)).indexTree);
     const first = await gitPush(root, undefined);
     expect(first).toMatchObject({ ok: true, branch: "feature/finish", remote: "origin", upstream: "origin/feature/finish", setUpstream: true });
     expect((await git("rev-parse", "--abbrev-ref", "feature/finish@{upstream}")).trim()).toBe("origin/feature/finish");
@@ -142,7 +154,7 @@ describe("git publish routes", () => {
     expect((await gitStatus(root)).ahead).toBe(0);
     await writeFile(path.join(root, "b.txt"), "b\nc\n");
     await git("add", "b.txt");
-    await gitCommit(root, "More work");
+    await gitCommit(root, "More work", (await gitStatus(root)).indexTree);
     expect(await gitPush(root, undefined)).toMatchObject({ ok: true, setUpstream: false, upstream: "origin/feature/finish" });
     expect((await remoteGit("rev-parse", "feature/finish")).trim()).toBe((await git("rev-parse", "HEAD")).trim());
   });
@@ -166,7 +178,7 @@ describe("git publish routes", () => {
     expect((await gitStatus(root)).defaultBranch).toBe("main");
     await writeFile(path.join(root, "c.txt"), "c\n");
     await git("add", "c.txt");
-    await gitCommit(root, "On main");
+    await gitCommit(root, "On main", (await gitStatus(root)).indexTree);
     await rejects(gitPush(root, undefined), 409, /main is the default branch/);
     await rejects(gitPush(root, "yes"), 409, /default branch/);
     expect(await gitPush(root, true, await pushReview(root))).toMatchObject({ ok: true, branch: "main", upstream: "origin/main" });
@@ -181,7 +193,7 @@ describe("git publish routes", () => {
     const theirs = (await execFileAsync("git", ["-C", other, "rev-parse", "HEAD"])).stdout.trim();
     await writeFile(path.join(root, "e.txt"), "e\n");
     await git("add", "e.txt");
-    await gitCommit(root, "Ours");
+    await gitCommit(root, "Ours", (await gitStatus(root)).indexTree);
     const rejected = await gitPush(root, true, await pushReview(root));
     expect(rejected.ok).toBe(false);
     expect(String(rejected.output)).toMatch(/rejected/);

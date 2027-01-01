@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { spawn } from "node:child_process";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { BridgeError, type Json } from "./protocol.js";
@@ -112,23 +115,31 @@ async function config(root: string, key: string): Promise<string | undefined> {
 
 /** `git commit` of the index only: no `-a`, no `--no-verify`, no amend. A
  * hook's refusal comes back as `{ ok: false, output }`, exactly as printed. */
-export async function gitCommit(cwd: string, message: unknown): Promise<Json> {
+export async function gitCommit(cwd: string, message: unknown, indexTree?: unknown): Promise<Json> {
   if (typeof message !== "string" || !message.trim()) throw new BridgeError(400, "Write a commit message first.");
   if (message.length > MAX_MESSAGE || message.includes("\0")) throw new BridgeError(400, "The commit message is too long.");
   const root = await repository(cwd);
   // `diff --cached --quiet` exits 1 when something is staged.
   const staged = await git(root, "diff", "--cached", "--quiet").then(() => false, () => true);
   if (!staged) throw new BridgeError(409, "Nothing is staged. Stage the files to commit first.");
+  if (!indexTree || indexTree !== (await git(root, "write-tree")).trim()) {
+    throw new BridgeError(409, "The staged files changed. Review them again before committing.");
+  }
+  // Commit the reviewed tree with normal hooks, leaving later staging in the live index.
+  const dir = await mkdtemp(path.join(tmpdir(), "phren-commit-"));
+  const env = { GIT_INDEX_FILE: path.join(dir, "index") };
   invalidateTree(root);
   try {
+    const loaded = await runCombined("git", ["-C", root, "read-tree", String(indexTree)], root, COMMIT_TIMEOUT_MS, env);
+    if (loaded.code !== 0) throw new BridgeError(409, "Could not load the reviewed changes.");
     countGit("projects");
-    const run = await runCombined("git", ["-C", root, "--no-pager", "commit", "--quiet", "--cleanup=strip", "-m", message], root, COMMIT_TIMEOUT_MS);
+    const run = await runCombined("git", ["-C", root, "--no-pager", "commit", "--quiet", "--cleanup=strip", "-m", message], root, COMMIT_TIMEOUT_MS, env);
     if (run.code !== 0) {
       return { ok: false, output: run.timedOut ? `${run.output}\n[git commit did not finish within ${COMMIT_TIMEOUT_MS / 1000} seconds]`.trim() : run.output || "git commit failed." };
     }
     const [sha, short, subject] = (await git(root, "log", "-1", "--format=%H%x00%h%x00%s")).trim().split("\0");
     return { ok: true, sha, short, subject, branch: (await git(root, "branch", "--show-current")).trim(), ...(run.output ? { output: run.output } : {}) };
-  } finally { invalidateTree(root); }
+  } finally { invalidateTree(root); await rm(dir, { recursive: true, force: true }); }
 }
 
 /** The current branch to its upstream, or to `origin` with the upstream set.

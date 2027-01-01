@@ -116,6 +116,7 @@ async function fingerprint(root: string, file: string): Promise<string> {
 
 export interface GitStatusFile { fingerprint?: string; path: string; status: string; staged: boolean; additions: number; deletions: number; binary?: boolean; directory?: boolean; countsComplete?: boolean }
 export interface GitStatus {
+  indexTree?: string;
   repository: string; observedAt: string; truncated: boolean; countsComplete: boolean; totalFiles: number;
   branch: string; upstream: string | null; ahead: number; behind: number;
   staged: number; unstaged: number; untracked: number; additions: number; deletions: number; files: GitStatusFile[];
@@ -140,6 +141,9 @@ async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitSt
   const root = await repository(cwd);
   treeCache.delete(root);
   const data = await collect(root);
+  // An unresolved merge has no tree yet, but its rows must still be visible.
+  const indexTree = data.staged.size && ![...data.staged.values()].includes("U")
+    ? (await git(root, "write-tree").catch(() => "")).trim() || undefined : undefined;
   const fallback = await defaultBranch(root, data.upstream?.split("/")[0] || "origin");
   const host = await detectHost(root, data.branch);
   const { apiHost } = await tokenDestination(root, host);
@@ -181,7 +185,7 @@ async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitSt
     if (!row.staged && !row.directory) row.fingerprint = await fingerprint(root, row.path);
   }
   const truncated = data.staged.size + data.unstaged.size + data.untracked.length > files.length;
-  return { repository: root, observedAt: new Date().toISOString(), truncated,
+  return { repository: root, indexTree, observedAt: new Date().toISOString(), truncated,
     countsComplete: !truncated && files.every(file => file.countsComplete === true),
     totalFiles: new Set([...data.staged.keys(), ...data.unstaged.keys(), ...data.untracked]).size,
     branch: data.branch, upstream: data.upstream ?? null, ahead: data.ahead, behind: data.behind,
