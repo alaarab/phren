@@ -622,7 +622,7 @@ function updateRow(sb, node, desc) {
   node.__sig = sig;
   const name = desc.child.title || basename(desc.child.cwd) || desc.child.label || "";
   // One line by project: the computer and the branch are on the hover.
-  node.title = sb.mode === "project" ? [name, [desc.computer, desc.child.branch].filter(Boolean).join(" \u00b7 ")].join("\n") : name;
+  node.title = sb.mode === "project" ? [name, [desc.computer, desc.child.branch].filter(Boolean).join(" \u00b7 "), backgroundLabel(desc.child)].filter(Boolean).join("\n") : name;
   node.classList.toggle("handed-off", rowHandoff(sb, desc).dimmed);
   placeChildren(node, [...rowContent(sb, node, desc), node.__term, node.__actions, node.__menu]);
 }
@@ -721,6 +721,11 @@ function lineRowContent(sb, node, desc) {
     return dot;
   }));
   out.push(el("span", "sb-title" + (unread ? " unread" : "") + (kind === "needs" ? " needs" : ""), child.title || basename(child.cwd) || child.label || ""));
+  if (child.handedOffTo || child.handedOffFrom) {
+    const handoffs = el("span", "sb-handoffs");
+    renderHandoffRow(handoffs, computer, rowHandoff(sb, desc));
+    out.push(handoffs);
+  }
   const stalled = stalledMinutes(child);
   if (muted.has(keyOf(computer, child))) out.push(mutedMark("sb-muted"));
   const snooze = snoozeMark(desc);
@@ -929,6 +934,8 @@ async function submitRename(desc, title) {
 
 // ---------------------------------------------------------------- live bits
 function syncPulls(sb, merged) {
+  // Only the detailed rows show a pull request's number.
+  if (sb.mode === "project" || sb.rows === "compact") return;
   let rows, shown;
   for (const co of merged?.computers || []) {
     if (co.state !== "online" || sb.prInflight.has(co.computer)) continue;

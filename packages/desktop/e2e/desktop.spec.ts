@@ -973,6 +973,8 @@ test("⌘K lists projects and opens one's page", async ({ page }) => {
 });
 
 test("a sidebar row waiting on you shows what the agent said last", async ({ page }) => {
+  // The detail stands in the rows grouped by status.
+  await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   // The working session turns to waiting with a last reply, in the overview the page receives.
   await page.routeWebSocket(/\/api\/overview$/, (ws) => {
     const server = ws.connectToServer();
@@ -1258,6 +1260,8 @@ test("Home replies to an agent that is waiting on you", async ({ page }) => {
 });
 
 test("a session working on background tasks says so on Home and in the sidebar", async ({ page }) => {
+  // The detail stands in the rows grouped by status.
+  await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.routeWebSocket(/\/api\/overview$/, (ws) => {
     const server = ws.connectToServer();
     server.onMessage((message) => {
@@ -1338,6 +1342,8 @@ test("a file dropped on a session row opens it and waits in its composer", async
 });
 
 test("dragging files over a chat row shows its hint, Escape clears it, and the chat opens with the files unsent", async ({ page }) => {
+  // Computer rows stand in the list grouped by status.
+  await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   const row = page.locator(".sb-row", { hasText: "Fix login" });
