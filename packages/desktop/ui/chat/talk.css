@@ -7,7 +7,7 @@
   z-index: 60; width: min(520px, calc(100vw - 32px));
   display: flex; flex-direction: column; gap: 10px; padding: 14px 16px;
   background: var(--card); border: 1px solid var(--border-strong); border-radius: 18px;
-  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 16px 44px var(--shade-50);
 }
 .pt-head { display: flex; align-items: center; gap: 10px; }
 .pt-dot { flex: none; width: 10px; height: 10px; border-radius: 999px; background: var(--muted); }
@@ -22,7 +22,7 @@
   border-radius: 999px; background: var(--raised); color: var(--text); font: 500 12.5px system-ui;
   cursor: pointer; transition: background .18s ease, color .18s ease;
 }
-.pt-stop:hover { background: var(--danger); color: #1E1E1E; border-color: transparent; }
+.pt-stop:hover { background: var(--danger); color: var(--on-highlight); border-color: transparent; }
 
 .pt-body { display: flex; flex-direction: column; gap: 8px; max-height: 40vh; overflow-y: auto; }
 .pt-line { display: flex; flex-direction: column; gap: 2px; }
@@ -40,7 +40,7 @@
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
   z-index: 70; max-width: calc(100vw - 32px); padding: 10px 16px;
   background: var(--raised); border: 1px solid var(--border-strong); border-radius: 999px;
-  color: var(--text); font: 12.5px system-ui; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  color: var(--text); font: 12.5px system-ui; box-shadow: 0 10px 30px var(--shade-45);
   transition: opacity .18s ease;
 }
 .pt-toast-action { margin-left: 12px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }
@@ -51,7 +51,7 @@
   position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
   z-index: 70; display: flex; align-items: center; gap: 8px; padding: 8px 16px;
   background: var(--card); border: 1px solid var(--border-strong); border-radius: 999px;
-  color: var(--text-2); font: 12.5px system-ui; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  color: var(--text-2); font: 12.5px system-ui; box-shadow: 0 10px 30px var(--shade-45);
 }
 .pt-recording-dot { width: 9px; height: 9px; border-radius: 999px; background: var(--working); }
 

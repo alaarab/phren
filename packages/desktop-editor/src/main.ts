@@ -20,7 +20,7 @@ import * as vscode from "vscode";
 import { phrenThemeExtension } from "./theme.js";
 import { installPhrenFiles, registerPhrenFile, setPhrenReader } from "./phrenFiles.js";
 import getQuickAccessServiceOverride from "@codingame/monaco-vscode-quickaccess-service-override";
-import { currentTheme, extensionsStatus, loadInstalledExtensions, reloadExtensions, savedTheme, setTheme, themes } from "./extensions.js";
+import { appTheme, syncTheme, currentTheme, extensionsStatus, loadInstalledExtensions, reloadExtensions, savedTheme, setTheme, themes } from "./extensions.js";
 
 import { Worker } from "./fakeWorker.js";
 
@@ -65,7 +65,7 @@ function remoteUri(absolutePath: string): string | null {
 }
 
 const DEFAULT_SETTINGS = {
-  "workbench.colorTheme": "Phren Charcoal",
+  "workbench.colorTheme": appTheme(),
   "editor.fontFamily": "JetBrains Mono, ui-monospace, Menlo, monospace",
   "editor.fontSize": 13,
   "editor.minimap.enabled": false,
@@ -75,8 +75,7 @@ const DEFAULT_SETTINGS = {
 };
 
 async function boot() {
-  // A theme picked earlier wins over the default (an extension theme applies once it loads).
-  await initUserConfiguration(JSON.stringify({ ...DEFAULT_SETTINGS, ...(savedTheme() ? { "workbench.colorTheme": savedTheme() } : {}) }));
+  await initUserConfiguration(JSON.stringify(DEFAULT_SETTINGS));
   // Custom file systems must be registered before the services start.
   installPhrenFiles();
   await initialize({
@@ -100,12 +99,19 @@ async function boot() {
   });
   await phrenThemeExtension();
   await loadInstalledExtensions(reh.available);
+  await syncTheme();
 }
 
 const ready = boot();
 
+const refreshTheme = () => { void ready.then(syncTheme).catch(() => {}); };
+document.addEventListener("phren:theme", refreshTheme);
+window.addEventListener("storage", event => {
+  if (event.key === "phren.desktop.colorTheme" || event.key === null) refreshTheme();
+});
+
 (window as unknown as Record<string, unknown>).PhrenEditorHost = {
   ready, monaco, vscode, registerExtension, ExtensionHostKind, registerCustomProvider, updateUserConfiguration,
-  reloadExtensions, themes, setTheme, currentTheme, extensionsStatus, setPhrenReader, registerPhrenFile,
+  reloadExtensions, themes, savedTheme, setTheme, currentTheme, extensionsStatus, setPhrenReader, registerPhrenFile,
   remote, remoteUri,
 };

@@ -138,6 +138,14 @@ Code and ⌘, Settings. ⌘[ and ⌘] go back and forward.
 | Studio | Phren Studio from one of your computers over Tailscale, in a view of its own |
 | Settings | One page: appearance, notifications, approvals, release rights and what the conductor may do, keys, extensions, Studio |
 
+In **Settings › Appearance**, choose **Daylight** for a light workspace or turn on
+**Follow the computer**. Phren switches to Daylight in light mode and returns to
+your last dark theme in dark mode (Charcoal by default). Turning the switch off
+keeps the current theme. Picking a theme also turns the switch off. The editor
+follows along unless you chose a separate editor theme. To have it follow again,
+choose **Same as the app** under **Settings › Extensions › Color theme**.
+Your choice applies across open windows. The terminal stays dark.
+
 Studio shows the web page of Phren Studio running on one of your computers.
 Set its Tailscale address in Settings › Studio: only an address ending in
 `.ts.net` or in `100.64.0.0/10` is accepted, over http on port 8470 unless

@@ -17,10 +17,10 @@
 .pc-attach img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .pc-attach-x {
   position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border: none;
-  border-radius: 999px; background: rgba(0,0,0,0.65); color: var(--text); font-size: 11px;
+  border-radius: 999px; background: rgba(0,0,0,0.65); color: white; font-size: 11px;
   line-height: 18px; padding: 0; cursor: pointer;
 }
-.pc-attach-x:hover { background: var(--danger); color: #1E1E1E; }
+.pc-attach-x:hover { background: var(--danger); color: var(--on-highlight); }
 
 /* Pending strip: sent-but-unconfirmed messages and their state. */
 .pc-pending { display: flex; flex-direction: column; gap: 4px; }
@@ -74,21 +74,21 @@
 .pc-icon:hover { background: var(--raised); color: var(--text); }
 .pc-badge {
   position: absolute; top: -5px; right: -5px; min-width: 15px; height: 15px; padding: 0 3px;
-  border-radius: 999px; background: var(--accent); color: #1E1E1E; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
+  border-radius: 999px; background: var(--accent); color: var(--on-highlight); font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
 }
 .pc-talk {
-  width: 34px; height: 34px; border: none; border-radius: 999px; background: #FFFFFF; color: #1E1E1E;
+  width: 34px; height: 34px; border: none; border-radius: 999px; background: var(--tint-neutral); color: var(--on-highlight);
   cursor: pointer; display: flex; align-items: center; justify-content: center;
 }
 .pc-talk:hover { background: var(--text-2); }
 .pc-primary {
-  width: 34px; height: 34px; border: none; border-radius: 999px; background: var(--accent); color: #1E1E1E;
+  width: 34px; height: 34px; border: none; border-radius: 999px; background: var(--accent); color: var(--on-highlight);
   cursor: pointer; display: flex; align-items: center; justify-content: center;
   transition: background 0.18s ease;
 }
 .pc-primary:hover { background: var(--accent-hover); }
-.pc-primary[disabled] { background: var(--accent-solid); color: rgba(255,255,255,0.55); cursor: default; opacity: 0.7; }
-.pc-primary.stop { background: var(--accent); color: #1E1E1E; }
+.pc-primary[disabled] { background: var(--accent-solid); color: color-mix(in srgb, var(--on-accent) 55%, transparent); cursor: default; opacity: 0.7; }
+.pc-primary.stop { background: var(--accent); color: var(--on-highlight); }
 .pc-primary.stop:hover { background: var(--accent-hover); }
 
 .pc-notice { padding: 2px 6px; font-size: 11.5px; color: var(--waiting); }
@@ -105,7 +105,7 @@
 .pc-popover {
   position: fixed; z-index: 40; min-width: 240px; max-width: 360px; max-height: 360px; overflow-y: auto;
   background: var(--raised); border: 1px solid var(--border-strong); border-radius: 10px; padding: 4px;
-  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+  box-shadow: 0 8px 24px var(--shade-40);
 }
 .pc-pop-head { padding: 6px 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .pc-pop-row { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: 12.5px; color: var(--text); }

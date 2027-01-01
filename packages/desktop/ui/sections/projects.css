@@ -69,8 +69,8 @@
   transition: color .18s ease, background .18s ease, border-color .18s ease;
 }
 .pj-btn:hover { color: var(--accent-hover); }
-.pj-btn.accent { background: var(--accent-solid); border-color: transparent; color: var(--text); }
-.pj-btn.accent:hover { color: var(--text); background: #8459bd; }
+.pj-btn.accent { background: var(--accent-solid); border-color: transparent; color: var(--on-accent); }
+.pj-btn.accent:hover { color: var(--on-accent); background: var(--solid-hover); }
 .pj-btn.small { height: 24px; padding: 0 10px; font-size: 11.5px; }
 .pj-btn:disabled { opacity: .5; cursor: default; }
 
@@ -250,7 +250,7 @@ button.pj-row:hover { background: var(--card); }
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--shade-50);
 }
 .pj-sheet {
   width: 100%;
@@ -260,7 +260,7 @@ button.pj-row:hover { background: var(--card); }
   border: 1px solid var(--border-strong);
   border-radius: 18px;
   background: var(--surface);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 24px 60px var(--shade-50);
   overflow: hidden;
 }
 .pj-sheet-head {
@@ -309,14 +309,14 @@ button.pj-row:hover { background: var(--card); }
 .pj-notice { color: var(--muted); font-size: 12.5px; }
 .pj-notice.danger { color: var(--danger); }
 .pj-forge .section-label .chg-mark { display: inline-flex; color: var(--text); }
-.pj-forge .section-label .chg-mark.gitlab { color: #FC6D26; }
+.pj-forge .section-label .chg-mark.gitlab { color: var(--gitlab); }
 .pj-forge .section-label .chg-mark.gitboy { color: var(--accent); }
 .pj-forge-host { text-transform: none; letter-spacing: 0; color: var(--text-2); }
 .pj-forge-branch { display: flex; align-items: center; gap: 8px; padding: 4px 2px 6px; }
 .pj-checks { padding: 2px 8px; border-radius: 999px; font-size: 11px; }
-.pj-checks.passing { background: rgba(138,200,172,.16); color: var(--done); }
-.pj-checks.failing { background: rgba(239,152,152,.16); color: var(--danger); }
-.pj-checks.pending { background: rgba(224,188,127,.16); color: var(--waiting); }
+.pj-checks.passing { background: color-mix(in srgb, var(--done) 16%, transparent); color: var(--done); }
+.pj-checks.failing { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.pj-checks.pending { background: color-mix(in srgb, var(--waiting) 16%, transparent); color: var(--waiting); }
 .pj-empty.danger { color: var(--danger); }
 
 /* Today: up to three compact groups, in the card style of the other project blocks. */

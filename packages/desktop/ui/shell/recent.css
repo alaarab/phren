@@ -7,7 +7,7 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--shade-45);
 }
 .mru-sheet {
   width: 100%;
@@ -19,7 +19,7 @@
   border: 1px solid var(--border-strong);
   border-radius: 16px;
   background: var(--surface);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 24px 60px var(--shade-50);
 }
 .mru-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .mru-card {

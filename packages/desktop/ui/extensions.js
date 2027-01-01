@@ -42,8 +42,8 @@ function ensureStyle() {
 .ext-note { color: var(--muted); font-size: 12px; }
 .ext-empty { color: var(--muted); font-size: 12px; padding: 8px 0; }
 .ext-reload { color: var(--waiting); padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; background: var(--sunken); display: flex; align-items: center; gap: 10px; }
-.ext-consent { position: absolute; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; padding: 24px; z-index: 5; }
-.ext-consent-card { width: 100%; max-width: 420px; background: var(--raised); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+.ext-consent { position: absolute; inset: 0; background: var(--shade-55); display: grid; place-items: center; padding: 24px; z-index: 5; }
+.ext-consent-card { width: 100%; max-width: 420px; background: var(--raised); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: 0 12px 40px var(--shade-40); }
 .ext-consent-title { margin: 0 0 10px; font-size: 15px; font-weight: 600; color: var(--text); }
 .ext-consent-text { margin: 0 0 18px; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .ext-consent-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -455,26 +455,31 @@ export function openExtensions(el, ctx = {}) {
     searchTimer = setTimeout(() => runSearch(q, token), 300);
   });
 
-  /** Populate the theme select from the editor host; hide it when there is no host. */
+  // The editor host finishes loading extension themes asynchronously. Keep the
+  // same select (and its focus) while updating its choices and current value.
+  let themeSeq = 0;
   async function setupThemes() {
+    const seq = ++themeSeq;
     const host = await editorHost();
-    if (!host || typeof host.themes !== "function") { themeWrap.hidden = true; return; }
-    try { await host.ready; } catch { /* themes() still worth a try */ }
-    if (closed) return;
-    let themes = [];
-    try { themes = (await host.themes()) || []; } catch { themes = []; }
-    themeSelect.replaceChildren(...themes.map((t) => {
-      const option = document.createElement("option");
-      option.value = t.id;
-      option.textContent = t.label || t.id;
-      return option;
-    }));
-    try { const current = await host.currentTheme?.(); if (current) themeSelect.value = current; } catch { /* first option stays */ }
-    themeSelect.addEventListener("change", () => {
-      try { host.setTheme?.(themeSelect.value); } catch { /* host owns failures */ }
-    });
+    if (!host?.themes) { themeWrap.hidden = true; return; }
+    try {
+      await host.ready;
+      const [themes, current] = await Promise.all([host.themes(), host.currentTheme()]);
+      if (closed || seq !== themeSeq) return;
+      const saved = host.savedTheme?.();
+      const automatic = saved ? "Same as the app" : `Same as the app (${current})`;
+      const choices = [{ id: "", label: automatic }, ...themes];
+      if (choices.length !== themeSelect.length || choices.some((t, i) => themeSelect.options[i].value !== t.id)) {
+        themeSelect.replaceChildren(...choices.map(t => new Option(t.label || t.id, t.id)));
+      } else {
+        themeSelect.options[0].text = automatic;
+      }
+      themeSelect.value = saved ? current : "";
+      themeSelect.onchange = () => { void host.setTheme(themeSelect.value).catch(setupThemes); };
+    } catch { themeWrap.hidden = true; }
   }
 
+  document.addEventListener("phren:editor-theme", setupThemes);
   setupThemes();
   refreshInstalled();
   refreshReh();
@@ -482,6 +487,7 @@ export function openExtensions(el, ctx = {}) {
   return {
     close() {
       closed = true;
+      document.removeEventListener("phren:editor-theme", setupThemes);
       clearTimeout(searchTimer);
       el.replaceChildren();
     },

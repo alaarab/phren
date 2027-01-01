@@ -576,8 +576,8 @@ const STYLE = `
 .keys-hint { position: fixed; left: 12px; bottom: 12px; padding: 6px 12px; border-radius: 999px; background: var(--raised); color: var(--text-2); font: 12px "JetBrains Mono", ui-monospace, monospace; border: 1px solid var(--border-strong); opacity: 0; transform: translateY(4px); transition: opacity .18s ease, transform .18s ease; pointer-events: none; z-index: 60; }
 .keys-hint.on { opacity: 1; transform: none; }
 .keys-flash { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 16px; border-radius: 999px; background: var(--raised); color: var(--text); font: 13px system-ui; z-index: 70; }
-.keys-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 80; }
-.keys-card { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 18px; padding: 16px; box-shadow: 0 24px 60px rgba(0,0,0,.5); outline: none; }
+.keys-overlay { position: fixed; inset: 0; background: var(--shade-50); display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; z-index: 80; }
+.keys-card { background: var(--surface); border: 1px solid var(--border-strong); border-radius: 18px; padding: 16px; box-shadow: 0 24px 60px var(--shade-50); outline: none; }
 .keys-sheet { width: min(860px, 92vw); max-height: 76vh; overflow: auto; padding: 20px 24px; }
 .keys-title { font: 600 16px system-ui; color: var(--text); }
 .keys-sub { font: 12.5px system-ui; color: var(--muted); margin: 4px 0 16px; }

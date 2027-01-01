@@ -123,6 +123,6 @@ function buildExtensions(page) {
   const [head] = heading("Extensions");
   const host = el("div", "settings-ext-host");
   page.append(head, host);
-  openExtensions(host, {});
-  return null;
+  const extensions = openExtensions(host, {});
+  return Object.assign(() => {}, { close: () => extensions.close() });
 }

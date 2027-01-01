@@ -86,3 +86,30 @@ test("Settings keeps its sidebar list at desktop width", async ({ page }) => {
   expect(nav!.width).toBeGreaterThan(150);
   expect(await page.evaluate(() => getComputedStyle(document.querySelector(".settings-nav")!).flexDirection)).toBe("column");
 });
+
+test("narrow Appearance remembers following across reloads and keeps the current theme when switched off", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto(h!.url, { waitUntil: "domcontentloaded" });
+  const settings = page.locator('.section-pill[data-section="settings"]');
+  await settings.click();
+  const selected = page.locator(".settings-theme.selected");
+  const follow = page.locator(".settings-toggle", { hasText: "Follow the computer" });
+  await page.getByRole("radio", { name: "Slate" }).click();
+  await expect(selected).toHaveText("Slate");
+  await follow.click();
+  await expect(selected).toHaveText("Daylight");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await settings.click();
+  await expect(follow.locator("input")).toBeChecked();
+  await expect(page.locator("html")).toHaveAttribute("data-scheme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(selected).toHaveText("Slate");
+  await follow.click();
+  await expect(follow.locator("input")).not.toBeChecked();
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await settings.click();
+  await expect(selected).toHaveText("Slate");
+  await expect(follow.locator("input")).not.toBeChecked();
+});

@@ -71,3 +71,19 @@ describe("the page's settings and drafts at another port", () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 });
+
+it("chooses the first window background from the new computer appearance and installed themes", async () => {
+  const state = start();
+  const entries = {
+    "phren.desktop.theme": "daylight",
+    "phren.desktop.theme.follow": "on",
+    "phren.desktop.theme.dark": "slate",
+  };
+  state.save(usual, entries, { usual: true });
+  await state.idle();
+  expect(start().initialBackground(true)).toBe("#292D3C");
+  expect(start().initialBackground(false)).toBe("#FBFAFD");
+  state.save(usual, { ...entries, "phren.desktop.theme": "removed", "phren.desktop.theme.follow": "off" }, { usual: true });
+  await state.idle();
+  expect(start().initialBackground(false)).toBe("#1E1E1E");
+});

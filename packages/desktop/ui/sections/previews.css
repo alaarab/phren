@@ -8,7 +8,7 @@
 .pv-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--text); }
 .pv-spacer { flex: 1; }
 .pv-note { color: var(--muted); font-size: 12px; }
-.pv-error { margin: 12px 24px 0; padding: 8px 12px; border-radius: 10px; background: rgba(239, 152, 152, 0.14); color: var(--danger); font-size: 12.5px; }
+.pv-error { margin: 12px 24px 0; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); font-size: 12.5px; }
 
 .pv-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 360px 1fr; }
 .pv-rail { min-height: 0; overflow-y: auto; border-right: 1px solid var(--border); padding: 12px 8px; }

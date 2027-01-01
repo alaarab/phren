@@ -39,7 +39,7 @@ const CSS = `
 .dd-btn{border:1px solid var(--border-strong);background:var(--raised);color:var(--text-2);border-radius:8px;font:600 11.5px system-ui,sans-serif;padding:4px 10px;cursor:pointer;white-space:nowrap}
 .dd-btn:hover:not(:disabled){color:var(--text);border-color:var(--accent)}
 .dd-btn:disabled{opacity:.35;cursor:default}
-.dd-btn.primary{background:var(--accent-solid);border-color:transparent;color:var(--text)}
+.dd-btn.primary{background:var(--accent-solid);border-color:transparent;color: var(--on-accent)}
 .dd-toggle{display:inline-flex;align-items:center;cursor:pointer;user-select:none;white-space:nowrap;border:1px solid var(--border);border-radius:999px;padding:3px 9px;font-size:11.5px;color:var(--muted);background:none}
 .dd-toggle:hover{color:var(--text-2);border-color:var(--border-strong)}
 .dd-toggle.on{color:var(--accent);background:var(--card);border-color:var(--border-strong)}
