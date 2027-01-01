@@ -15,7 +15,7 @@ for (const file of ["shell/drafts.js", "theme.css"]) {
     await page.goto(h.url, { waitUntil: "domcontentloaded" });
     await expect(page.locator('.section-pill[data-section="agents"]')).toBeVisible();
     await expect.poll(() => asked).toBe(2);
-    await expect(page.locator(".titlebar")).toHaveCSS("display", "flex");
+    await expect(page.locator(".list")).toHaveCSS("display", "flex");
   });
 }
 

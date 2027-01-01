@@ -92,8 +92,7 @@ test.beforeAll(async () => {
     (session.fromPartition("phren-studio") as any).resolveHost = async () => ({ endpoints: [{ address: "100.64.0.1", family: "ipv4" }] });
     (dialog as any).showMessageBoxSync = (_win: unknown, options: { message: string }) => { state.asked += 1; state.questions.push(options.message); return state.answer; };
   });
-  await page.locator('.section-pill[data-group="fleet"]').click();
-  await page.locator('.section-sub[data-section="studio"]').click();
+  await page.locator('.section-pill[data-section="studio"]').click();
 });
 
 test.afterAll(async () => {
@@ -144,8 +143,7 @@ test("Studio stays in its box and keeps unsaved work", async () => {
   await test.step("with Tailscale off nothing goes out", async () => {
     await setState({ up: false });
     studioSaw.length = 0;
-    await page.locator('.section-pill[data-group="fleet"]').click();
-    await page.locator('.section-sub[data-section="studio"]').click();
+    await page.locator('.section-pill[data-section="studio"]').click();
     await expect(failure()).toHaveText("Tailscale is off on this computer.");
     expect(studioSaw).toEqual([]);
     await setState({ up: true });

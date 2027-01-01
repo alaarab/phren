@@ -19,9 +19,13 @@ test.beforeEach(async () => { h = await startHarness("sidebar-filter", { overvie
 test.afterEach(async ({ page }) => { await page.close(); await h?.close(); h = undefined; });
 
 async function openAgents(page: Page) {
+  // These rows are the detailed ones, grouped by status.
+  await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   await expect(page.locator(".sb-row")).toHaveCount(4);
+  await page.locator("#list-filter").click();
+  await expect(filter(page)).toBeFocused();
 }
 
 const filter = (page: Page) => page.locator(".sb-filter-input");
@@ -45,6 +49,8 @@ test("typing narrows the rows, keeps the grouping, and Escape clears the field",
   await filter(page).press("Escape");
   await expect(filter(page)).toHaveValue("");
   await expect(page.locator(".sb-row")).toHaveCount(4);
+  await page.locator("#list-filter").click();
+  await expect(filter(page)).toBeFocused();
 });
 
 test("no match says so and Clear brings every row back", async ({ page }) => {
@@ -55,6 +61,8 @@ test("no match says so and Clear brings every row back", async ({ page }) => {
   await page.locator(".sb-nomatch-clear").click();
   await expect(filter(page)).toHaveValue("");
   await expect(page.locator(".sb-row")).toHaveCount(4);
+  await page.locator("#list-filter").click();
+  await expect(filter(page)).toBeFocused();
 });
 
 test("pinned rows obey the filter, and the filter is not remembered across a reload", async ({ page }) => {
@@ -63,6 +71,7 @@ test("pinned rows obey the filter, and the filter is not remembered across a rel
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   await expect(page.locator(".sb-header-text").first()).toHaveText("Pinned");
+  await page.locator("#list-filter").click();
   await filter(page).fill("login");
   await expect(page.locator(".sb-header-text")).not.toContainText(["Pinned"]);
   await expect(titles(page)).toHaveText(["Fix login redirect"]);
@@ -74,6 +83,8 @@ test("pinned rows obey the filter, and the filter is not remembered across a rel
   await page.locator('.section-pill[data-section="agents"]').click();
   await expect(filter(page)).toHaveValue("");
   await expect(page.locator(".sb-row")).toHaveCount(4);
+  await page.locator("#list-filter").click();
+  await expect(filter(page)).toBeFocused();
 });
 
 test("the shortcut focuses the filter from anywhere and is listed in Settings › Keys", async ({ page }) => {

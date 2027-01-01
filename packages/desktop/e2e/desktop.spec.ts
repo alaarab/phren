@@ -261,7 +261,7 @@ test("home lists who needs you, and sessions open as centre tabs", async ({ page
   const needs = page.locator('[data-block="needs"] .home-row', { hasText: "Ship release 0.3.34" });
   await expect(needs).toBeVisible();
   await expect(page.locator('[data-block="working"] .home-row', { hasText: "Fix login" })).toBeVisible();
-  await expect(page.locator("#needs-pill")).toHaveText("1 needs you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toHaveText("1");
   await expect(page.locator(".section-pill.selected")).toHaveText(/Home/);
   await page.waitForTimeout(300); // let the pill's colour transition finish
   await page.screenshot({ path: test.info().outputPath("desktop-home.png") });
@@ -528,7 +528,7 @@ test("the window opens on Home", async ({ page }) => {
   await expect(page).toHaveURL(/#\/home$/);
 });
 
-test("Home's Saved today card lists today's findings and opens the selected finding", async ({ page }) => {
+test("Memory's Saved today lists today's findings and opens the selected finding", async ({ page }) => {
   await page.route("**/api/memory/*/projects", route => route.fulfill({ json: { projects: [{ name: "phren", findings: 2 }, { name: "website", findings: 2 }] } }));
   await page.route("**/api/memory/*/findings?*", route => route.fulfill({ json: { items: [
     { id: "fid:phren-today", text: "[pitfall] Sample finding saved today: the Hook caps findings at 500 per project.", date: "2026-01-01" },
@@ -536,6 +536,11 @@ test("Home's Saved today card lists today's findings and opens the selected find
   const memoryReads: string[] = [];
   page.on("request", (request) => { if (/\/v1\/projects\/[^/]+\/memory$/.test(new URL(request.url()).pathname)) memoryReads.push(request.url()); });
   await page.goto(url, { waitUntil: "domcontentloaded" });
+  expect(memoryReads).toHaveLength(0);
+  await page.locator('.section-pill[data-section="memory"]').click();
+  await page.waitForTimeout(300);
+  expect(memoryReads).toHaveLength(0); // nothing is read before it is opened
+  await page.locator(".mem-today > summary").click();
   const card = page.locator('[data-block="saved-today"]');
   const rows = card.locator(".home-saved-row");
   await expect(rows).toHaveCount(2);
@@ -546,15 +551,18 @@ test("Home's Saved today card lists today's findings and opens the selected find
   await expect(page).toHaveURL(/#\/memory$/);
   await expect(page.locator(".mem-row", { hasText: "caps findings at 500" })).toBeVisible();
 
-  // Showing Home again inside the five minute window does not read memory again.
+  // Coming back inside the five minute window does not read memory again.
   await page.locator(".section-pill", { hasText: "Home" }).click();
+  await page.locator('.section-pill[data-section="memory"]').click();
   await expect(rows).toHaveCount(2);
   expect(memoryReads).toHaveLength(2);
 });
 
-test("Home's Saved today card says so when every read fails", async ({ page }) => {
+test("Saved today says so when every read fails", async ({ page }) => {
   await page.route("**/v1/projects/*/memory", route => route.fulfill({ status: 500, json: { error: "boom" } }));
   await page.goto(url, { waitUntil: "domcontentloaded" });
+  await page.locator('.section-pill[data-section="memory"]').click();
+  await page.locator(".mem-today > summary").click();
   await expect(page.locator('[data-block="saved-today"] .home-empty')).toHaveText("Couldn't read what was saved today.");
 });
 
@@ -590,27 +598,27 @@ test("Home reads and handles keys only while shown, including a hidden first mou
   await expect.poll(() => ({ receipts, schedules })).toEqual({ receipts: 2, schedules: 2 });
 });
 
-test("Home and Conductor agree on the running conductor", async ({ page }) => {
+test("the list opens every page, and Conductor shows the running conductor", async ({ page }) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await expect(page.locator(".home-conductor-title")).toHaveText("Conductor");
-  await page.locator('.section-pill[data-group="fleet"]').click();
-  await expect(page.locator(".section-sub")).toHaveText(["Conductor", "Schedules", "Previews", "Studio", "Browsers"]);
-  await page.locator('.section-sub[data-section="conductor"]').click();
+  await expect(page.locator("#section-pills .section-name")).toHaveText(["Home", "Projects", "Computers", "Memory", "Schedules", "Studio", "Conductor"]);
+  await page.locator("#list-more > summary").click();
+  await expect(page.locator("#list-more .section-name")).toHaveText(["Code", "CI", "Trains", "Previews", "Browsers"]);
+  await page.locator('.section-pill[data-section="conductor"]').click();
   await expect(page.locator(".conductor-run-title")).toHaveText("Conductor");
   await expect(page.getByText("No conductor is running")).toHaveCount(0);
 });
 
-test("back and forward walk the visited sections", async ({ page }) => {
+test("the keys for back and forward walk the visited pages", async ({ page }) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await expect(page.locator("#nav-back")).toBeDisabled();
   await page.locator('.section-pill[data-section="agents"]').click();
-  await page.locator('.section-pill[data-section="review"]').click();
-  await page.locator("#nav-back").click();
+  await page.locator('.section-pill[data-section="computers"]').click();
+  await page.keyboard.press("Control+[");
   await expect(page).toHaveURL(/#\/agents$/);
-  await page.locator("#nav-back").click();
+  await page.keyboard.press("Control+[");
   await expect(page).toHaveURL(/#\/home$/);
-  await expect(page.locator("#nav-back")).toBeDisabled();
-  await page.locator("#nav-forward").click();
+  await page.keyboard.press("Control+[");
+  await expect(page).toHaveURL(/#\/home$/);
+  await page.keyboard.press("Control+]");
   await expect(page).toHaveURL(/#\/agents$/);
 });
 
@@ -774,7 +782,7 @@ test("the menu bar icon lists who needs you and opens the one chosen", async ({ 
 
   // A notification/tray click still opens the cached session after disconnect.
   showOffline();
-  await expect(page.locator("#needs-pill")).toHaveText("0 need you");
+  await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toBeHidden();
   await page.evaluate((k) => (window as unknown as { __openSession: (k: string) => void }).__openSession(k), key);
   await expect(page.locator(".section-pill.selected")).toHaveText("Agents");
   await expect(page.locator(".doc-tab.selected")).toContainText("Ship release");
@@ -885,7 +893,7 @@ test("⌘K lists the watched pull requests and opens one on its session's PRs", 
   ciChecks = "pending";
 });
 
-test("Home flags a computer whose Hook is older than the newest seen", async ({ page }) => {
+test("Computers flags a computer whose Hook is older than the newest seen", async ({ page }) => {
   // A second, older computer added to the overview the page receives.
   await page.routeWebSocket(/\/api\/overview$/, (ws) => {
     const server = ws.connectToServer();
@@ -901,6 +909,7 @@ test("Home flags a computer whose Hook is older than the newest seen", async ({ 
   });
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.locator('.section-pill[data-section="computers"]').click();
   const computers = page.locator('[data-block="computers"]');
   await expect(computers.locator(".home-computer", { hasText: "This computer" }).locator(".home-hook")).toHaveText("Hook 0.3.45");
   const box = computers.locator(".home-computer", { hasText: "Build box" });
@@ -912,7 +921,7 @@ test("Home flags a computer whose Hook is older than the newest seen", async ({ 
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("npx --yes @phren/cli@0.3.45 bridge update");
 });
 
-test("an available update shows in the titlebar with What's new", async ({ page }) => {
+test("an available update shows in the list with What's new", async ({ page }) => {
   await page.addInitScript(() => {
     const actions: string[] = [];
     const shell = {
@@ -950,7 +959,7 @@ test("an available update shows in the titlebar with What's new", async ({ page 
 
 test("⌘K lists projects and opens one's page", async ({ page }) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await page.locator("#needs-pill").waitFor();
+  await page.locator("#conn-count .conn-mark").first().waitFor();
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("phren");
   // The first open loads the Projects list, then the row fills in.
@@ -1090,7 +1099,7 @@ test("the menu bar's New agent opens the launch sheet", async ({ page }) => {
     Object.assign(window, { phrenDesktop: shell });
   });
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await page.locator("#needs-pill").waitFor();
+  await page.locator("#conn-count .conn-mark").first().waitFor();
   await page.evaluate(() => (window as unknown as { __newAgent: () => void }).__newAgent());
   await expect(page.locator(".launch-sheet .launch-title")).toHaveText("New agent");
 });
@@ -1179,7 +1188,7 @@ test("Quick chat stays off on a Hook without it", async ({ page }) => {
   await hookCapabilities(page, {}, "0.3.20");
   await page.route("**/v1/harnesses", (route) => route.fulfill({ json: { harnesses: [{ source: "phren", installed: true, usable: true }] } }));
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await page.locator("#needs-pill").waitFor();
+  await page.locator("#conn-count .conn-mark").first().waitFor();
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type(">quick chat");
   await page.keyboard.press("Enter");
@@ -1274,7 +1283,7 @@ test("⌘K continues the open session in another agent", async ({ page }) => {
     { source: "claude", installed: true, usable: true }, { source: "codex", installed: true, usable: true },
   ] } }));
   await page.goto(url, { waitUntil: "domcontentloaded" });
-  await page.locator("#needs-pill").waitFor();
+  await page.locator("#conn-count .conn-mark").first().waitFor();
   // No session open: the command is not offered.
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type(">continue");
@@ -1290,20 +1299,22 @@ test("⌘K continues the open session in another agent", async ({ page }) => {
   await expect(page.locator(".move-sheet .launch-seg.selected")).toHaveText("Codex");
 });
 
-test("⌘1–⌘9 open the titlebar's pills in order", async ({ page }) => {
+test("⌘1–⌘9 open the list's pages in order", async ({ page }) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
   // Chromium keeps ⌘+digit for its own tabs, so press Ctrl, which the handler also takes.
   const mod = "Control";
   await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("title", /Home \((⌘|Ctrl\+)1\)/);
   await page.keyboard.press(`${mod}+2`);
-  await expect(page.locator('.section-pill[data-section="agents"]')).toHaveAttribute("aria-selected", "true");
-  await page.keyboard.press(`${mod}+4`); // the Projects group opens its first section
-  await expect(page.locator('.section-pill[data-group="work"]')).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('.section-pill[data-section="agents"]')).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press(`${mod}+3`);
+  await expect(page.locator('.section-pill[data-section="projects"]')).toHaveAttribute("aria-current", "page");
   await expect(page.locator(".section-projects")).toBeVisible();
   await page.keyboard.press(`${mod}+1`);
-  await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-selected", "true");
-  await page.keyboard.press(`${mod}+9`); // no ninth pill: nothing changes
-  await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-current", "page");
+  await page.keyboard.press(`${mod}+9`); // the ninth row stands under More: it opens and its row shows
+  await expect(page.locator('.section-pill[data-section="code"]')).toBeVisible();
+  await page.keyboard.press(`${mod}+1`);
+  await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-current", "page");
 });
 
 test("a file dropped on a session row opens it and waits in its composer", async ({ page }) => {
@@ -1491,24 +1502,24 @@ test("a project page opens with Today: its chats, pull request and memory from t
   await expect(page).toHaveURL(/#\/agents$/);
 });
 
-for (const width of [960, 1024, 1280]) {
-  test(`the titlebar shows every section and page in a ${width} px Mac window, also when agents need you`, async ({ page }) => {
+for (const width of [700, 960, 1280]) {
+  test(`the list shows every page inside its column in a ${width} px Mac window, also when agents need you`, async ({ page }) => {
     await page.setViewportSize({ width, height: 640 });
     await page.addInitScript(() => document.addEventListener("DOMContentLoaded", () => document.documentElement.classList.add("electron", "platform-darwin")));
     await page.goto(url, { waitUntil: "domcontentloaded" });
-    await expect(page.locator("#needs-pill")).toBeVisible();
-    for (const group of ["fleet", "work"]) {
-      await page.locator(`.section-pill[data-group="${group}"]`).click();
-      await page.locator(".section-sub").last().click();
-      await expect.poll(() => page.locator(".section-nav").evaluate((nav) => {
-        const room = nav.getBoundingClientRect();
-        return [...nav.querySelectorAll<HTMLElement>(".section-pill, .section-sub")].filter((one) => {
-          const box = one.getBoundingClientRect();
-          return box.left < room.left - 1 || box.right > room.right + 1;
-        }).map((one) => one.innerText || one.getAttribute("aria-label"));
-      }), { message: `cut off with ${group} open` }).toEqual([]);
-      await page.screenshot({ path: test.info().outputPath(`${group}.png`), clip: { x: 0, y: 0, width, height: 60 } });
-    }
+    await expect(page.locator('.section-pill[data-section="home"] .section-badge')).toBeVisible();
+    const cut = await page.locator("#list").evaluate((list) => {
+      const room = list.getBoundingClientRect();
+      return [...list.querySelectorAll<HTMLElement>(".list-head button, #section-pills .section-pill, .list-foot .section-pill")].filter((one) => {
+        const box = one.getBoundingClientRect();
+        return !box.width || box.left < room.left || box.right > room.right || box.bottom > room.bottom;
+      }).map((one) => one.getAttribute("aria-label"));
+    });
+    expect(cut).toEqual([]);
+    // The window's own buttons keep their corner.
+    const first = (await page.locator(".list-head button").first().boundingBox())!;
+    expect(first.x >= 76 || first.y >= 34).toBe(true);
+    await page.screenshot({ path: test.info().outputPath("list.png") });
   });
 }
 
@@ -1526,8 +1537,8 @@ for (const width of [320, 360, 390, 420]) {
     const inside = (b: { x: number; width: number }) => b.x >= 0 && b.x + b.width <= width;
     expect((await box(".chat-title")).width).toBeGreaterThan(80);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-    // The titlebar's right end (computers count, Settings) stays on screen.
-    if (width >= 360) expect(inside(await box(".titlebar .section-icons"))).toBe(true);
+    // Settings, at the foot of the list, stays on screen.
+    if (width >= 360) expect(inside(await box("#section-icons"))).toBe(true);
 
     // The composer's send and talk buttons are on screen and clickable.
     for (const selector of [".pc-primary", ".pc-talk"]) {
