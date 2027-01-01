@@ -26,7 +26,7 @@ export function homeHosts(block, repaint) {
     icon.setAttribute("aria-label", host.domain);
     node.prepend(icon);
   };
-  function update(reads, checks) {
+  function update(reads, checks, loading) {
     const next = new Map();
     for (const host of [...reads.map(row => row.data.host), ...checks.map(row => row.host)]) {
       if (host?.domain && host.kind) next.set(host.domain, host);
@@ -36,7 +36,7 @@ export function homeHosts(block, repaint) {
     // Never start an issue scan for a GitHub-only workspace.
     const key = JSON.stringify([...hosts].map(([domain, host]) => [domain, host.kind]));
     const scope = JSON.stringify(reads.map(({computer, project, directory, data}) => [computer, project, directory, data.host?.webUrl]));
-    void load(hosts.size > 1 || [...hosts.values()].some(h => h.kind !== "github") ? online : [], scope);
+    if (!loading) void load(hosts.size > 1 || [...hosts.values()].some(h => h.kind !== "github") ? online : [], scope);
     if (key === signature) return;
     signature = key;
     if (hosts.size < 2 || !hosts.has(selected)) selected = "";
@@ -97,8 +97,8 @@ export function homeHosts(block, repaint) {
     if (!online.length) return;
     const results = await Promise.all(online.map(async computer => {
       const data = await hookGet(computer, "/v1/issues", { state: "open", limit: 20 }).catch(() => null);
-      return (data?.issues ?? []).flatMap(issue => {
-        if (!webUrl(issue.url)) return [];
+      return (Array.isArray(data?.issues) ? data.issues : []).flatMap(issue => {
+        if (typeof issue?.repo !== "string" || !webUrl(issue.url)) return [];
         const url = new URL(issue.url);
         return [{ ...issue, computer, domain: url.host }];
       });

@@ -41,7 +41,7 @@ async function start(page: Page, kinds: Kind[], mode = "") {
     const webUrl = "https://" + domain + "/team/" + names[i];
     const host = { kind, domain, name: { github: "GitHub", gitlab: "GitLab", gitboy: "gitboy" }[kind], webUrl };
     const pulls = ["Keep offline notes", "Show tide heights", "Group runs by date", "Add a wind direction key", "Restore stored routes"].slice(0, kinds.length > 1 ? 1 : 5).map((title, j) => ({
-      number: 74 - j, title: i ? ["", "Restore saved routes", "Keep offline notes"][i] : title, head: ["fix/sync", "tide-chart", "group-days", "wind-key", "saved-routes"][j], author: "river", state: "OPEN", base: "main", headSha: "a".repeat(40), draft: j === 4, checks: j < 2 ? "passing" : "pending", updated: at, url: webUrl + (kind === "gitlab" ? "/-/merge_requests/" : "/pull/") + (74 - j),
+      number: 74 - j, title: i ? ["", "Restore saved routes", "Keep offline notes"][i] : title, head: ["fix/sync", "tide-chart", "group-days", "wind-key", "saved-routes"][j], author: "river", state: "OPEN", base: "main", headSha: "a".repeat(40), draft: j === 4, checks: i === 2 || j >= 2 ? "pending" : "passing", updated: at, url: webUrl + (kind === "gitlab" ? "/-/merge_requests/" : "/pull/") + (74 - j),
     }));
     const read = () => ({ json: { ...repos[i], branch: "fix/sync", repository: repos[i].directory, host, available: true, pulls, current: pulls[0] } });
     routes["GET /v1/projects/" + names[i] + "/git"] = () => { calls.projects++; return read(); };
@@ -65,6 +65,7 @@ for (const kind of ["github", "gitlab"] as const) test(kind + " alone", async ({
   const calls = await start(page, [kind]);
   await expect(page.locator(".home-pull")).toHaveCount(5);
   await expect(page.locator(".home-pull .chg-mark, .host-filter")).toHaveCount(0);
+  await expect.poll(() => calls.pulls).toBe(1);
   if (kind === "github") expect(calls).toEqual({ projects: 1, pulls: 1, issues: 0 });
   await shot(page, "words-home-" + kind);
   await project(page);
@@ -78,6 +79,8 @@ test("one filter for requests, checks and issues", async ({ page }) => {
   await expect(page.locator(".home-pull .chg-mark")).toHaveCount(3);
   await expect(page.locator(".home-check .chg-mark.gitlab")).toHaveCount(1);
   await expect(page.locator('[data-block="issues"] .chg-mark')).toHaveCount(3);
+  await expect(page.locator(".home-check")).toHaveCount(1);
+  await expect(page.locator(".home-git .section-label")).toHaveText([/Requests/, /Checks/, /Issues/]);
   await shot(page, "words-home-all-dark");
   await page.evaluate(async () => (await import("/shell/theme.js" as string)).applyTheme("daylight"));
   await shot(page, "words-home-all-light");
@@ -89,6 +92,9 @@ test("one filter for requests, checks and issues", async ({ page }) => {
   await expect(page.locator('[data-block="issues"] .home-row')).toHaveCount(1);
   await page.setViewportSize({ width: 960, height: 850 });
   const filter = page.locator(".host-filter summary");
+  await filter.press("Enter");
+  await filter.press("Escape");
+  await expect(filter).toBeFocused();
   await filter.press("Enter");
   await filter.press("Tab");
   await page.keyboard.press("Enter");

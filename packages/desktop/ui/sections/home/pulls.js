@@ -149,7 +149,7 @@ export function createPulls({ hosts, checks, changed, block, computers, openProj
     if (!scope) return;
     const online = computers();
     const reads = result.pulls.filter(row => online.includes(row.computer));
-    hosts?.update(reads, checks.rows());
+    hosts?.update(reads, checks.rows().filter(row => online.includes(row.computer)), result.loading);
     hosts?.renderIssues();
     const rows = order(inboxRows(reads), (item) => item.key).filter(row => !hosts || hosts.include(row.host));
     // Rows keep their place only within their group: one that needs you never lands below the rest,
@@ -158,7 +158,7 @@ export function createPulls({ hosts, checks, changed, block, computers, openProj
     const words = inboxWords(rows.length ? rows : [{ host: hosts?.single, terms: hostTerms(hosts?.single) }]);
     const loadingOnly = result.loading && !rows.length;
     const shown = expanded ? rows : rows.slice(0, PULLS_SHOWN);
-    checks?.render(shown);
+    checks?.render(shown, online);
     const hidden = !(rows.length || loadingOnly || result.failed);
     scope.classList.toggle?.("awaiting-work", loadingOnly);
     if (scope.hidden !== hidden) scope.hidden = hidden;

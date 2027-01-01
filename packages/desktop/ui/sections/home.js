@@ -114,7 +114,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   const low = createRunningLow(shared);
   const finished = createFinished({ ...shared, openPrs, receipts, runs, isVisible: () => visible });
   const hosts = homeHosts(block, () => { if (visible) pulls.render(); });
-  const checks = createChecks({ block, openPrs, hosts });
+  const checks = createChecks({ block, openPrs, hosts, changed: () => pulls.render() });
   const onlineNames = () => (state.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
   const WEEK_MS = 7 * 86_400_000;
   const paint = createPaint(paintWork);
@@ -150,14 +150,18 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     showSection("projects");
     const projects = sectionHandle("projects");
     // The page can only open a project whose computer it has read.
-    void Promise.resolve(projects?.load?.()).catch(() => {}).then(() => projects?.open?.({ computer: pull.computer, name: pull.project }));
+    void Promise.resolve(projects?.load?.()).catch(() => {}).then(() => projects?.open?.({ computer: pull.computer, name: pull.project, ref: pull.project }));
   }
 
   let generation = 0;
   function placeGit() {
     const group = root.querySelector(".home-git");
-    if (!group) return;
-    const quiet = block("needs").querySelector(".home-keys").hidden && block("finished").hidden;
+    if (!group?.parentElement) return;
+    const noNeeds = block("needs").querySelector(".home-keys").hidden;
+    const finished = block("finished");
+    // Keep the first paint in its final column while the returns list settles.
+    group.hidden = noNeeds && finished.classList.contains("awaiting-work") && !finished.querySelector(".count").textContent;
+    const quiet = noNeeds && finished.hidden;
     const above = block(quiet ? "finished" : "working");
     if (group.previousElementSibling !== above) above.after(group);
   }
