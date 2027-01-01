@@ -152,7 +152,7 @@ function defaultHealth() {
     version: VERSION,
     computer: { id: "test-computer", name: "This computer" },
     capabilities: {
-      fileWrite: true, fileSearch: true, gitReview: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, files: true, fileResolution: true, repositoryFiles: true,
+      fileWrite: true, fileSearch: true, gitReview: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, pullWatch: true, files: true, fileResolution: true, repositoryFiles: true,
       moveToComputer: true, moveConductorToComputer: true, claudeAccountAdd: true, moveNewChat: true, moveConductor: true, schedules: true, transcript: true, prompt: true, diff: true, overviewStream: true, resources: true,
     },
   };

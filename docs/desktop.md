@@ -196,6 +196,16 @@ project page's Code block) opens the launch sheet for a new agent with a first
 prompt you can edit: the request, its branch, each failing check with its
 message and link, and what Phren remembers about them.
 
+**Watch** is a switch on the branch's open request. While it is on, the Hook
+looks at the request about once a minute and wakes this chat's agent when a
+check fails, the branch conflicts, or somebody who may write to the repository
+reviews or comments. Comments by others never wake it, and no comment's text is
+put in the message. The chat shows the wake as a card with its cause; an eye in
+the agent list and on the Git card marks a watched agent. After three wakes
+Watch stops until you switch it on again, which allows three more. It also ends
+when the request is merged or closed, or its agent is gone. **Fix it** is left
+out while Watch is on, so that two agents do not work on the same failure.
+
 The desktop also notifies you when the pull request of a working (or recently
 active) session's branch turns failing or passing. It asks each project's Hook
 every two minutes, at most six projects. Turn it off in Settings ›
