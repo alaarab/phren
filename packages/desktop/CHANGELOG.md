@@ -6,6 +6,16 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Files open at once and in colour.** The text shows while the editor still loads, and Markdown, JSON, YAML and shell files are no longer plain white.
+- **Tabs load calmly.** A tab you opened before shows its last content at once, answers are drawn together, and one slow computer no longer holds up the others.
+- **The Changes, Files and Search panel stays closed** when you closed it, also when you open another session or restart. In a wide window it opened again with every session. **Changes** in the bar above the chat opens it again.
+- **An empty split can be closed**: with its ×, with **Close split** in its right-click menu, or with the key that closes a tab. Before, it stayed until you opened something in it.
+### Added
+
+- **End a shell or an agent.** × on a plain shell ends it, and asks first when a command is running. × on an agent closes the tab, says that the agent goes on, and offers **End agent**. That is also in the tab's and the sidebar's menu. On a computer with an older Hook, × on a shell always asks.
+
 ## [0.2.1] - 2026-12-31
 
 ### Highlights

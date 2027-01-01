@@ -46,7 +46,7 @@ export const ACTIONS: KeyAction[] = [
   { action: "swap_pane_right", group: "Layout", label: "Swap with the tile on the right", herdr: false },
   { action: "cycle_pane_next", group: "Layout", label: "Focus the next column", herdr: true },
   { action: "zoom", group: "Layout", label: "Zoom the focused tile", herdr: true },
-  { action: "close_pane", group: "Layout", label: "Close the focused tab", herdr: true },
+  { action: "close_pane", group: "Layout", label: "Close the focused tab or empty split", herdr: true },
   { action: "toggle_console", group: "Layout", label: "Switch a session between chat and console", herdr: false },
   { action: "new_tab", group: "Panel", label: "Open the session's terminal", herdr: true },
   { action: "show_changes", group: "Panel", label: "Open Changes", herdr: false },

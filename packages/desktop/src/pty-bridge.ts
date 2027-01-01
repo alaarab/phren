@@ -225,7 +225,19 @@ export function attachShell(c: Computer, folder: string, cols: number, rows: num
   }
   const shell = process.env.SHELL && process.env.SHELL.startsWith("/") ? process.env.SHELL : "/bin/zsh";
   ensureSpawnHelper();
-  return wrap(pty.spawn(shell, ["-l"], { name: "xterm-256color", cols: clamp(cols, 2, 500), rows: clamp(rows, 2, 200), cwd: folder, env: childEnv(true) }));
+  const p = pty.spawn(shell, ["-l"], { name: "xterm-256color", cols: clamp(cols, 2, 500), rows: clamp(rows, 2, 200), cwd: folder, env: childEnv(true) });
+  return { ...wrap(p), busy: () => foregroundBusy(p.pid) };
+}
+
+/** The terminal's foreground process group is the shell's own while it waits at its prompt. */
+function foregroundBusy(shell: number): Promise<boolean | undefined> {
+  if (process.platform === "win32") return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    execFile("ps", ["-o", "pgid=,tpgid=", "-p", String(shell)], { encoding: "utf8", timeout: 1_500 }, (error, stdout) => {
+      const found = /^\s*(\d+)\s+(\d+)\s*$/.exec(stdout ?? "");
+      resolve(error || !found ? undefined : found[1] !== found[2]);
+    });
+  });
 }
 
 /** A whole Herdr or tmux server, or with `pane`, that pane's terminal (the console view). */

@@ -15,11 +15,13 @@ export function createDetail(ctx) {
     const entry = state.data.get(detail.computer);
     const project = entry?.projects.get(detail.name);
     if (!entry || !project) return;
-    if (project.skills && !force) return;
+    if (project.loadingFiles || (project.skills && !force)) return;
     project.loadingFiles = true;
     renderDetail();
     try {
       const skills = [...skillsFromTree(entry.tree, project.name, "project"), ...skillsFromTree(entry.tree, project.name, "global")];
+      const configNode = project.files?.get("phren.project.yaml");
+      const config = configNode && storeBlobText(detail.computer, configNode.sha).catch(() => null);
       const skillRows = await Promise.all(skills.map(async (skill) => {
         try {
           const content = await storeBlobText(detail.computer, skill.sha);
@@ -28,10 +30,11 @@ export function createDetail(ctx) {
         } catch { return { ...skill, title: skill.name, description: "" }; }
       }));
       project.skills = skillRows;
-      const configNode = project.files?.get("phren.project.yaml");
       if (configNode) {
         try {
-          project.knobYaml = await storeBlobText(detail.computer, configNode.sha);
+          const yaml = await config;
+          if (yaml === null) return;
+          project.knobYaml = yaml;
           project.knobSha = configNode.sha;
           project.knobs = parseKnobs(project.knobYaml);
         } catch { /* leave knobs unknown */ }
@@ -44,7 +47,7 @@ export function createDetail(ctx) {
       project.filesError = err?.message ?? String(err);
     } finally {
       project.loadingFiles = false;
-      renderDetail();
+      if (state.detail === detail) renderDetail();
     }
   }
 

@@ -1,0 +1,10 @@
+/* The question before a shell or an agent is ended (shell/end-session.js). */
+.end-ask { max-width: min(380px, calc(100vw - 32px)); padding: 18px; background: var(--raised); color: var(--text); border: 1px solid var(--border-strong); border-radius: 14px; font: 13px/1.45 var(--prose); }
+.end-ask::backdrop { background: rgba(0, 0, 0, 0.45); }
+.end-ask-title { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.end-ask-text { margin-top: 6px; color: var(--text-2); }
+.end-ask-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.end-ask-btn { height: 32px; padding: 0 14px; border: 1px solid var(--border-strong); border-radius: 999px; background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.end-ask-btn.danger { color: var(--danger); }
+.end-ask-btn:hover { background: var(--card); }
+.end-ask-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

@@ -49,3 +49,8 @@ export function createLedger(storage) {
     },
   };
 }
+
+// Both requests use the same generation- and checkout-bound reader.
+export function readChanges(read) {
+  return Promise.all([read("/v1/git/status"), read("/v1/diff")]);
+}

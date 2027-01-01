@@ -24,6 +24,7 @@ import { filterSessionRows, filterWords } from "./shell/sidebar-filter.js";
 import { filterButtonLabel } from "./keys.js";
 import { store, projectOf, sessions, sessionKind as kindOf } from "./shell/store.js";
 import { countOf } from "./text.js";
+import { endAgent } from "./shell/end-session.js";
 import { isShown } from "./shown.js";
 
 const GROUP_KEY = "phren.desktop.sidebar.group";
@@ -747,7 +748,9 @@ function rowMenu(sb, node) {
       server: target.server, pane: target.pane, completion: completion.id, ...(unread ? { unread: true } : {}),
     }).catch(() => toast("Could not update reply status", { tone: "danger" }));
   });
-  menu.append(openTerminal, pin, rename, move, input);
+  const end = item((row) => { hideMenus(); void endAgent(row.computer, row.child); });
+  end.textContent = "End agent\u2026";
+  menu.append(openTerminal, pin, rename, move, input, end);
   Object.assign(menu, { __pin: pin, __move: move, __mark: mark, __input: input });
   return menu;
 }

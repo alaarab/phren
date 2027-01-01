@@ -1,4 +1,5 @@
 // Settings › Computers: each linked computer's health, resources, peers, activity and files, and linking.
+import { repositories } from "../../shell/resources.js";
 import { placeChildren } from "../../dom.js";
 import { store } from "../../shell/store.js";
 import { patchChildren, setText } from "../refresh.js";
@@ -541,7 +542,7 @@ function mountFileBrowser(container, computer) {
   async function fetchRepos() {
     const mine = ++token;
     try {
-      const body = await hookGet(computer, "/v1/projects/repos");
+      const body = await repositories.read(computer);
       if (mine !== token) return;
       const repos = body.repos ?? [];
       s.repos = repos;

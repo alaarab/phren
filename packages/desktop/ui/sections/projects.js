@@ -1,3 +1,4 @@
+import { repositories } from "../shell/resources.js";
 import { openForge } from "./forge.js";
 import { el } from "../dom.js";
 // Projects: every project across the computers as a grid of cards. Each card
@@ -17,7 +18,7 @@ import { createForge } from "./projects/forge.js";
 import { createToday } from "./projects/today.js";
 import { createDetail } from "./projects/detail.js";
 import { createGrid } from "./projects/grid.js";
-import { patchChildren } from "./refresh.js";
+import { createPaint, patchChildren } from "./refresh.js";
 
 const STYLE_ID = "projects-styles";
 
@@ -91,7 +92,8 @@ export function mountProjects(root) {
   }
 
 
-  // The read in flight per computer, so a second caller (⌘K) waits for it instead of returning early.
+  const paint = createPaint(render);
+  // A second caller (⌘K) waits for the same read instead of returning early.
   const inflight = new Map();
   function loadComputer(computer, options = {}) {
     if (inflight.has(computer)) return inflight.get(computer);
@@ -105,33 +107,30 @@ export function mountProjects(root) {
     if (state.data.has(computer) && !force) return;
     state.loading.add(computer);
     state.failures.delete(computer);
-    render();
+    paint.schedule();
     try {
       const caps = await store.capabilities(computer);
       const projects = new Map();
-      let tree = [];
-      try {
-        const body = await hookGet(computer, "/v1/projects/repos");
+      const [body, tree] = await Promise.all([
+        repositories.read(computer, { force }).catch(() => null),
+        caps.memoryStore ? hookGet(computer, "/v1/store/head")
+          .then((head) => storeTree(computer, head.sha)).catch(() => []) : [],
+      ]);
+      if (body) {
         for (const repo of body.repos ?? []) {
           if (repo.registered) projects.set(repo.name, { name: repo.name, directory: repo.directory, computer, lastSeen: repo.lastSeen });
         }
-      } catch { /* a Hook without the route still lists projects from its store */ }
-      if (caps.memoryStore) {
-        try {
-          const head = await hookGet(computer, "/v1/store/head");
-          tree = await storeTree(computer, head.sha);
-          for (const node of tree) {
-            if (node.type !== "blob") continue;
-            // A project is a top-level folder of the store; skip loose files and dot folders.
-            const slash = node.path.indexOf("/");
-            if (slash <= 0) continue;
-            const name = node.path.slice(0, slash);
-            // Only folders holding Phren's own files are projects (not profiles/, scripts/, templates/).
-            const file = node.path.slice(slash + 1);
-            if (!/^(FINDINGS\.md|summary\.md|phren\.project\.yaml)$/.test(file)) continue;
-            if (name !== "global" && !name.startsWith(".") && !projects.has(name)) projects.set(name, { name, computer });
-          }
-        } catch { /* the store is unavailable; repos remain */ }
+      }
+      for (const node of tree) {
+        if (node.type !== "blob") continue;
+        // A project is a top-level folder of the store; skip loose files and dot folders.
+        const slash = node.path.indexOf("/");
+        if (slash <= 0) continue;
+        const name = node.path.slice(0, slash);
+        // Only folders holding Phren's own files are projects (not profiles/, scripts/, templates/).
+        const file = node.path.slice(slash + 1);
+        if (!/^(FINDINGS\.md|summary\.md|phren\.project\.yaml)$/.test(file)) continue;
+        if (name !== "global" && !name.startsWith(".") && !projects.has(name)) projects.set(name, { name, computer });
       }
       const wasDetail = state.detail && state.detail.computer === computer ? state.detail.name : null;
       // Show the cards as soon as the list is known; summaries and counts fill in after.
@@ -143,13 +142,13 @@ export function mountProjects(root) {
       }
       state.data.set(computer, { projects, tree, at: Date.now() });
       if (wasDetail) state.detail = { computer, name: wasDetail };
-      render();
+      paint.schedule();
       await Promise.all([...projects.values()].map((project) => hydrate(computer, project)));
     } catch (err) {
       state.failures.set(computer, err?.message ?? String(err));
     } finally {
       state.loading.delete(computer);
-      render();
+      paint.schedule();
     }
   }
 
@@ -243,8 +242,8 @@ export function mountProjects(root) {
 
   const unsubscribe = store.subscribe((merged) => {
     state.merged = merged;
-    render();
     ensureLoaded();
+    paint.schedule();
   });
   ensureLoaded();
   render();
@@ -276,6 +275,6 @@ export function mountProjects(root) {
       loadToday();
       render();
     },
-    destroy() { unsubscribe(); closeSheet(); },
+    destroy() { paint.cancel(); unsubscribe(); closeSheet(); },
   };
 }

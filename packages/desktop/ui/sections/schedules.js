@@ -1,3 +1,4 @@
+import { schedules } from "../shell/resources.js";
 import { el } from "../dom.js";
 import { harnessLabel } from "../harness.js";
 // Schedules: every scheduled prompt across computers with its next run, last
@@ -12,7 +13,7 @@ import { readAhead } from "../shell/read-ahead.js";
 import { runSchedule } from "../shell/schedule-run.js";
 import { updateSchedule } from "../schedule-update.js";
 import { countOf } from "../text.js";
-import { createPoll, createReads, setText } from "./refresh.js";
+import { createPaint, stableOrder, patchChildren, createPoll, createReads, setText } from "./refresh.js";
 
 const CSS_HREF = "./sections/schedules.css";
 const MAX_NAME = 80;
@@ -343,21 +344,28 @@ export function mountSchedules(root) {
   // ---- data ------------------------------------------------------------
 
   // Each computer's schedules land as it answers, one read at a time; a failed read keeps its last ones.
+  const paint = createPaint(land);
   const read = createReads(async (computer) => {
     try {
-      const body = await hookPost(computer, "/v1/schedules", {});
+      const body = await schedules.read(computer);
       state.answers.set(computer, { schedules: Array.isArray(body.schedules) ? body.schedules : [], error: null });
     } catch (err) {
       state.answers.set(computer, { schedules: err?.status === 404 ? [] : state.answers.get(computer)?.schedules ?? [], error: err });
     }
-    land();
+    paint.schedule();
   });
+
+  function refreshSchedules(options) {
+    for (const computer of state.online) schedules.invalidate(computer);
+    return loadAll(options);
+  }
 
   async function loadAll({ keepError = false } = {}) {
     if (!keepError) setError("");
     if (!state.loadedOnce) setStatus("Loading…");
     land();
     await read(state.online);
+    paint.flush();
   }
 
   function land() {
@@ -399,7 +407,7 @@ export function mountSchedules(root) {
 
     state.entries = entries;
     // An empty list is only an answer once every online computer has given one.
-    if (entries.size || (all && store.merged)) state.loadedOnce = true;
+    state.loadedOnce = Boolean(entries.size || (all && store.merged));
     const failures = results.filter((result) => result.error);
     state.loadError = failures.map(({ computer, error }) => error.status === 404
       ? `Schedules need the schedules module on ${computer}.`
@@ -458,6 +466,7 @@ export function mountSchedules(root) {
   }
 
   let listSignature = null;
+  const order = stableOrder();
   const timeLabels = new Map();
   function renderList() {
     // Polls return fresh objects even when nothing changed. Keep action buttons
@@ -475,6 +484,7 @@ export function mountSchedules(root) {
       return;
     }
     listSignature = signature;
+    const previousLabels = new Map(timeLabels);
     timeLabels.clear();
     if (!state.loadedOnce) { listEl.replaceChildren(el("div", "sch-empty", "Loading schedules…")); return; }
     if (!state.entries.size) {
@@ -490,7 +500,7 @@ export function mountSchedules(root) {
       projects.get(entry.project).push(entry);
     }
     const sections = [];
-    for (const computer of [...byComputer.keys()].sort((a, b) => a.localeCompare(b))) {
+    for (const computer of order([...byComputer.keys()].sort((a, b) => a.localeCompare(b)))) {
       const group = el("section", "sch-computer");
       const label = el("h2", "sch-computer-label");
       label.append(document.createTextNode(computer));
@@ -506,9 +516,15 @@ export function mountSchedules(root) {
         for (const entry of entries) rows.append(scheduleRow(entry));
         group.append(rows);
       }
-      sections.push(group);
+      sections.push({ key: computer, node: group, data: [...byComputer.get(computer).values()] });
     }
-    listEl.replaceChildren(...sections);
+    const live = patchChildren(listEl, sections);
+    for (const { key, node } of sections) {
+      if (live.get(key) === node) continue;
+      for (const entries of byComputer.get(key).values()) {
+        for (const entry of entries) timeLabels.set(entry.key, previousLabels.get(entry.key));
+      }
+    }
   }
 
   // ---- row -------------------------------------------------------------
@@ -609,19 +625,19 @@ export function mountSchedules(root) {
     } catch (err) {
       setError(err?.status === 409 ? (err.message || "This schedule is already running.") : (err?.message ?? String(err)));
     }
-    await loadAll({ keepError: true });
+    await refreshSchedules({ keepError: true });
   }
 
   async function toggleEnabled(entry) {
     const next = { ...entry.schedule, enabled: !entry.schedule.enabled, updatedAt: new Date().toISOString() };
     const result = await mergeSchedule(entry, entry.schedule, next);
     if (result) {
-      await loadAll();
+      await refreshSchedules();
       if (result.latest) openEditor({ ...entry, schedule: result.latest }, result.error);
       else if (result.error) setError(result.error);
       return;
     }
-    if (await persistSchedule(entry.project, entry.id, next, ownerName(entry.schedule), entry.schedule)) await loadAll();
+    if (await persistSchedule(entry.project, entry.id, next, ownerName(entry.schedule), entry.schedule)) await refreshSchedules();
   }
 
   async function mergeSchedule(entry, before, after) {
@@ -1044,7 +1060,7 @@ export function mountSchedules(root) {
             openEditor({ ...entry, schedule: result.latest }, result.error);
           } else if (result.saved || result.removed) {
             close();
-            await loadAll();
+            await refreshSchedules();
             if (result.error) setError(result.error);
           } else {
             error.hidden = false;
@@ -1053,14 +1069,14 @@ export function mountSchedules(root) {
           }
           return;
         }
-        if (await persistSchedule(form.project, schedule.id, schedule, form.computer, form.original)) { close(); await loadAll(); }
+        if (await persistSchedule(form.project, schedule.id, schedule, form.computer, form.original)) { close(); await refreshSchedules(); }
         else save.disabled = false;
       })();
     });
 
     async function deleteSchedule() {
       save.disabled = true;
-      if (await persistSchedule(form.project, form.id, null, form.computer, form.original)) { close(); await loadAll(); }
+      if (await persistSchedule(form.project, form.id, null, form.computer, form.original)) { close(); await refreshSchedules(); }
       else save.disabled = false;
     }
 
@@ -1110,7 +1126,7 @@ export function mountSchedules(root) {
 
   // ---- wiring ----------------------------------------------------------
 
-  root.querySelector("[data-refresh]").addEventListener("click", () => { void loadAll(); setStatus("Loading…"); });
+  root.querySelector("[data-refresh]").addEventListener("click", () => { void refreshSchedules(); });
   root.querySelector("[data-new]").addEventListener("click", () => openEditor(null));
 
   let onlineSig = "";
@@ -1133,6 +1149,6 @@ export function mountSchedules(root) {
     prefetch: ahead.prefetch,
     show() { state.visible = true; timer.start(); ahead.show(); },
     hide() { state.visible = false; timer.stop(); },
-    destroy() { timer.stop(); unsubscribe(); },
+    destroy() { paint.cancel(); timer.stop(); unsubscribe(); },
   };
 }

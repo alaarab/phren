@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+
+- **Hook:** `/v1/workspaces/close` can be asked to end a plain shell only (`shell: "idle"` or `"any"`). It refuses a pane that runs an agent, and with `idle` a shell that runs a command. The capability is `shellClose`.
+
 ### Fixed
 
 - **Windows:** starting a program such as `pnpm` waits up to 30 seconds for Windows to find it, and says so when the search does not finish. On a busy computer it gave up after 5 seconds and failed with `spawnSync pnpm ENOENT`.

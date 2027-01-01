@@ -129,7 +129,7 @@ test("Copy session id is offered for chats that have one; Reopen closed chat onl
   await expect(menu(page).getByRole("menuitem")).toHaveText(["Close", "Close others", "Close to the right", "Move to new split (right)"]);
   await page.keyboard.press("Escape");
   await tab(page, "Alpha").click({ button: "right" });
-  await expect(menu(page).getByRole("menuitem")).toHaveText(["Close", "Close others", "Close to the right", "Move to new split (right)", "Copy session id"]);
+  await expect(menu(page).getByRole("menuitem")).toHaveText(["Close", "Close others", "Close to the right", "Move to new split (right)", "Copy session id", "End agent\u2026"]);
   await menu(page).getByRole("menuitem", { name: "Copy session id" }).click();
   await expect(page.locator(".pt-toast")).toHaveText("Copied session id");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("sess-alpha");

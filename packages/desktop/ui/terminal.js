@@ -58,6 +58,7 @@ export function openTerminal(el, computerName, server, options = {}) {
     (options.folder ? `&folder=${encodeURIComponent(options.folder)}` : "") +
     `&ack=1&cols=${term.cols}&rows=${term.rows}`;
   const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
   // The size the server has.
   let sentCols = term.cols, sentRows = term.rows;
 
@@ -65,12 +66,17 @@ export function openTerminal(el, computerName, server, options = {}) {
   // without a late message or close event writing to it.
   let closed = false;
   const encoder = new TextEncoder();
+  let typed = false;
   term.onData((data) => {
+    typed = true;
     if (ws.readyState === WebSocket.OPEN) ws.send(encoder.encode(data));
   });
   let drawn = 0;
+  let answerBusy = null;
   ws.addEventListener("message", (ev) => {
     if (closed) return;
+    // Terminal output is text; the daemon's own answers are binary JSON.
+    if (typeof ev.data !== "string") { answerBusy?.(JSON.parse(new TextDecoder().decode(ev.data)).busy); return; }
     const chars = ev.data.length;
     term.write(ev.data, () => {
       drawn += chars;
@@ -119,5 +125,17 @@ export function openTerminal(el, computerName, server, options = {}) {
     el.innerHTML = "";
   }
 
-  return { close };
+  /** Whether a command runs in the shell: true, false, or null when nobody can tell. */
+  async function busy() {
+    if (ws.readyState !== WebSocket.OPEN) return false; // it has ended, or never started
+    const answer = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 2000);
+      answerBusy = (value) => { clearTimeout(timer); resolve(value); };
+      ws.send(JSON.stringify({ type: "busy" }));
+    });
+    answerBusy = null;
+    return answer ?? (typed ? null : false); // nothing was ever typed, so nothing was started
+  }
+
+  return { close, busy };
 }

@@ -47,7 +47,7 @@ it.each(["tmux", "tmux-login", "default"])("opens the returned pane on %s throug
 
 it("a file from a replaced session cannot switch the chat back or insert a selection", () => {
   vi.stubGlobal("window", { innerWidth: 1280, addEventListener: vi.fn() });
-  vi.stubGlobal("document", { body: new Node(), createElement: () => new Node(), addEventListener: vi.fn() });
+  vi.stubGlobal("document", { body: new Node(), createElement: () => new Node(), querySelector: () => null, addEventListener: vi.fn() });
   vi.stubGlobal("localStorage", { getItem: () => null });
   const agents = mountAgents(new Node());
   const first = { id: "tab", target: { server: "default", pane: "1", session: "first" } };

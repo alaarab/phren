@@ -92,3 +92,31 @@ export function patchChildren(parent, items) {
 
 /** Write text only when it differs, so an unchanged label keeps its text node (and a selection in it). */
 export function setText(node, text) { if (node.textContent !== text) node.textContent = text; }
+
+// A fixed deadline from the first answer. A steady stream cannot defer a paint.
+// Flush early when the whole round is complete or a prefetched view opens.
+export function createPaint(draw, delay = 200) {
+  let timer = null;
+  function cancel() { clearTimeout(timer); timer = null; }
+  function flush() {
+    if (timer === null) return;
+    cancel();
+    draw();
+  }
+  function schedule() {
+    if (timer === null) timer = setTimeout(flush, delay);
+  }
+  return { schedule, flush, cancel };
+}
+
+// Keep displayed rows in place as new computers answer. New rows retain their
+// own sort order. Forget removed keys so the list does not grow between rounds.
+export function stableOrder() {
+  let positions = new Map();
+  return (rows, key = (row) => row) => {
+    const rank = (row) => positions.get(key(row)) ?? Infinity;
+    rows.sort((a, b) => rank(a) - rank(b));
+    positions = new Map(rows.map((row, index) => [key(row), index]));
+    return rows;
+  };
+}

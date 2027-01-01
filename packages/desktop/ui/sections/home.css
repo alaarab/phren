@@ -251,3 +251,6 @@ button.home-job:focus-visible { outline: 2px solid var(--accent); outline-offset
 .home-refresh.loading { animation: home-spin 1s linear infinite; }
 @keyframes home-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .home-refresh.loading { animation: none; } }
+
+/* Leave room for the first page of results while other computers answer. */
+.home-block.awaiting-work .home-list { min-height: 236px; align-content: start; }

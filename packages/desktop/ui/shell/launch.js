@@ -1,3 +1,4 @@
+import { repositories } from "./resources.js";
 import { el } from "../dom.js";
 import { harnessLabel } from "../harness.js";
 import { exhausted, leftPercent } from "./usage-windows.js";
@@ -667,7 +668,7 @@ async function loadProjects(ui) {
   const names = new Set();
   await Promise.all(onlineComputers(store.merged).map(async (c) => {
     try {
-      const body = await hookGet(c.computer, "/v1/projects/repos");
+      const body = await repositories.read(c.computer);
       for (const repo of body.repos ?? []) if (repo.registered) names.add(repo.name);
     } catch { /* a Hook without the route still takes a typed name */ }
   }));
