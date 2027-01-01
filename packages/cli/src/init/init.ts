@@ -606,9 +606,12 @@ export async function runInit(opts: InitOptions = {}) {
         fs.mkdirSync(path.dirname(profile), { recursive: true });
         fs.writeFileSync(profile, "name: default\nprojects:\n  - global\n", { flag: "wx" });
       }
+      if (opts.machine?.trim()) persistMachineName(opts.machine);
       if (!hadMachines) {
         fs.writeFileSync(machines, "", { flag: "wx" });
-        updateMachinesYaml(phrenPath, opts.machine || getMachineName(), "default");
+        updateMachinesYaml(phrenPath, opts.machine || getMachineName(), opts.profile || "default");
+      } else if (opts.machine || opts.profile) {
+        updateMachinesYaml(phrenPath, opts.machine, opts.profile);
       }
       ensureGovernanceFiles(phrenPath);
       // Persist the preset before repair so the every-session self-heal and any

@@ -81,6 +81,31 @@ describe("mcp mode configuration", () => {
     }
   });
 
+  it.each([true, false])("honors explicit identity on an existing store (machines file %s)", async mapped => {
+    const profiles = path.join(phrenPath, "profiles");
+    fs.mkdirSync(profiles);
+    fs.mkdirSync(path.join(phrenPath, ".config"));
+    fs.mkdirSync(path.join(phrenPath, "global"));
+    for (const name of ["default", "work"]) fs.writeFileSync(path.join(profiles, name + ".yaml"), `name: ${name}\nprojects: [global]\n`);
+    const machines = path.join(phrenPath, "machines.yaml");
+    if (mapped) fs.writeFileSync(machines, "other: default\nlaptop: default\n");
+    const cwd = process.cwd();
+    vi.stubEnv("PHREN_PATH", phrenPath);
+    try {
+      process.chdir(homeDir);
+      await runInit({ yes: true, machine: "laptop", profile: "work", managementPreset: "manual" });
+      const script = `import { resolveActiveProfile } from "${new URL("../dist/profile-store.js", import.meta.url)}";
+        import { getMachineName } from "${new URL("../dist/machine-identity.js", import.meta.url)}";
+        console.log(JSON.stringify([getMachineName(), resolveActiveProfile(process.env.PHREN_PATH).data]));`;
+      const result = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 5000 });
+      expect(JSON.parse(result)).toEqual(["laptop", "work"]);
+      if (mapped) expect(fs.readFileSync(machines, "utf8")).toContain("other: default");
+    } finally {
+      process.chdir(cwd);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("supports init --dry-run without creating files", async () => {
     const dryRunPath = path.join(tmpRoot, "dry-run-phren");
     process.env.PHREN_PATH = dryRunPath;
