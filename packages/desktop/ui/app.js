@@ -78,6 +78,7 @@ const ICONS = {
 registerSection("home", { label: "Home", order: 10, icon: ICONS.home, badge: true, mount: (el) => mountHome(el, {
   openSession,
   openPulls(computer, child) { showSection("agents"); agents().openPulls(computer, child); },
+  openTerminal(computer, server) { showSection("agents"); agents().showPane("terminal", { computer, server }); },
 }) });
 registerSection("agents", { label: "Agents", order: 20, place: "agents", icon: ICONS.agents, mount: (el) => mountAgents(el) });
 registerSection("projects", { label: "Projects", order: 30, icon: ICONS.projects, readAhead: true, mount: (el) => mountProjects(el) });

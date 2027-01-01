@@ -8,6 +8,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 
 - **Hook:** `/v1/projects/:project/git/review` reads a request with its files and line comments, keeps a review as a draft and sends it as one review on GitHub, GitLab and gitboy. It goes out after a yes on the paired phone, for exactly what its card says. A send that stopped halfway never sends a comment twice. The capability is `requestReview`.
+- **Hook:** an agent's row says when its last turn broke off and why: a usage limit, with the time it ends where known, a server fault, a lost sign-in or another error (`stopped`, capability `agentErrors`). A Claude agent that stopped this way no longer reads as working.
+- **Hook:** `POST /v1/prompt/when-back` lets an agent that ran into its usage limit continue by itself when the limit ends, once.
 - **Hook:** a phone you pair while another is paired confirms things for you once you say yes to it on the earlier phone. Phones paired so far stay as they are.
 
 ## [0.4.20] - 2027-01-01

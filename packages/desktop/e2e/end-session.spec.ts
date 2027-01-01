@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { attachShell } from "../src/pty-bridge.js";
 import type { FakeHookReply } from "../src/testing/fake-hook.js";
-import { chatRow, linkUi, LOCAL, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, LOCAL, overviewFrame, showDone, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness | undefined;
 let unlinkUi: () => void;
@@ -29,6 +29,7 @@ async function start(page: Page, { shellClose = true, layout }: { shellClose?: b
   await page.addInitScript((saved) => { if (saved && !localStorage.getItem("phren.desktop.layout")) localStorage.setItem("phren.desktop.layout", JSON.stringify(saved)); }, layout);
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page.locator(".sb-row")).toHaveCount(2);
 }
 const consoleTab = (pane: string) => { const doc = { kind: "console", computer: "This computer", server: "tmux-work", pane }; return { docs: [doc], active: doc, focused: true }; };

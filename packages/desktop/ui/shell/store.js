@@ -1,3 +1,4 @@
+import { markStopped } from "./stopped.js";
 import { folderName } from "./folders.js";
 // The app's shared state: the merged overview of every computer, who needs
 // the owner, and each computer's Hook capabilities. Fed by the daemon's one
@@ -6,6 +7,7 @@ import { folderName } from "./folders.js";
 
 import { snoozes } from "./snooze.js";
 import { muted } from "./muted.js";
+import { checked, turnKey } from "./checked.js";
 
 const listeners = new Set();
 let merged = null;
@@ -24,7 +26,7 @@ export const store = {
     return () => listeners.delete(fn);
   },
 
-  /** Rows that need the owner: blocked or waiting agents and pending approvals, minus waiting chats the owner snoozed. */
+  /** Rows that need the owner: blocked or waiting agents, pending approvals and agents that stopped with an error nobody has looked at, minus what the owner snoozed. */
   needsYou() { return needsYou(merged); },
 
   /** Live agent rows, or last-seen rows too with includeOffline. */
@@ -70,8 +72,12 @@ export const store = {
   version(computer) { return capabilities.get(computer)?.version; },
 };
 
-export function needsYou(m = merged) {
-  return snoozes.visible(sessions(m).filter(({ child }) => sessionKind(child) === "needs"));
+export function needsYou(m = merged) { return snoozes.visible(sessions(m).filter(asksForYou)); }
+
+/** Asks for the person, snoozed or not: it waits, or it stopped with an error that was not looked at yet. */
+export function asksForYou(row) {
+  const kind = sessionKind(row.child);
+  return kind === "needs" || (kind === "error" && !checked.has(turnKey(row)));
 }
 
 export function sessions(m = merged, { includeOffline = false } = {}) {
@@ -87,7 +93,7 @@ export function sessions(m = merged, { includeOffline = false } = {}) {
   return rows;
 }
 
-// Snoozing, waking and expiry change what needs you without a new frame; muting changes the badge and the tray.
+// Snoozing, waking, expiry and looking at a result change what needs you without a new frame; muting changes the badge and the tray.
 const refresh = () => {
   if (!merged) return;
   for (const fn of listeners) {
@@ -95,6 +101,7 @@ const refresh = () => {
   }
 };
 snoozes.subscribe(refresh);
+checked.subscribe(refresh);
 muted.subscribe(refresh);
 
 // Ages and "since" labels move without news. With every computer quiet no frame
@@ -120,7 +127,7 @@ export function connectStore() {
   ws.addEventListener("message", (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type !== "overview") return;
-    merged = msg.merged;
+    merged = markStopped(msg.merged);
     toldAt = Date.now();
     snoozes.reconcile(sessions(merged, { includeOffline: true }));
     muted.prune(new Set(sessions(merged, { includeOffline: true }).map((row) => row.key)));
