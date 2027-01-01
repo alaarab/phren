@@ -36,7 +36,7 @@ import { loadJsonSchema, produceStructuredOutput } from "./structured-output.js"
 import { isMcpPromptCommand, loadMcpPrompts, mcpPromptCommandNames, resolveMcpPromptCommand } from "./mcp-prompts.js";
 import { createSession, runTurn, type AgentConfig } from "./agent-loop.js";
 import { SessionLog, seedFromMessages } from "./session/log.js";
-import { fileSink, findEventLogById, findLatestEventLog, listEventLogs, persistFork, restoreSessionLog } from "./session/persist.js";
+import { fileSink, findEventLogById, listEventLogs, persistFork, restoreSessionLog, resumeScope } from "./session/persist.js";
 import { buildHeadlessResult, createHeadlessHooks, headlessExitCode, parseStreamJsonInput, readLines, readStdin, type HeadlessResult } from "./headless.js";
 import type { LlmMessage } from "./providers/types.js";
 import { createCostTracker } from "./cost.js";
@@ -502,9 +502,7 @@ export async function runAgentCli(raw: string[]) {
         process.exit(1);
       }
     } else {
-      latest = phrenCtx?.project
-        ? findLatestEventLog(sessionRoot, phrenCtx.project)
-        : findLatestEventLog(sessionRoot, undefined, process.cwd());
+      latest = listEventLogs(sessionRoot, { ...resumeScope(phrenCtx?.project), limit: 1 })[0]?.file ?? null;
     }
     if (latest) {
       let parent: SessionLog | undefined;

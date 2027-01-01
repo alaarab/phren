@@ -191,6 +191,10 @@ function readHeader(file: string, buffer: Buffer): SessionLogHeader {
   }
 }
 
+export function resumeScope(project?: string | null) {
+  return project ? { project } : { cwd: process.cwd() };
+}
+
 /** Recent sessions, newest first; unreadable logs are skipped. */
 export function listEventLogs(phrenPath: string, opts: { project?: string; cwd?: string; limit?: number } = {}): SessionListing[] {
   const dir = sessionsDir(phrenPath);
