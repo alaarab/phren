@@ -6,6 +6,8 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
 ### Added
 
 - The conductor has its own place at the top of the agent list, with what it does now.
