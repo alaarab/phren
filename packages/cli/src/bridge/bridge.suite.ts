@@ -3171,6 +3171,26 @@ schedules:
       expect((await api("/v1/dispatch", undefined, "DELETE")).status).toBe(404);
     });
 
+    it("uses the usual checkout for a unique store project but refuses it for namesakes", async () => {
+      const { registerStoreIdentity, addStoreToRegistry } = await import("../store-registry.js");
+      const main = path.join(root, ".phren"), team = path.join(root, "team");
+      const cwd = path.join(root, "Projects/shop");
+      await mkdir(path.join(cwd, ".git"), { recursive: true });
+      await mkdir(path.join(team, "shop"), { recursive: true });
+      await mkdir(main, { recursive: true });
+      const store = registerStoreIdentity(team);
+      addStoreToRegistry(main, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+      const locate = () => api(`/v1/projects/locate?project=shop&store=${store}`);
+      const launch = () => api("/v1/workspaces/launch?mux=herdr:default", { project: "shop", store, label: "shop", kind: "claude" });
+      expect((await locate()).data.candidates).toEqual([{ directory: cwd, source: "search" }]);
+      expect((await launch()).data.cwd).toBe(cwd);
+      expect(commands.find(c => c.method === "workspace.create")?.params.env ?? {}).not.toHaveProperty("PHREN_LAUNCH_PROJECT");
+      await mkdir(path.join(main, "shop"));
+      expect((await locate()).status).toBe(404);
+      expect((await launch()).status).toBe(404);
+      expect(commands.filter(c => c.method === "workspace.create")).toHaveLength(1);
+    });
+
     it("keeps launch and locate in the requested store even for a repeated launchId", async () => {
       const { registerStoreIdentity, addStoreToRegistry } = await import("../store-registry.js");
       const main = path.join(root, ".phren"), team = path.join(root, "team");
@@ -3190,7 +3210,9 @@ schedules:
       const second = await api(route, { ...request, store });
       const cwd = await realpathAsync(path.join(root, "second"));
       expect(second.data).toMatchObject({ cwd });
-      expect(commands.filter(c => c.method === "workspace.create").at(-1)?.params).toMatchObject({ cwd, env: { PHREN_PATH: team } });
+      const placement = commands.filter(c => c.method === "workspace.create").at(-1)?.params;
+      expect(placement).toMatchObject({ cwd, env: { PHREN_LAUNCH_PROJECT: "shared/shop" } });
+      expect(placement?.env).not.toHaveProperty("PHREN_PATH");
       expect((await api(route, { ...request, store })).data.reused).toBe(true);
       expect((await api(`/v1/projects/locate?project=shop&store=${store}`)).data.candidates).toEqual([{ directory: cwd, source: "phren" }]);
       expect((await api(route, { ...request, store: "deadbeef" })).status).toBe(404);

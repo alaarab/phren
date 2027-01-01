@@ -276,8 +276,6 @@ export function findPhrenPath(): string | null {
   const envVal = process.env.PHREN_PATH?.trim();
   if (envVal) {
     const resolved = path.resolve(expandHomePath(envVal));
-    // A registered team store may have only projects and its own stores.yaml.
-    if (envVal === process.env.PHREN_LAUNCH_STORE && fs.existsSync(path.join(resolved, "stores.yaml"))) return resolved;
     return isPhrenRootCandidate(resolved) ? resolved : null;
   }
   const nearest = findNearestPhrenPath();

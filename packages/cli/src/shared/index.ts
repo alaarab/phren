@@ -1,3 +1,4 @@
+import { launchedProject } from "../store-routing.js";
 import { moduleSnapshot } from "../modules/runtime.js";
 import { skillEnabled } from "../modules/provision.js";
 import { runtimeDir, statFileOrDirectory } from "../phren-paths.js";
@@ -2302,6 +2303,9 @@ function cwdWithin(cwd: string, dir: string): boolean {
 }
 
 export function detectProject(phrenPath: string, cwd: string, profile?: string): string | null {
+  const pinned = launchedProject();
+  // Other callers (such as the helper tool) can ask about an unrelated folder.
+  if (pinned && path.resolve(cwd) === process.cwd()) return pinned;
   const manifest = readRootManifest(phrenPath);
   if (manifest?.installMode === "project-local") {
     return manifest.primaryProject || null;
@@ -2334,5 +2338,6 @@ export function detectProject(phrenPath: string, cwd: string, profile?: string):
       bestMatch = { project: projectName, length: sourcePath.length };
     }
   }
+  if (pinned && bestMatch && pinned.endsWith("/" + bestMatch.project)) return pinned;
   return bestMatch?.project || null;
 }

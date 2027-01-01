@@ -19,13 +19,15 @@ function storeProjects(store: ReturnType<typeof directoryStores>[number]): strin
 }
 
 /** The directory publishes the store's own id, which can differ from its attachment id. */
-export function registeredProjectStore(base: string, id: unknown, project: string): string {
+export function registeredProjectStore(base: string, id: unknown, project: string) {
   if (typeof id !== "string" || !/^[a-f0-9]{8}$/.test(id)) throw new BridgeError(400, "Choose a valid store id.");
-  const matches = directoryStores(base).filter(store => store.storeId === id);
+  const stores = directoryStores(base);
+  const matches = stores.filter(store => store.storeId === id);
   if (matches.length !== 1) throw new BridgeError(404, "That store is unknown, unavailable or ambiguous on this computer.");
   const [store] = matches;
   if (!storeProjects(store).includes(project)) throw new BridgeError(404, `Project ${project} is not in store ${store.name}.`);
-  return store.path;
+  const ambiguous = stores.some(other => other !== store && storeProjects(other).includes(project));
+  return { store, ambiguous };
 }
 
 /** The portable store identities used by remote clients to request a pull. */

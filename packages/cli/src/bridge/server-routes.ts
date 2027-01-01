@@ -1093,8 +1093,8 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           case "/v1/projects/locate": {
             const project = url.searchParams.get("project") ?? "";
             const store = url.searchParams.get("store");
-            const candidates = store === null ? await locateProject(project, await journal.recent())
-              : [{ directory: (await registeredLaunch(modules.store, store, project)).cwd, source: "phren" }];
+            const selected = store === null ? undefined : await registeredLaunch(modules.store, store, project);
+            const candidates = selected ? [{ directory: selected.cwd, source: selected.source }] : await locateProject(project, await journal.recent());
             for (const candidate of candidates) {
               locatedDirectories.delete(candidate.directory); locatedDirectories.add(candidate.directory);
               if (locatedDirectories.size > 128) locatedDirectories.delete(locatedDirectories.values().next().value!);
@@ -1599,7 +1599,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
               && (owner || (data.origin === undefined && request.headers["x-phren-origin"] === "peer"));
             const phoneFolder = owner && typeof data.cwd === "string" && data.cwd !== ""
               && (data.kind === "claude" || data.kind === "codex");
-            return launchSession(selectedServer(url), { ...data, cwd }, { storeRoot: selected?.storeRoot, trustFolder: phoneFolder ? "folder chosen on the phone" : projectTrust });
+            return launchSession(selectedServer(url), { ...data, cwd }, { launchProject: selected?.launchProject, trustFolder: phoneFolder ? "folder chosen on the phone" : projectTrust });
           });
         } else if (url.pathname.startsWith("/v1/workspaces/")) {
           const operation = url.pathname.split("/").at(-1)!;

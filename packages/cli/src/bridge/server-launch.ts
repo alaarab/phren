@@ -324,8 +324,8 @@ async function requireAvailable(kind: string, account: string | undefined): Prom
 }
 
 export interface LaunchOptions {
-  /** Resolved by the Hook from its own directory, never a caller-supplied path. */
-  storeRoot?: string;
+  /** Store-qualified memory project for a name shared by several stores. */
+  launchProject?: string;
   /** Persist a newly created pane before starting or prompting its harness. */
   onPlaced?: (paneTarget: Json) => Promise<void>;
   canary?: boolean;
@@ -467,7 +467,7 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   if (permissionMode && kind === "phren") throw new BridgeError(400, "phren agent takes its permissions from its own settings; permissionMode is for Claude, Codex and Copilot workers.");
   if (role === "conductor" && kind === "copilot") throw new BridgeError(400, "Copilot cannot run as a conductor.");
   if (role === "conductor" && data.mode === "chat") throw new BridgeError(400, "A conductor needs agent mode with tools.");
-  const phrenArgs = await phrenLaunchArgs(kind, data, options.storeRoot);
+  const phrenArgs = await phrenLaunchArgs(kind, data);
   const resumeClaude = options.resumeClaude === undefined ? undefined : z.string().uuid("resumeClaude must be a Claude session id.").parse(options.resumeClaude);
   if (resumeClaude && (kind !== "claude" || role !== "agent" || data.brief != null)) throw new BridgeError(400, "Only a Claude worker without a brief resumes a conversation.");
   // A dispatched worker's or scheduled run's first prompt. It rides on the
@@ -523,7 +523,6 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
   // conductor's name; it gets its own workspace instead.
   const conductorHere = role === "agent" && workspace ? await conductorPane(server, before) : undefined;
   if (conductorHere && conductorHere.workspace_id === workspace) workspace = undefined;
-  if (kind === "phren" && options.storeRoot && project) phrenArgs.push("--project", project);
   const args = role === "conductor" ? [...await prepareConductor(kind, effort, model, ownServer), ...(kind === "phren" ? phrenArgs : [])]
     : [...(kind === "phren" ? [...PHREN_AGENT_ARGS, ...phrenArgs] : []), ...(model && kind === "phren" ? ownServer ?? phrenModelArgs(model) : model && modelFlag[kind] ? [modelFlag[kind], model] : []), ...(data.effort === undefined ? [] : effortArgs(kind, effort)),
       ...(permissionMode && kind === "claude" ? ["--permission-mode", CLAUDE_NAMES[permissionMode]] : []), ...(resumeClaude ? ["--resume", resumeClaude] : []), ...(permissionMode && kind === "codex" ? codexModeFlags(permissionMode) : []), ...(permissionMode && kind === "copilot" ? copilotModeFlags(permissionMode) : [])];
@@ -608,7 +607,7 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
     });
   }
   const envVariables = keyedEnv ?? { ...variables };
-  if (options.storeRoot) Object.assign(envVariables, { PHREN_PATH: options.storeRoot, PHREN_LAUNCH_STORE: options.storeRoot });
+  if (options.launchProject) Object.assign(envVariables, { PHREN_LAUNCH_PROJECT: options.launchProject });
   const env = Object.keys(envVariables).length ? envVariables : undefined;
   // Claude's folder-trust screen defaults to "No, exit" and Codex's holds the
   // agent too. Trust the actual launch directory, including a newly created worktree.
