@@ -55,7 +55,7 @@ export function openChanges(el, ctx) {
     rowMenu: null, sheet: null, notice: null, copyToast: null, busy: null,
     commit: null, session: null, sessionOpen: null,
     // The diff's choice, its answer, the picked commit, and the files opened or closed by hand.
-    choice: "open", choiceData: null, picked: null, folds: {}, choiceMenu: false, noteMenu: null,
+    choice: "open", choiceData: null, choiceStamp: null, picked: null, folds: {}, choiceMenu: false, noteMenu: null,
     connect: null, merge: null,
     // Phren findings about the changed files: `key` is the project and paths asked for.
     knows: { key: "", findings: [], open: false, file: null, full: null },
@@ -333,7 +333,7 @@ export function openChanges(el, ctx) {
     if (!target) { state.error = "This session has no target."; render(); return; }
     const read = reader(mine);
     try {
-      if (state.view === "changes" && state.choice !== "open") await loadChoice(read);
+      if (state.view === "changes" && state.choice !== "open") await loadChoice(read, () => mine === run && visible);
       else if (state.view === "changes") await loadChanges(read, () => mine === run && visible);
       else if (state.view === "history") {
         state.log = await read("/v1/git/log", { limit: 60, ...(state.logRef ? { ref: state.logRef } : {}) });
@@ -372,21 +372,25 @@ export function openChanges(el, ctx) {
     loadKnowsQuiet();
   }
 
-  // A commit never changes, so its answer is read once.
-  async function loadChoice(read) {
+  // A commit never changes, so its answer is read once. The whole branch costs a
+  // Git call per file, so it is read again only when the cheap status says it moved.
+  async function loadChoice(read, current) {
     const { choice, picked } = state;
-    if (choice === "commit") state.choiceData ??= await read("/v1/git/show", { sha: picked.sha });
-    else {
-      const data = choice === "turn" ? await read("/v1/git/session-changes", { lastTurn: true }) : await read("/v1/git/branch-diff");
-      // A new file nobody staged comes without a patch: its text is read, as for one not committed.
-      const { files } = choiceDiff(choice, data), open = openByDefault(files);
-      const fresh = files.filter(f => isAdded(f) && !hasHunks(f) && !f.binary && !f.redacted);
-      const texts = await Promise.all(fresh.filter(f => state.folds[f.path] ?? open.has(f.path)).map(async f => [f.path, await readAdded(f)]));
-      state.addedText = { ...state.addedText, ...Object.fromEntries(texts) };
-      state.choiceData = data;
-    }
-    await loadStatusQuiet();
+    const status = await read("/v1/git/status");
+    state.status = status; bindDrafts();
+    const stamp = choice === "branch" && !status.truncated ? JSON.stringify([statusStamp(status), status.base]) : null;
+    if (state.choiceData && (choice === "commit" || (stamp && stamp === state.choiceStamp))) return;
+    const data = choice === "commit" ? await read("/v1/git/show", { sha: picked.sha })
+      : choice === "turn" ? await read("/v1/git/session-changes", { lastTurn: true }) : await read("/v1/git/branch-diff");
+    // A new file nobody staged comes without a patch: its text is read, as for one not committed.
+    const { files } = choiceDiff(choice, data), open = openByDefault(files);
+    const fresh = files.filter(f => needsText(f) && (state.folds[f.path] ?? open.has(f.path)));
+    const texts = choice === "commit" ? [] : await Promise.all(fresh.map(async f => [f.path, await readAdded(f)]));
+    if (!current()) throw SUPERSEDED;
+    // A closed file's text is read when it opens, so an old one is not kept.
+    state.choiceData = data; state.choiceStamp = stamp; state.addedText = Object.fromEntries(texts);
   }
+  const needsText = (f) => state.choice !== "commit" && isAdded(f) && !hasHunks(f) && !f.binary && !f.redacted && !f.sections.length;
 
   function choose(choice, picked = null) {
     state.choiceMenu = false; state.noteMenu = null; state.sheet = null;
@@ -801,7 +805,9 @@ export function openChanges(el, ctx) {
     card.dataset.path = f.path;
     const name = button("", "chg-file-name", async () => {
       state.folds[f.path] = !open; render();
-      if (!open && isAdded(f) && !hasHunks(f) && !f.binary && !f.redacted && state.addedText[f.path] === undefined) { state.addedText[f.path] = await readAdded(f); render(); }
+      if (open || !needsText(f) || state.addedText[f.path] !== undefined) return;
+      const asked = state.choiceData, text = await readAdded(f);
+      if (state.choiceData === asked) { state.addedText[f.path] = text; render(); }
     });
     name.setAttribute("aria-expanded", String(open)); name.title = open ? "Close this file" : "Open this file's changes";
     name.append(span("chg-file-chev", "›"), span("", f.oldPath && f.oldPath !== f.path ? `${f.oldPath} → ${f.path}` : f.path));
@@ -818,7 +824,7 @@ export function openChanges(el, ctx) {
     const wrap = div("chg-diff");
     if (f.redacted) wrap.appendChild(div("chg-diff-label", "Patch hidden: this looks like a secrets file."));
     else if (f.binary) wrap.appendChild(div("chg-diff-label", "Binary file"));
-    else if (isAdded(f) && !hasHunks(f)) renderAdded(wrap, f.path);
+    else if (needsText(f)) renderAdded(wrap, f.path);
     else for (const sec of f.sections) {
       const box = div("chg-diff-sec");
       if (sec.label) box.appendChild(div("chg-edit-label", sec.label));

@@ -1,4 +1,5 @@
 // The Changes pane's styles, injected once by changes.js (injectStyle).
+// One filled button at a time: while comments wait to be sent, the rest of the pane steps back.
 export const CHANGES_CSS = `
 .chg-review-mark{flex:none;min-width:26px;padding:3px!important;background:none;color:var(--muted)}.chg-review-mark:hover{background:var(--raised)}.chg-review-mark[aria-pressed="true"]{color:var(--done)}
 .chg-review-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0 0;color:var(--muted);font-size:12px}.chg-review-bar .chg-btn{padding:4px 10px;font-size:12px;background:var(--raised);color:var(--text-2)}
@@ -18,6 +19,7 @@ export const CHANGES_CSS = `
 .chg-file{margin-top:8px;border:1px solid var(--border);border-radius:10px;overflow:hidden}.chg-file .chg-diff{margin:0;border:0;border-top:1px solid var(--border);border-radius:0}
 .chg-file-h{display:flex;align-items:center;gap:8px;padding:0 8px 0 0;background:var(--card)}.chg-file-h .chg-stat{flex:none}.chg-file-h .chg-icon{opacity:1}
 .chg-file-name{flex:1;min-width:0;display:flex;gap:8px;padding:9px 4px 9px 10px;border:0;background:none;color:var(--text);font:12.5px "JetBrains Mono",ui-monospace,Menlo,monospace;text-align:left;overflow-wrap:anywhere;cursor:pointer}.chg-file-chev{color:var(--muted);transition:transform .15s}.chg-file-name[aria-expanded="true"] .chg-file-chev{transform:rotate(90deg)}
+.chg:has(.chg-notes-send) :is(.chg-top,.chg-body) :is(.chg-btn.commit,.chg-btn.merge.ready){background:none;box-shadow:inset 0 0 0 1px var(--border-strong);color:var(--text);animation:none}
 .chg-pick-list{display:flex;flex-direction:column}.chg-pick{display:flex;align-items:baseline;gap:10px;padding:10px 4px;border:0;border-bottom:1px solid var(--border);background:none;color:var(--text);font:13px system-ui,sans-serif;text-align:left;cursor:pointer}.chg-pick:last-child{border-bottom:0}.chg-pick:hover,.chg-pick:focus-visible{background:var(--raised)}.chg-pick-subject{flex:1;min-width:0;overflow-wrap:anywhere}
 .chg-seg.sel{color:var(--text);font-weight:600}
 .chg-sub{margin-top:7px;font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

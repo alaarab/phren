@@ -433,6 +433,37 @@ test("one choice above the diff: last turn, not committed, whole branch or one c
   expect(errors).toEqual([]);
 });
 
+test("a slow answer for the whole branch never lands under a commit, and an unchanged branch is read once", async ({ page }) => {
+  const errors = await openSession(page);
+  const choice = page.locator(".chg-choice"), title = page.locator(".chg-choice-title");
+  const reads = () => hook.calls.filter((c) => c.path === "/v1/git/branch-diff").length;
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new CustomEvent("phren:git-changed", { detail: { computer: "This computer", session: "sess-fix-login" } })));
+  const status = () => hook.calls.filter((c) => c.path === "/v1/git/status").length;
+  await choice.click(); await page.locator('[data-choice="branch"]').click();
+  await expect(title).toHaveText("Since main");
+  const before = status();
+  await refresh();
+  await expect.poll(status).toBeGreaterThan(before);
+  await page.waitForTimeout(300);
+  expect(reads()).toBe(1);
+
+  await choice.click(); await page.locator('[data-choice="open"]').click();
+  await expect(page.locator(".chg-review-bar")).toBeVisible();
+  // The new file's text is still on its way when a commit is chosen.
+  let release = () => {}; const held = new Promise<void>((resolve) => { release = resolve; }); let asked = false;
+  await page.route(/files(%2F|\/)range/, async (route) => { asked = true; await held; await route.continue(); });
+  await choice.click(); await page.locator('[data-choice="branch"]').click();
+  await expect.poll(() => asked).toBe(true);
+  await choice.click(); await page.locator('[data-choice="commit"]').click();
+  await page.locator(".chg-pick").first().click();
+  await expect(title).toHaveText("Wire the login form to the session store");
+  release();
+  await page.waitForTimeout(500);
+  await expect(title).toHaveText("Wire the login form to the session store");
+  await expect(page.locator(".chg-file-name")).toHaveText(["›src/login.ts", "›src/session.ts", "›assets/logo.png"]);
+  expect(errors).toEqual([]);
+});
+
 test("comments from two choices go to the agent as one message that names both", async ({ page }) => {
   const errors = await openSession(page);
   const choice = page.locator(".chg-choice"), dialog = page.getByRole("dialog", { name: "Comment on diff line" }), cards = page.locator(".chg-note-card"), tray = page.locator(".chg-notes-tray");
@@ -449,6 +480,13 @@ test("comments from two choices go to the agent as one message that names both",
   await expect(cards.first()).toContainText("Line 4");
   await expect(page.locator(".chg-line", { hasText: "session.set(user)" }).locator("xpath=following-sibling::*[1]")).toHaveText(/Is the user checked/);
   await expect(tray).toHaveText("2 commentsOne messageSend to the agent");
+  // One filled button at a time: the comments come first, the card's step stands back.
+  const filled = () => page.locator(".chg button").evaluateAll((all) => {
+    const probe = document.body.appendChild(document.createElement("i")); probe.style.background = "var(--accent-solid)";
+    const solid = getComputedStyle(probe).backgroundColor; probe.remove();
+    return all.filter((b) => getComputedStyle(b).backgroundColor === solid).map((b) => b.textContent);
+  });
+  expect(await filled()).toEqual(["Send to the agent"]);
   await shot(page, "two-comments.png");
   // Change one, take one back.
   await cards.nth(1).getByRole("button", { name: "More for the comment on line 5" }).click();
@@ -470,6 +508,7 @@ test("comments from two choices go to the agent as one message that names both",
   await expect(tray).toContainText("2 comments");
   await page.getByRole("button", { name: "Send to the agent" }).click();
   await expect(tray).toBeEmpty();
+  expect(await filled()).toEqual(["Commit"]);
   const prompts = hook.calls.filter((c) => c.path === "/v1/prompt");
   expect(prompts).toHaveLength(1);
   const text = (prompts[0].body as { text: string }).text;
