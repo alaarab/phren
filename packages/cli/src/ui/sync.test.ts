@@ -18,9 +18,9 @@ describe("web sync", () => {
 
   async function sync() {
     const { port } = server.address() as { port: number };
-    const response = await fetch(`http://127.0.0.1:${port}/api/sync`, {
-      method: "POST", body: new URLSearchParams({ message: "retry sync" }), signal: AbortSignal.timeout(8000),
-    });
+    // No deadline of its own: the server runs git synchronously in this very process, so a timer here cannot fire
+    // while git works. It fires after it, before the finished answer is read, and fails a sync that went well.
+    const response = await fetch(`http://127.0.0.1:${port}/api/sync`, { method: "POST", body: new URLSearchParams({ message: "retry sync" }) });
     return await response.json() as { ok: boolean; error?: string };
   }
 
@@ -29,11 +29,14 @@ describe("web sync", () => {
     store = path.join(tmp.path, "store");
     remote = path.join(tmp.path, "remote.git");
     fs.mkdirSync(path.join(store, "app"), { recursive: true });
-    git("init", "-q", "-b", "main");
-    git("config", "user.name", "Example");
-    git("config", "user.email", "example@example.invalid");
-    git("init", "-q", "--bare", "-b", "main", remote);
-    git("remote", "add", "origin", remote);
+    // Every git process is slow on a busy Windows runner: settings are written, not set one by one, and git does
+    // no upkeep of its own after a commit or a push.
+    const noUpkeep = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n";
+    git("init", "-q", "--template=", "-b", "main");
+    fs.appendFileSync(path.join(store, ".git/config"), `${noUpkeep}[user]\n\tname = Example\n\temail = example@example.invalid\n`
+      + `[remote "origin"]\n\turl = ${JSON.stringify(remote.replaceAll("\\", "/"))}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`);
+    git("init", "-q", "--template=", "--bare", "-b", "main", remote);
+    fs.appendFileSync(path.join(remote, "config"), noUpkeep);
     fs.writeFileSync(path.join(store, "script.sh"), "original\n");
     fs.writeFileSync(path.join(store, "app/FINDINGS.md"), "- Original finding\n");
     git("add", ".");
@@ -56,8 +59,7 @@ describe("web sync", () => {
     fs.writeFileSync(script, "unstaged\n");
     fs.appendFileSync(path.join(store, "app/FINDINGS.md"), "- Second finding\n");
     expect((await sync()).ok).toBe(true);
-    expect(git("--git-dir", remote, "show", "main:app/FINDINGS.md")).toContain("Second finding");
-    expect(git("--git-dir", remote, "show", "main:script.sh")).toBe("original");
+    expect(git("--git-dir", remote, "show", "main:app/FINDINGS.md", "main:script.sh")).toBe("- Original finding\n- Second finding\noriginal");
     expect(git("show", ":script.sh")).toBe("staged");
     expect(fs.readFileSync(script, "utf8")).toBe("unstaged\n");
     expect(git("status", "--porcelain", "--", "script.sh")).toBe("MM script.sh");
