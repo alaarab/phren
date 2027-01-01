@@ -570,10 +570,11 @@ describe("link", () => {
       fs.appendFileSync(file, "\nPersonal notes\n");
       fs.chmodSync(file, 0o600);
       const original = fs.readFileSync(file);
+      const written = fs.realpathSync(file);
       fs.writeFileSync(summary, "**What:** updated");
       const write = fs.writeFileSync;
       const spy = vi.spyOn(fs, "writeFileSync").mockImplementation((target, data, options) => {
-        if (target === file || String(target).startsWith(file + ".tmp-")) {
+        if ([file, written].some(name => target === name || String(target).startsWith(name + ".tmp-"))) {
           write(target, "partial");
           throw Object.assign(new Error("full"), { code: "ENOSPC" });
         }

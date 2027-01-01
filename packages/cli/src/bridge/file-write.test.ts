@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { readdir, lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
+import { readdir, lstat, mkdir, mkdtemp, open, readFile, realpath, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,7 +65,7 @@ describe("writeRepoFile", () => {
     slowRename.noLinks = noLinks;
     try {
       const result = await writeRepoFile(root, name, "complete");
-      if (noLinks) expect(open).toHaveBeenCalledWith(path.join(root, name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
+      if (noLinks) expect(open).toHaveBeenCalledWith(path.join(await realpath(root), name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
       expect(result.version).toBe(await versionOf(name));
       expect(await readFile(path.join(root, name), "utf8")).toBe("complete");
     } finally { slowRename.noLinks = false; }

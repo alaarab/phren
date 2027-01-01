@@ -77,7 +77,7 @@ describe("mcp-data: export/import round-trip", () => {
       const data = JSON.stringify({ project: "demo", summary: "saved" });
       expect(parseResult(await server.call("import_project", { data })).ok).toBe(true);
       expect(fs.readFileSync(path.join(store, "demo", "summary.md"), "utf8")).toBe("saved");
-      expect(path.dirname(String(spy.mock.calls.at(-1)![0]))).toBe(fs.realpathSync(store));
+      expect(fs.realpathSync(path.dirname(String(spy.mock.calls.at(-1)![0])))).toBe(fs.realpathSync(store));
     } finally {
       device.mockRestore();
       spy.mockRestore();
@@ -102,13 +102,13 @@ describe("mcp-data: export/import round-trip", () => {
     expect(fs.existsSync(path.join(store, "sample", "summary.md"))).toBe(false);
     expect(result.error).toMatch(/incomplete rollback/i);
     const recovery = /Recovery files retained in (.+)\.$/.exec(result.error)![1];
-    expect(path.dirname(recovery)).toBe(fs.realpathSync(store));
+    expect(fs.realpathSync(path.dirname(recovery))).toBe(fs.realpathSync(store));
     if (overwrite) {
       const backup = path.join(recovery, "previous", "FINDINGS.md");
       expect(fs.readFileSync(backup, "utf8")).toBe("previous");
       const options = { cwd: tmp.path, timeout: 5000 };
       execFileSync("git", ["init", "-q"], options);
-      execFileSync("git", ["check-ignore", "-q", "--", path.relative(fs.realpathSync(tmp.path), backup)], options);
+      execFileSync("git", ["check-ignore", "-q", "--", path.relative(fs.realpathSync(tmp.path), fs.realpathSync(backup))], options);
     }
   });
 
