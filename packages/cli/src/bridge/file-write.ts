@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { constants, type Stats } from "node:fs";
-import { link, lstat, open, realpath, rename, rm, type FileHandle } from "node:fs/promises";
+import { copyFile, link, lstat, open, realpath, rename, rm, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileVersion, MAX_FILE_RANGE } from "./file-range.js";
 import { isGitDirName } from "./git-dir-name.js";
@@ -98,7 +98,7 @@ async function writeRepoFileNow(base: string, requested: string, content: string
     if (!existing) throw new BridgeError(409, "The file is gone. It changed since you opened it.", { code: "file-changed" });
     if (!await unchanged(existing)) throw new BridgeError(409, "The file changed since you opened it.", { code: "file-changed" });
   }
-  const temporary = path.join(directory, `.${parts[parts.length - 1]}.phren-${randomBytes(6).toString("hex")}.tmp`);
+  const temporary = path.join(directory, `.phren-${randomBytes(6).toString("hex")}.tmp`);
   const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, existing ? existing.mode & 0o777 : 0o644);
   let cleanup = true;
   try {
@@ -106,11 +106,20 @@ async function writeRepoFileNow(base: string, requested: string, content: string
     if (existing) await handle.chmod(existing.mode & 0o777); // Creation mode is filtered by the Hook's umask.
     await handle.sync();
     if (!existing) {
-      // Publish only complete bytes. A concurrent creator wins without being overwritten.
-      await link(temporary, file).catch((error: NodeJS.ErrnoException) => {
+      // Prefer atomic publication. FAT and exFAT lack links, so use an
+      // exclusive copy there. Readers may see bytes arrive during the copy.
+      const noClobber = (error: NodeJS.ErrnoException): never => {
         if (error.code === "EEXIST") throw new BridgeError(409, "A file with that name already exists.", { code: "file-exists" });
         throw error;
-      });
+      };
+      try { await link(temporary, file); }
+      catch (error) {
+        const failure = error as NodeJS.ErrnoException;
+        if (!["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EINVAL"].includes(failure.code ?? "")) noClobber(failure);
+        await copyFile(temporary, file, constants.COPYFILE_EXCL).catch(noClobber);
+        const created = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+        try { return await savedFile(created); } finally { await created.close(); }
+      }
       await rm(temporary);
       cleanup = false;
       return await savedFile(handle);

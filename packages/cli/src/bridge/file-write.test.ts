@@ -6,13 +6,17 @@ import { fileVersion } from "./file-range.js";
 import { writeRepoFile } from "./file-write.js";
 
 // Lets a test hold the final rename open, so two saves overlap at the swap.
-const slowRename = vi.hoisted(() => ({ full: false, ms: 0, foldCase: false, preserveSpelling: false, replacement: "", rewrite: "", omitDevice: false }));
+const slowRename = vi.hoisted(() => ({ noLinks: false, full: false, ms: 0, foldCase: false, preserveSpelling: false, replacement: "", rewrite: "", omitDevice: false }));
 vi.mock("node:fs/promises", async original => {
   const actual = await original<typeof import("node:fs/promises")>();
   // Emulate a case-insensitive volume when the test host has distinct paths.
   const resolve = (file: string) => slowRename.foldCase && path.basename(file) === "app.ts"
     ? path.join(path.dirname(file), "App.ts") : file;
   return {
+    link: async (from: string, to: string) => {
+      if (slowRename.noLinks) throw Object.assign(new Error("unsupported"), { code: "EPERM" });
+      return actual.link(from, to);
+    },
     ...actual,
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
@@ -49,6 +53,15 @@ const versionOf = async (file: string) => fileVersion(await lstat(path.join(root
 const code = (promise: Promise<unknown>) => promise.then(() => "ok", error => `${error.status}:${error.details?.code ?? ""}`);
 
 describe("writeRepoFile", () => {
+  it.each([["short", true], ["a".repeat(240), false]] as const)("creates %s exclusively", async (name, noLinks) => {
+    slowRename.noLinks = noLinks;
+    try {
+      const result = await writeRepoFile(root, name, "complete");
+      expect(result.version).toBe(await versionOf(name));
+      expect(await readFile(path.join(root, name), "utf8")).toBe("complete");
+    } finally { slowRename.noLinks = false; }
+  });
+
   it("leaves no partial file after a full disk and permits an identical retry", async () => {
     const create = () => writeRepoFile(root, "src/new.ts", "partial");
     slowRename.full = true;
