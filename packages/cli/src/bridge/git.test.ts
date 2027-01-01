@@ -481,6 +481,25 @@ describe("git routes", () => {
     expect((await git("diff", "--cached", "--name-only")).trim().split("\n")).toHaveLength(101);
   }, windows ? 120_000 : 30_000);
 
+  it("lists files in Git's order and stops at the answer's size, also between files read together", async () => {
+    const { root, git } = await repository();
+    const names = Array.from({ length: 14 }, (_, i) => `large-${String(i).padStart(2, "0")}.txt`);
+    for (const name of names) await writeFile(path.join(root, name), "old\n");
+    await git("add", "."); await git("commit", "-qm", "large files");
+    for (const name of names) await writeFile(path.join(root, name), `${name} ${"x".repeat(150_000)}\n`);
+    const diff = await repositoryDiff(root) as { truncated: boolean; files: Array<{ path: string; sections: Array<{ id: string; patch: string; truncated: boolean }> }> };
+    expect(diff.files.map(file => file.path)).toEqual(names);
+    for (const file of diff.files) {
+      expect(file.sections.map(section => section.id)).toEqual([`unstaged:${file.path}`]);
+      if (file.sections[0].patch) expect(file.sections[0].patch).toContain(file.path);
+    }
+    const sizes = diff.files.map(file => file.sections[0].patch.length);
+    expect(sizes.reduce((total, size) => total + size, 0)).toBe(1_000_000);
+    expect(sizes.slice(7)).toEqual(Array(7).fill(0));
+    expect(diff.files.slice(6).every(file => file.sections[0].truncated)).toBe(true);
+    expect(diff.truncated).toBe(true);
+  }, windows ? 60_000 : 15_000);
+
   it("reports large-file uncertainty, patch truncation, index locks and corrupt indexes explicitly", async () => {
     const { root, git } = await repository();
     await writeFile(path.join(root, "large.txt"), "x".repeat(5_000_001));

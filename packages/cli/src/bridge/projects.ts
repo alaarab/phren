@@ -97,6 +97,18 @@ export async function withReviewIndex<T>(root: string, read: () => Promise<T>): 
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
+/** Git calls of one answer that run at the same time. */
+const SIDE_BY_SIDE = 6;
+/** `read` for every item, a few at a time, the answers in the order of the items. */
+export async function readEach<T, R>(items: readonly T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const answers = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(SIDE_BY_SIDE, items.length) }, async () => {
+    while (next < items.length) { const at = next++; answers[at] = await read(items[at]); }
+  }));
+  return answers;
+}
+
 export async function git(cwd: string, ...args: string[]): Promise<string> {
   const budget = gitReadBudget.getStore();
   const timeout = budget ? remainingGitTime(budget) : 10_000;
@@ -171,32 +183,42 @@ export async function fingerprint(root: string, file: string): Promise<string> {
  * unstaged section where each has a patch. Limited to `pathspecs` when given. */
 async function statusFiles(root: string, pathspecs: string[] = []): Promise<{ files: Json[]; totalFiles: number; truncated: boolean }> {
   const status = (await git(root, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--", ...pathspecs.map(spec => `:(literal)${spec}`))).split("\0");
-  const files: Json[] = [];
-  let totalFiles = 0, truncated = false, remaining = 1_000_000;
+  const records: Array<{ code: string; file: string; original?: string }> = [];
   for (let index = 0; index < status.length; index++) {
     const record = status[index]; if (!record) continue;
-    const code = record.slice(0, 2), file = record.slice(3);
-    const original = /[RC]/.test(code) ? status[++index] : undefined;
-    totalFiles++;
-    if (files.length >= 500) { truncated = true; continue; }
-    // Capture before Git reads the patch so a later save cannot authorize discarding it.
-    const stamp = code[1] !== " " && !file.endsWith("/") ? await fingerprint(root, file) : undefined;
-    const sections: Json[] = [];
-    for (const [kind, staged, column] of [["staged", true, 0], ["unstaged", false, 1]] as const) {
-      if (code === "??" || code[column] === " ") continue;
-      if (remaining <= 0) {
-        sections.push({ id: `${kind}:${file}`, kind, loadState: "loaded", patch: "", truncated: true });
-        truncated = true; continue;
+    const code = record.slice(0, 2);
+    records.push({ code, file: record.slice(3), original: /[RC]/.test(code) ? status[++index] : undefined });
+  }
+  const files: Json[] = [], totalFiles = records.length, listed = records.slice(0, 500);
+  let truncated = totalFiles > listed.length, remaining = 1_000_000;
+  // A few files at a time: what is left of the answer's size is known before the next ones are read.
+  for (let from = 0; from < listed.length; from += SIDE_BY_SIDE) {
+    const full = remaining <= 0;
+    const read = await readEach(listed.slice(from, from + SIDE_BY_SIDE), async ({ code, file, original }) => {
+      // Capture before Git reads the patch so a later save cannot authorize discarding it.
+      const stamp = code[1] !== " " && !file.endsWith("/") ? await fingerprint(root, file) : undefined;
+      const patches: Array<{ kind: string; patch: string }> = [];
+      for (const [kind, staged, column] of [["staged", true, 0], ["unstaged", false, 1]] as const) {
+        if (code === "??" || code[column] === " ") continue;
+        patches.push({ kind, patch: full ? "" : await git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", ...(staged ? ["--cached"] : []), "--",
+          ...[file, ...(original ? [original] : [])].map(name => `:(literal)${name}`)) });
       }
-      const patch = await git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", ...(staged ? ["--cached"] : []), "--",
-        ...[file, ...(original ? [original] : [])].map(name => `:(literal)${name}`));
-      if (patch) {
-        const limit = Math.min(200_000, remaining), clipped = patch.length > limit;
-        sections.push({ id: `${kind}:${file}`, kind, binary: /^(?:Binary files |GIT binary patch)/m.test(patch), loadState: "loaded", patch: patch.slice(0, limit), truncated: clipped });
-        remaining -= Math.min(patch.length, limit); truncated ||= clipped;
+      return { code, file, stamp, patches };
+    });
+    for (const { code, file, stamp, patches } of read) {
+      const sections: Json[] = [];
+      for (const { kind, patch } of patches) {
+        if (remaining <= 0) {
+          sections.push({ id: `${kind}:${file}`, kind, loadState: "loaded", patch: "", truncated: true });
+          truncated = true;
+        } else if (patch) {
+          const limit = Math.min(200_000, remaining), clipped = patch.length > limit;
+          sections.push({ id: `${kind}:${file}`, kind, binary: /^(?:Binary files |GIT binary patch)/m.test(patch), loadState: "loaded", patch: patch.slice(0, limit), truncated: clipped });
+          remaining -= Math.min(patch.length, limit); truncated ||= clipped;
+        }
       }
+      files.push({ path: file, status: code, ...(stamp ? { fingerprint: stamp } : {}), ...(file.endsWith("/") ? { directory: true, countsComplete: false } : {}), sections });
     }
-    files.push({ path: file, status: code, ...(stamp ? { fingerprint: stamp } : {}), ...(file.endsWith("/") ? { directory: true, countsComplete: false } : {}), sections });
   }
   return { files, totalFiles, truncated };
 }

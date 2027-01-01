@@ -5,6 +5,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Hook:** the changes and the history of a repository with many changed files are read faster: Git is asked about several files at once, and the history no longer runs a whole status for its first line.
+
 ## [0.4.21] - 2027-01-01
 
 ### Added
