@@ -1,0 +1,125 @@
+import { expect, test, type Page } from "@playwright/test";
+import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { createFakeGit } from "../src/testing/fake-git.js";
+import type { FakeHookHandler } from "../src/testing/fake-hook.js";
+
+let h: Harness | undefined;
+let unlink: () => void;
+test.beforeAll(() => { unlink = linkUi(); });
+test.afterAll(() => unlink());
+test.afterEach(async ({ page }) => { await page.close(); await h?.close(); h = undefined; });
+
+const shot = async (page: Page, name: string) => {
+  if (process.env.HOST_SHOTS) await page.screenshot({ path: process.env.HOST_SHOTS + "/" + name + ".png" });
+};
+const domains = { github: "github.com", gitlab: "gitlab.com", gitboy: "gitboy.test" };
+type Kind = keyof typeof domains;
+async function start(page: Page, kinds: Kind[], mode = "") {
+  const names = ["tide-notes", "drift-log", "boy-guide"].slice(0, kinds.length);
+  const at = new Date().toISOString();
+  const repos = names.map(name => ({ name, project: name, directory: "/Users/you/" + name, registered: true, lastSeen: at }));
+  const frame = overviewFrame(repos.map(({ name, directory }, i) => chatRow(name, ["Keep offline notes", "Restore saved routes", "Fix joystick tools"][i], "idle", { label: name, project: name, cwd: directory, lastChangedAt: at }))) as { phren: { capabilities: object } };
+  if (mode !== "old") Object.assign(frame.phren.capabilities, { gitAccounts: 1, issues: 1 });
+  const accounts = [...kinds, kinds[0]].map((kind, i) => ({ kind, domain: domains[kind], address: domains[kind], id: "a" + i, user: ["sam", "lee", "river", "north"][i], state: i === kinds.length ? "sign-in-again" : "connected", source: "saved" }));
+  const writes: unknown[] = [];
+  let unknown = mode === "unknown", connected = !unknown && mode !== "device", active = 0;
+  const routes: Record<string, FakeHookHandler> = {
+    ...createFakeGit({ host: "github" }).routes,
+    "GET /v1/projects/repos": () => ({ json: { repos } }),
+    "GET /v1/issues": () => ({ json: { issues: [] } }),
+    "POST /v1/git/accounts/list": () => ({ json: { accounts, gitlabDevice: mode === "device" } }),
+    "POST /v1/git/accounts/host": (_, body) => { writes.push(body); unknown = false; return { json: { ok: true } }; },
+    "POST /v1/git/accounts/add": (_, body) => { writes.push(body); connected = true; return { json: { account: accounts[0] } }; },
+    "POST /v1/git/accounts/device": () => ({ json: { url: "https://gitlab.com/oauth/device", id: "flow", userCode: "ABC123", expires: Date.now() + 60000, interval: 1 } }),
+    "POST /v1/git/accounts/poll": () => { connected = true; return { json: { state: "connected", account: accounts[0] } }; },
+    "POST /v1/git/pr/merge": (_, body) => { writes.push(body); active = 1; return { status: 409, json: { code: "git-account-changed" } }; },
+  };
+  for (const [i, kind] of kinds.entries()) {
+    const domain = mode === "unknown" ? "gitlab.example" : domains[kind];
+    const webUrl = "https://" + domain + "/team/" + names[i];
+    const host = { kind, domain, name: { github: "GitHub", gitlab: "GitLab", gitboy: "gitboy" }[kind], webUrl };
+    const pulls = ["Keep offline notes", "Show tide heights", "Group runs by date", "Add a wind direction key", "Restore stored routes"].slice(0, kinds.length > 1 ? 1 : 5).map((title, j) => ({
+      number: 74 - j, title: i ? ["", "Restore saved routes", "Keep offline notes"][i] : title, head: ["fix/sync", "tide-chart", "group-days", "wind-key", "saved-routes"][j], author: "river", state: "OPEN", base: "main", headSha: "a".repeat(40), draft: j === 4, checks: j < 2 ? "passing" : "pending", updated: at, url: webUrl + (kind === "gitlab" ? "/-/merge_requests/" : "/pull/") + (74 - j),
+    }));
+    const read = () => ({ json: { ...repos[i], branch: "fix/sync", repository: "/Users/you/phren", host: unknown ? { domain, kind: null } : host, available: connected, reason: unknown ? "unknown-host" : connected ? undefined : "auth", ask: unknown, pulls: connected ? pulls : [], current: connected ? pulls[0] : null, account: connected ? accounts[i || active] : undefined } });
+    routes["GET /v1/projects/" + names[i] + "/git"] = read;
+    if (!i) routes["POST /v1/git/pulls"] = read;
+  }
+  h = await startHarness("git-hosts", { overviewFrames: [frame], routes });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  return writes;
+}
+async function project(page: Page) {
+  await page.locator('.section-pill[data-section="projects"]').click();
+  await page.locator('.pj-card[data-project="tide-notes"]').click();
+  await page.locator('.segment[data-tab="pulls"]').click();
+}
+for (const kind of ["github", "gitlab"] as const) test(kind + " alone", async ({ page }) => {
+  await start(page, [kind]);
+  await expect(page.locator(".home-pull")).toHaveCount(5);
+  await expect(page.locator(".home-pull .chg-mark, .host-filter")).toHaveCount(0);
+  await project(page);
+  await expect(page.locator(".trains-pr-number").first()).toHaveText(kind === "github" ? "#74" : "!74");
+  await expect(page.locator('.segment[data-tab="pulls"]')).toContainText(kind === "github" ? "Pull requests" : "Merge requests");
+  await expect(page.locator(".pj-header .chg-mark")).toHaveCount(0);
+  await shot(page, kind);
+});
+test("one filter and one accounts list", async ({ page }) => {
+  await start(page, ["github", "gitlab", "gitboy"]);
+  await expect(page.locator(".home-pull .chg-mark")).toHaveCount(3);
+  await shot(page, "all-dark");
+  await page.evaluate(async () => (await import("/shell/theme.js" as string)).applyTheme("daylight"));
+  await shot(page, "all-light");
+  await page.locator(".host-filter summary").click();
+  await page.locator(".host-filter button", { hasText: "GitLab" }).click();
+  await expect(page.locator(".home-pull")).toHaveCount(1);
+  await expect(page.locator(".home-pull")).toContainText("!74");
+  await page.locator('.section-pill[data-section="settings"]').click();
+  await page.locator('.settings-tab[data-page="accounts"]').click();
+  await expect(page.locator(".account-row")).toHaveCount(4);
+  await shot(page, "accounts");
+  await page.getByRole("button", { name: "Add account" }).click();
+  await page.getByRole("button", { name: "Self-hosted" }).click();
+  await expect(page.getByPlaceholder("Server address")).toBeVisible();
+  await shot(page, "self-hosted");
+});
+test("unknown server then inline token sign-in resumes", async ({ page }) => {
+  const writes = await start(page, ["gitlab"], "unknown");
+  await project(page);
+  const card = page.locator(".git-signin:visible");
+  await expect(card).toContainText("gitlab.example");
+  await shot(page, "unknown");
+  await card.getByRole("button", { name: "GitLab" }).click();
+  await expect(card.locator("a")).toHaveAttribute("href", /^https:\/\/gitlab.example\/-\/user_settings/);
+  await shot(page, "sign-in");
+  await card.locator("input").fill("test-value");
+  await card.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.locator(".trains-pr-number").first()).toHaveText("!74");
+  expect(writes).toEqual([{ domain: "gitlab.example", kind: "gitlab" }, { domain: "gitlab.example", kind: "gitlab", token: "test-value" }]);
+});
+test("device sign-in returns to the request list", async ({ page }) => {
+  await page.route("https://gitlab.com/**", route => route.abort());
+  await start(page, ["gitlab"], "device");
+  await project(page);
+  await page.getByRole("button", { name: /Continue with GitLab/ }).click();
+  await expect(page.locator(".git-signin:visible")).toContainText("ABC123");
+  await expect(page.locator(".trains-pr-number").first()).toHaveText("!74");
+});
+test("two accounts, merge pins the reviewed one and a conflict needs a new decision", async ({ page }) => {
+  const writes = await start(page, ["github"]);
+  await page.locator(".home-pull").first().click();
+  await page.locator(".chg-merge .merge").click();
+  await expect(page.locator(".chg-merge-ask")).toContainText("@sam");
+  await page.getByRole("button", { name: "Confirm merge" }).click();
+  await expect(page.locator(".chg-notice")).toContainText(/account changed.*@lee/i);
+  await expect(page.getByRole("button", { name: "Confirm merge" })).toHaveCount(0);
+  expect(writes).toMatchObject([{ expectedAccount: "a0" }]);
+});
+test("older computer keeps the original settings", async ({ page }) => {
+  await start(page, ["github"], "old");
+  await expect(page.locator(".home-pull").first()).toBeVisible();
+  await page.locator('.section-pill[data-section="settings"]').click();
+  await expect(page.locator('.settings-tab[data-page="appearance"]')).toBeVisible();
+  await expect(page.locator('.settings-tab[data-page="accounts"]')).toHaveCount(0);
+  expect(h?.hook.calls.some(c => c.path.includes("/git/accounts/"))).toBe(false);
+});
