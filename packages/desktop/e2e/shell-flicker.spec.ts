@@ -52,6 +52,17 @@ test("a frame that says nothing new leaves Home and the list untouched", async (
   expect(await page.evaluate(() => [...document.querySelectorAll('[data-block="working"] .home-row')].map((row) => (row as unknown as { mine?: boolean }).mine === true))).toEqual([false, true]);
 });
 
+test("on Computers a load reading shows, and redraws nothing outside that page", async ({ page }) => {
+  await holdOverview(page);
+  await page.goto(`${h.url}#/computers`, { waitUntil: "load" });
+  await push(page, frame());
+  await expect(page.locator(".home-computer")).toHaveCount(1);
+  const load = await changes(page, frame({}, 4), "#list, .home");
+  expect(load.length).toBeGreaterThan(0);
+  expect(load.filter((line) => !line.startsWith("computers:"))).toEqual([]);
+  await expect(page.locator(".home-load-text")).toHaveText("load 4.0 / 8 cores");
+});
+
 test("ages keep moving on rows nothing else has changed on", async ({ page }) => {
   await page.clock.install({ time: new Date(at(0)) });
   await openAt(page, "home");

@@ -14,6 +14,11 @@ test("rows, header, composer and files stand close together, and no text is cut 
     routes: { "POST /v1/git/tree": () => ({ json: { entries: [{ name: "jumpy.ts", path: "jumpy.ts", kind: "file" }] } }) },
   });
   await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto(harness.url, { waitUntil: "domcontentloaded" });
+  // By project a row is one line; by status it has two.
+  expect((await page.locator(".sb-row").first().boundingBox())!.height).toBeLessThanOrEqual(24);
+  await page.evaluate(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
+  await page.reload({ waitUntil: "domcontentloaded" });
   await openChat(page, harness.url, "Fix the jumpy login page", "Start here");
   await page.locator(".segment", { hasText: "Files" }).click();
   await expect(page.locator(".ed-node")).toBeVisible();

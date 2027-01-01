@@ -49,7 +49,7 @@ test("an unsent draft marks its sidebar row once you leave the chat, and sending
   // The 64 px icon strip has no room for the chip.
   await fire("typed again");
   await expect(row(page, "Fix login").locator(".sb-draft")).toBeVisible();
-  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.setViewportSize({ width: 860, height: 800 });
   await page.evaluate(() => window.dispatchEvent(new Event("resize")));
   await expect(page.locator(".sidebar.compact")).toBeVisible();
   await expect(page.locator(".sidebar.compact .sb-draft")).toBeHidden();
