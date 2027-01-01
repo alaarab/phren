@@ -41,7 +41,7 @@ export async function projectGit(base: string, rawProject: string, activity: Jso
 
 /** No pull-list read here: resolve locally before passing a token to the host. */
 export async function projectHostToken(base: string, rawProject: string, activity: Json[], data: unknown): Promise<Json> {
-  const request = z.object({ token: z.string().max(4096), expectedHost: z.string().trim().min(1).max(253), expectedRepository: z.string() }).parse(data);
+  const request = z.object({ expectedAccount: z.string().optional(), token: z.string().max(4096), expectedHost: z.string().trim().min(1).max(253), expectedRepository: z.string() }).parse(data);
   const checkout = await projectCheckout(base, rawProject, activity);
   return gitHostToken(requireGitCheckout(checkout.directory, request.expectedRepository), request);
 }

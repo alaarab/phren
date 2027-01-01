@@ -59,6 +59,7 @@ describe("GET /v1/projects/:project/git", () => {
     register("forge-api", repo);
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(work, "global.gitconfig"));
     execFileSync("git", ["-C", repo, "remote", "set-url", "origin", "https://gitlab.example.com/me/forge.git"]);
+    execFileSync("git", ["-C", repo, "config", "remote.origin.phrenHost", "gitlab"]);
     execFileSync("git", ["-C", repo, "config", "--global", "phren.gitlab.example.com.api", "https://api-user:api-secret@other.example:8443/api/v4"]);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("[]")));
     const response = await hookGet("/v1/projects/forge-api/git");
@@ -95,6 +96,7 @@ describe("POST /v1/projects/:project/git/host-token", () => {
     const repo = checkout("forge-connect");
     register("forge-connect", "/nowhere/forge-connect");
     execFileSync("git", ["-C", repo, "remote", "set-url", "origin", "https://gitlab.example.com/me/forge.git"]);
+    execFileSync("git", ["-C", repo, "config", "remote.origin.phrenHost", "gitlab"]);
     vi.stubEnv("PHREN_BRIDGE_HOME", path.join(work, "bridge"));
     const token = "private-test-token";
     const logs = ["log", "warn", "error", "info", "debug"].map(method => vi.spyOn(console, method as "log").mockImplementation(() => {}));
@@ -127,5 +129,24 @@ describe("POST /v1/projects/:project/git/host-token", () => {
     const echoed = await hookGet(route, { activity, data });
     expect(echoed).toMatchObject({ status: 200, body: { ok: true, user: "[redacted]" } });
     expect(JSON.stringify([peer, moved, mismatch, missingHost, success, refused, echoed, ...logs.map(log => log.mock.calls)])).not.toContain(token);
+  });
+});
+
+describe("owner git accounts", () => {
+  it("keeps peers and agents out, honors disabled Git and never logs or echoes credentials", async () => {
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(work, "bridge"));
+    const route = "/v1/git/accounts/add";
+    const data = { domain: "gitlab.example", kind: "gitlab", token: "private-test-token" };
+    const logs = ["log", "warn", "error", "info", "debug"].map(method => vi.spyOn(console, method as "log").mockImplementation(() => {}));
+    const request = vi.fn().mockResolvedValue(Response.json({ message: data.token }, { status: 500 }));
+    vi.stubGlobal("fetch", request);
+    for (const origin of ["peer", "agent"]) {
+      expect((await hookGet(route, { data, headers: { "x-phren-origin": origin } })).status).toBe(403);
+    }
+    expect((await hookGet(route, { data, git: false })).status).toBe(404);
+    expect(request).not.toHaveBeenCalled();
+    const refused = await hookGet(route, { data });
+    expect(refused.status).toBe(502);
+    expect(JSON.stringify([refused, logs.map(log => log.mock.calls)])).not.toContain(data.token);
   });
 });
