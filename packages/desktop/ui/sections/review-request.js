@@ -20,9 +20,12 @@ export function sendWords(draft, look, host) {
   const waiting = draft.notes.filter((note) => !note.sent).length, partly = draft.notes.some((note) => note.sent) || !!draft.sending;
   const title = `Review · ${waiting ? countOf(waiting, "comment") : "no comments"}`;
   const asksWords = draft.verdict === "changes" && look.changesNeedWords && !draft.body.trim() && !draft.notes.some((note) => note.line === null && !note.sent);
+  const several = draft.notes.some((note) => note.maybe && !note.sent);
   const empty = !waiting && !draft.body.trim() && draft.verdict === "comment" && !partly;
-  return { title, ask: draft.verdict === "changes" && look.changesNeedWords ? "What should change?" : "A word about it, if you like", button: partly ? "Send the rest" : draft.verdict === "approve" && !waiting && !draft.body.trim() ? "Approve" : "Send review", disabled: empty || asksWords,
-    why: look.own ? `This ${words(host).request.long} is yours, so somebody else has to approve it. Your comments go out as one review.`
+  return { title, ask: draft.verdict === "changes" && look.changesNeedWords ? "What should change?" : "A word about it, if you like", button: partly ? "Send the rest" : draft.verdict === "approve" && !waiting && !draft.body.trim() ? "Approve" : "Send review", disabled: empty || asksWords || several || look.phone === false,
+    why: look.phone === false ? "Your phone says yes to every review, and no phone is paired with this computer. Pair one in the Phren app. What you write is kept here."
+      : several ? "Pick the line for each comment that fits more than one."
+      : look.own ? `This ${words(host).request.long} is yours, so somebody else has to approve it. Your comments go out as one review.`
       : asksWords ? `${words(host).name} wants a sentence here when you ask for changes.`
       : draft.verdict === "approve" ? "Approving does not merge it." : "" };
 }
@@ -77,6 +80,7 @@ const CSS = `${CHANGES_CSS}
 .rv-choices{display:flex;flex-wrap:wrap;gap:18px;margin:0 0 10px;padding:0;border:0;font-size:13px}.rv-choices label{display:flex;align-items:center;gap:7px;cursor:pointer}.rv-choices input{accent-color:var(--accent-solid);margin:0}
 .rv-go{display:block;width:100%;margin-top:12px;border:0;border-radius:9px;padding:9px;background:var(--accent-solid);color:var(--on-accent);font:600 13px system-ui,sans-serif;cursor:pointer}.rv-go:disabled{opacity:.5;cursor:default}
 .rv-card{border:1px solid var(--border);border-radius:10px;background:var(--card);padding:14px 16px;margin:0 0 14px;font-size:13px}.rv-card h3{margin:0 0 8px;font-size:13px}.rv-card.warn h3{color:var(--waiting)}.rv-card p{margin:0 0 8px;overflow-wrap:anywhere}.rv-card code{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace}
+.rv-ask{margin-top:12px;border:1px solid color-mix(in srgb,var(--accent) 45%,var(--border));border-radius:10px;background:var(--card);padding:14px 16px;font-size:13px}.rv-ask p{margin:6px 0;overflow-wrap:anywhere}.rv-ask .trains-btn{margin-top:6px}
 .rv-as{margin-top:8px;color:var(--muted);font-size:12.5px;text-align:center}
 .rv-drop{display:flex;gap:12px;align-items:center;margin-top:10px;font-size:12.5px;color:var(--muted)}.rv-drop button{border:0;background:none;padding:0;color:var(--muted);font:inherit;cursor:pointer;text-decoration:underline}
 @container (max-width:760px){.rv{grid-template-columns:minmax(0,1fr)}.rv-side{position:static}}
@@ -98,7 +102,7 @@ export function openReview(container, place, { onClose, onCount }) {
   const seenKey = (sha) => `phren.review.seen.${place.remote}.${place.number}.${sha}`;
   const empty = () => ({ rev: 0, verdict: "comment", body: "", notes: [], headSha: state.look.headSha, account: state.look.account });
   // `saved` is the draft as the Hook last gave it, `draft` the one on screen.
-  const state = { look: null, draft: null, saved: null, error: "", busy: "", edit: null, open: null, seen: new Set(), partly: "", beside: false, sent: null, dropping: false, stale: false };
+  const state = { look: null, draft: null, saved: null, error: "", busy: "", edit: null, open: null, seen: new Set(), partly: "", beside: false, sent: null, dropping: false, stale: false, asking: null };
   /** The commit it was written on, when the branch is at another; the account, when another is signed in. */
   const moved = () => state.draft.headSha !== state.look.headSha ? state.draft.headSha : "";
   const other = () => state.draft.account !== state.look.account;
@@ -141,6 +145,8 @@ export function openReview(container, place, { onClose, onCount }) {
     try { const answer = await hookGet(computer, route, { number: String(place.number), expectedRemote: place.remote }); if (gone) return; take(answer); state.error = ""; state.stale = false; }
     catch (error) { if (gone) return; state.error = say(error); }
     state.busy = during; draw();
+    // Left while the phone was asked: this page takes the waiting up again.
+    if (!during && state.look?.confirm && state.draft?.rev) { state.asking = state.look.confirm; void send(true); }
   }
 
   /** What is on screen, kept by the Hook. One write after another; each carries the draft it was made on.
@@ -152,7 +158,7 @@ export function openReview(container, place, { onClose, onCount }) {
       const base = structuredClone(state.draft), { verdict, body: text, notes, rev, headSha, account } = base;
       try {
         const answer = await hookPost(computer, route, { number: place.number, expectedRemote: place.remote, action: "save",
-          draft: { headSha, account, ...step, verdict, body: text, rev, notes: notes.map(({ id, path, side, body: words, text: line, from }) => ({ id, path, side, body: words, text: line, from })) } });
+          draft: { headSha, account, ...step, verdict, body: text, rev, notes: notes.map(({ id, path, side, body: words, text: line, from, at }) => ({ id, path, side, body: words, text: line, from, ...(at === undefined ? {} : { at }) })) } });
         if (answer.ok === false) {
           // It had arrived already: what was changed here since stays, as further words.
           if (answer.reason === "sent") { put(answer.draft); state.beside = false; state.partly = answer.message; count(); void save(); }
@@ -174,28 +180,54 @@ export function openReview(container, place, { onClose, onCount }) {
     if (old) old.body = text; else state.draft.notes.push({ id: crypto.randomUUID(), path, side, line, body: text, text: read, from });
     state.edit = null; draw(); void save();
   }
+  /** The person's pick, of the lines the comment could stand on. */
+  const settleAt = (note, at) => { note.at = at; void save(); };
   const remove = (note) => { state.draft.notes = state.draft.notes.filter((item) => item.id !== note.id); draw(); void save(); };
 
-  async function send() {
+  /** The card comes off the phone; the waiting Send says so itself. A yes that came first counts. */
+  async function cancel() {
+    try { await hookPost(computer, route, { number: place.number, expectedRemote: place.remote, action: "cancel" }); } catch { /* the phone's two minutes end it */ }
+  }
+  async function send(resumed = false) {
     if (state.busy) return;
-    state.busy = "send"; state.error = ""; draw();
+    let asked = false; // the phone is asked although the answer to the press got lost
+    state.busy = "send"; state.error = ""; state.unsent = false; draw();
     try {
-      if (!await save() || !state.draft.rev) return;
-      const answer = await hookPost(computer, route, { number: place.number, expectedRemote: place.remote, action: "send", rev: state.draft.rev, headSha: state.draft.headSha }, { signal: AbortSignal.timeout(180_000) });
+      if (!resumed && (!await save() || !state.draft.rev)) return;
+      // One press, asked about again until the phone has answered: the Hook keeps it, so nothing is asked or sent twice.
+      const ask = { number: place.number, expectedRemote: place.remote, action: "send", rev: state.draft.rev, headSha: state.draft.headSha, press: crypto.randomUUID(), ...(resumed ? { resume: true } : {}) };
+      let answer, lost = 0, begun = resumed;
+      do {
+        try { answer = await hookPost(computer, route, ask, { signal: AbortSignal.timeout(180_000) }); lost = 0; }
+        catch (error) { if (!begun || error?.status || ++lost > 3) throw error; await new Promise((resolve) => setTimeout(resolve, 1000)); continue; }
+        if (gone) return;
+        begun = true;
+        if (answer.reason !== "confirm" && answer.reason !== "working") break;
+        // Drawn once per step, so that Cancel stays under the pointer.
+        const asking = answer.reason === "confirm" ? answer.confirm : null;
+        if (asking?.title !== state.asking?.title) { state.asking = asking; drawSend(); }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      } while (!gone);
+      if (gone) return;
       if (answer.draft) put(answer.draft);
       if (answer.ok) { const { sent, ...rest } = answer; state.draft = null; take(rest); state.beside = false; state.sent = sent; state.partly = ""; root.scrollIntoView?.({ block: "start" }); }
       else if (answer.reason === "moved" || answer.reason === "account") await load();
       else if (answer.reason === "lines") { await load(); state.error = answer.message; }
+      else if (answer.reason === "over") await load();
+      else if (answer.reason === "cancelled") state.error = "";
       else if (answer.reason === "partly" || answer.reason === "unknown") { state.partly = answer.message; count(); }
-      else state.error = answer.message;
+      else { state.error = answer.message.replace(/ Nothing was done\./, " Your review is kept here."); state.unsent = true; }
     } catch (error) {
       // Whether it went out is the Hook's to say: a draft that is gone was sent, one that stands was not, or not all of it.
       const before = state.draft, author = state.look.author;
       await load();
-      if (state.error || state.draft.rev) state.error ||= say(error);
+      asked = !state.error && !!state.look.confirm;
+      if (asked) { /* go on waiting */ }
+      else if (state.error || state.draft.rev) state.error ||= say(error);
       else state.sent = { ...before, author };
     }
-    finally { state.busy = ""; if (!gone) draw(); }
+    finally { state.busy = ""; state.asking = null; if (!gone) draw(); }
+    if (asked && !gone) { state.asking = state.look.confirm; void send(true); }
   }
 
   async function drop() {
@@ -216,7 +248,12 @@ export function openReview(container, place, { onClose, onCount }) {
       top.append(el("span", "", "Draft"), ...(other() ? [] : [edit, del]));
     }
     card.append(top, state.edit?.id === note.id ? editor() : el("div", "rv-note-text", note.body));
-    if (loose && !note.sent) card.append(el("div", "rv-why", "This line is gone, or can no longer be told from others like it. The comment is sent in the review’s own text, with the file’s name."));
+    if (loose && !note.sent && note.maybe) {
+      const row = el("div", "rv-edit-row");
+      row.append(...note.maybe.map((line) => press(`Line ${line}`, "trains-btn", () => settleAt(note, line))), press("No line", "trains-btn ghost", () => settleAt(note, null)));
+      for (const button of row.children) button.disabled = !!state.busy;
+      card.append(el("div", "rv-why", `This line stands in ${note.maybe.length} places now. Which one do you mean? Without a line the comment goes into the review’s own text, with the file’s name.`), row);
+    } else if (loose && !note.sent) card.append(el("div", "rv-why", "This comment has no line any more. It is sent in the review’s own text, with the file’s name."));
     return card;
   }
   function editor() {
@@ -276,6 +313,13 @@ export function openReview(container, place, { onClose, onCount }) {
     else { const link = press("Delete this draft", "", () => { state.dropping = true; draw(); }); link.disabled = state.busy === "send"; row.append(link); }
     return row;
   }
+  /** Instead of the button while the phone is asked. */
+  function askBox() {
+    const card = el("div", "rv-ask"), stop = press("Cancel", "trains-btn", () => { stop.disabled = true; void cancel(); });
+    card.setAttribute("role", "status");
+    card.append(el("strong", "", "Confirm on your phone"), ...(state.asking.title ? [el("p", "", state.asking.title)] : []), el("p", "rv-why", "Open Phren on your phone. Nothing is sent until you say yes there."), stop);
+    return card;
+  }
   const sendBox = el("section", "rv-send");
   function drawSend() {
     const { look, draft } = state, text = sendWords(draft, look, host), busy = state.busy === "send";
@@ -293,7 +337,8 @@ export function openReview(container, place, { onClose, onCount }) {
     body.disabled = busy; body.placeholder = text.ask;
     parts.push(body);
     if (text.why) parts.push(el("div", "rv-why", text.why));
-    const go = press(busy ? "Sending…" : text.button, "rv-go", () => void send()); go.disabled = busy || text.disabled || !!state.edit; parts.push(go);
+    if (state.asking) parts.push(askBox());
+    else { const go = press(busy ? "Sending…" : text.button, "rv-go", () => void send()); go.disabled = busy || text.disabled || !!state.edit; parts.push(go); }
     if (look.account) parts.push(el("div", "rv-as", `Goes out as @${look.account}`));
     if (draft.rev) parts.push(dropRow());
     sendBox.replaceChildren(...parts);
@@ -318,7 +363,7 @@ export function openReview(container, place, { onClose, onCount }) {
     title.append(link);
     const meta = el("div", "rv-meta"); meta.append(el("span", "", look.own ? "yours" : `@${look.author}`), el("span", "", `${look.head} → ${look.base}`), el("span", "", computer), el("code", "", short(look.headSha)));
     main.append(title, meta);
-    if (state.error) main.append(box("warn", "That did not work", state.error, ...(state.stale ? [press("Load again", "trains-btn", () => void load().then(() => { if (!state.error && JSON.stringify(state.draft) !== JSON.stringify(state.saved)) void save(); }))] : [])));
+    if (state.error) main.append(box("warn", state.unsent ? "Nothing was sent" : "That did not work", state.error, ...(state.stale ? [press("Load again", "trains-btn", () => void load().then(() => { if (!state.error && JSON.stringify(state.draft) !== JSON.stringify(state.saved)) void save(); }))] : [])));
     if (state.beside) main.append(box("warn", "Two versions", "What you typed here was also changed elsewhere, or had been sent. Both are kept: delete what you do not need.", press("All right", "trains-btn", () => { state.beside = false; draw(); })));
     if (state.sent) main.append(sentBox(state.sent));
     if (look.state !== "open") main.append(box("warn", `This ${terms.long} is ${look.state}`, draft.notes.length ? "Your comments are kept here, and can no longer be sent." : "There is nothing left to review."));

@@ -53,7 +53,7 @@ export async function projectReview(base: string, rawProject: string, activity: 
   if (!write) return reviews.open(place);
   if (asked.action === "save") return reviews.save(place, asked.draft);
   if (asked.action === "discard") return reviews.discard(place);
-  if (asked.action === "send") return reviews.send(place, { rev: asked.rev, headSha: asked.headSha, ...(asked.press === undefined ? {} : { press: asked.press }) }, signed);
+  if (asked.action === "send") return reviews.send(place, { rev: asked.rev, headSha: asked.headSha, ...(asked.press === undefined ? {} : { press: asked.press }), ...(asked.resume === undefined ? {} : { resume: asked.resume }) }, signed);
   if (asked.action === "cancel") return reviews.cancel(place);
   throw new BridgeError(400, "A review is saved, discarded, sent or taken back.");
 }

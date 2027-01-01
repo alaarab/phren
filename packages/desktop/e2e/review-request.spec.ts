@@ -13,13 +13,14 @@ const shot = async (page: Page, name: string) => { if (process.env.REVIEW_SHOTS)
 const A = "8e1ad54".padEnd(40, "0"), B = "d91b3ae".padEnd(40, "0"), at = new Date(Date.now() - 86_400_000).toISOString(), remote = "github.com/sam/tide-notes";
 const patch = "@@ -16,3 +16,4 @@ export\n function keep(hour) {\n-  if (!hour) return\n+  if (hour === null) return\n+  save(hour)\n }";
 const moved = "@@ -16,3 +16,3 @@ export\n function keep(hour) {\n-  if (!hour) return\n+  if (hour === null) return\n }";
-type Note = { id: string; path: string; side: string; line: number | null; body: string; sent?: true; text: string; from: { line: number; sha: string } };
+type Note = { id: string; path: string; side: string; line: number | null; body: string; sent?: true; text: string; from: { line: number; sha: string }; maybe?: number[]; at?: number | null };
+const CARD = { title: "Comment on #96 in sam/tide-notes as @sam, 1 comment", detail: `Save the first tide\ngithub.com · ${A.slice(0, 7)}` };
 /** The Hook's side: one draft with its number, and what the test wants the next Send to answer. */
 function hook(more: Record<string, unknown> = {}) {
   const state = { look: { number: 96, title: "Save the first tide", url: `https://${remote}/pull/96`, author: "mistfern", head: "fix/hour", base: "main", state: "open", headSha: A, account: "sam", own: false, truncated: false,
     files: [{ path: "src/tides.ts", status: "M", additions: 2, deletions: 1, patch }, { path: "test/tides.ts", status: "A", additions: 1, deletions: 0, patch: "@@ -0,0 +1 @@\n+test(\"midnight\")" }],
     remarks: [{ id: "l1", author: "reedling", own: false, at, body: "Zero is a valid hour here, good.", path: "src/tides.ts", side: "new", line: 17 }], ...more },
-    draft: null as null | { rev: number; headSha: string; account: string; verdict: string; body: string; notes: Note[]; sending?: object }, sends: [] as any[], late: undefined as undefined | ((draft: any) => object | undefined), answer: undefined as undefined | ((draft: any) => object) };
+    draft: null as null | { rev: number; headSha: string; account: string; verdict: string; body: string; notes: Note[]; sending?: object }, sends: [] as any[], phone: "" as "" | "asking" | "yes" | "denied" | "cancelled", presses: [] as any[], maybe: undefined as number[] | undefined, late: undefined as undefined | ((draft: any) => object | undefined), answer: undefined as undefined | ((draft: any) => object) };
   const repo = { name: "tide-notes", project: "tide-notes", directory: "/Users/you/tide-notes", registered: true, lastSeen: at };
   const pulls = [{ number: 96, title: "Save the first tide", head: "fix/hour", author: "mistfern", checks: "passing", updated: at, url: `https://${remote}/pull/96` },
     { number: 97, title: "Keep midnight tides", head: "fix/tides", author: "sam", checks: "passing", updated: at, url: `https://${remote}/pull/97` }];
@@ -27,16 +28,22 @@ function hook(more: Record<string, unknown> = {}) {
     "GET /v1/projects/repos": () => ({ json: { repos: [repo] } }),
     "GET /v1/projects/tide-notes/git": () => ({ json: { host: { kind: "github", name: "GitHub", domain: "github.com", webUrl: `https://${remote}` }, remote, directory: repo.directory, branch: "main", available: true, pulls, current: null,
       account: { source: "gh", user: "sam" }, reviews: state.draft ? { 96: state.draft.notes.filter((note) => !note.sent).length } : {} } }),
-    "GET /v1/projects/tide-notes/git/review": () => ({ json: { ok: true, ...state.look, draft: state.draft } }),
+    "GET /v1/projects/tide-notes/git/review": () => ({ json: { ok: true, ...state.look, draft: state.draft, ...(state.phone === "asking" ? { confirm: CARD } : {}) } }),
     "POST /v1/projects/tide-notes/git/review": (_req: unknown, body: any) => {
       if (body.action === "discard") { state.draft = null; return { json: { ok: true, draft: null } }; }
+      if (body.action === "cancel") { state.phone = "cancelled"; return { json: { ok: true, cancelled: true } }; }
       if (body.action === "save") {
         if (body.draft.rev !== (state.draft?.rev ?? 0)) return { status: 409, json: { error: "This review was changed in another window. Load it again." } };
         const late = state.late?.(body.draft);
         if (late) return { json: late };
         const line = (note: Note) => body.draft.headSha === B && note.from.line === 18 ? null : note.from.line;
-        state.draft = { ...body.draft, ...(state.draft?.sending ? { sending: state.draft.sending } : {}), rev: body.draft.rev + 1, notes: body.draft.notes.map((note: Note) => ({ ...note, line: line(note), ...(state.draft?.notes.find((old) => old.id === note.id)?.sent ? { sent: true as const } : {}) })) };
+        state.draft = { ...body.draft, ...(state.draft?.sending ? { sending: state.draft.sending } : {}), rev: body.draft.rev + 1, notes: body.draft.notes.map(({ at: picked, ...note }: Note) => ({ ...note, line: picked ?? line(note), ...(picked === undefined && state.maybe && body.draft.headSha === B ? { line: null, maybe: state.maybe } : {}), ...(state.draft?.notes.find((old) => old.id === note.id)?.sent ? { sent: true as const } : {}) })) };
         return { json: { ok: true, draft: state.draft, headSha: state.look.headSha, account: state.look.account } };
+      }
+      if (state.phone) {
+        state.presses.push(body);
+        if (state.phone === "asking") return { json: { ok: false, reason: "confirm", confirm: CARD } };
+        if (state.phone !== "yes") return { json: { ok: false, reason: state.phone, message: state.phone === "denied" ? "You said no on your phone. Nothing was done." : "Cancelled. Nothing was done." } };
       }
       state.sends.push(structuredClone({ ...body, draft: state.draft }));
       const answer = state.answer?.(state.draft);
@@ -280,4 +287,92 @@ test("a comment changed after it had arrived is not sent instead: the new words 
   await expect(page.locator(".rv-card.warn", { hasText: "had arrived already" })).toBeVisible();
   await expect.poll(() => state.draft?.notes.map((note) => [note.body, note.sent ?? false])).toEqual([["Can we also handle a missing hour?", true], ["And a negative one?", false]]);
   expect(state.sends).toHaveLength(1);
+});
+
+test("Send waits for a yes on the phone, a page opened again goes on waiting, and a no or Cancel sends nothing", async ({ page }) => {
+  const made = hook(), { state } = made;
+  await open(page, made);
+  await row(page, 96).getByRole("button", { name: "Review" }).click();
+  await comment(page, 17, "Can we also handle a missing hour?");
+  await expect.poll(() => state.draft?.notes.length).toBe(1);
+  state.phone = "asking";
+  await page.locator(".rv-go").click();
+  await expect(page.locator(".rv-ask")).toContainText("Confirm on your phone");
+  await expect(page.locator(".rv-ask")).toContainText("Comment on #96 in sam/tide-notes as @sam, 1 comment");
+  await expect(page.locator(".rv-go")).toHaveCount(0);
+  await expect(mine(page).getByRole("button", { name: "Edit" })).toBeDisabled();
+  await page.locator(".rv-send").scrollIntoViewIfNeeded();
+  await shot(page, "review-phone");
+  await page.locator(".rv-ask").getByRole("button", { name: "Cancel" }).click();
+  await expect(page.locator(".rv-go")).toBeEnabled();
+  await expect(page.locator(".rv-card.warn")).toHaveCount(0);
+
+  state.phone = "asking";
+  await page.locator(".rv-go").click();
+  await expect(page.locator(".rv-ask")).toBeVisible();
+  state.phone = "denied";
+  await expect(page.locator(".rv-card.warn")).toContainText("You said no on your phone. Your review is kept here.");
+  await shot(page, "review-phone-no");
+  await expect(mine(page)).toHaveCount(1);
+
+  state.phone = "asking";
+  await page.locator(".rv-go").click();
+  await expect(page.locator(".rv-ask")).toBeVisible();
+  await open(page, made);
+  state.presses = [];
+  await row(page, 96).getByRole("button", { name: "Go on" }).click();
+  await expect(page.locator(".rv-ask")).toBeVisible();
+  expect(new Set(state.presses.map((press) => `${press.press !== undefined} ${press.resume}`))).toEqual(new Set(["true true"]));
+  state.phone = "yes";
+  await expect(page.locator(".rv-card")).toContainText("Review sent to @mistfern");
+  expect(state.sends).toHaveLength(1);
+});
+
+test("when the answer to the press is lost, the page goes on waiting for the phone", async ({ page }) => {
+  const made = hook(), { state } = made;
+  await open(page, made);
+  await row(page, 96).getByRole("button", { name: "Review" }).click();
+  await comment(page, 17, "Can we also handle a missing hour?");
+  await expect.poll(() => state.draft?.notes.length).toBe(1);
+  state.phone = "asking";
+  let lose = true;
+  await page.route("**/git/review", async (route) => {
+    if (!lose || route.request().postDataJSON()?.action !== "send") return route.fallback();
+    lose = false; await route.fetch(); await route.abort();
+  });
+  await page.locator(".rv-go").click();
+  await expect(page.locator(".rv-ask")).toBeVisible();
+  await expect(page.locator(".rv-card.warn")).toHaveCount(0);
+  await expect.poll(() => state.presses.slice(1).every((press) => press.resume === true) && state.presses.length > 1).toBe(true);
+});
+
+test("without a paired phone nothing can be sent, and it says why", async ({ page }) => {
+  const made = hook({ phone: false }), { state } = made;
+  await open(page, made);
+  await row(page, 96).getByRole("button", { name: "Review" }).click();
+  await comment(page, 17, "Can we also handle a missing hour?");
+  await expect.poll(() => state.draft?.notes.length).toBe(1);
+  await expect(page.locator(".rv-go")).toBeDisabled();
+  await expect(page.locator(".rv-send")).toContainText("no phone is paired with this computer");
+  await page.locator(".rv-send").scrollIntoViewIfNeeded();
+  await shot(page, "review-no-phone");
+});
+
+test("a comment that fits several lines waits until the person picks one", async ({ page }) => {
+  const made = hook(), { state } = made;
+  await open(page, made);
+  await row(page, 96).getByRole("button", { name: "Review" }).click();
+  await comment(page, 17, "Can we also handle a missing hour?");
+  await expect.poll(() => state.draft?.notes.length).toBe(1);
+  state.look = { ...state.look, headSha: B }; state.maybe = [17, 18];
+  await open(page, made);
+  await row(page, 96).getByRole("button", { name: "Go on" }).click();
+  await page.getByRole("button", { name: "Review new changes" }).click();
+  await expect(page.locator(".rv-note.loose")).toContainText("stands in 2 places now");
+  await expect(page.locator(".rv-go")).toBeDisabled();
+  await shot(page, "review-place");
+  await page.getByRole("button", { name: "Line 18", exact: true }).click();
+  await expect(page.locator(".rv-note.loose")).toHaveCount(0);
+  await expect(page.locator(".rv-go")).toBeEnabled();
+  expect(state.draft?.notes).toMatchObject([{ line: 18 }]);
 });

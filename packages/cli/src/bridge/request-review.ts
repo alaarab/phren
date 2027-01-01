@@ -303,14 +303,18 @@ export class RequestReviews {
 
   /**
    * The person's press. `rev` and `headSha` are what stood on their screen,
-   * `press` is this one press, for asking again while the phone is asked.
+   * `press` is this one press, for asking again while the phone is asked, and
+   * `resume` joins one that is under way.
    * `signed`: the phone sent this itself, and its signature is the yes.
    */
   async send(place: ReviewPlace, data: unknown, signed = false): Promise<Json> {
-    const { press, ...asked } = z.object({ rev: z.number().int().min(1), headSha: draftSchema.shape.headSha, press: z.string().uuid().optional() }).strict().parse(data);
+    const { press, resume, ...asked } = z.object({ rev: z.number().int().min(1), headSha: draftSchema.shape.headSha, press: z.string().uuid().optional(), resume: z.literal(true).optional() }).strict().parse(data);
     if (signed) return this.alone(place, async () => { const ready = await this.prepare(place, asked); return "answer" in ready ? ready.answer : this.deliver(place, ready); });
     if (!this.press) throw new BridgeError(409, "This computer cannot ask your phone, so nothing is sent from here.");
-    return this.press.press(pressKey(place), `${asked.rev} ${asked.headSha}`, press ?? randomUUID(), "POST /v1/projects/:project/git/review", async confirm => {
+    const version = `${asked.rev} ${asked.headSha}`, id = press ?? randomUUID();
+    // A page opened again goes on waiting. It never presses for the person.
+    if (resume) return await this.press.join(pressKey(place), version, id) ?? { ok: false, reason: "over" };
+    return this.press.press(pressKey(place), version, id, "POST /v1/projects/:project/git/review", async confirm => {
       const first = await this.alone(place, () => this.prepare(place, asked));
       if ("answer" in first) return first.answer;
       await confirm(reviewCard(place, first));

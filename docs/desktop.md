@@ -215,15 +215,20 @@ On your own request you can comment, not approve. Under the button stands the
 account it goes out as. A review written with one account is not sent with
 another until you press **Go on as** that account. If the branch moved
 meanwhile, nothing is sent and you look at the new commit first; a comment whose
-line is gone, or cannot be told from others that read the same, is kept and goes
-out in the review's own text. If the host stops halfway, **Send the rest** reads
+line is gone is kept and goes out in the review's own text. One that fits several
+lines waits until you pick its line. If the host stops halfway, **Send the rest** reads
 the request again, so nothing is sent twice. What you change after it had
 arrived stays beside it as new words. It needs a Hook with this feature on that
 computer.
 
-Phren's own agent tools and other computers cannot send your review. This is not
-a lock: a program running as you on that computer can talk to the Hook as you
-do, just as it can use the `gh` you are signed in to.
+Every review needs a yes on your paired phone. **Confirm on your phone** shows
+what was asked, and **Cancel** takes it back. The phone's card says what goes out,
+where and in whose name. The yes counts for exactly that: if the review, the
+request or the account changed meanwhile, nothing is sent and the page says why.
+Without an answer in two minutes nothing is sent either, and your draft stays. On
+a computer without a paired phone you can read and write drafts, not send. This
+guards what goes out through Phren: a program running as you can still use the
+`gh` you are signed in to.
 
 The desktop also notifies you when the pull request of a working (or recently
 active) session's branch turns failing or passing. It asks each project's Hook

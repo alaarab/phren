@@ -47,7 +47,11 @@ describe("a review of a request", () => {
   });
   const note = (line: number, body: string) => ({ id: randomUUID(), path: "src/tides.ts", side: "new" as const, body, from: { line, sha: A }, text: patchLines(patch).find(row => row.side === "new" && row.line === line)?.text ?? "" });
   const write = async (on: RequestReviews, more: object = {}) => (await on.save(place, { headSha: A, account: "me", verdict: "changes", body: "", rev: 0, notes: [note(17, "A missing hour?"), note(18, "Add a test.")], ...more })).draft as Draft;
-  const send = (on: RequestReviews, draft: Draft, headSha = A) => on.send(place, { rev: draft.rev, headSha }) as Promise<Record<string, any>>;
+  /** As the page does it: one press, asked about until it is over. */
+  const send = async (on: RequestReviews, draft: Draft, headSha = A) => {
+    const press = randomUUID();
+    for (;;) { const answer = await on.send(place, { rev: draft.rev, headSha, press }) as Record<string, any>; if (answer.reason !== "confirm" && answer.reason !== "working") return answer; }
+  };
 
   beforeEach(async () => {
     folder = await mkdtemp(path.join(tmpdir(), "phren-review-")); sent = []; ids = 100; take = 99; answers = true; readable = true;
@@ -302,9 +306,12 @@ describe("a review of a request", () => {
     expect(await on.open(place)).toMatchObject({ confirm: { title: expect.stringContaining("#96") } });
     expect(broker.list()).toHaveLength(1);
     broker.answer(broker.list()[0].id, true);
-    expect(await again(first)).toMatchObject({ ok: true });
+    await expect.poll(() => again(first)).toMatchObject({ ok: true });
     expect(await again(first)).toMatchObject({ ok: true, sent: { verdict: "changes" } });
     expect(sent).toHaveLength(1);
+    // Opened again, a page only joins what is under way.
+    expect(await on.send(place, { rev: draft.rev, headSha: A, press: randomUUID(), resume: true })).toMatchObject({ ok: false, reason: "over" });
+    expect(cards).toHaveLength(1);
   });
 
   it("counts a yes only for what the card said", async () => {
@@ -313,18 +320,18 @@ describe("a review of a request", () => {
     let draft = await write(on);
     const asked = async () => { const press = randomUUID(), again = () => on.send(place, { rev: draft.rev, headSha: A, press }); expect(await again()).toMatchObject({ reason: "confirm" }); return again; };
     let again = await asked(); host.base = "release"; yes();
-    expect(await again()).toMatchObject({ ok: false, reason: "changed" });
+    await expect.poll(again).toMatchObject({ ok: false, reason: "changed" });
     again = await asked(); host.account = "other"; yes();
-    expect(await again()).toMatchObject({ ok: false, reason: "account" });
+    await expect.poll(again).toMatchObject({ ok: false, reason: "account" });
     host.account = "me"; again = await asked(); host.headSha = B; yes();
-    expect(await again()).toMatchObject({ ok: false, reason: "moved" });
+    await expect.poll(again).toMatchObject({ ok: false, reason: "moved" });
     host.headSha = A; again = await asked();
     draft = (await on.save(place, { headSha: A, account: "me", verdict: "approve", body: "", rev: draft.rev, notes: typed(draft) })).draft as Draft;
     expect(broker.list()).toEqual([]);
     await asked(); expect(on.cancel(place)).toMatchObject({ cancelled: true });
-    expect(broker.list()).toEqual([]);
+    await expect.poll(() => broker.list()).toEqual([]);
     await asked(); await on.discard(place);
-    expect(broker.list()).toEqual([]);
+    await expect.poll(() => broker.list()).toEqual([]);
     expect(sent).toEqual([]);
   });
 

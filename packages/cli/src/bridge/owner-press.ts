@@ -9,8 +9,9 @@ import type { OwnerCard } from "./owner-confirm.js";
  * it does after the yes is checked against that card by the caller.
  *
  * The press outlives the connection: the desktop's calls end after a minute
- * and the phone has two. Each call answers `{ ok: false, reason: "confirm" }`
- * while the phone is asked, and the desktop asks again with the same `press`.
+ * and the phone has two. A call answers `{ ok: false, reason: "confirm" }` once
+ * the phone is asked, `working` once it said yes, and the desktop asks again with
+ * the same `press` until there is a result.
  * A second press on the same thing joins the first and never makes a second card.
  */
 export const PRESS_WAIT_MS = 20_000;
@@ -25,7 +26,11 @@ export interface OwnerPressOptions {
   waitMs?: number; now?: () => number;
 }
 type Withdrawn = "cancelled" | "changed";
-interface Press { version: string; ids: Set<string>; card?: OwnerCard; withdraw?: (why: Withdrawn) => void; withdrawn?: true; doneAt?: number; result: Promise<Json> }
+type Stage = "reading" | "asking" | "working";
+/** `ids`: every press that joined, with the stage it was told last. */
+interface Press { version: string; ids: Map<string, Stage>; stage: Stage; turn: { done: Promise<void>; next: () => void }; card?: OwnerCard; withdraw?: (why: Withdrawn) => void; withdrawn?: true; doneAt?: number; result: Promise<Json> }
+
+function turn() { let next!: () => void; return { done: new Promise<void>(resolve => { next = resolve; }), next }; }
 
 /** Thrown inside a press to end it with an answer instead of an error. */
 class Ended extends Error { constructor(readonly answer: Json) { super("ended"); } }
@@ -64,18 +69,32 @@ export class OwnerPresses {
     if (press?.withdrawn && !press.ids.has(id)) { await press.result.catch(() => undefined); press = this.presses.get(key); }
     if (press?.doneAt === undefined && press && press.version !== version) throw new BridgeError(409, "An earlier press is still waiting for the phone. Cancel it first.", { code: "press-waiting" });
     if (!press || (press.doneAt !== undefined && !press.ids.has(id))) press = this.start(key, version, route, work);
-    press.ids.add(id);
-    const current = press;
+    return this.follow(press, id);
+  }
+
+  /** Go on waiting for a press that was made before, without ever making one. Undefined when none is under way. */
+  async join(key: string, version: string, id: string): Promise<Json | undefined> {
+    const press = this.presses.get(key);
+    return press && press.version === version && (press.doneAt === undefined || press.ids.has(id)) ? this.follow(press, id) : undefined;
+  }
+
+  private async follow(current: Press, id: string): Promise<Json> {
+    const told = current.ids.get(id) ?? "reading", until = this.now() + (this.options.waitMs ?? PRESS_WAIT_MS);
+    current.ids.set(id, told);
     let timer: NodeJS.Timeout | undefined;
-    const wait = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), this.options.waitMs ?? PRESS_WAIT_MS); });
+    const wait = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), Math.max(0, until - this.now())); });
+    // A stage it was not told yet is told at once; else the answer is worth waiting for.
+    const news = (async () => { while (current.stage === told) await current.turn.done; return undefined; })();
     try {
-      const done = await Promise.race([current.result, wait]);
-      return done ?? { ok: false, reason: "confirm", ...(current.card ? { confirm: { ...current.card } } : {}) };
+      const done = await Promise.race([current.result, wait, news]);
+      if (done) return done;
+      current.ids.set(id, current.stage);
+      return current.stage === "asking" ? { ok: false, reason: "confirm", confirm: { ...current.card } } : { ok: false, reason: "working" };
     } finally { clearTimeout(timer); }
   }
 
   private start(key: string, version: string, route: string, work: (confirm: (card: OwnerCard) => Promise<void>) => Promise<Json>): Press {
-    const press: Press = { version, ids: new Set(), result: Promise.resolve({}) };
+    const press: Press = { version, ids: new Map(), stage: "reading", turn: turn(), result: Promise.resolve({}) };
     this.presses.set(key, press);
     press.result = Promise.resolve().then(() => work(card => this.ask(press, card, route)))
       .catch(error => { if (error instanceof Ended) return error.answer; throw error; })
@@ -91,6 +110,7 @@ export class OwnerPresses {
     const closed = new Promise<void>(resolve => { close = resolve; });
     press.card = card;
     press.withdraw = reason => { why ??= reason; press.withdrawn = true; close(); };
+    this.stage(press, "asking");
     try { await this.options.hold(card, route, closed); }
     catch (error) {
       if (why === "cancelled") throw new Ended({ ok: false, reason: "cancelled", message: "Cancelled. Nothing was done." });
@@ -101,7 +121,10 @@ export class OwnerPresses {
     } finally { press.withdraw = undefined; }
     // A yes and a change in the same moment: the change wins.
     if (why) throw new Ended({ ok: false, reason: why, message: why === "cancelled" ? "Cancelled. Nothing was done." : "It was changed while your phone was asked, so nothing was done. Look again, then press once more." });
+    this.stage(press, "working");
   }
+
+  private stage(press: Press, stage: Stage): void { const { next } = press.turn; press.stage = stage; press.turn = turn(); next(); }
 }
 
 export const NO_PHONE: Json = { ok: false, reason: "no-phone", message: "Your phone has to say yes to this, and no phone is paired with this computer. Pair one in the Phren app, then press again." };
