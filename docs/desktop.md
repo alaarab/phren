@@ -124,19 +124,36 @@ Code and ⌘, Settings. ⌘[ and ⌘] go back and forward.
 
 | Section | What it holds |
 |---|---|
-| Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open pull requests, the scheduled prompts due in the next 12 hours (Next) |
+| Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open requests, checks, issues, the scheduled prompts due in the next 12 hours (Next) |
 | Agents | In the list: sessions by project, status or computer. On the page: centre tiles, the panel on the right (Result, Files, History, Memory, Preview, and Helpers when it has some), a bottom terminal |
 | Computers | A card per computer with its agents, CPU, memory, disk and graphics cards; the chosen one with its agents, health, connections, activity and files, its open pages and browsers, and recording for a bug report |
 | Finished work | Opens from a finished row on Home: reports and diffs, line comments sent back as one prompt |
 | Trains | Open pull requests per repository with checks and release authority |
 | Conductor | The running conductor, dispatches and returns, the owner inbox, and the computers it works across |
-| Projects | Every project of your stores, once each, with its agents and the computers it is checked out on; its page has an overview (today, issues, memory, skills, knobs), its pull requests with the next version, its checks and its code |
+| Projects | Every project of your stores, once each, with its agents and the computers it is checked out on; its page has an overview (today, issues, memory, skills, knobs), its pull or merge requests with the next version, its checks and its code |
 | Memory | What was saved today, findings, the review queue (approve, reject, edit), notes, truths, topics and the 3D graph, for any computer's store |
 | Code | What changed, most used and code notes from the code index |
 | Schedules | Scheduled prompts, the next runs, history, run now, edit |
 | Previews | Every computer's local web servers and simulators |
 | Studio | Phren Studio from one of your computers over Tailscale, in a view of its own |
-| Settings | One page: appearance, notifications, approvals, release rights and what the conductor may do, keys, extensions, Studio |
+| Settings | One page: appearance, accounts, notifications, approvals, release rights and what the conductor may do, keys, extensions, Studio |
+
+On Home, **All** filters requests, checks and issues together when you use several
+servers. A GitLab project shows **Merge requests** and **Pipelines**. Open a
+request to see its checks. Open an issue to read it on its server.
+
+In **Settings › Accounts**, select an account to check it or disconnect it from
+its computer. **Add account** can add another login on the same server. For your
+own server, choose **Self-hosted** and enter its address, including any port.
+You can also sign in from a project or Changes. For GitHub.com, run
+`gh auth login` on the named computer and return to Phren. For GitLab.com,
+follow the sign-in code when offered. Otherwise, use the link to make a token
+and paste it into the password field. If Phren asks which service runs on an
+unfamiliar server, **Not now** leaves local Git commands available.
+
+Check the account shown before opening or merging a request. If the account
+changes, review the new name before trying again. Older computers keep their
+existing Connect button until you update them.
 
 In **Settings › Appearance**, choose **Daylight** for a light workspace or turn on
 **Follow the computer**. Phren switches to Daylight in light mode and returns to

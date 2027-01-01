@@ -706,7 +706,17 @@ any control. Closing removes its listeners and returns focus to the invoker;
 for callers whose controls can be replaced. Home resolves its current Switch
 button by session key on close and suspends its keyboard shortcuts while any
 sheet backdrop, visible dialog role or open native dialog is present.
-### Project git host Connect
+### Git accounts
+
+When a computer advertises `gitAccounts`, `git-inventory.js` tracks host names and kinds
+for Home and the project header. Home shares a domain filter across requests, checks
+and issues. Settings lists each account by computer and ID. Project and Changes
+sign-in reuse `git-signin.js`. The [account routes](../../../docs/git-accounts.md)
+describe device expiry, account states and write guards. Changes binds the account
+to the reviewed request through confirmation or a delayed merge. An account conflict
+ends that attempt and calls for a new decision. See `e2e/git-hosts.spec.ts`.
+
+### Project git host Connect on older computers
 
 Projects' Code block lives in `sections/projects/forge.js`. When its project git
 read reports `available: false`, `reason: "auth"` for GitLab or gitboy, it shows

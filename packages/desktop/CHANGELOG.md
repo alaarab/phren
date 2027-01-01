@@ -8,6 +8,9 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
+- See requests, checks and issues together on Home. When you use more than one server, choose **All** to filter the lists. GitLab projects show merge requests and pipelines.
+- Manage accounts in **Settings › Accounts** or sign in where you work. Changes shows which account will open or merge a request and asks again if it changes.
+
 - Choose **Daylight** in **Settings › Appearance** for a light workspace. Turn on **Follow the computer** to switch to Daylight when your computer goes light and return to your last dark theme when it goes dark.
 - Theme changes carry across windows and keep your editor settings. Choose **Same as the app** in **Settings › Extensions** to have the editor follow your theme again.
 
