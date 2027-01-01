@@ -117,24 +117,26 @@ Hook and Windows does not, the "This computer" row is left out.
 ## Sections
 
 The list on the left has the pages, then your agents by project, and at the foot
-your computers, account limits and Settings. Code, CI, Trains, Previews and
-Browsers are under More. ⌘[ and ⌘] go back and forward.
+your computers, account limits and Settings. A project's code, pull requests and
+checks are tabs of its page; the same across all projects (Code, CI, Trains) and
+all computers (Previews, Browsers) opens from ⌘K. ⌘1 to ⌘8 open the pages of the list, ⌘9
+Code and ⌘, Settings. ⌘[ and ⌘] go back and forward.
 
 | Section | What it holds |
 |---|---|
 | Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open pull requests, the scheduled prompts due in the next 12 hours (Next) |
-| Agents | In the list: sessions by project, status or computer. On the page: centre tiles, the panel on the right (Result, Files, History, Memory), a bottom terminal |
-| Computers | A card per computer with its agents, CPU, memory, disk and graphics cards; the chosen one with its agents, health, connections, activity and files |
+| Agents | In the list: sessions by project, status or computer. On the page: centre tiles, the panel on the right (Result, Files, History, Memory, Preview, and Helpers when it has some), a bottom terminal |
+| Computers | A card per computer with its agents, CPU, memory, disk and graphics cards; the chosen one with its agents, health, connections, activity and files, its open pages and browsers, and recording for a bug report |
 | Finished work | Opens from a finished row on Home: reports and diffs, line comments sent back as one prompt |
 | Trains | Open pull requests per repository with checks and release authority |
-| Conductor | The running conductor, dispatches and returns, the owner inbox, standing grants, computer sets, release authority |
-| Projects | Every project of your stores, once each, with its agents and the computers it is checked out on; its page has today, code, issues, memory, skills and knobs |
+| Conductor | The running conductor, dispatches and returns, the owner inbox, and the computers it works across |
+| Projects | Every project of your stores, once each, with its agents and the computers it is checked out on; its page has an overview (today, issues, memory, skills, knobs), its pull requests with the next version, its checks and its code |
 | Memory | What was saved today, findings, the review queue (approve, reject, edit), notes, truths, topics and the 3D graph, for any computer's store |
 | Code | What changed, most used and code notes from the code index |
 | Schedules | Scheduled prompts, the next runs, history, run now, edit |
 | Previews | Every computer's local web servers and simulators |
 | Studio | Phren Studio from one of your computers over Tailscale, in a view of its own |
-| Settings | Approvals, keys, extensions, themes, notifications |
+| Settings | One page: appearance, notifications, approvals, release rights and what the conductor may do, keys, extensions, Studio |
 
 Studio shows the web page of Phren Studio running on one of your computers.
 Set its Tailscale address in Settings › Studio: only an address ending in

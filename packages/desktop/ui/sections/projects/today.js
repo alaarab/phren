@@ -13,13 +13,14 @@ export function createToday(ctx) {
   /** The project's findings for the Today block: the shared five-minute cache, so at most one memory read per page view. */
   async function loadToday() {
     const detail = state.detail;
+    const at = ctx.shown.hold(); // the page may be opened again meanwhile: the same place is still shown
     const project = ctx.copyAt(detail);
     if (!project) return;
     try {
       project.todayFindings = await loadFindings(detail.computer, project.name, { fetchStale: true, storeId: project.storeId });
       project.todayError = false;
     } catch { project.todayError = true; }
-    if (state.detail === detail) renderDetail();
+    if (at.here()) renderDetail();
   }
 
   /** Where a copy's code is on its computer: its folders, the host data's directory and any listed worktrees. */

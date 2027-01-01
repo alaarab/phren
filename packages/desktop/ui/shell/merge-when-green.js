@@ -11,6 +11,7 @@ export const MERGE_WATCH_MS = 60_000;
 const armed = new Map(); // key -> { key, computer, scope, number, method, headSha, repository, ref, title, project }
 const listeners = new Set();
 let wake = null;
+let generation = 0;
 
 const keyOf = (computer, repository, number) => `${computer}\u0000${repository || ""}\u0000${number}`;
 const changed = () => { for (const fn of listeners) fn(); };
@@ -20,7 +21,8 @@ const changed = () => { for (const fn of listeners) fn(); };
 export function mergeDecision(arm, pull) {
   if (!pull || pull.number !== arm.number) return { stop: "the branch no longer has it open" };
   if (pull.state && pull.state !== "OPEN") return { stop: pull.state === "MERGED" ? "it was merged" : "it was closed" };
-  if (arm.headSha && pull.headSha && pull.headSha !== arm.headSha) return { stop: "new commits arrived; arm it again" };
+  if (!arm.headSha || !pull.headSha) return { stop: "the head is unknown" };
+  if (pull.headSha !== arm.headSha) return { stop: "new commits arrived; arm it again" };
   if (pull.checks === "failing") return { stop: "checks failed" };
   if (pull.draft || pull.mergeState === "DRAFT") return { stop: "it is a draft" };
   if (pull.mergeState === "DIRTY") return { stop: "it has conflicts" };
@@ -36,10 +38,10 @@ export function isArmed(computer, repository, number) {
 
 /** Arm a request. `scope` is the /v1/git body that finds its branch
  *  ({ target, worktree? }); `headSha` pins the commit that may be merged. */
-export function armMerge({ computer, scope, number, method, headSha, repository, ref = "#", title = "", project = "" }) {
-  if (!repository) return;
+export function armMerge({ computer, scope, number, method, headSha, repository, remote, ref = "#", title = "", project = "" }) {
+  if (!repository || !headSha) return;
   const key = keyOf(computer, repository, number);
-  armed.set(key, { key, computer, scope, number, method, headSha, repository, ref, title, project });
+  armed.set(key, { generation: ++generation, remote, key, computer, scope, number, method, headSha, repository, ref, title, project });
   changed();
   wake?.();
 }
@@ -60,15 +62,15 @@ export function startMergeWhenGreen({ notify }) {
   const tell = (arm, what) => notify?.(`${arm.project || "Merge when green"}: ${arm.ref}${arm.number} ${what}`, arm.title);
   async function look(arm) {
     const body = await hookPost(arm.computer, "/v1/git/pulls", arm.scope).catch(() => null);
-    if (!body || !armed.has(arm.key)) return; // a failed read waits for the next look
-    const decision = body.repository === arm.repository ? mergeDecision(arm, body.current) : { stop: "the checkout changed" };
+    if (!body || armed.get(arm.key)?.generation !== arm.generation) return; // a failed read waits for the next look
+    const decision = body.repository === arm.repository && body.remote === arm.remote ? mergeDecision(arm, body.current) : { stop: "the checkout changed" };
     if (decision === "wait") return;
     armed.delete(arm.key);
     changed();
     if (decision !== "merge") { tell(arm, `not merged: ${decision.stop}`); return; }
     const res = await hookPost(arm.computer, "/v1/git/pr/merge", {
       ...arm.scope, number: arm.number, method: arm.method,
-      ...(arm.headSha ? { expectedHeadSha: arm.headSha } : {}),
+      expectedHeadSha: arm.headSha, ...(arm.remote ? { expectedRemote: arm.remote } : {}),
       expectedRepository: arm.repository,
     }).catch((e) => ({ ok: false, message: e?.message }));
     tell(arm, res && res.ok ? "merged" : `not merged: ${(res && res.message) || "the host refused it"}`);

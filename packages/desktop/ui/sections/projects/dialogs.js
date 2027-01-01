@@ -1,3 +1,4 @@
+import { folderName } from "../../shell/folders.js";
 // The Projects section's sheets: connect a git host, add a project, edit knobs.
 import { repositories } from "../../shell/resources.js";
 import { el } from "../../dom.js";
@@ -14,6 +15,7 @@ export function createDialogs(ctx) {
 
   function openHostConnect(detail, displayedHost, repository) {
     const host = { ...displayedHost };
+    const at = ctx.shown.hold();
     const { bodyEl, footer } = openSheet(`Connect ${host.name}`);
     const sheet = current();
     const previousFocus = document.activeElement;
@@ -45,11 +47,11 @@ export function createDialogs(ctx) {
       try {
         await connectProjectHost(detail.computer, detail.name, host, repository, input.value);
         if (current() === sheet) closeSheet();
-        if (state.detail === detail) await loadForge({ force: true });
+        if (at.here()) await loadForge({ force: true });
       } catch (error) {
         changed = ["host-changed", "git-checkout-changed"].includes(error?.code);
         setNotice(notice, hostTokenError(error), true);
-        if (changed && state.detail === detail) await loadForge({ force: true });
+        if (changed && at.here()) await loadForge({ force: true });
       } finally {
         input.value = ""; busy = false;
         connect.textContent = "Connect"; connect.disabled = true;
@@ -112,7 +114,7 @@ export function createDialogs(ctx) {
     const locate = footer.appendChild(el("button", "pj-btn", "Locate"));
     locate.addEventListener("click", async () => {
       const raw = pathInput.value.trim().replace(/\/+$/, "");
-      const name = raw.split(/[\\/]/).filter(Boolean).pop() ?? "";
+      const name = folderName(raw);
       if (!name) { setNotice(notice, "Enter a folder or project name to locate.", true); return; }
       locate.disabled = true;
       clear(candidates);
@@ -165,6 +167,7 @@ export function createDialogs(ctx) {
     const project = entry?.projects.get(detail.ref);
     if (!project) return;
     const { bodyEl, footer } = openSheet(`Knobs for ${detail.name}`, { width: 460 });
+    const sheet = current();
     bodyEl.append(el("div", "pj-subhead", "Per-project overrides. Inherit global removes the key."));
     const selects = new Map();
     for (const [key, def] of Object.entries(KNOBS)) {
@@ -195,7 +198,7 @@ export function createDialogs(ctx) {
         project.knobSha = result.content?.sha ?? project.knobSha;
         project.knobs = parseKnobs(yaml);
         setNotice(notice, "Saved.");
-        setTimeout(() => { closeSheet(); renderDetail(); }, 500);
+        setTimeout(() => { if (current() === sheet) closeSheet(); renderDetail(); }, 500);
       } catch (err) {
         setNotice(notice, err?.status === 409 ? "The file changed on the computer. Close and reopen knobs." : (err?.message ?? String(err)), true);
         save.disabled = false;

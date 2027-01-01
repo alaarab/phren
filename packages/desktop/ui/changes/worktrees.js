@@ -1,19 +1,18 @@
+import { folderPath, insideCheckout } from "../shell/folders.js";
 import { hookPost } from '../api.js';
 export function openWorktreeSessions(rows, sessions, computer, root) {
-  const parts = p => p?.replace(/\\/g,'/').split('/').filter(p => p && p !== '.');
-  const anchor = root?.startsWith('/') && !parts(root).includes('..') ? parts(root) : null;
+  const absolute = path => /^(?:[a-z]:)?\//.test(path);
+  const anchor = folderPath(root);
   const checkouts = rows.flatMap(w => {
-    const path = w.path?.replace(/\\/g,'/');
-    const p = parts(path);
-    if (!p?.length || path.startsWith('~') || p.includes('..') || (!path.startsWith('/') && !anchor)) return [];
-    return [{w, parts:path.startsWith('/') ? p : [...anchor,...p]}];
-  });
-  const starts = (a,b) => b.length <= a.length && b.every((p,i) => a[i] === p);
+    const path = folderPath(w.path);
+    if (!path || path.startsWith("~") || path.split("/").includes("..")) return [];
+    if (absolute(path)) return [{ w, path }];
+    return absolute(anchor) ? [{ w, path: folderPath(anchor + "/" + path) }] : [];
+  }).sort((a, b) => b.path.length - a.path.length);
   const open = new Map();
   for (const s of sessions.filter(s => s.computer === computer)) {
-    const p = parts(s.child.cwd); if (!p) continue;
-    const match = checkouts.filter(c => starts(p,c.parts)).sort((a,b) => b.parts.length-a.parts.length)[0];
-    if (!match || (anchor && anchor.length > match.parts.length && starts(p,anchor))) continue;
+    const match = checkouts.find(c => insideCheckout(s.child.cwd, c.path));
+    if (!match || (anchor.length > match.path.length && insideCheckout(s.child.cwd, anchor))) continue;
     if (!open.has(match.w.id)) open.set(match.w.id,s);
   }
   return open;

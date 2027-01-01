@@ -36,6 +36,13 @@
 .trains-sub { margin-left: auto; color: var(--muted); font-size: 11.5px; }
 .trains-repos-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
 
+/* One project's Pull requests tab: its page already names it. */
+.trains.scoped .trains-repos { display: none; }
+.trains.scoped .trains-detail { padding: 16px 20px 28px; }
+.trains.scoped .trains-head { padding: 12px 14px; border-radius: var(--radius); background: var(--surface); }
+.trains.scoped .trains-head-title { font-size: 13.5px; }
+.trains-set .count { margin-left: 8px; color: var(--muted); font-weight: 400; }
+
 .trains-group { display: flex; align-items: center; gap: 8px; padding: 12px 8px 4px; }
 .trains-group-label { color: var(--muted); font: 600 11px system-ui; letter-spacing: .08em; text-transform: uppercase; }
 .trains-group-count { padding: 0 6px; border-radius: 999px; background: var(--raised); color: var(--text-2); font-size: 10px; }

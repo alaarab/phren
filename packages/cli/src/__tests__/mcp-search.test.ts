@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir, grantAdmin, writeFile } from "../test-helpers.js";
+import { addStoreToRegistry } from "../store-registry.js";
 import { register } from "../tools/search.js";
 import { buildIndex, type SqlJsDatabase } from "../shared/index.js";
 import type { McpContext } from "../tools/types.js";
@@ -67,6 +68,35 @@ describe("mcp-search: project filter", () => {
     delete process.env.PHREN_ACTOR;
     db.close();
     tmp.cleanup();
+  });
+
+  it.each([true, false])("keeps cross-project results with an inherited pin (in project: %s)", async inProject => {
+    const team = path.join(tmp.path, ".team");
+    const checkout = path.join(tmp.path, ".checkout");
+    const other = path.join(tmp.path, ".other");
+    for (const dir of [checkout, other]) fs.mkdirSync(dir);
+    makeProject(tmp.path, "project-b", { "phren.project.yaml": JSON.stringify({ sourcePath: other }) });
+    makeProject(team, "project-a", { "phren.project.yaml": JSON.stringify({ sourcePath: checkout }), "FINDINGS.md": "# Findings\n\n- Redis caching uses a dedicated namespace for inventory.\n" });
+    addStoreToRegistry(tmp.path, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+    db.close();
+    db = await buildIndex(tmp.path);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(inProject ? checkout : other);
+    vi.stubEnv("PHREN_LAUNCH_PROJECT", "shared/project-a");
+    vi.stubEnv("PHREN_CLANKER", "off");
+    try {
+      const search = parseResult(await server.call("search_knowledge", { query: "Redis" }));
+      const files = search.data.results.map((row: { path: string }) => row.path).sort();
+      const expected = [path.join(team, "project-a", "FINDINGS.md"), path.join(tmp.path, "project-b", "FINDINGS.md")];
+      if (!inProject) expected.push(path.join(tmp.path, "project-a", "FINDINGS.md"));
+      expect(files).toEqual(expected.sort());
+      if (!inProject) return;
+      expect(search.message).toContain("dedicated namespace");
+      const id = search.data.results.find((row: { project: string }) => row.project === "shared/project-a")?.id;
+      expect(id).toBe("mem:shared/project-a/FINDINGS.md");
+      const detail = parseResult(await server.call("get_memory_detail", { id }));
+      expect(detail.message).toContain("dedicated namespace");
+      expect(detail.message).not.toContain("300 seconds");
+    } finally { cwd.mockRestore(); vi.unstubAllEnvs(); }
   });
 
   it.each([false, true])("marks changed gitboy citations in search (clanker=%s)", async clanker => {

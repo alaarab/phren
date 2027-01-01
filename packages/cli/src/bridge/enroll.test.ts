@@ -50,6 +50,22 @@ describe("bridge enroll", () => {
     expect(repos[0].lastSeen).toBe("2026-09-12T01:00:00Z");
   });
 
+  it("keeps the closest registered project for each session inside one repository", async () => {
+    const root = path.join(home, "work/repo"), shop = path.join(root, "packages/shop");
+    const cwd = path.join(shop, "src");
+    await initRepo(root);
+    await mkdir(cwd, { recursive: true });
+    for (const [name, sourcePath] of [["parent", root], ["shop", shop]]) {
+      const project = path.join(home, "store", name);
+      await mkdir(project);
+      await writeFile(path.join(project, "phren.project.yaml"), JSON.stringify({ sourcePath }));
+      await writeFile(path.join(project, "summary.md"), "# Project");
+    }
+    const repos = await candidateRepos([{ directory: root }, { directory: cwd }], env);
+    expect(repos).toHaveLength(1);
+    expect(repos[0]).toMatchObject({ project: "parent", sessionProjects: { [root]: "parent", [cwd]: "shop" } });
+  });
+
   it("names the project a folder belongs to, by its registered path before its own name, and marks a worktree", async () => {
     await initRepo(path.join(home, "work/shop-site"));
     git(path.join(home, "work/shop-site"), "worktree", "add", "-q", path.join(home, "work/shop"), "-b", "fix");
