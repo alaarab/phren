@@ -11,7 +11,7 @@ test.afterEach(async ({ page }) => { await page.close(); await h?.close(); h = u
 
 const tiles = (page: Page) => page.locator(".tiles-root .tile");
 const close = (page: Page) => page.getByRole("button", { name: "Close split" });
-const split = (page: Page) => page.locator('[data-act="split-right"]').click();
+const split = async (page: Page) => { await page.locator(".layout-more").click(); await page.locator('[data-act="split-right"]').click(); };
 
 async function openAgents(page: Page) {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
