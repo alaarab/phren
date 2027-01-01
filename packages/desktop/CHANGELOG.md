@@ -6,6 +6,10 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Added
+
+- Choose **Daylight** in **Settings › Appearance** for a light workspace. Turn on **Follow the computer** to switch to Daylight when your computer goes light and return to your last dark theme when it goes dark.
+
 ### Changed
 
 - **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
