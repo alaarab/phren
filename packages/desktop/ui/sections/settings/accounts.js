@@ -1,0 +1,119 @@
+import { accounts, control, signIn } from "../../git-signin.js";
+import { words } from "../../git-words.js";
+import { hostMark } from "../../changes/util.js";
+import { store } from "../../shell/store.js";
+import { el, heading, input } from "./ui.js";
+import { computers, rememberAccounts } from "../../git-inventory.js";
+
+const labels = { connected: "Connected", "sign-in-again": "Sign in again", unreachable: "Cannot be reached" };
+
+export function buildAccounts(page) {
+  const list = el("div", "git-options");
+  const editor = el("div", "git-options");
+  const add = control("Add account", choose);
+  add.classList.add("git-add");
+  page.append(heading("Accounts")[0], list, add, editor);
+  let version = 0;
+  let hosts = [];
+  let many = false;
+
+  async function refresh() {
+    const mine = ++version;
+    editor.replaceChildren();
+    list.replaceChildren();
+    const names = computers();
+    many = store.merged?.computers?.length > 1;
+    add.disabled = true;
+    const results = await Promise.all(names.map(async computer => {
+      try { return { computer, ...await accounts(computer, "list") }; }
+      catch { return { computer, failed: true, accounts: [] }; }
+    }));
+    if (version !== mine) return;
+    hosts = results;
+    add.disabled = !hosts.length;
+    const mixed = new Set(results.flatMap(item => item.accounts.map(row => row.address))).size > 1;
+    list.replaceChildren();
+    for (const place of results) {
+      if (!place.failed) rememberAccounts(place.computer, place);
+      if (place.failed) list.append(control(place.computer + " · Cannot be reached · Retry", refresh));
+      for (const account of place.accounts) {
+        const row = control("", () => {
+          if (hosts.includes(place) && computers().includes(place.computer)) manage(place, account);
+        });
+        row.classList.add("account-row");
+        const label = el("span");
+        label.append(el("strong", "", account.user ? "@" + account.user : words(account).name),
+          el("small", "", [account.address, many && place.computer].filter(Boolean).join(" · ")));
+        if (mixed) row.append(hostMark(account.kind));
+        row.append(label, el("span", "account-state " + account.state, labels[account.state]));
+        list.append(row);
+      }
+    }
+  }
+
+  function login(place, host) {
+    const mine = ++version;
+    const here = () => version === mine && computers().includes(place.computer);
+    editor.replaceChildren(signIn({ computer: place.computer, host, user: host.user,
+      device: place.gitlabDevice, here, done: refresh, cancel: refresh }));
+    editor.scrollIntoView({ block: "nearest" });
+  }
+
+  function manage(place, account) {
+    const mine = ++version;
+    const who = account.user ? "@" + account.user : account.address;
+    const status = el("div", "git-caption", who + " · " + account.address + " · " + place.computer);
+    async function change(action) {
+      if (version !== mine || !computers().includes(place.computer)) return;
+      editor.replaceChildren(status);
+      try {
+        await accounts(place.computer, action, { id: account.id });
+        if (mine === version) refresh();
+      } catch { status.textContent = "Couldn’t update " + who + ". Try again."; }
+    }
+    const cancel = control("Cancel", refresh);
+    editor.replaceChildren(status, control("Check again", () => change("check")));
+    if (account.state === "sign-in-again") editor.append(control("Sign in again", () => login(place, account)));
+    editor.append(control("Disconnect", () => editor.replaceChildren(
+      control("Disconnect " + who + " on " + place.computer + "?", () => change("remove")), cancel)), cancel);
+  }
+
+  function choose() {
+    version++;
+    const picker = el("select");
+    picker.setAttribute("aria-label", "Computer");
+    for (const { computer } of hosts) picker.append(new Option(computer, computer));
+    const place = () => hosts.find(item => item.computer === picker.value);
+    const choices = el("div", "git-options");
+    editor.replaceChildren(...(many ? [picker] : []), choices);
+    function menu() {
+      const at = place();
+      if (!at) return;
+      choices.replaceChildren(...["github", "gitlab"].map(kind => {
+        const info = words({ kind });
+        return control(info.name, () => login(at, { kind, domain: info.publicDomain }));
+      }), control("Self-hosted", () => {
+        const address = input("Server address");
+        const type = el("select");
+        type.setAttribute("aria-label", "Server type");
+        for (const k of ["github", "gitlab", "gitboy"]) type.append(new Option(k === "github" ? "GitHub Enterprise" : words({ kind: k }).name, k));
+        const next = control("Continue", () => {
+          const domain = address.value.trim().toLowerCase().replace(/^https:\/\//, "").replace(/\/$/, "");
+          try {
+            if (/^[a-z0-9.-]+(?::[1-9]\d{0,4})?$/.test(domain) && new URL("https://" + domain).host === domain &&
+              !["github.com", "gitlab.com"].includes(domain)) return login(at, { domain, kind: type.value });
+          } catch { /* show the same hint for an invalid port */ }
+          address.setCustomValidity("Enter your server’s name and optional port.");
+          address.reportValidity();
+        });
+        address.oninput = () => address.setCustomValidity("");
+        choices.replaceChildren(el("strong", "", "Self-hosted"), type, address, next, control("Back", menu));
+        address.focus();
+      }), control("Cancel", refresh));
+    }
+    picker.onchange = menu;
+    menu();
+  }
+  refresh();
+  return Object.assign(refresh, { hide() { version++; editor.replaceChildren(); } });
+}

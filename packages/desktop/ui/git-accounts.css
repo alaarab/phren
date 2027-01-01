@@ -1,0 +1,39 @@
+/* Git accounts and the same sign-in card inside a checkout. */
+.git-options, .git-signin { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.git-signin, .settings-page-accounts .git-options { width: min(100%, 510px); }
+.git-signin {
+  margin: 40px auto auto; padding: 22px; border-radius: 12px; background: var(--surface);
+  border: 1px solid var(--border); color: var(--text); font-size: 13px; overflow-wrap: anywhere;
+}
+.git-signin h2 { margin: 0; font-size: 18px; }
+.git-signin a { color: var(--link); }
+.git-caption, .git-message, .account-row small, .account-state { color: var(--muted); font-size: 12px; }
+.git-message:empty, .git-options:empty { display: none; }
+.git-control, .git-options input, .git-options select, .git-address {
+  display: flex; gap: 9px; align-items: center; min-width: 0; width: 100%; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--sunken); color: var(--text);
+  font: inherit; text-align: left; white-space: normal; overflow-wrap: anywhere;
+}
+.git-address { color: var(--path); font-family: monospace; }
+.git-control { background: var(--surface); cursor: pointer; }
+.git-control:hover { background: var(--raised); }
+.git-signin .git-control { background: var(--raised); }
+.git-signin .git-control:hover { outline: 1px solid var(--accent); }
+.git-signin .git-options .git-control:only-of-type { background: var(--accent-solid); color: var(--on-accent); justify-content: center; border-radius: 30px; }
+.git-signin > .git-control { background: transparent; border: 0; color: var(--accent); justify-content: center; }
+.settings-page-accounts .git-signin { margin: 0; }
+.settings-page-accounts .git-options { font-size: 13px; }
+.account-row { flex-wrap: wrap; }
+.account-row small { display: block; margin-top: 3px; }
+.account-state { margin-left: auto; }
+.account-state::before { content: "●"; margin-right: 6px; color: var(--waiting); }
+.account-state.connected::before { color: var(--done); }
+.git-add { max-width: 510px; margin: 10px 0; color: var(--link); }
+.git-add::before { content: "+"; }
+.chg-mark { display: inline-flex; flex: none; color: var(--text); }
+.chg-mark.gitlab { color: var(--gitlab); }
+.chg-mark.gitboy { color: var(--accent); }
+.host-filter { position: relative; margin-left: auto; font-size: 12px; letter-spacing: normal; text-transform: none; }
+.host-filter summary { cursor: pointer; padding: 4px 12px; border-radius: 16px; background: var(--raised); color: var(--text); list-style: none; }
+.host-filter summary::after { content: " ⌄"; }
+.host-filter .git-options { position: absolute; right: 0; z-index: 5; min-width: 175px; background: var(--card); border-radius: 10px; padding: 6px; gap: 3px; }

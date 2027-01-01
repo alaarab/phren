@@ -1,0 +1,140 @@
+import { hookPost } from "./api.js";
+import { el } from "./dom.js";
+import { words } from "./git-words.js";
+import { tokenPage } from "./git-review.js";
+import { hostMark } from "./changes/util.js";
+
+export const accounts = (computer, action, body = {}) => hookPost(computer, "/v1/git/accounts/" + action, body);
+
+export function control(label, run, kind) {
+  const button = el("button", "git-control", label);
+  button.type = "button";
+  if (kind) button.prepend(hostMark(kind));
+  button.addEventListener("click", () => { if (button.isConnected) run(); });
+  return button;
+}
+
+export function needsLogin(data) {
+  return data?.available === false && data.host?.domain &&
+    (data.reason === "auth" && data.host.kind || data.reason === "unknown-host" && data.ask);
+}
+
+// Keep one form across redraws of the same checkout. A detached form may
+// finish a write but cannot advance a different page or keep polling.
+export function signIn({ computer, host, project, done, cancel, here, device, user }) {
+  const { domain, kind } = host;
+  const info = words(host);
+  const card = el("div", "git-signin");
+  const title = el("h2", "", kind ? "Sign in to " + info.name : "Is " + domain + " GitHub Enterprise, GitLab or gitboy?");
+  const body = el("div", "git-options");
+  const status = el("div", "git-message");
+  status.setAttribute("role", "status");
+  const live = () => card.isConnected && here();
+  const say = text => { status.textContent = text; };
+  const target = { domain, kind };
+  let busy = false;
+  async function submit(run) {
+    if (busy || !live()) return;
+    busy = true;
+    say("Checking…");
+    try {
+      const result = await run();
+      if (!live()) return;
+      if (result?.ok || result?.account?.state === "connected") done();
+      else say("Couldn’t sign in. Check the account and try again.");
+    } catch {
+      if (live()) say("Couldn’t sign in. Check the address and try again.");
+    } finally { busy = false; }
+  }
+  card.append(title, el("div", "git-caption", kind
+    ? [project && `See ${info.request.plural} and ${info.checks.plural} for ${project}`, computer].filter(Boolean).join(" · ")
+    : "Phren will remember your choice on " + computer + "."));
+  if (kind) card.append(el("div", "git-address", host.apiHost || domain));
+  card.append(body, status);
+  if (!kind) {
+    const choose = answer => submit(() => accounts(computer, "host", { domain, kind: answer }));
+    for (const k of ["github", "gitlab", "gitboy"]) {
+      body.append(control(k === "github" ? "GitHub Enterprise" : words({ kind: k }).name, () => choose(k), k));
+    }
+    card.append(control("Not now", () => choose("later")));
+    return card;
+  }
+
+  card.append(control("Not now", cancel));
+  if (domain === "github.com") {
+    const name = el("input");
+    name.placeholder = "GitHub username (optional)";
+    name.setAttribute("aria-label", name.placeholder);
+    name.value = user || "";
+    const login = () => {
+      const username = name.value.trim().replace(/^@/, "");
+      return accounts(computer, "add", { ...target, ...(username ? { user: username } : {}) });
+    };
+    const check = () => submit(login);
+    body.append(el("div", "", "Run gh auth login on " + computer + ". Then return here. If you have several accounts, enter your username."), name, control("Check sign-in", check));
+    // The computer may be remote. Also check automatically on return.
+    const focus = () => { if (live() && card.getClientRects().length) check(); };
+    window.addEventListener("focus", focus);
+    const watch = new MutationObserver(() => {
+      if (card.isConnected) return;
+      window.removeEventListener("focus", focus);
+      watch.disconnect();
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    return card;
+  }
+
+  function token() {
+    const href = tokenPage({ kind, domain: host.apiHost || domain });
+    if (!href) { say("Check the server address."); return; }
+    const link = el("a", "", info.token.hint + " ↗");
+    link.href = href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    const field = el("input");
+    field.type = "password";
+    field.autocomplete = "off";
+    field.placeholder = "Paste token";
+    field.setAttribute("aria-label", "Token");
+    const send = () => {
+      if (!field.value.trim()) { field.focus(); return; }
+      submit(() => {
+        const value = field.value.trim();
+        field.value = "";
+        if (host.apiHost && host.apiHost !== domain) return host.saveToken(value);
+        return accounts(computer, "add", { ...target, token: value });
+      });
+    };
+    field.addEventListener("keydown", e => { if (e.key === "Enter") send(); });
+    body.replaceChildren(link, field, control("Sign in", send));
+  }
+
+  async function begin() {
+    const flow = await accounts(computer, "device");
+    if (!live()) return;
+    const url = new URL(flow.url);
+    if (url.origin !== "https://gitlab.com") throw new Error();
+    const open = () => window.open(url.href, "_blank", "noopener,noreferrer");
+    body.replaceChildren(el("strong", "git-address", flow.userCode), control("Open GitLab ↗", open));
+    say("Enter this code on GitLab, then return here.");
+    open();
+    let interval = flow.interval;
+    for (let count = 0; count < 900 && live() && Date.now() < flow.expires; count++) {
+      await new Promise(resolve => setTimeout(resolve, Math.min(flow.expires - Date.now(), Math.max(1, interval) * 1000)));
+      if (!live() || Date.now() >= flow.expires) break;
+      const result = await accounts(computer, "poll", { id: flow.id });
+      if (result.state !== "pending") return result;
+      interval = result.interval ?? interval;
+    }
+  }
+  function offer(enabled) {
+    if (!enabled) { token(); return; }
+    body.replaceChildren(control("Continue with GitLab ↗", () => submit(async () => {
+      try { return await begin(); } finally { if (live()) offer(true); }
+    })));
+  }
+  if (kind === "gitlab" && domain === "gitlab.com" && (!host.apiHost || host.apiHost === domain) && device === undefined) {
+    accounts(computer, "list").then(result => { if (live()) offer(result.gitlabDevice); }).catch(() => { if (live()) token(); });
+  } else offer(domain === "gitlab.com" && device);
+  return card;
+}
