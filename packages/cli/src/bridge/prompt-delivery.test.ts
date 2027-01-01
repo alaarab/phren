@@ -11,6 +11,7 @@ import { HandOffQueue } from "./hand-off-queue.js";
 import { paneIdentity, snapshot, validateStartingTarget, validateTarget } from "./herdr.js";
 import { availablePaneEvidence } from "./session-evidence.js";
 import { resolveEffectiveStatus } from "./session-activity.js";
+import * as protocol from "./protocol.js";
 import { BridgeError, type Json, type Target } from "./protocol.js";
 import { PromptDeliveries } from "./prompt-deliveries.js";
 import { paneRoute, paneRouteOnce, type PaneRouteContext } from "./server-pane-routes.js";
@@ -28,7 +29,7 @@ const target: Target = { server: "default", workspace: "w1", tab: "w1:t1", pane:
 const text = "Review the parser";
 let pane: Json, restore: () => void, sequence = 0, deliveryId: string;
 const prompt = vi.fn(), sendKeys = vi.fn(), expectDelivery = vi.fn();
-const deliveries = { expect: expectDelivery, queue: vi.fn(), status: vi.fn(() => ({ state: "unknown" })), sameMessage: vi.fn(() => true),
+const deliveries = { requireReservation: vi.fn(), expect: expectDelivery, queue: vi.fn(), status: vi.fn(() => ({ state: "unknown" })), sameMessage: vi.fn(() => true),
   delivered: vi.fn(), fail: vi.fn(), pending: vi.fn(() => false), awaitLate: vi.fn(async () => "pending"), failUnlessTaken: vi.fn(async () => false) };
 const held = { approval: vi.fn(), terminalPrompt: vi.fn(), servedQuestion: vi.fn() };
 const readScreen = vi.fn(async () => "");
@@ -94,6 +95,21 @@ describe("first prompt across Hook restarts", () => {
     await expect(send(settled)).resolves.toMatchObject({ replayed: true, delivered: true });
     await expect(send(settled, target)).resolves.toMatchObject({ replayed: true, delivered: true });
     expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends once across a full disk and an established session restart", async () => {
+    const store = restart();
+    const write = vi.spyOn(protocol, "atomicInPrivateDir").mockRejectedValue(Object.assign(new Error("full"), { code: "ENOSPC" }));
+    const failure = await send(store, target).catch(error => error);
+    await store.flush();
+    write.mockRestore();
+    const retry = restart();
+    prompt.mockImplementationOnce(() => retry.submitted(target, text));
+    await send(retry, target);
+    await retry.flush();
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(failure).toMatchObject({ status: 503, details: { promptNotSent: true } });
+    expect(store.status(deliveryId, target).state).toBe("unknown");
   });
 
   it("refuses to type when the reservation cannot be saved", async () => {

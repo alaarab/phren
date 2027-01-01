@@ -373,6 +373,7 @@ export function retryAfterSubagentView(agentHooks: AgentHooks, target: Target, t
     process.stderr.write(`phren hook: retrying phone message ${id} in the conversation after leaving the subagent view\n`);
     const refused = new AbortController();
     const expected = agentHooks.deliveries.expect(target, text, 1_500, refused.signal, id, typeof terminal === "string" ? terminal : undefined);
+    await agentHooks.deliveries.requireReservation(refused);
     try { await promptPane(target, terminal, text); }
     catch (error) {
       if (error instanceof BridgeError && error.details?.promptNotSent === true) refused.abort();
@@ -603,12 +604,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     if (id) {
       void agentHooks.deliveries.expect(destination, text, 0, refused.signal, id,
         typeof pane.terminal_id === "string" ? pane.terminal_id : undefined, false, promptScope(target, text));
-      try { await agentHooks.deliveries.requireReservation(); }
-      catch (error) {
-        refused.abort();
-        await agentHooks.deliveries.flush();
-        throw error;
-      }
+      await agentHooks.deliveries.requireReservation(refused);
     }
     let writing = false;
     const begin = async () => { await typing(); writing = true; };
@@ -756,7 +752,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       async reserve() {
         if (!servedId || !text) return;
         void agentHooks.deliveries.expect(target, text, 0, notSent.signal, servedId, typeof pane.terminal_id === "string" ? pane.terminal_id : undefined, sessionTerminal !== undefined);
-        await agentHooks.deliveries.flush();
+        await agentHooks.deliveries.requireReservation(notSent);
       },
       cancel: () => notSent.abort(),
     });
@@ -807,6 +803,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       // running one takes the text only after its current step.
       const delivery = [target, text, owned.activeTurn ? 300 : 4_000, refused.signal, id, typeof pane.terminal_id === "string" ? pane.terminal_id : undefined] as const;
       const taken = sessionTerminal === undefined ? agentHooks.deliveries.expect(...delivery) : agentHooks.deliveries.expect(...delivery, true);
+      if (id) await agentHooks.deliveries.requireReservation(refused);
       try {
         const { turnId } = activeTurn ? await codexServers.steerActive(owned, target.session, activeTurn, text)
           : sessionTerminal === undefined && !handOff ? await codexServers.send(owned, text) : await codexServers.send(owned, text, target.session);
@@ -839,6 +836,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       const refused = new AbortController();
       const expected = agentHooks.deliveries.expect(target, text, busy && target.source !== "claude" ? 300 : 1_500, refused.signal, deliveryId,
         typeof pane.terminal_id === "string" ? pane.terminal_id : undefined);
+      if (deliveryId) await agentHooks.deliveries.requireReservation(refused);
       let typed = false;
       try {
         await typing();

@@ -292,7 +292,6 @@ export class PromptDeliveries {
       await atomicInPrivateDir(queueBindingsFile(file), queue);
       this.unsaved = false;
     }).catch(error => {
-      // A full disk must not stop the owner from writing to an agent, so the message still goes; say it once.
       if (!this.unsaved) logger.warn("deliveries", `Message states could not be saved; a retry after a Hook restart may send one twice: ${error instanceof Error ? error.message : String(error)}`);
       this.unsaved = true;
     });
@@ -301,10 +300,13 @@ export class PromptDeliveries {
   /** Settled writes, for tests and an orderly shutdown. */
   flush(): Promise<void> { return this.writing; }
 
-  /** A starting pane has no transcript to reconcile a lost reservation against. */
-  async requireReservation(): Promise<void> {
+  /** An ID must survive a restart before any transport accepts the prompt. */
+  async requireReservation(refused: AbortController): Promise<void> {
     await this.flush();
-    if (this.unsaved) throw new BridgeError(503, "Could not save the first message's delivery ID. Nothing was sent.", { promptNotSent: true });
+    if (!this.unsaved) return;
+    refused.abort();
+    await this.flush();
+    throw new BridgeError(503, "Could not save the message's delivery ID. Nothing was sent.", { promptNotSent: true });
   }
 
   /** Register a message about to be typed into `target`'s pane. Settles
