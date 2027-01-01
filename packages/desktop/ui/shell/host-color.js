@@ -3,7 +3,8 @@ import { store } from "./store.js";
 
 // Six Phren-palette hues. Not the accent purple (projects) or the status colours;
 // by link order, so the first few computers never share a colour.
-const HOST_HUES = ["#7FB6F0", "#F0A06E", "#6FD0D8", "#E79BD0", "#C8C27A", "#A5B4FC"];
+// theme.css has them, darker on a light page.
+const HOST_HUES = [1, 2, 3, 4, 5, 6].map((n) => `var(--host-${n})`);
 
 export function hostColor(name) {
   const index = (store.merged?.computers ?? []).findIndex((c) => c.computer === name);

@@ -1,4 +1,5 @@
-// Phren desktop themes: the phone's five token sets (tokens.json) mapped onto
+// Phren desktop themes: the phone's five token sets and Daylight, the light one
+// (tokens.json), mapped onto
 // the CSS variables theme.css declares. app.js calls initTheme() at startup;
 // Settings lists themes() and switches with applyTheme(id). The ids are the
 // phone's own appearance raw values, so a saved choice reads the same on both.
@@ -9,6 +10,9 @@
 const STORAGE_KEY = "phren.desktop.theme";
 const BOOT_KEY = "phren.desktop.theme.boot"; // the applied colours, for theme-boot.js
 const DEFAULT_THEME = "midnight"; // Charcoal
+const LIGHT_THEME = "daylight";
+const FOLLOW_KEY = "phren.desktop.theme.follow"; // Daylight while the computer is light
+const DARK_KEY = "phren.desktop.theme.dark"; // the dark theme to come back to
 
 // Order and display names, stable before tokens.json has loaded (the picker and
 // currentTheme() must answer synchronously).
@@ -18,6 +22,7 @@ const BUILT_IN = [
   { id: "graphite", name: "Graphite" },
   { id: "slate", name: "Slate" },
   { id: "devs-choice", name: "Dev's Choice" },
+  { id: LIGHT_THEME, name: "Daylight" },
 ];
 
 // tokens.json palette field -> the CSS variable theme.css uses.
@@ -64,9 +69,8 @@ function isLight(hex) {
   return value > 0.55;
 }
 
-function readSaved() {
-  try { return localStorage.getItem(STORAGE_KEY); } catch { return null; }
-}
+function read(key) { try { return localStorage.getItem(key); } catch { return null; } }
+function write(key, value) { try { localStorage.setItem(key, value); } catch { /* storage unavailable */ } }
 
 function save(id, vars, scheme) {
   try {
@@ -102,15 +106,37 @@ export async function applyTheme(id) {
   }
   const scheme = light ? "light" : "dark";
   root.style.colorScheme = scheme;
+  root.dataset.scheme = scheme;
   current = id;
   save(id, vars, scheme);
+  if (!light) write(DARK_KEY, id);
+  // The code editor has colours of its own (editor.js).
+  document.dispatchEvent(new CustomEvent("phren:theme", { detail: { id, scheme } }));
   return current;
 }
 
-/** Apply the saved theme (else Charcoal) at startup. Never throws. */
+const systemLight = () => globalThis.matchMedia?.("(prefers-color-scheme: light)");
+
+/** Whether the theme follows the computer: Daylight while it is light, the dark theme used last while it is dark. */
+export function followsSystem() { return read(FOLLOW_KEY) === "on"; }
+
+/** Switch following on (applied at once) or off (the theme on screen stays). */
+export async function followSystem(on) {
+  write(FOLLOW_KEY, on ? "on" : "off");
+  return on ? applyTheme(systemTheme()) : current;
+}
+
+function systemTheme() {
+  if (systemLight()?.matches) return LIGHT_THEME;
+  const dark = read(DARK_KEY);
+  return BUILT_IN.some((t) => t.id === dark && t.id !== LIGHT_THEME) ? dark : DEFAULT_THEME;
+}
+
+/** Apply the saved theme (else Charcoal) at startup, and follow the computer from then on when asked to. Never throws. */
 export async function initTheme() {
-  const saved = readSaved();
-  const id = BUILT_IN.some((t) => t.id === saved) ? saved : DEFAULT_THEME;
+  systemLight()?.addEventListener?.("change", () => { if (followsSystem()) void applyTheme(systemTheme()).catch(() => {}); });
+  const saved = read(STORAGE_KEY);
+  const id = followsSystem() ? systemTheme() : BUILT_IN.some((t) => t.id === saved) ? saved : DEFAULT_THEME;
   try {
     return await applyTheme(id);
   } catch {

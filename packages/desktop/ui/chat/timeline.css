@@ -103,7 +103,7 @@
 .ct-md-link { color: var(--link); text-decoration: none; }
 .ct-md-link:hover { text-decoration: underline; }
 .ct-md-pre { margin: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--sunken); }
-.ct-md-pre-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: rgba(255, 255, 255, .03); border-bottom: 1px solid var(--border); }
+.ct-md-pre-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: color-mix(in srgb, var(--text) 3%, transparent); border-bottom: 1px solid var(--border); }
 .ct-md-lang { color: var(--dim); font: 500 10.5px var(--mono); text-transform: uppercase; letter-spacing: .06em; }
 .ct-md-copy { margin-left: auto; padding: 2px 8px; border: none; border-radius: 6px; background: transparent; color: var(--muted); font: 500 11px system-ui; cursor: pointer; }
 .ct-md-copy:hover { color: var(--accent); background: var(--raised); }
@@ -114,7 +114,7 @@
 /* Cells wrap once a table would outgrow the column; headings keep to one line. */
 .ct-md-table th, .ct-md-table td { padding: 5px 10px; border: 1px solid var(--border); text-align: left; vertical-align: top; line-height: 1.5; max-width: 420px; overflow-wrap: anywhere; }
 .ct-md-table th { white-space: nowrap; }
-.ct-md-table th { background: rgba(255, 255, 255, .03); color: var(--text); font-weight: 600; }
+.ct-md-table th { background: color-mix(in srgb, var(--text) 3%, transparent); color: var(--text); font-weight: 600; }
 .ct-md-table td { color: var(--text-2); }
 .ct-more { margin-top: 6px; padding: 2px 0; border: none; background: transparent; color: var(--accent); font: 500 12px system-ui; cursor: pointer; }
 
@@ -141,7 +141,7 @@
   color: var(--text-2); font: 12px var(--mono); cursor: pointer; text-align: left;
 }
 .ct-card-head { min-height: 34px; padding: 6px 10px; }
-.ct-toolrow:hover, .ct-changes-row:hover, .ct-card-toggle:hover { background: rgba(255, 255, 255, .03); }
+.ct-toolrow:hover, .ct-changes-row:hover, .ct-card-toggle:hover { background: color-mix(in srgb, var(--text) 3%, transparent); }
 .ct-icon { flex: none; width: 16px; color: var(--dim); text-align: center; }
 .ct-toolrow-title, .ct-changes-title, .ct-card-title { flex: none; color: var(--text); font-weight: 600; white-space: nowrap; }
 .ct-toolrow-count { color: var(--dim); }
@@ -179,10 +179,10 @@
 .ct-diff-num { flex: none; width: 38px; padding: 0 6px; text-align: right; color: var(--dim); user-select: none; }
 .ct-diff-text { flex: 1; min-width: 0; padding-right: 8px; overflow-x: auto; color: var(--text-2); }
 .ct-diff-sign { display: inline-block; width: 12px; color: var(--dim); }
-.ct-diff-add { background: rgba(138, 200, 172, .14); }
-.ct-diff-del { background: rgba(239, 152, 152, .14); }
-.ct-diff-add .ct-diff-changed { background: rgba(138, 200, 172, .32); }
-.ct-diff-del .ct-diff-changed { background: rgba(239, 152, 152, .32); }
+.ct-diff-add { background: color-mix(in srgb, var(--done) 14%, transparent); }
+.ct-diff-del { background: color-mix(in srgb, var(--danger) 14%, transparent); }
+.ct-diff-add .ct-diff-changed { background: color-mix(in srgb, var(--done) 32%, transparent); }
+.ct-diff-del .ct-diff-changed { background: color-mix(in srgb, var(--danger) 32%, transparent); }
 .ct-diff-cut { padding: 4px 10px; color: var(--dim); font-size: 11px; }
 .ct-diff-file { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px; }
 .ct-diff-file .ct-counts { margin-left: auto; }
@@ -206,7 +206,7 @@
 .ct-card-url { color: var(--muted); font: 11.5px var(--mono); overflow-wrap: anywhere; }
 .ct-card-note { color: var(--muted); font: 12px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ct-mascot { flex: none; color: var(--accent); }
-.ct-chip { flex: none; padding: 1px 7px; border-radius: 999px; background: rgba(185, 148, 244, .12); color: var(--accent); font: 500 10.5px var(--mono); }
+.ct-chip { flex: none; padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent); font: 500 10.5px var(--mono); }
 .ct-field { display: flex; gap: 8px; font: 11.5px var(--mono); }
 .ct-field-name { flex: none; color: var(--muted); }
 .ct-field-value { color: var(--text-2); overflow-wrap: anywhere; }
@@ -219,7 +219,7 @@
 
 /* Todos and plan ------------------------------------------------------------ */
 .ct-todo-item { display: flex; align-items: baseline; gap: 8px; padding: 3px 6px; border-radius: 6px; font: 12.5px var(--mono); }
-.ct-todo-item.is-active { background: rgba(185, 148, 244, .12); }
+.ct-todo-item.is-active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .ct-todo-glyph { flex: none; width: 16px; color: var(--dim); }
 .ct-todo-item.is-active .ct-todo-glyph { color: var(--accent); }
 .ct-todo-item.is-done .ct-todo-glyph { color: var(--done); }

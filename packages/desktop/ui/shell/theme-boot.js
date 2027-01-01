@@ -5,8 +5,8 @@
   try {
     const { id, vars, scheme } = JSON.parse(localStorage.getItem("phren.desktop.theme.boot"));
     if (id !== localStorage.getItem("phren.desktop.theme")) return;
-    const { style } = document.documentElement;
+    const { style, dataset } = document.documentElement;
     for (const [name, value] of Object.entries(vars)) if (name.startsWith("--")) style.setProperty(name, value);
-    style.colorScheme = scheme === "light" ? "light" : "dark";
+    style.colorScheme = dataset.scheme = scheme === "light" ? "light" : "dark";
   } catch { /* nothing saved, or storage unavailable: theme.css's Charcoal stands */ }
 })();

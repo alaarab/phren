@@ -15,7 +15,8 @@ import { keyText } from "./shell/key-text.js";
 
 const MONO = '"JetBrains Mono", ui-monospace, Menlo, monospace';
 const LINE_HEIGHT = 19;
-const THEME = "phren";
+const THEMES = { dark: "phren", light: "phren-daylight" };
+const themeNow = () => THEMES[document.documentElement.dataset.scheme] ?? THEMES.dark;
 
 let monacoPromise = null;
 
@@ -61,9 +62,9 @@ function injectStyle() {
 .ed-crumbs .sep{color:var(--dim);}
 .ed-crumb-note{margin-left:auto;color:var(--dim);}
 .ed-banner{flex:none;display:none;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;font-size:12.5px;}
-.ed-banner.waiting{background:rgba(224,188,127,.14);color:var(--waiting);}
+.ed-banner.waiting{background:color-mix(in srgb, var(--waiting) 14%, transparent);color:var(--waiting);}
 .ed-banner.muted{background:var(--sunken);color:var(--muted);}
-.ed-banner.danger{background:rgba(239,152,152,.14);color:var(--danger);}
+.ed-banner.danger{background:color-mix(in srgb, var(--danger) 14%, transparent);color:var(--danger);}
 .ed-btn{border:1px solid var(--border-strong);background:var(--raised);color:var(--text-2);border-radius:999px;font-size:11px;padding:2px 9px;cursor:pointer;}
 .ed-btn:hover{color:var(--text);border-color:var(--accent);}
 .ed-editors{position:relative;flex:1;min-height:0;}
@@ -77,7 +78,7 @@ dialog.ed-close-ask::backdrop{background:transparent;}
 .ed-close-card{background:var(--raised);border:1px solid var(--border-strong);border-radius:12px;padding:16px 18px;min-width:280px;max-width:380px;box-shadow:0 16px 40px rgba(0,0,0,.5);}
 .ed-close-msg{color:var(--text);font-size:13px;margin-bottom:14px;}
 .ed-close-actions{display:flex;gap:8px;justify-content:flex-end;}
-.ed-close-actions .ed-save{border-color:var(--accent-solid);background:var(--accent-solid);color:var(--text);}
+.ed-close-actions .ed-save{border-color:var(--accent-solid);background:var(--accent-solid);color: #fff;}
 `;
   document.head.appendChild(style);
 }
@@ -131,7 +132,7 @@ function loadStandaloneMonaco() {
         codeActions: false, inlayHints: false,
       });
     }
-    monaco.editor.defineTheme(THEME, {
+    monaco.editor.defineTheme(THEMES.dark, {
       base: "vs-dark",
       inherit: true,
       rules: [
@@ -156,6 +157,32 @@ function loadStandaloneMonaco() {
         "diffEditor.removedLineBackground": "#EF98981F",
       },
     });
+    monaco.editor.defineTheme(THEMES.light, {
+      base: "vs",
+      inherit: true,
+      rules: [
+        { token: "keyword", foreground: "B03434" },
+        { token: "string", foreground: "1C62A8" },
+        { token: "number", foreground: "1C62A8" },
+        { token: "comment", foreground: "69637A", fontStyle: "italic" },
+        { token: "type", foreground: "A4501C" },
+        { token: "function", foreground: "6B43AE" },
+      ],
+      colors: {
+        "editor.background": "#F7F5FA",
+        "editor.foreground": "#34303D",
+        "editorLineNumber.foreground": "#8B8597",
+        "editorLineNumber.activeForeground": "#6B43AE",
+        "editor.selectionBackground": "#6B43AE33",
+        "editor.lineHighlightBackground": "#EFECF4",
+        "editorCursor.foreground": "#6B43AE",
+        "diffEditor.insertedTextBackground": "#1E7A5533",
+        "diffEditor.removedTextBackground": "#B63A3A2E",
+        "diffEditor.insertedLineBackground": "#1E7A551C",
+        "diffEditor.removedLineBackground": "#B63A3A1A",
+      },
+    });
+    document.addEventListener("phren:theme", () => monaco.editor.setTheme(themeNow()));
     return monaco;
   });
 }
@@ -770,7 +797,7 @@ function diffEnv(opts) {
     loadMonaco: () => loadMonaco().then((m) => { monaco = m; return m; }),
     languageFor,
     options: () => ({
-      ...(usingHost ? {} : { theme: THEME }),
+      ...(usingHost ? {} : { theme: themeNow() }),
       fontFamily: MONO, fontSize: 13, minimap: { enabled: false }, automaticLayout: true,
       scrollBeyondLastLine: false, renderLineHighlight: "line", padding: { top: 8 },
     }),
@@ -940,7 +967,7 @@ export function openEditorDoc(el, opts) {
 
   // ------------------------------------------------------------- helpers
   const options = () => ({
-    ...(usingHost ? {} : { theme: THEME }),
+    ...(usingHost ? {} : { theme: themeNow() }),
     fontFamily: MONO,
     fontSize: 13,
     lineHeight: LINE_HEIGHT,

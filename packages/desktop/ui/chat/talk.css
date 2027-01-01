@@ -22,7 +22,7 @@
   border-radius: 999px; background: var(--raised); color: var(--text); font: 500 12.5px system-ui;
   cursor: pointer; transition: background .18s ease, color .18s ease;
 }
-.pt-stop:hover { background: var(--danger); color: #1E1E1E; border-color: transparent; }
+.pt-stop:hover { background: var(--danger); color: var(--on-accent); border-color: transparent; }
 
 .pt-body { display: flex; flex-direction: column; gap: 8px; max-height: 40vh; overflow-y: auto; }
 .pt-line { display: flex; flex-direction: column; gap: 2px; }

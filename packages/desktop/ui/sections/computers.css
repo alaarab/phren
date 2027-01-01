@@ -6,7 +6,7 @@
 .cm-count, .cm-age { white-space: nowrap; }
 .cm-btn { flex: none; height: 26px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--raised); color: var(--text); font: 500 12px var(--prose); cursor: pointer; }
 .cm-btn:hover { background: var(--card); }
-.cm-btn.accent { background: var(--accent-solid); }
+.cm-btn.accent { background: var(--accent-solid); color: #fff; }
 .cm-btn:disabled { opacity: .5; cursor: default; }
 .cm-form { flex: none; padding: 12px 14px; border-top: 0; border-bottom: 1px solid var(--border); }
 .cm-columns { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); }
@@ -50,7 +50,7 @@
 .cm-agent.idle .cm-agent-title { color: var(--text-2); }
 .cm-agent-title { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-agent-says { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.cm-agent-project { color: #C2AAFF; white-space: nowrap; }
+.cm-agent-project { color: var(--link); white-space: nowrap; }
 .cm-agent .cm-age { text-align: right; }
 .cm-empty { padding: 6px 4px; color: var(--muted); font-size: 12.5px; }
 .cm-most .home-jobs { display: grid; gap: 0; padding: 0; }

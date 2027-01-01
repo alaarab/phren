@@ -279,3 +279,28 @@ test("a sidebar rename cannot follow a replacement conversation", async ({ page 
   await input.press("Enter");
   await expect(page.getByText("That session has changed. Rename cancelled.")).toBeVisible();
 });
+
+test("Daylight is light from the first paint, and following the computer changes the theme with it", async ({ page }) => {
+  const look = () => page.evaluate(() => [localStorage.getItem("phren.desktop.theme"), document.documentElement.dataset.scheme, getComputedStyle(document.body).backgroundColor]);
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto(h.url, { waitUntil: "load" });
+  await page.locator('.section-pill[data-section="settings"]').click();
+  await page.locator(".settings-theme", { hasText: "Slate" }).click();
+  const slate = await expect.poll(async () => (await look())[0]).toBe("slate").then(look);
+  // The switch itself is invisible over its track: press it as a person does, by its label.
+  const follow = page.getByRole("checkbox", { name: /Follow the computer/ });
+  await follow.check({ force: true });
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect.poll(look).toEqual(["daylight", "light", "rgb(251, 250, 253)"]);
+  await expect(page.locator(".settings-theme.selected")).toHaveText("Daylight");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(look).toEqual(slate); // back to the dark theme used last, not to Charcoal
+  // A theme picked by hand stays, whatever the computer does.
+  await page.locator(".settings-theme", { hasText: "Daylight" }).click();
+  await expect(follow).not.toBeChecked();
+  await expect.poll(async () => (await look())[0]).toBe("daylight");
+  await page.route("**/app.js", () => {}); // the modules never arrive
+  await page.goto(`${h.url}?again`, { waitUntil: "commit" });
+  await expect(page.locator(".wordmark")).toBeVisible();
+  expect(await look()).toEqual(["daylight", "light", "rgb(251, 250, 253)"]);
+});

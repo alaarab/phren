@@ -383,7 +383,7 @@
 .chat-find-hint { font-size: 11px; color: var(--dim); padding: 0 2px; }
 .chat-find-hint[hidden] { display: none; }
 .chat-pane mark.ct-find-hit { background: color-mix(in srgb, var(--accent) 28%, transparent); color: inherit; border-radius: 2px; }
-.chat-pane mark.ct-find-hit.ct-find-current { background: var(--accent); color: #1b1b1d; outline: 2px solid var(--accent); }
+.chat-pane mark.ct-find-hit.ct-find-current { background: var(--accent); color: var(--on-accent); outline: 2px solid var(--accent); }
 
 /* Reconnecting strip ---------------------------------------------------------- */
 

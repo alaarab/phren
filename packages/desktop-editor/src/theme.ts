@@ -1,8 +1,8 @@
-// Phren Charcoal as a real VS Code colour theme, contributed by a built-in
+// Phren Charcoal and Phren Daylight as real VS Code colour themes, contributed by a built-in
 // extension, so extensions' own themes sit beside it in the same picker.
 import { registerExtension, ExtensionHostKind } from "@codingame/monaco-vscode-api/extensions";
 
-const theme = {
+const charcoal = {
   name: "Phren Charcoal", type: "dark",
   colors: {
     "editor.background": "#141618", "editor.foreground": "#ECEDEE",
@@ -41,11 +41,24 @@ const theme = {
   ],
 };
 
+// Daylight is Charcoal with each colour exchanged for its light-page one.
+const LIGHT: Record<string, string> = {
+  "#141618": "#F7F5FA", "#1E1E1E": "#EFECF4", "#282A2C": "#F4F2F8", "#323437": "#EAE6F1", "#3C3F42": "#E3DEEC",
+  "#ECEDEE": "#34303D", "#5C6168": "#8B8597", "#8B9098": "#69637A", "#B994F4": "#6B43AE", "#C2AAFF": "#6B43AE",
+  "#F28B82": "#B03434", "#EF9898": "#B63A3A", "#7FB6F0": "#1C62A8", "#F0A06E": "#A4501C", "#E8C07A": "#8A5600", "#8AC8AC": "#1A6E4C",
+};
+const daylight = {
+  ...JSON.parse(JSON.stringify(charcoal).replace(/#[0-9A-F]{6}/g, (colour) => LIGHT[colour] ?? colour)),
+  name: "Phren Daylight", type: "light",
+};
+
 export async function phrenThemeExtension(): Promise<void> {
   const { registerFileUrl, whenReady } = registerExtension({
     name: "phren-theme", publisher: "phren", version: "1.0.0", engines: { vscode: "*" },
-    contributes: { themes: [{ id: "Phren Charcoal", label: "Phren Charcoal", uiTheme: "vs-dark", path: "./phren-charcoal.json" }] },
+    contributes: { themes: [{ id: "Phren Charcoal", label: "Phren Charcoal", uiTheme: "vs-dark", path: "./phren-charcoal.json" },
+      { id: "Phren Daylight", label: "Phren Daylight", uiTheme: "vs", path: "./phren-daylight.json" }] },
   }, ExtensionHostKind.LocalProcess);
-  registerFileUrl("./phren-charcoal.json", `data:application/json;base64,${btoa(JSON.stringify(theme))}`);
+  registerFileUrl("./phren-charcoal.json", `data:application/json;base64,${btoa(JSON.stringify(charcoal))}`);
+  registerFileUrl("./phren-daylight.json", `data:application/json;base64,${btoa(JSON.stringify(daylight))}`);
   await whenReady();
 }

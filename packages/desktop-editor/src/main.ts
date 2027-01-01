@@ -65,7 +65,7 @@ function remoteUri(absolutePath: string): string | null {
 }
 
 const DEFAULT_SETTINGS = {
-  "workbench.colorTheme": "Phren Charcoal",
+  "workbench.colorTheme": appTheme(),
   "editor.fontFamily": "JetBrains Mono, ui-monospace, Menlo, monospace",
   "editor.fontSize": 13,
   "editor.minimap.enabled": false,
@@ -73,6 +73,8 @@ const DEFAULT_SETTINGS = {
   "editor.renderLineHighlight": "line",
   "editor.semanticHighlighting.enabled": true,
 };
+
+function appTheme() { return document.documentElement.dataset.scheme === "light" ? "Phren Daylight" : "Phren Charcoal"; }
 
 async function boot() {
   // A theme picked earlier wins over the default (an extension theme applies once it loads).
@@ -103,6 +105,11 @@ async function boot() {
 }
 
 const ready = boot();
+
+// The editor goes with the desktop's theme until the owner picks an editor theme of their own.
+document.addEventListener("phren:theme", () => {
+  if (!savedTheme()) void ready.then(() => updateUserConfiguration(JSON.stringify({ "workbench.colorTheme": appTheme() }))).catch(() => {});
+});
 
 (window as unknown as Record<string, unknown>).PhrenEditorHost = {
   ready, monaco, vscode, registerExtension, ExtensionHostKind, registerCustomProvider, updateUserConfiguration,
