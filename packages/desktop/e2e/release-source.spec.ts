@@ -77,12 +77,25 @@ for (const slow of [true, false]) test(`no guessed repository with ${slow ? "a s
   if (slow) await expect(pane.locator(".trains-pr-number")).toHaveText(["#2", "#7"]);
 });
 
+test("a host that cannot be read says why and keeps the rows others know", async ({ page }) => {
+  h = await startHarness("source-unread", { overviewFrames: [frame()], routes: { ...base(),
+    "GET /v1/dispatch": dispatch(receipt("github.com", 7)),
+    "GET /v1/projects/shop/git": () => ({ json: git([], { available: false, reason: "auth", message: "Sign in on this computer first.", remote: "github.com/you/shop" }) }) } });
+  await openShop(page);
+  await tab(page, "Pull requests").click();
+  const pane = page.locator(".pj-pane.pulls");
+  await expect(pane).toContainText("Sign in on this computer first.");
+  await expect(pane.locator(".trains-pr-number")).toHaveText("#7");
+  await expect(pane).not.toContainText("No open pull requests");
+});
+
 test("equal repository paths on two hosts select their own requests", async ({ page }) => {
   h = await startHarness("source-hosts", { overviewFrames: [frame()], routes: { ...base(),
     "GET /v1/dispatch": dispatch(receipt("github.com", 7), receipt("gitlab.com", 8)) } });
   await page.goto(`${h.url}#/trains`);
   const rows = page.locator(".trains-row");
   await expect(rows).toHaveCount(2);
+  await expect(rows.last()).toContainText("gitlab.com");
   await rows.last().click();
   await expect(page.locator(".trains-pr-number")).toHaveText("#8");
   await page.locator(".trains-pr").getByRole("button", { name: "Merge" }).click();

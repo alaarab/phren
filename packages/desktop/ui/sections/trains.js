@@ -303,7 +303,7 @@ export function mountTrains(container, { scoped = false } = {}) {
     }
     for (const row of agentRows()) {
       const entry = state.pulls.get(pullsKey(row));
-      if (entry?.source) addPulls(ensure(entry.source, entry.source.project), entry);
+      if (entry?.available && entry.source) addPulls(ensure(entry.source, entry.source.project), entry);
     }
 
     const all = [...groups.values()];
@@ -374,7 +374,8 @@ export function mountTrains(container, { scoped = false } = {}) {
     const checks = worstChecks(group);
     if (checks) meta.append(el("span", `trains-chip ${checks}`, checks));
     meta.append(el("span", "trains-row-host", group.computer));
-    meta.append(el("span", "trains-row-host", group.repo === group.source.path ? group.source.host : `${group.source.host}/${group.source.path}`));
+    // The host is said only where the same path stands on another one too.
+    if (repos.some((other) => other.source.path === group.source.path && other.source.host !== group.source.host)) meta.append(el("span", "trains-row-host", group.source.host));
     main.append(meta);
     row.append(main, el("span", "trains-row-count", String(group.prs.size)));
     row.addEventListener("click", () => select(group.key));
@@ -447,7 +448,8 @@ export function mountTrains(container, { scoped = false } = {}) {
     if (!group) {
       const forge = state.scope?.forge;
       const missing = forge?.missing ? "No checkout of this project on this computer."
-        : forge?.loading ? "Reading the checkout…" : "The checkout’s repository is unavailable.";
+        : forge?.loading || !forge ? "Reading the checkout…"
+        : forge.data?.message || forge.error || "This checkout names no repository on a git host.";
       patchChildren(detailEl, [{ key: "empty", node: el("div", "trains-empty", scoped ? missing : "Select a repository.") }]);
       return;
     }
@@ -492,9 +494,12 @@ export function mountTrains(container, { scoped = false } = {}) {
       section.append(label, box);
       return [shown.hold().row(JSON.stringify([group.key, key, rows.map((pr) => pr.target)]), section, rows.map(rowData))];
     };
+    // The host did not answer, or nobody is signed in to it: what others know stays, and the reason is said.
+    const data = state.scope.forge?.data;
+    const unread = data?.available === false ? data.message || "The requests of this checkout could not be read." : "";
     patchChildren(detailEl, [
       ...list("ready", "Ready to merge", ready),
-      ...(prs.length ? [] : [{ key: "none", node: el("div", "trains-note", state.settled ? "No open pull requests." : "Loading\u2026") }]),
+      ...(prs.length && !unread ? [] : [{ key: "none", node: el("div", "trains-note", unread || (state.settled ? "No open pull requests." : "Loading\u2026")) }]),
       // Who ships it and what needs a yes: said only where a computer knows one of the two.
       ...(group.authority || group.integrator ? [{ key: `head:${group.key}`, node: head }] : []),
       ...list("work", "In work", prs.filter((pr) => !ready.includes(pr))),
@@ -538,8 +543,8 @@ export function mountTrains(container, { scoped = false } = {}) {
   function inlineConfirm() {
     const box = el("div", "trains-inline");
     const confirm = state.confirm;
-    const { host, path, project, computer, store } = confirm.source;
-    box.append(el("div", "trains-inline-text", `Allow ${confirm.action} for ${confirm.what}? This lets one agent dispatch ${confirm.action} in ${project} on ${computer} (${host}/${path}${store ? ", store " + store : ""}) within the next 30 minutes. Nothing is ${confirm.action === "merge" ? "merged" : "published"} by this button itself; the integrator does it.`));
+    const { host, path, project, computer } = confirm.source;
+    box.append(el("div", "trains-inline-text", `Allow ${confirm.action} for ${confirm.what}? This lets one agent dispatch ${confirm.action} in ${project} on ${computer} (${host}/${path}) within the next 30 minutes. Nothing is ${confirm.action === "merge" ? "merged" : "published"} by this button itself; the integrator does it.`));
     const actions = el("div", "trains-inline-actions");
     const go = el("button", "trains-btn accent", `Allow ${confirm.action}`);
     go.disabled = confirm.status === "saving";

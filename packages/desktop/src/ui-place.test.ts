@@ -38,6 +38,9 @@ describe("one repository", () => {
     expect(same("https://gitlab.test/group/sub/shop.git", "https://gitlab.test/group/sub/shop/-/merge_requests/8")).toBe(true);
     expect(same("https://gitboy.test:8443/you/shop/pulls/2", "gitboy.test:8443/you/shop")).toBe(true);
   });
+  it("is the same with www in front", () => {
+    expect(same("https://www.github.com/you/shop", "github.com/you/shop")).toBe(true);
+  });
   it("requires a known host on both addresses", () => {
     expect(same("you/shop", "https://github.com/you/shop/")).toBe(false);
     expect(same("you/shop", "you/shop")).toBe(false);
