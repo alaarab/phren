@@ -835,3 +835,17 @@ it.skipIf(process.platform === "win32").each([false, true])("recovers rollback a
   expect(path.basename(await readlink(path.join(root, "current")))).toBe(live.value);
   expect(JSON.parse(await readFile(receipt, "utf8")).version).toBe(live.value);
 });
+
+it.skipIf(process.platform === "win32")("uninstalls a service-free Hook without systemctl", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  await mkdir(path.dirname(claudeSettings()), { recursive: true });
+  await writeFile(claudeSettings(), JSON.stringify({ theme: "light" }));
+  await install("0.2.14", true);
+  state.exec.mockRejectedValue(Object.assign(new Error("spawn systemctl ENOENT"), { code: "ENOENT" }));
+  await uninstall();
+  const settings = await readFile(claudeSettings(), "utf8");
+  expect(JSON.parse(settings).theme).toBe("light");
+  expect(settings).not.toContain("claude-hook.mjs");
+  await expect(stat(path.join(process.env.PHREN_BRIDGE_HOME!, "askpass"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(path.join(state.home, ".config/opencode/plugins/phren-transcript.js"))).rejects.toMatchObject({ code: "ENOENT" });
+});

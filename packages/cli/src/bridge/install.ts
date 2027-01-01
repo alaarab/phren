@@ -339,7 +339,7 @@ async function reconcilePendingSwitch() {
   if (receipt && change.version === await currentVersion(root)) {
     const config = object(JSON.parse(receipt));
     if (config.version === change.previous && typeof change.previous === "string" && helperVersion.test(change.previous)) {
-      await atomic(file, JSON.stringify({ ...config, version: change.version, previous: change.previous }) + "\n");
+      await atomic(file, JSON.stringify({ ...config, noService: change.noService === true, version: change.version, previous: change.previous }) + "\n");
     }
   }
   await unlink(pending);
@@ -373,7 +373,7 @@ async function switchVersion(version: string, previous: string | undefined, edit
       stopped = true;
       await stopService();
     }
-    if (pending) await atomic(pending, JSON.stringify({ version, previous }));
+    if (pending) await atomic(pending, JSON.stringify({ version, previous, noService: options.noService === true }));
     await activate(version);
     activated = true;
     if (!options.noService) await startAndVerify(version);
@@ -504,7 +504,7 @@ async function installLocked(version: string, noService: boolean, force: boolean
       }
       console.log(`Updated ${after.changed} Phren iPhone key(s); other keys were preserved.`);
     }
-    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, previous: previous === version ? priorVersion : previous, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
+    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, noService, previous: previous === version ? priorVersion : previous, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
     // Last, so a failed install restores hooks.json without leaving trust for entries it no longer has.
     await carryCodexHookTrust(program, codexHooksBefore(hookEdits));
     console.log("Agent hooks installed. In Codex, review the new Phren entries in /hooks. Existing agents may need to resume before new hooks load.");
@@ -569,12 +569,16 @@ export async function uninstall() {
 }
 
 async function uninstallLocked() {
-  await removeService();
+  const receipt = await missingFile(readFile(path.join(bridgeRoot(), "installed.json"), "utf8"));
+  let noService = false;
+  try { noService = !!receipt && object(JSON.parse(receipt)).noService === true; }
+  catch { /* Without a reliable receipt, check the manager as before. */ }
+  if (!noService) await removeService();
   await applyAgentHooks(await planAgentHooks(path.join(bridgeRoot(), "current/bridge-hook.mjs"), true));
   await applyOpencodePlugin(true);
   await removeAskpass();
   // Preserve journal, settings, uploaded images, rollback version and SSH backups.
-  console.log("Phren Hook stopped and its background service removed. Remove phren-iphone, phren-android, phren-computer, phren-gitboy, phren-gitboy-write and phren-gitboy-ci keys from authorized_keys to revoke device access. Local data remains in " + bridgeRoot());
+  console.log((noService ? "Phren Hook integrations removed." : "Phren Hook stopped and its background service removed.") + " Remove phren-iphone, phren-android, phren-computer, phren-gitboy, phren-gitboy-write and phren-gitboy-ci keys from authorized_keys to revoke device access. Local data remains in " + bridgeRoot());
 }
 
 interface SettingsEdit { file: string; before?: string; after: string; mode?: number }
