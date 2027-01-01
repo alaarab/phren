@@ -594,8 +594,11 @@ peer known to be off and take `refresh=1` to dial every peer again (see
 
 For a project agent, `store?: string` selects the portable ID from
 `/v1/store/directory`. Require `capabilities.launchStore === true` before
-sending it. The Hook resolves `project` only in that store and requires its
-registered checkout to exist locally. Omit the field for the default lookup.
+sending it. The Hook resolves `project` in that store. If the registered
+folder is unavailable, only a unique name can use the usual checkout.
+A duplicate name pins memory to that store while session files stay at
+the main root. Omit the field for default lookup. On older Hooks omit it
+for unique names and block secondary copies of duplicate names.
 The same selection applies to `GET /v1/projects/locate?project=<name>&store=<id>`.
 
 `POST /v1/workspaces/launch` accepts `role: "agent" | "conductor"` (default
