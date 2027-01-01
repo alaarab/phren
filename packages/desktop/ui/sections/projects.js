@@ -256,7 +256,14 @@ export function mountProjects(root) {
     const project = copyAt(state.detail);
     // It is told its project before it is shown: showing it starts its reads.
     if (state.tab === "checks") pane.handle.render(project);
-    else pane.handle.open({ ...placeOfCopy(project), git: project.forge?.data, rows: sessionsByKey().get(project.key) ?? [] });
+    else {
+      const copies = copiesOf(state.detail);
+      const rows = (sessionsByKey().get(project.key) ?? []).map((row) => {
+        const copy = copies.find((one) => one.computer === row.computer);
+        return copy ? { ...row, place: placeOfCopy(copy) } : row;
+      });
+      pane.handle.open({ ...placeOfCopy(project), forge: project.forge, rows });
+    }
     if (pane.el.hidden) pane.el.hidden = false;
     setOn(pane, true);
   }
