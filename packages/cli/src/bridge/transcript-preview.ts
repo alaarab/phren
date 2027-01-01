@@ -113,6 +113,14 @@ export function claudePanePreview(rendered: string, prompt: string, previous = "
     // text; it lands as its own entry a moment later.
     if (/^\s*[⏺●]\s*[\w.:-]+(?: - [\w.:-]+)?(?: \(MCP\))?\(/.test(line) || (/^\s*[⏺●]/.test(line) && toolBlock(index))
       || /^\s*[⏺●]\s*(?:Running|Calling|Reading|Searching|Writing|Editing|Fetching|Updating|Listing|Creating)\b[^.!?]*(?:…|\.\.\.)/.test(line)) { block = "tool"; continue; }
+    // A result marker inside the reply opens a tool's own rows, or the tip under the spinner: "  Comparing both
+    // tables" / "  ⎿  $ cd …" / "     sed …". Its rows are indented like a reply's, so the block ends here, and a
+    // later paragraph right above the marker is the call's description.
+    if (block === "reply" && /^\s*(?:│\s*)?⎿/.test(rawBody[index])) {
+      const gap = reply.findLastIndex(row => !row.trim());
+      if (gap >= 0) { reply.length = gap; shown.length = gap; }
+      block = "tool"; continue;
+    }
     const tidy = (value: string) => value.replace(/^\s*[⏺●]\s?/, "").replace(/[⠁-⣿✻✽✶✢✳]/gu, "");
     const clean = tidy(line);
     const skipped = /^\s*(?:↳|⎿|ctrl\+|shift\+|\? for shortcuts)/i.test(clean) || claudeChrome(clean);
@@ -136,9 +144,10 @@ export function claudePanePreview(rendered: string, prompt: string, previous = "
 }
 
 const TOOL_SUMMARY_CLAUSE = String.raw`(?:(?:[Cc]alled|[Cc]alling) [\w.-]+(?: \d+ times?)?|(?:[Rr]an|[Rr]unning|[Rr]ead|[Rr]eading|[Ss]earched|[Ss]earching|[Ww]rote|[Ww]riting|[Ee]dited|[Ee]diting|[Uu]pdated|[Uu]pdating|[Ff]etched|[Ff]etching|[Ll]isted|[Ll]isting|[Cc]reated|[Cc]reating|[Ll]aunched|[Ll]aunching) \d+ [a-z]+(?: [a-z]+)?)`;
-const TOOL_SUMMARY = new RegExp(`^ {1,4}${TOOL_SUMMARY_CLAUSE}(?:, ${TOOL_SUMMARY_CLAUSE})*(?:(?:…|\\.\\.\\.)(?:\\s.*)?)?(?: \\(ctrl\\+o to expand\\))?\\s*$`);
+const TOOL_SUMMARY = new RegExp(`^ {1,4}${TOOL_SUMMARY_CLAUSE}(?:, ${TOOL_SUMMARY_CLAUSE})*(?: · .*)?(?:(?:…|\\.\\.\\.)(?:\\s.*)?)?(?: \\(ctrl\\+o to expand\\))?\\s*$`);
 
-/** An unbulleted tool-group summary line, e.g. "  Read 1 file, ran 1 shell command". */
+/** An unbulleted tool-group summary line, e.g. "  Read 1 file, ran 1 shell command" or
+ * "  Running 1 shell command · waiting for auto mode check…". */
 export function claudeToolSummary(line: string): boolean {
   return TOOL_SUMMARY.test(line);
 }
@@ -157,7 +166,7 @@ export function claudeChrome(line: string): boolean {
     || /^(?:⏵⏵|⏸)\s/.test(text)
     || /\b(?:auto-accept edits|plan mode) (?:on|off)\b/i.test(text)
     || /^(?:(?:manual|auto) mode|accept edits|auto-accept edits|plan mode|bypass permissions) (?:on|off)\b/i.test(text)
-    || /^Context left until auto-compact\b/i.test(text)
+    || /^(?:Context left|\d+% (?:context left )?)\s*until auto-compact\b/i.test(text)
     || /^(?:esc to (?:interrupt|cancel)|press esc)\b/i.test(text);
 }
 
