@@ -11,13 +11,13 @@ function ensureStyle() {
   style.id = STYLE_ID;
   style.textContent = `
 .ext { display: flex; flex-direction: column; flex: 1 1 auto; width: 100%; height: 100%; min-height: 0; position: relative; }
-.ext-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
-.ext-search { flex: 1; min-width: 0; height: 34px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--sunken); color: var(--text); font: inherit; outline: none; }
+.ext-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px; border-bottom: 1px solid var(--border); }
+.ext-search { flex: 1 1 180px; min-width: 0; height: 34px; padding: 0 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--sunken); color: var(--text); font: inherit; outline: none; }
 .ext-search::placeholder { color: var(--dim); }
 .ext-search:focus { border-color: var(--accent); }
-.ext-theme { display: flex; align-items: center; gap: 8px; flex: none; color: var(--muted); font-size: 12px; }
+.ext-theme { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; color: var(--muted); font-size: 12px; }
 .ext-theme[hidden] { display: none; }
-.ext-theme-select { height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--sunken); color: var(--text); font: inherit; outline: none; }
+.ext-theme-select { min-width: 0; height: 34px; padding: 0 8px; border: 1px solid var(--border); border-radius: 10px; background: var(--sunken); color: var(--text); font: inherit; outline: none; }
 .ext-theme-select:focus { border-color: var(--accent); }
 .ext-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 12px 20px; }
 .ext-section-label { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 12px 0 8px; }
@@ -489,5 +489,5 @@ export function openExtensions(el, ctx = {}) {
 }
 
 const nodeToggleStyle = document.createElement("style");
-nodeToggleStyle.textContent = ".ext-node-toggle{display:flex;gap:8px;align-items:flex-start;margin-top:8px;color:var(--muted);font-size:12px;line-height:1.4}.ext-node-toggle input{margin-top:2px}";
+nodeToggleStyle.textContent = ".ext-node-toggle{flex:1 1 100%;display:flex;gap:8px;align-items:flex-start;margin-top:8px;color:var(--muted);font-size:12px;line-height:1.4}.ext-node-toggle input{margin-top:2px}";
 document.head.append(nodeToggleStyle);
