@@ -108,7 +108,7 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
     grants: null,           // [grant]
     sets: null,             // { sets, unlinked, peerError }
     canLink: false,         // the sets' Hook takes POST /v1/sets/link
-    linking: null,          // the member being linked
+    linking: new Map(),     // initiating computer -> member being linked
     linkNotes: new Map(),   // member -> what the last link left undone
     authority: null,        // { source, projects, confirmations }
     error: "",              // what the last action said; the next poll clears it
@@ -616,13 +616,13 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
   function linkButton(name) {
     const wrap = el("span", "conductor-confirm");
     const at = shown.hold(), host = at.computer;
-    if (state.linking === name) { wrap.append(el("span", "conductor-ask", "Linking\u2026")); return wrap; }
+    if (state.linking.get(host) === name) { wrap.append(el("span", "conductor-ask", "Linking\u2026")); return wrap; }
     const link = button("Link", "conductor-btn", () => {
       wrap.replaceChildren(el("span", "conductor-ask", `Link ${host} and ${name} both ways?`),
         button("Link", "conductor-btn accent", () => { void linkMember(at, name); }),
         button("Cancel", "conductor-btn ghost", () => wrap.replaceChildren(link)));
     });
-    link.disabled = !!state.linking;
+    link.disabled = state.linking.has(host);
     link.title = `${host} and ${name} link both ways, so each can list and start agents on the other. This can take a minute.`;
     wrap.append(link);
     return wrap;
@@ -630,9 +630,9 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
 
   async function linkMember(at, name) {
     const { computer } = at;
-    if (!computer || state.linking || !at.here()) return;
+    if (!computer || state.linking.has(computer) || !at.here()) return;
     const note = (text) => { if (at.here()) state.linkNotes.set(name, text); };
-    state.linking = name;
+    state.linking.set(computer, name);
     state.linkNotes.delete(name);
     renderSets();
     try {
@@ -643,9 +643,9 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
     } catch (err) {
       note(`Could not link: ${err?.body?.error || err?.message || err}`);
     } finally {
-      state.linking = null;
+      state.linking.delete(computer);
     }
-    await loadSets();
+    if (at.here()) await loadSets();
   }
 
   function renderSets() {
@@ -823,7 +823,9 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
       take: (body) => ({ source: body.source, projects: list(body.projects), confirmations: list(body.confirmations) }) },
   };
 
+  let connection = 0;
   const readSingle = createReads(async (key) => {
+    const started = connection;
     const at = key.indexOf(":");
     const tab = key.slice(0, at), computer = key.slice(at + 1);
     const def = SINGLE[tab];
@@ -835,8 +837,8 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
     } catch (err) {
       failure = err;
     }
-    // Another computer was picked while this one answered.
-    if (computer !== activeComputer()) return;
+    // A reply from before a disconnect is stale even if the computer is back.
+    if (started !== connection || computer !== activeComputer() || !isOnline(computer)) return;
     if (tab === "sets") state.canLink = canLink;
     if (failure) {
       if (failure.status === 404 || !state[tab]) state[tab] = def.empty();
@@ -859,6 +861,7 @@ export function mountConductor(root, { only = null, onComputer } = {}) {
     if (tab === "dispatches") { await loadDispatches(); return; }
     const computer = activeComputer();
     if (!computer || !isOnline(computer)) {
+      connection++;
       // Nobody to ask: that is not an empty list.
       state[tab] = SINGLE[tab].empty();
       state.loadErrors.set(tab, `${computer ? `${computer} is not` : "No computer is"} online, so ${SINGLE[tab].what} cannot be read.`);

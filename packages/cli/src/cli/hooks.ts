@@ -254,7 +254,7 @@ export async function handleHookPrompt() {
         ?? resolvedConfig.proactivity.base
         ?? getProactivityLevelForFindings(getPhrenPath());
       if (moduleEnabled(getPhrenPath(), "git") && isFeatureEnabled("PHREN_FEATURE_AUTO_EXTRACT", true) && findingsProactivity !== "low" && sessionId && detectedProject && cwd) {
-        const marker = sessionMarker(getPhrenPath(), `extracted-${sessionId}-${detectedProject}`);
+        const marker = sessionMarker(getPhrenPath(), `extracted-${sessionId}-${encodeURIComponent(detectedProject)}`);
         if (!fs.existsSync(marker)) {
           try {
             await handleExtractMemories(detectedProject, cwd, true, sessionId, "hook");
@@ -284,7 +284,7 @@ export async function handleHookPrompt() {
     // individual bullets. Written by `phren maintain summarize`; absent until then.
     let pendingKnowsMarker: string | undefined;
     if (!lean && detectedProject && sessionId) {
-      const knowsMarker = sessionMarker(getPhrenPath(), `knows-${sessionId}-${detectedProject}`);
+      const knowsMarker = sessionMarker(getPhrenPath(), `knows-${sessionId}-${encodeURIComponent(detectedProject)}`);
       if (!fs.existsSync(knowsMarker)) {
         const knows = readKnowsBlock(getPhrenPath(), detectedProject);
         if (knows) {

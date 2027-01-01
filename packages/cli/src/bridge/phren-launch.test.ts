@@ -1,3 +1,5 @@
+import { addStoreToRegistry, registerStoreIdentity } from "../store-registry.js";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -5,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessInventory } from "./harnesses.js";
+import { registeredLaunch } from "./dispatch.js";
 import { setModelServer } from "./model-server.js";
 import { BridgeError, type Json } from "./protocol.js";
 import { launchSession, makeConductor, resetLaunchIds, setLaunchInventory, workspaceAction } from "./server-launch.js";
@@ -170,6 +173,51 @@ describe("launching phren's own agent", () => {
     expect(statSync(String(retried.cwd)).isDirectory()).toBe(true);
     expect(existsSync(path.join(retained, "keep.txt"))).toBe(true);
     expect(starts).toHaveLength(1);
+  });
+
+  function namesakes() {
+    const main = path.join(home, "main"), team = path.join(home, "team");
+    vi.stubEnv("PHREN_PATH", main);
+    for (const store of [main, team]) {
+      mkdirSync(path.join(store, "shop"), { recursive: true });
+      const tag = path.basename(store);
+      writeFileSync(path.join(store, "shop/phren.project.yaml"), JSON.stringify({ sourcePath: cwd }));
+      writeFileSync(path.join(store, "shop/FINDINGS.md"), `# shop Findings\n\n- [pitfall] Deploying shop requires the ${tag}-deploy script for packaging and uploading releases.\n`);
+      writeFileSync(path.join(store, "shop/truths.md"), `- Deploy shop releases with the ${tag}-truth packaging rule.\n`);
+      writeFileSync(path.join(store, "shop/summary.md"), `<!-- phren:knows:start -->\n${tag}-summary\n<!-- phren:knows:end -->\n`);
+    }
+    // Give the relevance floor a corpus in which checkout terms are distinctive.
+    mkdirSync(path.join(main, "global"));
+    mkdirSync(path.join(team, "shop/reference"), { recursive: true });
+    for (let i = 0; i < 12; i++) {
+      writeFileSync(path.join(team, `shop/reference/notes-${i}.md`), `# Notes ${i}\n\n- Check the calendar before booking meetings.\n`);
+    }
+    const store = registerStoreIdentity(team);
+    addStoreToRegistry(main, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+    return { main, team, store };
+  }
+
+  it("pins launched prompt memory without moving the main store", () => {
+    const { main } = namesakes();
+    const result = spawnSync(process.execPath, [path.resolve("packages/cli/dist/index.js"), "hook-prompt"], {
+      cwd, input: JSON.stringify({ prompt: "how do I deploy shop releases", cwd, session_id: "launch-store" }),
+      env: { ...process.env, PHREN_PATH: main, PHREN_LAUNCH_PROJECT: "shared/shop", PHREN_PROFILE: "", PHREN_FEATURE_AUTO_EXTRACT: "0" },
+      encoding: "utf8", timeout: 10_000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    for (const part of ["deploy", "truth", "summary"]) {
+      expect(result.stdout, result.stderr).toContain(`team-${part}`);
+      expect(result.stdout).not.toContain(`main-${part}`);
+    }
+  }, 15_000);
+
+  it("pins launched quick chat memory without changing the session root", async () => {
+    const { main, store } = namesakes();
+    const selected = await registeredLaunch(main, store, "shop");
+    await launchSession("default", { cwd, project: "shop", store, label: "shop", kind: "phren", mode: "chat" }, selected);
+    expect(starts[0].env).not.toHaveProperty("PHREN_PATH");
+    expect(starts[0].env).toMatchObject({ PHREN_LAUNCH_PROJECT: "shared/shop" });
+    expect(starts[0].args).not.toContain("--project");
   });
 
   it("starts one quick chat for one launchId: a double tap or a retry gets the same pane", async () => {

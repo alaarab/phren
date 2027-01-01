@@ -11,6 +11,8 @@ import { questionSet } from "./questions.js";
 import { logger } from "../logger.js";
 import { homeDir } from "../home-paths.js";
 import { getMachineName } from "../machine-identity.js";
+import { isValidStoreName } from "../store-routing.js";
+import { registeredProjectStore } from "./store-directory.js";
 import { getProjectSourcePath } from "../project-config.js";
 import { computerName } from "./computers.js";
 import { dispatchParentSchema, validateDispatchParent } from "./dispatch-tree.js";
@@ -185,12 +187,29 @@ async function directoryAt(source: string | undefined): Promise<string | undefin
 export async function dispatchProjectDirectory(project: unknown, home = homeDir()): Promise<string> {
   const name = projectName.parse(project);
   const configured = await directoryAt(getProjectSourcePath(phrenStoreRoot(), name));
-  if (configured) return configured;
+  return configured ?? usualCheckout(name, home);
+}
+
+async function usualCheckout(name: string, home: string): Promise<string> {
   for (const root of [...(process.env.PROJECTS_DIR ? [process.env.PROJECTS_DIR] : []), ...CHECKOUT_ROOTS.map(folder => path.join(home, folder))]) {
     const checkout = await directoryAt(path.join(root, name));
     if (checkout && await stat(path.join(checkout, ".git")).catch(() => undefined)) return checkout;
   }
   throw new BridgeError(404, `Project ${name} is not on this computer: the store names no folder for ${getMachineName()} that exists here, and there is no ~/Projects/${name} checkout.`);
+}
+
+/** A conventional checkout is safe only when no other store has the name. */
+export async function registeredLaunch(base: string, store: unknown, project: unknown) {
+  const name = projectName.parse(project);
+  const { store: selected, ambiguous } = registeredProjectStore(base, store, name);
+  if (ambiguous && !isValidStoreName(selected.name)) throw new BridgeError(409, "This store needs a valid local name before it can select project memory.");
+  const configured = await directoryAt(getProjectSourcePath(selected.path, name));
+  if (!configured && ambiguous) throw new BridgeError(404, `Project ${name} has no available folder in that store on this computer.`);
+  return {
+    cwd: configured ?? await usualCheckout(name, homeDir()),
+    source: configured ? "phren" : "search",
+    launchProject: ambiguous ? `${selected.name}/${name}` : undefined,
+  };
 }
 
 function save(receipt: Receipt, originWindow: DispatchOriginWindow): Promise<void> {

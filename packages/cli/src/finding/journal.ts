@@ -11,7 +11,7 @@ import { buildScopeComment, buildSourceComment, type FindingProvenanceSource } f
 import { getCurrentActor } from "../machine-identity.js";
 import { FINDINGS_FILENAME, parseFindingsContent, type FindingItem } from "../data/access.js";
 import { singleLineFinding } from "../content/metadata.js";
-import { storeAwareProjectPath } from "../store-routing.js";
+import { launchedProject, storeAwareProjectPath } from "../store-routing.js";
 
 interface FindingJournalEntry {
   at: string;
@@ -45,7 +45,7 @@ function sanitizeSessionId(sessionId?: string): string {
 }
 
 function journalFileFor(phrenPath: string, project: string, sessionId?: string): string {
-  const projectDir = path.join(journalRoot(phrenPath), project);
+  const projectDir = path.join(journalRoot(phrenPath), encodeURIComponent(project));
   fs.mkdirSync(projectDir, { recursive: true });
   return path.join(projectDir, `${sanitizeSessionId(sessionId)}.jsonl`);
 }
@@ -68,7 +68,7 @@ function abandonedClaim(file: string): boolean {
 
 function listJournalFiles(phrenPath: string, project?: string): string[] {
   const root = journalRoot(phrenPath);
-  const projects = project ? [project] : fs.readdirSync(root).filter((entry) => fs.statSync(path.join(root, entry)).isDirectory());
+  const projects = project ? [encodeURIComponent(project)] : fs.readdirSync(root).filter((entry) => fs.statSync(path.join(root, entry)).isDirectory());
   const files: string[] = [];
   for (const projectName of projects) {
     const projectDir = path.join(root, projectName);
@@ -87,7 +87,7 @@ export function appendFindingJournal(
   text: string,
   opts: { sessionId?: string; repo?: string; commit?: string; file?: string; source?: FindingProvenanceSource } = {}
 ): PhrenResult<string> {
-  if (!isValidProjectName(project)) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
+  if (!isValidProjectName(project) && project !== launchedProject()) return phrenErr(`Invalid project name: "${project}".`, PhrenError.INVALID_PROJECT_NAME);
   const filePath = journalFileFor(phrenPath, project, opts.sessionId);
   const entry: FindingJournalEntry = {
     at: new Date().toISOString(),

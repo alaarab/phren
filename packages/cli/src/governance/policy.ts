@@ -5,7 +5,7 @@ import { appendAuditLog, debugLog, getProjectDirs, isRecord, runtimeDir, runtime
 import { withBestEffortFileLock } from "./locks.js";
 import { withFileLock, isFiniteNumber, hasValidSchemaVersion } from "../shared/governance.js";
 import { errorMessage, isValidProjectName } from "../utils.js";
-import { resolveProjectForWrite, storeAwareProjectPath } from "../store-routing.js";
+import { isProjectReference, resolveProjectForWrite, storeAwareProjectPath } from "../store-routing.js";
 import { parsePhrenErrorCode, withoutPhrenErrorCode } from "../phren-core.js";
 import { readProjectConfig, readProjectConfigStrict, type ProjectConfigOverrides } from "../project-config.js";
 import { getActiveProfileDefaults, type ProfilePolicyDefaults } from "../profile-store.js";
@@ -669,7 +669,7 @@ export function mergeConfig(phrenPath: string, projectName?: string, profile?: s
   const globalRetention = getRetentionPolicyGlobal(phrenPath);
   const globalWorkflow = getWorkflowPolicyGlobal(phrenPath);
 
-  if (projectName && !isValidProjectName(projectName)) {
+  if (projectName && !isProjectReference(phrenPath, projectName)) {
     debugLog(`mergeConfig: invalid project name "${projectName}", using global defaults`);
     projectName = undefined;
   }

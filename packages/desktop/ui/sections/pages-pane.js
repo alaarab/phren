@@ -20,7 +20,10 @@ export function mountPagesPane(root, scope) {
     button.type = "button";
     button.addEventListener("click", () => choose(id));
     bar.append(button);
-    views.set(id, { button, node: null, mount, handle: null });
+    const node = el("div", "pages-view");
+    markPanel(node, { ids, id });
+    root.append(node);
+    views.set(id, { button, node, mount, handle: null });
   }
 
   function choose(id) {
@@ -29,16 +32,12 @@ export function mountPagesPane(root, scope) {
       const on = key === id;
       view.button.classList.toggle("selected", on);
       markTab(view.button, { ids, id: key, on });
-      if (on && !view.node) {
-        view.node = el("div", "pages-view");
-        markPanel(view.node, { ids, id: key });
-        root.append(view.node);
+      if (on && !view.handle) {
         view.handle = view.mount(view.node, { scoped: true });
         view.handle.open(scope);
       }
-      if (!view.node) continue;
       view.node.hidden = !on;
-      if (visible) { if (on) view.handle.show(); else view.handle.hide(); }
+      if (visible && view.handle) { if (on) view.handle.show(); else view.handle.hide(); }
     }
   }
   choose(current);

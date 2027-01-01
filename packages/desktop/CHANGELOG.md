@@ -12,6 +12,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Changed
 
+- New agent, Quick chat and Fix it use the project’s store. Projects with unique names still launch on older Hooks. Release rights keep the offline warning when an earlier request finishes.
 - **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
 - **Home shows what is new, in one place**: who needs you, **Finished, please check**, who is working, what runs next. **Looks good** puts a finished piece away; **Send back** returns it to its agent with your words. Work older than a day is not in the list, and opens from the line under it.
 - **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are a search away: Trains.
@@ -33,6 +34,8 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- The Pull requests tab waits for the selected checkout. Trains separates hosts and closes a confirmation when the request changes source or head. Fix it uses the latest pipeline link.
+- Helper boxes share drafts and keep edits made during a send. Clearing the last helper returns keyboard focus to Result. Tabs identify their panels during loading, and linking stays on the computer that started it.
 - A button, a row or a late answer belongs to the computer, store and project it was made for. **Fix it**, **Merge**, **Confirm** and the code index no longer reach the one shown before, or another store's project of the same name.
 - Pull requests of two repositories with the same name are no longer mixed, and each one asks the computer that knows it.
 - **Runs** of a pull request goes on leading to it. The menu that turns a project's code index off is there again.

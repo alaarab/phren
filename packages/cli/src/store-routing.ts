@@ -46,6 +46,19 @@ export function parseStoreQualified(input: string): ParsedProjectRef {
   return { projectName: trimmed };
 }
 
+/** Bare names remain valid before creation. A qualified read must resolve to a registered project. */
+export function isProjectReference(root: string, ref: string): boolean {
+  return isValidProjectName(ref) || (ref.includes("/") && storeAwareProjectPath(root, ref) !== null);
+}
+
+/** Only project memory is pinned. Profiles, global rules and session files stay at the main root. */
+export function launchedProject(): string | undefined {
+  const ref = process.env.PHREN_LAUNCH_PROJECT;
+  if (!ref) return undefined;
+  const { storeName, projectName } = parseStoreQualified(ref);
+  return storeName && isValidStoreName(storeName) && isValidProjectName(projectName) ? ref : undefined;
+}
+
 // ── Resolution ───────────────────────────────────────────────────────────────
 
 /**
@@ -169,6 +182,12 @@ export function listAllProjects(
  * or is ambiguous, so callers' existing not-found handling fires unchanged.
  */
 export function storeAwareProjectPath(phrenPath: string, project: string, ...segments: string[]): string | null {
+  if (project.includes("/")) {
+    try {
+      const target = resolveProject(phrenPath, project, undefined, { subscribedOnly: true });
+      return safeProjectPath(target.store.path, target.projectName, ...segments);
+    } catch { return null; }
+  }
   let root = phrenPath;
   const primaryDir = safeProjectPath(phrenPath, project);
   if (!primaryDir) return null;
@@ -186,7 +205,7 @@ export function storeAwareProjectPath(phrenPath: string, project: string, ...seg
 
 const STORE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 
-function isValidStoreName(name: string): boolean {
+export function isValidStoreName(name: string): boolean {
   return STORE_NAME_PATTERN.test(name);
 }
 

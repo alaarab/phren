@@ -6,7 +6,7 @@ import { el } from "../dom.js";
 // ask-first; pressing one confirms the action through the Hook.
 import { hookGet, hookPost } from "../api.js";
 import { placeKey, shownPlace } from "../shell/place.js";
-import { repositoryOf, sameRepository } from "../shell/repository.js";
+import { belongsTo, releaseSource, sameRepository } from "../shell/repository.js";
 import { projectOf, sessions, store } from "../shell/store.js";
 import { createPaint, createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
@@ -40,7 +40,7 @@ function age(iso) {
 const repoBasename = (repo) => String(repo ?? "").split("/").filter(Boolean).pop() ?? "";
 
 function prNumber(url) {
-  const match = /\/pull\/(\d+)/.exec(String(url ?? ""));
+  const match = /\/(?:pulls?|merge_requests)\/(\d+)/.exec(String(url ?? ""));
   return match ? Number(match[1]) : null;
 }
 
@@ -99,7 +99,7 @@ function normalizeChecks(raw) {
 
 /**
  * Release trains. `scoped` is one project's own Pull requests tab: no list of repositories;
- * `open({ computer, store, project, git, rows })` says which project, `git` being its checkout's own read
+ * `open({ computer, store, project, forge, rows })` says which project, `forge` being its checkout's own read
  * (`/v1/projects/<name>/git`), so its pull requests stand here with no agent in it too, and `rows` its agents.
  */
 export function mountTrains(container, { scoped = false } = {}) {
@@ -124,12 +124,12 @@ export function mountTrains(container, { scoped = false } = {}) {
 
   const state = {
     scope: null,
-    returns: new Map(),      // computer -> receipts[]
-    pulls: new Map(),        // "computer\0project" -> { available, pulls, current, error }
+    returns: new Map(),      // computer -> returned requests with their sources
+    pulls: new Map(),        // checkout -> { source, pulls, current, error }
     authority: new Map(),    // computer -> { source, byProject: Map, list }
     integrators: new Map(),  // computer -> Integrator | null
     selected: null,
-    confirm: null,           // { groupKey, prKey, action, project, computer, status, note }
+    confirm: null,           // { groupKey, prKey, action, source, what, status, note }
     visible: false,
     settled: false,          // every computer has answered (or failed) at least once
     error: "",
@@ -150,7 +150,16 @@ export function mountTrains(container, { scoped = false } = {}) {
   const loadReturns = reader(async (computer) => {
     try {
       const body = await dispatches.read(computer);
-      state.returns.set(computer, Array.isArray(body?.dispatches) ? body.dispatches : []);
+      const returned = [];
+      for (const receipt of Array.isArray(body?.dispatches) ? body.dispatches : []) {
+        if (!Array.isArray(receipt.returned?.prs)) continue;
+        for (const raw of receipt.returned.prs) {
+          if (!raw || typeof raw !== "object") continue;
+          const source = releaseSource({ computer, project: receipt.project, store: receipt.store }, { remote: raw.url || raw.repo });
+          if (source?.project) returned.push({ source, raw, worker: receipt.label || receipt.project || receipt.id });
+        }
+      }
+      state.returns.set(computer, returned);
     } catch (err) { if (err?.status === 404) state.returns.delete(computer); }
   });
 
@@ -169,15 +178,15 @@ export function mountTrains(container, { scoped = false } = {}) {
     } catch (err) { if (err?.status === 404) state.integrators.set(computer, null); }
   });
 
-  const pullTargets = new Map(); // computer + project -> { computer, target }, from the latest overview
+  const pullTargets = new Map(); // checkout -> { at, target }, from the latest overview
   const readPulls = reader(async (key) => {
-    const { computer, target } = pullTargets.get(key);
+    const { at, target } = pullTargets.get(key);
     try {
-      const body = await hookPost(computer, "/v1/git/pulls", { target });
+      const body = await hookPost(at.computer, "/v1/git/pulls", { target });
       state.pulls.set(key, {
         available: body?.available === true,
         pulls: Array.isArray(body?.pulls) ? body.pulls : [],
-        current: body?.current ?? null, webUrl: body?.host?.webUrl ?? "", error: "",
+        current: body?.current ?? null, source: releaseSource(at, body), error: "",
       });
     } catch (err) {
       const last = state.pulls.get(key);
@@ -188,7 +197,8 @@ export function mountTrains(container, { scoped = false } = {}) {
 
   /** The agents whose checkouts are read: every one, or the project's own. */
   const agentRows = () => (scoped ? state.scope?.rows ?? [] : sessions()).filter((row) => isOnline(row.computer) && projectOf(row.child));
-  const pullsKey = (row) => `${row.computer}\u0000${projectOf(row.child)}${scoped ? `\u0000${placeKey(state.scope)}` : ""}`;
+  const place = (row) => row.place ?? { computer: row.computer, project: projectOf(row.child) };
+  const pullsKey = (row) => JSON.stringify([placeKey(place(row)), row.child.cwd ?? row.child.id]);
 
   function loadPulls() {
     const keys = new Set();
@@ -196,7 +206,7 @@ export function mountTrains(container, { scoped = false } = {}) {
       const key = pullsKey(row);
       if (keys.has(key)) continue;
       keys.add(key);
-      pullTargets.set(key, { computer: row.computer, target: row.child.target });
+      pullTargets.set(key, { at: place(row), target: row.child.target });
     }
     return readPulls([...keys]);
   }
@@ -218,49 +228,39 @@ export function mountTrains(container, { scoped = false } = {}) {
    * computer that knows it: that one's rights say what may happen, and that one is asked.
    */
   function scopedRepo(groups) {
-    const { computer, store: inStore, project, git } = state.scope;
-    const own = { computer, project };
-    const named = (group) => [group.project, repoBasename(group.repo)].some((name) => name?.toLowerCase() === project.toLowerCase());
-    let id = repositoryOf(git?.host?.webUrl) ?? repositoryOf(git?.pulls?.[0]?.url);
-    const mine = [];
-    for (const group of [...groups].sort((a, b) => Number(b.computer === computer) - Number(a.computer === computer) || Number(b.agents) - Number(a.agents))) {
-      const same = id && group.id ? sameRepository(id, group.id) : group.agents || (group.computer === computer && !inStore && named(group));
-      if (!same) continue;
-      id ??= group.id;
-      mine.push(group);
+    const { source, data } = state.scope.forge ?? {};
+    if (!source) return [];
+    const one = groupFor(source, source.project);
+    addPulls(one, data);
+    // Prefer the selected checkout. A second answer can supply another request, never parts of this one.
+    const local = (group) => Number(group.computer === source.computer);
+    for (const group of groups.sort((a, b) => local(b) - local(a))) {
+      if (!sameRepository(source, group.source)) continue;
+      for (const [key, pr] of group.prs) if (!one.prs.has(key)) one.prs.set(key, pr);
     }
-    const one = { key: shown.hold().key, computer, repo: mine.find((group) => group.repo.includes("/"))?.repo ?? project, project, prs: new Map() };
-    for (const group of mine) for (const [key, pr] of group.prs) {
-      const known = one.prs.get(key);
-      if (!known) one.prs.set(key, { ...pr, from: group.computer === computer ? own : { computer: group.computer, project: group.project } });
-      else for (const [field, value] of Object.entries(pr)) if (!known[field] && value) known[field] = value;
-    }
-    for (const pull of git?.available === false ? [] : git?.pulls ?? []) if (pull?.number != null) mergePr(one, `#${pull.number}`, pull).from = own;
-    const current = git?.current;
-    if (current?.number != null && one.prs.has(`#${current.number}`)) mergePr(one, `#${current.number}`, { number: current.number, checks: current.checks });
     return [one];
   }
 
-  function authorityFor(computer, project, repo) {
+  function authorityFor({ computer, project }) {
     const policy = state.authority.get(computer);
     if (!policy) return null;
-    const slug = project || repoBasename(repo);
-    const entry = policy.byProject.get(slug) ?? policy.byProject.get(repoBasename(repo)) ?? null;
+    const entry = policy.byProject.get(project);
     if (entry) return entry;
-    return { project: slug, listed: false, go: [...RELEASE_ACTIONS], ask: [] };
+    return { project, listed: false, go: [...RELEASE_ACTIONS], ask: [] };
   }
 
   function mergePr(group, key, data) {
     if (!key) return null;
     let pr = group.prs.get(key);
     if (!pr) {
-      pr = { key, number: data.number ?? null, title: "", branch: "", url: "", worker: "", author: "",
+      pr = { key, from: group.source, number: data.number ?? null, title: "", branch: "", url: "", worker: "", author: "",
         draft: false, state: "", updated: "", checks: null, tests: "" };
       group.prs.set(key, pr);
     }
     if (data.number != null) pr.number = data.number;
     if (data.title) pr.title = data.title;
-    if (data.branch || data.head) pr.branch = data.branch || data.head;
+    if (data.head || data.branch) pr.branch = data.head || data.branch;
+    if (data.headSha) pr.headSha = data.headSha;
     if (data.url) pr.url = data.url;
     if (data.worker) pr.worker = data.worker;
     if (data.author) pr.author = data.author;
@@ -272,67 +272,49 @@ export function mountTrains(container, { scoped = false } = {}) {
     return pr;
   }
 
-  function buildRepos() {
-    const groups = [];
-    /** A computer's group for one repository. A name stands for it only while no address says otherwise. */
-    const ensure = (computer, name, seed) => {
-      const here = groups.filter((group) => group.computer === computer);
-      const named = here.filter((group) => group.name === name.toLowerCase() && !(seed.id && group.id));
-      let group = (seed.id && here.find((one) => sameRepository(one.id, seed.id))) || (named.length === 1 ? named[0] : null);
-      if (!group) {
-        group = { computer, name: name.toLowerCase(), id: null, repo: seed.repo || name, project: seed.project || name, agents: false, prs: new Map() };
-        groups.push(group);
-      } else {
-        if (seed.repo && seed.repo.includes("/")) group.repo = seed.repo;
-        if (seed.project) group.project = seed.project;
-      }
-      group.id ??= seed.id;
-      return group;
-    };
+  function groupFor(source, repo) {
+    return { source, key: source.key, computer: source.computer, project: source.project, repo, prs: new Map() };
+  }
 
+  function addPulls(group, { pulls, current }) {
+    for (const pull of pulls ?? []) {
+      if (pull?.number == null || !belongsTo(group.source, pull)) continue;
+      const pr = mergePr(group, `#${pull.number}`, pull);
+      if (current?.number === pull.number && belongsTo(group.source, current)) {
+        pr.checks = normalizeChecks(current.checks) ?? pr.checks;
+        pr.headSha ??= current.headSha;
+      }
+    }
+  }
+
+  function buildRepos() {
+    const groups = new Map();
+    function ensure(source, label) {
+      if (!groups.has(source.key)) groups.set(source.key, groupFor(source, label));
+      return groups.get(source.key);
+    }
     for (const [computer, list] of state.returns) {
       if (!isOnline(computer)) continue;
-      for (const receipt of list) {
-        const prs = receipt.returned?.prs;
-        if (!Array.isArray(prs) || !prs.length) continue;
-        const project = String(receipt.project ?? "");
-        for (const raw of prs) {
-          if (!raw || typeof raw !== "object") continue;
-          const repo = String(raw.repo ?? "");
-          const name = repoBasename(repo) || project;
-          if (!name) continue;
-          const group = ensure(computer, name, { repo, project, id: repositoryOf(raw.url) ?? repositoryOf(repo) });
-          const number = prNumber(raw.url);
-          const prKey = number != null ? `#${number}` : (raw.url || raw.branch || "");
-          mergePr(group, prKey, { number, branch: String(raw.branch ?? ""), url: String(raw.url ?? ""),
-            worker: String(receipt.label || receipt.project || receipt.id || ""), tests: String(raw.tests ?? "") });
-        }
+      for (const { source, raw, worker } of list) {
+        const number = prNumber(raw.url);
+        if (number == null) continue;
+        mergePr(ensure(source, source.path), `#${number}`, { ...raw, number, worker });
       }
     }
-
     for (const row of agentRows()) {
-      const project = projectOf(row.child);
       const entry = state.pulls.get(pullsKey(row));
-      if (!entry?.available) continue;
-      const group = ensure(row.computer, project, { repo: project, project, id: repositoryOf(entry.webUrl) ?? repositoryOf(entry.pulls[0]?.url) });
-      group.agents = true;
-      for (const pull of entry.pulls) if (pull && pull.number != null) mergePr(group, `#${pull.number}`, pull);
-      const current = entry.current;
-      if (current && current.number != null) {
-        const pr = group.prs.get(`#${current.number}`);
-        if (pr) pr.checks = normalizeChecks(current.checks) ?? pr.checks;
-      }
+      if (entry?.available && entry.source) addPulls(ensure(entry.source, entry.source.project), entry);
     }
 
-    for (const group of groups) group.key = `${group.computer}\u0000${group.id?.path ?? group.name}`;
-    const list = scoped ? (state.scope ? scopedRepo(groups) : []) : groups;
+    const all = [...groups.values()];
+    const list = scoped ? (state.scope ? scopedRepo(all) : []) : all;
     for (const group of list) {
       for (const pr of group.prs.values()) {
-        pr.from ??= { computer: group.computer, project: group.project };
-        pr.authority = authorityFor(pr.from.computer, pr.from.project, group.repo);
+        pr.authority = authorityFor(pr.from);
+        pr.target = JSON.stringify([pr.from.key, pr.number, pr.branch, pr.headSha]);
       }
       group.integrator = state.integrators.get(group.computer) ?? null;
-      group.authority = authorityFor(group.computer, group.project, group.repo);
+      group.authority = authorityFor(group.source);
     }
     list.sort((a, b) => a.repo.localeCompare(b.repo));
     return list;
@@ -392,6 +374,8 @@ export function mountTrains(container, { scoped = false } = {}) {
     const checks = worstChecks(group);
     if (checks) meta.append(el("span", `trains-chip ${checks}`, checks));
     meta.append(el("span", "trains-row-host", group.computer));
+    // The host is said only where the same path stands on another one too.
+    if (repos.some((other) => other.source.path === group.source.path && other.source.host !== group.source.host)) meta.append(el("span", "trains-row-host", group.source.host));
     main.append(meta);
     row.append(main, el("span", "trains-row-count", String(group.prs.size)));
     row.addEventListener("click", () => select(group.key));
@@ -443,14 +427,14 @@ export function mountTrains(container, { scoped = false } = {}) {
     for (const action of ["merge", "publish"]) {
       if (actionVerdict(pr, action) !== "ask") continue;
       const btn = el("button", "trains-btn accent", cap(action));
-      const busy = state.confirm?.status === "saving" && state.confirm?.groupKey === group.key && state.confirm?.prKey === pr.key;
+      const busy = state.confirm?.status === "saving" && state.confirm?.groupKey === group.key && state.confirm?.prKey === pr.target;
       btn.disabled = busy;
-      btn.addEventListener("click", shown.action(() => askConfirm(group, pr, action)));
+      btn.addEventListener("click", shown.action(() => { if (btn.isConnected) askConfirm(group, pr, action); }));
       actions.append(btn);
     }
     if (actions.childNodes.length) main.append(actions);
     wrap.append(main);
-    if (state.confirm?.groupKey === group.key && state.confirm?.prKey === pr.key) wrap.append(inlineConfirm(group, pr));
+    if (state.confirm?.groupKey === group.key && state.confirm?.prKey === pr.target) wrap.append(inlineConfirm());
     return wrap;
   }
 
@@ -462,7 +446,11 @@ export function mountTrains(container, { scoped = false } = {}) {
   function renderDetail() {
     const group = repos.find((g) => g.key === state.selected) ?? null;
     if (!group) {
-      patchChildren(detailEl, [{ key: "empty", node: el("div", "trains-empty", "Select a repository.") }]);
+      const forge = state.scope?.forge;
+      const missing = forge?.missing ? "No checkout of this project on this computer."
+        : forge?.loading || !forge ? "Reading the checkout…"
+        : forge.data?.message || forge.error || "This checkout names no repository on a git host.";
+      patchChildren(detailEl, [{ key: "empty", node: el("div", "trains-empty", scoped ? missing : "Select a repository.") }]);
       return;
     }
 
@@ -487,11 +475,11 @@ export function mountTrains(container, { scoped = false } = {}) {
       ? { key: "list", node: el("div", "trains-prs") }
       : { key: "none", node: el("div", "trains-note", "No open pull requests for this repository.") }]);
     // A row carries its own confirmation, so it is redrawn when that changes and left alone otherwise.
-    if (prs.length) patchChildren(body.get("list"), prs.map((pr) => shown.hold().row(pr.key, prRow(group, pr), rowData(pr))));
+    if (prs.length) patchChildren(body.get("list"), prs.map((pr) => shown.hold().row(pr.target, prRow(group, pr), rowData(pr))));
   }
 
   /** What a row's buttons use and its text does not show. */
-  const rowData = (pr) => [pr.key, pr.from, pr.authority?.project];
+  const rowData = (pr) => pr.authority?.ask;
 
   /** A project's own pull requests: what can be merged, what the next version takes, what is still in work. */
   function renderScoped(group, head, prs) {
@@ -504,12 +492,14 @@ export function mountTrains(container, { scoped = false } = {}) {
       const box = el("div", "trains-prs");
       box.append(...rows.map((pr) => prRow(group, pr)));
       section.append(label, box);
-      return [shown.hold().row(key, section, rows.map(rowData))];
+      return [shown.hold().row(JSON.stringify([group.key, key, rows.map((pr) => pr.target)]), section, rows.map(rowData))];
     };
-    const unread = state.scope.git?.available === false ? state.scope.git.message : "";
+    // The host did not answer, or nobody is signed in to it: what others know stays, and the reason is said.
+    const data = state.scope.forge?.data;
+    const unread = data?.available === false ? data.message || "The requests of this checkout could not be read." : "";
     patchChildren(detailEl, [
       ...list("ready", "Ready to merge", ready),
-      ...(prs.length ? [] : [{ key: "none", node: el("div", "trains-note", unread || (state.settled ? "No open pull requests." : "Loading\u2026")) }]),
+      ...(prs.length && !unread ? [] : [{ key: "none", node: el("div", "trains-note", unread || (state.settled ? "No open pull requests." : "Loading\u2026")) }]),
       // Who ships it and what needs a yes: said only where a computer knows one of the two.
       ...(group.authority || group.integrator ? [{ key: `head:${group.key}`, node: head }] : []),
       ...list("work", "In work", prs.filter((pr) => !ready.includes(pr))),
@@ -519,6 +509,11 @@ export function mountTrains(container, { scoped = false } = {}) {
   function render() {
     repos = buildRepos();
     if (!repos.some((g) => g.key === state.selected)) { state.selected = repos[0]?.key ?? null; state.confirm = null; }
+    if (state.confirm) {
+      const group = repos.find((one) => one.key === state.confirm.groupKey);
+      const match = group && [...group.prs.values()].find((pr) => pr.target === state.confirm.prKey);
+      if (!match || actionVerdict(match, state.confirm.action) !== "ask") state.confirm = null;
+    }
     setText(subEl, onlineComputers().length
       ? `${repos.length} repositor${repos.length === 1 ? "y" : "ies"}` : "No computer online");
     renderRepos();
@@ -535,20 +530,21 @@ export function mountTrains(container, { scoped = false } = {}) {
 
   // ---- actions --------------------------------------------------------
 
+  let confirmationId = 0;
   function askConfirm(group, pr, action) {
     state.confirm = {
-      groupKey: group.key, prKey: pr.key, action,
-      project: pr.authority?.project ?? pr.from.project,
-      computer: pr.from.computer, status: "idle", note: "",
+      id: ++confirmationId, groupKey: group.key, prKey: pr.target, action, source: pr.from,
+      what: `${repoBasename(pr.from.path)} #${pr.number} ${pr.title || pr.branch}`.trim(),
+      status: "idle", note: "",
     };
     renderDetail();
   }
 
-  function inlineConfirm(group, pr) {
+  function inlineConfirm() {
     const box = el("div", "trains-inline");
     const confirm = state.confirm;
-    const what = `${group.repo}${pr.number != null ? ` #${pr.number}` : ""}${pr.title ? ` ${pr.title}` : pr.branch ? ` ${pr.branch}` : ""}`;
-    box.append(el("div", "trains-inline-text", `Allow ${confirm.action} for ${what}? This lets one agent dispatch ${confirm.action} in ${confirm.project} on ${confirm.computer} within the next 30 minutes. Nothing is ${confirm.action === "merge" ? "merged" : "published"} by this button itself; the integrator does it.`));
+    const { host, path, project, computer } = confirm.source;
+    box.append(el("div", "trains-inline-text", `Allow ${confirm.action} for ${confirm.what}? This lets one agent dispatch ${confirm.action} in ${project} on ${computer} (${host}/${path}) within the next 30 minutes. Nothing is ${confirm.action === "merge" ? "merged" : "published"} by this button itself; the integrator does it.`));
     const actions = el("div", "trains-inline-actions");
     const go = el("button", "trains-btn accent", `Allow ${confirm.action}`);
     go.disabled = confirm.status === "saving";
@@ -562,12 +558,12 @@ export function mountTrains(container, { scoped = false } = {}) {
   }
 
   async function confirmAction(confirm) {
-    if (state.confirm !== confirm || confirm.status === "saving") return;
+    if (state.confirm?.id !== confirm.id || confirm.status === "saving") return;
     confirm.status = "saving";
     confirm.note = "Confirming…";
     renderDetail();
     try {
-      const body = await hookPost(confirm.computer, "/v1/authority/confirm", { project: confirm.project, actions: [confirm.action] });
+      const body = await hookPost(confirm.source.computer, "/v1/authority/confirm", { project: confirm.source.project, actions: [confirm.action] });
       const confirmation = body?.confirmation;
       confirm.status = "done";
       confirm.note = confirmation?.expiresAt
@@ -576,7 +572,7 @@ export function mountTrains(container, { scoped = false } = {}) {
       confirm.status = "failed";
       confirm.note = err?.message || "Could not confirm.";
     }
-    if (state.confirm === confirm) renderDetail();
+    if (state.confirm?.id === confirm.id) renderDetail();
   }
 
   // ---- wiring ---------------------------------------------------------

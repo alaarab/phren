@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir, grantAdmin, } from "../test-helpers.js";
 import { addFindingsToFile } from "../shared/content.js";
 import { removeFinding, } from "../data/access.js";
+import { addStoreToRegistry } from "../store-registry.js";
 import { register } from "../tools/finding.js";
 import type { McpContext } from "../tools/types.js";
 
@@ -65,6 +66,24 @@ afterEach(() => {
 });
 
 describe("add_finding MCP tool", () => {
+  it("pins launched MCP findings when project is omitted", async () => {
+    const team = path.join(tmp.path, ".team");
+    seedProject(team);
+    grantAdmin(team);
+    addStoreToRegistry(tmp.path, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+    vi.stubEnv("PHREN_LAUNCH_PROJECT", "shared/myapp");
+    try {
+      const server = makeMockServer();
+      register(server as never, { phrenPath: tmp.path, profile: "", db: () => { throw new Error("unused"); },
+        rebuildIndex: async () => {}, updateFileInIndex: () => {}, withWriteQueue: async fn => fn() });
+      const finding = "Checkout retries require a fresh warehouse reservation before packaging.";
+      expect(parseResult(await server.call("add_finding", { finding })).ok).toBe(true);
+      const journal = path.join(team, PROJECT, "journal");
+      expect(fs.readdirSync(journal).some(file => fs.readFileSync(path.join(journal, file), "utf8").includes(finding))).toBe(true);
+      expect(fs.existsSync(findingsPath())).toBe(false);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("accepts a slash-joined device list through the registered tool", async () => {
     const server = makeMockServer();
     const ctx: McpContext = { phrenPath: tmp.path, profile: "", db: () => { throw new Error("unused"); },
