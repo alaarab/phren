@@ -119,7 +119,11 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     savedToday.render();
   }, 1500);
   const pulls = createPulls({
-    changed: (loading) => { slowPaint.schedule(); if (!loading) slowPaint.flush(); },
+    changed: (loading) => {
+      slowPaint.schedule();
+      // With the rows above it, or the card would move when those settle.
+      if (!loading) { paint.flush(); slowPaint.flush(); }
+    },
     block, computers: onlineNames, isVisible: () => visible, openProject: openPullProject,
     // A session there moved in the last week; and not a computer that is stressed or low on battery.
     active: (computer, project) => sessions(state.merged).some((row) => row.computer === computer && projectOf(row.child) === project && Date.now() - (Date.parse(row.child.lastChangedAt ?? "") || 0) < WEEK_MS),
