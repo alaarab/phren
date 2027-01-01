@@ -13,7 +13,7 @@ const listeners = new Set();
 let wake = null;
 let generation = 0;
 
-const keyOf = (computer, repository, number) => `${computer}\u0000${repository || ""}\u0000${number}`;
+const keyOf = (computer, repository, number, account) => JSON.stringify([computer, repository, number, account]);
 const changed = () => { for (const fn of listeners) fn(); };
 
 /** What to do with an armed request given its latest look: "merge", "wait",
@@ -32,22 +32,22 @@ export function mergeDecision(arm, pull) {
 }
 
 /** Whether this request is armed. */
-export function isArmed(computer, repository, number) {
-  return armed.has(keyOf(computer, repository, number));
+export function isArmed(computer, repository, number, expectedAccount) {
+  return armed.has(keyOf(computer, repository, number, expectedAccount));
 }
 
 /** Arm a request. `scope` is the /v1/git body that finds its branch
  *  ({ target, worktree? }); `headSha` pins the commit that may be merged. */
 export function armMerge({ computer, scope, expectedAccount, number, method, headSha, repository, remote, ref = "#", title = "", project = "" }) {
   if (!repository || !headSha) return;
-  const key = keyOf(computer, repository, number);
+  const key = keyOf(computer, repository, number, expectedAccount);
   armed.set(key, { generation: ++generation, expectedAccount, remote, key, computer, scope, number, method, headSha, repository, ref, title, project });
   changed();
   wake?.();
 }
 
-export function disarmMerge(computer, repository, number) {
-  if (armed.delete(keyOf(computer, repository, number))) changed();
+export function disarmMerge(computer, repository, number, expectedAccount) {
+  if (armed.delete(keyOf(computer, repository, number, expectedAccount))) changed();
 }
 
 /** Call `fn()` whenever the armed set changes. Returns the stop. */

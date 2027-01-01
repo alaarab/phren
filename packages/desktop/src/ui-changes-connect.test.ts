@@ -72,3 +72,13 @@ it("submits the host shown by the visible Connect card while a refresh has newer
     expect(root.all().some(node => node.textContent === "Sends the token to api-b.example")).toBe(false);
   } finally { view.close(); }
 });
+
+it("resolves an unnamed account by ID and refuses a different login", async () => {
+  // @ts-expect-error browser module
+  const { verifiedLogin } = await import("../ui/git-signin.js");
+  hooks.post.mockResolvedValueOnce({ account: { id: "a1", user: "sam", state: "connected" } })
+    .mockResolvedValueOnce({ account: { id: "a2", user: "lee", state: "connected" } });
+  expect(await verifiedLogin("desk", "a1")).toBe("sam");
+  expect(await verifiedLogin("desk", "a1")).toBeUndefined();
+  expect(hooks.post.mock.calls[0]).toEqual(["desk", "/v1/git/accounts/check", { id: "a1" }]);
+});

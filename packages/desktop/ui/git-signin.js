@@ -6,6 +6,13 @@ import { hostMark } from "./changes/util.js";
 
 export const accounts = (computer, action, body = {}) => hookPost(computer, "/v1/git/accounts/" + action, body);
 
+// A login from the computer's environment may have no local username.
+export async function verifiedLogin(computer, id) {
+  const result = await accounts(computer, "check", { id }).catch(() => null);
+  const account = result?.account;
+  if (account?.id === id && account.state === "connected") return account.user;
+}
+
 export function control(label, run, kind) {
   const button = el("button", "git-control", label);
   button.type = "button";

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { armMerge, mergeDecision, startMergeWhenGreen } from "../ui/shell/merge-when-green.js";
+import { armMerge, disarmMerge, isArmed, mergeDecision, startMergeWhenGreen } from "../ui/shell/merge-when-green.js";
 
 const arm = { number: 42, headSha: "abc1234" };
 const pull = (over: Record<string, unknown> = {}) => ({ number: 42, state: "OPEN", headSha: "abc1234", checks: "passing", mergeState: "CLEAN", ...over });
@@ -67,4 +67,14 @@ it("refreshes the account after a delayed merge conflict without merging again",
     expect(notify.mock.calls[0][0]).toContain("@lee");
     expect(post.mock.calls.map(call => call[1])).toEqual(["/v1/git/pulls", "/v1/git/pr/merge", "/v1/git/pulls"]);
   } finally { watcher.stop(); }
+});
+
+it("a different account cannot see or cancel an armed merge", () => {
+  const repository = "/work/notes";
+  armMerge({ ...arm, computer: "desk", repository, scope: {}, expectedAccount: "first", method: "merge" });
+  try {
+    expect(isArmed("desk", repository, 42, "second")).toBe(false);
+    disarmMerge("desk", repository, 42, "second");
+    expect(isArmed("desk", repository, 42, "first")).toBe(true);
+  } finally { disarmMerge("desk", repository, 42, "first"); }
 });
