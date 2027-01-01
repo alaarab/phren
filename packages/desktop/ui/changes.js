@@ -1022,6 +1022,8 @@ export function openChanges(el, ctx) {
     if (!state.worktree) item("Worktrees…", "worktrees", () => selectView("worktrees"));
     if (open.length) item(`Stage all ${new Set(open.map(f => f.path)).size}`, "stage-all", () => { choose("open"); doStageAll(); });
     if (staged.length) item("Unstage all", "unstage-all", () => write(() => hookPost(computer, "/v1/git/unstage", scopeBody({ paths: staged.map(f => f.path), expectedRepository: repo() }))));
+    // Said here and nowhere else: what an older Hook cannot do is simply not offered.
+    if (["gitPinnedPublish", "gitDiffChoice", "pullWatch", "requestReview"].some(name => store.can(computer, name) === false)) menu.appendChild(div("chg-card-hint", `Update Phren on ${computer === "This computer" ? "this computer" : computer} for more`));
     menuKeys(menu, () => { state.gitMenu = false; render(); el.querySelector(".chg-card-more")?.focus(); });
     return menu;
   }

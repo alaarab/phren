@@ -122,6 +122,14 @@ checks are tabs of its page; the same across all projects (Code, CI, Trains) and
 all computers (Previews, Browsers) opens from ⌘K. ⌘1 to ⌘8 open the pages of the list, ⌘9
 Code and ⌘, Settings. ⌘[ and ⌘] go back and forward.
 
+An agent that asks for you has two lines: its title, and under it the branch and
+why: its question, a result you have not looked at, or what stopped it, such as
+**Stopped: usage limit, back 5:10 PM**. On Home such an agent has the button that
+fits: **Continue at 5:10 PM**, **Try again** or **Sign in**. A working agent has one line. What is finished and looked at, or idle with nothing new, stands in
+one line at the foot of the agents, such as **12 done**. Press it to see them; a
+row comes back by itself when something happens. Pinned chats, chats with a draft
+and the open chat stay where they are.
+
 | Section | What it holds |
 |---|---|
 | Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open requests, outstanding checks, issues, the scheduled prompts due in the next 12 hours (Next) |
@@ -205,6 +213,30 @@ the agent list and on the Git card marks a watched agent. After three wakes
 Watch stops until you switch it on again, which allows three more. It also ends
 when the request is merged or closed, or its agent is gone. **Fix it** is left
 out while Watch is on, so that two agents do not work on the same failure.
+
+**Review** on a project's **Pull requests** tab opens one request: its files and
+the whole branch's diff, with what others wrote on its lines. Press a line's
+number to comment. Comments stay drafts on that computer, also after a restart,
+until you press **Send review**, which sends them as one review: Comment,
+Approve or Ask for changes. The list shows how many drafts wait, with **Go on**.
+On your own request you can comment, not approve. Under the button stands the
+account it goes out as. A review written with one account is not sent with
+another until you press **Go on as** that account. If the branch moved
+meanwhile, nothing is sent and you look at the new commit first; a comment whose
+line is gone is kept and goes out in the review's own text. One that fits several
+lines waits until you pick its line. If the host stops halfway, **Send the rest** reads
+the request again, so nothing is sent twice. What you change after it had
+arrived stays beside it as new words. It needs a Hook with this feature on that
+computer.
+
+Every review needs a yes on your paired phone. **Confirm on your phone** shows
+what was asked, and **Cancel** takes it back. The phone's card says what goes out,
+where and in whose name. The yes counts for exactly that: if the review, the
+request or the account changed meanwhile, nothing is sent and the page says why.
+Without an answer in two minutes nothing is sent either, and your draft stays. On
+a computer without a paired phone you can read and write drafts, not send. This
+guards what goes out through Phren: a program running as you can still use the
+`gh` you are signed in to.
 
 The desktop also notifies you when the pull request of a working (or recently
 active) session's branch turns failing or passing. It asks each project's Hook

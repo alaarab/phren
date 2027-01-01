@@ -49,6 +49,17 @@ it("reports a store's GitHub repository and branch without exposing its remote c
   expect(await storeHead(store, index)).not.toHaveProperty("repositoryIdentity");
 });
 
+it("reports the store's repository on any Git host, without its credentials", async () => {
+  execFileSync("git", ["-C", store, "remote", "add", "origin", "https://me:private-password@gitboy.test/me/Notes.git"]);
+  const branch = execFileSync("git", ["-C", store, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }).trim();
+  const head = await storeHead(store, index);
+  expect(head.storeRemote).toEqual({ host: "gitboy.test", repository: "me/Notes", branch });
+  expect(head).not.toHaveProperty("repositoryIdentity");
+  expect(JSON.stringify(head)).not.toContain("private-password");
+  execFileSync("git", ["-C", store, "remote", "remove", "origin"]);
+  expect(await storeHead(store, index)).not.toHaveProperty("storeRemote");
+});
+
 it("only identifies GitHub remotes, preserving distinct hosts and local stores", () => {
   for (const remote of ["git@github.com:Owner/Memory.git", "ssh://git@github.com/Owner/Memory.git", "https://github.com/Owner/Memory.git/"]) {
     expect(githubStoreRepository(remote)).toBe("owner/memory");
@@ -62,7 +73,7 @@ it("names a store's remote on any Git host, without its credentials", () => {
   for (const remote of ["git@gitboy.test:me/notes.git", "https://me:secret@GitBoy.test/me/notes", "ssh://git@gitboy.test:2222/me/notes.git/"]) {
     expect(storeRemoteAddress(remote)).toEqual({ host: "gitboy.test", repository: "me/notes" });
   }
-  for (const remote of ["", "/some/local/repo", "file:///some/repo", "https://gitboy.test/", "C:\\repos\\notes"]) expect(storeRemoteAddress(remote)).toBeUndefined();
+  for (const remote of ["", "/some/local/repo", "file:///some/repo", "https://gitboy.test/", "C:\\repos\\notes", "C:/Users/me/notes"]) expect(storeRemoteAddress(remote)).toBeUndefined();
 });
 
 it("serves the working tree, uncommitted edits included, without ignored files", async () => {

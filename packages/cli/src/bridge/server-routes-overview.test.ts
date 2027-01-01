@@ -9,12 +9,13 @@ import { paneAccountKey, recordPaneAccount } from "./pane-accounts.js";
 
 // Git never answers: a starved machine where a branch read outlasts the phone's patience.
 const reads = vi.hoisted(() => ({
-  prefix: "session-", session: undefined as string | undefined,
+  prefix: "session-", session: undefined as string | undefined, broke: undefined as string | undefined,
   model: vi.fn(async () => ({ model: "opus" })),
   children: vi.fn(async (): Promise<unknown[]> => [{ state: "running", provider: "claude", children: [] }]),
 }));
 vi.mock("./projects.js", async importOriginal => ({ ...await importOriginal<object>(), repositoryBranch: () => new Promise<never>(() => {}) }));
 vi.mock("./herdr.js", async importOriginal => ({ ...await importOriginal<object>(), paneChatState: async (_server: string, pane: Json) => ({ sessionId: reads.session ?? `${reads.prefix}${pane.pane_id}` }) }));
+vi.mock("./turn-fault.js", () => ({ readTurnFault: async (_source: string, session: string) => session === reads.broke ? { reason: "server", at: "2027-01-01T08:28:36.825Z" } : undefined }));
 vi.mock("./steps.js", () => ({ modelAndActivity: reads.model, currentStep: async () => undefined }));
 vi.mock("./transcripts.js", async importOriginal => ({ ...await importOriginal<object>(), childAgentTree: reads.children }));
 
@@ -106,6 +107,33 @@ describe("the overview on a loaded computer", () => {
       expect(row).not.toHaveProperty("runningChildren");
       expect(pane.agent_status).toBe("idle");
     } finally { reads.session = undefined; reads.children.mockResolvedValue([]); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it("says that an agent's last turn broke off, as an idle row, unless its helpers still work", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "phren-overview-fault-")), session = "bbbbbbbb-1111-4111-8111-111111111111";
+    vi.stubEnv("PHREN_BRIDGE_HOME", root); reads.session = reads.broke = session;
+    const pane = objects(snapshot.panes).find(row => row.pane_id === "w13:p2")!;
+    const row = async () => {
+      const read = workspacesReader({ modules: { has: () => false } as never, info: {} as never,
+        agentHooks: { overview: { renew() {} }, pendingPanes: () => new Set<string>() } as never,
+        journal: { record: async () => {} } as never, tabActivity: { observe: async () => ({ generation: 0, stamps: new Map() }), recordStatus: async () => new Map() } as never,
+        contextUsage: { read: async () => new Map() } as never });
+      const answer = await read("default", structuredClone(snapshot), false);
+      return objects(answer.groups).flatMap(group => objects(group.children)).find(tab => (tab.target as Json)?.pane === "w13:p2")!;
+    };
+    try {
+      reads.children.mockResolvedValue([]);
+      // Claude sent no Stop, so its record still has an unanswered prompt.
+      await noteTurn("default", String(pane.pane_id), { event: "UserPromptSubmit", input: "owner", terminal: String(pane.terminal_id), source: "claude", session });
+      expect(await row()).toMatchObject({ agentStatus: "idle", stopped: { reason: "server", at: "2027-01-01T08:28:36.825Z" } });
+      reads.broke = undefined;
+      const fine = await row();
+      expect(fine).toMatchObject({ agentStatus: "working" }); expect(fine).not.toHaveProperty("stopped");
+      reads.session = reads.broke = "cccccccc-1111-4111-8111-111111111111";
+      reads.children.mockResolvedValue([{ state: "running", provider: "claude", children: [] }]);
+      const helped = await row();
+      expect(helped).toMatchObject({ agentStatus: "working" }); expect(helped).not.toHaveProperty("stopped");
+    } finally { reads.session = reads.broke = undefined; reads.children.mockResolvedValue([]); vi.unstubAllEnvs(); await rm(root, { recursive: true, force: true }); }
   });
 
   it("puts the Claude account on a row whose pane has one recorded", async () => {

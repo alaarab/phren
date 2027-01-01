@@ -1,5 +1,6 @@
 import hosts from "../../git-hosts.json" with { type: "json" };
 import type { GitHost, GitHostProvider, HostTerms, MergeRequest, RequestList } from "./git-hosts.js";
+import type { ReviewFile, ReviewLook, ReviewParts, ReviewRemark, ReviewVerdict } from "./git-host-review.js";
 import { trustNews, watchedChecks, watchedConflict, type WatchLook, type WatchNews, type WatchRequest } from "./git-host-watch.js";
 import { resolveHostToken } from "./git-host-auth.js";
 import { fillFromCommits } from "./git-host-gitlab.js";
@@ -225,27 +226,30 @@ async function writersOf(ctx: Ctx, viewer: string): Promise<(name: string) => bo
 const discussions = new Map<string, { count: number; comments: Json[] }>();
 const MAX_DISCUSSIONS = 1_000;
 
+async function paged(ctx: Ctx, route: string, key: string): Promise<Json[]> {
+  const all: Json[] = [];
+  for (let page = 0, cursor = ""; page < 10; page++) {
+    const answer = obj((await call<Json>(ctx, `${route}?limit=50${cursor && `&cursor=${encodeURIComponent(cursor)}`}`)).json);
+    all.push(...rows(answer[key]));
+    if (typeof answer.next_cursor !== "string" || !answer.next_cursor) break;
+    cursor = answer.next_cursor;
+  }
+  return all;
+}
+const discussionsOf = (ctx: Ctx, number: number): Promise<Json[]> => paged(ctx, `/pulls/${number}/discussions`, "items").catch(error => {
+  if (error instanceof HostApiError && error.status === 404) return []; // a gitboy from before line comments
+  throw error;
+});
+const discussionComments = (ctx: Ctx, number: number, thread: Json): Promise<Json[]> => paged(ctx, `/pulls/${number}/discussions/${encodeURIComponent(String(thread.id))}/comments`, "comments");
+
 async function lineComments(ctx: Ctx, number: number): Promise<Json[]> {
-  const paged = async (route: string, key: string): Promise<Json[]> => {
-    const all: Json[] = [];
-    for (let page = 0, cursor = ""; page < 10; page++) {
-      const answer = obj((await call<Json>(ctx, `${route}?limit=50${cursor && `&cursor=${encodeURIComponent(cursor)}`}`)).json);
-      all.push(...rows(answer[key]));
-      if (typeof answer.next_cursor !== "string" || !answer.next_cursor) break;
-      cursor = answer.next_cursor;
-    }
-    return all;
-  };
-  const threads = await paged(`/pulls/${number}/discussions`, "items").catch(error => {
-    if (error instanceof HostApiError && error.status === 404) return []; // a gitboy from before line comments
-    throw error;
-  });
+  const threads = await discussionsOf(ctx, number);
   const found: Json[] = [];
   for (const thread of threads) {
     const key = `${ctx.api} ${ctx.repo} ${String(thread.id)}`, count = Number(thread.comment_count);
     let known = discussions.get(key);
     if (!known || known.count !== count) {
-      known = { count, comments: (await paged(`/pulls/${number}/discussions/${encodeURIComponent(String(thread.id))}/comments`, "comments"))
+      known = { count, comments: (await discussionComments(ctx, number, thread))
         .map(({ id, author_username, created_at }) => ({ id, author_username, created_at })) };
       if (discussions.size >= MAX_DISCUSSIONS) discussions.delete(discussions.keys().next().value!);
     }
@@ -275,6 +279,36 @@ async function watchRequest(ctx: Ctx, number: number, seen?: WatchRequest["seen"
   look.news = await trustNews([...reviews.map(row => news("review", "r", row, String(row.reviewer_username ?? ""))), ...comments.map(row => news("comment", "c", row, String(row.author_username ?? ""))),
     ...lines.map(row => news("comment", "l", row, String(row.author_username ?? "")))], seen, async author => (await (writers ??= writersOf(ctx, viewer)))(author));
   return look;
+}
+
+async function reviewLook(ctx: Ctx, number: number): Promise<ReviewLook> {
+  const pull = obj((await call<Json>(ctx, `/pulls/${number}`)).json), headSha = String(pull.head_sha ?? ""), baseSha = String(pull.base_sha ?? ""), author = String(pull.author_username ?? "");
+  const [viewer, diff, threads] = await Promise.all([
+    ctx.account.user ?? hostJson<Json>(`${ctx.api}/user`, { token: ctx.token, scheme: "bearer" }).then(({ json }) => String(obj(json).username ?? "")),
+    stateOf(pull) === "OPEN" ? call<Json>(ctx, `/pulls/${number}/review-diff?expected_head_sha=${headSha}&expected_base_sha=${baseSha}`).then(({ json }) => rows(obj(json).files)) : [], discussionsOf(ctx, number)]);
+  const mine = (name: unknown) => !!viewer && String(name ?? "").toLowerCase() === viewer.toLowerCase();
+  const verdict = (state: unknown): ReviewVerdict | undefined => state === "approved" ? "approve" : state === "changes_requested" ? "changes" : undefined;
+  const remarks: ReviewRemark[] = [];
+  for (let start = 0; start < threads.length; start += 8) for (const [thread, comments] of await Promise.all(threads.slice(start, start + 8).map(async thread => [thread, await discussionComments(ctx, number, thread)] as const))) {
+    for (const row of comments) remarks.push({ id: `l${row.id}`, author: String(row.author_username ?? ""), own: mine(row.author_username), at: String(row.created_at ?? ""), body: String(row.body ?? ""),
+      path: String(thread.path ?? ""), side: thread.side === "old" ? "old" : "new", line: thread.outdated === true || typeof thread.line !== "number" ? null : thread.line });
+  }
+  const reviews = rows(pull.reviews).filter(row => mine(row.reviewer_username)).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+  const last = reviews.filter(row => verdict(row.state)).at(-1), standing = last?.commit_sha === headSha ? verdict(last.state) : undefined;
+  return { number, title: String(pull.title ?? ""), url: pullUrl(ctx, pull), author, head: String(pull.head_branch ?? ""), base: String(pull.base_branch ?? ""), state: stateOf(pull).toLowerCase() as ReviewLook["state"], headSha, account: viewer, own: mine(author),
+    files: diff.map((row): ReviewFile => {
+      const text = rows(row.lines), first = text.findIndex(line => line.kind === "hunk"), count = (kind: string) => text.filter(line => line.kind === kind).length, old = typeof row.old_path === "string" && row.old_path !== row.path ? row.old_path : "";
+      return { path: String(row.path ?? ""), ...(old ? { oldPath: old } : {}), status: /^[ADMR]/.test(String(row.status)) ? String(row.status)[0] as ReviewFile["status"] : old ? "R" : "M", additions: count("added"), deletions: count("removed"),
+        ...(row.binary === true || first < 0 ? {} : { patch: text.slice(first).map(line => String(line.text ?? "")).join("\n") }) };
+    }), truncated: false, remarks, said: reviews.map(row => ({ id: `r${row.id}`, body: String(row.body ?? ""), ...(verdict(row.state) ? { verdict: verdict(row.state) } : {}), headSha: String(row.commit_sha ?? "") })),
+    ...(standing && standing !== "comment" ? { standing } : {}), anchor: { baseSha } };
+}
+
+/** gitboy takes each line by itself, then the verdict; both are refused once the branch moved. */
+async function reviewSend(ctx: Ctx, number: number, parts: ReviewParts, look: ReviewLook): Promise<void> {
+  for (const note of parts.notes) await call(ctx, `/pulls/${number}/discussions`, { method: "POST", body: { expected_head_sha: look.headSha, expected_base_sha: look.anchor?.baseSha, path: note.path, side: note.side, line: note.line, body: note.body } });
+  const verdict = parts.verdict === "approve" ? "approved" : parts.verdict === "changes" ? "changes_requested" : "commented";
+  if (parts.body || verdict !== "commented") await call(ctx, `/pulls/${number}/reviews`, { method: "POST", body: { expected_head_sha: look.headSha, state: verdict, body: parts.body ?? "" } });
 }
 
 function failed(error: unknown, domain: string): RequestList {
@@ -359,6 +393,11 @@ export const gitboy: GitHostProvider = {
       const result = failed(error, ctx.domain);
       return { ok: false, reason: result.reason ?? "failed", message: result.message ?? "gitboy refused the merge." };
     }
+  },
+
+  review: {
+    look: async (root, request, host) => reviewLook(await contextOrThrow(root, host), request.number),
+    send: async (root, request, parts, look, host) => reviewSend(await contextOrThrow(root, host), request.number, parts, look),
   },
 
   async watch(root, request, host) {

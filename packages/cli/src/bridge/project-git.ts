@@ -5,6 +5,8 @@ import { isValidProjectName } from "../utils.js";
 import { gitHostToken } from "./git-publish.js";
 import { requireGitCheckout } from "./git-write-policy.js";
 import { gitPulls } from "./git.js";
+import type { GitHost } from "./git-hosts.js";
+import type { RequestReviews } from "./request-review.js";
 import { locateProject } from "./locate.js";
 import { gitRoot } from "./projects.js";
 import { BridgeError, type Json } from "./protocol.js";
@@ -13,7 +15,7 @@ import { BridgeError, type Json } from "./protocol.js";
  *  `GET /v1/projects/:project/git`: the project's host, branch and open pull
  *  requests with their checks, read from its checkout on this computer, so the
  *  desktop's Projects page needs no session running there. */
-export const PROJECT_GIT_ROUTE = /^\/v1\/projects\/([^/]+)\/git(?:\/(host-token))?$/;
+export const PROJECT_GIT_ROUTE = /^\/v1\/projects\/([^/]+)\/git(?:\/(host-token|review))?$/;
 
 /** The recorded source folder for this computer wins; otherwise the folders
  *  `/v1/projects/locate` offers, newest session first. */
@@ -34,9 +36,26 @@ async function projectCheckout(base: string, rawProject: string, activity: Json[
   throw new BridgeError(404, "No checkout of this project on this computer.", { code: "no-checkout" });
 }
 
-export async function projectGit(base: string, rawProject: string, activity: Json[]): Promise<Json> {
-  const checkout = await projectCheckout(base, rawProject, activity);
-  return { ...checkout, ...(await gitPulls(checkout.directory)) };
+export async function projectGit(base: string, rawProject: string, activity: Json[], reviews?: RequestReviews): Promise<Json> {
+  const checkout = await projectCheckout(base, rawProject, activity), list = await gitPulls(checkout.directory);
+  // Comments that wait to be sent, per request. A file that cannot be read says so when a review is opened.
+  const waiting = reviews && typeof list.remote === "string" ? await reviews.waiting(list.remote).catch(() => ({})) : undefined;
+  return { ...checkout, ...list, ...(waiting ? { reviews: waiting } : {}) };
+}
+
+const reviewPlace = z.object({ number: z.coerce.number().int().positive(), expectedRemote: z.string().min(1).max(1024) });
+/** `GET`/`POST /v1/projects/:project/git/review`: one request of the project for a person to review, the draft that
+ * waits here, and its sending. The repository is the one the person's list named, or nothing happens. */
+export async function projectReview(base: string, rawProject: string, activity: Json[], reviews: RequestReviews, asked: Json, write: boolean, signed = false): Promise<Json> {
+  const { number, expectedRemote } = reviewPlace.parse(asked), checkout = await projectCheckout(base, rawProject, activity), list = await gitPulls(checkout.directory);
+  if (list.remote !== expectedRemote) throw new BridgeError(409, "This project's repository changed. Refresh and try again.", { code: "git-remote-changed" });
+  const place = { root: checkout.directory, host: list.host as GitHost, remote: expectedRemote, number };
+  if (!write) return reviews.open(place);
+  if (asked.action === "save") return reviews.save(place, asked.draft);
+  if (asked.action === "discard") return reviews.discard(place);
+  if (asked.action === "send") return reviews.send(place, { rev: asked.rev, headSha: asked.headSha, ...(asked.press === undefined ? {} : { press: asked.press }), ...(asked.resume === undefined ? {} : { resume: asked.resume }) }, signed);
+  if (asked.action === "cancel") return reviews.cancel(place);
+  throw new BridgeError(400, "A review is saved, discarded, sent or taken back.");
 }
 
 /** No pull-list read here: resolve locally before passing a token to the host. */

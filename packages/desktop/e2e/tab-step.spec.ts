@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, overviewFrame, showDone, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness | undefined;
 let unlinkUi: () => void;
@@ -15,6 +15,7 @@ const active = (page: Page) => page.locator(".doc-tab.selected .doc-tab-title");
 async function openThree(page: Page) {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page.locator(".sb-row")).toHaveCount(3);
   for (const name of ["Alpha", "Bravo", "Charlie"]) await page.locator(".sb-row", { hasText: `${name} chat` }).click();
   await expect(active(page)).toHaveText("Charlie chat");
@@ -41,12 +42,14 @@ test("Cmd/Ctrl+[ and ] still walk the visited sections with the step keys instal
   await page.keyboard.press("ControlOrMeta+BracketRight");
   await expect(page).toHaveURL(/#\/home$/);
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(active(page)).toHaveText("Charlie chat"); // no tab stepped
 });
 
 test("it steps within the focused tile only", async ({ page }) => {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page.locator(".sb-row")).toHaveCount(3);
   await page.locator(".sb-row", { hasText: "Alpha chat" }).click();
   await page.keyboard.press("ControlOrMeta+\\"); // split: the new, empty tile is focused
@@ -100,6 +103,7 @@ test("a key that stepped nothing is not prevented", async ({ page }) => {
   await page.locator('.section-pill[data-section="home"]').click();
   expect(await prevented()).toBe(false); // other section: left alone
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await page.keyboard.press("ControlOrMeta+W");
   await page.keyboard.press("ControlOrMeta+W");
   await expect(page.locator(".doc-tab")).toHaveCount(1);

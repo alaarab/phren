@@ -1,7 +1,7 @@
 // A page moves between computers, stores and projects while buttons stand there and answers are still on their way:
 // every action goes to the place it was drawn for, and an answer for a place left behind changes nothing.
 import { expect, test, type Page } from "@playwright/test";
-import { chatRow, linkUi, openChat, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, openChat, overviewFrame, showDone, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness | undefined;
 let unlinkUi: () => void;
@@ -278,6 +278,7 @@ test("a message typed for a helper waits while another agent is open, and a help
   const box = side.locator(".chat-work-input");
   await side.locator(".chat-work-row").hover();
   await box.fill("Also check the logout");
+  await showDone(page);
   await page.locator(".sb-row, .sidebar-row, [data-session]", { hasText: "Write docs" }).first().click();
   await expect(side.getByRole("button", { name: "Helpers", exact: true })).toBeHidden();
   await page.locator(".doc-tab", { hasText: "Fix the login" }).click();
@@ -305,6 +306,7 @@ test("a preview that opens after its page was left is closed again", async ({ pa
   await page.locator("#side").getByRole("button", { name: "Preview", exact: true }).click();
   await page.locator("#side .pv-row", { hasText: "Shop" }).click();
   await expect.poll(() => asked).toBe(1);
+  await showDone(page);
   await page.locator(".sb-row, .sidebar-row, [data-session]", { hasText: "Write docs" }).first().click();
   await page.waitForTimeout(200);
   expect(closed).toEqual([]);

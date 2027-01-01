@@ -195,8 +195,11 @@ export function createTabs(barEl, bodyEl, { onActivate, onEmpty, onClose, onClos
     const index = order.indexOf(id);
     onClosing?.(entry.doc, { index, after: index > 0 ? order.slice(0, index).reverse() : undefined });
     try { entry.handle.close?.(); } catch { /* already closed */ }
+    const behind = id !== active;
     detach(id);
     onClose?.(entry.doc);
+    // The one in front says so itself when the next takes its place.
+    if (behind) document.dispatchEvent(new Event("phren:tabs-changed"));
     return true;
   }
 

@@ -549,7 +549,7 @@ function eventLines(messages: Json[]): string[] {
       // A turn the provider refused (no credit, an outage) has no text of its own: its error is the answer.
       const failure = String(object(message.error).message ?? "").slice(0, 2_000);
       if (complete && failure && !blocks.some(block => block.type === "text")) blocks.push({ type: "text", text: `OpenCode could not finish this turn: ${failure}` });
-      if (blocks.length) emit("assistant/message", { stop_reason: STOP_REASONS[String(message.finish)] || message.finish || "end_turn", message: { role: "assistant", content: blocks,
+      if (blocks.length) emit("assistant/message", { ...(complete && failure ? { error: { type: object(message.error).type, status: object(message.error).status, message: failure } } : {}), stop_reason: STOP_REASONS[String(message.finish)] || message.finish || "end_turn", message: { role: "assistant", content: blocks,
         ...(typeof object(message.model).providerID === "string" && typeof object(message.model).id === "string" ? { model: `${object(message.model).providerID}/${object(message.model).id}` } : {}) },
         usage: transcriptUsage(object(message.tokens)) }, time.created);
       const results = parts.flatMap((part): Json[] => {

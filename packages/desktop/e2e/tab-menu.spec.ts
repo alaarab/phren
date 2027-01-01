@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, overviewFrame, showDone, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness | undefined;
 let unlinkUi: () => void;
@@ -25,6 +25,7 @@ const active = (page: Page) => page.locator(".doc-tab.selected .doc-tab-title");
 async function openAll(page: Page, names = ["Alpha", "Bravo", "Charlie", "Delta"]) {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page.locator(".sb-row")).toHaveCount(4);
   for (const name of names) await page.locator(".sb-row", { hasText: `${name} chat` }).click();
   await expect(titles(page)).toHaveCount(names.length);
@@ -191,6 +192,7 @@ test("with no tab selected one tab is still a tab stop", async ({ page }) => {
 test("Close others with an unsaved file asks about the file, closes the chats and reopens them in place", async ({ page }) => {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await page.locator(".sb-row", { hasText: "Alpha chat" }).click();
   await page.keyboard.press("ControlOrMeta+P");
   await page.keyboard.type("app");
@@ -222,6 +224,7 @@ test("Close others with an unsaved file asks about the file, closes the chats an
 test("Close on an inactive unsaved file brings it forward to ask", async ({ page }) => {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await page.locator(".sb-row", { hasText: "Alpha chat" }).click();
   await page.keyboard.press("ControlOrMeta+P");
   await page.keyboard.type("app");
@@ -239,6 +242,7 @@ test("Mirror tab keeps every tab open while a file has unsaved changes", async (
   await page.route("**/api/layout?*", (r) => r.fulfill({ json: { layout: { focused_pane_id: "alpha", panes: [{ pane_id: "alpha", focused: true, rect: { x: 0, y: 0, width: 80, height: 24 } }] } } }));
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await page.locator(".sb-row", { hasText: "Alpha chat" }).click();
   await page.keyboard.press("ControlOrMeta+P");
   await page.keyboard.type("app");
