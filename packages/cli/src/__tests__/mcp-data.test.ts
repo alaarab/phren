@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir, grantAdmin, writeFile } from "../test-helpers.js";
@@ -49,6 +50,22 @@ describe("mcp-data: export/import round-trip", () => {
   afterEach(() => {
     delete process.env.PHREN_ACTOR;
     tmp.cleanup();
+  });
+
+  it.each([false, true])("keeps intervening writes when import fails (overwrite=%s)", async overwrite => {
+    const file = path.join(tmp.path, "sample", "FINDINGS.md");
+    if (overwrite) writeFile(file, "previous");
+    register(server as any, makeCtx(tmp.path, {
+      rebuildIndex: async () => {
+        execFileSync(process.execPath, ["-e", "require('fs').appendFileSync(process.argv[1], 'saved')", file], { timeout: 5000 });
+        throw new Error("busy");
+      },
+    }));
+    const data = JSON.stringify({ project: "sample", overwrite, findingsRaw: "initial", summary: "temporary" });
+    const result = parseResult(await server.call("import_project", { data }));
+    expect(fs.readFileSync(file, "utf8")).toBe("initialsaved");
+    expect(fs.existsSync(path.join(tmp.path, "sample", "summary.md"))).toBe(false);
+    expect(result.error).toMatch(/incomplete rollback/i);
   });
 
   it("exports a project with findings and summary", async () => {
