@@ -20,6 +20,7 @@ import { createDetail } from "./projects/detail.js";
 import { computerMarks, createGrid } from "./projects/grid.js";
 import { createIssues } from "./projects/issues.js";
 import { hostColor } from "../shell/host-color.js";
+import { sessionsForProject } from "../shell/project-today.js";
 import { createPaint, patchChildren } from "./refresh.js";
 
 const STYLE_ID = "projects-styles";
@@ -65,8 +66,11 @@ export function mountProjects(root) {
     return (state.merged?.computers ?? []).filter((c) => c.state === "online");
   }
 
-  function sessionsFor(computer, name) {
-    return allSessions(state.merged).filter((row) => row.computer === computer && projectOf(row.child) === name);
+  /** The project's agents: those that carry its name, and those that run inside one of its folders. */
+  function sessionsFor(name) {
+    const rows = allSessions(state.merged);
+    const inside = new Set(sessionsForProject(rows, { name, checkouts: ctx.checkoutsOf(name) }));
+    return rows.filter((row) => inside.has(row) || projectOf(row.child) === name);
   }
 
   // ------------------------------------------------------------- loading

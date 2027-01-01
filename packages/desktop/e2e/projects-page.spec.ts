@@ -57,3 +57,12 @@ test("a Hook without issues has no issues block", async ({ page }) => {
   await expect(page.locator(".pj-sessions")).toContainText("No agents here now.");
   await expect(page.locator(".pj-issues")).toHaveCount(0);
 });
+
+test("an agent on a computer that never registered the project still counts", async ({ page }) => {
+  h = await startHarness("projects-elsewhere", { overviewFrames: [overviewFrame([])], routes: { "GET /v1/projects/repos": () => ({ json: { repos: [repo("shop")] } }) },
+    peer: { name: "Devbox", options: { overviewFrames: [overviewFrame([agent("c", "Check old links", "shop", "working")])], routes: { "GET /v1/projects/repos": () => ({ json: { repos: [] } }) } } } });
+  await page.goto(`${h.url}#/projects`, { waitUntil: "domcontentloaded" });
+  await expect(row(page, "shop").locator(".pj-agent.working")).toHaveText("1");
+  await row(page, "shop").click();
+  await expect(page.locator(".pj-sessions .pj-row")).toContainText("Devbox");
+});

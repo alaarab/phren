@@ -71,7 +71,7 @@ export function createDetail(ctx) {
     const today = todayBlock(detail, project);
     // Agents and today's work belong to the project, on whichever computer they run.
     const copies = copiesOf(detail.name);
-    const sessionRows = copies.flatMap((copy) => sessionsFor(copy.computer, detail.name));
+    const sessionRows = sessionsFor(detail.name);
     const sessionsBlock = el("section", "pj-block pj-sessions");
     const sh = el("h2", "section-label", "Agents");
     sh.append(el("span", "pj-count", sessionRows.length ? String(sessionRows.length) : ""));

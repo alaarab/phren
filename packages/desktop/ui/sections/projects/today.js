@@ -1,14 +1,13 @@
-// The Projects page's Today block: chats, pull requests and memory from the local day.
+// The Projects page's Today block: pull requests and memory from the local day.
 import { el } from "../../dom.js";
 import { capitalize, hostTerms } from "../../git-review.js";
-import { projectOf, sessions as allSessions, store } from "../../shell/store.js";
-import { todayGroups, sessionsForProject, TODAY_ROWS } from "../../shell/project-today.js";
+import { todayGroups, TODAY_ROWS } from "../../shell/project-today.js";
 import { loadFindings, openSaved } from "../home/saved-today.js";
 import { savedAgo } from "../../time.js";
 import { checksPill, pullRow } from "./forge.js";
 
 export function createToday(ctx) {
-  const { state, openInAgents } = ctx;
+  const { state } = ctx;
   const renderDetail = () => ctx.renderDetail();
 
   /** The project's findings for the Today block: the shared five-minute cache, so at most one memory read per page view. */
@@ -45,11 +44,10 @@ export function createToday(ctx) {
     midnight = setTimeout(() => { if (state.view === "detail" && state.detail) renderDetail(); scheduleMidnight(); }, Math.max(1000, end - Date.now() + 1000));
   }
 
-  /** Chats, pull requests and memory from today, from what this page already holds. Hidden with no activity. */
+  /** Pull requests and memory from today, from what this page already holds; its chats stand above, under Agents. Hidden with no activity. */
   function todayBlock(detail, project) {
     const git = project.forge?.data;
     const groups = todayGroups({
-      sessions: sessionsForProject(allSessions(state.merged), { name: detail.name, checkouts: checkoutsOf(detail.name) }),
       pulls: Array.isArray(git?.pulls) ? git.pulls : [],
       current: git?.current ?? null,
       findings: project.todayFindings ?? [],
@@ -81,21 +79,6 @@ export function createToday(ctx) {
       }
       block.append(group);
     };
-    section("chats", "Chats", groups.chats, ({ row, at }) => {
-      const button = el("button", "pj-row");
-      const main = el("div", "pj-row-main");
-      main.append(el("span", "pj-row-title", row.child.title || row.child.label || projectOf(row.child)));
-      const meta = el("span", "pj-row-meta");
-      const status = row.child.approvalPending || row.child.agentStatus === "blocked" ? "waiting" : row.child.agentStatus;
-      if (status) meta.append(el("span", `pj-status ${status}`, status));
-      meta.append(el("span", "", savedAgo(at, now)));
-      button.append(main, meta);
-      button.addEventListener("click", () => {
-        const live = store.find(row.computer, row.child.id) ?? row;
-        openInAgents(live.computer, live.child);
-      });
-      return button;
-    });
     section("prs", `${capitalize(terms.long)}s updated today`, groups.prs, ({ pull, at, merged }) => {
       const row = pullRow(pull, terms);
       row.querySelector(".pj-row-meta")?.replaceChildren(...[
@@ -117,5 +100,5 @@ export function createToday(ctx) {
     return block;
   }
 
-  return { loadToday, scheduleMidnight, stopMidnight, todayBlock };
+  return { loadToday, scheduleMidnight, stopMidnight, todayBlock, checkoutsOf };
 }

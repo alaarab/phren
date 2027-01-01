@@ -183,27 +183,30 @@ export function applyKnobs(yaml, values) {
 
 /**
  * The projects of every computer, each name once: which computers have it, its
- * sessions there, and the newest facts. `sessionsFor(computer, name)` gives rows.
+ * agents on any computer (also one that never registered it), and the newest
+ * facts. `sessionsFor(name)` gives rows.
  */
 export function mergeProjects(projects, sessionsFor) {
   const merged = new Map();
   for (const project of projects) {
-    const one = merged.get(project.name) ?? { name: project.name, computers: [], copies: [], sessions: [], findings: 0, summaryLine: "", last: "" };
-    merged.set(project.name, one);
-    const sessions = sessionsFor(project.computer, project.name);
+    let one = merged.get(project.name);
+    if (!one) {
+      one = { name: project.name, computers: [], copies: [], sessions: sessionsFor(project.name), findings: 0, summaryLine: "", last: "" };
+      for (const { child } of one.sessions) if (child.lastChangedAt > one.last) one.last = child.lastChangedAt;
+      merged.set(project.name, one);
+    }
     one.computers.push(project.computer);
     one.copies.push(project);
-    one.sessions.push(...sessions);
     one.findings = Math.max(one.findings, project.counts?.findings ?? 0);
     one.summaryLine ||= project.summaryLine ?? "";
-    for (const at of [project.lastSeen, ...sessions.map((row) => row.child.lastChangedAt)]) if (at && at > one.last) one.last = at;
+    if (project.lastSeen > one.last) one.last = project.lastSeen;
   }
   return [...merged.values()];
 }
 
 /** The copy a project's page opens on: where its newest agent is, else a checkout, else any. */
 export function mainCopy(project) {
-  const newest = [...project.sessions].sort((a, b) => String(b.child.lastChangedAt ?? "").localeCompare(String(a.child.lastChangedAt ?? "")))[0];
+  const newest = project.sessions.filter((row) => project.computers.includes(row.computer)).sort((a, b) => String(b.child.lastChangedAt ?? "").localeCompare(String(a.child.lastChangedAt ?? "")))[0];
   return newest?.computer ?? (project.copies.find((copy) => copy.directory) ?? project.copies[0]).computer;
 }
 

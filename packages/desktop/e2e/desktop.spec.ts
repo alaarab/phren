@@ -1486,9 +1486,9 @@ test("a project page opens with Today: its chats, pull request and memory from t
   await page.locator(".section-pill", { hasText: "Projects" }).click();
   await page.locator(".pj-card", { hasText: "phren" }).first().click();
   const today = page.locator('[data-block="project-today"]');
-  await expect(today.locator(".pj-today-group")).toHaveCount(3);
-  await expect(today.locator('[data-group="chats"] .pj-row')).toHaveCount(1);
-  await expect(today.locator('[data-group="chats"] .pj-row')).toContainText("Fix login");
+  await expect(today.locator(".pj-today-group")).toHaveCount(2);
+  // The day's chats are the agents listed above, once.
+  await expect(page.locator(".pj-sessions .pj-row", { hasText: "Fix login" })).toHaveCount(1);
   await expect(today.locator('[data-group="prs"] .pj-row')).toHaveCount(1);
   await expect(today.locator('[data-group="prs"] .pj-row')).toContainText("#42 Keep the session through the guard");
   await expect(today.locator('[data-group="prs"] .pj-checks.failing')).toBeVisible();
