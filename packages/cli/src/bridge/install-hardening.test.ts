@@ -816,3 +816,22 @@ it("checks systemd before changing files and explains rollback on a fresh machin
   await expect(stat(process.env.PHREN_BRIDGE_HOME!)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(rollback()).rejects.toThrow(/No Phren Hook installation/);
 });
+
+it.skipIf(process.platform === "win32").each([false, true])("recovers rollback after death at activation (reinstall %s)", async reinstall => {
+  const root = process.env.PHREN_BRIDGE_HOME!;
+  const receipt = path.join(root, "installed.json");
+  const live = { value: "0.2.13" };
+  liveVersion(live);
+  await install(live.value);
+  const before = await readFile(receipt);
+  live.value = "0.2.14";
+  await install(live.value);
+  // Recreate the disk boundary after current switched but before the final receipt.
+  await writeFile(receipt, before);
+  await writeFile(path.join(root, "pending.json"), JSON.stringify({ version: live.value, previous: "0.2.13" }));
+  if (reinstall) await install(live.value);
+  live.value = "0.2.13";
+  await rollback();
+  expect(path.basename(await readlink(path.join(root, "current")))).toBe(live.value);
+  expect(JSON.parse(await readFile(receipt, "utf8")).version).toBe(live.value);
+});

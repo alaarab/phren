@@ -306,7 +306,10 @@ async function startAndVerify(version: string) {
 async function withInstallLock(work: () => Promise<void>) {
   const release = tryFileLock(path.join(bridgeRoot(), "installed.json"));
   if (!release) throw new Error("A Hook installation change is already in progress.");
-  try { await work(); } finally { release(); }
+  try {
+    await reconcilePendingSwitch();
+    await work();
+  } finally { release(); }
 }
 
 const helperVersion = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/;
@@ -324,6 +327,24 @@ async function currentVersion(root: string): Promise<string | undefined> {
   return version;
 }
 
+// A process can die after renaming current but before committing installed.json.
+// Only complete the recorded transition when both ends still match.
+async function reconcilePendingSwitch() {
+  const root = bridgeRoot(), pending = path.join(root, "pending.json");
+  const text = await missingFile(readFile(pending, "utf8"));
+  if (!text) return;
+  const change = object(JSON.parse(text));
+  const file = path.join(root, "installed.json");
+  const receipt = await missingFile(readFile(file, "utf8"));
+  if (receipt && change.version === await currentVersion(root)) {
+    const config = object(JSON.parse(receipt));
+    if (config.version === change.previous && typeof change.previous === "string" && helperVersion.test(change.previous)) {
+      await atomic(file, JSON.stringify({ ...config, version: change.version, previous: change.previous }) + "\n");
+    }
+  }
+  await unlink(pending);
+}
+
 async function switchVersion(version: string, previous: string | undefined, edits: SettingsEdit[], options: {
   noService?: boolean;
   files?: string[];
@@ -331,6 +352,7 @@ async function switchVersion(version: string, previous: string | undefined, edit
   finish: () => Promise<void>;
 }) {
   const current = path.join(bridgeRoot(), "current");
+  const pending = previous && previous !== version ? path.join(bridgeRoot(), "pending.json") : undefined;
   const saved: { file: string; backup?: string; keep?: boolean }[] = [];
   let prepared = false, stopped = false, activated = false, editing = false;
   try {
@@ -351,6 +373,7 @@ async function switchVersion(version: string, previous: string | undefined, edit
       stopped = true;
       await stopService();
     }
+    if (pending) await atomic(pending, JSON.stringify({ version, previous }));
     await activate(version);
     activated = true;
     if (!options.noService) await startAndVerify(version);
@@ -380,6 +403,7 @@ async function switchVersion(version: string, previous: string | undefined, edit
     if (failures.length) throw new Error(`${error}\nHook recovery failed: ${failures.join("\n")}`, { cause: error });
     throw error;
   } finally {
+    if (pending) await missingFile(unlink(pending)).catch(error => console.warn(`Could not remove ${pending}: ${error}`));
     for (const { backup, keep } of saved) {
       if (backup && !keep) await missingFile(unlink(backup)).catch(error => console.warn(`Could not remove ${backup}: ${error}`));
     }
