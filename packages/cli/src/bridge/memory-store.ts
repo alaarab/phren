@@ -71,7 +71,7 @@ export function githubStoreRepository(remote: string): string | undefined {
 
 /** The remote a store syncs with, on any Git host: how two computers know they hold the same store. Never its credentials. */
 export function storeRemoteAddress(remote: string): { host: string; repository: string } | undefined {
-  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):(?!\/\/)([^\s]+)$/.exec(remote.trim());
+  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]{2,}):(?!\/\/)([^\s]+)$/.exec(remote.trim());
   let host: string, pathname: string;
   if (scp) [, host, pathname] = scp;
   else {

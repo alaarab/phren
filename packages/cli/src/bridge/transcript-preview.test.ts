@@ -457,6 +457,11 @@ describe("live reply previews", () => {
       .toBe("Two things:\n* first (a)\n* second");
   });
 
+  it("keeps a reply's own line that starts like a tool summary", () => {
+    for (const line of ["Ran 12 tests · all passed", "Updated 4 files · two of them by hand"])
+      expect(claudePanePreview(`❯ Explain this\n⏺ Done.\n  ${line}\n  Next I push it.\n❯`, "Explain this")).toBe(`Done.\n${line}\nNext I push it.`);
+  });
+
   it("strips chrome, prompts and spinners without showing old replies or tool output", () => {
     expect(claudePanePreview("❯ Previous\n⏺ Old reply\n❯ Explain this\n✻ Thinking…\n❯", "Explain this")).toBe("");
     expect(claudePanePreview("⏺ Old reply\n❯", "Explain this")).toBe("");

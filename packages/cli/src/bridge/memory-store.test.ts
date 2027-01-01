@@ -73,7 +73,7 @@ it("names a store's remote on any Git host, without its credentials", () => {
   for (const remote of ["git@gitboy.test:me/notes.git", "https://me:secret@GitBoy.test/me/notes", "ssh://git@gitboy.test:2222/me/notes.git/"]) {
     expect(storeRemoteAddress(remote)).toEqual({ host: "gitboy.test", repository: "me/notes" });
   }
-  for (const remote of ["", "/some/local/repo", "file:///some/repo", "https://gitboy.test/", "C:\\repos\\notes"]) expect(storeRemoteAddress(remote)).toBeUndefined();
+  for (const remote of ["", "/some/local/repo", "file:///some/repo", "https://gitboy.test/", "C:\\repos\\notes", "C:/Users/me/notes"]) expect(storeRemoteAddress(remote)).toBeUndefined();
 });
 
 it("serves the working tree, uncommitted edits included, without ignored files", async () => {
