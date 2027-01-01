@@ -116,6 +116,23 @@ describe("mcp-data: export/import round-trip", () => {
     expect(res.data.findingsRaw).toContain("Always use WAL mode");
   });
 
+  it("restores explicit empty files and leaves omitted ones alone", async () => {
+    register(server as any, makeCtx(tmp.path));
+    const files = ["summary.md", "AGENTS.md", "FINDINGS.md"];
+    for (const file of files) writeFile(path.join(tmp.path, "demo", file), "");
+    const backup = parseResult(await server.call("export_project", { project: "demo" }));
+    for (const file of files) writeFile(path.join(tmp.path, "demo", file), "old");
+    const restore = async (fields: object) => {
+      const data = JSON.stringify({ ...fields, project: "demo", overwrite: true });
+      expect(parseResult(await server.call("import_project", { data })).ok).toBe(true);
+    };
+    const contents = () => files.map(file => fs.readFileSync(path.join(tmp.path, "demo", file), "utf8"));
+    await restore({});
+    expect(contents()).toEqual(["old", "old", "old"]);
+    await restore(backup.data);
+    expect(contents()).toEqual(["", "", ""]);
+  });
+
   it("import recreates project files from exported JSON", async () => {
     // Create and export a project
     const projectDir = path.join(tmp.path, "orig");

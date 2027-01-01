@@ -209,19 +209,19 @@ export function register(server: McpServer, ctx: McpContext): void {
         try {
           fs.mkdirSync(stagedProjectDir, { recursive: true });
 
-          if (parsed.summary) {
+          if (typeof parsed.summary === "string") {
             fs.writeFileSync(path.join(stagedProjectDir, "summary.md"), parsed.summary);
             imported.push("summary.md");
           }
 
           const instructions = parsed.agentsMd ?? parsed.claudeMd;
-          if (instructions) {
+          if (typeof instructions === "string") {
             fs.writeFileSync(path.join(stagedProjectDir, "AGENTS.md"), instructions);
             imported.push("AGENTS.md");
           }
 
           const findingsContent = typeof parsed.findingsRaw === "string" ? parsed.findingsRaw : buildFindingsContent();
-          if (findingsContent) {
+          if (typeof findingsContent === "string") {
             fs.writeFileSync(path.join(stagedProjectDir, FINDINGS_FILENAME), findingsContent);
             imported.push(FINDINGS_FILENAME);
           }
