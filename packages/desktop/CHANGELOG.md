@@ -6,6 +6,10 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Added
+
+- **End a shell or an agent.** × on a plain shell ends it, and asks first when a command is running. × on an agent closes the tab, says that the agent goes on, and offers **End agent**. That is also in the tab's and the sidebar's menu. On a computer with an older Hook, × on a shell always asks.
+
 ### Changed
 
 - **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
@@ -14,6 +18,8 @@ GitHub release notes, and the app shows them when that version is available.
 - **Computers is a page of its own.** Saved today moved from Home to Memory, and the conductor's card to Conductor.
 - **A calmer start**: Home reads only what it shows, and pull requests first for projects with a recent session. The other projects follow a minute later, or at once with **Refresh**.
 - **In a window under 1200 px** the Changes panel no longer opens over the chat by itself. **Changes** opens it, and a press outside closes it.
+- **A subagent's conversation reads like a chat.** It opens in place of the chat with the same bubbles and folded tool calls, its name, model and state, and Back (or Esc) to return. New lines arrive by themselves, and its report stands at the end as its reply. It was plain text in a small box before.
+- **More compact**: sidebar rows, the chat's header, the space round the input and the Files list stand closer together, at the same text size. At 1080 pixels high the conversation gains about 70 pixels.
 
 ### Fixed
 
@@ -21,10 +27,10 @@ GitHub release notes, and the app shows them when that version is available.
 - **Tabs load calmly.** A tab you opened before shows its last content at once, answers are drawn together, and one slow computer no longer holds up the others.
 - **The Changes, Files and Search panel stays closed** when you closed it, also when you open another session or restart. In a wide window it opened again with every session. **Changes** in the bar above the chat opens it again.
 - **An empty split can be closed**: with its ×, with **Close split** in its right-click menu, or with the key that closes a tab. Before, it stayed until you opened something in it.
-
-### Added
-
-- **End a shell or an agent.** × on a plain shell ends it, and asks first when a command is running. × on an agent closes the tab, says that the agent goes on, and offers **End agent**. That is also in the tab's and the sidebar's menu. On a computer with an older Hook, × on a shell always asks.
+- **Open on an agent's card** opens that agent. It always said the transcript could not be read.
+- **A queued message is shown once**, above the input with its actions. It stood in the conversation twice and above the input twice. Attached pictures and files are named there, and Edit brings them back.
+- **A queued message cannot be sent twice.** Send now on one that is already on its way says so, a queue request that got no answer is taken back before the same words are sent, and a message that certainly still goes no longer has a × that only hid it.
+- A picture or file that did not upload stops the send. The message went without it before.
 
 ## [0.2.1] - 2026-12-31
 

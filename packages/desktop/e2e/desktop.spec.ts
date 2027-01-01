@@ -217,9 +217,9 @@ test("queued chat stays pending through cancellation and recovers on a late deli
   await expect(page.locator(".pc-pending-state")).toHaveText("Queued");
   const raw = { type: "user", message: { role: "user", content: "Next review step" } };
   hook.pushTranscript(undefined, { type: "append", totalLines: 21, entries: [{ line: 20, raw: { ...raw, phrenQueued: true } }] });
-  // Seeing the queued transcript bubble proves the frame was rendered.
-  await expect(page.locator(".ct-user-bubble", { hasText: "Next review step" })).toHaveCount(2);
-  await expect(page.locator(".pc-pending-state")).toHaveText("Queued");
+  // The agent's row takes over: the message stands in one place, with the agent's actions.
+  await expect(page.locator(".pc-held-text")).toHaveText("Next review step");
+  await expect(page.getByText("Next review step")).toHaveCount(1);
   hook.pushTranscript(undefined, { type: "delivery", deliveryId, state: "failed", reason: "Cancelled before consumption" });
   await expect(page.locator(".pc-pending-state")).toHaveText("Failed: Cancelled before consumption");
   hook.pushTranscript(undefined, { type: "append", totalLines: 22, entries: [{ line: 21, raw: { ...raw, message: { role: "user", content: "Harness prefix: Next review step" } } }] });
@@ -242,11 +242,13 @@ test("a queued row and its real turn settle only one repeated chat submission", 
   }
   const raw = { type: "user", message: { role: "user", content: "Repeat review" } };
   hook.pushTranscript(undefined, { type: "append", totalLines: 21, entries: [{ line: 20, raw: { ...raw, phrenQueued: true } }] });
-  await expect(page.locator(".ct-user-bubble", { hasText: "Repeat review" })).toHaveCount(3);
-  await expect(page.locator(".pc-pending-row")).toHaveCount(2);
+  // Two submissions, two places: one the agent lists, one it does not yet.
+  await expect(page.locator(".pc-held-text")).toHaveText("Repeat review");
+  await expect(page.locator(".pc-pending-row")).toHaveCount(1);
+  await expect(page.getByText("Repeat review")).toHaveCount(2);
   hook.pushTranscript(undefined, { type: "append", totalLines: 22, entries: [{ line: 21, raw: { ...raw, message: { role: "user", content: "  Repeat\nreview  " } } }] });
   await expect(page.locator(".pc-pending-row")).toHaveCount(1);
-  await expect(page.locator(".ct-pending")).toHaveCount(1);
+  await expect(page.locator(".ct-pending")).toHaveCount(0);
   hook.pushTranscript(undefined, { type: "append", totalLines: 23, entries: [{ line: 22, raw }] });
   await expect(page.locator(".pc-pending")).toBeHidden();
   await expect(page.locator(".ct-pending")).toHaveCount(0);

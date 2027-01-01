@@ -1,9 +1,11 @@
+import { AgentQueuedMessages } from "/vendor/kit/index.js";
 import { el } from "../dom.js";
 import { hookPost } from "../api.js";
 import { store } from "../shell/store.js";
 
+const countLabel = (count) => count ? `${count} ${count === 1 ? "file" : "files"}` : "";
 const TITLES = { queued: "Waiting for this turn to end", sending: "Sending", unknown: "May have been sent", failed: "Not sent" };
-export function createPendingQueue({ computer, target, sendNow, editDraft, onItems = () => {} }) {
+export function createPendingQueue({ computer, target, sendNow, editDraft, onItems = () => {}, onAgentAction = () => {}, attachmentsOf = () => null }) {
   const root = el("div", "pc-held-queue"); root.hidden = true;
   root.setAttribute("aria-label", "Pending messages");
   const error = el("div", "pc-queue-error"); error.setAttribute("role", "status");
@@ -30,6 +32,16 @@ export function createPendingQueue({ computer, target, sendNow, editDraft, onIte
       items = result.items || []; onItems(items); draw();
     } catch (err) { if (!destroyed && token === revision) { error.textContent = err.message; draw(); } }
     finally { reading = false; }
+  }
+  /** Take a held message back so that it can be sent another way; throws unless it certainly was never typed. */
+  async function release(id, text) {
+    const now = (await post("list")).items?.find(item => item.id === id);
+    if (now && ["cancelled", "failed"].includes(now.state)) return now.text ?? text;
+    if (now && now.state !== "queued") throw new Error("This message is already on its way. Check the conversation.");
+    const reply = await post("cancel", { id });
+    if (reply.item?.state !== "cancelled") throw new Error("The computer did not confirm cancellation. Check the queue before sending.");
+    if (reply.from === "unknown") throw Object.assign(new Error("This message may already have been sent. Check the conversation before you send it again."), { text: reply.item.text ?? text });
+    return reply.item.text ?? text;
   }
   async function mutate(action) {
     if (busy || destroyed) return;
@@ -66,26 +78,35 @@ export function createPendingQueue({ computer, target, sendNow, editDraft, onIte
         } else row.append(button("Send now", async () => {
           // Only a confirmed cancellation grants an ordinary send. An unknown
           // cancellation never risks delivering the same words twice.
-          const reply = await post("cancel", { id: item.id });
-          if (reply.item?.state !== "cancelled") throw new Error("The computer did not confirm cancellation. Check the queue before sending.");
-          await sendNow(reply.item.text ?? item.text);
+          let text;
+          try { text = await release(item.id, item.text); }
+          catch (failure) { if (failure.text !== undefined) editDraft(failure.text); throw failure; }
+          await sendNow(text);
         }), button("Edit", async () => { editID = item.id; editText = item.text; }), button("Cancel", () => post("cancel", { id: item.id })));
       }
       list.append(row);
     }
     if (agentMessages.length) {
       const row = el("div", "pc-held-row");
-      row.append(el("div", "pc-held-text", agentMessages.map(m => m.text).join("\n\n")), el("div", "pc-held-state", "Queued in the agent"));
+      row.append(el("div", "pc-held-text", agentMessages.map(m => AgentQueuedMessages.shownText(m.text) || "[image]").join("\n\n")));
+      const files = agentMessages.map(m => attachmentsOf(m)?.join(", ") || countLabel(AgentQueuedMessages.attachmentCount(m.text))).filter(Boolean);
+      if (files.length) row.append(el("div", "pc-held-files", `Attached: ${files.join(", ")}`));
+      row.append(el("div", "pc-held-state", "Queued in the agent"));
+      // The agent gives back words only: a picture whose original is not known here would be lost.
+      const lost = agentMessages.some(m => !attachmentsOf(m) && /\[Image (#\d+|attachment)\]/.test(m.text));
       if (agentCapable()) for (const action of ["Send now", "Edit", "Cancel"]) {
         const count = agentMessages.length;
         const label = count > 1 ? action === "Send now" ? `Send all ${count} now` : `${action} all ${count}` : action;
-        row.append(button(label, async () => {
+        const control = button(label, async () => {
           const affected = agentMessages.slice();
           const reply = await hookPost(computer, "/v1/prompt/queue", { target, action: action === "Send now" ? "send-now" : "withdraw" });
-          if (action === "Edit") editDraft((reply.messages || []).join("\n\n"));
+          if (action === "Edit") editDraft((reply.messages || []).join("\n\n"), affected);
+          onAgentAction(action === "Send now" ? "send-now" : "withdraw", affected);
           for (const message of affected) withdrawn.add(message.id);
           agentMessages = agentMessages.filter(message => !withdrawn.has(message.id));
-        }));
+        });
+        if (action === "Edit" && lost) { control.disabled = true; control.title = "Its picture cannot be brought back from the agent"; }
+        row.append(control);
       }
       list.append(row);
     }
@@ -99,7 +120,7 @@ export function createPendingQueue({ computer, target, sendNow, editDraft, onIte
   }
   void loadCapabilities();
   return {
-    el: root, capable,
+    el: root, capable, release,
     async enqueue(id, text) {
       if (!capable()) throw new Error(`Needs a newer Phren on ${computer}`);
       const token = ++revision;

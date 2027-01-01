@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+vi.mock("/vendor/kit/index.js", async () => import("../../desktop-kit/src/index.js"));
 // @ts-expect-error plain ESM UI module
 import { createDrafts, draftRowKeys, isDraftText } from "../ui/shell/drafts.js";
 // @ts-expect-error plain ESM UI module
