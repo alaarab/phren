@@ -160,7 +160,8 @@ export function mountHome(root, { openSession, openPulls } = {}) {
     const noNeeds = block("needs").querySelector(".home-keys").hidden;
     const finished = block("finished");
     // Keep the first paint in its final column while the returns list settles.
-    group.hidden = noNeeds && finished.classList.contains("awaiting-work") && !finished.querySelector(".count").textContent;
+    const waiting = noNeeds && finished.classList.contains("awaiting-work") && !finished.querySelector(".count").textContent;
+    if (group.hidden !== waiting) group.hidden = waiting;
     const quiet = noNeeds && finished.hidden;
     const above = block(quiet ? "finished" : "working");
     if (group.previousElementSibling !== above) above.after(group);

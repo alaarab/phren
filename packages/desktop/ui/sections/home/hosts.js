@@ -74,9 +74,9 @@ export function homeHosts(block, repaint) {
   function renderIssues() {
     const scope = block("issues");
     const rows = issues.filter(issue => hosts.has(issue.domain) && include(issue));
-    scope.hidden = !rows.length;
+    if (scope.hidden !== !rows.length) scope.hidden = !rows.length;
     setText(scope.querySelector(".count"), String(rows.length));
-    cache.place(scope.querySelector(".home-list"), rows.map(issue => cache.get(issue.url, JSON.stringify([issue, signature]), () => {
+    cache.place(scope.querySelector(".home-list"), rows.map(issue => cache.get(issue.url, JSON.stringify([issue, signature, age(issue.updatedAt)]), () => {
       const { button, title } = rowShell({});
       mark(button, hosts.get(issue.domain));
       title.textContent = "#" + issue.number + " " + issue.title;
