@@ -236,10 +236,9 @@ export function mergeAvailability(pull) {
 
 /** Where to make a token for Connect, on the remote's own domain. */
 export function tokenPage(host) {
-  if (!host || !host.domain) return null;
-  if (host.kind === "gitlab") return `https://${host.domain}/-/user_settings/personal_access_tokens?name=Phren%20Hook&scopes=api`;
-  if (host.kind === "gitboy") return `https://${host.domain}/settings/tokens?preset=phren-hook`;
-  return null;
+  if (!host?.kind || !host.domain || (host.kind === "github" && host.domain === "github.com")) return null;
+  if (!/^[a-z0-9.-]+(?::[0-9]+)?$/i.test(host.domain)) return null;
+  return `https://${host.domain}${words(host).token.path}`;
 }
 
 /** "1m 30s", "45s", "2h 5m" for a run's duration; "" without one. */

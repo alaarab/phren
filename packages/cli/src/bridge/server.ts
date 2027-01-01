@@ -421,7 +421,7 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
   // 256 KiB: gitboy's /memory/files asks about up to 500 paths in one query string.
   const http = createServer({ maxHeaderSize: 256 * 1024 }, createRouteHandler({ version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks,
     journal, tabActivity, contextUsage, modelCatalog, modelSwitcher, settingsSwitcher, permissionModeSwitcher, sideQuestions, accountUsage, overviewMemory, resources, housekeeper, codexQuestions, launches, locatedDirectories,
-    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser, studio, pullWatches, limitContinues, requestReviews }));
+    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser, studio, pullWatches, limitContinues, requestReviews, ownerPresses }));
   http.requestTimeout = 20_000; http.headersTimeout = 10_000; http.maxHeadersCount = 32;
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65_536, perMessageDeflate: false });
   // A paste into a watched browser arrives as one message.

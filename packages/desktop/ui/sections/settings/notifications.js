@@ -13,8 +13,8 @@ export function buildNotifications(page) {
   const notify = el("div", "settings-list");
   notify.append(toggleRow("An agent needs me", notifyEnabled(), (on) => writeFlag(NOTIFY_KEY, on)));
   notify.append(toggleRow("An agent stalls", stallNotifyEnabled(), (on) => writeFlag(STALL_KEY, on)));
-  notify.append(toggleRow("A session's pull request checks pass or fail", ciNotifyEnabled(), (on) => writeFlag(CI_KEY, on)));
-  notify.append(toggleRow("Pull request reviews and conflicts", prNotifyEnabled(), (on) => writeFlag(PR_KEY, on)));
+  notify.append(toggleRow("A session's checks pass or fail", ciNotifyEnabled(), (on) => writeFlag(CI_KEY, on)));
+  notify.append(toggleRow("Request reviews and conflicts", prNotifyEnabled(), (on) => writeFlag(PR_KEY, on)));
   const quota = el("div", "settings-list");
   const prefs = quotaSettings();
   const quotaToggle = toggleRow("Account usage warnings", prefs.on, (on) => {

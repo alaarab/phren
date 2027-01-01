@@ -5,16 +5,16 @@ import { forgeFailure, ForgeError } from "./errors.js";
 import { issueProvider, issueUrl, record, records } from "./provider.js";
 
 export const gitlabIssues = issueProvider("gitlab", async ({ domain, path, repo }) => {
-  const credentials = await resolveHostToken("gitlab", domain);
-  if (!credentials) throw new ForgeError("auth", `Sign in with glab or set GITLAB_HOST and GITLAB_TOKEN for ${domain}.`);
-  const { token } = credentials;
   const api = await apiRoot(process.cwd(), domain, `https://${domain}/api/v4`);
+  const credentials = await resolveHostToken("gitlab", domain, { origin: new URL(api).origin });
+  if (!credentials) throw new ForgeError("auth", `Sign in with glab or set GITLAB_HOST and GITLAB_TOKEN for ${domain}.`);
+  const { token, oauth } = credentials;
   const base = `/projects/${encodeURIComponent(path)}`;
   const issues = `${base}/issues`;
   const item = (number: number) => `${issues}/${number}`;
   async function call(endpoint: string, method: HostRequest["method"] = "GET", body?: Json) {
     try {
-      return (await hostJson(api + endpoint, { token, scheme: "private-token", method, body })).json;
+      return (await hostJson(api + endpoint, { token, scheme: oauth ? "bearer" : "private-token", method, body })).json;
     } catch (error) {
       throw forgeFailure(error instanceof HostApiError ? error.status : 0);
     }

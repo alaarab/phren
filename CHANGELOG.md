@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Hook:** `/v1/projects/:project/git/review` reads a request with its files and line comments, keeps a review as a draft and sends it as one review on GitHub, GitLab and gitboy. It goes out after a yes on the paired phone, for exactly what its card says. A send that stopped halfway never sends a comment twice. The capability is `requestReview`.
 - **Hook:** an agent's row says when its last turn broke off and why: a usage limit, with the time it ends where known, a server fault, a lost sign-in or another error (`stopped`, capability `agentErrors`). A Claude agent that stopped this way no longer reads as working.
 - **Hook:** `POST /v1/prompt/when-back` lets an agent that ran into its usage limit continue by itself when the limit ends, once.
+- **Hook:** `/v1/git/accounts/*` lists, adds, checks and removes accounts on GitHub, GitLab and gitboy, also on servers of your own. The paired phone says yes to each one added or removed, also from `phren bridge git-host`. The capability is `gitAccounts`.
 
 ## [0.4.20] - 2027-01-01
 
@@ -32,6 +33,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
+- **Hook:** Ask glab only about hosts it is signed in to.
 - Cancelling a message that waits for the end of the turn answers with the state it had (`from`), so an app does not send again what may already have been typed.
 - **Windows:** starting a program such as `pnpm` waits up to 30 seconds for Windows to find it, and says so when the search does not finish. On a busy computer it gave up after 5 seconds and failed with `spawnSync pnpm ENOENT`.
 - **Windows:** `phren heavy` recognises the process that holds a slot even when Windows is slow to answer the first time.

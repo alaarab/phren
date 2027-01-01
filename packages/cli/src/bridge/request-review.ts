@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { providerFor, type GitHost } from "./git-hosts.js";
 import { patchLines, type ReviewFile, type ReviewLook, type ReviewNote, type ReviewParts } from "./git-host-review.js";
+import { readWithAccount, withWriteAccount } from "./git-selection.js";
 import { HostApiError } from "./git-host-http.js";
 import { cardLine, type OwnerPresses } from "./owner-press.js";
 import type { OwnerCard } from "./owner-confirm.js";
@@ -167,8 +168,11 @@ export class RequestReviews {
     this.file = options.file ?? path.join(bridgeRoot(), "request-reviews.json");
     this.now = options.now ?? Date.now;
     this.press = options.press;
-    this.look = options.look ?? ((root, host, request) => provided(host).look(root, request, host));
-    this.out = options.send ?? ((root, host, request, parts, look) => provided(host).send(root, request, parts, look, host));
+    this.look = options.look ?? (async (root, host, request) => {
+      const { value, account } = await readWithAccount(root, host, () => provided(host).look(root, request, host), () => true);
+      return { ...value, ...(account ? { ref: account.id } : {}) };
+    });
+    this.out = options.send ?? ((root, host, request, parts, look) => withWriteAccount(root, host, look.ref, () => provided(host).send(root, request, parts, look, host)));
   }
 
   private load(): Promise<ReviewDraft[]> {
@@ -384,7 +388,7 @@ export class RequestReviews {
 
 interface Ready { draft: ReviewDraft; look: ReviewLook; parts: ReviewParts }
 /** What a yes is for, down to the letter: the request, its commit and its branch, the account, and every part that goes out. */
-const stamp = ({ draft, look, parts }: Ready) => JSON.stringify([draft.rev, look.headSha, look.base, look.account, look.number, parts]);
+const stamp = ({ draft, look, parts }: Ready) => JSON.stringify([draft.rev, look.headSha, look.base, look.account, look.ref, look.number, parts]);
 
 /** What the phone shows, written from the parts that go out. */
 export function reviewCard(place: Pick<ReviewPlace, "host" | "remote" | "number">, { look, parts }: Ready): OwnerCard {
@@ -398,4 +402,4 @@ export function reviewCard(place: Pick<ReviewPlace, "host" | "remote" | "number"
 const pressKey = (place: Pick<ReviewPlace, "remote" | "number">) => `review ${place.remote}#${place.number}`;
 const key = (place: Pick<ReviewPlace, "remote" | "number">) => createHash("sha256").update(`${place.remote}\0${place.number}`).digest("hex");
 /** What a screen shows of a look: the provider's own anchors and the account's earlier words stay here. */
-const view = ({ anchor: _anchor, said: _said, ...rest }: ReviewLook) => rest;
+const view = ({ anchor: _anchor, said: _said, ref: _ref, ...rest }: ReviewLook) => rest;

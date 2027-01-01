@@ -16,7 +16,17 @@ describe("project host Connect", () => {
     const [url, request] = fetchHook.mock.calls[0];
     expect(url).toBe("/hosts/dev%20box/v1/projects/app%20docs/git/host-token");
     expect(request.method).toBe("POST");
-    expect(JSON.parse(request.body)).toEqual({ token: "secret", expectedRepository: "/work/app", expectedHost: "gitlab.example.com" });
+    expect(JSON.parse(request.body)).toEqual({ token: "secret", expectedRepository: "/work/app", expectedHost: "gitlab.example.com", press: expect.any(String) });
+  });
+
+  it("asks again with the same press while the phone is asked, and says what the phone said", async () => {
+    const replies = [{ ok: false, reason: "confirm", confirm: { title: "Add" } }, { ok: false, reason: "denied", message: "You said no on your phone. Nothing was done." }];
+    const fetchHook = vi.fn(async (_url: string, _init: RequestInit) => Response.json(replies.shift())), shown: unknown[] = [];
+    vi.stubGlobal("fetch", fetchHook);
+    await expect(connectProjectHost("dev", "app", { domain: "gitlab.example" }, "/work/app", "secret", (asking: { title: string } | null) => shown.push(asking?.title)))
+      .rejects.toMatchObject({ message: "You said no on your phone. Nothing was done.", reason: "denied" });
+    expect(shown).toEqual(["Add"]);
+    expect(new Set(fetchHook.mock.calls.map(([, init]) => JSON.parse(String(init.body)).press)).size).toBe(1);
   });
 
   it("shows and sends the configured API destination instead of the remote domain", () => {

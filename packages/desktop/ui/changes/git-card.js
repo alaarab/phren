@@ -30,7 +30,7 @@ export function cardChecks(pull, host) {
 
 /** The one step that comes next: { kind, label }, a quiet one with `quiet`, or
  * `note` alone when there is nothing to press. Null while it isn't known yet. */
-export function nextStep(status, pulls, { armed = false } = {}) {
+export function nextStep(status, pulls, { armed = false, signIn = false } = {}) {
   if (!status) return null;
   const pull = branchPull(status, pulls);
   const term = hostTerms(pulls?.host);
@@ -45,6 +45,7 @@ export function nextStep(status, pulls, { armed = false } = {}) {
   if (!status.upstream) return { kind: "push", label: "Push" };
   if (!pulls) return null;
   if (!pull || pull.state === "CLOSED" || pull.state === "MERGED") {
+    if (signIn) return { kind: "open", label: `Sign in to ${term.name}` };
     return pulls.available === false ? { note: pulls.message || `${term.name} did not answer.` } : { kind: "open", label: `Open ${term.long}` };
   }
   if (pull.checks === "failing") return { kind: "fix", label: "Fix it" };

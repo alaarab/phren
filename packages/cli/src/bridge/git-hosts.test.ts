@@ -8,6 +8,9 @@ import { detectHost, ghEnv, kindFromDomain, parseRemoteUrl } from "./git-hosts.j
 import { gitPulls } from "./git.js";
 import { gitPullRequest } from "./git-publish.js";
 
+/** The phone signed it itself, so it is asked nothing. */
+const owner = { signed: true };
+
 const execFileAsync = promisify(execFile);
 
 describe("git hosts", () => {
@@ -90,6 +93,29 @@ describe("git hosts", () => {
 
 });
 
+it("keeps asking across background reads until the page confirms display", async () => {
+  const { accountRoute } = await import("./git-accounts.js");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "phren-domain-")));
+  try {
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(root, "bridge"));
+    vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global"));
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+    await execFileAsync("git", ["init", "-q", "-b", "main", root], { timeout: 5000 });
+    await execFileAsync("git", ["-C", root, "remote", "add", "origin", "https://code.example/team/app"], { timeout: 5000 });
+    expect(await gitPulls(root)).toMatchObject({ ask: true });
+    expect(await gitPulls(root)).toMatchObject({ ask: true });
+    expect(await accountRoute("host", { domain: "code.example", shown: true }, owner)).toMatchObject({ ok: true });
+    expect(await gitPulls(root)).toMatchObject({ ask: false });
+    await accountRoute("host", { domain: "code.example", kind: "later" }, owner);
+    expect(await gitPulls(root)).toMatchObject({ ask: false, reason: "unknown-host" });
+    await accountRoute("host", { domain: "code.example", kind: "gitlab" }, owner);
+    expect(await gitPulls(root)).toMatchObject({ host: { kind: "gitlab" }, reason: "auth" });
+  } finally {
+    vi.unstubAllGlobals(); vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 describe("the environment gh gets", () => {
   afterEach(() => vi.unstubAllEnvs());
   const names = ["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
@@ -101,7 +127,8 @@ describe("the environment gh gets", () => {
     vi.stubEnv("GH_HOST", "GitHub.example");
     expect(keys("github.example")).toEqual(names.map(name => `made-up-${name}`));
     for (const other of ["github.com", "github.other", "github.example.other", "sub.github.example", "github.example:8443", null]) expect(keys(other)).toEqual([undefined, undefined]);
-    expect(ghEnv({ domain: "github.other" })).toMatchObject({ GH_HOST: "github.other", GH_TOKEN: "made-up-public" });
+    expect(ghEnv({ domain: "github.com" })).toMatchObject({ GH_HOST: "github.com", GH_TOKEN: "made-up-public" });
+    expect(ghEnv({ domain: "github.other" })).not.toHaveProperty("GH_TOKEN");
     vi.stubEnv("GH_HOST", "github.example:8443");
     expect(keys("github.example")).toEqual([undefined, undefined]);
     vi.stubEnv("GH_HOST", undefined);

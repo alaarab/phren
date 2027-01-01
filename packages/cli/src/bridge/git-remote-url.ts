@@ -15,7 +15,7 @@ export function parseRemoteUrl(url: string): { domain: string; path: string } | 
   try {
     const parsed = new URL(text);
     if (!["http:", "https:", "ssh:", "git:", "git+ssh:", "ssh+git:"].includes(parsed.protocol) || !parsed.hostname) return null;
-    return { domain: parsed.hostname.toLowerCase(), path: clean(parsed.pathname) };
+    return { domain: (parsed.protocol === "https:" || parsed.protocol === "http:" ? parsed.host : parsed.hostname).toLowerCase(), path: clean(parsed.pathname) };
   } catch { return null; }
 }
 

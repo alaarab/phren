@@ -1,3 +1,6 @@
+import type { OwnerCard } from "./owner-confirm.js";
+import { OwnerPresses } from "./owner-press.js";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -9,10 +12,14 @@ import { createRouteHandler } from "./server-routes.js";
 
 let store: string, work: string, cleanups: (() => void)[] = [];
 
+/** What the phone was asked. It says yes. */
+const cards: OwnerCard[] = [];
+const ownerPresses = new OwnerPresses({ phones: async () => 1, hold: async card => { cards.push(card); } });
 async function hookGet(url: string, { git = true, activity = [] as unknown[], data = undefined as unknown, headers = {}, reviews = undefined as unknown } = {}): Promise<{ status: number; body: any }> {
   const handler = createRouteHandler({ modules: { has: (name: string) => name !== "git" || git, store }, info: {}, streams: {},
     agentHooks: { overview: { renew() {} }, pendingPanes: () => new Set() }, journal: { record: async () => {}, recent: async () => activity },
-    tabActivity: { observe: async () => ({ generation: 0, stamps: new Map() }), recordStatus: async () => new Map() }, contextUsage: { read: async () => new Map() }, requestReviews: reviews } as never);
+    tabActivity: { observe: async () => ({ generation: 0, stamps: new Map() }), recordStatus: async () => new Map() }, contextUsage: { read: async () => new Map() }, requestReviews: reviews,
+    ownerPresses } as never);
   let result = "";
   const response = { statusCode: 200, setHeader() {}, end(value: string) { result = value; } };
   await handler({ url, method: data === undefined ? "GET" : "POST", headers, [Symbol.asyncIterator]: async function* () { if (data !== undefined) yield Buffer.from(JSON.stringify(data)); } } as unknown as IncomingMessage, response as unknown as ServerResponse);
@@ -59,6 +66,7 @@ describe("GET /v1/projects/:project/git", () => {
     register("forge-api", repo);
     vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(work, "global.gitconfig"));
     execFileSync("git", ["-C", repo, "remote", "set-url", "origin", "https://gitlab.example.com/me/forge.git"]);
+    execFileSync("git", ["-C", repo, "config", "remote.origin.phrenHost", "gitlab"]);
     execFileSync("git", ["-C", repo, "config", "--global", "phren.gitlab.example.com.api", "https://api-user:api-secret@other.example:8443/api/v4"]);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("[]")));
     const response = await hookGet("/v1/projects/forge-api/git");
@@ -95,10 +103,11 @@ describe("POST /v1/projects/:project/git/host-token", () => {
     const repo = checkout("forge-connect");
     register("forge-connect", "/nowhere/forge-connect");
     execFileSync("git", ["-C", repo, "remote", "set-url", "origin", "https://gitlab.example.com/me/forge.git"]);
+    execFileSync("git", ["-C", repo, "config", "remote.origin.phrenHost", "gitlab"]);
     vi.stubEnv("PHREN_BRIDGE_HOME", path.join(work, "bridge"));
     const token = "private-test-token";
     const logs = ["log", "warn", "error", "info", "debug"].map(method => vi.spyOn(console, method as "log").mockImplementation(() => {}));
-    const fetchHost = vi.fn().mockResolvedValue(new Response(JSON.stringify({ username: "sam" })));
+    const fetchHost = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ username: "sam" })));
     vi.stubGlobal("fetch", fetchHost);
     const route = "/v1/projects/forge-connect/git/host-token";
     const activity = [{ directory: path.join(repo, "src"), at: "2026-10-12T00:00:00Z" }];
@@ -115,18 +124,44 @@ describe("POST /v1/projects/:project/git/host-token", () => {
     const missingHost = await hookGet(route, { activity, data: { token, expectedRepository: repo } });
     expect(missingHost.status).toBe(400);
     expect(fetchHost).not.toHaveBeenCalled();
-    const success = await hookGet(route, { activity, data });
+    const yes = async () => {
+      const press = randomUUID();
+      for (;;) { const answer = await hookGet(route, { activity, data: { ...data, press } }); if (!["confirm", "working"].includes(answer.body.reason)) return answer; }
+    };
+    cards.length = 0;
+    const success = await yes();
+    expect(cards).toMatchObject([{ title: "Add the GitLab account @sam for gitlab.example.com" }]);
     expect(success).toMatchObject({ status: 200, body: { ok: true, domain: "gitlab.example.com", user: "sam" } });
-    expect(fetchHost).toHaveBeenCalledTimes(1);
+    // Read before the question and again after the yes.
+    expect(fetchHost).toHaveBeenCalledTimes(2);
     expect(fetchHost.mock.calls[0][1].headers["PRIVATE-TOKEN"]).toBe(token);
     expect(JSON.parse(fs.readFileSync(file, "utf8")).hosts["gitlab.example.com"].token).toBe(token);
-    fetchHost.mockResolvedValue(new Response(JSON.stringify({ message: `invalid token ${token}` }), { status: 500 }));
-    const refused = await hookGet(route, { activity, data });
+    fetchHost.mockImplementation(async () => new Response(JSON.stringify({ message: `invalid token ${token}` }), { status: 500 }));
+    const refused = await yes();
     expect(refused).toMatchObject({ status: 200, body: { ok: false, reason: "failed" } });
-    fetchHost.mockResolvedValue(new Response(JSON.stringify({ username: token })));
-    const echoed = await hookGet(route, { activity, data });
-    expect(echoed).toMatchObject({ status: 200, body: { ok: true, user: "[redacted]" } });
+    fetchHost.mockImplementation(async () => new Response(JSON.stringify({ username: token })));
+    const echoed = await yes();
+    expect(echoed).toMatchObject({ status: 200, body: { ok: false, reason: "auth" } });
     expect(JSON.stringify([peer, moved, mismatch, missingHost, success, refused, echoed, ...logs.map(log => log.mock.calls)])).not.toContain(token);
+  });
+});
+
+describe("owner git accounts", () => {
+  it("keeps peers and agents out, honors disabled Git and never logs or echoes credentials", async () => {
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(work, "bridge"));
+    const route = "/v1/git/accounts/add";
+    const data = { domain: "gitlab.example", kind: "gitlab", token: "private-test-token" };
+    const logs = ["log", "warn", "error", "info", "debug"].map(method => vi.spyOn(console, method as "log").mockImplementation(() => {}));
+    const request = vi.fn().mockResolvedValue(Response.json({ message: data.token }, { status: 500 }));
+    vi.stubGlobal("fetch", request);
+    for (const origin of ["peer", "agent"]) {
+      expect((await hookGet(route, { data, headers: { "x-phren-origin": origin } })).status).toBe(403);
+    }
+    expect((await hookGet(route, { data, git: false })).status).toBe(404);
+    expect(request).not.toHaveBeenCalled();
+    const refused = await hookGet(route, { data });
+    expect(refused.status).toBe(502);
+    expect(JSON.stringify([refused, logs.map(log => log.mock.calls)])).not.toContain(data.token);
   });
 });
 

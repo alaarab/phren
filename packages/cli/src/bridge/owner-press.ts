@@ -56,6 +56,24 @@ export class OwnerPresses {
     return true;
   }
 
+  /** The same by the press itself, for a page that knows nothing else of it. */
+  cancel(id: string): boolean {
+    for (const [key, press] of this.presses) if (press.doneAt === undefined && press.ids.has(id)) return this.withdraw(key, "cancelled");
+    return false;
+  }
+
+  /** Go on with a press by its id alone, also when what it was about is gone by now. Undefined when it is not known here. */
+  async resume(id: string): Promise<Json | undefined> {
+    for (const press of this.presses.values()) if (press.ids.has(id)) return this.follow(press, id);
+    return undefined;
+  }
+
+  /** Make room for another version of the same thing: one that still waits is taken back. */
+  replace(key: string, version: string): void {
+    const press = this.presses.get(key);
+    if (press?.doneAt === undefined && press && press.version !== version) this.withdraw(key, "changed");
+  }
+
   /**
    * `version` is what the person saw when they pressed, `id` this one press,
    * `route` what the card says was asked.
@@ -89,7 +107,7 @@ export class OwnerPresses {
       const done = await Promise.race([current.result, wait, news]);
       if (done) return done;
       current.ids.set(id, current.stage);
-      return current.stage === "asking" ? { ok: false, reason: "confirm", confirm: { ...current.card } } : { ok: false, reason: "working" };
+      return current.stage === "asking" ? { ok: false, reason: "confirm", message: "Confirm this on your phone.", confirm: { ...current.card } } : { ok: false, reason: "working", message: "Your phone said yes. This is being done." };
     } finally { clearTimeout(timer); }
   }
 

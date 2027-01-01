@@ -40,6 +40,7 @@ describe("the gitboy credential helper", () => {
   it("answers get for https on a stored gitboy host and nothing else", async () => {
     expect(await gitCredentialCommand("get", "protocol=https\nhost=gitboy.example.com\n\n")).toBe("username=x-token\npassword=gba_test\n");
     expect(await gitCredentialCommand("get", "protocol=https\nhost=gitboy.example.com:443\n\n")).toBe("username=x-token\npassword=gba_test\n");
+    expect(await gitCredentialCommand("get", "protocol=https\nhost=gitboy.example.com:8443\n\n")).toBeUndefined();
     expect(await gitCredentialCommand("get", "protocol=https\nhost=other.example.com\n\n")).toBeUndefined();
     expect(await gitCredentialCommand("get", "protocol=http\nhost=gitboy.example.com\n\n")).toBeUndefined();
     expect(await gitCredentialCommand("store", "protocol=https\nhost=gitboy.example.com\n\n")).toBeUndefined();
