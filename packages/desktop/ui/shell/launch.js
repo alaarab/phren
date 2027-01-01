@@ -1,5 +1,5 @@
 import { repositories } from "./resources.js";
-import { projectCopies, projectNames, storeDirectories } from "./store-projects.js";
+import { placeOfCopy, projectCopies, projectNames, storeDirectories } from "./store-projects.js";
 import { el } from "../dom.js";
 import { harnessLabel } from "../harness.js";
 import { exhausted, leftPercent } from "./usage-windows.js";
@@ -121,7 +121,7 @@ function option(value, label) {
 /** `chat: true` is a quick chat: phren's own agent with `mode: "chat"` (no
  * tools; it answers from the project's memory), so the harness is fixed and
  * the role, permission and worktree fields are hidden. */
-async function open({ project = "", computer = "", role = "agent", prompt = "", title: heading = "", label = "", chat = false } = {}) {
+async function open({ project = "", computer = "", store: initialStore = "", role = "agent", prompt = "", title: heading = "", label = "", chat = false } = {}) {
   const state = {
     project: (project ?? "").trim(),
     computer: computer ?? "",
@@ -140,7 +140,7 @@ async function open({ project = "", computer = "", role = "agent", prompt = "", 
     models: new Map(),
     modelKey: "",
     recommended: "",
-    projects: [],
+    selectedStore: initialStore,
     usage: null,
     error: "",
     status: "",
@@ -173,7 +173,10 @@ async function open({ project = "", computer = "", role = "agent", prompt = "", 
   const datalist = document.createElement("datalist");
   datalist.id = "launch-projects";
   const projectField = field("Project", projectInput);
-  projectField.append(datalist);
+  const storeSelect = el("select", "launch-select");
+  storeSelect.setAttribute("aria-label", "Store");
+  storeSelect.hidden = true;
+  projectField.append(datalist, storeSelect);
 
   const computerList = el("div", "launch-computers");
   const computerHint = el("div", "launch-hint");
@@ -237,7 +240,7 @@ async function open({ project = "", computer = "", role = "agent", prompt = "", 
   document.body.append(backdrop);
 
   const ui = {
-    state, close, title, projectInput, datalist, computerList, computerHint, roleRow, roleField,
+    state, close, title, projectInput, datalist, storeSelect, computerList, computerHint, roleRow, roleField,
     harnessRow, harnessNote, harnessField, modelSelect, modelField, effortRow, effortField,
     permRow, permField, accountSelect, accountField, worktreeToggle, worktreeField, branchInput,
     errorEl, statusEl, launchBtn, noteEl, promptField,
@@ -254,10 +257,21 @@ async function open({ project = "", computer = "", role = "agent", prompt = "", 
 
   let debounce = null;
   projectInput.addEventListener("input", () => {
-    state.project = projectInput.value.trim();
+    const name = projectInput.value.trim();
+    if (state.project !== name) state.selectedStore = "";
+    state.project = name;
+    state.error = "";
+    renderStores(ui);
     clearTimeout(debounce);
     debounce = setTimeout(() => { void loadLocated(ui); }, 450);
     refreshLaunch(ui);
+  });
+
+  storeSelect.addEventListener("change", () => {
+    state.selectedStore = storeSelect.value;
+    state.error = "";
+    refreshLaunch(ui);
+    void loadLocated(ui);
   });
 
   worktreeToggle.addEventListener("change", () => {
@@ -281,7 +295,6 @@ async function open({ project = "", computer = "", role = "agent", prompt = "", 
 
   projectInput.focus();
 
-  void loadProjects(ui);
   void loadUsage(ui);
   await bootstrap(ui);
   renderAll(ui);
@@ -502,14 +515,17 @@ async function renderModel(ui) {
 
 function selectComputer(ui, computer) {
   const state = ui.state;
+  if (computer !== state.computer) state.selectedStore = "";
   state.computer = computer;
+  state.error = "";
+  renderStores(ui);
   state.autoComputer = false;
   state.harness = "";
   state.model = "";
   state.account = "";
   state.permission = "";
   state.models.clear();
-  void store.capabilities(computer).then(() => { renderPermission(ui); });
+  void store.capabilities(computer).then(() => { renderPermission(ui); refreshLaunch(ui); });
   const first = firstUsable(ui, computer);
   if (first) state.harness = first;
   renderAll(ui);
@@ -530,10 +546,34 @@ function selectHarness(ui, kind) {
   refreshLaunch(ui);
 }
 
+function matchingCopies(state, computer) {
+  return (state.profiles.get(computer)?.copies ?? []).filter(copy => copy.name === state.project);
+}
+
+function renderStores({ state, storeSelect }) {
+  const copies = matchingCopies(state, state.computer);
+  storeSelect.hidden = copies.length < 2;
+  storeSelect.replaceChildren(...copies.map(copy => option(placeOfCopy(copy).store, copy.store.label || copy.store.name || copy.store.id)));
+  storeSelect.value = state.selectedStore || (copies.length ? placeOfCopy(copies[0]).store : "");
+}
+
+// A typed name picks the first copy (main first). An explicit selection must
+// still exist on this computer, even if the directory changed since opening.
+function launchStore(state, computer = state.computer) {
+  const copies = matchingCopies(state, computer);
+  const selected = computer === state.computer && state.selectedStore;
+  const copy = selected ? copies.find(one => placeOfCopy(one).store === selected) : copies[0];
+  if (copy?.main || (!selected && !copy)) return {};
+  if (store.can(computer, "launchStore") !== true) return { error: `Update Phren on ${computer} to start this project.` };
+  if (!copy?.store.id) return { error: `This store has no available ID on ${computer}.` };
+  return { store: copy.store.id };
+}
+
 function refreshLaunch(ui) {
   const state = ui.state;
+  const storeError = state.role !== "conductor" && !state.profiles.get(state.computer)?.loading && launchStore(state).error;
   const noChat = state.chat && state.computer && store.can(state.computer, "quickChat") === false;
-  ui.errorEl.textContent = state.error || (noChat ? `${state.computer}'s Hook is older than quick chat; update it to start one.` : "");
+  ui.errorEl.textContent = state.error || storeError || (noChat ? `${state.computer}'s Hook is older than quick chat; update it to start one.` : "");
   ui.statusEl.textContent = state.status;
   ui.launchBtn.disabled = !launchReady(ui);
   ui.launchBtn.textContent = state.launching ? "Launching\u2026"
@@ -549,7 +589,7 @@ function launchReady(ui) {
   if (!profile || profile.loading || !harnessUsable(profile.harnesses, state.harness)) return false;
   if (state.role === "conductor" && state.harness === "phren") return false;
   if (state.chat && (state.harness !== "phren" || store.can(state.computer, "quickChat") === false)) return false;
-  if (state.role !== "conductor" && !state.project) return false;
+  if (state.role !== "conductor" && (!state.project || launchStore(state).error)) return false;
   if (state.worktree && state.role !== "conductor" && !state.branch.trim()) return false;
   return true;
 }
@@ -625,7 +665,7 @@ function pickInitial(ui) {
   const state = ui.state;
   const online = onlineComputers(store.merged);
   if (!online.length) return;
-  if (state.computer && !online.some((c) => c.computer === state.computer)) { state.computer = ""; state.harness = ""; }
+  if (state.computer && !online.some((c) => c.computer === state.computer)) { state.computer = ""; state.harness = ""; state.selectedStore = ""; }
   if (!state.computer) {
     const rec = recommend(ui);
     state.computer = (rec && online.some((c) => c.computer === rec)) ? rec : online[0].computer;
@@ -633,6 +673,7 @@ function pickInitial(ui) {
   if (!state.harness || !harnessUsable(state.profiles.get(state.computer)?.harnesses, state.harness)) {
     state.harness = firstUsable(ui, state.computer);
   }
+  renderStores(ui);
   void store.capabilities(state.computer).then(() => { renderPermission(ui); refreshLaunch(ui); });
 }
 
@@ -641,7 +682,8 @@ async function loadProfile(ui, computer) {
   const state = ui.state;
   if (state.profiles.has(computer)) return state.profiles.get(computer);
   state.profiles.set(computer, { loading: true, resources: null, capacity: null, harnesses: null });
-  const [resources, capacity] = await Promise.all([
+  const [copies, resources, capacity] = await Promise.all([
+    loadProjects(computer),
     readResources(computer),
     hookGet(computer, "/v1/dispatch/capacity").catch(() => null),
   ]);
@@ -652,7 +694,10 @@ async function loadProfile(ui, computer) {
       harnesses = inventory.pending ? null : inventory.harnesses ?? null;
     } catch { /* an older Hook offers everything */ }
   }
-  state.profiles.set(computer, { loading: false, resources, capacity, harnesses });
+  state.profiles.set(computer, { loading: false, resources, capacity, harnesses, copies });
+  const names = projectNames([...state.profiles.values()].flatMap(profile => profile.copies ?? []));
+  ui.datalist.replaceChildren(...names.map(name => option(name, name)));
+  if (state.computer === computer) { renderStores(ui); refreshLaunch(ui); }
   renderComputers(ui);
   renderHarness(ui);
   renderRecommendation(ui);
@@ -665,14 +710,11 @@ async function readResources(computer) {
   try { return (await hookGet(computer, "/v1/resources")).resources ?? null; } catch { return null; }
 }
 
-async function loadProjects(ui) {
-  // Projects of the stores, each name once; a Hook without the routes still takes a typed name.
-  const copies = await Promise.all(onlineComputers(store.merged).map(async ({ computer }) => {
-    const [body, directory] = await Promise.all([repositories.read(computer).catch(() => null), storeDirectories.read(computer).catch(() => null)]);
-    return projectCopies(computer, { directory, repos: body?.repos ?? [] });
-  }));
-  ui.state.projects = projectNames(copies.flat());
-  ui.datalist.replaceChildren(...ui.state.projects.map((name) => option(name, name)));
+async function loadProjects(computer) {
+  const directory = await storeDirectories.read(computer).catch(() => null);
+  // Only a Hook without a store directory needs checkout discovery for completion.
+  const body = directory?.stores?.length ? null : await repositories.read(computer).catch(() => null);
+  return projectCopies(computer, { directory, repos: body?.repos ?? [] });
 }
 
 async function loadUsage(ui) {
@@ -686,15 +728,19 @@ async function loadUsage(ui) {
 async function loadLocated(ui) {
   const state = ui.state;
   const project = state.project;
-  state.located = new Map();
+  const located = new Map();
+  state.located = located;
   if (project) {
     await Promise.all(onlineComputers(store.merged).map(async (c) => {
       try {
-        const found = await hookGet(c.computer, "/v1/projects/locate", { project });
-        state.located.set(c.computer, (found.candidates ?? []).map((item) => item.directory));
-      } catch { state.located.set(c.computer, []); }
+        const choice = launchStore(state, c.computer);
+        if (choice.error) return;
+        const found = await hookGet(c.computer, "/v1/projects/locate", { project, ...choice });
+        located.set(c.computer, (found.candidates ?? []).map((item) => item.directory));
+      } catch { located.set(c.computer, []); }
     }));
   }
+  if (located !== state.located || project !== state.project) return;
   if (state.autoComputer && project) {
     const rec = recommend(ui);
     if (rec) { state.computer = rec; state.harness = ""; state.model = ""; state.account = ""; }
@@ -714,7 +760,7 @@ async function doLaunch(ui) {
   const body = { kind, label, launchId: crypto.randomUUID() };
   if (state.role !== "conductor" && state.prompt.trim()) body.brief = { id: crypto.randomUUID(), text: state.prompt.trim() };
   if (state.role === "conductor") body.role = "conductor";
-  else body.project = state.project;
+  else Object.assign(body, { project: state.project }, launchStore(state));
   if (state.model && supportsModel(kind)) body.model = state.model;
   if (supportsEffort(kind)) body.effort = state.effort;
   if (PERMISSION_HARNESSES.has(kind) && state.permission) body.permissionMode = state.permission;
@@ -726,12 +772,13 @@ async function doLaunch(ui) {
   state.status = `Starting ${harnessLabel(kind)}\u2026`;
   refreshLaunch(ui);
   // A new agent in a folder that already has one must not match that one.
-  const before = new Set(allSessions(store.merged).filter((row) => row.computer === state.computer).map((row) => row.child.id));
+  const computer = state.computer;
+  const before = new Set(allSessions(store.merged).filter((row) => row.computer === computer).map((row) => row.child.id));
   try {
-    const result = await hookPost(state.computer, "/v1/workspaces/launch", body);
+    const result = await hookPost(computer, "/v1/workspaces/launch", body);
     state.status = result.reused ? "Joining the launch already in flight\u2026" : "Waiting for the session to appear\u2026";
     refreshLaunch(ui);
-    const match = await waitForSession(state.computer, result, before, 20_000);
+    const match = await waitForSession(computer, result, before, 20_000);
     if (match) { openInAgents(match.computer, match.child); ui.close(); return; }
     state.launching = false;
     state.status = "";

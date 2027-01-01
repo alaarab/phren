@@ -36,8 +36,8 @@ export function fixButton(shown, { host, branch, current: pull }) {
   const failing = (pull.checkRuns || []).filter((run) => run.state === "failing");
   const fix = el("button", "pj-btn pj-fixit", "Fix it");
   fix.title = "Start a new agent on this branch with the failing checks";
-  fix.addEventListener("click", shown.action(({ computer, project }) => openLaunchSheet({
-    project, computer, title: `Fix ${terms.ref}${pull.number}`, label: `Fix ${terms.ref}${pull.number}`,
+  fix.addEventListener("click", shown.action(at => openLaunchSheet({
+    ...at, title: `Fix ${terms.ref}${pull.number}`, label: `Fix ${terms.ref}${pull.number}`,
     prompt: fixItPrompt({ ref: terms.ref, number: pull.number, title: pull.title, head: branch, url: pull.url, failing: failing.length ? failing : [{ name: "checks", url: pull.pipeline?.url }] }),
   })));
   return fix;
