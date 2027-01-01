@@ -43,6 +43,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
     ["feat/login", { upstream: "origin/feat/login", ahead: 0, behind: 0 }],
   ]);
   let fetched = false;
+  let opened = "";
   const calls: FakeGit["calls"] = [];
   const now = Date.now();
   const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
@@ -65,6 +66,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       totalFiles: options.directory ? 3 : 2, branch, upstream: t.upstream ?? null, ahead: t.ahead, behind: t.behind,
       staged: files.filter((f) => f.staged).length, unstaged: files.filter((f) => !f.staged && f.status !== "?").length,
       untracked: readmeStaged ? 0 : 1, additions: 5, deletions: 2, defaultBranch: "main", files,
+      base: { branch: "main", commits: t.ahead + (branch === "main" ? 0 : 2), additions: 28, deletions: 6 },
     };
   }
 
@@ -214,6 +216,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
     },
     "POST /v1/git/pr": (_req, body) => {
       record("pr", body);
+      opened = branch;
       return ok({ ok: true, host, url: "https://github.com/sam/phren/pull/50" });
     },
     "POST /v1/git/pr/merge": (_req, body) => {
@@ -255,6 +258,9 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
           { name: "lint", workflow: "CI", state: "passing", url: "https://github.com/sam/phren/actions/runs/3" },
           { name: "docs", workflow: "Pages", state: "skipped" },
         ],
+      } : opened === branch ? {
+        number: 50, title: "Wire the login form to the session store", url: "https://github.com/sam/phren/pull/50", head: branch, base: "main",
+        draft: false, state: "OPEN", checks: "pending", mergeState: "BLOCKED", headSha: "f".repeat(40), checkRuns: [{ name: "unit", workflow: "CI", state: "pending" }],
       } : null,
     }),
     "POST /v1/git/worktrees": () => ok({ worktrees: [] }),

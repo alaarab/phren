@@ -77,6 +77,29 @@ export const CHANGES_CSS = `
 .chg-commit{display:flex;align-items:flex-end;gap:8px}
 .chg-msg{flex:1;min-height:34px;max-height:96px;resize:none;padding:8px 10px;background:var(--sunken);border:1px solid var(--border);border-radius:12px;color:var(--text);font:13px/1.4 system-ui,sans-serif;outline:none}
 .chg-msg:focus{border-color:var(--border-strong)}
+.chg-card.chg-branchbar{display:flex;flex-direction:column;align-items:stretch;gap:9px;margin:0 0 10px;padding:12px;background:var(--surface);border:1px solid var(--border);border-radius:10px}
+.chg-card-head,.chg-card-facts{display:flex;align-items:center;gap:8px;min-width:0}
+.chg-card-pc{flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--text)}
+.chg-card-more{flex:none;margin-left:auto;border:0;border-radius:6px;padding:2px 8px;background:none;color:var(--text-2);cursor:pointer;font-size:15px}
+.chg-card-more:hover,.chg-card-more[aria-expanded="true"]{background:var(--raised);color:var(--text)}
+.chg-card-facts{flex-wrap:wrap;font-size:12px;color:var(--muted)}.chg-card-facts>span:not([class]){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.chg-card-add,.chg-card-del{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;color:var(--text-2)}
+.chg-card-checks.chg-bb-pr,.chg-card-checks{margin-left:auto;display:flex;gap:7px;padding:0;background:none!important;font:12px system-ui,sans-serif}
+.chg-card-ref{color:var(--muted)}
+.chg-card .chg-note{color:var(--muted)}.chg-commit-file input{accent-color:var(--accent-solid)}
+.chg-card-go{width:100%;border-radius:8px}
+.chg-card-go.quiet{border:0;background:none;color:var(--accent);padding:7px;font:600 13px system-ui,sans-serif;cursor:pointer}.chg-card-go.quiet:disabled{opacity:.4}
+.chg-card-note{text-align:center;font-size:12.5px;color:var(--muted)}.chg-card-note.done{color:var(--done);font-weight:600}
+.chg-card-menu{display:flex;flex-direction:column;padding:4px 0;border-block:1px solid var(--border)}
+.chg-card-item{border:0;border-radius:6px;background:none;color:var(--text);padding:7px 8px;text-align:left;font:13px system-ui,sans-serif;cursor:pointer}
+.chg-card-item[data-act="all"]{color:var(--accent)}.chg-card-item:hover:not(:disabled),.chg-card-item:focus-visible{background:var(--raised)}.chg-card-item:disabled{opacity:.4;cursor:default}
+.chg-commit-files{display:flex;flex-direction:column;max-height:38vh;overflow:auto}
+.chg-commit-file{display:flex;align-items:center;gap:9px;padding:7px 2px;border-bottom:1px solid var(--border);cursor:pointer}
+.chg-commit-path{flex:1;min-width:0;overflow-wrap:anywhere}.chg-commit-path,.chg-commit-count{font:12px "JetBrains Mono",ui-monospace,Menlo,monospace;color:var(--text)}.chg-commit-count{color:var(--muted);white-space:nowrap}
+.chg-commit-sheet .chg-msg{flex:none;border-radius:8px}.chg-commit-review{display:flex;flex-direction:column;gap:4px;padding:9px;border-radius:8px;background:var(--surface);overflow-wrap:anywhere;font-size:12px}
+.chg-run-head,.chg-run-step{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.chg-run-step{padding:9px 0;border-bottom:1px solid var(--border);color:var(--text)}.chg-run-state{text-align:right;color:var(--muted)}
+.chg-run-step.done .chg-run-state{color:var(--done)}.chg-run-step.busy .chg-run-state,.chg-run-step.waiting .chg-run-state{color:var(--accent)}.chg-run-step.failed .chg-run-state{color:var(--danger)}
 .chg-btn{border:none;border-radius:10px;padding:9px 14px;font:600 13px system-ui,sans-serif;cursor:pointer;white-space:nowrap}
 .chg-btn:disabled{cursor:default;opacity:var(--button-off,.35)}
 .chg-btn.commit{background:var(--accent-solid);color: var(--on-accent)}

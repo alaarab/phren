@@ -56,3 +56,33 @@ export function nextStep(status, pulls, { armed = false } = {}) {
   if (armed) return { kind: "disarm", label: "Cancel", note: later, quiet: true };
   return pull.headSha ? { kind: "later", label: later, quiet: true } : { note: cardChecks(pull, pulls.host).text };
 }
+
+/** What a commit would hold: one row per path, ticked as it stands in the index, or all of it when nothing is staged. */
+export function commitFiles(status) {
+  const rows = new Map();
+  for (const file of status.files || []) {
+    const row = rows.get(file.path) ?? rows.set(file.path, { path: file.path, staged: null, unstaged: null }).get(file.path);
+    row[file.staged ? "staged" : "unstaged"] = file;
+  }
+  return [...rows.values()].map(row => ({ ...row, part: !!(row.staged && row.unstaged) }));
+}
+
+export function commitPicks(status) {
+  const rows = commitFiles(status), staged = rows.filter(row => row.staged);
+  return (staged.length ? staged : rows).map(row => row.path);
+}
+
+/** What has to move so that exactly the ticked files are staged. A partly staged file keeps the part chosen. */
+export function commitMoves(status, picks) {
+  const rows = commitFiles(status), picked = new Set(picks);
+  return { stage: rows.filter(row => picked.has(row.path) && !row.staged).map(row => row.unstaged),
+    unstage: rows.filter(row => row.staged && !picked.has(row.path)).map(row => row.path) };
+}
+
+/** Only what was ticked may be in the index; a folder stands for what it holds. */
+export const stagedMatches = (status, picks) => (status.files || []).filter(file => file.staged)
+  .every(file => picks.some(path => path === file.path || (path.endsWith("/") && file.path.startsWith(path))));
+
+/** Changes when any file a person looked at does. */
+export const statusStamp = (status) => JSON.stringify([status.repository, status.branch, status.indexTree,
+  (status.files || []).map(f => [f.path, f.status, !!f.staged, f.fingerprint, f.additions, f.deletions])]);

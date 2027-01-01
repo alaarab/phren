@@ -1,0 +1,88 @@
+// All Git steps in one go: commit, push, open the request, merge. Each step is
+// the same call its own button makes. Stopping lets the running step finish and
+// keeps what is done. Merging needs the project's own yes and real checks.
+import { capitalize, hostTerms, mergeMethods } from "../git-review.js";
+import { branchPull } from "./git-card.js";
+import { isDefaultBranch } from "./util.js";
+
+const CHECK_LOOKS = 10;
+
+export function createRun({ commit, host }) {
+  const term = hostTerms(host);
+  return { stop: false, ended: "", note: "", at: null, url: "", steps: [
+    { key: "commit", label: "Commit", state: commit ? "" : "skipped", text: commit ? "" : "Nothing to commit" },
+    { key: "push", label: "Push", state: "", text: "" }, { key: "open", label: `Open ${term.long}`, state: "", text: "" },
+    { key: "merge", label: "Merge", state: "", text: "" } ] };
+}
+
+/** `post(route, body)` is bound to one checkout for the whole run. */
+export async function runAll(run, { post, commit, repository, branch, mayMerge, arm, stopped, changed, wait = ms => new Promise(r => setTimeout(r, ms)) }) {
+  const step = key => run.steps.find(row => row.key === key);
+  const set = (key, state, text) => { Object.assign(step(key), { state, text }); run.at = state === "busy" ? key : null; changed(); };
+  const end = (kind, note) => { run.ended = kind; run.note = note; run.at = null; changed(); return run; };
+  const halted = after => (run.stop || stopped()) && end("stopped", `Stopped after ${after}.`);
+  let current = "commit";
+  const begin = (key, text) => { current = key; set(key, "busy", text); };
+  const refuse = (text) => { set(current, "failed", "Not done"); return end("failed", text); };
+  try {
+    if (commit) {
+      begin("commit", "Committing…");
+      const made = await commit();
+      if (!made?.ok) return refuse(made?.message || "The commit was refused.");
+      set("commit", "done", `Committed${made.short ? ` · ${made.short}` : ""}`);
+      if (halted("the commit")) return run;
+    }
+    const status = await post("/v1/git/status", {});
+    if (status.repository !== repository || status.branch !== branch) return end("failed", "The checkout moved to another branch. Nothing more was done.");
+    current = "push";
+    if (isDefaultBranch(status)) return end("stopped", `${branch} is the main branch. Push it yourself.`);
+    if (!status.upstream || status.ahead > 0) {
+      begin("push", "Pushing…");
+      const sent = await post("/v1/git/push", { expectedRepository: repository });
+      if (sent?.ok === false) return refuse(sent.output || "The push was refused.");
+    }
+    set("push", "done", "Pushed");
+    if (halted("the push")) return run;
+
+    begin("open", "Looking…");
+    let pulls = await post("/v1/git/pulls", {});
+    if (pulls.available === false) return refuse(pulls.message || "The git host did not answer.");
+    const term = hostTerms(pulls.host);
+    const open = () => { const pull = branchPull(status, pulls); return pull && pull.state !== "MERGED" && pull.state !== "CLOSED" ? pull : null; };
+    if (!open()) {
+      set("open", "busy", "Opening…");
+      const made = await post("/v1/git/pr", { draft: false, expectedRepository: repository, head: branch });
+      if (!made?.ok) return refuse(made?.message || made?.output || `The ${term.long} was not opened.`);
+      run.url = made.url || "";
+    }
+    set("open", "done", "Open");
+    if (halted(`opening the ${term.long}`)) return run;
+
+    begin("merge", "Looking…");
+    if (!await mayMerge()) {
+      set("merge", "skipped", "Yours to do");
+      return end("done", `${capitalize(term.long)} is open. Merging stays with you: this project does not allow it automatically.`);
+    }
+    // A new request has no checks for a moment. No checks is never taken for green.
+    for (let look = 0; ; look++) {
+      if (look || !open()) pulls = await post("/v1/git/pulls", {});
+      if (halted(`opening the ${term.long}`)) { set("merge", "", ""); return run; }
+      const pull = open();
+      if (pull?.draft || pull?.conflicts || pull?.mergeState === "DIRTY") return refuse(pull.draft ? "It is still a draft." : "Resolve the conflicts first.");
+      if (pull?.checks === "failing") return refuse("A check failed.");
+      if (pull?.headSha && (pull.checks === "passing" || pull.checks === "pending")) {
+        arm({ pull, pulls, method: mergeMethods(pulls.host)[0][0] });
+        set("merge", "waiting", "When checks pass");
+        return end("done", "It merges when all checks pass and the host allows it, while this app is open.");
+      }
+      if (look >= CHECK_LOOKS) {
+        set("merge", "skipped", "Yours to do");
+        return end("done", "No checks have run, so merging stays with you.");
+      }
+      await wait(3000);
+    }
+  } catch (error) {
+    if (run.at) Object.assign(step(run.at), { state: "failed", text: "Not done" });
+    return end("failed", error?.status === 409 && error.body?.defaultBranch ? `${error.body.defaultBranch} is the main branch. Push it yourself.` : error?.message || String(error));
+  }
+}

@@ -102,6 +102,12 @@ async function openSession(page: Page): Promise<string[]> {
   return errors;
 }
 
+/** One of the Git card's further actions. */
+async function gitMenu(page: Page, act: string) {
+  await page.getByRole("button", { name: "More Git actions" }).click();
+  return page.locator(`.chg-card-menu [data-act="${act}"]`);
+}
+
 const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(name) });
 
 test("the diff tab compares whole files in Monaco, steps through changes and stages one hunk", async ({ page }) => {
@@ -194,13 +200,14 @@ test("the branch bar fetches, then pulls what arrived", async ({ page }) => {
   const bar = page.locator(".chg-branchbar");
   await expect(bar).toContainText("main");
   await expect(bar).toContainText("↑1");
-  await bar.locator('[data-act="fetch"]').click();
-  await expect(bar.locator('[data-act="pull"]')).toHaveText("Pull 2");
+  await (await gitMenu(page, "fetch")).click();
   await expect(bar).toContainText("↓2");
   await shot(page, "branchbar-behind.png");
-  await bar.locator('[data-act="pull"]').click();
+  const pull = await gitMenu(page, "pull");
+  await expect(pull).toHaveText("Pull 2");
+  await pull.click();
   await expect(page.locator(".chg-note")).toHaveText("Pulled 2 commits");
-  await expect(bar.locator('[data-act="fetch"]')).toBeVisible();
+  await expect(bar).not.toContainText("↓");
   expect(errors).toEqual([]);
 });
 
@@ -255,7 +262,7 @@ test("branches switch with a confirmation, carry edits only when told, and a new
   await shot(page, "pr-checks.png");
 
   // A new branch: Git's naming rules are checked while typing.
-  await page.locator('[data-act="new-branch"]').click();
+  await (await gitMenu(page, "new-branch")).click();
   const input = page.locator(".chg-sheet input[data-key=name]");
   await input.fill("bad name");
   await expect(page.locator(".chg-sheet .chg-error")).toHaveText("A branch name cannot contain spaces.");
@@ -290,7 +297,7 @@ test("Stage all refuses a truncated 501-file listing", async ({ page }) => {
     await route.fulfill({ response, json: { ...status, files, truncated: true, totalFiles: 501, staged: 0, unstaged: 501, untracked: 0 } });
   });
   const errors = await openSession(page);
-  await page.getByRole("button", { name: "Stage all 500", exact: true }).click();
+  await (await gitMenu(page, "stage-all")).click();
   await expect(page.locator(".chg")).toContainText("1 more file exists");
   await expect(page.locator(".chg-stage-confirm")).toHaveCount(0);
   expect(git.calls.filter((call) => call.route === "stage")).toHaveLength(0);
@@ -312,7 +319,7 @@ test("stale Stage all review names a replacement directory before authorizing it
     await route.fulfill({ response, json: { ...status, files, truncated: false, totalFiles: files.length, staged: 0, unstaged: 101, untracked: replaced ? 1 : 0 } });
   });
   const errors = await openSession(page);
-  await page.getByRole("button", { name: "Stage all 101", exact: true }).click();
+  await (await gitMenu(page, "stage-all")).click();
   const confirmation = page.locator(".chg-stage-confirm");
   await expect(confirmation).toContainText("Stage 101 paths?");
   await expect(confirmation).not.toContainText("Folders and their contents");
@@ -339,7 +346,7 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
   await staged.hover();
   await staged.locator('.chg-icon[title="Unstage"]').click();
   await expect.poll(() => git.staged()).toBe(0);
-  await page.getByRole("button", { name: "Stage all 3", exact: true }).click();
+  await (await gitMenu(page, "stage-all")).click();
   const confirmation = page.locator(".chg-stage-confirm");
   await expect(confirmation).toContainText("Stage 3 paths?");
   await expect(confirmation).toContainText("Folders and their contents: assets/");
@@ -348,7 +355,7 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(confirmation).toHaveCount(0);
   expect(git.calls.filter((call) => call.route === "stage")).toHaveLength(1);
-  await page.getByRole("button", { name: "Stage all 3", exact: true }).click();
+  await (await gitMenu(page, "stage-all")).click();
   await confirmation.getByRole("button", { name: "Stage", exact: true }).click();
   await expect(confirmation).toHaveCount(0);
   await expect.poll(() => git.staged()).toBe(2);
@@ -367,7 +374,7 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
   });
 
   await page.locator("#side .bench-bar .segment", { hasText: "Result" }).click();
-  await page.getByRole("button", { name: "Create PR", exact: true }).click();
+  await (await gitMenu(page, "open")).click();
   await page.getByRole("button", { name: "Open as draft", exact: true }).click();
   await expect(page.locator(".chg-notice")).toContainText("Pull request opened");
   expect(git.calls.find((c) => c.route === "pr")?.body).toMatchObject({
@@ -394,7 +401,6 @@ test("\"This agent\" lists what this agent changed, edit by edit", async ({ page
 test("on GitLab, Connect checks the token, then the merge request shows its pipeline by stage and merges at the head it showed", async ({ page }) => {
   const errors = await openSession(page);
   await expect(page.locator('.chg-seg[data-view="pulls"]')).toHaveText("MRs");
-  await expect(page.locator(".chg-actions-row")).toContainText("Create MR");
   await page.locator('.chg-seg[data-view="pulls"]').click();
 
   // No token yet: the pane offers Connect, and a token GitLab refuses is not kept.

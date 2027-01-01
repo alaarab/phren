@@ -112,17 +112,19 @@ test("an open diff keeps its nodes while another file changes", async ({ page })
 test("a commit message keeps its focus and caret when a read that was already running lands", async ({ page }) => {
   await mount(page, "/changes.js", "openChanges");
   const box = page.locator("#pane .chg-msg");
-  await expect(box).toBeVisible();
+  await expect(page.locator("#pane .chg-row")).toHaveCount(2);
   await page.waitForTimeout(300);
   const g = gate(), before = git["git/status"]!;
   let held = false;
   git["git/status"] = async (b) => { held = true; await g.wait; return { ...(before(b) as object), ahead: 2 }; };
   await page.evaluate(() => { void (window as any).pane.refresh(); });
   await expect.poll(() => held).toBe(true);
+  await page.locator("#pane .chg-card-go").click();
+  await box.fill("");
   await box.pressSequentially("Fix login");
   await box.press("Home");
   g.open();
-  await expect(page.locator("#pane .chg-btn.push")).toHaveText("Push 2");
+  await expect(page.locator("#pane .chg-bb-track")).toContainText("2");
   await expect(box).toBeFocused();
   await box.pressSequentially("Re: ");
   await expect(box).toHaveValue("Re: Fix login");
@@ -135,7 +137,8 @@ test("the pull request form keeps what was typed when a running read lands", asy
   const g = gate(), before = git["git/status"]!;
   git["git/status"] = async (b) => { await g.wait; return { ...(before(b) as object), behind: 3 }; };
   await page.evaluate(() => { void (window as any).pane.refresh(); });
-  await page.getByRole("button", { name: "Create PR" }).click();
+  await page.getByRole("button", { name: "More Git actions" }).click();
+  await page.locator('#pane .chg-card-menu [data-act="open"]').click();
   const title = page.locator('#pane .chg-sheet [data-key="title"]');
   await title.pressSequentially("My request");
   g.open();
