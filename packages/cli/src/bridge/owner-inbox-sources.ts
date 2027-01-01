@@ -121,8 +121,7 @@ export async function ownerInboxSources(hooks: AgentHooks, codex?: Pick<CodexQue
       const target = parsed.data, waiting = ["blocked", "waiting"].includes(String(pane.agent_status));
       if ("session" in target) {
         // Refresh terminal-derived questions even with no phone chat open.
-        await hooks.syncTerminalDialog(target, waiting);
-        if (!waiting) hooks.clearTerminalPrompt(target);
+        await hooks.syncTerminalDialog(target, waiting, String(pane.agent_status));
       }
       const approval = "session" in target ? hooks.workerApproval(target) : undefined;
       const question = "session" in target ? hooks.servedQuestion(target) : undefined;

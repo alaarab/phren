@@ -762,9 +762,17 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
     // A new Hook loads its bundle before it answers, which takes seconds on a
     // loaded CI runner: wait until it answers or exits, not a fixed 2 s.
     const started = hook;
+    // The public health route starts listening before the callback socket.
+    // Wait for both listeners without submitting a permission request twice.
+    const callbacksReady = () => new Promise<boolean>(resolve => {
+      const socket = createConnection(path.join(root, "bridge/agent.sock"));
+      socket.once("connect", () => { socket.end(); resolve(true); });
+      socket.once("error", () => resolve(false));
+      socket.setTimeout(HOOK_START_MS, () => { socket.destroy(); resolve(false); });
+    });
     let ready = false;
     await waitFor(async () => started.exitCode !== null || started.signalCode !== null
-      || (ready = await api("/v1/health").then(r => r.status === 200, () => false)), HOOK_START_MS);
+      || (ready = await callbacksReady() && await api("/v1/health").then(r => r.status === 200, () => false)), HOOK_START_MS);
     expect(ready, log).toBe(true);
   }
   /** SIGTERM, then SIGKILL when a Hook still has not exited three seconds later. */
@@ -1509,16 +1517,29 @@ schedules:
       agentStatus = "working";
       const callback = JSON.stringify({ target, event: "PermissionRequest", tool: "Bash", input: { command: "python3 tools/fetch_sdk.py" } });
       // Nobody holds the request, so the hook answers at once and remembers it.
-      await new Promise<void>((resolve, reject) => {
+      const ask = () => new Promise<number | undefined>((resolve, reject) => {
         const req = request({ socketPath: path.join(root, "bridge/agent.sock"), path: "/hook", method: "POST",
-          headers: { "Content-Length": Buffer.byteLength(callback) } }, res => { res.resume(); res.on("end", resolve); });
+          headers: { "Content-Length": Buffer.byteLength(callback) } }, res => { res.resume(); res.on("end", () => resolve(res.statusCode)); });
         req.on("error", reject); req.end(callback);
       });
+      expect(await ask()).toBe(200);
+      // Force the inbox sweep that can run between the callback and its answer.
+      expect((await api("/v1/owner-inbox?local=1")).status).toBe(200);
       const before = commands.filter(c => c.method === "agent.send_keys").length;
       expect((await api("/v1/keys", { target, keys: ["y"] })).status).toBe(200);
       expect(commands.filter(c => c.method === "agent.send_keys").length).toBe(before + 1);
       // Answered: the pane is working again and plain keys are refused as before.
       expect((await api("/v1/keys", { target, keys: ["y"] })).status).toBe(409);
+
+      // If the owner answered in the terminal, a blocked → working transition
+      // must retire the request even without a key from the phone.
+      expect(await ask()).toBe(200);
+      agentStatus = "blocked";
+      expect((await api("/v1/owner-inbox?local=1")).status).toBe(200);
+      agentStatus = "working";
+      expect((await api("/v1/owner-inbox?local=1")).status).toBe(200);
+      expect((await api("/v1/keys", { target, keys: ["y"] })).status).toBe(409);
+      expect(commands.filter(c => c.method === "agent.send_keys").length).toBe(before + 1);
     });
 
     it("remembers a permission request it could not hold and shows it while the pane waits", async () => {
