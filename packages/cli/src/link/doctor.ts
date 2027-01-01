@@ -23,7 +23,7 @@ import { validateGovernanceJson } from "../shared/governance.js";
 import { errorMessage } from "../utils.js";
 import { buildIndex, queryRows } from "../shared/index.js";
 import { validateFindingsFormat } from "../shared/content.js";
-import { commandExists, detectInstalledTools, isEphemeralNpxPath, findStaleHookEntrypoints } from "../hooks.js";
+import { commandExists, detectInstalledTools, isPhrenWrapper, isEphemeralNpxPath, findStaleHookEntrypoints } from "../hooks.js";
 import { validateSkillFrontmatter, validateSkillsDir } from "./skills.js";
 import { verifyFileChecksums, updateFileChecksums } from "./checksums.js";
 import { buildSkillManifest, skillMirrorPath } from "../skill/registry.js";
@@ -60,7 +60,7 @@ import { describeAutoSave } from "../sync/outcome.js";
  * installed wrapper is reported as unconfirmed rather than missing.
  */
 export type WrapperState =
-  | { state: "active" | "missing" | "off-path" }
+  | { state: "active" | "missing" | "off-path" | "unmanaged" }
   | { state: "shadowed"; by: string };
 
 export function wrapperState(
@@ -71,6 +71,11 @@ export function wrapperState(
   const isWindows = process.platform === "win32";
   const wrapperPath = homePath(".local", "bin", isWindows ? `${tool}.cmd` : tool);
   if (!fs.existsSync(wrapperPath)) return { state: "missing" };
+  try {
+    if (!isPhrenWrapper(wrapperPath, tool)) return { state: "unmanaged" };
+  } catch {
+    return { state: "unmanaged" };
+  }
   const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
   const dirs = (env.PATH ?? env.Path ?? "").split(path.delimiter).filter(Boolean);
   if (!dirs.some((dir) => same(dir, path.dirname(wrapperPath)))) return { state: "off-path" };
@@ -99,6 +104,8 @@ export function wrapperCheck(tool: string, state: WrapperState): { name: string;
   const name = tool === "phren" ? "wrapper:phren-cli" : `wrapper:${tool}`;
   const label = tool === "phren" ? "phren CLI" : tool;
   switch (state.state) {
+    case "unmanaged":
+      return { name, ok: false, detail: `${where} contains an unmanaged or unreadable launcher` };
     case "active":
       return { name, ok: true, detail: `${label} wrapper active via ${where}` };
     case "off-path":

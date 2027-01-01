@@ -23,7 +23,8 @@ describe.skipIf(process.platform === "win32")("doctor's wrapper checks", () => {
   });
 
   const installWrapper = (tool: string) => {
-    writeFile(path.join(localBin, tool), "#!/bin/sh\n# PHREN_CLI_WRAPPER\n");
+    const marker = tool === "phren" ? "PHREN_CLI_WRAPPER" : `PHREN_SESSION_WRAPPER ${tool}`;
+    writeFile(path.join(localBin, tool), `#!/bin/sh\n# ${marker}\n`);
     fs.chmodSync(path.join(localBin, tool), 0o755);
   };
   const neverResolves = () => {
@@ -42,6 +43,14 @@ describe.skipIf(process.platform === "win32")("doctor's wrapper checks", () => {
 
     const cursor = wrapperCheck("cursor", wrapperState("cursor", env, neverResolves));
     expect(cursor).toMatchObject({ name: "wrapper:cursor", ok: true });
+  });
+
+  it.each(["phren", "cursor"])("reports an unmanaged %s executable first on PATH", tool => {
+    const file = path.join(localBin, tool);
+    writeFile(file, "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(file, 0o755);
+    const state = wrapperState(tool, { PATH: localBin }, () => file);
+    expect(wrapperCheck(tool, state)).toMatchObject({ ok: false, detail: expect.stringContaining("unmanaged") });
   });
 
   it("is active when the wrapper is what PATH runs", () => {
