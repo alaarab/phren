@@ -29,12 +29,12 @@ export function stalledNotice({ key, computer, child }) {
 }
 
 /** Send a notification's reply to its session. Resolves to an error line, or "" once the Hook took it. */
-export async function sendReply(key, text, { find = (k) => store.sessions({ includeOffline: true }).find((s) => s.key === k), post = hookPost, expected } = {}) {
+export async function sendReply(key, text, { find = (k) => store.sessions({ includeOffline: true }).find((s) => s.key === k), post = hookPost, expected, deliveryId = crypto.randomUUID() } = {}) {
   const row = find(key);
   if (!row?.child.target) return "That session is gone.";
   if (expected && !sameBinding(expected, sessionBinding(row.child))) return "That session has changed. Open it to reply.";
   try {
-    await post(row.computer, "/v1/prompt", { target: expected?.target ?? row.child.target, text, deliveryId: crypto.randomUUID() });
+    await post(row.computer, "/v1/prompt", { target: expected?.target ?? row.child.target, text, deliveryId });
     return "";
   } catch (err) {
     return err?.message || "The Hook did not take it.";

@@ -38,7 +38,7 @@ export interface LimitContinuesOptions {
   identity?: (server: string, pane: Json) => Promise<string | undefined>;
   fault?: (target: Target) => Promise<TurnFault | undefined>;
   takes?: (target: Target, pane: Json) => Promise<boolean>;
-  deliver?: (target: Target, deliveryId: string) => Promise<{ delivered: boolean; queued?: boolean; deliveryUncertain?: boolean }>;
+  deliver?: (target: Target, deliveryId: string) => Promise<unknown>;
 }
 
 export class LimitContinues {
@@ -123,7 +123,10 @@ export class LimitContinues {
     // Taken back while this was looking.
     if (!(await this.load()).some(other => same(other.target, item.target) && other.fault === item.fault)) return;
     const id = `limit-${createHash("sha256").update(JSON.stringify([item.target, item.fault])).digest("hex").slice(0, 32)}`;
-    const sent = await this.options.deliver(item.target, id);
-    if (sent.delivered || sent.queued || sent.deliveryUncertain) await this.drop(item);
+    // Delivered, held by the queue or refused by it: the queue has answered, and the same id gets the same answer.
+    // After a refusal the row asks the owner again. Only a Hook that could not be asked is asked once more.
+    try { await this.options.deliver(item.target, id); }
+    catch (error) { if (!(error instanceof BridgeError) || ![400, 403, 404, 409, 422].includes(error.status)) throw error; }
+    await this.drop(item);
   }
 }

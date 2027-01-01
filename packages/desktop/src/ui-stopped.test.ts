@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { markStopped, stopLine, stopStep, stopWords } from "../ui/shell/stopped.js";
+import { againId, markStopped, stopLine, stopStep, stopWords } from "../ui/shell/stopped.js";
 
 const now = new Date(2027, 0, 1, 14, 0).getTime();
 const limit = (...until: [number, number, number, number, number]) => ({ stopped: { reason: "usage-limit", until: new Date(...until).toISOString() } });
@@ -21,6 +21,14 @@ describe("an agent that stopped", () => {
     expect(stopWords(limit(2027, 0, 4, 12, 0), now)).toMatch(/^stopped: usage limit, back \D{2,5} \d+:00/);
     expect(stopWords(limit(2027, 0, 20, 12, 0), now)).toMatch(/^stopped: usage limit, back \D*20\D*$/);
     expect(stopWords(limit(2027, 0, 1, 13, 0), now)).toBe("stopped: usage limit");
+  });
+
+  it("names Try again by its conversation and stop", () => {
+    const id = (session: string, at: string) => againId({ target: { session }, stopped: { at } });
+    const claude = "019a0000-0000-7000-8000-000000000001", at = "2027-01-01T08:28:36.825Z";
+    expect(id(claude, at)).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(id(claude, at)).toBe(id(claude, at));
+    expect(new Set([id(claude, at), id(claude, "2027-01-01T08:28:36.826Z"), id(claude.replace(/1$/, "2"), at)]).size).toBe(3);
   });
 
   it("offers the one step that fits the reason", () => {

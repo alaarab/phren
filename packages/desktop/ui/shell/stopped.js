@@ -29,6 +29,9 @@ export function stopWords({ stopped } = {}, now = Date.now()) {
 /** The same as a line of its own. */
 export const stopLine = (child) => stopWords(child).replace("s", "S");
 
+/** One id for "Try again" on one stop of one conversation: two windows, or a press after a lost answer, send one message. */
+export const againId = ({ stopped, target }) => `again-${Date.parse(stopped.at)}-${target.session}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+
 /** The one step that fits the reason, or null: then a message is all there is. */
 export function stopStep({ stopped, target } = {}, now = Date.now()) {
   if (!target) return null;

@@ -1,5 +1,5 @@
 import { hookPost } from "../../api.js";
-import { stopLine, stopStep } from "../../shell/stopped.js";
+import { againId, stopLine, stopStep } from "../../shell/stopped.js";
 import { waitBadge } from "../../chat/wait-clock.js";
 import { el } from "../../dom.js";
 import { asksForYou, needsYou, sessions, projectOf } from "../../shell/store.js";
@@ -117,7 +117,7 @@ export function createNeeds({ root, state, open, block, sessionRow, rowSig, cach
       stepsTaken.add(key);
       button.disabled = true;
       let error = "";
-      if (kind === "again") error = await sendReply(row.key, "continue", { expected });
+      if (kind === "again") error = await sendReply(row.key, "continue", { expected, deliveryId: againId(row.child) });
       else {
         try {
           const { continueAt } = await hookPost(row.computer, "/v1/prompt/when-back", { target: row.child.target, at: row.child.stopped.at, on: kind === "later" });

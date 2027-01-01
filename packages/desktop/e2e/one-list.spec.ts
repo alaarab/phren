@@ -281,7 +281,7 @@ test("an agent whose turn broke off says why in fixed words, in the list and on 
   const rows = [broke("limit", "Load prices", 3, "usage-limit", { until }), broke("server", "Load sizes", 5, "server"), broke("sign", "Write the guide", 8, "sign-in"),
     broke("new", "Tidy the docs", 9, "other"), chat("work", "Fix login", "shop", "working", 1)] as (object & { stopped: { at: string } })[];
   h = await startHarness("broke", { overviewFrames: [overviewFrame(rows)], routes: {
-    "POST /v1/prompt": (_req, body) => { const { target, text } = body as { target: { pane: string }; text: string }; sent.push(`${target.pane}: ${text}`); return { json: { ok: true } }; },
+    "POST /v1/prompt": (_req, body) => { const { target, text, deliveryId } = body as { target: { pane: string }; text: string; deliveryId: string }; sent.push(`${target.pane}: ${text} ${deliveryId}`); return { json: { ok: true } }; },
     "POST /v1/prompt/when-back": (_req, body) => {
       if (refuse) return { status: 409, json: { error: "This agent has moved on since. Look at it again.", code: "moved-on" } };
       asked.push(body as object); return { json: { ok: true, ...((body as { on: boolean }).on ? { continueAt: until } : {}) } };
@@ -308,7 +308,7 @@ test("an agent whose turn broke off says why in fixed words, in the list and on 
   await again.dblclick();
   await expect(item("Load sizes")).toContainText("Sent");
   await expect(again).toBeDisabled();
-  expect(sent).toEqual(["server: continue"]);
+  expect(sent).toEqual([`server: continue again-${Date.parse(rows[1].stopped.at)}-server`]);
   await expect(item("Tidy the docs").locator("button.home-act")).toHaveCount(0);
   // A limit: the Hook continues it, and it no longer asks for the person.
   refuse = true;
