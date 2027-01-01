@@ -79,7 +79,7 @@ A terminal command that sends `X-Phren-Owner-Confirm: wait` (`phren conductor ma
 The first paired phone counts at once. One paired while another counts can connect and read, and signs for the owner
 after a yes on a phone that counts (`phone-keys.ts`, `phone-keys.json`); until then its signature gets 403
 `owner-phone-new` and the others show a card. Phones paired before the list existed all count. When none of them is
-paired any more, the next one is the first again.
+paired any more, the next one is the first again, but never one that got a no: that stands until `phren unpair`.
 
 Phones registered for `approval` also get a push, "<computer> asks for your yes" (category
 `PHREN_CONFIRM`, `phren.kind` `ownerConfirm` with the card's `id`). It never says what the card is about.

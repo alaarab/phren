@@ -55,6 +55,29 @@ describe("which phones may sign", () => {
     expect(await trusted()).toEqual([second.raw]);
   });
 
+  it("never lets a refused phone in once the last one that counted is gone", async () => {
+    const own = first, stranger = second, next = phone();
+    await pair(own); await keys.read(); await pair(stranger, own);
+    await keys.decide(stranger.raw, false);
+    await pair(stranger);
+    expect(await keys.read()).toEqual({ trusted: [], waiting: [] });
+    expect(await new OwnerProof({ root }).phones()).toBe(0);
+    // The owner's phone, paired again or another one, is the first again. The no still stands.
+    await pair(stranger, next);
+    expect(await keys.read()).toMatchObject({ trusted: [{ raw: next.raw }], waiting: [] });
+    // Nobody looked between the two: still no.
+    await pair(stranger, own);
+    expect(await keys.read()).toMatchObject({ trusted: [{ raw: own.raw }], waiting: [] });
+  });
+
+  it("lets a phone that was refused by mistake in again after it was unpaired", async () => {
+    await pair(first); await keys.read(); await pair(first, second);
+    await keys.decide(second.raw, false);
+    await keys.forget([first.raw, second.raw]);
+    await pair(second);
+    expect(await trusted()).toEqual([second.raw]);
+  });
+
   it("gives no word to a key that is gone, and trusts nobody by a list it cannot read", async () => {
     await pair(first); await keys.read();
     await keys.decide(second.raw, true);

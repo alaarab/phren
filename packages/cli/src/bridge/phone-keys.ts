@@ -10,7 +10,8 @@ import { atomicInPrivateDir, BridgeError, bridgeRoot } from "./protocol.js";
  * Which paired phones may sign for the owner. The first phone counts at once.
  * One that is added while another is paired counts after a yes on a phone that
  * already does; until then it connects and reads like any phone, and its
- * signature is refused. Phones paired before this was kept all count.
+ * signature is refused. Phones paired before this was kept all count. A no
+ * stands until that phone is unpaired, also when no other phone is left.
  */
 export interface PhoneKey { raw: string; device: "iPhone" | "Android phone"; fingerprint: string }
 
@@ -56,6 +57,14 @@ export class PhoneKeys {
     });
   }
 
+  /** Phones the owner just unpaired: what was said about them is over, so that the same phone can be paired anew. */
+  forget(raws: string[]): Promise<void> {
+    return this.queued(async () => {
+      const list = await readFile(this.file, "utf8").then(text => listSchema.parse(JSON.parse(text))).catch(() => undefined);
+      if (list && [...list.keys, ...list.refused].some(key => raws.includes(key))) await this.write({ v: 1, keys: list.keys.filter(key => !raws.includes(key)), refused: list.refused.filter(key => !raws.includes(key)) });
+    });
+  }
+
   private async paired(): Promise<PhoneKey[]> {
     const file = this.options.authorizedKeys ?? path.join(homeDir(), ".ssh", "authorized_keys");
     return phoneKeyLines(await readFile(file, "utf8").catch(error => { if (error.code === "ENOENT") return ""; throw error; }));
@@ -73,12 +82,13 @@ export class PhoneKeys {
     }
     const here = new Set(paired.map(key => key.raw));
     if (!paired.length) return list ?? { v: 1, keys: [], refused: [] };
-    // No list yet: every phone paired so far. None of the listed ones left: the next one is the first again.
+    // No list yet: every phone paired so far.
     if (!list) return this.write({ v: 1, keys: [...here], refused: [] });
     const keys = list.keys.filter(key => here.has(key)), refused = list.refused.filter(key => here.has(key));
-    if (!keys.length) return this.write({ v: 1, keys: [paired[0].raw], refused: [] });
+    // None that counted is left: the next one is the first again, but never one the owner said no to.
+    if (!keys.length) { const next = paired.find(key => !refused.includes(key.raw)); if (next) keys.push(next.raw); }
     // A removed phone that is paired again is a new one.
-    return keys.length === list.keys.length && refused.length === list.refused.length ? list : this.write({ v: 1, keys, refused });
+    return keys.join() === list.keys.join() && refused.length === list.refused.length ? list : this.write({ v: 1, keys, refused });
   }
 
   private async write(list: List): Promise<List> { await atomicInPrivateDir(this.file, JSON.stringify(list), 0o600); return list; }
