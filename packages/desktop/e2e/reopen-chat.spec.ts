@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
+import { chatRow, linkUi, overviewFrame, showDone, startHarness, type Harness } from "./helpers.js";
 
 let h: Harness | undefined;
 let unlinkUi: () => void;
@@ -20,6 +20,7 @@ const row = (page: Page, title: string) => page.locator(".sb-row").filter({ has:
 async function openAndClose(page: Page, titles: string[]) {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await expect(page.locator(".sb-row")).toHaveCount(3);
   for (const title of titles) {
     await row(page, title).click();
@@ -70,6 +71,7 @@ test("says the chat is gone when the only closed chat vanished", async ({ page }
 test("the palette offers Reopen closed chat only while something is closed", async ({ page }) => {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await row(page, "Alpha chat").click();
   await page.keyboard.press("ControlOrMeta+K");
   await page.keyboard.type(">Close");
@@ -100,6 +102,7 @@ test("a chat opened from the sidebar is no longer waiting to be reopened", async
 test("a chat comes back at its tab position when its tile is still there", async ({ page }) => {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   for (const title of ["Alpha chat", "Bravo chat", "Charlie chat"]) await row(page, title).click();
   await page.locator(".doc-tab", { hasText: "Bravo chat" }).click();
   await page.keyboard.press("ControlOrMeta+W");
@@ -111,6 +114,7 @@ test("a chat comes back at its tab position when its tile is still there", async
 test("when its tile is gone the chat opens last in the focused tile", async ({ page }) => {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await row(page, "Alpha chat").click();
   await row(page, "Charlie chat").click();
   await page.keyboard.press("ControlOrMeta+\\"); // split: the new tile is focused
@@ -152,6 +156,7 @@ test("a chat whose computer has dropped off still reopens from its last-seen row
   });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
+  await showDone(page);
   await row(page, "Far chat").click();
   await expect(active(page)).toHaveText("Far chat");
   await page.keyboard.press("ControlOrMeta+W");
