@@ -20,7 +20,7 @@ export interface HostToken { token: string; source: TokenSource; user?: string; 
 export interface Grant { id: string; client: string; refresh: string; expires: number }
 interface StoredHost extends Omit<HostToken, "source"> { kind: HostKind; savedAt?: string; origin?: string; grant?: Grant }
 interface Saved extends StoredHost { domain: string }
-export interface Credential extends HostToken { kind: HostKind; domain: string; origin: string; id: string; useActiveGh?: boolean }
+export interface Credential extends HostToken { kind: HostKind; domain: string; origin: string; id: string; useActiveGh?: boolean; grant?: Grant }
 export const currentAccount = new AsyncLocalStorage<Credential>();
 
 export function gitHostsFile(): string { return path.join(bridgeRoot(), "git-hosts.json"); }

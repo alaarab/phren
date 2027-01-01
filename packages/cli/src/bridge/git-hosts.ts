@@ -213,13 +213,13 @@ export function checkRuns(items: unknown): Json[] {
 }
 
 /** gh never prompts, never nags about updates, and talks to the remote's own
- * domain (a GitHub Enterprise server as much as the public one). */
+ * domain (a GitHub Enterprise server as much as the public one). An Enterprise
+ * key in the environment belongs to the server GH_HOST names there. */
 export function ghEnv(host: Pick<GitHost, "domain">): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  delete env.GH_ENTERPRISE_TOKEN;
-  delete env.GITHUB_ENTERPRISE_TOKEN;
-  if (host.domain !== "github.com") { delete env.GH_TOKEN; delete env.GITHUB_TOKEN; }
   const selected = currentAccount.getStore();
+  const own = !selected && !!host.domain && process.env.GH_HOST?.trim().toLowerCase() === host.domain;
+  const env: NodeJS.ProcessEnv = own ? { ...process.env } : Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(GH|GITHUB)_ENTERPRISE_TOKEN$/i.test(name)));
+  if (host.domain !== "github.com") { delete env.GH_TOKEN; delete env.GITHUB_TOKEN; }
   if (selected) {
     if (selected.kind !== "github" || selected.domain !== host.domain) throw new Error("Account changed.");
     if (selected.token) env[host.domain === "github.com" ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN"] = selected.token;
