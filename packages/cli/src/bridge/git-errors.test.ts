@@ -39,7 +39,7 @@ it.each(["status", "diff", "worktrees"] as const)("enforces the aggregate %s bud
     // Together these commands exhaust one read's shared budget.
     now += 2_500;
     const command = args[3];
-    const stdout = command === "rev-parse" ? root + "\n"
+    const stdout = args.includes("--git-path") ? ".mock-index\n" : command === "rev-parse" ? root + "\n"
       : command === "branch" ? "main\n"
       : command === "worktree" ? `worktree ${root}\0HEAD one\0branch refs/heads/main\0\0worktree ${path.dirname(root)}\0HEAD two\0branch refs/heads/feature\0\0`
       : command === "status" ? " M file.txt\0" : "";
@@ -85,7 +85,7 @@ it.each(["", "error: could not read plain.txt"])("accepts no-index exit 1 only w
       // stdout must not be interpreted as a successful count in that case.
       throw Object.assign(new Error("git exited 1"), { code: 1, stdout: "1\t0\tplain.txt\0", stderr });
     }
-    return { stdout: command === "rev-parse" ? root + "\n" : command === "branch" ? "main\n"
+    return { stdout: args.includes("--git-path") ? ".mock-index\n" : command === "rev-parse" ? root + "\n" : command === "branch" ? "main\n"
       : command === "status" ? "?? plain.txt\0" : "", stderr: "" };
   });
   try {

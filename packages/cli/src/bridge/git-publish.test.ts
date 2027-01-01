@@ -96,6 +96,41 @@ describe("git publish routes", () => {
     expect((error as BridgeError).message).toMatch(text);
   }
 
+  it("publishes in the selected checkout despite inherited repository variables", async () => {
+    const { root, git, remoteGit } = await clone();
+    const other = await clone();
+    await writeFile(path.join(root, "a"), "ours");
+    await git("add", "a");
+    const { indexTree } = await gitStatus(root);
+    vi.stubEnv("GIT_DIR", path.join(other.root, ".git"));
+    try {
+      expect(await gitCommit(root, "Selected", indexTree)).toMatchObject({ ok: true, subject: "Selected" });
+      expect(await gitPush(root, true, await pushReview(root))).toMatchObject({ ok: true });
+    } finally { vi.unstubAllEnvs(); }
+    expect((await remoteGit("log", "-1", "--format=%s")).trim()).toBe("Selected");
+    expect((await other.git("log", "-1", "--format=%s")).trim()).toBe("start");
+  });
+
+  it("accepts legacy commits and confirmed pushes", async () => {
+    const { root, git } = await clone();
+    await writeFile(path.join(root, "a"), "legacy");
+    await git("add", "a");
+    expect(await gitCommit(root, "Legacy")).toMatchObject({ ok: true });
+    expect(await gitPush(root, true)).toMatchObject({ ok: true });
+  });
+
+  it("keeps hook fixes in sync with the live index", async () => {
+    const { root, git } = await clone();
+    const hook = path.join(root, ".git/hooks/pre-commit");
+    await writeFile(hook, "#!/bin/sh\necho fixed > a\ngit add a\necho later > b\nGIT_INDEX_FILE=.git/index git add b\n", { mode: 0o755 });
+    await writeFile(path.join(root, "a"), "before");
+    await git("add", "a");
+    expect(await gitCommit(root, "Format", (await gitStatus(root)).indexTree)).toMatchObject({ ok: true });
+    expect((await git("show", "HEAD:a")).trim()).toBe("fixed");
+    expect((await git("diff", "--cached", "--name-only")).trim()).toBe("b");
+    expect(await git("ls-tree", "HEAD", "b")).toBe("");
+  });
+
   it("rejects a changed staged snapshot without moving HEAD", async () => {
     const { root, git } = await clone();
     const head = await git("rev-parse", "HEAD");

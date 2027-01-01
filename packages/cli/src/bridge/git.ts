@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { BridgeError, type Json } from "./protocol.js";
-import { git, gitHead, gitRoot, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
+import { git, gitHead, gitRoot, withReviewIndex, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
 import { tokenDestination } from "./git-host-http.js";
 import { detectHost, providerFor, unknownHost } from "./git-hosts.js";
 import { hostCredentialIdentity } from "./git-host-auth.js";
@@ -149,10 +149,7 @@ export function gitStatus(cwd: string, untrackedPath?: string): Promise<GitStatu
 async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitStatus> {
   const root = await repository(cwd);
   treeCache.delete(root);
-  const data = await collect(root);
-  // An unresolved merge has no tree yet, but its rows must still be visible.
-  const indexTree = data.staged.size && ![...data.staged.values()].includes("U")
-    ? (await git(root, "write-tree").catch(() => "")).trim() || undefined : undefined;
+  const { data, indexTree } = await withReviewIndex(root, () => collect(root));
   const fallback = await defaultBranch(root, data.upstream?.split("/")[0] || "origin");
   const host = await detectHost(root, data.branch);
   const { apiHost } = await tokenDestination(root, host);
@@ -667,10 +664,15 @@ export async function gitDiscard(cwd: string, paths: unknown, fingerprints?: unk
       }
     }
     const untracked = new Set((await git(root, "ls-files", "--others", "--exclude-standard", "-z")).split("\0").filter(Boolean));
-    for (const [index, file] of files.entries()) {
-      if (!Array.isArray(fingerprints) || fingerprints[index] !== await fingerprint(root, file)) {
+    const check = async (file: string, index: number) => {
+      if (fingerprints !== undefined && (!Array.isArray(fingerprints) || fingerprints[index] !== await fingerprint(root, file))) {
         throw new BridgeError(409, "File changed. Review the changes again before discarding.");
       }
+    };
+    if (files.length > 1) await Promise.all(files.map(check));
+    for (const [index, file] of files.entries()) {
+      // A save between this final check and Git itself can still race discard.
+      await check(file, index);
       const literal = `:(literal)${file}`;
       if (untracked.has(file)) await git(root, "clean", "-f", "--", literal);
       else await git(root, "checkout", "--", literal);

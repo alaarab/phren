@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { gitBranches, gitDiscard, gitLog, gitStage, gitStatus, gitTree, gitUnstage } from "./git.js";
-import { repositoryDiff } from "./projects.js";
+import { git as reviewGit, repositoryDiff, withReviewIndex } from "./projects.js";
 import { BridgeError } from "./protocol.js";
 
 const execFileAsync = promisify(execFile);
@@ -264,6 +264,39 @@ describe("git routes", () => {
     await writeFile(path.join(root, file), "replaced");
     await expect(gitDiscard(root, [file], [row.fingerprint])).rejects.toMatchObject({ status: 409 });
     expect(await readFile(path.join(root, file), "utf8")).toBe("replaced");
+  });
+
+  it("identifies the staged tree behind each patch", async () => {
+    const { root, git } = await repository();
+    await writeFile(path.join(root, "root.txt"), "first");
+    await git("add", "root.txt");
+    const { indexTree } = await gitStatus(root);
+    expect(indexTree).toBeTruthy();
+    expect((await repositoryDiff(root)).indexTree).toBe(indexTree);
+    const snapshot = await withReviewIndex(root, async () => {
+      await writeFile(path.join(root, "root.txt"), "second");
+      await git("add", "root.txt");
+      return reviewGit(root, "diff", "--cached");
+    });
+    expect(snapshot.indexTree).toBe(indexTree);
+    expect(snapshot.data).toContain("+first");
+    expect((await repositoryDiff(root)).indexTree).not.toBe(indexTree);
+  });
+
+  it("checks the whole discard batch before changing anything", async () => {
+    const { root } = await repository();
+    await writeFile(path.join(root, "root.txt"), "keep");
+    await writeFile(path.join(root, "second"), "new");
+    const { files } = await gitStatus(root);
+    await writeFile(path.join(root, "second"), "changed");
+    await expect(gitDiscard(root, files.map(f => f.path), files.map(f => f.fingerprint))).rejects.toMatchObject({ status: 409 });
+    expect(await readFile(path.join(root, "root.txt"), "utf8")).toBe("keep");
+  });
+
+  it("allows legacy discard without fingerprints", async () => {
+    const { root } = await repository();
+    await writeFile(path.join(root, "root.txt"), "discard");
+    expect(await gitDiscard(root, ["root.txt"])).toEqual({ ok: true });
   });
 
   it("restores a tracked file and removes an untracked one on discard", async () => {

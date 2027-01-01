@@ -3,9 +3,9 @@ import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { request } from "node:http";
-import { userInfo } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { homeDir } from "../home-paths.js";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { phrenStoreRoot } from "./transcripts.js";
 import { locateProject } from "./locate.js";
@@ -67,6 +67,29 @@ export function checkoutGitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+// Git replaces its index by rename. Read one copy for the listing, counts,
+// patches and tree id so later staging cannot change what the id covers.
+const reviewIndex = new AsyncLocalStorage<string>();
+export async function withReviewIndex<T>(root: string, read: () => Promise<T>): Promise<{ data: T; indexTree?: string }> {
+  const source = (await git(root, "rev-parse", "--git-path", "index")).replace(/\r?\n$/, "");
+  const dir = await mkdtemp(path.join(tmpdir(), "phren-review-"));
+  const index = path.join(dir, "index");
+  try {
+    await copyFile(path.resolve(root, source), index).catch(error => {
+      if (error.code !== "ENOENT") throw error; // An unborn branch may have no index.
+    });
+    return await reviewIndex.run(index, async () => {
+      const data = await read();
+      // An unresolved merge has no tree yet, but its rows must still be visible.
+      const indexTree = (await git(root, "write-tree").catch(async error => {
+        if (await git(root, "ls-files", "--unmerged", "-z")) return "";
+        throw error;
+      })).trim() || undefined;
+      return { data, indexTree };
+    });
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
 export async function git(cwd: string, ...args: string[]): Promise<string> {
   const budget = gitReadBudget.getStore();
   const timeout = budget ? remainingGitTime(budget) : 10_000;
@@ -80,8 +103,11 @@ export async function git(cwd: string, ...args: string[]): Promise<string> {
       || (command === "symbolic-ref" && !args.includes("--delete") && args.filter(arg => !arg.startsWith("-")).length === 2)
       || (command === "worktree" && verb === "list") || (command === "submodule" && verb === "status")
       || (command === "stash" && verb === "list");
+    const env = checkoutGitEnv();
+    const index = reviewIndex.getStore();
+    if (index) env.GIT_INDEX_FILE = index;
     pending = (reading ? execProbe : exec)("git", ["-C", cwd, "--no-pager", ...args], {
-      timeout, maxBuffer: 4_194_304, env: checkoutGitEnv(),
+      timeout, maxBuffer: 4_194_304, env,
       ...(budget ? { signal: budget.controller.signal, killSignal: "SIGKILL" as const } : {}),
     });
     budget?.pending.add(pending);
@@ -205,7 +231,7 @@ async function readRepositoryDiff(cwd: string, touched: unknown[], allowedPaths:
     requested.push(file);
   }
   const branch = (await git(root, "branch", "--show-current")).trim();
-  const listing = await statusFiles(root);
+  const { data: listing, indexTree } = await withReviewIndex(root, () => statusFiles(root));
   const byRoot = new Map<string, string[]>();
   for (const file of requested) {
     const owner = await gitRoot((await stat(file).catch(() => undefined))?.isDirectory() ? file : path.dirname(file)); if (!owner) continue;
@@ -234,7 +260,7 @@ async function readRepositoryDiff(cwd: string, touched: unknown[], allowedPaths:
     }
     if (owner !== root && listed.length) related.push({ root: owner, branch: (await git(owner, "branch", "--show-current")).trim(), ...ownerListing });
   }
-  return { branch, root, repository: root, observedAt: new Date().toISOString(), launchPath: cwd, ...listing, ...(related.length ? { related } : {}) };
+  return { branch, root, repository: root, observedAt: new Date().toISOString(), launchPath: cwd, indexTree, ...listing, ...(related.length ? { related } : {}) };
 }
 
 /** The HEAD file of the repository holding `cwd` (`.git/HEAD`, or a linked
