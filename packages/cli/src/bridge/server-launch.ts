@@ -270,6 +270,9 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
     try {
       for (;;) {
         await Promise.race([starting, new Promise(resolve => setTimeout(resolve, 250))]);
+        // A process reading begun before the start completed can still describe
+        // the old shell, even if the start has completed when it arrives.
+        const settledBeforeRead = !!result;
         const processes = await terminal.processes?.(server, pane).catch(() => undefined);
         const state = await terminal.snapshot(server);
         const current = objects(state.panes).find(row => row.pane_id === pane);
@@ -282,7 +285,7 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
           if (ran || exitMessage) {
             // A screen or process observation cannot cancel a pending start.
             // Wait for it, then observe again: it might still launch Codex.
-            if (!result) { await starting; continue; }
+            if (!settledBeforeRead) { await starting; continue; }
             if (attempt === 0) break;
             const last = screen.split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1);
             throw new BridgeError(409, `Codex exited at start: ${last || "process returned to its shell"}`);
