@@ -366,6 +366,19 @@ describe("live reply previews", () => {
     expect(claudePanePreview(prose, "Is it compatible")).toContain("Ran 3 tests and all passed");
   });
 
+  it("keeps a running command's own rows out of the reply (recorded 2027-01-01)", () => {
+    const prompt = "How is it going";
+    const command = "  ⎿  $ cd ~/work/app\n     sed -i \"s/one/two/\" list.js\n     echo first part\n     echo second part … (34s · 7 lines)\n";
+    const screen = (summary: string) => `❯ ${prompt}\n⏺ Now the small point, then the\n  server half.\n\n${summary}${command}\n✻ Nesting… (12s · ↓ 640 tokens)\n  ⎿  Tip: Use /btw to ask without interrupting\n     Claude\n                    4% until auto-compact\n❯`;
+    for (const summary of ["  Running 1 shell command · 33s…\n", "  Calling phren, running 1 shell command · waiting for\n  auto mode check…\n",
+      "  Running 4 shell commands · waiting for auto mode check…\n", "  Comparing both tables week by\n  week, read-only\n"]) {
+      expect(claudePanePreview(screen(summary), prompt), summary).toBe("Now the small point, then the\nserver half.");
+    }
+    // The spinner's tip and the compaction hint alone leave the reply whole.
+    const quiet = `❯ ${prompt}\n⏺ All done.\n\n  Second part.\n\n✻ Nesting… (2s)\n  ⎿  Tip: Use /btw to ask without interrupting\n     Claude\n                    4% until auto-compact\n❯`;
+    expect(claudePanePreview(quiet, prompt)).toBe("All done.\n\nSecond part.");
+  });
+
   it("reads Claude's own spinner verb and never previews a tool call line", async () => {
     const { claudeSpinnerVerb } = await import("./transcript-preview.js");
     expect(claudeSpinnerVerb("⏺ Reply\n✢ Pondering… (12s · ↑ 1.2k tokens · esc to interrupt)\n❯")).toBe("Pondering");
@@ -442,6 +455,11 @@ describe("live reply previews", () => {
     // A reply's own bullet stays.
     expect(claudePanePreview("❯ Explain this\n⏺ Two things:\n  * first (a)\n  * second\n❯", "Explain this"))
       .toBe("Two things:\n* first (a)\n* second");
+  });
+
+  it("keeps a reply's own line that starts like a tool summary", () => {
+    for (const line of ["Ran 12 tests · all passed", "Updated 4 files · two of them by hand"])
+      expect(claudePanePreview(`❯ Explain this\n⏺ Done.\n  ${line}\n  Next I push it.\n❯`, "Explain this")).toBe(`Done.\n${line}\nNext I push it.`);
   });
 
   it("strips chrome, prompts and spinners without showing old replies or tool output", () => {
