@@ -7,7 +7,7 @@ import { fanoutChildren } from "../bridge/fanouts.js";
 import { makeTempDir } from "../test-helpers.js";
 import { defaultPolicy, pick } from "./picker.js";
 import { parseProviderErrors } from "./usage.js";
-import { adapters, createJob, launch, readJob } from "./launcher.js";
+import { adapters, createJob, launch, readJob, runningJobs } from "./launcher.js";
 import { LoopWatchdog, stderrRefusal } from "./watchdog.js";
 const now = Date.parse("2026-09-21T12:00:00Z");
 const base = { policy: defaultPolicy, tier: "narrow" as const, usage: [], errors: [], running: [], swiftBuilds: 0, needsSwift: false, now };
@@ -16,7 +16,7 @@ afterEach(() => { temp?.cleanup(); vi.unstubAllEnvs(); });
 
 /** The wrapper kills a provider that ignores SIGTERM after a 100 ms grace, not the product's five seconds: the
  * tests wait up to 8 s for its exit, and with the real grace a loaded runner had only 3 s to spare. */
-async function startFakeWorker({ slowPs = false } = {}) {
+async function startFakeWorker({ slowPs = false, full = false, descendant = false, inherit = false } = {}) {
   temp = makeTempDir("fanout-process-");
   const root = temp.path;
   const computer = "11111111-1111-4111-8111-111111111111";
@@ -34,17 +34,36 @@ sleep 1
 PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
 `, { mode: 0o700 });
   fs.writeFileSync(path.join(root, "provider.cjs"), `
-    process.on("SIGTERM", () => {});
-    setInterval(() => {}, 1000);
+    if (${descendant} || ${inherit}) {
+      require("node:child_process").spawn(process.execPath, ["-e", \`
+        process.on("SIGTERM", () => {});
+        setTimeout(() => process.exit(0), 20000);
+        require("node:fs").writeFileSync("descendant.pid", String(process.pid));
+      \`], { stdio: ${inherit} ? "inherit" : "ignore" });
+    } else process.on("SIGTERM", () => {});
+    setTimeout(() => process.exit(0), 20000);
+    if (${full}) setInterval(() => process.stdout.write("event"), 100);
     require("node:fs").writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+    if (${inherit}) process.exit(17);
   `);
   const options = { store: root, provider: "codex" as const, model: "test", label: "worker", worktree: root, prompt: "brief", reason: "test" };
   const reservation = createJob(options, { CODEX_THREAD_ID: parent });
   const launcher = new URL("./launcher.ts", import.meta.url).href;
   const wrapper = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { launch } from ${JSON.stringify(launcher)};
-    process.exitCode = await launch(${JSON.stringify(options)}, ${JSON.stringify(reservation)}, { terminationGraceMs: 100 });
-  `], { env, stdio: "ignore" });
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    if (${full}) {
+      const write = fs.writeSync;
+      let writes = 0;
+      fs.writeSync = function(fd, data, ...args) {
+        if (typeof data === "string" && data.startsWith("event") && ++writes === 2) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+        return write.call(this, fd, data, ...args);
+      };
+      syncBuiltinESMExports();
+    }
+    process.exitCode = await launch(${JSON.stringify(options)}, ${JSON.stringify(reservation)}, { terminationGraceMs: 100, drainMs: 250 });
+  `], { env, stdio: "ignore", timeout: 15_000, killSignal: "SIGKILL" });
   const closed = once(wrapper, "close");
   const cleanup = async () => {
     wrapper.kill("SIGKILL");
@@ -67,6 +86,46 @@ PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
   }
 }
 
+it.skipIf(process.platform === "win32")("finishes with the provider code while a descendant holds the pipes", async () => {
+  const { job, manifest, wrapper, pid, cleanup, env } = await startFakeWorker({ inherit: true });
+  try {
+    await vi.waitFor(() => expect(wrapper.exitCode).toBe(17), { timeout: 3000 });
+    process.kill(-pid, 0);
+    expect(readJob(env.PHREN_PATH, manifest.id)).toMatchObject({ status: "failed", exitCode: 17, survivingDescendants: true });
+    expect(fs.readFileSync(path.join(job, "exit.txt"), "utf8")).toBe("17\n");
+    expect(await runningJobs(env.PHREN_PATH, env)).toEqual([]);
+  } finally { await cleanup(); }
+}, 12_000);
+
+it.skipIf(process.platform === "win32")("keeps a surviving process group in the running count", async () => {
+  const { job, manifest, wrapper, pid, cleanup, env } = await startFakeWorker({ descendant: true });
+  try {
+    await vi.waitFor(() => {
+      expect(fs.existsSync(path.join(job, "liveness.json"))).toBe(true);
+      expect(fs.existsSync(path.join(env.PHREN_PATH, "descendant.pid"))).toBe(true);
+    }, { timeout: 5_000 });
+    wrapper.kill("SIGKILL");
+    await vi.waitFor(() => expect(wrapper.signalCode).toBe("SIGKILL"), { timeout: 2_000 });
+    process.kill(pid, "SIGKILL");
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })), { timeout: 2_000 });
+    process.kill(-pid, 0);
+    const sidecar = JSON.parse(fs.readFileSync(path.join(job, "liveness.json"), "utf8"));
+    expect(sidecar).toMatchObject({ wrapperPid: wrapper.pid, childPid: pid, round: manifest.startedAt, computer: fs.readFileSync(path.join(env.PHREN_PATH, "computer-id"), "utf8").trim() });
+    expect(() => process.kill(wrapper.pid!, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(await runningJobs(fs.realpathSync(env.PHREN_PATH), env)).toMatchObject([{ id: manifest.id }]);
+    expect(fs.existsSync(path.join(job, "exit.txt"))).toBe(false);
+  } finally { await cleanup(); }
+}, 15_000);
+
+it("releases a failed manifest without an exit marker", async () => {
+  temp = makeTempDir("fanout-terminal-");
+  const store = temp.path;
+  const { job, manifest } = createJob({ store, provider: "codex", model: "test", label: "worker", worktree: store, prompt: "brief", reason: "test" });
+  fs.writeFileSync(path.join(job, "manifest.json"), JSON.stringify({ ...manifest, status: "failed", exitCode: 1 }));
+  expect(readJob(store, manifest.id).status).toBe("failed");
+  expect(await runningJobs(store)).toEqual([]);
+});
+
 it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed launcher and provider", async () => {
   const { job, manifest, wrapper, pid, closed, cleanup, env, parent } = await startFakeWorker();
   try {
@@ -80,10 +139,15 @@ it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed
     wrapper.kill("SIGKILL");
     await closed;
     expect(await fanoutChildren("codex", parent, env)).toMatchObject([{ state: "running" }]);
+    const choose = async () => pick({ ...base, policy: { ...defaultPolicy, computerCap: 1 }, running: await runningJobs(env.PHREN_PATH, env) });
+    await expect(choose()).rejects.toThrow("Computer concurrency cap");
     process.kill(-pid, "SIGKILL");
     await vi.waitFor(async () => {
       expect(await fanoutChildren("codex", parent, env)).toMatchObject([{ state: "gone" }]);
     });
+    await expect(choose()).resolves.toMatchObject({ provider: "opencode" });
+    expect(readJob(env.PHREN_PATH, manifest.id)).toMatchObject({ status: "failed", exitCode: 1 });
+    expect(fs.readFileSync(path.join(job, "exit.txt"), "utf8")).toBe("1\n");
   } finally {
     await cleanup();
   }
@@ -216,3 +280,25 @@ printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"session_i
   expect(readJob(temp.path, reservation.manifest.id)).toMatchObject({ status: "failed", exitCode: 0, session: "00000000-0000-4000-8000-000000000003" });
   expect(JSON.parse(fs.readFileSync(path.join(reservation.job, "blocked.json"), "utf8"))).toMatchObject({ type: "permission", pattern: "Bash ls /" });
 });
+it.skipIf(process.platform === "win32")("supervises a resistant provider after an event write fails", async () => {
+  const { job, manifest, wrapper, pid, cleanup, env } = await startFakeWorker({ full: true });
+  try {
+    await vi.waitFor(() => expect(wrapper.exitCode).toBe(1), { timeout: 8_000 });
+    expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(readJob(env.PHREN_PATH, manifest.id)).toMatchObject({ status: "failed", exitCode: 1 });
+    expect(fs.readFileSync(path.join(job, "exit.txt"), "utf8")).toBe("1\n");
+  } finally {
+    await cleanup();
+  }
+}, 15_000);
+it.skipIf(process.platform === "win32")("kills a resistant descendant even when its provider exits on TERM", async () => {
+  const { wrapper, cleanup, env } = await startFakeWorker({ descendant: true });
+  try {
+    const pid = await vi.waitFor(() => Number(fs.readFileSync(path.join(env.PHREN_PATH, "descendant.pid"), "utf8")), { timeout: 5_000 });
+    wrapper.kill("SIGTERM");
+    await vi.waitFor(() => expect(wrapper.exitCode).toBe(130), { timeout: 5_000 });
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })));
+  } finally {
+    await cleanup();
+  }
+}, 15_000);

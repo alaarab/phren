@@ -1,3 +1,5 @@
+import * as groups from "../process-group.js";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -140,6 +142,28 @@ describe("heavy-job slots", () => {
     first.release();
   });
 
+  it("does not take a slot freed after the queue deadline", async () => {
+    const { take } = pool();
+    const first = await take("first");
+    let clock = Date.now();
+    const sleep = vi.fn(async () => { clock += 2_000; first.release(); });
+    await expect(take("late", { timeoutMs: 600, pollMs: 5_000, now: () => clock, sleep })).rejects.toBeInstanceOf(QueueTimeout);
+    expect(sleep).toHaveBeenCalledWith(600);
+    expect(poolStatus("heavy", temp!.path)).toEqual([]);
+    (await take("probe", { timeoutMs: 0 })).release();
+  });
+  it("rejects a retry that expires during the admission decision", async () => {
+    const { take } = pool();
+    const first = await take("first");
+    let clock = Date.now();
+    const limits = { ...budget, get minFreeBytes() { clock += 1000; return budget.minFreeBytes; } };
+    let retry = false;
+    await expect(within(take("late", { timeoutMs: 600, now: () => clock,
+      sleep: async () => { first.release(); retry = true; },
+      limits: () => ({ slots: 1, budget: retry ? limits : budget }),
+    }))).rejects.toBeInstanceOf(QueueTimeout);
+    expect(poolStatus("heavy", temp!.path)).toEqual([]);
+  });
   it("gives up after the timeout and leaves no ticket behind", async () => {
     const { take } = pool();
     const held = await take("first");
@@ -320,6 +344,43 @@ describe("a busy queue lock", () => {
   });
 });
 
+it.skipIf(process.platform === "win32")("holds the slot through cancellation of a resistant grandchild", async () => {
+  temp = makeTempDir("heavy-group-");
+  const root = temp.path, ready = path.join(root, "ready");
+  fs.mkdirSync(path.join(root, "phren"));
+  fs.writeFileSync(path.join(root, "phren", "budget.yaml"), "minFreeGB: 0.001\nmaxLoadPerCore: 100000\n");
+  const grandchild = `
+    process.on("SIGTERM", () => {});
+    setTimeout(() => process.exit(0), 20000);
+    require("node:fs").writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+  `;
+  const wrapper = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "ignore" });`;
+  const command = new URL("./command.ts", import.meta.url).href;
+  const supervisor = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { runHeavy } from ${JSON.stringify(command)};
+    process.exitCode = await runHeavy(["--slots", "1", "--timeout", "0", "--", process.execPath, "-e", ${JSON.stringify(wrapper)}]);
+  `], { env: { ...process.env, PHREN_SLOTS_DIR: root, XDG_CONFIG_HOME: root }, stdio: "ignore", timeout: 15_000 });
+  const signal = process.kill;
+  const kill = vi.spyOn(process, "kill").mockImplementation((target, sig) => {
+    if (target === pid && sig === "SIGKILL") return true;
+    return signal(target, sig);
+  });
+  let pid: number | undefined;
+  try {
+    pid = await vi.waitFor(() => Number(fs.readFileSync(ready, "utf8")), { timeout: 5_000 });
+    supervisor.kill("SIGTERM");
+    await vi.waitFor(() => expect(supervisor.exitCode).toBe(143), { timeout: 8_000 });
+    const next = await pool().take("next", { timeoutMs: 0 });
+    try { expect(() => process.kill(pid!, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })); }
+    finally { next.release(); }
+  } finally {
+    // Only signal the owned child handle. The grandchild has its own 20 s deadline.
+    if (supervisor.exitCode === null && supervisor.signalCode === null) supervisor.kill("SIGKILL");
+    const calls = kill.mock.calls.slice();
+    kill.mockRestore();
+    expect(calls).not.toContainEqual([pid, "SIGKILL"]);
+  }
+}, 15_000);
 it("phren heavy runs the command, returns its exit code and frees the slot", async () => {
   temp = makeTempDir("heavy-command-");
   vi.stubEnv("PHREN_SLOTS_DIR", temp.path);
@@ -447,4 +508,92 @@ it("keeps live idle slots but reclaims a dead holder before admitting a waiter",
   const next = await take("next", { timeoutMs: 0 });
   expect(fs.existsSync(file)).toBe(false);
   next.release();
+});
+
+it.each(["normal", "killed", "inherited pipes"])("keeps the computer slot through %s wrapper exit", async mode => {
+  const { take } = pool();
+  const root = temp!.path, ready = path.join(root, "ready"), finish = path.join(root, "finish");
+  const command = new URL("./command.ts", import.meta.url).href;
+  const child = `
+    const fs = require("node:fs");
+    const end = Date.now() + 14000;
+    setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(finish)}) || Date.now() >= end) process.exit();
+    }, 25);
+    fs.writeFileSync(${JSON.stringify(ready)}, "");
+  `;
+  const leader = `const descendant = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: ${mode === "inherited pipes"} ? "inherit" : "ignore" });
+    if (${mode !== "killed"}) descendant.unref();`;
+  const wrapper = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { runHeavy } from ${JSON.stringify(command)};
+    process.exitCode = await runHeavy(["--slots", "1", "--timeout", "0", "--", process.execPath, "-e", ${JSON.stringify(leader)}]);
+  `], { env: { ...process.env, PHREN_SLOTS_DIR: root }, stdio: "ignore", timeout: mode === "inherited pipes" ? 17_000 : 12_000 });
+  try {
+    await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), { timeout: 5000 });
+    if (mode === "killed") {
+      expect(wrapper.kill("SIGKILL")).toBe(true);
+      await vi.waitFor(() => {
+        if (process.platform === "win32" && wrapper.signalCode === null) expect(wrapper.exitCode).toBe(1);
+        else expect(wrapper.signalCode).toBe("SIGKILL");
+      }, { timeout: 2000 });
+    }
+    await expect(take("next", { timeoutMs: 0 })).rejects.toThrow(QueueTimeout);
+    if (mode !== "killed") {
+      await vi.waitFor(() => expect(wrapper.exitCode).toBe(0), { timeout: mode === "inherited pipes" ? 11500 : 7500 });
+      await expect(take("after grace", { timeoutMs: 0 })).rejects.toThrow(QueueTimeout);
+    }
+    fs.writeFileSync(finish, "");
+    await vi.waitFor(() => expect(poolStatus("heavy", root)).toEqual([]), { timeout: 3000 });
+  } finally {
+    fs.writeFileSync(finish, "");
+  }
+}, 18000);
+
+it.each(["boot", "start"])("checks surviving work on wrapper %s mismatch", async field => {
+  const held = await pool().take("reused");
+  const file = path.join(temp!.path, "heavy", held.id + ".json");
+  const row = JSON.parse(fs.readFileSync(file, "utf8"));
+  expect(row[field]).toBeTruthy();
+  fs.writeFileSync(file, JSON.stringify({ ...row, [field]: "different", pgid: 42 }));
+  const probe = vi.spyOn(groups, "groupRemaining").mockReturnValue(true);
+  try {
+    expect(poolStatus("heavy", temp!.path)).toHaveLength(field === "boot" ? 0 : 1);
+    probe.mockReturnValue(false);
+    expect(poolStatus("heavy", temp!.path)).toEqual([]);
+  } finally { probe.mockRestore(); held.release(); }
+});
+
+it.each(["released", "open pipes"])("expires a daemon in both pools ten minutes after exit (%s) and reports the release", async mode => {
+  const held = await pool().take("daemon", { fleet: true });
+  const probe = vi.spyOn(groups, "groupRemaining").mockReturnValue(true);
+  const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  try {
+    const exited = held.setGroup(42);
+    const exit = Date.now() + 3600000;
+    clock.mockReturnValue(exit);
+    if (mode === "released") held.release();
+    else exited();
+    clock.mockReturnValue(exit + 599999);
+    expect(poolStatus("heavy", temp!.path)).toHaveLength(1);
+    clock.mockReturnValue(exit + 600000);
+    for (const name of ["heavy", "workers"]) expect(poolStatus(name, temp!.path)).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/daemon.*10 minutes/));
+  } finally { clock.mockRestore(); warn.mockRestore(); probe.mockRestore(); }
+});
+
+it("bounds orphaned children even when the process table is unreadable", async () => {
+  const held = await pool().take("orphan");
+  const file = path.join(temp!.path, "heavy", held.id + ".json");
+  const row = JSON.parse(fs.readFileSync(file, "utf8"));
+  fs.writeFileSync(file, JSON.stringify({ ...row, pid: 2147483647, pgid: 42 }));
+  const probe = vi.spyOn(groups, "groupRemaining").mockReturnValue(undefined);
+  const warn = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expect(poolStatus("heavy", temp!.path)).toHaveLength(1);
+    const old = new Date(Date.now() - 600001);
+    fs.utimesSync(file, old, old);
+    expect(poolStatus("heavy", temp!.path)).toEqual([]);
+    expect(warn).toHaveBeenCalledOnce();
+  } finally { probe.mockRestore(); warn.mockRestore(); held.release(); }
 });

@@ -1,3 +1,4 @@
+import { groupRemaining } from "../process-group.js";
 import { sharedReads } from "./shared-reads.js";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -53,6 +54,7 @@ export const manifestSchema = z.object({
   finishedAt: timestamp.optional(),
   status: z.enum(["queued", "running", "completed", "failed", "cancelled"]),
   exitCode: z.number().int().min(0).max(255).optional(),
+  survivingDescendants: z.literal(true).optional(),
   reason: z.string().max(4000).optional(),
   resumes: sessionId.optional(),
   schedule: z.object({ id: z.string().regex(/^[a-f0-9]{8}$/), project: z.string().min(1).max(200) }).optional(),
@@ -273,10 +275,14 @@ export async function localLiveness(jobRoot: string, manifest: FanoutManifest, e
   return sidecar;
 }
 
-async function livenessGone(jobRoot: string, manifest: FanoutManifest, env: NodeJS.ProcessEnv): Promise<boolean> {
+export async function livenessGone(jobRoot: string, manifest: FanoutManifest, env: NodeJS.ProcessEnv): Promise<boolean> {
   const sidecar = await localLiveness(jobRoot, manifest, env);
   if (!sidecar || !(await processGone(sidecar.wrapperPid, sidecar.wrapperStart))) return false;
   if (!(await processGone(sidecar.childPid, sidecar.childStart))) return false;
+  // Detached providers lead their group. Older launchers recorded only
+  // the leader PID, which can disappear before its descendants.
+  const group = sidecar.pgid ?? sidecar.childPid;
+  if (process.platform !== "win32" && group > 1 && groupRemaining(group) !== false) return false;
   return !sidecar.nativePid || !sidecar.nativeStart || processGone(sidecar.nativePid, sidecar.nativeStart);
 }
 
