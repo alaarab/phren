@@ -94,6 +94,7 @@ test('commit and review drafts survive a reload only in their session and checko
   await expect(page.locator('#second .chg-msg')).toHaveValue('');
   await expect(page.locator('#second .chg-notes-tray')).toBeEmpty();
   await page.evaluate(() => { (window as any).secondPane.close(); document.getElementById('second')?.remove(); });
+  await page.locator("#side .bench-bar .segment", { hasText: "History" }).click();
   await page.locator('.chg [data-view="worktrees"]').click();
   await page.locator('.chg-wt-row').click();
   await expect(commit).toHaveValue('');
@@ -109,6 +110,7 @@ test('commit and review drafts survive a reload only in their session and checko
   await page.reload();
   await expect(commit).toHaveValue('');
   await expect(tray).toBeEmpty();
+  await page.locator("#side .bench-bar .segment", { hasText: "History" }).click();
   await page.locator('.chg [data-view="worktrees"]').click();
   await page.locator('.chg-wt-row').click();
   await expect(commit).toHaveValue('Worker commit');
