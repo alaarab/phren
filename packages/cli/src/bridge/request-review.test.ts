@@ -6,12 +6,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { patchLines, type ReviewLook, type ReviewParts } from "./git-host-review.js";
 import type { GitHost } from "./git-hosts.js";
 import { placeNote, RequestReviews } from "./request-review.js";
+import { OwnerPresses } from "./owner-press.js";
+import { OwnerConfirmBroker } from "./owner-confirm.js";
 
 const A = "a".repeat(40), B = "b".repeat(40);
 const patch = "@@ -16,3 +16,4 @@ keep\n function keep(hour) {\n-  if (!hour) return\n+  if (hour === null) return\n+  save(hour)\n }";
 const moved = "@@ -16,3 +16,3 @@ keep\n function keep(hour) {\n-  if (!hour) return\n+  if (hour === null) return\n }";
 const place = { root: "/repo", host: { kind: "gitboy", name: "gitboy" } as GitHost, remote: "gitboy.test/team/app", number: 96 };
-type Draft = { rev: number; body: string; notes: { id: string; path: string; side: "old" | "new"; line: number | null; text: string; from: { line: number; sha: string }; body: string; sent?: boolean }[] };
+type Draft = { rev: number; body: string; notes: { id: string; path: string; side: "old" | "new"; line: number | null; maybe?: number[]; text: string; from: { line: number; sha: string }; body: string; sent?: boolean }[] };
 /** What the page sends back of a draft it was given. */
 const typed = (draft: Draft, edit: (note: Draft["notes"][number]) => object = () => ({})) => draft.notes.map(({ id, path: file, side, text, from, body, ...rest }) => ({ id, path: file, side, text, from, body, ...edit({ id, path: file, side, text, from, body, ...rest }) }));
 
@@ -24,7 +26,15 @@ describe("a review of a request", () => {
   let folder: string, host: ReviewLook, sent: ReviewParts[], ids: number;
   /** What the host does with what it is sent: keep so many parts, then answer or not. */
   let take: number, answers: boolean, readable: boolean;
+  /** The phone: what it was shown, and what it answers at once. Null leaves the card waiting. */
+  let phones: number, answer: boolean | null, broker: OwnerConfirmBroker, cards: { title: string; detail?: string }[];
   const reviews = () => new RequestReviews({
+    press: new OwnerPresses({ phones: async () => phones, waitMs: 20, hold: (card, route, closed) => {
+      cards.push(card);
+      const held = broker.hold(card, route, closed);
+      if (answer !== null) broker.answer(broker.list().at(-1)!.id, answer);
+      return held;
+    } }),
     file: path.join(folder, "reviews.json"),
     look: async () => { if (!readable) throw new Error("no answer"); return structuredClone(host); },
     send: async (_root, _host, _request, parts) => {
@@ -41,6 +51,7 @@ describe("a review of a request", () => {
 
   beforeEach(async () => {
     folder = await mkdtemp(path.join(tmpdir(), "phren-review-")); sent = []; ids = 100; take = 99; answers = true; readable = true;
+    phones = 1; answer = true; cards = []; broker = new OwnerConfirmBroker({ computer: () => "desk" });
     host = { number: 96, title: "Save the first tide", url: "https://gitboy.test/team/app/pulls/96", author: "mistfern", head: "fix/hour", base: "main", state: "open", headSha: A, account: "me", own: false, truncated: false,
       files: [{ path: "src/tides.ts", status: "M", additions: 2, deletions: 1, patch }], remarks: [{ id: "l1", author: "reedling", own: false, at: "t", body: "Good.", path: "src/tides.ts", side: "new", line: 17 }], said: [] };
   });
@@ -139,7 +150,8 @@ describe("a review of a request", () => {
     await expect(write(on)).rejects.toMatchObject({ status: 409 });
     await expect(send(on, { ...draft, rev: draft.rev + 1 })).rejects.toMatchObject({ status: 409 });
     const both = await Promise.allSettled([send(on, draft), send(on, draft)]);
-    expect(both.map(item => item.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(both.map(item => item.status).sort()).toEqual(["fulfilled", "fulfilled"]);
+    expect(cards).toHaveLength(1);
     expect(sent).toHaveLength(1);
   });
 
@@ -243,6 +255,84 @@ describe("a review of a request", () => {
       expect(await send(on, next, B)).toMatchObject({ ok: true });
       expect(sent).toHaveLength(count);
     }
+  });
+
+  it("lets a person place a comment that fits several lines, and sends it nowhere before", async () => {
+    const twice = "@@ -1,2 +1,5 @@\n x\n+  save(hour)\n+y\n+  save(hour)\n z";
+    const on = reviews(), draft = await write(on, { verdict: "comment", notes: [note(18, "Add a test.")] });
+    host.headSha = B; host.files = [{ ...host.files[0], patch: twice }];
+    const save = (from: Draft, edit: object) => on.save(place, { headSha: B, account: "me", verdict: "comment", body: "", rev: from.rev, notes: typed(from, () => edit) }) as Promise<{ draft: Draft }>;
+    const open = (await save(draft, {})).draft;
+    expect(open.notes).toMatchObject([{ line: null, maybe: [2, 4] }]);
+    expect(await send(on, open, B)).toMatchObject({ ok: false, reason: "place" });
+    expect((await save(open, { at: 3 })).draft.notes).toMatchObject([{ line: null, maybe: [2, 4] }]);
+    const placed = (await save((await on.open(place)).draft as Draft, { at: 4 })).draft;
+    expect(placed.notes[0]).toMatchObject({ line: 4 });
+    expect(placed.notes[0].maybe).toBeUndefined();
+    expect(await send(on, placed, B)).toMatchObject({ ok: true });
+    expect(sent.map(parts => parts.notes.map(item => item.line))).toEqual([[4]]);
+  });
+
+  it("sends a comment without a line when the person says so", async () => {
+    const on = reviews(), draft = await write(on, { verdict: "comment", notes: [note(18, "Add a test.")] });
+    host.headSha = B; host.files = [{ ...host.files[0], patch: "@@ -1,2 +1,5 @@\n x\n+  save(hour)\n+y\n+  save(hour)\n z" }];
+    const save = async (from: Draft, edit: object) => (await on.save(place, { headSha: B, account: "me", verdict: "comment", body: "", rev: from.rev, notes: typed(from, () => edit) })).draft as Draft;
+    expect(await send(on, await save(await save(draft, {}), { at: null }), B)).toMatchObject({ ok: true });
+    expect(sent[0]).toMatchObject({ notes: [], body: "`src/tides.ts`, line 18 at aaaaaaa:\nAdd a test." });
+  });
+
+  it("asks the phone with what goes out, and a no, a silence or a missing phone sends nothing and keeps the draft", async () => {
+    const on = reviews(), draft = await write(on, { body: "Nearly.\u202e there" });
+    answer = false;
+    expect(await send(on, draft)).toMatchObject({ ok: false, reason: "denied" });
+    expect(cards).toEqual([{ title: "Ask for changes on #96 in team/app as @me, 2 comments", detail: "Save the first tide\ngitboy.test · aaaaaaa\nNearly. there\ntides.ts:17 A missing hour?\ntides.ts:18 Add a test." }]);
+    answer = null; broker = new OwnerConfirmBroker({ computer: () => "desk", holdMs: 5 });
+    expect(await send(on, draft)).toMatchObject({ ok: false, reason: "timeout" });
+    phones = 0;
+    expect(await send(on, draft)).toMatchObject({ ok: false, reason: "no-phone" });
+    expect(await on.open(place)).toMatchObject({ phone: false, draft: { rev: draft.rev } });
+    expect(sent).toEqual([]);
+  });
+
+  it("makes one card for two presses, gives a lost answer again, and sends once", async () => {
+    answer = null;
+    const on = reviews(), draft = await write(on), first = randomUUID(), again = (press: string) => on.send(place, { rev: draft.rev, headSha: A, press });
+    expect(await again(first)).toMatchObject({ ok: false, reason: "confirm", confirm: { title: expect.stringContaining("#96") } });
+    expect(await again(randomUUID())).toMatchObject({ reason: "confirm" });
+    expect(await on.open(place)).toMatchObject({ confirm: { title: expect.stringContaining("#96") } });
+    expect(broker.list()).toHaveLength(1);
+    broker.answer(broker.list()[0].id, true);
+    expect(await again(first)).toMatchObject({ ok: true });
+    expect(await again(first)).toMatchObject({ ok: true, sent: { verdict: "changes" } });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("counts a yes only for what the card said", async () => {
+    answer = null;
+    const on = reviews(), yes = () => broker.answer(broker.list()[0].id, true);
+    let draft = await write(on);
+    const asked = async () => { const press = randomUUID(), again = () => on.send(place, { rev: draft.rev, headSha: A, press }); expect(await again()).toMatchObject({ reason: "confirm" }); return again; };
+    let again = await asked(); host.base = "release"; yes();
+    expect(await again()).toMatchObject({ ok: false, reason: "changed" });
+    again = await asked(); host.account = "other"; yes();
+    expect(await again()).toMatchObject({ ok: false, reason: "account" });
+    host.account = "me"; again = await asked(); host.headSha = B; yes();
+    expect(await again()).toMatchObject({ ok: false, reason: "moved" });
+    host.headSha = A; again = await asked();
+    draft = (await on.save(place, { headSha: A, account: "me", verdict: "approve", body: "", rev: draft.rev, notes: typed(draft) })).draft as Draft;
+    expect(broker.list()).toEqual([]);
+    await asked(); expect(on.cancel(place)).toMatchObject({ cancelled: true });
+    expect(broker.list()).toEqual([]);
+    await asked(); await on.discard(place);
+    expect(broker.list()).toEqual([]);
+    expect(sent).toEqual([]);
+  });
+
+  it("takes the phone's own signature for the yes", async () => {
+    phones = 0;
+    const on = reviews(), draft = await write(on);
+    expect(await on.send(place, { rev: draft.rev, headSha: A }, true)).toMatchObject({ ok: true });
+    expect(cards).toEqual([]);
   });
 
   it("counts a draft of a text or a verdict alone as something that waits", async () => {

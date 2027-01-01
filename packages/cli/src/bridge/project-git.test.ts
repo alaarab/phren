@@ -133,7 +133,7 @@ describe("POST /v1/projects/:project/git/host-token", () => {
 describe("/v1/projects/:project/git/review", () => {
   const route = "/v1/projects/forge-review/git/review", remote = "git.example.com/me/forge";
   const made = () => { register("forge-review", checkout("forge-review")); const calls: unknown[] = [];
-    const say = (name: string) => async (place: { number: number; remote: string }, data?: unknown) => { calls.push([name, place.number, place.remote, data]); return { ok: true }; };
+    const say = (name: string) => async (place: { number: number; remote: string }, data?: unknown, signed?: boolean) => { calls.push([name, place.number, place.remote, data, ...(signed === undefined ? [] : [signed])]); return { ok: true }; };
     return { calls, reviews: { open: say("open"), save: say("save"), send: say("send"), discard: say("discard"), waiting: async () => ({ 7: 2 }) } }; };
 
   it("opens, keeps and sends a review of the repository the list named, and counts what waits", async () => {
@@ -142,9 +142,12 @@ describe("/v1/projects/:project/git/review", () => {
     expect(await hookGet(`${route}?number=7&expectedRemote=${encodeURIComponent(remote)}`, { reviews })).toMatchObject({ status: 200, body: { ok: true } });
     await hookGet(route, { reviews, data: { number: 7, expectedRemote: remote, action: "save", draft: { body: "x" } } });
     await hookGet(route, { reviews, data: { number: 7, expectedRemote: remote, action: "send", rev: 3, headSha: "a1" } });
-    expect(calls).toEqual([["open", 7, remote, undefined], ["save", 7, remote, { body: "x" }], ["send", 7, remote, { rev: 3, headSha: "a1" }]]);
+    expect(calls).toEqual([["open", 7, remote, undefined], ["save", 7, remote, { body: "x" }], ["send", 7, remote, { rev: 3, headSha: "a1" }, false]]);
     expect(await hookGet(route, { reviews, data: { number: 7, expectedRemote: "git.example.com/me/other", action: "send", rev: 3, headSha: "a1" } })).toMatchObject({ status: 409 });
     expect(await hookGet(route, { reviews, data: { number: 7, expectedRemote: remote } })).toMatchObject({ status: 400 });
+    expect(calls).toHaveLength(3);
+    // A signature that does not hold is no weaker way in: it is refused, not asked about.
+    expect(await hookGet(route, { reviews, data: { number: 7, expectedRemote: remote, action: "send", rev: 3, headSha: "a1" }, headers: { "x-phren-owner-proof": "bm90IGl0" } })).toMatchObject({ status: 403 });
     expect(calls).toHaveLength(3);
   });
 

@@ -34,7 +34,7 @@ const text = (value: unknown, max = 120) => typeof value === "string" && value.t
 const count = (value: unknown) => Array.isArray(value) ? value.length : 0;
 
 /** What the phone shows for a held request; undefined for routes the terminal may not confirm this way. */
-export function describeOwnerAction(method: string, pathname: string, data: Json): { title: string; detail?: string } | undefined {
+export function describeOwnerAction(method: string, pathname: string, data: Json): OwnerCard | undefined {
   const project = text(data.project);
   switch (`${method} ${pathname}`) {
     case "POST /v1/conductor/make": return { title: "Make a conductor on this computer", ...(text(data.paneId) ? { detail: `Pane ${text(data.paneId)}` } : {}) };
@@ -54,6 +54,9 @@ export function describeOwnerAction(method: string, pathname: string, data: Json
     default: return undefined;
   }
 }
+
+/** What one card says: a sentence, and lines under it. */
+export interface OwnerCard { title: string; detail?: string }
 
 interface Pending { view: OwnerConfirmView; settle: (approved: boolean | "timeout") => void; timer: NodeJS.Timeout }
 
@@ -78,10 +81,15 @@ export class OwnerConfirmBroker {
   async confirm(method: string, pathname: string, data: Json, closed?: Promise<void>): Promise<void> {
     const described = describeOwnerAction(method, pathname, data);
     if (!described) throw new BridgeError(403, "Confirm this on your paired phone: this action needs its signature.", { code: "owner-proof-required" });
+    return this.hold(described, `${method} ${pathname}`, closed);
+  }
+
+  /** The same for a card the Hook wrote itself, from what it is about to do. `closed` takes it off the phone. */
+  async hold(card: OwnerCard, route: string, closed?: Promise<void>): Promise<void> {
     if (this.pending.size >= MAX_OWNER_CONFIRMS) throw new BridgeError(429, "Too many actions are waiting for the phone. Answer or let them expire first.");
     const at = (this.options.now ?? Date.now)(), hold = this.options.holdMs ?? OWNER_CONFIRM_HOLD_MS;
-    const view: OwnerConfirmView = { id: randomUUID(), kind: "owner-confirm", computer: this.options.computer(), title: described.title,
-      ...(described.detail ? { detail: described.detail } : {}), route: `${method} ${pathname}`,
+    const view: OwnerConfirmView = { id: randomUUID(), kind: "owner-confirm", computer: this.options.computer(), title: card.title,
+      ...(card.detail ? { detail: card.detail } : {}), route,
       askedAt: new Date(at).toISOString(), expiresAt: new Date(at + hold).toISOString() };
     const outcome = await new Promise<boolean | "timeout">(resolve => {
       const settle = (value: boolean | "timeout") => {

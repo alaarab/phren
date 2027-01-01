@@ -1,10 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { providerFor, type GitHost } from "./git-hosts.js";
 import { patchLines, type ReviewFile, type ReviewLook, type ReviewNote, type ReviewParts } from "./git-host-review.js";
 import { HostApiError } from "./git-host-http.js";
+import { cardLine, type OwnerPresses } from "./owner-press.js";
+import type { OwnerCard } from "./owner-confirm.js";
 import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json } from "./protocol.js";
 
 /**
@@ -15,6 +17,8 @@ import { atomicInPrivateDir, BridgeError, bridgeRoot, type Json } from "./protoc
  * when its answer never arrived; while that is open, an edit reads first too.
  * A branch that moved, lines that read differently, or another account than
  * the one it was written with stop the sending. None of them drops a word.
+ * The press itself is confirmed on the paired phone, and only what its card
+ * said goes out (owner-press.ts).
  */
 const MAX_DRAFTS = 100;
 const MAX_NOTES = 200;
@@ -25,6 +29,8 @@ const noteSchema = z.object({
   line: z.number().int().positive().nullable(),
   /** The line as it read when it was commented on, and where that was. */
   text: z.string().max(2000), near: z.tuple([z.string().max(2000).nullable(), z.string().max(2000).nullable()]).optional(), from: z.object({ line: z.number().int().positive(), sha: z.string().max(64) }).strict(),
+  /** The lines it could stand on, when more than one reads the same. Only the person picks one. */
+  maybe: z.array(z.number().int().positive()).min(2).max(50).optional(),
   body: z.string().trim().min(1).max(10_000), sent: z.literal(true).optional(),
 }).strict();
 const draftSchema = z.object({
@@ -47,7 +53,9 @@ const fileSchema = z.object({ version: z.literal(1), drafts: z.array(draftSchema
 const inputSchema = z.object({
   headSha: draftSchema.shape.headSha, account: draftSchema.shape.account, verdict: draftSchema.shape.verdict, body: draftSchema.shape.body,
   /** `text` and `from` say where a new comment was written; a saved one keeps its own. */
-  notes: z.array(z.object({ id: z.string().uuid(), path: noteSchema.shape.path, side: noteSchema.shape.side, body: noteSchema.shape.body, text: noteSchema.shape.text, from: noteSchema.shape.from }).strict()).max(MAX_NOTES),
+  notes: z.array(z.object({ id: z.string().uuid(), path: noteSchema.shape.path, side: noteSchema.shape.side, body: noteSchema.shape.body, text: noteSchema.shape.text, from: noteSchema.shape.from,
+    /** The line the person picked of several, or null to send the comment without one. */
+    at: z.number().int().positive().nullable().optional() }).strict()).max(MAX_NOTES),
   rev: z.number().int().min(0),
 }).strict();
 
@@ -60,16 +68,18 @@ const cut = (text: string | undefined) => text === undefined ? null : text.slice
 /**
  * Where a comment stands on the request as it is now: the line that reads the
  * same between the same neighbours, else the only one that reads the same. A
- * line that is gone, or could be one of several, is null: never a guess.
+ * line that is gone is null, and so is one that could be several: never a
+ * guess. `maybe` names those, for the person to pick from.
  */
-export function placeNote(note: Pick<Note, "path" | "side" | "line" | "text" | "near">, files: readonly ReviewFile[]): { path: string; line: number | null; near?: Near } {
+export function placeNote(note: Pick<Note, "path" | "side" | "line" | "text" | "near">, files: readonly ReviewFile[]): { path: string; line: number | null; near?: Near; maybe?: number[] } {
   const file = files.find(item => item.path === note.path) ?? files.find(item => item.oldPath === note.path);
   if (!file?.patch) return { path: note.path, line: null };
   const all = patchLines(file.patch).map((line, at, rows) => ({ ...line, near: [cut(rows[at - 1]?.text), cut(rows[at + 1]?.text)] as Near }));
   const alike = all.filter(line => line.side === note.side && cut(line.text) === note.text);
   const between = alike.filter(line => note.near?.some(text => text !== null) && note.near.every((text, at) => text === null || line.near[at] === null || text === line.near[at]));
   const found = between.find(line => line.line === note.line) ?? (between.length === 1 ? between[0] : alike.length === 1 ? alike[0] : undefined);
-  return { path: file.path, line: found?.line ?? null, ...(found ? { near: found.near } : {}) };
+  const several = found ? [] : (between.length > 1 ? between : alike).map(line => line.line).slice(0, 50);
+  return { path: file.path, line: found?.line ?? null, ...(found ? { near: found.near } : {}), ...(several.length > 1 ? { maybe: several } : {}) };
 }
 
 /** The comment's own number, when that line still reads the same between the same neighbours. */
@@ -129,6 +139,8 @@ export function remaining(draft: ReviewDraft, look: ReviewLook): ReviewParts | n
 }
 
 export interface RequestReviewOptions {
+  /** Asks the paired phone. Without it only a request the phone signed is sent. */
+  press?: OwnerPresses;
   file?: string; now?: () => number;
   look?: (root: string, host: GitHost, request: { number: number; repository: string }) => Promise<ReviewLook>;
   send?: (root: string, host: GitHost, request: { number: number; repository: string }, parts: ReviewParts, look: ReviewLook) => Promise<void>;
@@ -149,10 +161,12 @@ export class RequestReviews {
   private loaded?: Promise<ReviewDraft[]>;
   private writing: Promise<unknown> = Promise.resolve();
   private readonly busy = new Set<string>();
+  private readonly press?: OwnerPresses;
 
   constructor(options: RequestReviewOptions = {}) {
     this.file = options.file ?? path.join(bridgeRoot(), "request-reviews.json");
     this.now = options.now ?? Date.now;
+    this.press = options.press;
     this.look = options.look ?? ((root, host, request) => provided(host).look(root, request, host));
     this.out = options.send ?? ((root, host, request, parts, look) => provided(host).send(root, request, parts, look, host));
   }
@@ -207,7 +221,8 @@ export class RequestReviews {
       const found = now;
       now = await this.update(place, old => old?.rev === draft!.rev ? found : old);
     }
-    return { ok: true, ...view(look), draft: now ?? null };
+    const waiting = this.press?.waiting(pressKey(place));
+    return { ok: true, ...view(look), draft: now ?? null, phone: this.press ? await this.press.phones() > 0 : false, ...(waiting ? { confirm: waiting.card } : {}) };
   }
 
   private changed(): BridgeError { return new BridgeError(409, "This review was changed in another window. Load it again.", { code: "review-changed" }); }
@@ -233,11 +248,16 @@ export class RequestReviews {
     if (before?.sending && (taken || look!.account !== before.account)) return { ok: false, reason: "account", message: `A part of this review may have gone out as @${before.account}. Sign in as @${before.account} to change or send the rest.` };
     if (taken && look!.account !== input.account) return { ok: false, reason: "account", message: `This computer is signed in as @${look!.account}.` };
     const settled = before && look ? settle(before, look) : before;
-    const put = (next: (old: ReviewDraft | undefined) => ReviewDraft | undefined) => this.update(place, old => {
-      this.free(place);
-      if ((old?.rev ?? 0) !== input.rev) throw this.changed();
-      return next(old);
-    });
+    const put = async (next: (old: ReviewDraft | undefined) => ReviewDraft | undefined) => {
+      const kept = await this.update(place, old => {
+        this.free(place);
+        if ((old?.rev ?? 0) !== input.rev) throw this.changed();
+        return next(old);
+      });
+      // What the phone was asked about is no longer what would go out.
+      this.press?.withdraw(pressKey(place), "changed");
+      return kept;
+    };
     // Changed here after it had arrived: what is out stays as it is, and the new words are not sent on as if nothing were.
     const late = before && settled && (settled.body !== before.body && !!input.body.trim() && !same(input.body, before.body)
       || settled.notes.some((note, at) => note.sent && !before.notes[at].sent && input.notes.some(item => item.id === note.id && !same(item.body, note.body))));
@@ -247,7 +267,14 @@ export class RequestReviews {
         const known = settled?.notes.find(item => item.id === note.id);
         // What went out already stays as it was sent.
         if (known?.sent) return known;
-        if (known) return { ...known, body: note.body, ...(step ? placeNote(known, look!.files) : {}) };
+        if (known) {
+          const { maybe, ...rest } = known;
+          if (step) return { ...rest, body: note.body, ...placeNote(rest, look!.files) };
+          // Picked by hand, of the lines it could be. Anything else leaves it waiting.
+          if (maybe && note.at === null) return { ...rest, body: note.body };
+          if (maybe && typeof note.at === "number" && maybe.includes(note.at)) return { ...rest, body: note.body, line: note.at, near: undefined };
+          return { ...known, body: note.body };
+        }
         const fresh = { id: note.id, path: note.path, side: note.side, line: note.from.line, text: note.text, from: note.from, body: note.body };
         if (look?.headSha !== input.headSha) return fresh;
         if (!look.files.some(file => file.path === note.path || file.oldPath === note.path)) throw new BridgeError(409, "This file is not part of the request.");
@@ -266,55 +293,105 @@ export class RequestReviews {
 
   async discard(place: ReviewPlace): Promise<Json> {
     this.free(place);
-    await this.update(place, () => undefined);
+    await this.update(place, () => { this.free(place); return undefined; });
+    this.press?.withdraw(pressKey(place), "changed");
     return { ok: true, draft: null };
   }
 
-  /** The person's press. `rev` and `headSha` are what stood on their screen. */
-  async send(place: ReviewPlace, data: unknown): Promise<Json> {
-    const asked = z.object({ rev: z.number().int().min(1), headSha: draftSchema.shape.headSha }).strict().parse(data), id = key(place);
+  /** The person takes the card off their phone again. */
+  cancel(place: ReviewPlace): Json { return { ok: true, cancelled: this.press?.withdraw(pressKey(place), "cancelled") ?? false }; }
+
+  /**
+   * The person's press. `rev` and `headSha` are what stood on their screen,
+   * `press` is this one press, for asking again while the phone is asked.
+   * `signed`: the phone sent this itself, and its signature is the yes.
+   */
+  async send(place: ReviewPlace, data: unknown, signed = false): Promise<Json> {
+    const { press, ...asked } = z.object({ rev: z.number().int().min(1), headSha: draftSchema.shape.headSha, press: z.string().uuid().optional() }).strict().parse(data);
+    if (signed) return this.alone(place, async () => { const ready = await this.prepare(place, asked); return "answer" in ready ? ready.answer : this.deliver(place, ready); });
+    if (!this.press) throw new BridgeError(409, "This computer cannot ask your phone, so nothing is sent from here.");
+    return this.press.press(pressKey(place), `${asked.rev} ${asked.headSha}`, press ?? randomUUID(), "POST /v1/projects/:project/git/review", async confirm => {
+      const first = await this.alone(place, () => this.prepare(place, asked));
+      if ("answer" in first) return first.answer;
+      await confirm(reviewCard(place, first));
+      // The yes counts for what the card said. The request is read again, and anything else stops here.
+      return this.alone(place, async () => {
+        const now = await this.prepare(place, asked);
+        if ("answer" in now) return now.answer;
+        if (stamp(now) !== stamp(first)) return { ok: false, reason: "changed", draft: now.draft, message: "The request changed while your phone was asked, so nothing was sent. Look again, then send." };
+        return this.deliver(place, now);
+      });
+    });
+  }
+
+  private async alone<T>(place: ReviewPlace, work: () => Promise<T>): Promise<T> {
     this.free(place);
+    const id = key(place);
     this.busy.add(id);
-    try {
-      let draft = await this.find(place);
-      if (!draft || draft.rev !== asked.rev || draft.headSha !== asked.headSha) throw this.changed();
-      const look = await this.read(place);
-      if (look.state !== "open") return { ok: false, reason: look.state, message: `This request is ${look.state}. Your comments are kept here.`, draft };
-      if (look.account !== draft.account) return { ok: false, reason: "account", message: `You wrote this as @${draft.account}, and this computer is signed in as @${look.account} now.`, draft };
-      if (look.headSha !== draft.headSha) return { ok: false, reason: "moved", headSha: look.headSha, message: "The branch changed before you sent your review.", draft };
-      if (look.own && draft.verdict !== "comment") return { ok: false, reason: "own", message: "This request is yours, so somebody else has to approve it.", draft };
-      draft = settle(draft, look);
-      // The same commit against another branch shows other lines under the same numbers.
-      const placed = draft.notes.map(note => note.sent || note.line === null ? note : { ...note, ...(placeAt(note, look.files) ?? placeNote(note, look.files)) });
-      if (placed.some((note, at) => note.line !== draft!.notes[at].line || note.path !== draft!.notes[at].path)) {
-        const notes = placed, kept = draft;
-        return { ok: false, reason: "lines", draft: await this.update(place, () => ({ ...kept, notes })), message: "The request changed under your comments, so their lines were looked up again. Check where they stand, then send." };
-      }
-      const parts = remaining(draft, look);
-      if (!parts) return this.done(place, draft, look);
-      if (parts.verdict === "changes" && look.changesNeedWords && !parts.body) return { ok: false, reason: "words", message: `${place.host.name} wants a sentence with it: say what should change.`, draft };
-      const ready = { ...draft, sending: draft.sending ?? { known: [...look.remarks, ...look.said].map(item => item.id).slice(-5000) } };
-      draft = (await this.update(place, () => ready))!;
-      let failure: unknown;
-      await this.out(place.root, place.host, { number: place.number, repository: place.remote }, parts, look).catch(error => { failure = error; });
-      // The host's own word on what arrived, whether it answered or not.
-      const after = await this.read(place).catch(() => undefined);
-      if (!after) return { ok: false, reason: "unknown", draft, message: "The host stopped answering, so it is not known what arrived. Sending again reads the request first and sends only what is missing." };
-      const settled = settle(draft, after), left = remaining(settled, after);
-      if (!left) return this.done(place, settled, after);
-      draft = (await this.update(place, () => settled))!;
-      const message = failure instanceof HostApiError || failure instanceof Error ? failure.message.slice(0, 500)
-        : left.verdict === "changes" && !left.notes.length && !left.body ? `${place.host.name} did not take your request for changes. This account may not be allowed to ask for them here.` : "The host took only a part of it.";
-      return { ok: false, reason: "partly", draft, message };
-    } finally { this.busy.delete(id); }
+    try { return await work(); } finally { this.busy.delete(id); }
+  }
+
+  /** Everything that is checked before something goes out, and what would. */
+  private async prepare(place: ReviewPlace, asked: { rev: number; headSha: string }): Promise<Ready | { answer: Json }> {
+    let draft = await this.find(place);
+    if (!draft || draft.rev !== asked.rev || draft.headSha !== asked.headSha) throw this.changed();
+    const look = await this.read(place);
+    if (look.state !== "open") return { answer: { ok: false, reason: look.state, message: `This request is ${look.state}. Your comments are kept here.`, draft } };
+    if (look.account !== draft.account) return { answer: { ok: false, reason: "account", message: `You wrote this as @${draft.account}, and this computer is signed in as @${look.account} now.`, draft } };
+    if (look.headSha !== draft.headSha) return { answer: { ok: false, reason: "moved", headSha: look.headSha, message: "The branch changed before you sent your review.", draft } };
+    if (look.own && draft.verdict !== "comment") return { answer: { ok: false, reason: "own", message: "This request is yours, so somebody else has to approve it.", draft } };
+    draft = settle(draft, look);
+    // The same commit against another branch shows other lines under the same numbers.
+    const placed = draft.notes.map((note): Note => note.sent || note.line === null ? note : { ...note, ...(placeAt(note, look.files) ?? placeNote(note, look.files)) });
+    if (placed.some((note, at) => note.line !== draft!.notes[at].line || note.path !== draft!.notes[at].path)) {
+      const notes = placed, kept = draft;
+      return { answer: { ok: false, reason: "lines", draft: await this.update(place, () => ({ ...kept, notes })), message: "The request changed under your comments, so their lines were looked up again. Check where they stand, then send." } };
+    }
+    const unplaced = draft.notes.filter(note => !note.sent && note.maybe).length;
+    if (unplaced) return { answer: { ok: false, reason: "place", draft, message: `${unplaced === 1 ? "One comment fits" : `${unplaced} comments fit`} more than one line. Pick the line first.` } };
+    const parts = remaining(draft, look);
+    if (!parts) return { answer: await this.done(place, draft, look) };
+    if (parts.verdict === "changes" && look.changesNeedWords && !parts.body) return { answer: { ok: false, reason: "words", message: `${place.host.name} wants a sentence with it: say what should change.`, draft } };
+    return { draft, look, parts };
+  }
+
+  private async deliver(place: ReviewPlace, { draft: from, look, parts }: Ready): Promise<Json> {
+    let draft = from;
+    const ready = { ...draft, sending: draft.sending ?? { known: [...look.remarks, ...look.said].map(item => item.id).slice(-5000) } };
+    draft = (await this.update(place, () => ready))!;
+    let failure: unknown;
+    await this.out(place.root, place.host, { number: place.number, repository: place.remote }, parts, look).catch(error => { failure = error; });
+    // The host's own word on what arrived, whether it answered or not.
+    const after = await this.read(place).catch(() => undefined);
+    if (!after) return { ok: false, reason: "unknown", draft, message: "The host stopped answering, so it is not known what arrived. Sending again reads the request first and sends only what is missing." };
+    const settled = settle(draft, after), left = remaining(settled, after);
+    if (!left) return this.done(place, settled, after);
+    draft = (await this.update(place, () => settled))!;
+    const message = failure instanceof HostApiError || failure instanceof Error ? failure.message.slice(0, 500)
+      : left.verdict === "changes" && !left.notes.length && !left.body ? `${place.host.name} did not take your request for changes. This account may not be allowed to ask for them here.` : "The host took only a part of it.";
+    return { ok: false, reason: "partly", draft, message };
   }
 
   private async done(place: ReviewPlace, draft: ReviewDraft, look: ReviewLook): Promise<Json> {
     await this.update(place, () => undefined);
-    return { ok: true, sent: { verdict: draft.verdict, headSha: draft.headSha, author: look.author, body: [draft.sending?.said, draft.body.trim()].filter(Boolean).join("\n\n"), notes: draft.notes.map(({ path: file, line, body }) => ({ path: file, line, body })) }, ...view(look), draft: null };
+    return { ok: true, sent: { verdict: draft.verdict, headSha: draft.headSha, author: look.author, body: [draft.sending?.said, draft.body.trim()].filter(Boolean).join("\n\n"), notes: draft.notes.map(({ path: file, line, body }) => ({ path: file, line, body })) }, ...view(look), draft: null, phone: true };
   }
 }
 
+interface Ready { draft: ReviewDraft; look: ReviewLook; parts: ReviewParts }
+/** What a yes is for, down to the letter: the request, its commit and its branch, the account, and every part that goes out. */
+const stamp = ({ draft, look, parts }: Ready) => JSON.stringify([draft.rev, look.headSha, look.base, look.account, look.number, parts]);
+
+/** What the phone shows, written from the parts that go out. */
+export function reviewCard(place: Pick<ReviewPlace, "host" | "remote" | "number">, { look, parts }: Ready): OwnerCard {
+  const gitlab = place.host.kind === "gitlab", ref = `${gitlab ? "!" : "#"}${place.number}`, [domain, ...repository] = place.remote.split("/"), count = parts.notes.length;
+  const verb = parts.verdict === "approve" ? "Approve" : parts.verdict === "changes" ? "Ask for changes on" : "Comment on";
+  const words = [...(parts.body ? [cardLine(parts.body, 160)] : []), ...parts.notes.map(note => `${cardLine(note.path.split("/").at(-1)!, 40)}:${note.line} ${cardLine(note.body, 100)}`)], shown = words.slice(0, 3);
+  return { title: cardLine(`${verb} ${ref} in ${repository.join("/")} as @${look.account}${count ? `, ${count} comment${count === 1 ? "" : "s"}` : ""}`, 200),
+    detail: [cardLine(look.title, 120), `${cardLine(domain, 100)} · ${look.headSha.slice(0, 7)}`, ...shown, ...(words.length > shown.length ? [`and ${words.length - shown.length} more`] : [])].join("\n") };
+}
+
+const pressKey = (place: Pick<ReviewPlace, "remote" | "number">) => `review ${place.remote}#${place.number}`;
 const key = (place: Pick<ReviewPlace, "remote" | "number">) => createHash("sha256").update(`${place.remote}\0${place.number}`).digest("hex");
 /** What a screen shows of a look: the provider's own anchors and the account's earlier words stay here. */
 const view = ({ anchor: _anchor, said: _said, ...rest }: ReviewLook) => rest;

@@ -738,10 +738,11 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           if (request.method !== "GET" && request.method !== "POST") throw new BridgeError(405, "Unsupported request method.");
           if (!ctx.requestReviews) throw new BridgeError(404, "Reviews are not available on this computer.");
           const data = request.method === "POST" ? await body(request) : {};
-          // A review speaks for the person, so what names itself an agent or another computer is refused. A local program
-          // that hides what it is passes, as on every route without an owner proof: the desktop has no key to sign with.
+          // A review speaks for the person, so what names itself an agent or another computer is refused. A local program can
+          // hide what it is, and the desktop has no key to sign with: what it sends goes out after a yes on the phone.
           if (!ownerRequest(request, data)) throw new BridgeError(403, "Only a person reviews requests, from the desktop or the phone.");
-          result = await projectReview(modules.store, project, await journal.recent(), ctx.requestReviews, request.method === "POST" ? data : Object.fromEntries(url.searchParams), request.method === "POST");
+          result = await projectReview(modules.store, project, await journal.recent(), ctx.requestReviews, request.method === "POST" ? data : Object.fromEntries(url.searchParams), request.method === "POST",
+            await ownerProof.signed(request, url.pathname, bodyDigests.get(request)));
         } else if (tokenRoute) {
           const data = await body(request);
           requireGitWrite("/v1/projects/:project/git/host-token", data.expectedRepository, request.headers ?? {}, gitWrites);
