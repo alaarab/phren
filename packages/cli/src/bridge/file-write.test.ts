@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
+import { readdir, lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { fileVersion } from "./file-range.js";
 import { writeRepoFile } from "./file-write.js";
 
 // Lets a test hold the final rename open, so two saves overlap at the swap.
-const slowRename = vi.hoisted(() => ({ ms: 0, foldCase: false, preserveSpelling: false, replacement: "", rewrite: "", omitDevice: false }));
+const slowRename = vi.hoisted(() => ({ full: false, ms: 0, foldCase: false, preserveSpelling: false, replacement: "", rewrite: "", omitDevice: false }));
 vi.mock("node:fs/promises", async original => {
   const actual = await original<typeof import("node:fs/promises")>();
   // Emulate a case-insensitive volume when the test host has distinct paths.
@@ -14,6 +14,14 @@ vi.mock("node:fs/promises", async original => {
     ? path.join(path.dirname(file), "App.ts") : file;
   return {
     ...actual,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      const handle = await actual.open(...args);
+      if (slowRename.full) vi.spyOn(handle, "writeFile").mockImplementationOnce(async () => {
+        await handle.write("par");
+        throw Object.assign(new Error("full"), { code: "ENOSPC" });
+      });
+      return handle;
+    },
     realpath: (file: string) => slowRename.preserveSpelling && path.basename(file) === "app.ts"
       ? Promise.resolve(file) : actual.realpath(resolve(file)),
     lstat: async (file: string) => {
@@ -41,6 +49,16 @@ const versionOf = async (file: string) => fileVersion(await lstat(path.join(root
 const code = (promise: Promise<unknown>) => promise.then(() => "ok", error => `${error.status}:${error.details?.code ?? ""}`);
 
 describe("writeRepoFile", () => {
+  it("leaves no partial file after a full disk and permits an identical retry", async () => {
+    const create = () => writeRepoFile(root, "src/new.ts", "partial");
+    slowRename.full = true;
+    try { await expect(create()).rejects.toMatchObject({ code: "ENOSPC" }); }
+    finally { slowRename.full = false; }
+    expect(await readdir(path.join(root, "src"))).toEqual([]);
+    expect(await create()).toMatchObject({ created: true });
+    expect(await readFile(path.join(root, "src/new.ts"), "utf8")).toBe("partial");
+  });
+
   it.each(["longer edit", "edit"])("rejects an in-place rewrite after publication (%s)", async rewrite => {
     const first = await writeRepoFile(root, "src/a.ts", "old");
     slowRename.rewrite = rewrite;
