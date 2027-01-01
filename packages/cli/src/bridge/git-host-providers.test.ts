@@ -272,11 +272,15 @@ describe("GitLab and gitboy providers", () => {
 
   it("never sends a token to an API address a repository's own config names", async () => {
     host = await fakeHost(() => ({ json: [] }));
-    const repo = await repository("git@gitlab.example.com:team/app.git", "gitlab.example.com", "https://gitlab.invalid/api/v4");
-    await execFileAsync("git", ["-C", repo, "config", "phren.gitlab.example.com.api", `${host.origin}/api/v4`]);
-    process.env.GITLAB_HOST = "gitlab.example.com"; process.env.GITLAB_TOKEN = "glpat-test";
-    expect(await gitPulls(repo)).toMatchObject({ available: false, reason: "auth" });
-    expect(host.seen).toEqual([]);
+    const trusted = await fakeHost(() => ({ json: [] }));
+    try {
+      const repo = await repository("git@gitlab.example.com:team/app.git", "gitlab.example.com", `${trusted.origin}/api/v4`);
+      await execFileAsync("git", ["-C", repo, "config", "phren.gitlab.example.com.api", `${host.origin}/api/v4`]);
+      process.env.GITLAB_HOST = "gitlab.example.com"; process.env.GITLAB_TOKEN = "glpat-test";
+      expect(await gitPulls(repo)).toMatchObject({ available: true });
+      expect(trusted.seen[0].headers["private-token"]).toBe("glpat-test");
+      expect(host.seen).toEqual([]);
+    } finally { await trusted.close(); }
   });
 
   it("connects a host only with a token it accepts, stores it privately with the account, and disconnects", async () => {
