@@ -98,7 +98,7 @@ test("an open diff keeps its nodes while another file changes", async ({ page })
   git.diff = () => ({ files: [{ path: "big.ts", status: "M", sections: [{ kind: "unstaged", patch }] }, { path: "other.ts", status: "M", sections: [{ kind: "unstaged", patch: `@@ -0,0 +1 @@\n+${additions}\n` }] }] });
   await mount(page, "/changes.js", "openChanges");
   await page.locator("#pane .chg-row", { hasText: "big.ts" }).hover();
-  await page.locator("#pane .chg-row", { hasText: "big.ts" }).getByTitle("Preview diff and add notes").click();
+  await page.locator("#pane .chg-row", { hasText: "big.ts" }).getByTitle("Preview diff and add comments").click();
   await expect(page.locator("#pane .chg-line")).toHaveCount(400);
   await page.waitForTimeout(300);
   await page.evaluate(() => { (window as any).line = document.querySelectorAll("#pane .chg-line")[150]; document.querySelector("#pane .chg-body")!.scrollTop = 1500; });

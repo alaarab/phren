@@ -12,6 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Hook:** `/v1/workspaces/close` can be asked to end a plain shell only (`shell: "idle"` or `"any"`). It refuses a pane that runs an agent, and with `idle` a shell that runs a command. The capability is `shellClose`.
 - **Hook:** the Git status counts a branch's lines against its base. Push and open request can name the branch and commit a client looked at, and refuse when another is there now. An automatic merge needs a written yes in the release rights of the project with this remote.
 - **Hook:** opening a request takes a title, a body and a base branch on GitHub, GitLab and gitboy (capability `gitRequestFields`).
+- **Hook:** `/v1/git/branch-diff` answers everything a branch changed since it left its base, committed or not, and `/v1/git/session-changes` can answer the last turn alone (`lastTurn`). The capability is `gitDiffChoice`.
 
 ### Fixed
 

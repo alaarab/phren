@@ -1,6 +1,6 @@
 import { words as hostWords } from "./git-words.js";
 import { createLedger, reviewItem, readChanges } from './changes/review.js';
-import { changeDraftKey, noteDraft, notesTray } from './changes/notes.js';
+import { changeDraftKey, noteAt, noteCard, noteDraft, notesTray } from './changes/notes.js';
 import { watchChanges } from './changes/live.js';
 import { openWorktreeSessions, removalSheet } from './changes/worktrees.js';
 // Changes workbench pane: working tree, history, branches, pull requests and
@@ -22,6 +22,7 @@ import { openLaunchSheet } from "./shell/launch.js";
 import { armMerge, disarmMerge, isArmed, onArmedChange } from "./shell/merge-when-green.js";
 import { createStaging } from "./changes/stage.js";
 import { branchPull, cardChecks, cardCounts, commitFiles, commitMoves, commitPicks, nextStep, stagedMatches, statusStamp } from "./changes/git-card.js";
+import { choiceDiff, choiceScope, offeredChoices, openByDefault } from "./changes/diff-choice.js";
 import { createRun, runAll, runPlan } from "./changes/run-all.js";
 import { age } from "./time.js";
 import { CHANGES_CSS } from "./changes/styles.js";
@@ -33,8 +34,9 @@ import { keyText } from "./shell/key-text.js";
 // "Session" is what this agent changed, from the Hook's per-call capture.
 // Short labels so six fit the panel; each carries its full name as a title.
 // They stand under two tabs of the agent page, Result and History (sections/agents.js).
-const VIEWS = [["changes", "Uncommitted", "Uncommitted changes", "result"], ["session", "This agent", "What this agent changed", "result"], ["pulls", "", "", "result"],
-  ["history", "Commits", "Commit history", "history"], ["branches", "Branches", "Branches", "history"], ["worktrees", "Workers", "Other worktrees and the workers in them", "history"]];
+// "changes" is the diff; the choice above it says of what (changes/diff-choice.js).
+const VIEWS = [["changes", "", "", "result"], ["pulls", "", "", "result"],
+  ["history", "Commits", "Commit history", "history"], ["session", "This agent", "Every edit this agent made", "history"], ["branches", "Branches", "Branches", "history"], ["worktrees", "Workers", "Other worktrees and the workers in them", "history"]];
 const groupOf = (view) => VIEWS.find(([key]) => key === view)[3];
 // gitboy's /memory/files contract takes up to 500 paths; a working tree past that is a bulk change.
 const KNOWS_MAX_PATHS = 200;
@@ -52,6 +54,8 @@ export function openChanges(el, ctx) {
     worktree: null, worktreeTitle: null,
     rowMenu: null, sheet: null, notice: null, copyToast: null, busy: null,
     commit: null, session: null, sessionOpen: null,
+    // The diff's choice, its answer, the picked commit, and the files opened or closed by hand.
+    choice: "open", choiceData: null, picked: null, folds: {}, choiceMenu: false, noteMenu: null,
     connect: null, merge: null,
     // Phren findings about the changed files: `key` is the project and paths asked for.
     knows: { key: "", findings: [], open: false, file: null, full: null },
@@ -116,7 +120,7 @@ export function openChanges(el, ctx) {
 
   // Retain the elements we draw instead of rediscovering the pane's DOM.
   // This also lets lightweight hosts render Changes without selector APIs.
-  const newRenderRefs = () => ({ scroll: [], rows: [], lines: [], buttons: [], commit: null });
+  const newRenderRefs = () => ({ scroll: [], rows: [], lines: [], buttons: [], notes: [], commit: null });
   let renderRefs = newRenderRefs();
   // What is on screen: its root and the data its handlers were made from.
   let shown = null;
@@ -213,8 +217,8 @@ export function openChanges(el, ctx) {
     const root = div("chg");
     root.appendChild(renderTop());
     root.appendChild(renderBody());
-    if (state.view === "changes" && (state.error || state.confirm?.kind === "stage")) root.appendChild(renderFooter());
-    root.appendChild(notesTray(notes));
+    if (state.view === "changes" && ((state.error && (state.choice === "open" || state.choiceData)) || state.confirm?.kind === "stage")) root.appendChild(renderFooter());
+    root.appendChild(notesTray(notes, renderRefs.notes));
     if (state.notice) root.appendChild(renderNotice());
     if (state.copyToast) root.appendChild(renderToast());
     if (state.sheet) root.appendChild(renderSheet());
@@ -265,7 +269,7 @@ export function openChanges(el, ctx) {
     if (state.view === key) return;
     lastView[groupOf(key)] = state.view = key;
     ctx.onGroup?.(groupOf(key));
-    state.expanded = null; state.rowMenu = null; state.gitMenu = false; state.error = ""; state.confirm = null;
+    state.expanded = null; state.rowMenu = null; state.gitMenu = false; state.choiceMenu = false; state.noteMenu = null; state.error = ""; state.confirm = null;
     if (key !== "history") { if (state.logRef) state.log = null; state.logRef = null; state.commit = null; }
     render();
     refresh(true);
@@ -274,6 +278,7 @@ export function openChanges(el, ctx) {
   // Everything read for one checkout; the next one starts empty.
   function clearScope() {
     state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {}; items = []; diffTruncated = false;
+    state.choice = "open"; state.choiceData = null; state.picked = null; state.folds = {}; state.choiceMenu = false; state.noteMenu = null;
     state.log = null; state.branches = null; state.pulls = null; state.merge = null; state.worktrees = null;
     state.error = ""; pullsRequested = false;
     bindDrafts();
@@ -328,7 +333,8 @@ export function openChanges(el, ctx) {
     if (!target) { state.error = "This session has no target."; render(); return; }
     const read = reader(mine);
     try {
-      if (state.view === "changes") await loadChanges(read, () => mine === run && visible);
+      if (state.view === "changes" && state.choice !== "open") await loadChoice(read);
+      else if (state.view === "changes") await loadChanges(read, () => mine === run && visible);
       else if (state.view === "history") {
         state.log = await read("/v1/git/log", { limit: 60, ...(state.logRef ? { ref: state.logRef } : {}) });
         if (state.commit && !state.commit.data) await loadCommit(state.commit.sha);
@@ -364,6 +370,41 @@ export function openChanges(el, ctx) {
     if (state.expanded && !(res.files || []).some((x) => x.path === state.expanded.path && !!x.staged === state.expanded.staged)) state.expanded = null;
     loadPullsQuiet();
     loadKnowsQuiet();
+  }
+
+  // A commit never changes, so its answer is read once.
+  async function loadChoice(read) {
+    const { choice, picked } = state;
+    if (choice === "commit") state.choiceData ??= await read("/v1/git/show", { sha: picked.sha });
+    else {
+      const data = choice === "turn" ? await read("/v1/git/session-changes", { lastTurn: true }) : await read("/v1/git/branch-diff");
+      // A new file nobody staged comes without a patch: its text is read, as for one not committed.
+      const { files } = choiceDiff(choice, data), open = openByDefault(files);
+      const fresh = files.filter(f => isAdded(f) && !hasHunks(f) && !f.binary && !f.redacted);
+      const texts = await Promise.all(fresh.filter(f => state.folds[f.path] ?? open.has(f.path)).map(async f => [f.path, await readAdded(f)]));
+      state.addedText = { ...state.addedText, ...Object.fromEntries(texts) };
+      state.choiceData = data;
+    }
+    await loadStatusQuiet();
+  }
+
+  function choose(choice, picked = null) {
+    state.choiceMenu = false; state.noteMenu = null; state.sheet = null;
+    if (state.view === "changes" && state.choice === choice && state.picked?.sha === picked?.sha) { render(); return; }
+    lastView.result = state.view = "changes";
+    state.choice = choice; state.picked = picked; state.choiceData = null; state.folds = {};
+    state.expanded = null; state.rowMenu = null; state.confirm = null; state.error = "";
+    render();
+    refresh(true);
+  }
+
+  async function openCommitPicker() {
+    const sheet = state.sheet = { kind: "picker", commits: null, error: "" };
+    state.choiceMenu = false;
+    render();
+    try { sheet.commits = (await reader()("/v1/git/log", { limit: 60 })).commits || []; }
+    catch (e) { if (e === SUPERSEDED) return; sheet.error = e.message || String(e); }
+    if (state.sheet === sheet) { render(); el.querySelector(".chg-pick[aria-checked=true], .chg-pick")?.focus(); }
   }
 
   // gitboy's "Phren remembers": findings citing the files being changed, or a
@@ -676,6 +717,7 @@ export function openChanges(el, ctx) {
     for (const [key, label, title, group] of VIEWS) {
       if (group !== groupOf(state.view)) continue;
       if ((key === "worktrees" || key === "session") && state.worktree) continue;
+      if (key === "changes") { segs.appendChild(renderChoice()); continue; }
       const seg = button(key === "pulls" ? request.shortPlural : label, "chg-seg" + (state.view === key ? " sel" : ""), () => selectView(key));
       seg.title = key === "pulls" ? `${capitalize(request.plural)} and ${checks.one === "pipeline" ? checks.plural : "checks"}` : title;
       seg.dataset.view = key;
@@ -685,11 +727,129 @@ export function openChanges(el, ctx) {
     if (card) top.appendChild(renderCard(state.status));
     top.appendChild(segs);
     if (state.status && !card && !(state.view === "history" && state.commit)) top.appendChild(renderBranchBar(state.status));
-    if (state.view === "changes" && state.status) top.appendChild(div("chg-sub", subline(state.status)));
+    if (state.choiceMenu) top.appendChild(renderChoiceMenu());
+    if (state.view === "changes" && state.choice !== "open") { const line = choiceLine(); if (line) top.appendChild(line); }
+    else if (state.view === "changes" && state.status) top.appendChild(div("chg-sub", subline(state.status)));
     else if (state.view === "history" && state.logRef) top.appendChild(div("chg-sub", "History · " + state.logRef));
     else if (state.view === "worktrees" && state.worktrees) top.appendChild(div("chg-sub", worktreeCaption(state.worktrees)));
     if (state.worktree) top.appendChild(renderScope());
     return top;
+  }
+
+  // ---- what the diff shows ---------------------------------------------------
+  const scopeName = () => choiceScope(state.choice, state.picked);
+
+  function renderChoice() {
+    const on = state.view === "changes";
+    // From the requests the button leads back to the diff; on the diff it opens the list.
+    const pick = button("", "chg-seg chg-choice" + (on ? " sel" : ""), () => {
+      if (!on) { selectView("changes"); return; }
+      state.choiceMenu = !state.choiceMenu; render();
+      el.querySelector(state.choiceMenu ? ".chg-choice-menu [aria-checked=true]" : ".chg-choice")?.focus();
+    });
+    pick.dataset.view = "changes"; pick.title = "Choose which changes to show";
+    pick.setAttribute("aria-haspopup", "menu"); pick.setAttribute("aria-expanded", String(state.choiceMenu));
+    const files = state.choice === "open" ? state.status?.totalFiles ?? state.status?.files?.length : choiceDiff(state.choice, state.choiceData)?.total;
+    pick.append(span("chg-choice-name", choiceScope(state.choice)), span("chg-choice-chev", "⌄"),
+      span("chg-choice-fact", state.picked ? state.picked.short : files == null ? "" : countOf(files, "file")));
+    return pick;
+  }
+
+  function renderChoiceMenu() {
+    const menu = div("chg-card-menu chg-choice-menu");
+    menu.dataset.ownEscape = ""; menu.setAttribute("role", "menu"); menu.setAttribute("aria-label", "Changes to show");
+    const offered = offeredChoices({ reads: store.can(computer, "gitDiffChoice") === true, worktree: !!state.worktree, base: !state.status || !!state.status.base });
+    for (const [key, label] of offered) {
+      const item = button("", "chg-card-item", () => key === "commit" ? openCommitPicker() : choose(key));
+      item.setAttribute("role", "menuitemradio"); item.setAttribute("aria-checked", String(state.choice === key)); item.dataset.choice = key;
+      item.append(span("", label), span("chg-tick", state.choice === key ? "✓" : ""));
+      menu.appendChild(item);
+    }
+    menuKeys(menu, () => { state.choiceMenu = false; render(); el.querySelector(".chg-choice")?.focus(); });
+    return menu;
+  }
+
+  function choiceLine() {
+    const diff = choiceDiff(state.choice, state.choiceData);
+    if (!diff?.known) return null;
+    const line = div("chg-choice-line");
+    // For a commit the button names its hash, so the count stands here.
+    line.append(span("chg-choice-title", diff.title), span("", state.choice === "commit" ? countOf(diff.total, "file") : ""));
+    return line;
+  }
+
+  function renderChoiceBody() {
+    const body = div("chg-body"), diff = choiceDiff(state.choice, state.choiceData);
+    if (!diff) { body.appendChild(loadingNote()); return body; }
+    if (!diff.files.length) {
+      const turn = state.choice === "turn";
+      const empty = div("chg-empty");
+      empty.appendChild(div("", !diff.known ? (turn ? "Phren has not seen your last message to this agent yet" : "There is no base branch to compare with")
+        : turn ? "No changes since your last message" : state.choice === "branch" ? `Nothing changed ${diff.title.replace("Since", "since")}` : "This commit changes no files"));
+      if (diff.note) empty.appendChild(div("chg-folder", diff.note));
+      body.appendChild(empty);
+      return body;
+    }
+    const open = openByDefault(diff.files);
+    for (const f of diff.files) body.appendChild(renderFileCard(f, state.folds[f.path] ?? open.has(f.path)));
+    if (diff.note) body.appendChild(div("chg-note", diff.note));
+    return body;
+  }
+
+  function renderFileCard(f, open) {
+    const card = div("chg-file"), head = div("chg-file-h");
+    card.dataset.path = f.path;
+    const name = button("", "chg-file-name", async () => {
+      state.folds[f.path] = !open; render();
+      if (!open && isAdded(f) && !hasHunks(f) && !f.binary && !f.redacted && state.addedText[f.path] === undefined) { state.addedText[f.path] = await readAdded(f); render(); }
+    });
+    name.setAttribute("aria-expanded", String(open)); name.title = open ? "Close this file" : "Open this file's changes";
+    name.append(span("chg-file-chev", "›"), span("", f.oldPath && f.oldPath !== f.path ? `${f.oldPath} → ${f.path}` : f.path));
+    const stat = div("chg-stat");
+    if (f.binary) stat.appendChild(span("", "binary"));
+    if (f.additions) stat.appendChild(span("chg-adds", "+" + f.additions));
+    if (f.deletions) stat.appendChild(span("chg-dels", "−" + f.deletions));
+    head.append(name, stat);
+    const commit = state.choiceData;
+    if (state.choice === "commit") head.appendChild(icon("⇄", "Open side-by-side diff", () => openHere(f.path, { commit: { sha: commit.sha, short: commit.short, parent: (commit.parents || [])[0] || null, oldPath: f.oldPath || f.path } })));
+    else if (f.status !== "D") head.appendChild(icon("↗", "Open file", () => openHere(f.path)));
+    card.appendChild(head);
+    if (!open) return card;
+    const wrap = div("chg-diff");
+    if (f.redacted) wrap.appendChild(div("chg-diff-label", "Patch hidden: this looks like a secrets file."));
+    else if (f.binary) wrap.appendChild(div("chg-diff-label", "Binary file"));
+    else if (isAdded(f) && !hasHunks(f)) renderAdded(wrap, f.path);
+    else for (const sec of f.sections) {
+      const box = div("chg-diff-sec");
+      if (sec.label) box.appendChild(div("chg-edit-label", sec.label));
+      if (sec.patch) renderPatch(box, sec.patch, f.path, sec.key);
+      else if (!sec.truncated) box.appendChild(div("chg-diff-label", "No changes to show."));
+      if (sec.truncated) box.appendChild(div("chg-diff-label", "Diff truncated."));
+      wrap.appendChild(box);
+    }
+    card.appendChild(wrap);
+    return card;
+  }
+
+  function renderCommitPicker(s) {
+    const sheet = div("chg-sheet"), card = div("chg-sheet-card chg-pick-sheet");
+    card.dataset.ownEscape = ""; card.setAttribute("role", "dialog"); card.setAttribute("aria-label", "Choose a commit");
+    const close = () => { state.sheet = null; render(); el.querySelector(".chg-choice")?.focus(); };
+    sheet.onclick = (e) => { if (e.target === sheet) close(); };
+    card.append(div("chg-sheet-h", "Choose a commit"), div("chg-log-meta", [state.status?.branch, computer].filter(Boolean).join(" · ")));
+    const list = div("chg-pick-list");
+    if (!s.commits) list.appendChild(div(s.error ? "chg-error" : "chg-empty chg-wait", s.error || "Loading…"));
+    else if (!s.commits.length) list.appendChild(div("chg-empty", "No commits yet"));
+    for (const c of s.commits || []) {
+      const short = c.short || c.sha.slice(0, 7), on = state.picked?.sha === c.sha;
+      const row = button("", "chg-pick", () => choose("commit", { sha: c.sha, short }));
+      row.setAttribute("role", "radio"); row.setAttribute("aria-checked", String(on));
+      row.append(span("chg-sha", short), span("chg-pick-subject", c.subject || ""), span("chg-tick", on ? "✓" : ""));
+      list.appendChild(row);
+    }
+    card.appendChild(list);
+    menuKeys(card, close, list);
+    return sheet.appendChild(card), sheet;
   }
 
   function renderBranchBar(s) {
@@ -807,16 +967,21 @@ export function openChanges(el, ctx) {
     item("New branch…", "new-branch", () => openBranchSheet(null, s.repository));
     item("Switch branch…", "switch", () => selectView("branches"));
     if (!state.worktree) item("Worktrees…", "worktrees", () => selectView("worktrees"));
-    if (open.length) item(`Stage all ${new Set(open.map(f => f.path)).size}`, "stage-all", () => { if (state.view !== "changes") selectView("changes"); doStageAll(); });
+    if (open.length) item(`Stage all ${new Set(open.map(f => f.path)).size}`, "stage-all", () => { choose("open"); doStageAll(); });
     if (staged.length) item("Unstage all", "unstage-all", () => write(() => hookPost(computer, "/v1/git/unstage", scopeBody({ paths: staged.map(f => f.path), expectedRepository: repo() }))));
+    menuKeys(menu, () => { state.gitMenu = false; render(); el.querySelector(".chg-card-more")?.focus(); });
+    return menu;
+  }
+
+  // Arrows walk a menu's rows; Escape closes it alone.
+  function menuKeys(menu, close, list = menu) {
     menu.addEventListener("keydown", e => {
-      const buttons = [...menu.children].filter(b => !b.disabled), at = buttons.indexOf(document.activeElement);
-      if (e.key === "Escape") { state.gitMenu = false; render(); el.querySelector(".chg-card-more")?.focus(); }
+      const buttons = [...list.children].filter(b => b.tagName === "BUTTON" && !b.disabled), at = buttons.indexOf(document.activeElement);
+      if (e.key === "Escape") close();
       else if (e.key === "ArrowDown" || e.key === "ArrowUp") buttons[(at + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
       else return;
       e.preventDefault(); e.stopPropagation();
     });
-    return menu;
   }
 
   function renderScope() {
@@ -850,7 +1015,7 @@ export function openChanges(el, ctx) {
     if (state.view === "branches") return renderBranches();
     if (state.view === "pulls") return renderPulls();
     if (state.view === "worktrees") return renderWorktrees();
-    return renderChanges();
+    return state.choice === "open" ? renderChanges() : renderChoiceBody();
   }
 
   // By path and side, not position: status alone is re-read on other tabs and before staging.
@@ -981,7 +1146,7 @@ export function openChanges(el, ctx) {
     mark.setAttribute('aria-pressed', String(reviewed)); mark.disabled = !item?.fingerprint;
     mark.title = item?.fingerprint ? (reviewed ? 'Mark file unreviewed' : 'Mark file reviewed') : 'Cannot mark reviewed without a complete patch';
     row.appendChild(mark);
-    actions.appendChild(icon('≡', 'Preview diff and add notes', () => toggleDiff(f)));
+    actions.appendChild(icon('≡', 'Preview diff and add comments', () => toggleDiff(f)));
     actions.appendChild(icon("↗", "Open file", () => openHere(f.path)));
     if (f.status !== "?" && f.status !== "D") actions.appendChild(icon("⇄", "Open side-by-side diff", () => openHere(f.path, { diff: true })));
     if (f.staged) actions.appendChild(icon("−", "Unstage", () => doUnstage(f)));
@@ -1013,16 +1178,16 @@ export function openChanges(el, ctx) {
   function renderDiff(f) {
     const data = state.diffs[f.path];
     const sections = ((data && data.sections) || []).filter(s => s.kind === (f.staged ? 'staged' : 'unstaged'));
-    const key = JSON.stringify([f.path, !!f.staged, f.status, !!data, sections, state.addedText[f.path], notes.busy]);
+    const key = JSON.stringify([f.path, !!f.staged, f.status, !!data, sections, state.addedText[f.path], notes.busy, notes.notes, notes.notes.indexOf(state.noteMenu)]);
     if (openDiff?.key === key && shown?.root.contains?.(openDiff.wrap)) {
-      for (const kind of ['scroll','lines','buttons']) renderRefs[kind].push(...openDiff.refs[kind]);
+      for (const kind of ['scroll','lines','buttons','notes']) renderRefs[kind].push(...openDiff.refs[kind]);
       return diffStub = makeDiv('chg-diff');
     }
     const outer = renderRefs;
     renderRefs = newRenderRefs();
     const refs = renderRefs, wrap = drawDiff(f, data, sections);
     renderRefs = outer;
-    for (const kind of ['scroll','lines','buttons']) renderRefs[kind].push(...refs[kind]);
+    for (const kind of ['scroll','lines','buttons','notes']) renderRefs[kind].push(...refs[kind]);
     openDiff = { key, wrap, refs };
     return wrap;
   }
@@ -1031,15 +1196,7 @@ export function openChanges(el, ctx) {
     const wrap = div("chg-diff");
     // Added or untracked file with no diff hunks: show its content as additions.
     if (isAdded(f) && !hasHunks({ sections })) {
-      const text = state.addedText[f.path];
-      if (text === null) { wrap.appendChild(div("chg-diff-label", "Could not read this file.")); return wrap; }
-      if (text === undefined) { wrap.appendChild(div("chg-diff-label", "Loading file…")); return wrap; }
-      const { hunks, truncated } = additionHunks(text);
-      const box = div("chg-diff-sec");
-      if (!hunks.length) box.appendChild(div("chg-diff-label", "Empty file."));
-      else renderHunks(box, hunks, f.path);
-      if (truncated) box.appendChild(div("chg-diff-label", `Showing the first ${ADDED_FILE_MAX_LINES} lines`));
-      wrap.appendChild(box);
+      renderAdded(wrap, f.path);
       return wrap;
     }
     if (!data) { wrap.appendChild(div("chg-diff-label", "Loading diff…")); return wrap; }
@@ -1056,32 +1213,54 @@ export function openChanges(el, ctx) {
     return wrap;
   }
 
-  function renderPatch(box, patch, path) {
-    const parsed = parsePatch(patch);
-    renderHunks(box, Array.isArray(parsed) ? parsed : (parsed && parsed.hunks) || [], path, patch);
+  function renderAdded(wrap, path) {
+    const text = state.addedText[path];
+    if (text === null) { wrap.appendChild(div("chg-diff-label", "Could not read this file.")); return; }
+    if (text === undefined) { wrap.appendChild(div("chg-diff-label", "Loading file…")); return; }
+    const { hunks, truncated } = additionHunks(text);
+    const box = div("chg-diff-sec");
+    if (!hunks.length) box.appendChild(div("chg-diff-label", "Empty file."));
+    // With no patch yet, a comment is tied to the file's own text.
+    else renderHunks(box, hunks, path, text);
+    if (truncated) box.appendChild(div("chg-diff-label", `Showing the first ${ADDED_FILE_MAX_LINES} lines`));
+    wrap.appendChild(box);
   }
 
-  function renderHunks(box, hunks, path, patch = null) {
+  // `part` tells two patches of one file apart (staged or not, one of several edits).
+  function renderPatch(box, patch, path, part) {
+    const parsed = parsePatch(patch);
+    renderHunks(box, Array.isArray(parsed) ? parsed : (parsed && parsed.hunks) || [], path, patch, part);
+  }
+
+  function renderHunks(box, hunks, path, patch, part = state.expanded?.staged) {
     for (const hunk of hunks) {
       const header = hunkHeader(hunk);
       if (header) box.appendChild(div("chg-hunk", header));
       const lines = hunk.lines || [];
       annotate(lines);
-      for (const line of lines) box.appendChild(renderDiffLine(line, path, patch));
+      for (const line of lines) {
+        box.appendChild(renderDiffLine(line, path, patch, part));
+        if (state.view !== "changes") continue;
+        for (const note of noteAt(notes.notes, { path, line, scope: scopeName() })) {
+          if (renderRefs.notes.includes(note)) continue;
+          renderRefs.notes.push(note);
+          box.appendChild(noteCard(notes, note, { open: state.noteMenu === note, toggle: () => { state.noteMenu = state.noteMenu === note ? null : note; render(); } }));
+        }
+      }
     }
   }
 
-  function renderDiffLine(line, path, patch) {
+  function renderDiffLine(line, path, patch, part) {
     const kind = line.kind === "add" ? "add" : line.kind === "del" ? "del" : "";
     const row = div("chg-line" + (kind ? " " + kind : ""));
-    row.dataset.diffLine = `${path}\x01${state.expanded?.staged}\x01${line.oldLine}:${line.newLine}`;
+    row.dataset.diffLine = `${path}\x01${part}\x01${line.oldLine}:${line.newLine}`;
     for (const side of ['old','new']) {
       const number = side === 'old' ? line.oldLine : line.newLine;
-      if (number == null || patch == null) row.appendChild(span('ln',number == null ? '' : String(number)));
+      if (number == null || state.view !== "changes") row.appendChild(span('ln',number == null ? '' : String(number)));
       else {
-        const gutter = button(String(number), 'ln chg-note-gutter', e => { e.stopPropagation(); notes.add({path,line:number,side,text:line.text || '',checkout:reviewCheckout(),patch}); });
+        const gutter = button(String(number), 'ln chg-note-gutter', e => { e.stopPropagation(); notes.add({path,line:number,side,text:line.text || '',checkout:reviewCheckout(),patch,scope:scopeName()}); });
         gutter.disabled = notes.busy;
-        gutter.setAttribute('aria-label', `Add note on ${path}:${number} (${side} side)`); row.appendChild(gutter);
+        gutter.setAttribute('aria-label', `Add comment on ${path}:${number} (${side} side)`); row.appendChild(gutter);
       }
     }
     row.appendChild(span("mark", kind === "add" ? "+" : kind === "del" ? "−" : " "));
@@ -2010,6 +2189,7 @@ export function openChanges(el, ctx) {
   function renderSheet() {
     const s = state.sheet;
     if (s.kind === "commit") return renderCommitSheet(s);
+    if (s.kind === "picker") return renderCommitPicker(s);
     if (s.kind === "run") return renderRun(s);
     if (s.kind === "plan") return renderPlanSheet(s);
     if (s.kind === "branch") {

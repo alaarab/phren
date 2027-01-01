@@ -61,7 +61,7 @@ test.beforeEach(async ({}, info) => {
   process.env.PHREN_BRIDGE_HOME = dir;
   // A test titled "on GitLab" runs against a GitLab remote, not yet connected.
   git = createFakeGit({ host: /on GitLab/.test(info.title) ? "gitlab" : "github", directory: /remote branch checks out/.test(info.title) });
-  hook = await startFakeHook({ dir, routes: { ...git.routes, ...MEMORY_ROUTES }, files: { "src/app.ts": FAKE_GIT_WORKING_APP } });
+  hook = await startFakeHook({ dir, routes: { ...git.routes, ...MEMORY_ROUTES }, files: { "src/app.ts": FAKE_GIT_WORKING_APP, "README.md": "# phren\n\nNotes.\n" } });
   hub = createOverviewHub([LOCAL], hookWebSocket);
   const ready = new Promise<void>((resolve) => { hub.on("change", (merged: MergedOverview) => { if (merged.computers[0]?.overview) resolve(); }); });
   hub.start();
@@ -392,8 +392,94 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
   });
 });
 
+test("one choice above the diff: last turn, not committed, whole branch or one commit", async ({ page }) => {
+  const errors = await openSession(page);
+  const choice = page.locator(".chg-choice"), menu = page.getByRole("menu", { name: "Changes to show" }), files = page.locator(".chg-file-name");
+  await expect(choice).toContainText("Not committed");
+  await expect(choice).toContainText("2 files");
+  await choice.click();
+  await expect(menu.getByRole("menuitemradio")).toHaveText(["Last turn", "Not committed✓", "Whole branch", "One commit"]);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(choice).toBeFocused();
+
+  await choice.click(); await menu.getByText("Last turn").click();
+  await expect(page.locator(".chg-choice-line")).toHaveText("Since your last message");
+  await expect(files).toHaveText(["›src/app.ts"]);
+  // Only the later of the two edits this agent made to the file.
+  await expect(page.locator(".chg-line.add, .chg-line.del")).toHaveText([/return app;$/, /toUpperCase/]);
+
+  await choice.click(); await menu.getByText("Whole branch").click();
+  await expect(page.locator(".chg-choice-line")).toHaveText("Since main");
+  await expect(files).toHaveText(["›src/app.ts", "›src/login.ts", "›README.md"]);
+  // A new file nobody staged has no patch; its own text stands there.
+  await expect(page.locator('.chg-file[data-path="README.md"] .chg-line')).not.toHaveCount(0);
+  await files.first().click();
+  await expect(page.locator('.chg-file[data-path="src/app.ts"] .chg-line')).toHaveCount(0);
+
+  await choice.click(); await menu.getByText("One commit").click();
+  const picker = page.getByRole("dialog", { name: "Choose a commit" });
+  await expect(picker.getByRole("radio")).toHaveCount(3);
+  await picker.getByText("Wire the login form to the session store").click();
+  await expect(choice).toContainText("One commit");
+  await expect(page.locator(".chg-choice-fact")).toHaveText(/^[0-9a-f]{7}$/);
+  await expect(page.locator(".chg-choice-title")).toHaveText("Wire the login form to the session store");
+  await expect(files).toHaveText(["›src/login.ts", "›src/session.ts", "›assets/logo.png"]);
+  await shot(page, "one-commit.png");
+  // Away to the requests and back: the choice stands.
+  await page.locator('.chg-seg[data-view="pulls"]').click();
+  await choice.click();
+  await expect(page.locator(".chg-choice-title")).toHaveText("Wire the login form to the session store");
+  expect(errors).toEqual([]);
+});
+
+test("comments from two choices go to the agent as one message that names both", async ({ page }) => {
+  const errors = await openSession(page);
+  const choice = page.locator(".chg-choice"), dialog = page.getByRole("dialog", { name: "Comment on diff line" }), cards = page.locator(".chg-note-card"), tray = page.locator(".chg-notes-tray");
+  const comment = async (line: string, text: string) => {
+    await page.getByRole("button", { name: line, exact: true }).first().click();
+    await dialog.getByRole("textbox").fill(text);
+    await dialog.getByRole("button", { name: "Save comment" }).click();
+  };
+  await choice.click(); await page.locator('[data-choice="commit"]').click();
+  await page.locator(".chg-pick").first().click();
+  await comment("Add comment on src/login.ts:4 (new side)", "Is the user checked before this?");
+  await comment("Add comment on src/login.ts:5 (new side)", "Return the session instead.");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toContainText("Line 4");
+  await expect(page.locator(".chg-line", { hasText: "session.set(user)" }).locator("xpath=following-sibling::*[1]")).toHaveText(/Is the user checked/);
+  await expect(tray).toHaveText("2 commentsOne messageSend to the agent");
+  await shot(page, "two-comments.png");
+  // Change one, take one back.
+  await cards.nth(1).getByRole("button", { name: "More for the comment on line 5" }).click();
+  await cards.nth(1).getByRole("button", { name: "Edit comment" }).click();
+  await dialog.getByRole("textbox").fill("Return the session here.");
+  await dialog.getByRole("button", { name: "Save comment" }).click();
+  await expect(cards.nth(1)).toContainText("Return the session here.");
+  await cards.first().getByRole("button", { name: "More for the comment on line 4" }).click();
+  await cards.first().getByRole("button", { name: "Remove comment" }).click();
+  await expect(cards).toHaveCount(1);
+
+  await choice.click(); await page.locator('[data-choice="branch"]').click();
+  await expect(page.locator(".chg-choice-title")).toHaveText("Since main");
+  // The commit's line looks the same here, but the comment belongs to the commit.
+  await expect(cards).toHaveCount(0);
+  await expect(tray).toContainText("src/login.ts:5 · One commit ·");
+  await comment("Add comment on README.md:1 (new side)", "Name the project.");
+  await page.reload();
+  await expect(tray).toContainText("2 comments");
+  await page.getByRole("button", { name: "Send to the agent" }).click();
+  await expect(tray).toBeEmpty();
+  const prompts = hook.calls.filter((c) => c.path === "/v1/prompt");
+  expect(prompts).toHaveLength(1);
+  const text = (prompts[0].body as { text: string }).text;
+  expect(text).toMatch(/^Notes on the code:\n\nOne commit · [0-9a-f]{7}\n\n1\. `src\/login\.ts:5 \(new side\)`[\s\S]*Return the session here\.\n\nWhole branch\n\n2\. `README\.md:1 \(new side\)`[\s\S]*Name the project\.$/);
+  expect(errors).toEqual([]);
+});
+
 test("\"This agent\" lists what this agent changed, edit by edit", async ({ page }) => {
   const errors = await openSession(page);
+  await page.locator("#side .bench-bar .segment", { hasText: "History" }).click();
   await page.locator(".chg-seg", { hasText: "This agent" }).click();
   await expect(page.locator(".chg-session-sum")).toHaveText("3 tool calls changed 2 files · +6 −2");
   const row = page.locator(".chg-row", { hasText: "app.ts" });

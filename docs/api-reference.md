@@ -2487,19 +2487,20 @@ stderr interleaved, at most 64 KiB). Input errors are ordinary 400/409 errors.
 
 ### Commit detail, branches and sync
 
-`POST /v1/git/show` reads commit details. Checkout, fetch and pull require
-`expectedRepository`. All four take `child` or `worktree` like the routes above.
+`POST /v1/git/show` and `/v1/git/branch-diff` only read. Checkout, fetch and pull require
+`expectedRepository`. All take `child` or `worktree` like the routes above.
 
 | Route | Body | Answer |
 | --- | --- | --- |
 | `POST /v1/git/show` | `sha` (4 to 64 hex characters) | `{sha, short, subject, body, author, authorEmail, date, committer, committed, parents, refs, files, totalFiles, additions, deletions, truncated}`. Each file is `{path, oldPath?, status, additions, deletions, binary, countsComplete, sections: [{id, kind: "commit", binary, loadState, patch, truncated}]}`, compared with the first parent (the empty tree for a root commit), renames detected. At most 300 files carry a patch, 200 KB per file and 1 MB in all; past that `truncated` is true. An unknown commit is 404. |
+| `POST /v1/git/branch-diff` | none | `{base: {branch, sha}, branch, files, totalFiles, additions, deletions, truncated}`: what the branch changed since it left the default branch, read against the working tree, so uncommitted work counts. Files have the shape `show` uses; an untracked file has status `?` and no `sections`. `base: null` without a base to compare with. Both this and `lastTurn` come with the capability `gitDiffChoice`. |
 | `POST /v1/git/checkout` | `branch`, `create?: true`, `startPoint?`, `carryChanges?: true` | `{ok, branch, previous, changed, created?, upstream?, carried?}` through `git switch --no-guess`. With `create`, a new branch from `startPoint` (a local or remote-tracking branch; a remote one becomes its upstream) or HEAD; 409 `git-branch-exists` when it exists. Without it, an existing local branch; 404 otherwise. Uncommitted tracked edits are 409 `git-dirty` (with `changes`) unless `carryChanges` is true, and Git still refuses anything it would overwrite (`{ok: false, output}`). |
 | `POST /v1/git/fetch` | `expectedRepository` | `{ok, remote, output?}`. `git fetch --prune --no-tags` of the current branch's upstream remote, else `origin`; 409 `git-no-remote` without one. |
 | `POST /v1/git/pull` | `expectedRepository` | `{ok, branch, upstream, commits, output?}`. `git pull --ff-only --no-rebase` from the upstream; `commits` is how many arrived. A branch without an upstream or a detached HEAD is 409; a diverged branch is Git's refusal as `{ok: false, output}`. Never a merge commit or a rebase. |
 
 | `POST /v1/git/file` | `ref` (`HEAD`, `INDEX` or a commit hash), `path` | `{path, ref, size, text}`; `missing: true` when that side has no such file, `binary: true` for bytes with a NUL, `tooLarge: true` past 2 MB, each with empty `text`. A diff editor compares whole files with it. |
 | `POST /v1/git/apply` | `patch` (one file's text hunks), `reverse?: true`, `expectedRepository` | `{ok, path, staged}`. `git apply --cached` (with `reverse`, `-R`): stages or unstages those hunks in the index only, never the working tree. Rename, mode and binary patches and patches spanning files are 400; a hunk that no longer applies is `{ok: false, output}`. |
-| `POST /v1/git/session-changes` | none | `{root, calls, files, totalFiles, others, additions, deletions}`: this conversation's recorded edits in its repository, newest file first, each `{path, status, added, removed, redacted, binary, edits: [{toolUseId, status, added, removed, patch, truncated?}]}` (50 edits and 200 KB per patch at most). `others` counts edits in other repositories. |
+| `POST /v1/git/session-changes` | `lastTurn?: true` | `{root, calls, files, totalFiles, others, additions, deletions}`: this conversation's recorded edits in its repository, newest file first, each `{path, status, added, removed, redacted, binary, edits: [{toolUseId, status, added, removed, patch, truncated?}]}` (50 edits and 200 KB per patch at most). `others` counts edits in other repositories. With `lastTurn`, only the edits since the owner's last message, plus `turnStartedAt`; `null` there means the Hook does not know that moment, and no edits are listed. |
 
 #### Git hosts
 

@@ -415,12 +415,12 @@ export function openDiffDoc(el, opts, env) {
             if (!line || notes.busy) return;
             const patch = sections.find(s => s.kind === mode)?.patch;
             if (typeof patch !== 'string') return;
-            notes.add({path:opts.path,line,side,text:editor.getModel().getLineContent(line),checkout:checkout(),patch});
+            notes.add({path:opts.path,line,side,text:editor.getModel().getLineContent(line),checkout:checkout(),patch,scope:'Not committed'});
           };
           subs.push(editor.onMouseDown(e => {
             if ([monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN,monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS].includes(e.target.type)) add(e.target.position?.lineNumber);
           }));
-          addAction(editor, {id:`phren.diff.note.${side}`,label:'Add note on this diff line',contextMenuGroupId:'1_modification',run:() => add(editor.getPosition()?.lineNumber)});
+          addAction(editor, {id:`phren.diff.note.${side}`,label:'Add comment on this diff line',contextMenuGroupId:'1_modification',run:() => add(editor.getPosition()?.lineNumber)});
         }
         addAction(modified, { id: "phren.diff.next", label: "Next change", keybindings: [monaco.KeyCode.F7], run: () => go(1) });
         addAction(modified, { id: "phren.diff.prev", label: "Previous change", keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.F5], run: () => go(-1) });

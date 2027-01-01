@@ -11,6 +11,14 @@ export const CHANGES_CSS = `
 .chg-segs{display:flex;gap:14px}
 .chg-seg{min-width:0;overflow:hidden;text-overflow:ellipsis;border:none;background:none;color:var(--muted);font:12px system-ui,sans-serif;padding:4px 0;cursor:pointer;white-space:nowrap;transition:color .18s ease}
 .chg-seg:hover{color:var(--text-2)}
+.chg-seg.chg-choice{flex:1;display:flex;align-items:center;gap:7px;padding:8px 11px;border:1px solid var(--border-strong);border-radius:8px;background:var(--card);font-size:13px;text-align:left}.chg-choice:hover,.chg-choice[aria-expanded="true"]{background:var(--raised)}
+.chg-choice-chev{color:var(--muted);line-height:1;transform:translateY(-2px)}.chg-choice-fact{margin-left:auto;color:var(--muted);font-weight:400}
+.chg-choice-menu{margin-top:6px}.chg-choice-menu .chg-card-item{display:flex;justify-content:space-between}.chg-tick{color:var(--accent)}
+.chg-choice-line{display:flex;justify-content:space-between;gap:12px;margin-top:10px;color:var(--muted);font-size:12.5px}.chg-choice-line span:last-child{flex:none}.chg-choice-title{min-width:0;color:var(--text);font-weight:600;overflow-wrap:anywhere}
+.chg-file{margin-top:8px;border:1px solid var(--border);border-radius:10px;overflow:hidden}.chg-file .chg-diff{margin:0;border:0;border-top:1px solid var(--border);border-radius:0}
+.chg-file-h{display:flex;align-items:center;gap:8px;padding:0 8px 0 0;background:var(--card)}.chg-file-h .chg-stat{flex:none}.chg-file-h .chg-icon{opacity:1}
+.chg-file-name{flex:1;min-width:0;display:flex;gap:8px;padding:9px 4px 9px 10px;border:0;background:none;color:var(--text);font:12.5px "JetBrains Mono",ui-monospace,Menlo,monospace;text-align:left;overflow-wrap:anywhere;cursor:pointer}.chg-file-chev{color:var(--muted);transition:transform .15s}.chg-file-name[aria-expanded="true"] .chg-file-chev{transform:rotate(90deg)}
+.chg-pick-list{display:flex;flex-direction:column}.chg-pick{display:flex;align-items:baseline;gap:10px;padding:10px 4px;border:0;border-bottom:1px solid var(--border);background:none;color:var(--text);font:13px system-ui,sans-serif;text-align:left;cursor:pointer}.chg-pick:last-child{border-bottom:0}.chg-pick:hover,.chg-pick:focus-visible{background:var(--raised)}.chg-pick-subject{flex:1;min-width:0;overflow-wrap:anywhere}
 .chg-seg.sel{color:var(--text);font-weight:600}
 .chg-sub{margin-top:7px;font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chg-scope{display:flex;align-items:center;gap:8px;margin-top:7px;padding:6px 10px;background:var(--surface);border:1px solid var(--border);border-radius:10px}

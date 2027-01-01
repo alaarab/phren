@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 // @ts-expect-error Browser ESM.
 import { createLedger, reviewItem } from '../ui/changes/review.js';
 // @ts-expect-error Browser ESM.
-import { excerpt, formatNotes } from '../ui/changes/notes.js';
+import { excerpt, formatNotes, noteAt } from '../ui/changes/notes.js';
 // @ts-expect-error Browser ESM.
 import { openWorktreeSessions, removalWarnings } from '../ui/changes/worktrees.js';
 
@@ -73,6 +73,21 @@ describe('phone note message contract', () => {
     const first = {...note,path:'a.md',startLine:2,endLine:4,language:'markdown',excerpt:'```md\nhello\n```',diff:{checkout:'',fingerprint:'def',side:'new'}};
     expect(formatNotes([note,first])).toBe('Notes on the code:\n\n1. `a.md:2-4 (new side)`\ncheckout: unknown\npatch: def\n````markdown\n```md\nhello\n```\n````\nPlease simplify.\n\n2. `z.ts:8 (old side)`\ncheckout: host\x01/repo\npatch: abc\n```ts\nconst x = 1;\n```\nPlease simplify.');
     expect(formatNotes([])).toBe('');
+  });
+  it('puts comments under the choice they were written on, in the order the choices were used', () => {
+    const at = (path: string, startLine: number, scope?: string) => ({...note,path,startLine,endLine:startLine,excerpt:'',note:`${path} ${startLine}`,scope});
+    const text = formatNotes([at('b.ts',9,'One commit · b4f28d1'),at('a.ts',4,'Last turn'),at('b.ts',2,'One commit · b4f28d1')]);
+    expect(text.split('\n').filter((line: string) => /^(One commit|Last turn|\d\.)/.test(line))).toEqual(
+      ['One commit · b4f28d1','1. `b.ts:2 (old side)`','2. `b.ts:9 (old side)`','Last turn','3. `a.ts:4 (old side)`']);
+  });
+  it('finds a comment again only under the same line of the same choice, while the line still says the same', () => {
+    const saved = {...note,path:'a.ts',startLine:4,excerpt:'save(hour)',scope:'Last turn',diff:{...note.diff,side:'new'}};
+    const line = {oldLine:null,newLine:4,text:'  save(hour)'}, found = (over: object, text = line.text) => noteAt([saved],{path:'a.ts',scope:'Last turn',...over,line:{...line,text}}).length;
+    expect(found({})).toBe(1);
+    expect(found({scope:'Whole branch'})).toBe(0);
+    expect(found({path:'b.ts'})).toBe(0);
+    expect(found({},'  load(hour)')).toBe(0);
+    expect(noteAt([saved],{path:'a.ts',scope:'Last turn',line:{oldLine:4,newLine:5,text:line.text}})).toEqual([]);
   });
   it('bounds excerpts and preserves truncation on repeated formatting', () => {
     const source = '\n' + Array.from({length:15},(_,i) => '  '+String(i)+'x'.repeat(210)).join('\r\n')+'\n';

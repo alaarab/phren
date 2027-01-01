@@ -32,14 +32,14 @@ test('notes from both sides of a diff go to the agent in one prompt', async ({pa
   await page.locator('.section-pill[data-section="agents"]').click();
   await page.locator('.sb-row',{hasText:'Fix login'}).click();
   await page.locator('.chg-row',{hasText:'app.ts'}).first().hover();
-  await page.locator('.chg-row',{hasText:'app.ts'}).first().getByTitle('Preview diff and add notes').click();
+  await page.locator('.chg-row',{hasText:'app.ts'}).first().getByTitle('Preview diff and add comments').click();
   for (const side of ['old','new']) {
-    await page.getByRole('button',{name:new RegExp(`Add note on src/app.ts:1 \\(${side} side\\)`)}).click();
-    const dialog = page.getByRole('dialog',{name:'Note on diff line'});
+    await page.getByRole('button',{name:new RegExp(`Add comment on src/app.ts:1 \\(${side} side\\)`)}).click();
+    const dialog = page.getByRole('dialog',{name:'Comment on diff line'});
     await dialog.getByRole('textbox').fill(`Check the ${side} version.`);
-    await dialog.getByRole('button',{name:'Save note'}).click();
+    await dialog.getByRole('button',{name:'Save comment'}).click();
   }
-  await page.locator('.chg').getByRole('button',{name:'2 notes · Send to agent',exact:true}).click();
+  await page.locator('.chg').getByRole('button',{name:'Send to the agent',exact:true}).click();
   await expect.poll(() => h.hook.calls.filter(c => c.path === '/v1/prompt').length).toBe(1);
   const body = h.hook.calls.find(c => c.path === '/v1/prompt')!.body as {text:string;deliveryId:string;target:{session:string}};
   expect(body.target.session).toBe('sess-fix-login');
@@ -70,16 +70,16 @@ test('commit and review drafts survive a reload only in their session and checko
   await commit.fill('Keep this commit');
   await commit.press('Escape');
   await page.locator('.chg-row', { hasText: 'a.ts' }).first().hover();
-  await page.getByTitle('Preview diff and add notes').first().click();
-  const editor = page.getByRole('dialog', { name: 'Note on diff line' });
-  await page.getByRole('button', { name: 'Add note on a.ts:1 (old side)' }).click();
+  await page.getByTitle('Preview diff and add comments').first().click();
+  const editor = page.getByRole('dialog', { name: 'Comment on diff line' });
+  await page.getByRole('button', { name: 'Add comment on a.ts:1 (old side)' }).click();
   await editor.getByRole('textbox').fill('First note');
-  await editor.getByRole('button', { name: 'Save note' }).click();
-  await page.getByRole('button', { name: 'Add note on a.ts:1 (new side)' }).click();
+  await editor.getByRole('button', { name: 'Save comment' }).click();
+  await page.getByRole('button', { name: 'Add comment on a.ts:1 (new side)' }).click();
   await editor.getByRole('textbox').fill('Still writing');
   await page.reload();
   await expect(editor.getByRole('textbox')).toHaveValue('Still writing');
-  await editor.getByRole('button', { name: 'Save note' }).click();
+  await editor.getByRole('button', { name: 'Save comment' }).click();
   await openCommit();
   await expect(commit).toHaveValue('Keep this commit');
   await commit.press('Escape');
@@ -113,7 +113,7 @@ test('commit and review drafts survive a reload only in their session and checko
   await expect(commit).toHaveValue('Keep this commit');
   await commit.press('Escape');
   await expect(tray).toContainText('First note');
-  await tray.getByRole('button', { name: '2 notes · Send to agent' }).click();
+  await tray.getByRole('button', { name: 'Send to the agent' }).click();
   await expect(tray).toBeEmpty();
   await openCommit();
   await page.getByRole('button', { name: 'Commit 1 file' }).click();
