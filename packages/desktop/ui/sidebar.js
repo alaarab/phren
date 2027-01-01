@@ -11,7 +11,7 @@ import { renderHandoffRow } from "./shell/handoff-view.js";
 import { backgroundLabel, stallLabel, stalledMinutes } from "./shell/stalls.js";
 import { openMoveSheet } from "./shell/move.js";
 import { openSwitchAccountSheet } from "./shell/switch-account.js";
-import { showSection } from "./shell/sections.js";
+import { sectionHandle, showSection } from "./shell/sections.js";
 import { prefetchTranscript, cancelPrefetch } from "./shell/transcript-prefetch.js";
 import { carriesFiles, createRowDrop, leftRow } from "./shell/row-drop.js";
 import { hookPost } from "./api.js";
@@ -415,8 +415,8 @@ function makeNode(sb, desc) {
     node.title = "Add computer";
     node.append(el("span", "sb-dot"), el("span", "sb-cname", "Add computer"));
     const open = () => {
-      showSection("settings");
-      document.querySelector('.settings-tab[data-page="computers"]')?.click();
+      showSection("computers");
+      sectionHandle("computers")?.open?.({ add: true });
     };
     node.addEventListener("click", open);
     node.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });

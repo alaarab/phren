@@ -1,6 +1,5 @@
-// Settings › Computers: each linked computer's health, resources, peers, activity and files, and linking.
+// What the Computers page shows of the chosen computer: health, resources, peers, activity and files, revoking it, and the form that links one.
 import { repositories } from "../../shell/resources.js";
-import { placeChildren } from "../../dom.js";
 import { store } from "../../shell/store.js";
 import { patchChildren, setText } from "../refresh.js";
 import { hookGet, hookPost } from "../../api.js";
@@ -8,15 +7,13 @@ import { hookDrift, updateCommand } from "../../shell/hook-drift.js";
 import { formatGitWrites } from "./git-writes.js";
 import { createHealthRead } from "./health-read.js";
 import { peerChips } from "./peer-chips.js";
-import { api, button, el, heading, input, noticeLine, post, showNotice } from "./ui.js";
+import { button, el, input, noticeLine, post, showNotice } from "./ui.js";
 
-// ------------------------------------------------------------ page: Computers
-export function buildComputers(page) {
-  const [head, count] = heading("Computers");
-  const intro = el("div", "settings-note", "Computers this desktop can reach. Expand one for its health, resources, peers, recent activity and files. Linking installs this desktop's key over your own ssh login.");
-  const list = el("div", "settings-list comp-cards");
+// ------------------------------------------------------------ link a computer
+/** The form that links a computer over the owner's own ssh login. */
+export function linkForm({ onLinked }) {
   const form = el("div", "settings-link");
-  form.append(el("div", "section-label", "Link a computer"));
+  form.append(el("div", "settings-note", "Linking installs this desktop's key over your own ssh login."));
   const hostInput = input("user@host or ssh host");
   const nameInput = input("Name (optional)", "settings-input-name");
   const linkBtn = button("Link a computer", "accent");
@@ -24,45 +21,6 @@ export function buildComputers(page) {
   field.append(hostInput, nameInput, linkBtn);
   const notice = noticeLine();
   form.append(field, notice);
-  page.append(head, intro, list, form);
-
-  const meta = new Map();
-  let closed = false;
-  api("/api/computers").then((computers) => {
-    for (const c of Array.isArray(computers) ? computers : []) meta.set(c.name, c);
-    render();
-  }).catch(() => { /* addresses are optional detail */ });
-
-  const cards = new Map();
-  function render() {
-    // Hidden, nothing is drawn; showing the page draws and reads again.
-    if (closed || page.closest("[hidden]")) return;
-    const computers = store.merged?.computers ?? [];
-    setText(count, computers.length ? String(computers.length) : "");
-    if (!computers.length) {
-      list.replaceChildren(el("div", "settings-empty", "No computers linked."));
-      for (const card of cards.values()) card.cancelHealth();
-      cards.clear();
-      return;
-    }
-    const seen = new Set();
-    const ordered = [];
-    for (const c of computers) {
-      seen.add(c.computer);
-      let card = cards.get(c.computer);
-      if (!card) {
-        card = computerCard(c, meta, render);
-        cards.set(c.computer, card);
-        card.loadHealth(false);
-      }
-      card.update(c);
-      ordered.push(card.el);
-    }
-    for (const [name, card] of cards) if (!seen.has(name)) { card.cancelHealth(); card.el.remove(); cards.delete(name); }
-    // Overview frames arrive on every agent change: a card that stays where it is keeps its focus and scroll.
-    placeChildren(list, ordered);
-  }
-
   linkBtn.addEventListener("click", async () => {
     const host = hostInput.value.trim();
     if (!host) {
@@ -71,13 +29,13 @@ export function buildComputers(page) {
     }
     linkBtn.disabled = true;
     const label = linkBtn.textContent;
-    linkBtn.textContent = "Linking…";
+    linkBtn.textContent = "Linking\u2026";
     try {
       const result = await post("/api/computers/link", { host, name: nameInput.value.trim() || undefined });
       showNotice(notice, `Linked ${result?.computer?.name ?? result?.name ?? host}.`, false);
       hostInput.value = "";
       nameInput.value = "";
-      render();
+      onLinked?.();
     } catch (err) {
       showNotice(notice, err.message, true);
     } finally {
@@ -85,21 +43,12 @@ export function buildComputers(page) {
       linkBtn.textContent = label;
     }
   });
-
-  const unsubscribe = store.subscribe(render);
-  const refresh = () => {
-    const known = [...cards.values()]; // a card drawn now starts its own read
-    render();
-    for (const card of known) card.loadHealth(true);
-  };
-  refresh.hide = () => { for (const card of cards.values()) card.cancelHealth(); };
-  refresh.close = () => { closed = true; refresh.hide(); unsubscribe(); };
-  return refresh;
+  return form;
 }
 
 // ------------------------------------------------------------ computer card
 const TOOL_LABELS = { hook: "Phren Hook", herdr: "Herdr", claude: "Claude Code", codex: "Codex", copilot: "Copilot", opencode: "OpenCode" };
-const WARNING_LINES = {
+export const WARNING_LINES = {
   "disk-low": "Under 10 GB free disk",
   "load-high": "Load above twice the cores",
   "memory-low": "Memory nearly exhausted",
@@ -237,7 +186,7 @@ function formatBytes(n) {
   return `${(value / 1048576).toFixed(1)} MB`;
 }
 
-function computerCard(initial, meta, rerender) {
+export function computerCard(initial, meta, rerender) {
   const card = el("div", "comp-card");
   const head = el("div", "comp-head");
   const toggle = el("button", "comp-toggle");
@@ -245,14 +194,14 @@ function computerCard(initial, meta, rerender) {
   toggle.setAttribute("aria-expanded", "false");
   const dot = el("span", `settings-dot state-${initial.state}`);
   const main = el("div", "settings-row-main");
-  const title = el("div", "settings-row-title", initial.computer);
+  const title = el("div", "settings-row-title", "Health, connections, activity and files");
   const metaLine = el("div", "settings-row-meta");
   const version = el("span", "settings-version", "");
   const stateText = el("span", "", "");
   const addrText = el("span", "", "");
   metaLine.append(stateText, version, addrText);
   const gitWrites = el("div", "settings-inline-note", "Git writes without a repository check: Loading…");
-  main.append(title, metaLine, gitWrites);
+  main.append(title, metaLine);
   const chevron = el("span", "comp-chevron", "\u203A");
   toggle.append(dot, main, chevron);
 
@@ -261,7 +210,11 @@ function computerCard(initial, meta, rerender) {
   const revoke = button("Revoke", "danger");
   // This computer talks to its Hook over the local socket and a WSL distribution
   // through wsl.exe: neither has a key to revoke.
-  if (initial.computer === "This computer" || meta.get(initial.computer)?.wsl) actions.append(refresh); else actions.append(refresh, revoke);
+  function syncActions() {
+    if (initial.computer === "This computer" || meta.get(initial.computer)?.wsl || meta.get(initial.computer)?.local) actions.replaceChildren(refresh);
+    else actions.replaceChildren(refresh, revoke);
+  }
+  syncActions();
   head.append(toggle, actions);
   // Whether this computer can dispatch and hand off to each linked computer; empty until its health has loaded.
   const peerRow = el("div", "comp-peer-row");
@@ -288,7 +241,7 @@ function computerCard(initial, meta, rerender) {
   const activity = el("div", "comp-section");
   const shared = el("div", "comp-section");
   const files = el("div", "comp-section");
-  body.append(checks, resources, peers, activity, shared, files);
+  body.append(gitWrites, checks, resources, peers, activity, shared, files);
   card.append(head, peerRow, body);
 
   const state = {
@@ -302,7 +255,7 @@ function computerCard(initial, meta, rerender) {
 
   function update(c) {
     const info = meta.get(c.computer) ?? {};
-    dot.className = `settings-dot state-${c.state}`;
+    if (dot.className !== `settings-dot state-${c.state}`) dot.className = `settings-dot state-${c.state}`;
     setText(stateText, c.error && c.state !== "online" ? `${c.state}: ${c.error}` : c.state);
     const v = store.version(c.computer);
     // Older than the newest Hook this desktop sees: say so, with the command in the tooltip.
@@ -310,7 +263,8 @@ function computerCard(initial, meta, rerender) {
     const behind = drift.behind.has(c.computer);
     setText(version, v ? `v${v}${behind ? ` · update to ${drift.newest}` : ""}` : "");
     version.classList.toggle("behind", behind);
-    version.title = behind ? updateCommand(drift.newest) : "";
+    const command = behind ? updateCommand(drift.newest) : "";
+    if (version.title !== command) version.title = command;
     version.hidden = !v;
     setText(addrText, info.wsl ? `wsl.exe -d ${info.wsl}` : info.address ? `${info.username ? info.username + "@" : ""}${info.address}${info.port && Number(info.port) !== 22 ? ":" + info.port : ""}` : (info.local ? "local socket" : ""));
     store.capabilities(c.computer).then((caps) => {
@@ -324,6 +278,7 @@ function computerCard(initial, meta, rerender) {
   const healthRead = createHealthRead(state.computer, (health, error) => {
     if (health) state.health = health;
     state.healthError = error?.message ?? null;
+    state.healthOld = error?.code === "route-not-found";
     gitWrites.textContent = state.healthError
       ? "Git writes without a repository check: Could not load"
       : formatGitWrites(state.health?.gitWrites);
@@ -336,9 +291,9 @@ function computerCard(initial, meta, rerender) {
     const chips = state.health ? peerChips(state.health, store.version(state.computer)) : [];
     peerRow.replaceChildren();
     if (state.healthError) {
-      peerRow.append(el("span", "comp-peer-error", `Peers: ${state.healthError}`));
+      peerRow.append(el("span", "comp-peer-error", state.healthOld ? "Which computers it reaches shows once Phren there is updated." : `Which computers it reaches could not be read: ${state.healthError}`));
     } else {
-      if (chips.length) peerRow.append(el("span", "comp-peer-label", "Peers"));
+      if (chips.length) peerRow.append(el("span", "comp-peer-label", "Connected to"));
       for (const chip of chips) {
         const node = el("span", `comp-chip comp-peer ${chip.level}`, chip.label);
         node.title = chip.title;
@@ -417,7 +372,7 @@ function computerCard(initial, meta, rerender) {
   }
 
   function renderPeers() {
-    peers.replaceChildren(el("div", "comp-section-label", "Peers"));
+    peers.replaceChildren(el("div", "comp-section-label", "Connections"));
     const health = state.health;
     if (!health) { peers.append(el("div", "settings-note", "Not loaded.")); return; }
     const info = health.peers ?? {};
@@ -472,7 +427,7 @@ function computerCard(initial, meta, rerender) {
     if (parts.length) patchChildren(live, parts.map((node, index) => ({ key: index, node })));
   }
 
-  return { el: card, loadHealth, cancelHealth: healthRead.cancel, update: (c) => { state.lastComputer = c; update(c); } };
+  return { el: card, syncActions, loadHealth, cancelHealth: healthRead.cancel, update: (c) => { state.lastComputer = c; update(c); } };
 }
 
 function meterColor(fill) { return fill >= 0.9 ? "stressed" : fill >= 0.6 ? "busy" : "ok"; }

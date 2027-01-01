@@ -745,7 +745,7 @@ export function mountAgents(root) {
   function requestCloseDoc(id, opts) { const handle = tabs.handle(id); if (handle?.tryClose) handle.tryClose(opts); else tabs.close(id); }
 
   function terminalDoc(computer, { server, folder }) {
-    const name = folder ? folder.split("/").filter(Boolean).pop() || folder : server;
+    const name = folder ? (/^\/(?:Users|home)\/[^/]+$|^\/root$/.test(folder) ? "~" : folder.split("/").filter(Boolean).pop() || folder) : server;
     const id = `terminal:${computer}/${folder ?? server}/${Date.now().toString(36)}`;
     return {
       id,
@@ -828,7 +828,8 @@ export function mountAgents(root) {
       id: doc.id,
       title: doc.title,
       computer: doc.computer ?? doc.subtitle,
-      project: doc.persist?.folder?.split("/").filter(Boolean).pop() ?? "",
+      // A shell of the computer itself belongs to no project.
+      project: doc.title === "Shell \u00b7 ~" ? "" : doc.persist?.folder?.split("/").filter(Boolean).pop() ?? "",
       open() { showSection("agents"); tabs.activate(doc.id); },
       close() { showSection("agents"); tabs.activate(doc.id); requestCloseDoc(doc.id); },
     })),

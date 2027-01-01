@@ -320,8 +320,10 @@ test("palette, settings and the three-segment tool panel", async ({ page }) => {
   await page.waitForTimeout(300);
   await page.screenshot({ path: test.info().outputPath("desktop-settings.png") });
   await page.locator(".settings-theme", { hasText: "Charcoal" }).click();
-  await page.locator(".settings-tab", { hasText: "Computers" }).click();
-  await expect(page.locator(".settings-page-computers")).toContainText("This computer");
+  // The computers' health, connections and files stand on the Computers page.
+  await expect(page.locator(".settings-tab", { hasText: "Computers" })).toHaveCount(0);
+  await page.locator('.section-pill[data-section="computers"]').click();
+  await expect(page.locator(".section-computers")).toContainText("This computer");
 });
 
 test("composer matches the phone's bar", async ({ page }) => {
@@ -532,6 +534,7 @@ test("the window opens on Home", async ({ page }) => {
 });
 
 test("Memory's Saved today lists today's findings and opens the selected finding", async ({ page }) => {
+  await page.route("**/v1/store/directory", route => route.fulfill({ json: { ok: true, version: 1, stores: [{ id: "personal", name: "Personal", role: "primary", primary: true, available: true, projects: ["phren", "website"] }] } }));
   await page.route("**/api/memory/*/projects", route => route.fulfill({ json: { projects: [{ name: "phren", findings: 2 }, { name: "website", findings: 2 }] } }));
   await page.route("**/api/memory/*/findings?*", route => route.fulfill({ json: { items: [
     { id: "fid:phren-today", text: "[pitfall] Sample finding saved today: the Hook caps findings at 500 per project.", date: "2026-01-01" },
@@ -913,14 +916,16 @@ test("Computers flags a computer whose Hook is older than the newest seen", asyn
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.locator('.section-pill[data-section="computers"]').click();
-  const computers = page.locator('[data-block="computers"]');
-  await expect(computers.locator(".home-computer", { hasText: "This computer" }).locator(".home-hook")).toHaveText("Hook 0.3.45");
-  const box = computers.locator(".home-computer", { hasText: "Build box" });
-  await expect(box.locator(".home-hook.behind")).toHaveText("Hook 0.3.44");
+  const computers = page.locator(".computers-page");
+  await expect(computers.locator(".cm-facts")).toContainText("Phren 0.3.45");
+  await expect(computers.locator(".cm-note.update")).toHaveCount(0);
+  await computers.getByRole("button", { name: "Update 1" }).click();
+  await expect(computers.locator(".cm-detail-name")).toHaveText("Build box");
+  await expect(computers.locator(".cm-facts")).toContainText("Phren 0.3.44");
   await page.waitForTimeout(300);
   await computers.screenshot({ path: test.info().outputPath("desktop-hook-drift.png") });
-  await box.locator(".home-hook-update").click();
-  await expect(box.locator(".home-hook-update")).toHaveText("command copied");
+  await computers.getByRole("button", { name: "Copy the update command" }).click();
+  await expect(computers.locator(".cm-note.update button")).toHaveText("Copied, run it there");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("npx --yes @phren/cli@0.3.45 bridge update");
 });
 
@@ -966,7 +971,7 @@ test("⌘K lists projects and opens one's page", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("phren");
   // The first open loads the Projects list, then the row fills in.
-  const row = page.locator(".palette-row", { hasText: "Project · This computer" });
+  const row = page.locator(".palette-row", { hasText: /phren.*Project$/ }); // a project is its store's, on no computer
   await expect(row).toContainText("phren");
   await page.waitForTimeout(200);
   await page.screenshot({ path: test.info().outputPath("desktop-palette-projects.png") });
