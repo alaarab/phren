@@ -6,6 +6,7 @@ import { renderMarkdown } from "../multi/markdown.js";
 import { buildIndex } from "@phren/cli/shared";
 import { searchKnowledgeRows, rankResults } from "@phren/cli/shared/retrieval";
 import { readFindings } from "@phren/cli/data/access";
+import { projectPlace } from "@phren/cli/store-routing";
 import { addFinding } from "@phren/cli/core/finding";
 
 const DIM = "\x1b[2m";
@@ -64,7 +65,7 @@ export function memCommand(parts: string[], ctx: CommandContext): boolean | Prom
   }
 
   if (sub === "findings") {
-    const project = parts[2] || pCtx.project;
+    const project = parts[2] ? projectPlace(pCtx.phrenPath, { requested: parts[2] }).project : pCtx.project;
     if (!project) {
       process.stderr.write(`${DIM}Usage: /mem findings <project>${RESET}\n`);
       return true;

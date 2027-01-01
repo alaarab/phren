@@ -5,7 +5,7 @@ import { findPhrenPath } from "@phren/cli/paths";
 import { resolveRuntimeProfile } from "@phren/cli/runtime-profile";
 import { buildIndex, detectProject } from "@phren/cli/shared";
 import { searchKnowledgeRows, rankResults, isInjectableDocType } from "@phren/cli/shared/retrieval";
-import { storeAwareProjectPath } from "@phren/cli/store-routing";
+import { projectPlace, storeAwareProjectPath } from "@phren/cli/store-routing";
 import { readFindings } from "@phren/cli/data/access";
 
 export interface PhrenContext {
@@ -25,7 +25,7 @@ export async function buildPhrenContext(projectOverride?: string): Promise<Phren
       profile = resolveRuntimeProfile(phrenPath) ?? "";
     } catch { /* no profile */ }
 
-    let project: string | null = projectOverride ?? null;
+    let project = projectOverride ? projectPlace(phrenPath, { requested: projectOverride }).project ?? null : null;
     if (!project) {
       try {
         // The CLI's own resolver: reads phren.project.yaml sourcePath entries,
