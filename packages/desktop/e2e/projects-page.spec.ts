@@ -89,7 +89,7 @@ test("one name in two stores is two rows with their stores, and a synced copy is
   await expect(page.locator(".pj-places")).toContainText("On no computer that is online.");
   expect(asked).toContain("bbbb2222");
   // Search lists each once too, and Memory names the store instead of a computer.
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("notes");
   await expect(page.locator(".palette-row", { hasText: "Project" })).toHaveCount(1);
   await page.keyboard.press("Escape");
@@ -114,4 +114,54 @@ test("a project opened from one computer's list starts its work there, and a fai
     return boxes.some((a, i) => a.right > innerWidth || boxes.slice(i + 1).some((b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1));
   });
   expect(over).toBe(false);
+});
+
+test("a project's page has its pull requests, checks and code, and keeps the tab on another computer", async ({ page }) => {
+  const git = { host: { kind: "github", name: "GitHub", webUrl: "https://github.com/you/shop", terms: { ref: "#" } }, directory: "/Users/you/shop", branch: "pay", available: true,
+    current: { number: 3, title: "New payment page", state: "OPEN", checks: "failing", checkRuns: [{ name: "checkout tests", state: "failing" }, { name: "types", state: "passing" }] },
+    pulls: [{ number: 3, title: "New payment page", head: "pay", checks: "failing", updated: at, url: "https://github.com/you/shop/pull/3" },
+      { number: 2, title: "Smaller pictures", head: "small", checks: "passing", updated: at, url: "https://github.com/you/shop/pull/2" },
+      { number: 1, title: "Gift cards", head: "gift", draft: true, checks: "passing", updated: at, url: "https://github.com/you/shop/pull/1" }] };
+  const overview = (rows: object[]) => { const frame = overviewFrame(rows); Object.assign(frame.phren.capabilities, { code: true }); return frame; };
+  const routes = {
+    "GET /v1/projects/repos": () => ({ json: { repos: [repo("shop")] } }), "GET /v1/projects/shop/git": () => ({ json: git }),
+    "GET /v1/authority": () => ({ json: { source: "file", projects: [{ project: "shop", go: ["merge"], ask: ["publish"] }] } }),
+    "GET /v1/code/status": () => ({ json: { available: true, files: 12, kinds: [], lastIndexedAt: at } }), "GET /v1/code/changed": () => ({ json: { symbols: [] } }) };
+  h = await startHarness("projects-tabs", { overviewFrames: [overview([agent("a", "Fix login", "shop", "working")])], routes,
+    peer: { name: "Devbox", options: { overviewFrames: [overview([])], routes } } });
+  await page.goto(`${h.url}#/projects`, { waitUntil: "domcontentloaded" });
+  await row(page, "shop").click();
+  const tab = (name: string) => page.locator(".pj-tabs").getByRole("tab", { name });
+  await expect(tab("Overview")).toHaveAttribute("aria-selected", "true");
+  await expect(tab("Pull requests")).toHaveText("Pull requests3");
+
+  // Each pull request once, those that can be merged first; the policy's buttons stay.
+  await tab("Pull requests").click();
+  const pulls = page.locator(".pj-pane.pulls");
+  await expect(pulls.locator(".ready .trains-pr-title")).toHaveText(["#2 Smaller pictures"]);
+  await expect(pulls.locator(".work .trains-pr-title")).toHaveText(["#3 New payment page", "#1 Gift cards"]);
+  await pulls.locator(".ready").getByRole("button", { name: "Publish" }).click();
+  await expect(pulls.locator(".trains-inline-text")).toContainText("Allow publish for shop #2 Smaller pictures?");
+  await expect(pulls.locator(".trains-repos")).toBeHidden();
+
+  await tab("Checks").click();
+  await expect(pulls).toBeHidden();
+  const checks = page.locator(".pj-pane.checks");
+  await expect(checks.locator(".pj-checks-group.failing")).toContainText("checkout tests");
+  await expect(checks.locator(".pj-checks-group.failing").getByRole("button", { name: "Fix it" })).toBeVisible();
+  await expect(checks.locator(".pj-checks-group.passing .pj-row-title")).toHaveText(["#2 Smaller pictures", "#1 Gift cards"]);
+  await expect(checks.getByRole("button", { name: "Open on GitHub" })).toBeVisible();
+  await expect(checks).not.toContainText("sample"); // nothing that is not this project's
+
+  await tab("Code").click();
+  await expect(page.locator(".pj-pane.code .cd-status")).toContainText("12 files");
+  await expect(page.locator(".pj-pane.code .cd-rail")).toBeHidden();
+  // The same project on another computer keeps the tab; another visit starts at the overview.
+  await page.locator(".pj-header").getByRole("button", { name: "Devbox" }).click();
+  await expect(tab("Code")).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => h!.peerHook!.calls.filter((call) => call.path.startsWith("/v1/code/status")).length).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "\u2039 Projects" }).click();
+  await expect(page.locator(".pj-tabs")).toBeHidden();
+  await row(page, "shop").click();
+  await expect(tab("Overview")).toHaveAttribute("aria-selected", "true");
 });

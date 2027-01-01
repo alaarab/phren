@@ -10,6 +10,7 @@ import { herdrRoot } from "./herdr.js";
 import { phrenStoreRoot } from "./transcripts.js";
 import { addProjectFromPath } from "../core/project.js";
 import { getProjectOwnershipDefault, readProjectConfig } from "../project-config.js";
+import { projectPlace } from "../store-routing.js";
 import { projectSlugFromPath } from "../phren-paths.js";
 import { getStoreProjectDirs, resolveAllStores } from "../store-registry.js";
 import { runBestEffortGit } from "../cli/session-git.js";
@@ -28,6 +29,7 @@ import { storeCommitMessage } from "../machine-identity.js";
  */
 export interface RepoCandidate { directory: string; name: string; source: "activity" | "herdr" | "search"; registered: boolean; lastSeen?: string;
   /** The project it belongs to, in any store of this computer. */ project?: string;
+  /** Exact session folders may belong to packages below the Git root. */ sessionProjects?: Record<string, string>;
   /** A worktree of a checkout, not the checkout itself. */ worktree?: true }
 
 const exec = promisify(execFile);
@@ -139,7 +141,19 @@ export async function candidateRepos(activity: Json[], env: NodeJS.ProcessEnv = 
     try { children = (await readdir(root, { withFileTypes: true })).filter(e => e.isDirectory() && !e.name.startsWith(".")).map(e => path.join(root, e.name)); } catch { continue; }
     for (const child of children.slice(0, 200)) await offer(child, "search");
   }
-  return found.slice(0, 64);
+  const repos = found.slice(0, 64);
+  const byRoot = new Map(repos.map(repo => [repo.directory, repo]));
+  const store = phrenStoreRoot(env);
+  for (const [cwd, pendingRoot] of roots) {
+    const root = await pendingRoot;
+    const repo = root && byRoot.get(root);
+    if (!repo) continue;
+    try {
+      const { project, ambiguity } = projectPlace(store, { cwd, pin: null });
+      if (project && !ambiguity) (repo.sessionProjects ??= {})[cwd] = path.basename(project);
+    } catch { /* Leave an uncertain session unmatched. */ }
+  }
+  return repos;
 }
 
 /** The folder new clones land in: `$PROJECTS_DIR`, else the first of the

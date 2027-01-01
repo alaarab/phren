@@ -8,7 +8,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../logger.js";
 import { isValidProjectName, errorMessage } from "../utils.js";
-import { storeAwareProjectPath } from "../store-routing.js";
+import { projectPlace, storeAwareProjectPath } from "../store-routing.js";
 import {
   removeFinding as removeFindingCore,
   removeFindings as removeFindingsCore,
@@ -182,8 +182,10 @@ export async function handleAddFinding(
   // Resolve store-qualified project names (e.g., "team/forge" → store path + "forge")
   let phrenPath: string;
   let project: string;
+  let storeRole: string;
   try {
     const resolved = resolveStoreForProject(ctx, params.project);
+    storeRole = resolved.storeRole;
     phrenPath = resolved.phrenPath;
     project = resolved.project;
   } catch (err: unknown) {
@@ -216,8 +218,7 @@ export async function handleAddFinding(
 
   // Team stores: use append-only journal (no FINDINGS.md mutation, no merge conflicts)
   {
-    const storeResolved = resolveStoreForProject(ctx, params.project);
-    if (storeResolved.storeRole === "team") {
+    if (storeRole === "team") {
       const { appendTeamJournal } = await import("../finding/journal.js");
       // The journal is pushed to a repo shared with colleagues, so it gets the
       // same secret scan the personal store applies.
@@ -328,6 +329,7 @@ export async function handleAddFinding(
       const semanticConflicts = await checkSemanticConflicts(phrenPath, project, taggedFinding);
       runCustomHooks(phrenPath, "pre-finding", { PHREN_PROJECT: project });
       const result = addFindingToFile(phrenPath, project, taggedFinding, citationForWrite, {
+        storeResolved: true,
         sessionId,
         scope: normalizedScope,
         extraAnnotations: semanticConflicts.checked ? semanticConflicts.annotations : undefined,
@@ -815,6 +817,8 @@ async function handlePushChanges(
 // ── Registration ─────────────────────────────────────────────────────────────
 
 export function register(server: McpServer, ctx: McpContext): void {
+  const place = projectPlace(ctx.phrenPath);
+  const pinned = place.ambiguity || place.pinned ? place.project : undefined;
   server.registerTool(
     "add_finding",
     {
@@ -826,7 +830,7 @@ export function register(server: McpServer, ctx: McpContext): void {
         " Pass a single string or an array of strings." +
         " Optionally classify with findingType: decision, pitfall, pattern, tradeoff, architecture, or bug.",
       inputSchema: z.object({
-        project: z.string().describe("Project name (must match a directory in your phren store)."),
+        project: (pinned ? z.string().default(pinned) : z.string()).describe("Project name (must match a directory in your phren store)."),
         finding: z.preprocess(
           (v) => (typeof v === "string" ? [v] : v),
           z.array(z.string()).min(1),

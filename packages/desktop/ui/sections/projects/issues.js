@@ -16,6 +16,7 @@ export function createIssues(ctx) {
 
   async function loadIssues({ force = false } = {}) {
     const detail = state.detail;
+    const at = ctx.shown.hold(); // the page may be opened again meanwhile: the same place is still shown
     const project = ctx.copyAt(detail);
     if (!project || project.shadowed || project.issues?.loading || (!force && project.issues?.at && Date.now() - project.issues.at < FRESH_MS)) return;
     const caps = await store.capabilities(detail.computer);
@@ -30,7 +31,7 @@ export function createIssues(ctx) {
       // What was read before stays; a first read that failed says why.
       project.issues = { rows: project.issues?.rows, error: error?.message ?? String(error), at: Date.now() };
     }
-    if (state.detail === detail) ctx.renderDetail();
+    if (at.here()) ctx.renderDetail();
   }
 
   function issuesBlock(project) {

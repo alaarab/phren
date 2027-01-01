@@ -1,4 +1,4 @@
-// Settings › Diagnostics.
+// Recording for a bug report, on the Computers page: the chosen computer, and others too when wanted.
 import { store } from "../../shell/store.js";
 import { api, button, el, heading, noticeLine, post, showNotice, toggleRow } from "./ui.js";
 
@@ -23,8 +23,8 @@ function formatWhen(iso) {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
 }
 
-export function buildDiagnostics(page) {
-  const [head, count] = heading("Diagnostics");
+export function buildDiagnostics(page, { computer } = {}) {
+  const [head, count] = heading("Recordings");
   const intro = el("div", "settings-note", "Records every Hook request and reply, with secrets removed, so a bug can be replayed as a test.");
   const toolbar = el("div", "settings-toolbar");
   const recordBtn = button("Start recording", "accent");
@@ -35,7 +35,8 @@ export function buildDiagnostics(page) {
   const list = el("div", "settings-list");
   page.append(head, intro, toolbar, computers, state, notice, list);
 
-  const deselected = new Set();
+  // Only the computer it was opened at, until others are switched on.
+  const deselected = new Set(computer ? (store.merged?.computers ?? []).map((c) => c.computer).filter((name) => name !== computer) : []);
   let recording = false;
   let ticker = null;
   let visible = true;

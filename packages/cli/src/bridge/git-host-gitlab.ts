@@ -96,6 +96,7 @@ function call<T = unknown>(ctx: Ctx, path: string, init: { method?: "GET" | "POS
 function listed(mr: Json): Json {
   const author = obj(mr.author);
   return { number: mr.iid, title: String(mr.title ?? ""), head: String(mr.source_branch ?? ""), base: String(mr.target_branch ?? ""),
+    ...(typeof mr.sha === "string" && mr.sha ? { headSha: mr.sha } : {}),
     author: String(author.username ?? author.name ?? ""), url: safeLink(mr.web_url) ?? "", draft: mr.draft === true || mr.work_in_progress === true,
     state: upper(mr.state), updated: String(mr.updated_at ?? "") };
 }

@@ -97,6 +97,7 @@ function pullUrl(ctx: Ctx, pull: Json): string {
 function listed(ctx: Ctx, pull: Json): Json {
   const number = typeof pull.index === "number" ? pull.index : pull.number;
   return { number, title: String(pull.title ?? ""), head: String(pull.head_branch ?? ""), base: String(pull.base_branch ?? ""),
+    ...(typeof pull.head_sha === "string" && pull.head_sha ? { headSha: pull.head_sha } : {}),
     author: String(pull.author_username ?? ""), url: pullUrl(ctx, pull), draft: pull.draft === true, state: stateOf(pull),
     updated: String(pull.updated_at ?? "") };
 }
@@ -200,8 +201,7 @@ async function currentRequest(ctx: Ctx, branch: string): Promise<Json | null> {
     ...(typeof pull.comment_count === "number" ? { comments: pull.comment_count } : Array.isArray(pull.comments) ? { comments: pull.comments.length } : {}),
     ...(typeof pull.commits_behind === "number" ? { behind: pull.commits_behind } : {}),
     ...(typeof pull.commits_ahead === "number" ? { ahead: pull.commits_ahead } : {}),
-    ...(conflicted ? { conflicts: true } : {}),
-    ...(typeof pull.head_sha === "string" ? { headSha: pull.head_sha } : {}) };
+    ...(conflicted ? { conflicts: true } : {}) };
 }
 
 function failed(error: unknown, domain: string): RequestList {

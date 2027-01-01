@@ -279,11 +279,11 @@ function validateAggregateQueueProfile(phrenPath: string, profile?: string): Phr
 }
 
 export function readFindings(phrenPath: string, project: string, opts: ReadFindingsOptions = {}): PhrenResult<FindingItem[]> {
-  const ensured = ensureProject(phrenPath, project);
+  const qualified = project.includes("/") && storeAwareProjectPath(phrenPath, project);
+  const ensured = qualified ? phrenOk(qualified) : ensureProject(phrenPath, project);
   if (!ensured.ok) return forwardErr(ensured);
 
-  const findingsPath = path.join(ensured.data, FINDINGS_FILENAME);
-  const file = findingsPath;
+  const file = path.join(ensured.data, FINDINGS_FILENAME);
   if (!fs.existsSync(file)) return phrenOk([]);
 
   return phrenOk(parseFindingsContent(fs.readFileSync(file, "utf8"), opts));

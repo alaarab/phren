@@ -198,6 +198,8 @@
 .chat-pop-count { color: var(--dim); }
 .chat-pop-clear { display: flex; align-items: center; text-transform: none; letter-spacing: normal; }
 .chat-pop-list { overflow-y: auto; }
+.chat-helpers { overflow-y: auto; }
+.chat-helpers .chat-pop-list { overflow: visible; }
 .chat-work-row {
   display: flex;
   flex-direction: column;

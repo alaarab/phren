@@ -47,7 +47,8 @@ function screenshotUrl(computer, udid) {
 
 const status = (computer) => store.merged?.computers?.find((c) => c.computer === computer)?.state ?? "offline";
 
-export function mountPreviews(root) {
+/** `scoped`: the pages and simulators of one computer, inside another page; `open({ computer })` says which. */
+export function mountPreviews(root, { scoped = false } = {}) {
   ensureCss();
   root.innerHTML = `
     <div class="pv">
@@ -75,6 +76,7 @@ export function mountPreviews(root) {
             <button class="pv-icon" data-pv-forward title="Forward" aria-label="Forward" disabled>›</button>
             <span class="pv-url" data-pv-url>No preview open</span>
             <span class="pv-spacer"></span>
+            <span class="pv-widths" role="group" aria-label="Width of the page" data-pv-widths></span>
             <button class="pv-btn small" data-pv-reload title="Reload" disabled>Reload</button>
             <button class="pv-btn small" data-pv-open title="Open in your browser" disabled>Open</button>
             <button class="pv-btn small" data-pv-close title="Close preview" disabled>Close</button>
@@ -101,6 +103,36 @@ export function mountPreviews(root) {
   const openBtn = root.querySelector("[data-pv-open]");
   const backBtn = root.querySelector("[data-pv-back]");
   const forwardBtn = root.querySelector("[data-pv-forward]");
+
+  root.querySelector(".pv").classList.toggle("scoped", scoped);
+  let only = null; // the one computer of a scoped view
+  const onlineNames = () => (store.merged?.computers ?? []).filter((c) => c.state === "online" && (!scoped || c.computer === only)).map((c) => c.computer);
+
+  // The page as a phone or tablet sees it. Wider than the stage it is drawn smaller, never cut.
+  const wrap = root.querySelector(".pv-frame-wrap");
+  const widthsEl = root.querySelector("[data-pv-widths]");
+  let pageWidth = 0; // 0: as wide as the stage
+  for (const width of [360, 390, 768, 0]) {
+    const button = el("button", "pv-width", width ? String(width) : "Full");
+    button.type = "button";
+    button.title = width ? `${width} pixels wide` : "As wide as the panel";
+    button.setAttribute("aria-pressed", String(width === pageWidth));
+    button.addEventListener("click", () => {
+      pageWidth = width;
+      for (const other of widthsEl.children) other.setAttribute("aria-pressed", String(other === button));
+      fitFrame();
+    });
+    widthsEl.append(button);
+  }
+  function fitFrame() {
+    const { clientWidth: w, clientHeight: h } = wrap;
+    const scale = pageWidth && w ? Math.min(1, w / pageWidth) : 1;
+    Object.assign(frame.style, pageWidth
+      ? { width: `${pageWidth}px`, height: `${h / scale}px`, left: `${Math.max(0, (w - pageWidth * scale) / 2)}px`, transform: `scale(${scale})` }
+      : { width: "", height: "", left: "", transform: "" });
+  }
+  const sized = new ResizeObserver(() => { if (pageWidth) fitFrame(); });
+  sized.observe(wrap);
 
   const state = {
     visible: false,
@@ -139,7 +171,7 @@ export function mountPreviews(root) {
   });
 
   async function refreshLists() {
-    const online = (store.merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer);
+    const online = onlineNames();
     state.computers = online;
     setText(statusEl, online.length ? `${countOf(online.length, "computer")} online` : "No computers online");
     for (const computer of [...state.servers.keys()]) if (!online.includes(computer)) state.servers.delete(computer);
@@ -150,19 +182,29 @@ export function mountPreviews(root) {
 
   // ---- preview ---------------------------------------------------------
 
+  let opening = 0; // counts presses: a preview that comes back after another press, a close or the page's end is not wanted
+  const drop = (preview) => daemon("DELETE", `/api/previews/${encodeURIComponent(preview.id)}`).catch(() => undefined);
+
   async function openPreview(computer, port) {
+    const mine = ++opening;
     setError("");
     try {
       const preview = await daemon("POST", "/api/previews", { computer, port });
+      if (mine !== opening) { void drop(preview); return; }
+      if (state.preview) void drop(state.preview);
       state.preview = preview;
       showPreview(preview.url);
       render();
     } catch (err) {
-      setError(err?.message ?? String(err));
+      if (mine === opening) setError(err?.message ?? String(err));
     }
   }
 
+  // Nothing open: nothing to go back in, reload or close.
+  const stageBar = root.querySelector(".pv-bar");
+  stageBar.hidden = scoped;
   function showPreview(url) {
+    stageBar.hidden = false;
     frame.hidden = false;
     emptyEl.hidden = true;
     frame.src = url;
@@ -175,19 +217,21 @@ export function mountPreviews(root) {
   }
 
   async function closePreview() {
+    opening++;
     const preview = state.preview;
     state.preview = null;
     frame.src = "about:blank";
     frame.hidden = true;
     emptyEl.hidden = false;
     urlEl.textContent = "No preview open";
+    stageBar.hidden = scoped;
     closeBtn.disabled = true;
     openBtn.disabled = true;
     reloadBtn.disabled = true;
     backBtn.disabled = true;
     forwardBtn.disabled = true;
     render();
-    if (preview) await daemon("DELETE", `/api/previews/${encodeURIComponent(preview.id)}`).catch(() => undefined);
+    if (preview) await drop(preview);
   }
 
   // ---- mount lifecycle -------------------------------------------------
@@ -212,8 +256,8 @@ export function mountPreviews(root) {
   // Overview frames arrive on every agent change; only a computer coming or going
   // needs the lists again (the 15 s poll covers servers and simulators changing).
   let onlineKey = "";
-  const unsubscribe = store.subscribe((merged) => {
-    const key = (merged?.computers ?? []).filter((c) => c.state === "online").map((c) => c.computer).sort().join("\n");
+  const unsubscribe = store.subscribe(() => {
+    const key = onlineNames().sort().join("\n");
     if (key === onlineKey) return;
     onlineKey = key;
     if (state.visible) void refreshLists();
@@ -347,9 +391,13 @@ export function mountPreviews(root) {
     }
   }
 
-  void backBtn; void forwardBtn;
-
   return {
+    open({ computer }) {
+      if (only === computer) return;
+      only = computer;
+      void closePreview(); // also one still opening
+      if (state.visible) void refreshLists();
+    },
     show() {
       state.visible = true;
       void refreshLists();
@@ -362,6 +410,6 @@ export function mountPreviews(root) {
       listTimer.stop();
       screenTimer.stop();
     },
-    destroy() { listTimer.stop(); screenTimer.stop(); unsubscribe(); },
+    destroy() { listTimer.stop(); screenTimer.stop(); unsubscribe(); sized.disconnect(); void closePreview(); },
   };
 }

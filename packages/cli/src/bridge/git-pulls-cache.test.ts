@@ -76,11 +76,11 @@ describe("Hook pull lookup cache", () => {
   it.skipIf(process.platform === "win32")("reads the repository from gh's own pull request URLs and merges there with --repo", async () => {
     const bin = path.join(root, "bin"), log = path.join(root, "gh.log");
     await mkdir(bin);
-    const pull = { number: 42, title: "Fix", headRefName: "topic", baseRefName: "main", author: { login: "sam" }, url: "https://github.com/org/app/pull/42", isDraft: false, state: "OPEN", updatedAt: "2026-10-27T00:00:00Z" };
+    const pull = { number: 42, title: "Fix", headRefOid: "a".repeat(40), headRefName: "topic", baseRefName: "main", author: { login: "sam" }, url: "https://github.com/org/app/pull/42", isDraft: false, state: "OPEN", updatedAt: "2026-10-27T00:00:00Z" };
     await writeFile(path.join(bin, "gh"), [
       "#!/bin/sh", `echo "$*" >> '${log}'`,
       'case "$1 $2" in',
-      `  "pr list") echo '${JSON.stringify([pull])}' ;;`,
+      `  "pr list") node -e 'const pull = ${JSON.stringify(pull)}; console.log(JSON.stringify([pull], process.argv[1].split(",")))' "$4" ;;`,
       '  "repo view") echo "https://github.com/org/app" ;;',
       '  "pr merge") exit 0 ;;',
       "  *) echo null ;;",
@@ -88,9 +88,9 @@ describe("Hook pull lookup cache", () => {
     ].join("\n"), { mode: 0o755 });
     vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
     vi.stubEnv("GH_CONFIG_DIR", path.join(root, "gh"));
-    expect(await gitPulls(root)).toMatchObject({ available: true, pulls: [{ number: 42 }], remote: "github.com/org/app" });
-    expect(await gitMergeRequest(root, { number: 42, method: "squash", expectedRemote: "github.com/org/app" })).toMatchObject({ ok: true, number: 42 });
-    expect((await readFile(log, "utf8")).split("\n")).toContain("pr merge 42 --squash --repo github.com/org/app");
+    expect(await gitPulls(root)).toMatchObject({ available: true, pulls: [{ number: 42, headSha: pull.headRefOid }], remote: "github.com/org/app" });
+    expect(await gitMergeRequest(root, { number: 42, method: "squash", expectedHeadSha: pull.headRefOid, expectedRemote: "github.com/org/app" })).toMatchObject({ ok: true, number: 42 });
+    expect((await readFile(log, "utf8")).split("\n")).toContain(`pr merge 42 --squash --match-head-commit ${pull.headRefOid} --repo github.com/org/app`);
   });
 
   it("shares cold reads, serves within TTL, and returns stale during one refresh with its own Git deadline", async () => {

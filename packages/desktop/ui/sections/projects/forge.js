@@ -5,6 +5,7 @@ import { hookGet } from "../../api.js";
 import { hostMark } from "../../changes.js";
 import { capitalize, checksWord, fixItPrompt, hostTerms, tokenPage } from "../../git-review.js";
 import { openLaunchSheet } from "../../shell/launch.js";
+import { belongsTo, releaseSource } from "../../shell/repository.js";
 import { store } from "../../shell/store.js";
 import { freshProjectGit, rememberProjectGit } from "../../shell/project-pulls.js";
 import { age } from "./data.js";
@@ -30,6 +31,29 @@ export function pullRow(pull, terms) {
   return row;
 }
 
+/** "Fix it" on the checkout's own pull request: a new agent on its branch with the failing checks. */
+function fixFor(source, { host, branch, current: pull, pulls }) {
+  if (!branch || pull?.number == null || !belongsTo(source, pull)) return null;
+  const listed = pulls?.find((row) => row.number === pull.number);
+  if (listed && !belongsTo(source, listed)) return null;
+  const { ref } = hostTerms(host);
+  const failing = (pull.checkRuns || []).filter((run) => run.state === "failing");
+  return Object.freeze({
+    source, title: `Fix ${ref}${pull.number}`, headSha: pull.headSha ?? listed?.headSha,
+    prompt: fixItPrompt({ ref, number: pull.number, title: pull.title, head: branch, url: pull.url || listed?.url,
+      failing: failing.length ? failing : [{ name: "checks", url: pull.pipeline?.url }] }),
+  });
+}
+
+export function fixButton(shown, { source, title, prompt }) {
+  const fix = el("button", "pj-btn pj-fixit", "Fix it");
+  fix.title = "Start a new agent on this branch with the failing checks";
+  fix.addEventListener("click", shown.action(() => {
+    if (fix.isConnected) openLaunchSheet({ project: source.project, computer: source.computer, store: source.store, title, label: title, prompt });
+  }));
+  return fix;
+}
+
 export function checksPill(checks) {
   if (!["passing", "failing", "pending"].includes(checks)) return "";
   return el("span", `pj-checks ${checks}`, checksWord(checks));
@@ -43,6 +67,7 @@ export function createForge(ctx) {
    *  checkout on that computer. A Hook without the route hides the block. */
   async function loadForge({ force = false } = {}) {
     const detail = state.detail;
+    const at = ctx.shown.hold(); // the page may be opened again meanwhile: the same place is still shown
     const project = ctx.copyAt(detail);
     if (!project || project.forge?.loading) return;
     // The Hook takes a name for the first store that has it: this one has no checkout of its own there.
@@ -58,14 +83,15 @@ export function createForge(ctx) {
         store.capabilities(detail.computer),
       ]);
       if (!shared) rememberProjectGit(detail.computer, project.name, data);
-      project.forge = { data, projectHostToken: capabilities.projectHostToken === true };
+      const source = releaseSource(at, data);
+      project.forge = { data, source, fix: source && fixFor(source, data), projectHostToken: capabilities.projectHostToken === true };
     } catch (err) {
       const code = err?.body?.code;
       if (code === "no-checkout") project.forge = { missing: true };
       else if (err?.status === 404) project.forge = { hidden: true };
       else project.forge = { error: err?.message ?? String(err) };
     }
-    if (state.detail === detail) renderDetail();
+    if (at.here()) renderDetail();
   }
 
 
@@ -99,17 +125,7 @@ export function createForge(ctx) {
     const branch = el("div", "pj-forge-branch");
     branch.append(el("span", "pj-chip pj-mono", res.branch || "detached"));
     if (res.current) branch.append(el("span", "pj-row-sub", `${terms.ref}${res.current.number} ${res.current.state === "OPEN" || !res.current.state ? "open" : String(res.current.state).toLowerCase()}`), checksPill(res.current.checks));
-    const failing = (res.current?.checkRuns || []).filter((run) => run.state === "failing");
-    if (res.current?.checks === "failing" && res.branch) {
-      const fix = el("button", "pj-btn pj-fixit", "Fix it");
-      fix.title = "Start a new agent on this branch with the failing checks";
-      const pull = res.current;
-      fix.addEventListener("click", () => openLaunchSheet({
-        project: project.name, computer: state.detail.computer, title: `Fix ${terms.ref}${pull.number}`, label: `Fix ${terms.ref}${pull.number}`,
-        prompt: fixItPrompt({ ref: terms.ref, number: pull.number, title: pull.title, head: res.branch, url: pull.url, failing: failing.length ? failing : [{ name: "checks", url: pull.pipeline?.url }] }),
-      }));
-      branch.append(el("span", "pj-spacer"), fix);
-    }
+    if (res.current?.checks === "failing" && forge.fix) branch.append(el("span", "pj-spacer"), fixButton(ctx.shown, forge.fix));
     list.append(branch);
     if (res.available === false) {
       if (res.reason === "auth" && forge.projectHostToken && res.directory && tokenPage(host)) {

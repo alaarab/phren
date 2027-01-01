@@ -224,13 +224,14 @@ const github: GitHostProvider = {
     };
     try {
       const [{ stdout }, mine] = await Promise.all([
-        run(["pr", "list", "--json", "number,title,headRefName,baseRefName,author,url,isDraft,state,updatedAt", "--limit", "50"]),
+        run(["pr", "list", "--json", "number,title,headRefName,headRefOid,baseRefName,author,url,isDraft,state,updatedAt", "--limit", "50"]),
         current(),
       ]);
       const parsed = JSON.parse(stdout || "[]");
       const pulls = (Array.isArray(parsed) ? parsed : []).map((pull: Json) => {
         const author = pull.author && typeof pull.author === "object" ? pull.author as Json : {};
         return { number: pull.number, title: pull.title, head: pull.headRefName, base: pull.baseRefName,
+          ...(typeof pull.headRefOid === "string" && pull.headRefOid ? { headSha: pull.headRefOid } : {}),
           author: String(author.login ?? author.name ?? ""), url: pull.url, draft: pull.isDraft === true, state: pull.state, updated: pull.updatedAt };
       });
       // gh picked the repository itself; its pull request URLs name it, without asking gh again.

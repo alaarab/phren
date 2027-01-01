@@ -50,6 +50,27 @@
 .pv-url { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-family: var(--mono); font-size: 12px; }
 .pv-frame-wrap { position: relative; flex: 1; min-height: 0; background: var(--sunken); }
 .pv-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: #fff; }
+.pv-bar[hidden] { display: none; }
+.pv-frame { transform-origin: 0 0; }
+.pv-widths { display: flex; gap: 2px; }
+.pv-width { height: 26px; padding: 0 7px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: 12px var(--mono); cursor: pointer; }
+.pv-width:hover { color: var(--text); }
+.pv-width[aria-pressed="true"] { background: var(--raised); color: var(--text); }
+
+/* Inside another page (an agent's Preview, a computer): that page names it, and a narrow one stacks. */
+.pv.scoped { container-type: inline-size; }
+.pv.scoped .pv-head, .pv.scoped .pv-computer { display: none; }
+.pv.scoped .pv-body { grid-template-columns: 280px minmax(0, 1fr); }
+/* Nothing open: the list has the whole width. */
+.pv.scoped:has(.pv-bar[hidden]) .pv-stage { display: none; }
+.pv.scoped:has(.pv-bar[hidden]) .pv-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.pv.scoped:has(.pv-bar[hidden]) .pv-rail { max-height: none; border: 0; }
+@container (max-width: 760px) {
+  .pv.scoped .pv-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .pv.scoped .pv-rail { max-height: 260px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .pv.scoped .pv-bar { flex-wrap: wrap; }
+  .pv.scoped .pv-url { flex-basis: 40%; }
+}
 .pv-empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 13px; }
 
 /* Buttons */

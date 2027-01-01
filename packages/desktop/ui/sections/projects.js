@@ -1,5 +1,4 @@
 import { repositories } from "../shell/resources.js";
-import { openForge } from "./forge.js";
 import { el } from "../dom.js";
 // Projects: every project of every store once (shell/store-projects.js). Each row
 // opens a page with the project's memory (summary, open work, live
@@ -11,7 +10,9 @@ import { openLaunchSheet } from "../shell/launch.js";
 import { sessions as allSessions, projectOf, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { storeBlobText, storeTree } from "../store-cache.js";
-import { joinStores, projectCopies, projectKeyOf, storeDirectories } from "../shell/store-projects.js";
+import { shownPlace } from "../shell/place.js";
+import { markPanel, markTab, tabKeys, tabsId } from "../shell/tablist.js";
+import { joinStores, placeOfCopy, projectCopies, projectKeyOf, storeDirectories } from "../shell/store-projects.js";
 import { countActiveFindings, firstLine, mainCopy, mergeProjects, parseKnows, projectFiles } from "./projects/data.js";
 import { createSheets } from "./projects/sheets.js";
 import { createDialogs } from "./projects/dialogs.js";
@@ -20,11 +21,15 @@ import { createToday } from "./projects/today.js";
 import { createDetail } from "./projects/detail.js";
 import { computerMarks, createGrid } from "./projects/grid.js";
 import { createIssues } from "./projects/issues.js";
+import { mountChecks } from "./projects/checks.js";
+import { mountCode } from "./code.js";
+import { mountTrains } from "./trains.js";
 import { hostColor } from "../shell/host-color.js";
 import { insideCheckout } from "../shell/project-today.js";
 import { createPaint, patchChildren } from "./refresh.js";
 
 const STYLE_ID = "projects-styles";
+const TABS = [["overview", "Overview"], ["pulls", "Pull requests"], ["checks", "Checks"], ["code", "Code"]];
 
 function installStyles() {
   if (document.getElementById(STYLE_ID)) return;
@@ -45,6 +50,7 @@ export function mountProjects(root) {
     query: "",
     computer: "all",
     view: "grid",
+    tab: "overview", // of the open project's page
     detail: null, // { computer, ref, name }: one computer's copy of a project
     stores: 0, // how many stores the computers online have
     data: new Map(), // computer -> { projects: Map (ref -> copy), tree, at }
@@ -55,8 +61,23 @@ export function mountProjects(root) {
 
   const shell = el("div", "pj");
   const header = el("div", "pj-header");
+  const tabBar = el("div", "bench-bar pj-tabs");
+  const tabRow = el("div", "segments");
+  const ids = tabsId();
+  tabKeys(tabRow);
+  tabBar.append(tabRow);
   const body = el("div", "pj-body");
-  shell.append(header, body);
+  // Overview is `body`; each other tab has a panel immediately, with contents mounted on first use.
+  markPanel(body, { ids, id: "overview" });
+  const panes = new Map(); // tab -> { el, handle, on }
+  shell.append(header, tabBar, body);
+  for (const [id] of TABS.slice(1)) {
+    const panel = el("div", `pj-pane ${id}`);
+    markPanel(panel, { ids, id });
+    panel.hidden = true;
+    shell.append(panel);
+    panes.set(id, { el: panel, handle: null, on: false });
+  }
   root.replaceChildren(shell);
 
   function openInAgents(computer, child) {
@@ -160,7 +181,7 @@ export function mountProjects(root) {
       }
       state.data.set(computer, { projects, tree, at: Date.now() });
       // A project opened before its computer was read: its page reads now.
-      if (state.view === "detail" && (!copyAt(state.detail) || (state.detail.computer === computer && !previous))) openPage({ computer: state.detail.computer, name: state.detail.name });
+      if (state.view === "detail" && (!copyAt(state.detail) || (state.detail.computer === computer && !previous))) openPage({ computer: state.detail.computer, name: state.detail.name, tab: state.tab });
       paint.schedule();
       await Promise.all([...projects.values()].map((project) => hydrate(computer, project)));
     } catch (err) {
@@ -182,12 +203,76 @@ export function mountProjects(root) {
   function render() {
     if (!state.visible) return;
     renderHeader();
-    if (state.view === "detail" && state.detail) renderDetail();
-    else renderGrid();
+    renderTabs();
+    if (state.view !== "detail" || !state.detail) renderGrid();
+    else if (shownTab() === "overview") renderDetail();
+    else renderPane();
+  }
+
+  /** The tab whose page is on screen. Until the project is known that is the overview, which says so: never another project's. */
+  const shownTab = () => (state.view === "detail" && copyAt(state.detail) ? state.tab : "overview");
+  /** A tab's page reads only while it is on screen. */
+  function setOn(pane, on) {
+    if (pane.on === on) return;
+    pane.on = on;
+    if (on) pane.handle.show(); else pane.handle.hide();
+  }
+
+  function renderTabs() {
+    const open = state.view === "detail" && Boolean(state.detail);
+    if (tabBar.hidden === open) tabBar.hidden = !open;
+    const page = shownTab();
+    if (body.hidden !== (page !== "overview")) body.hidden = page !== "overview";
+    for (const [id, pane] of panes) {
+      if (id === page) continue; // renderPane shows it, once it knows which project it is about
+      if (!pane.el.hidden) pane.el.hidden = true;
+      setOn(pane, false);
+    }
+    if (!open) return;
+
+    const pulls = copyAt(state.detail)?.forge?.data?.pulls?.length;
+    patchChildren(tabRow, TABS.map(([id, label]) => {
+      const button = el("button", `segment${id === page ? " selected" : ""}`, label);
+      button.type = "button";
+      button.dataset.tab = id;
+      markTab(button, { ids, id, on: id === page });
+      if (id === "pulls" && pulls) button.append(el("span", "pj-count", String(pulls)));
+      button.addEventListener("click", () => openTab(id));
+      return { key: id, node: button };
+    }));
+  }
+
+  function openTab(id) {
+    state.tab = id;
+    panes.get(id)?.handle?.home?.();
+    render();
+    tabRow.querySelector(`[data-tab="${id}"]`)?.focus();
+  }
+
+  /** The open tab other than Overview, told which project and computer it is about. */
+  function renderPane() {
+    const pane = panes.get(state.tab);
+    if (!pane.handle) {
+      const node = pane.el;
+      pane.handle = state.tab === "code" ? mountCode(node, { scoped: true }) : state.tab === "pulls" ? mountTrains(node, { scoped: true }) : mountChecks(node, ctx);
+    }
+    const project = copyAt(state.detail);
+    // It is told its project before it is shown: showing it starts its reads.
+    if (state.tab === "checks") pane.handle.render(project);
+    else {
+      const copies = copiesOf(state.detail);
+      const rows = (sessionsByKey().get(project.key) ?? []).map((row) => {
+        const copy = copies.find((one) => one.computer === row.computer);
+        return copy ? { ...row, place: placeOfCopy(copy) } : row;
+      });
+      pane.handle.open({ ...placeOfCopy(project), forge: project.forge, rows });
+    }
+    if (pane.el.hidden) pane.el.hidden = false;
+    setOn(pane, true);
   }
 
   // The header keeps its nodes while what they show is the same: a read finishing must not take the filter being typed.
-  const drawHeader = (nodes) => patchChildren(header, nodes.map((node, index) => ({ key: `${state.view}:${index}`, node })));
+  const drawHeader = (nodes) => patchChildren(header, nodes.map((node, index) => ({ key: `${state.view}:${index}`, node, data: shown.hold().key })));
 
   function renderHeader() {
     if (state.view === "detail" && state.detail) {
@@ -213,7 +298,7 @@ export function mountProjects(root) {
       }
       const spacer = el("span", "pj-spacer");
       const launch = el("button", "pj-btn accent", "New agent");
-      launch.addEventListener("click", () => openLaunchSheet({ project: state.detail.name, computer: state.detail.computer, title: `New agent in ${state.detail.name}` }));
+      launch.addEventListener("click", shown.action(at => openLaunchSheet({ ...at, title: `New agent in ${at.project}` })));
       const line = el("span", "pj-line", copies.find((copy) => copy.summaryLine)?.summaryLine ?? "");
       const start = [back, title, ...(storeName ? [storeName] : []), line, spacer, ...(host.childElementCount ? [host] : [])];
       const folder = here?.directory;
@@ -225,14 +310,9 @@ export function mountProjects(root) {
       knobsBtn.addEventListener("click", () => openKnobs(state.detail));
       // Ask phren about this project from its memory, without tools.
       const chat = el("button", "pj-btn", "Quick chat");
-      chat.addEventListener("click", () => openLaunchSheet({ chat: true, project: state.detail.name, computer: state.detail.computer, title: `Quick chat about ${state.detail.name}` }));
-      const ci = el("button", "pj-btn", "Checks");
-      ci.addEventListener("click", () => {
-        const detail = state.detail;
-        const data = copyAt(detail)?.forge?.data;
-        openForge({ computer: detail.computer, project: detail.name, host: data?.host, webUrl: data?.host?.webUrl });
-      });
-      drawHeader([...start, ci, knobsBtn, shellBtn, chat, launch]);
+      chat.addEventListener("click", shown.action(at => openLaunchSheet({ ...at, chat: true, title: `Quick chat about ${at.project}` })));
+      // Knobs are a file of the main store: under another store's project they would be its namesake's.
+      drawHeader([...start, ...(here && !here.main ? [] : [knobsBtn]), shellBtn, chat, launch]);
       return;
     }
     const title = el("h1", "pj-title", "Projects");
@@ -271,6 +351,11 @@ export function mountProjects(root) {
 
   // Each feature is a factory over this context; every one adds what the next needs.
   const copyAt = (detail) => detail && state.data.get(detail.computer)?.projects.get(detail.ref);
+  /** The copy the page shows, for its actions, rows and answers. */
+  const shown = shownPlace(() => {
+    const copy = copyAt(state.detail);
+    return copy ? placeOfCopy(copy) : { computer: state.detail?.computer, project: state.detail?.ref };
+  });
   /** Every computer's copy of the project `detail` shows. */
   function copiesOf(detail) {
     const copies = allCopies();
@@ -282,15 +367,19 @@ export function mountProjects(root) {
    * One project's page: by its `key` from the list, else by the name an agent's folder or a pull request
    * gives. With a computer it opens there when it is checked out there, else where it is worked on.
    */
-  function openPage({ computer, name, key, ref }) {
+  function openPage({ computer, name, key, ref, tab }) {
     const copies = allCopies();
     const wanted = key ?? (ref && copies.find((copy) => copy.computer === computer && copy.ref === ref)?.key) ?? projectKeyOf(copies, computer, { project: name, inside: insideCheckout });
     const project = projectList().find((one) => one.key === wanted);
     const asked = project?.copies.find((copy) => copy.computer === computer);
     const copy = asked && (ref || asked.directory) ? asked : project ? mainCopy(project) : null;
+    // Another computer's copy of the same project keeps the tab; another project starts at its overview.
+    const same = state.view === "detail" && wanted && copyAt(state.detail)?.key === wanted;
+    state.tab = tab ?? (same ? state.tab : "overview");
     state.view = "detail";
     state.detail = copy ? { computer: copy.computer, ref: copy.ref, name: copy.name } : { computer, ref: name, name };
     state.todayOpen.clear();
+    state.issuesOpen = false;
     ctx.loadDetailFiles();
     ctx.loadForge();
     void ctx.loadToday();
@@ -298,14 +387,15 @@ export function mountProjects(root) {
     render();
   }
 
-  const ctx = { state, body, copyAt, copiesOf, projectList, sessionsByKey, computerMarks, open: openPage, onlineComputers, openInAgents, loadComputer, render, renderDetail: () => ctx.detail.renderDetail() };
+  const ctx = { state, body, shown, copyAt, copiesOf, projectList, sessionsByKey, computerMarks, open: openPage, onlineComputers, openInAgents, loadComputer, render, renderDetail: render };
   ctx.sheets = createSheets();
   Object.assign(ctx, createDialogs(ctx));
   Object.assign(ctx, createForge(ctx), createToday(ctx), createIssues(ctx));
   ctx.detail = createDetail(ctx);
-  Object.assign(ctx, ctx.detail);
+  Object.assign(ctx, ctx.detail, { renderDetail: render });
   const { renderGrid } = createGrid(ctx);
-  const { renderDetail, loadToday, loadIssues, scheduleMidnight, stopMidnight } = ctx;
+  const { renderDetail } = ctx.detail;
+  const { loadToday, loadIssues, scheduleMidnight, stopMidnight } = ctx;
   const { openKnobs, openAddProject } = ctx;
   const { closeSheet } = ctx.sheets;
 
@@ -327,7 +417,7 @@ export function mountProjects(root) {
       if (state.view === "detail" && state.detail) { void loadToday(); void loadIssues(); } // cache-respecting: a read only when stale or failed
       scheduleMidnight();
     },
-    hide() { state.visible = false; stopMidnight(); },
+    hide() { state.visible = false; stopMidnight(); for (const pane of panes.values()) setOn(pane, false); },
     /** Every project loaded so far, each once (⌘K lists them), with the computer whose copy of its store answers for it. */
     projects() {
       return projectList().map((p) => {
@@ -341,6 +431,14 @@ export function mountProjects(root) {
     },
     /** Open one project's page. */
     open: openPage,
-    destroy() { paint.cancel(); unsubscribe(); closeSheet(); },
+    /** A pull request's or branch's runs on its project's Checks tab; false when no store has the project. */
+    openChecks(scope) {
+      if (!projectKeyOf(allCopies(), scope.computer, { project: scope.project, inside: insideCheckout })) return false;
+      showSection("projects");
+      openPage({ computer: scope.computer, name: scope.project, tab: "checks" });
+      panes.get("checks")?.handle?.openRuns(scope);
+      return true;
+    },
+    destroy() { for (const pane of panes.values()) pane.handle?.destroy?.(); paint.cancel(); unsubscribe(); closeSheet(); },
   };
 }
