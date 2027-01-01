@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.20] - 2027-01-01
+
 ### Fixed
 
 - **Hook:** Ask glab only about hosts it is signed in to.

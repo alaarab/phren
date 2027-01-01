@@ -993,6 +993,7 @@ host from the remote's URL; name a self-hosted one with
 `git config remote.origin.phrenHost gitlab|gitboy|github`.
 
 - **GitHub** uses the GitHub CLI's sign-in: `gh auth login` on the computer.
+  For a GitHub Enterprise server, sign in with `gh auth login --hostname <server>`. An Enterprise key in the Hook's environment needs `GH_HOST` with that server's name beside it.
 - **GitLab** uses `GITLAB_TOKEN`, glab's sign-in, or a token you connect.
 - **gitboy** uses a personal access token with `read:user`, `read:repo` and `write:repo` (the "Phren Hook" preset in gitboy's Settings → Access tokens).
 
