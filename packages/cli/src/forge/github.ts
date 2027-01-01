@@ -1,3 +1,5 @@
+import { currentAccount } from "../bridge/git-host-auth.js";
+import { hostJson, HostApiError } from "../bridge/git-host-http.js";
 import { ghEnv } from "../bridge/git-hosts.js";
 import { execProbe } from "../bridge/probe-processes.js";
 import type { Json } from "../bridge/protocol.js";
@@ -10,6 +12,12 @@ export const githubIssues = issueProvider("github", async ({ domain, path, repo 
   const env = ghEnv({ domain });
 
   async function gh(endpoint: string, method = "GET", body?: Json): Promise<unknown> {
+    const selected = currentAccount.getStore();
+    if (selected && domain !== "github.com") {
+      try {
+        return (await hostJson(selected.origin + "/api/v3/" + endpoint, { token: selected.token, scheme: "bearer", method: method as "GET" | "POST" | "PATCH" | "DELETE", body })).json;
+      } catch (error) { throw forgeFailure(error instanceof HostApiError ? error.status : 0); }
+    }
     const args = ["api", endpoint, "--hostname", domain, "--method", method];
     if (body !== undefined) args.push("--input", "-");
     let stdout: string;

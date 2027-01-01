@@ -115,7 +115,7 @@ describe("Hook pull lookup cache", () => {
     });
     expect(await withGitReadDeadline(() => gitPulls(root))).toMatchObject({ pulls: [{ number: 1 }] });
     expect(await gitPulls(root)).toMatchObject({ pulls: [{ number: 1 }] });
-    expect(list).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2), { timeout: 2000 });
     refresh.resolve();
     await finished.promise;
     await vi.waitFor(async () => expect(await gitPulls(root)).toMatchObject({ pulls: [{ number: 2 }] }));

@@ -1,3 +1,4 @@
+import { hostChoice } from "../bridge/git-discovery.js";
 import { configuredForge } from "../config/forges.js";
 import { hostJson } from "../bridge/git-host-http.js";
 import path from "node:path";
@@ -57,6 +58,9 @@ function probeGitLab(domain: string): Promise<boolean> {
 
 async function knownForge(domain: string, store?: string): Promise<ForgeKind | undefined> {
   if (domain === "github.com") return "github";
+  const choice = await hostChoice(domain);
+  if (choice === "later") throw new ForgeError("invalid", "No forge selected.");
+  if (choice) return choice;
   if (domain.startsWith("gitboy.")) return "gitboy";
   if (domain.startsWith("gitlab.")) return "gitlab";
   const root = store ?? findPhrenPath();
