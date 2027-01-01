@@ -1,4 +1,4 @@
-// Projects: each one once, whichever computers have it, and a page for each.
+// Projects: each one of each store once, and a page for each.
 import { expect, test, type Page } from "@playwright/test";
 import { chatRow, linkUi, overviewFrame, startHarness, type Harness } from "./helpers.js";
 
@@ -65,4 +65,53 @@ test("an agent on a computer that never registered the project still counts", as
   await expect(row(page, "shop").locator(".pj-agent.working")).toHaveText("1");
   await row(page, "shop").click();
   await expect(page.locator(".pj-sessions .pj-row")).toContainText("Devbox");
+});
+
+const inStore = (...stores: Array<[string, string, string[], boolean?]>) => () => ({ json: { stores: stores.map(([id, repository, projects, attached]) => ({
+  id, name: repository.split("/")[1], role: attached ? "team" : "primary", primary: !attached, available: true, projects, remote: { host: "gitboy.test", repository } })) } });
+
+test("one name in two stores is two rows with their stores, and a synced copy is no place of a project", async ({ page }) => {
+  const asked: string[] = [];
+  const memory = (_r: unknown, _b: unknown, u: URL) => { asked.push(u.searchParams.get("store") ?? ""); return { json: { findings: [{ id: "f", text: u.searchParams.get("store") === "bbbb2222" ? "The team pays by invoice." : "The cart needs UTC.", created: "2025-01-02" }] } }; };
+  h = await startHarness("projects-stores", { overviewFrames: [overviewFrame([agent("a", "Fix login", "shop", "working")])],
+    routes: { "GET /v1/projects/repos": () => ({ json: { repos: [repo("shop")] } }), "GET /v1/projects/shop/memory": memory,
+      "GET /v1/store/directory": inStore(["aaaa1111", "me/my-phren", ["shop", "notes"]], ["bbbb2222", "team/team-phren", ["shop"], true]) },
+    peer: { name: "Devbox", options: { overviewFrames: [overviewFrame([])], routes: { "GET /v1/projects/repos": () => ({ json: { repos: [] } }), "GET /v1/store/directory": inStore(["aaaa1111", "me/my-phren", ["shop", "notes"]]) } } } });
+  await page.goto(`${h.url}#/projects`, { waitUntil: "domcontentloaded" });
+  await expect(page.locator(".pj-card")).toHaveCount(3);
+  await expect(page.locator(".pj-group-head")).toHaveText([/With agents\s*1/, /gitboy \u00b7 my-phren\s*1/, /gitboy \u00b7 team-phren\s*1/]);
+  await expect(row(page, "shop").locator(".pj-store")).toHaveText(["gitboy \u00b7 my-phren"]);
+  await expect(row(page, "shop").first().locator(".pj-marks")).toHaveAttribute("title", "Checked out on This computer");
+  await expect(row(page, "notes").locator(".pj-marks i")).toHaveCount(0);
+  await row(page, "shop").nth(1).click();
+  await expect(page.locator(".pj-header .pj-store")).toHaveText("gitboy \u00b7 team-phren");
+  await expect(page.locator(".pj-finding")).toContainText("The team pays by invoice.");
+  await expect(page.locator(".pj-places")).toContainText("On no computer that is online.");
+  expect(asked).toContain("bbbb2222");
+  // Search lists each once too, and Memory names the store instead of a computer.
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("notes");
+  await expect(page.locator(".palette-row", { hasText: "Project" })).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await page.locator('.section-pill[data-section="memory"]').click();
+  await expect(page.locator(".mem-computer-name")).toHaveText("gitboy \u00b7 my-phren");
+  await expect(page.locator(".mem-computer-select")).toHaveCount(0);
+});
+
+test("a project opened from one computer's list starts its work there, and a failed agent is counted", async ({ page }) => {
+  h = await startHarness("projects-filter", { overviewFrames: [overviewFrame([agent("a", "Fix login", "shop", "error")])],
+    routes: { "GET /v1/projects/repos": () => ({ json: { repos: [repo("shop")] } }) },
+    peer: { name: "Devbox", options: { overviewFrames: [overviewFrame([])], routes: { "GET /v1/projects/repos": () => ({ json: { repos: [repo("shop", "2026-01-01T00:00:00Z")] } }) } } } });
+  await page.setViewportSize({ width: 960, height: 800 });
+  await page.goto(`${h.url}#/projects`, { waitUntil: "domcontentloaded" });
+  await expect(row(page, "shop").locator(".pj-agent.error")).toHaveText("1");
+  await page.locator(".pj-header .pj-host", { hasText: "Devbox" }).click();
+  await row(page, "shop").click();
+  await expect(page.locator('.pj-header .pj-host[aria-pressed="true"]')).toHaveText("Devbox");
+  // At this width the header breaks into lines; nothing lies over anything else.
+  const over = await page.locator(".pj-header").evaluate((header) => {
+    const boxes = [...header.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
+    return boxes.some((a, i) => a.right > innerWidth || boxes.slice(i + 1).some((b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1));
+  });
+  expect(over).toBe(false);
 });

@@ -69,6 +69,26 @@ export function githubStoreRepository(remote: string): string | undefined {
   return /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/.test(repository) ? repository.toLowerCase() : undefined;
 }
 
+/** The remote a store syncs with, on any Git host: how two computers know they hold the same store. Never its credentials. */
+export function storeRemoteAddress(remote: string): { host: string; repository: string } | undefined {
+  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):(?!\/\/)([^\s]+)$/.exec(remote.trim());
+  let host: string, pathname: string;
+  if (scp) [, host, pathname] = scp;
+  else {
+    try {
+      const url = new URL(remote.trim());
+      if (!["https:", "http:", "ssh:"].includes(url.protocol)) return undefined;
+      host = url.hostname; pathname = url.pathname;
+    } catch { return undefined; }
+  }
+  const repository = pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
+  return host && /^[\w.-]+(?:\/[\w.-]+)+$/.test(repository) ? { host: host.toLowerCase(), repository } : undefined;
+}
+
+export async function storeRemote(store: string) {
+  return storeRemoteAddress(await git(store, ["config", "--get", "remote.origin.url"]).catch(() => ""));
+}
+
 export async function storeRepositoryIdentity(store: string): Promise<{ repository: string; branch: string } | undefined> {
   const [remote, branch] = await Promise.all([
     git(store, ["config", "--get", "remote.origin.url"]).catch(() => ""),

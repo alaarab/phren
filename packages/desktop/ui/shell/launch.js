@@ -1,4 +1,5 @@
 import { repositories } from "./resources.js";
+import { projectCopies, projectNames, storeDirectories } from "./store-projects.js";
 import { el } from "../dom.js";
 import { harnessLabel } from "../harness.js";
 import { exhausted, leftPercent } from "./usage-windows.js";
@@ -665,14 +666,12 @@ async function readResources(computer) {
 }
 
 async function loadProjects(ui) {
-  const names = new Set();
-  await Promise.all(onlineComputers(store.merged).map(async (c) => {
-    try {
-      const body = await repositories.read(c.computer);
-      for (const repo of body.repos ?? []) if (repo.registered) names.add(repo.name);
-    } catch { /* a Hook without the route still takes a typed name */ }
+  // Projects of the stores, each name once; a Hook without the routes still takes a typed name.
+  const copies = await Promise.all(onlineComputers(store.merged).map(async ({ computer }) => {
+    const [body, directory] = await Promise.all([repositories.read(computer).catch(() => null), storeDirectories.read(computer).catch(() => null)]);
+    return projectCopies(computer, { directory, repos: body?.repos ?? [] });
   }));
-  ui.state.projects = [...names].sort((a, b) => a.localeCompare(b));
+  ui.state.projects = projectNames(copies.flat());
   ui.datalist.replaceChildren(...ui.state.projects.map((name) => option(name, name)));
 }
 

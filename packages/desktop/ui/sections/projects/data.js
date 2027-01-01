@@ -182,32 +182,35 @@ export function applyKnobs(yaml, values) {
 // ------------------------------------------------------------- computer data
 
 /**
- * The projects of every computer, each name once: which computers have it, its
- * agents on any computer (also one that never registered it), and the newest
- * facts. `sessionsFor(name)` gives rows.
+ * Every project of every store, each once: where it is checked out or has an
+ * agent, its agents on any computer, and the newest facts. `copies` come from
+ * shell/store-projects.js; `sessions` maps a project's key to its agents.
  */
-export function mergeProjects(projects, sessionsFor) {
+export function mergeProjects(copies, sessions) {
   const merged = new Map();
-  for (const project of projects) {
-    let one = merged.get(project.name);
+  for (const copy of copies) {
+    let one = merged.get(copy.key);
     if (!one) {
-      one = { name: project.name, computers: [], copies: [], sessions: sessionsFor(project.name), findings: 0, summaryLine: "", last: "" };
+      one = { key: copy.key, name: copy.name, store: copy.store.title, computers: [], copies: [], sessions: sessions.get(copy.key) ?? [], findings: 0, summaryLine: "", last: "" };
       for (const { child } of one.sessions) if (child.lastChangedAt > one.last) one.last = child.lastChangedAt;
-      merged.set(project.name, one);
+      merged.set(copy.key, one);
     }
-    one.computers.push(project.computer);
-    one.copies.push(project);
-    one.findings = Math.max(one.findings, project.counts?.findings ?? 0);
-    one.summaryLine ||= project.summaryLine ?? "";
-    if (project.lastSeen > one.last) one.last = project.lastSeen;
+    one.copies.push(copy);
+    // A synced copy of the store is no place of the project: its code or an agent is.
+    if (copy.directory) one.computers.push(copy.computer);
+    one.findings = Math.max(one.findings, copy.counts?.findings ?? 0);
+    one.summaryLine ||= copy.summaryLine ?? "";
+    if (copy.lastSeen > one.last) one.last = copy.lastSeen;
   }
+  for (const one of merged.values()) for (const row of one.sessions) if (!one.computers.includes(row.computer)) one.computers.push(row.computer);
   return [...merged.values()];
 }
 
-/** The copy a project's page opens on: where its newest agent is, else a checkout, else any. */
+/** The copy a project's page opens on: the checkout its newest agent works beside, else a checkout, else one whose main store has it. */
 export function mainCopy(project) {
-  const newest = project.sessions.filter((row) => project.computers.includes(row.computer)).sort((a, b) => String(b.child.lastChangedAt ?? "").localeCompare(String(a.child.lastChangedAt ?? "")))[0];
-  return newest?.computer ?? (project.copies.find((copy) => copy.directory) ?? project.copies[0]).computer;
+  const on = (computer) => project.copies.find((copy) => copy.computer === computer && copy.directory);
+  const newest = project.sessions.filter((row) => on(row.computer)).sort((a, b) => String(b.child.lastChangedAt ?? "").localeCompare(String(a.child.lastChangedAt ?? "")))[0];
+  return (newest && on(newest.computer)) ?? project.copies.find((copy) => copy.directory) ?? project.copies.find((copy) => copy.main) ?? project.copies[0];
 }
 
 /** The store-tree nodes under one project: its blob paths by relative name. */

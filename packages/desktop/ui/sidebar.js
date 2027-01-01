@@ -280,10 +280,11 @@ function buildCompactModel(sb, rows) {
   const projects = new Map();
   for (const row of remaining) {
     const name = projectOf(row.child) || row.child.label || "Sessions";
-    if (!projects.has(name)) projects.set(name, []);
-    projects.get(name).push(row);
+    const key = name.toLowerCase();
+    if (!projects.has(key)) projects.set(key, [name, []]);
+    projects.get(key)[1].push(row);
   }
-  const ordered = [...projects.entries()].sort((a, b) => newest(b[1]) - newest(a[1]));
+  const ordered = [...projects.values()].sort((a, b) => newest(b[1]) - newest(a[1]));
   for (const [name, list] of ordered) {
     list.sort(newestFirst);
     desired.push({ id: `proj:${name}`, kind: "project", text: name });
@@ -306,7 +307,8 @@ function buildProjectModel(sb, rows, filtering) {
     for (const row of pinned) desired.push(rowDesc(sb, row));
   }
   const projects = new Map();
-  const at = (name) => { if (!projects.has(name)) projects.set(name, { name, rows: [], shells: [] }); return projects.get(name); };
+  // A folder's upper and lower case is one project.
+  const at = (name) => { const key = name.toLowerCase(); if (!projects.has(key)) projects.set(key, { name, rows: [], shells: [] }); return projects.get(key); };
   for (const row of ordered) if (!pinned.includes(row)) at(projectOf(row.child) || "Chats").rows.push(row);
   if (!filtering) for (const shell of sb.handlers.shells?.() ?? []) at(shell.project || "Terminals").shells.push(shell);
   const fold = !filtering && rows.length > FOLD_OVER;

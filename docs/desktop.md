@@ -128,7 +128,7 @@ Browsers are under More. ⌘[ and ⌘] go back and forward.
 | Finished work | Opens from a finished row on Home: reports and diffs, line comments sent back as one prompt |
 | Trains | Open pull requests per repository with checks and release authority |
 | Conductor | The running conductor, dispatches and returns, the owner inbox, standing grants, computer sets, release authority |
-| Projects | Every project with its summary and counts; skills, knobs, add a project, launch an agent there |
+| Projects | Every project of your stores, once each, with its agents and the computers it is checked out on; its page has today, code, issues, memory, skills and knobs |
 | Memory | What was saved today, findings, the review queue (approve, reject, edit), notes, truths, topics and the 3D graph, for any computer's store |
 | Code | What changed, most used and code notes from the code index |
 | Schedules | Scheduled prompts, the next runs, history, run now, edit |

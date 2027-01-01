@@ -13,26 +13,20 @@ export function createToday(ctx) {
   /** The project's findings for the Today block: the shared five-minute cache, so at most one memory read per page view. */
   async function loadToday() {
     const detail = state.detail;
-    const project = detail && state.data.get(detail.computer)?.projects.get(detail.name);
+    const project = ctx.copyAt(detail);
     if (!project) return;
     try {
-      project.todayFindings = await loadFindings(detail.computer, project.name, { fetchStale: true });
+      project.todayFindings = await loadFindings(detail.computer, project.name, { fetchStale: true, storeId: project.storeId });
       project.todayError = false;
     } catch { project.todayError = true; }
     if (state.detail === detail) renderDetail();
   }
 
-  /** Where this project is checked out, per computer that has it: its repo directory, the host data's directory and any listed worktrees. */
-  function checkoutsOf(name) {
-    const out = new Map();
-    for (const [computer, entry] of state.data) {
-      const p = entry.projects.get(name);
-      if (!p) continue;
-      const git = p.forge?.data;
-      const listed = Array.isArray(git?.worktrees) ? git.worktrees.map((w) => w?.path ?? w?.directory) : [];
-      out.set(computer, [p.directory, git?.directory, ...listed].filter((d) => typeof d === "string" && d));
-    }
-    return out;
+  /** Where a copy's code is on its computer: its folders, the host data's directory and any listed worktrees. */
+  function foldersOf(copy) {
+    const git = copy.forge?.data;
+    const listed = Array.isArray(git?.worktrees) ? git.worktrees.map((w) => w?.path ?? w?.directory) : [];
+    return [...copy.folders, git?.directory, ...listed].filter((d) => typeof d === "string" && d);
   }
 
   let midnight = null;
@@ -100,5 +94,5 @@ export function createToday(ctx) {
     return block;
   }
 
-  return { loadToday, scheduleMidnight, stopMidnight, todayBlock, checkoutsOf };
+  return { loadToday, scheduleMidnight, stopMidnight, todayBlock, foldersOf };
 }

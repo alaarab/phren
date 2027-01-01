@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { blobSha, deleteStoreFile, githubStoreRepository, putStoreFile, storeBlob, storeBlobs, storeHead, storeRoute, storeTree } from "./memory-store.js";
+import { blobSha, deleteStoreFile, githubStoreRepository, putStoreFile, storeBlob, storeBlobs, storeHead, storeRemoteAddress, storeRoute, storeTree } from "./memory-store.js";
 
 const batchFault = vi.hoisted(() => ({ mode: "", fault: "" }));
 vi.mock("node:child_process", async original => {
@@ -56,6 +56,13 @@ it("only identifies GitHub remotes, preserving distinct hosts and local stores",
   for (const remote of ["/some/local/repo", "https://github.com.evil.test/owner/memory", "https://gitlab.com/owner/memory", "https://github.com/owner/memory?token=secret", "https://github.com/owner/memory/extra"]) {
     expect(githubStoreRepository(remote)).toBeUndefined();
   }
+});
+
+it("names a store's remote on any Git host, without its credentials", () => {
+  for (const remote of ["git@gitboy.test:me/notes.git", "https://me:secret@GitBoy.test/me/notes", "ssh://git@gitboy.test:2222/me/notes.git/"]) {
+    expect(storeRemoteAddress(remote)).toEqual({ host: "gitboy.test", repository: "me/notes" });
+  }
+  for (const remote of ["", "/some/local/repo", "file:///some/repo", "https://gitboy.test/", "C:\\repos\\notes"]) expect(storeRemoteAddress(remote)).toBeUndefined();
 });
 
 it("serves the working tree, uncommitted edits included, without ignored files", async () => {

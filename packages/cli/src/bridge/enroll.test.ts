@@ -50,6 +50,15 @@ describe("bridge enroll", () => {
     expect(repos[0].lastSeen).toBe("2026-09-12T01:00:00Z");
   });
 
+  it("names the project a folder belongs to, by its registered path before its own name, and marks a worktree", async () => {
+    await initRepo(path.join(home, "work/shop-site"));
+    git(path.join(home, "work/shop-site"), "worktree", "add", "-q", path.join(home, "work/shop"), "-b", "fix");
+    await mkdir(path.join(home, "store/shop"), { recursive: true });
+    await writeFile(path.join(home, "store/shop/phren.project.yaml"), `sourcePath: ${path.join(home, "work/shop-site")}\n`);
+    const repos = await candidateRepos([], env);
+    expect(repos.map(r => [r.name, r.project, r.worktree, r.registered]).sort()).toEqual([["shop", "shop", true, true], ["shop-site", "shop", undefined, true]]);
+  });
+
   it("enrolls an existing checkout and commits the store", async () => {
     await initRepo(path.join(home, "work/gamma"));
     const result = await enrollProject({ directory: path.join(home, "work/gamma") }, env);
