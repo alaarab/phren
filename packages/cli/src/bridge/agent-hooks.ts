@@ -218,7 +218,7 @@ export class AgentHooks {
    * from the pane's own numbered lines, whose answers gain an Enter, and
    * `questions` carries a released AskUserQuestion's normalized question set
    * with the index currently being answered. */
-  private terminalPrompts = new Map<string, { tool: string; input?: unknown; toolUseId?: string; dialogSeenAt?: number; message: string; request?: string; requestKind?: RequestKind; choice?: TerminalChoice; questions?: TerminalQuestion[]; questionIndex?: number; dialog?: boolean; released?: boolean; waitingSeen?: boolean; at: number }>();
+  private terminalPrompts = new Map<string, { tool: string; input?: unknown; toolUseId?: string; dialogSeenAt?: number; message: string; request?: string; requestKind?: RequestKind; choice?: TerminalChoice; questions?: TerminalQuestion[]; questionIndex?: number; dialog?: boolean; released?: boolean; at: number }>();
   /** Shared confirmed observations for the card and status readers. */
   private dialogObservations = new Map<string, { signature: string; confirmed: boolean }>();
   private dialogFlights = new Map<string, Promise<void>>();
@@ -727,15 +727,8 @@ export class AgentHooks {
    * it when the pane leaves waiting or the dialog lines vanish. A remembered
    * Claude request keeps its initial draw grace, then follows the current screen. The same
    * read notes whether the terminal is reading a password. */
-  async syncTerminalDialog(target: Target, active: boolean, status?: string): Promise<void> {
+  async syncTerminalDialog(target: Target, active: boolean): Promise<void> {
     const key = targetKey(target);
-    const entry = this.terminalPrompts.get(key);
-    // The permission callback can beat Herdr's first blocked snapshot. Only
-    // a return to working after that snapshot means the pane resumed.
-    if (target.source === "codex" && entry && !entry.dialog && !entry.released && !entry.questions) {
-      if (active) entry.waitingSeen = true;
-      else if (status === "working" && !entry.waitingSeen) return;
-    }
     if (!active) this.clearTerminalPrompt(target);
     const running = this.dialogFlights.get(key);
     if (running) return running;
