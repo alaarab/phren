@@ -275,6 +275,8 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
         // the old shell, even if the start has completed when it arrives.
         const settledBeforeRead = !!result;
         const processes = await terminal.processes?.(server, pane).catch(() => undefined);
+        // After a reading that may have shown a real exit, a failed one proves nothing.
+        if (processes) recheck = false;
         const state = await terminal.snapshot(server);
         const current = objects(state.panes).find(row => row.pane_id === pane);
         const shell = processes?.shellPid;
@@ -294,10 +296,9 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
         }
         if (result && "error" in result) throw result.error;
         if (result) {
-          // After a reading that may have shown a real exit, a failed one proves nothing.
-          const unproven = !processes && recheck;
-          if (unproven && Date.now() >= deadline) throw new BridgeError(504, "Could not confirm that Codex started. Look at its terminal.");
-          if (Date.now() >= deadline || (!unproven && (!processes || ["idle", "working", "blocked", "waiting"].includes(String(current?.agent_status))))) return;
+          const expired = Date.now() >= deadline;
+          if (recheck && expired) throw new BridgeError(504, "Could not confirm that Codex started. Look at its terminal.");
+          if (expired || (!recheck && (!processes || ["idle", "working", "blocked", "waiting"].includes(String(current?.agent_status))))) return;
           await new Promise(resolve => setTimeout(resolve, 250));
         } else if (Date.now() >= deadline) { await starting; }
       }
