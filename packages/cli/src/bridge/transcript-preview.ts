@@ -117,7 +117,7 @@ export function claudePanePreview(rendered: string, prompt: string, previous = "
     // tables" / "  ⎿  $ cd …" / "     sed …". Its rows are indented like a reply's, so the block ends here, and a
     // later paragraph right above the marker is the call's description.
     if (block === "reply" && /^\s*(?:│\s*)?⎿/.test(rawBody[index])) {
-      const gap = reply.findLastIndex(row => !row.trim());
+      const gap = reply.map(row => row.trim()).lastIndexOf("");
       if (gap >= 0) { reply.length = gap; shown.length = gap; }
       block = "tool"; continue;
     }
