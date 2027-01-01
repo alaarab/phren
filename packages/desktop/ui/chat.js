@@ -247,6 +247,7 @@ export function openChat(el, computerName, child, opts = {}) {
     openFile: typeof opts.openFile === "function" ? opts.openFile : undefined,
     openSubagent: (entry) => openSubagentCard(entry),
     insert: (text) => composer.insert(text),
+    queued: composer.queued,
     hasOlder: () => !!history.hasMore && backlogLoaded,
     loadOlder: () => loadOlder(),
     hasNewer: () => history.hasNewer,
@@ -331,10 +332,9 @@ export function openChat(el, computerName, child, opts = {}) {
   }
 
   function composerJobs() {
-    return preparation.jobs.map((job) => ({
-      id: job.id,
-      label: job.title,
-      state: job.state && job.state.kind === "running" ? "running" : "finished",
+    // Only what runs now: a finished one has its result on its own card in the chat.
+    return preparation.jobs.filter((job) => job.state?.kind === "running").map((job) => ({
+      id: job.id, label: job.title, startedAt: job.startedAt,
       detail: job.worker ? `via ${job.worker}` : firstLine(job.command),
     }));
   }

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { exhausted, leftPercent, limitingWindow, resetLabel, windowText } from "../ui/shell/usage-windows.js";
+import { agentOut, agentRoom, exhausted, leftPercent, limitingWindow, resetLabel, windowText } from "../ui/shell/usage-windows.js";
 
 it.each([[{ exhausted: true }, true], [{ usedPercent: 100 }, true], [{ usedPercent: 100, exhausted: false }, false],
   [{ usedPercent: 99.6, leftPercent: 0 }, false], [{ leftPercent: 0 }, false], [{ limited: true }, false], [{ reset: true, exhausted: true }, false]])("shares exhaustion evidence for a window and its account: %j", (window, expected) => {
@@ -14,6 +14,17 @@ it("finds the constraining active window without changing reports or rounding ro
   expect(leftPercent({ leftPercent: 8 })).toBe(8);
   expect(limitingWindow({ windows: [{}] })).toBeNull();
   expect(leftPercent(null)).toBeNull();
+});
+
+it("tells an agent's own room on a computer, never another agent's", () => {
+  const usage = [{ source: "codex", account: "default", leftPercent: 0, exhausted: true },
+    { source: "claude", account: "default", leftPercent: 0, exhausted: true }, { source: "claude", account: "work", leftPercent: 62 }];
+  expect(agentRoom(usage, "claude", "work")).toBe("62% left");
+  expect(agentRoom(usage, "claude")).toBe("out of quota");
+  expect(agentRoom(usage.slice(2), "claude")).toBe("62% left");
+  expect(agentRoom(usage, "codex")).toBe("out of quota");
+  expect([agentRoom(usage, "opencode"), agentRoom(undefined, "claude")]).toEqual(["", ""]);
+  expect(["codex", "claude", "opencode"].map(kind => agentOut(usage, kind))).toEqual([true, false, false]);
 });
 
 const now = Date.parse("2026-10-11T12:00:00.000Z");

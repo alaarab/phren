@@ -26,7 +26,7 @@ export function createRunningLow({ root, state, open, block, cacheOf, fill }) {
         el("span", "home-row-sub", [row.account.name || row.account.harness, row.child.account?.label || row.account.account || row.child.account?.id, row.computer].filter(Boolean).join(" · ")),
         el("span", "home-low-usage", row.text));
       chat.addEventListener("click", () => open(row.computer, row.child));
-      const change = el("button", "home-btn ghost", "Switch");
+      const change = el("button", "home-act", "Switch");
       change.type = "button";
       change.dataset.key = row.key;
       change.dataset.action = "switch";

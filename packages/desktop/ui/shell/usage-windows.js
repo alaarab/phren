@@ -18,6 +18,17 @@ function usageConstraint(value) {
   const windows = value?.windows ?? (value ? [value] : []);
   return [Number(exhausted(value)), Math.max(-1, ...windows.filter((w) => !w.reset).map((w) => usedPercent(w) ?? -1))];
 }
+/** One agent's room on a computer, from its capacity rows: the chosen account's, else the account with the most left. Empty when unknown. */
+export function agentRoom(usage, kind, account = "") {
+  const rows = (usage ?? []).filter((row) => row?.source === kind && leftPercent(row) !== null);
+  const row = rows.find((item) => item.account === (account || "default")) ?? rows.sort((a, b) => leftPercent(b) - leftPercent(a))[0];
+  return !row ? "" : exhausted(row) ? "out of quota" : `${Math.round(leftPercent(row))}% left`;
+}
+/** Whether every account this agent has on a computer is used up. */
+export function agentOut(usage, kind) {
+  const rows = (usage ?? []).filter((row) => row?.source === kind);
+  return rows.length > 0 && rows.every(exhausted);
+}
 export function compareUsage(a, b) {
   const x = usageConstraint(a), y = usageConstraint(b);
   return y[0] - x[0] || y[1] - x[1];
