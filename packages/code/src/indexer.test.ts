@@ -207,3 +207,30 @@ it("refreshes unchanged callers after definitions move, become ambiguous, or dis
   await indexProject(store, "fixture", { repoRoot: repo });
   expect((await references(store, "fixture", "unrelated")).value?.total).toBe(0);
 });
+
+it("refreshes attribution after committing already indexed edits and new files", async () => {
+  const files = ["typescript/util.ts", "new.ts"];
+  for (const file of files) fs.appendFileSync(path.join(repo, file), "\nexport function extra() {}\n");
+  await indexProject(store, "fixture", { repoRoot: repo });
+  git("add", ...files);
+  const author = "Next Author <next@example.com>";
+  git("commit", "--author", author, "-m", "already indexed");
+  expect((await indexProject(store, "fixture", { repoRoot: repo })).parsed).toBe(0);
+  const database = await openCodeDatabase(store, "fixture", false);
+  const rows = database!.db.exec("SELECT DISTINCT file, author_hash FROM blame WHERE file IN ('new.ts', 'typescript/util.ts') ORDER BY file")[0]?.values;
+  database!.close();
+  expect(rows).toEqual(files.sort().map(file => [file, createHash("sha256").update(author).digest("hex")]));
+});
+
+it("refreshes a batch of committed UTF-8 paths without parsing again", async () => {
+  const files = Array.from({ length: 25 }, (_, i) => "café-" + i + ".ts");
+  for (const file of files) fs.writeFileSync(path.join(repo, file), "export function extra() {}\n");
+  await indexProject(store, "fixture", { repoRoot: repo });
+  git("add", ...files);
+  git("commit", "-m", "batch");
+  expect((await indexProject(store, "fixture", { repoRoot: repo })).parsed).toBe(0);
+  const database = await openCodeDatabase(store, "fixture", false);
+  const rows = database!.db.exec("SELECT DISTINCT file FROM blame WHERE file LIKE 'café-%'")[0]?.values;
+  database!.close();
+  expect(rows).toHaveLength(files.length);
+});
