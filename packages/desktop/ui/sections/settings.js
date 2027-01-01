@@ -12,7 +12,7 @@ import { buildKeys } from "./settings/keys.js";
 import { buildStudio } from "./settings/studio.js";
 import { buildAppearance } from "./settings/appearance.js";
 import { buildNotifications } from "./settings/notifications.js";
-import { mountConductor } from "./conductor.js";
+import { buildRights } from "./settings/rights.js";
 import { buildAbout } from "./settings/about.js";
 
 export { badgeEnabled, ciNotifyEnabled, notifyEnabled, prNotifyEnabled, recentSwitchEnabled, stallNotifyEnabled, titleChatEnabled } from "./settings/prefs.js";
@@ -125,19 +125,4 @@ function buildExtensions(page) {
   page.append(head, host);
   openExtensions(host, {});
   return null;
-}
-
-// ------------------------------------------------------------ page: Release rights
-function buildRights(page) {
-  const [head] = heading("Release rights");
-  const parts = ["authority", "grants"].map((only) => {
-    const into = el("div", `settings-rights settings-rights-${only}`);
-    return { into, handle: mountConductor(into, { only }) };
-  });
-  page.append(head, parts[0].into, el("div", "settings-group-label", "What the conductor may do"), parts[1].into);
-  const refresh = () => { for (const { handle } of parts) handle.show(); };
-  refresh.hide = () => { for (const { handle } of parts) handle.hide(); };
-  refresh.close = () => { for (const { handle } of parts) handle.destroy(); };
-  refresh();
-  return refresh;
 }

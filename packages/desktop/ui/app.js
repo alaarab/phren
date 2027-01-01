@@ -88,12 +88,12 @@ registerSection("studio", { label: "Studio", order: 60, icon: ICONS.studio, moun
 registerSection("conductor", { label: "Conductor", order: 70, icon: ICONS.conductor, readAhead: true, mount: (el) => mountConductor(el) });
 // Each is part of a project's, an agent's or a computer's page. Across all of them it has a page of its own, opened
 // from the command palette or by its address.
-registerSection("code", { label: "Code", order: 80, place: "none", parent: "projects", icon: ICONS.code, readAhead: true, mount: (el) => mountCode(el) });
+registerSection("code", { label: "Code", order: 80, numbered: true, place: "none", parent: "projects", icon: ICONS.code, readAhead: true, mount: (el) => mountCode(el) });
 registerSection("forge", { label: "CI", order: 81, place: "none", parent: "projects", icon: ICONS.forge, mount: (el) => mountForge(el) });
 registerSection("trains", { label: "Trains", order: 82, place: "none", parent: "projects", icon: ICONS.trains, mount: (el) => mountTrains(el) });
 registerSection("previews", { label: "Previews", order: 83, place: "none", parent: "computers", icon: ICONS.previews, mount: (el) => mountPreviews(el) });
 registerSection("browsers", { label: "Browsers", order: 84, place: "none", parent: "computers", icon: ICONS.browsers, mount: (el) => mountBrowsers(el) });
-registerSection("settings", { label: "Settings", order: 90, place: "foot", icon: ICONS.settings, mount: (el) => mountSettings(el) });
+registerSection("settings", { label: "Settings", order: 90, key: ",", place: "foot", icon: ICONS.settings, mount: (el) => mountSettings(el) });
 // One finished job's report and changes, opened from Home's "Finished, please check".
 registerSection("review", { label: "Finished work", order: 95, place: "none", parent: "home", readAhead: true, mount: (el) => mountReview(el) });
 
@@ -217,11 +217,12 @@ window.addEventListener("keydown", (ev) => {
   if (ev.key === "[") goBack(); else goForward();
 });
 
-// ⌘1–⌘9 (Ctrl+1–9 elsewhere) open the list's pages in order. Editors and
-// terminals keep the keys while they have focus.
+// ⌘1–⌘8 (Ctrl+1–8 elsewhere) open the list's pages in order, ⌘9 the code of every project
+// and ⌘, the settings. Editors and terminals keep the keys while they have focus.
 window.addEventListener("keydown", (ev) => {
-  if (!(ev.metaKey || ev.ctrlKey) || ev.shiftKey || ev.altKey || !/^[1-9]$/.test(ev.key)) return;
+  if (!(ev.metaKey || ev.ctrlKey) || ev.shiftKey || ev.altKey || !/^[1-9,]$/.test(ev.key)) return;
   if (ev.target instanceof Element && ev.target.closest(".monaco-editor, .xterm, iframe")) return;
+  if (ev.key === ",") { ev.preventDefault(); showSection("settings"); return; }
   if (showPillAt(Number(ev.key) - 1)) ev.preventDefault();
 });
 

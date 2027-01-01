@@ -31,15 +31,15 @@ export function pullRow(pull, terms) {
 }
 
 /** "Fix it" on the checkout's own pull request: a new agent on its branch with the failing checks. */
-export function fixButton(computer, project, { host, branch, current: pull }) {
+export function fixButton(shown, { host, branch, current: pull }) {
   const terms = hostTerms(host);
   const failing = (pull.checkRuns || []).filter((run) => run.state === "failing");
   const fix = el("button", "pj-btn pj-fixit", "Fix it");
   fix.title = "Start a new agent on this branch with the failing checks";
-  fix.addEventListener("click", () => openLaunchSheet({
-    project: project.name, computer, title: `Fix ${terms.ref}${pull.number}`, label: `Fix ${terms.ref}${pull.number}`,
+  fix.addEventListener("click", shown.action(({ computer, project }) => openLaunchSheet({
+    project, computer, title: `Fix ${terms.ref}${pull.number}`, label: `Fix ${terms.ref}${pull.number}`,
     prompt: fixItPrompt({ ref: terms.ref, number: pull.number, title: pull.title, head: branch, url: pull.url, failing: failing.length ? failing : [{ name: "checks", url: pull.pipeline?.url }] }),
-  }));
+  })));
   return fix;
 }
 
@@ -56,6 +56,7 @@ export function createForge(ctx) {
    *  checkout on that computer. A Hook without the route hides the block. */
   async function loadForge({ force = false } = {}) {
     const detail = state.detail;
+    const at = ctx.shown.hold(); // the page may be opened again meanwhile: the same place is still shown
     const project = ctx.copyAt(detail);
     if (!project || project.forge?.loading) return;
     // The Hook takes a name for the first store that has it: this one has no checkout of its own there.
@@ -78,7 +79,7 @@ export function createForge(ctx) {
       else if (err?.status === 404) project.forge = { hidden: true };
       else project.forge = { error: err?.message ?? String(err) };
     }
-    if (state.detail === detail) renderDetail();
+    if (at.here()) renderDetail();
   }
 
 
@@ -112,7 +113,7 @@ export function createForge(ctx) {
     const branch = el("div", "pj-forge-branch");
     branch.append(el("span", "pj-chip pj-mono", res.branch || "detached"));
     if (res.current) branch.append(el("span", "pj-row-sub", `${terms.ref}${res.current.number} ${res.current.state === "OPEN" || !res.current.state ? "open" : String(res.current.state).toLowerCase()}`), checksPill(res.current.checks));
-    if (res.current?.checks === "failing" && res.branch) branch.append(el("span", "pj-spacer"), fixButton(state.detail.computer, project, res));
+    if (res.current?.checks === "failing" && res.branch) branch.append(el("span", "pj-spacer"), fixButton(ctx.shown, res));
     list.append(branch);
     if (res.available === false) {
       if (res.reason === "auth" && forge.projectHostToken && res.directory && tokenPage(host)) {
