@@ -657,6 +657,15 @@ export function openChat(el, computerName, child, opts = {}) {
     return ["queued", "running", "completed", "failed"].includes(status) ? status : "muted";
   }
 
+  // A helper can have a box in the list and another in its conversation.
+  const sending = new Set();
+  function syncBoxes(id) {
+    const roots = [...workViews().map((view) => view.el), childView?.footer];
+    for (const root of roots) for (const box of root?.querySelectorAll(".chat-work-send") ?? []) {
+      if (box.dataset.helper === id) box.sync();
+    }
+  }
+
   function sendBox(agent, onSend) {
     const box = node("div", "chat-work-send");
     const row = node("div", "chat-work-send-row");
@@ -664,35 +673,44 @@ export function openChat(el, computerName, child, opts = {}) {
     input.type = "text";
     input.placeholder = `Send to ${agent ? workTitle(agent) : "agent"}`;
     input.maxLength = 32768;
-    input.value = drafts.get(agent?.id) ?? "";
-    input.addEventListener("input", () => { if (input.value) drafts.set(agent.id, input.value); else drafts.delete(agent.id); });
+    box.dataset.helper = agent.id;
+    input.addEventListener("input", () => {
+      if (input.value) drafts.set(agent.id, input.value);
+      else drafts.delete(agent.id);
+      syncBoxes(agent.id);
+    });
     const button = node("button", "chat-work-send-btn", "Send");
     button.type = "button";
     const note = node("div", "chat-work-note");
     input.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); submit(); } });
     // Typing must not open the transcript behind the box.
     box.addEventListener("click", (event) => event.stopPropagation());
-    const setDisabled = () => {
+    box.sync = () => {
+      const value = drafts.get(agent.id) ?? "";
+      if (input.value !== value) input.value = value;
       const off = !canMessage(agent);
-      input.disabled = off; button.disabled = off;
+      input.disabled = off; button.disabled = off || sending.has(agent.id);
       if (off) { const reason = messageReason(agent); input.title = reason; button.title = reason; if (!note.textContent) note.textContent = reason; }
     };
     const submit = () => {
-      const text = input.value.trim();
-      if (!text || button.disabled) return;
-      button.disabled = true; input.disabled = true;
+      const draft = input.value;
+      const text = draft.trim();
+      if (!text || button.disabled || sending.has(agent.id)) return;
+      sending.add(agent.id);
+      syncBoxes(agent.id);
       note.className = "chat-work-note"; note.textContent = "Sending\u2026";
       onSend(text, (state, message) => {
         note.className = state === "failed" ? "chat-work-note danger" : "chat-work-note";
         note.textContent = message;
-        if (state === "sent") { input.value = ""; drafts.delete(agent.id); }
-        setDisabled();
+        sending.delete(agent.id);
+        if (state === "sent" && drafts.get(agent.id) === draft) drafts.delete(agent.id);
+        syncBoxes(agent.id);
       });
     };
     button.addEventListener("click", submit);
     row.append(input, button);
     box.append(row, note);
-    setDisabled();
+    box.sync();
     return box;
   }
 
@@ -875,6 +893,7 @@ export function openChat(el, computerName, child, opts = {}) {
       const row = node("div", "chat-work-confirm");
       row.append(node("span", null, `Clear ${count} finished?`), action("Clear", "chat-work-clear", run), action("Cancel", "chat-work-cancel", showIdle));
       slot.replaceChildren(row);
+      row.querySelector("button").focus();
     };
     const showIdle = () => {
       const idle = action("Clear finished", "chat-work-clear", showConfirm);
@@ -883,7 +902,9 @@ export function openChat(el, computerName, child, opts = {}) {
     };
     const run = () => {
       if (!slot.isConnected) return;
+      slot.tabIndex = -1;
       slot.replaceChildren(node("span", "chat-work-note", "Clearing\u2026"));
+      slot.focus();
       hookPost(computerName, "/v1/subagents/archive-finished", { target }).then(() => {
         for (const view of workViews()) view.drawn = null; // redraw even when nothing was left to archive
         maybeFetchSubagents(true);

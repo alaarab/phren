@@ -118,6 +118,7 @@ async function helpers(page: Page, finished = false) {
   h = await startHarness("source-helper", { overviewFrames: [frame([chatRow("lead", "Fix login", "working")])],
     transcriptFrames: [{ raw: { type: "assistant", uuid: "a", message: { role: "assistant", content: [{ type: "text", text: "On it." }] } } }],
     routes: { "GET /v1/subagents": () => ({ json: { agents } }), "POST /v1/subagents/resume": send.route,
+      "GET /v1/subagents/messages": () => ({ json: { messages: [] } }),
       "POST /v1/subagents/archive-finished": () => { agents = []; return { json: {} }; } } });
   await openChat(page, h.url, "Fix login", "On it.");
   await page.locator("#side").getByRole("button", { name: "Helpers", exact: true }).click();

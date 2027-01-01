@@ -129,6 +129,7 @@ export function mountAgents(root) {
   const sessionChat = () => session && tabs.list().find((doc) => doc.kind === "chat" && doc.computer === session.computer && doc.child?.id === session.child.id)?.chat;
   /** Helpers is there only for an agent that has some. */
   function syncHelpers() {
+    const focused = benchBody.contains(document.activeElement) || document.activeElement === segmentButtons.helpers;
     const none = !sessionChat()?.hasHelpers();
     if (segmentButtons.helpers.hidden !== none) segmentButtons.helpers.hidden = none;
     if (!none || bench.pane !== "helpers") return;
@@ -136,7 +137,6 @@ export function mountAgents(root) {
     bench.pane = "changes";
     bench.handles.helpers?.close();
     delete bench.handles.helpers;
-    const focused = benchBody.contains(document.activeElement);
     if (!sideEl.hidden) { showPane("changes"); if (focused) segmentButtons.result.focus(); }
   }
   segmentButtons.helpers.hidden = true;
