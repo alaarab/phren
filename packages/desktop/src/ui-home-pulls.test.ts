@@ -162,6 +162,16 @@ describe("the load budget", () => {
   const open = (n: number) => ({ available: true, host: github, pulls: [{ number: n, title: "t" }] });
   const reads = (calls: string[]) => calls.filter((c) => c.endsWith("/git")).length;
 
+  it("reads the registered project once and uses its checkout even when folders differ", async () => {
+    const folders = registered("repo", "other").map(repo => ({ ...repo, project: "notes" }));
+    const { feed, calls, updates } = feedFor({ repos: { Desk: folders }, answers: {
+      Desk: () => ({ ...open(1), project: "notes", directory: "/w/other" }),
+    } });
+    await feed.read();
+    expect(calls.filter(call => call.endsWith("/git"))).toEqual(["Desk /v1/projects/notes/git"]);
+    expect(updates.at(-1)).toMatchObject({ pulls: [{ project: "notes", directory: "/w/other" }] });
+  });
+
   it("reads a project with open requests every five minutes, and one without a session or request every thirty", async () => {
     const { feed, calls, clock } = feedFor({ repos: { Desk: registered("hot", "cold") }, answers: { Desk: (p) => p === "hot" ? open(1) : { available: true, host: github, pulls: [] } }, active: (_c, p) => p === "hot" });
     await feed.read();

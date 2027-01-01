@@ -39,6 +39,7 @@ export interface AgentConfig {
 
 export interface AgentResult {
   finalText: string;
+  stopReason?: TurnStopReason;
   turns: number;
   toolCalls: number;
   totalCost?: string;

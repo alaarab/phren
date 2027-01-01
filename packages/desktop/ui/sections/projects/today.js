@@ -78,7 +78,7 @@ export function createToday(ctx) {
       const row = pullRow(pull, terms);
       row.querySelector(".pj-row-meta")?.replaceChildren(...[
         merged ? el("span", "pj-checks passing", "Merged") : "",
-        checksPill(pull.checks),
+        checksPill(pull.checks, terms),
         el("span", "", savedAgo(at, now)),
       ].filter(Boolean));
       return row;

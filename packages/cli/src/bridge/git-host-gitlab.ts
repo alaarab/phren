@@ -1,6 +1,8 @@
+import hosts from "../../git-hosts.json" with { type: "json" };
 import type { GitHost, GitHostProvider, HostTerms, MergeRequest, RequestList } from "./git-hosts.js";
+import { trustNews, watchedChecks, watchedConflict, type WatchLook, type WatchNews, type WatchRequest } from "./git-host-watch.js";
 import { resolveHostToken } from "./git-host-auth.js";
-import { apiRoot, HostApiError, hostJson, safeLink } from "./git-host-http.js";
+import { apiRoot, HostApiError, hostJson, notThere, safeLink } from "./git-host-http.js";
 import { git } from "./projects.js";
 import type { Json } from "./protocol.js";
 
@@ -9,7 +11,7 @@ import type { Json } from "./protocol.js";
  * is optional. Merge requests come back in the same shape as GitHub's pull
  * requests; pipeline jobs are the checks, and the stage reads as the workflow. */
 
-export const MERGE_TERMS: HostTerms = { short: "MR", long: "merge request", ref: "!" };
+export const MERGE_TERMS: HostTerms = hosts.gitlab.request;
 
 type Order = "failing" | "pending" | "passing" | "skipped" | "neutral";
 const ORDER: Record<Order, number> = { failing: 0, pending: 1, passing: 2, skipped: 3, neutral: 4 };
@@ -106,10 +108,13 @@ async function currentRequest(ctx: Ctx, branch: string): Promise<Json | null> {
   if (!branch) return null;
   const { json: found } = await call<unknown[]>(ctx, `/merge_requests?source_branch=${encodeURIComponent(branch)}&state=all&order_by=updated_at&per_page=5`);
   const first = (Array.isArray(found) ? found : []).map(obj).sort((a, b) => Number(upper(b.state) === "OPEN") - Number(upper(a.state) === "OPEN"))[0];
-  if (!first || typeof first.iid !== "number") return null;
+  return first && typeof first.iid === "number" ? requestDetail(ctx, first.iid) : null;
+}
+
+async function requestDetail(ctx: Ctx, iid: number): Promise<Json> {
   const [{ json: detail }, approvals] = await Promise.all([
-    call<Json>(ctx, `/merge_requests/${first.iid}`),
-    call<Json>(ctx, `/merge_requests/${first.iid}/approvals`).then(r => obj(r.json)).catch(() => null),
+    call<Json>(ctx, `/merge_requests/${iid}`),
+    call<Json>(ctx, `/merge_requests/${iid}/approvals`).then(r => obj(r.json)).catch(() => null),
   ]);
   const mr = obj(detail);
   const pipeline = obj(mr.head_pipeline ?? mr.pipeline);
@@ -131,13 +136,53 @@ async function currentRequest(ctx: Ctx, branch: string): Promise<Json | null> {
   const pipelineState = typeof pipeline.status === "string" ? gitlabState(pipeline.status) : null;
   const checks = checkRuns.length ? gitlabRollup(checkRuns.map(run => run.state as Order)) : pipelineState === "neutral" || pipelineState === "skipped" ? "passing" : pipelineState;
   const pipelineUrl = safeLink(pipeline.web_url);
-  return { ...listed(mr), checks, checkRuns,
+  // Right after a push GitLab may still name the pipeline of the commit before.
+  // A merged-result pipeline runs on a commit of its own, whose parent is the head.
+  const ranOn = typeof pipeline.sha === "string" ? pipeline.sha : "";
+  const checksCurrent = typeof pipeline.id !== "number" || (!!ranOn && (ranOn === mr.sha
+    || await call<Json>(ctx, `/repository/commits/${encodeURIComponent(ranOn)}`).then(({ json }) => { const parents = obj(json).parent_ids; return Array.isArray(parents) && parents.includes(mr.sha); }).catch(() => false)));
+  return { ...listed(mr), checks, checkRuns, fork: typeof mr.source_project_id !== "number" || mr.source_project_id !== mr.target_project_id, ...(checksCurrent ? {} : { checksCurrent: false }),
     ...(reviewDecision ? { reviewDecision } : {}),
     ...gitlabMergeState(mr.detailed_merge_status ?? mr.merge_status),
     ...(typeof pipeline.id === "number" ? { pipeline: { id: pipeline.id, state: pipelineState, ...(pipelineUrl ? { url: pipelineUrl } : {}) } } : {}),
     ...(given || required !== undefined ? { approvals: { given, ...(required !== undefined ? { required } : {}) } } : {}),
     ...(typeof mr.user_notes_count === "number" ? { comments: mr.user_notes_count } : {}),
     ...(mr.has_conflicts === true ? { conflicts: true } : {}) };
+}
+
+const DEVELOPER = 30; // GitLab's first access level that may push.
+
+async function watchRequest(ctx: Ctx, iid: number, known?: string, seen?: WatchRequest["seen"]): Promise<WatchLook> {
+  const mr = await requestDetail(ctx, iid);
+  const state = mr.state === "OPEN" ? "open" : mr.state === "MERGED" ? "merged" : "closed";
+  // A pipeline of the commit before says nothing about this one yet.
+  const current = mr.checksCurrent !== false;
+  const look: WatchLook = { state, url: String(mr.url ?? ""), base: String(mr.base ?? ""), headSha: String(mr.headSha ?? ""), updated: String(mr.updated ?? ""),
+    checks: current ? mr.checks as WatchLook["checks"] : "pending", ...watchedChecks(current ? (mr.checkRuns as Json[]) : []), fork: mr.fork !== false, conflict: mr.conflicts === true ? true : watchedConflict(mr.mergeState) };
+  if (state !== "open" || (known && known === look.updated)) return look;
+  const notes: Json[] = [];
+  for (let page = 1; page <= 5; page++) { // newest first
+    const { json } = await call<unknown[]>(ctx, `/merge_requests/${iid}/notes?sort=desc&order_by=created_at&per_page=100&page=${page}`);
+    const rows = (Array.isArray(json) ? json : []).map(obj);
+    notes.push(...rows);
+    if (rows.length < 100) break;
+  }
+  // GitLab tells a request for changes as a system note; its other system notes are bookkeeping.
+  const changes = (note: Json) => note.system === true && /^requested changes/i.test(String(note.body ?? ""));
+  const told = notes.filter(note => note.created_at && (note.system !== true || changes(note)));
+  if (!told.length) { look.news = []; return look; }
+  const viewer = ctx.account.user ?? String(obj((await hostJson<Json>(`${ctx.base}/user`, { token: ctx.token, scheme: "private-token" })).json).username ?? "");
+  const ids = new Map(told.map(note => [String(obj(note.author).username ?? ""), String(obj(note.author).id ?? "")]));
+  look.news = await trustNews(told.map((note): WatchNews => {
+    const author = String(obj(note.author).username ?? "");
+    return { id: `n${note.id}`, kind: changes(note) ? "review" : "comment", author, at: String(note.created_at), own: !!viewer && author.toLowerCase() === viewer.toLowerCase(),
+      trusted: obj(note.author).bot !== true && !/^(project|group)_\d+_bot/.test(author), ...(changes(note) ? { changes: true } : {}) };
+  }), seen, async author => {
+    const id = ids.get(author) ?? "";
+    if (!/^\d+$/.test(id)) return false;
+    return Number(obj((await call<Json>(ctx, `/members/all/${id}`).catch(notThere)).json).access_level) >= DEVELOPER;
+  });
+  return look;
 }
 
 function failed(error: unknown, domain: string): RequestList {
@@ -150,8 +195,10 @@ function failed(error: unknown, domain: string): RequestList {
 
 /** gh's --fill: one commit gives the title and body; several give a title from
  * the branch and a body listing them. */
-export async function fillFromCommits(root: string, baseRef: string, branch: string): Promise<{ title: string; body: string }> {
-  const raw = await git(root, "log", "--reverse", "--format=%s%x1f%b%x1e", `${baseRef}..${branch}`).catch(() => "");
+export async function fillFromCommits(root: string, baseRef: string, branch: string, fallbackRef?: string): Promise<{ title: string; body: string }> {
+  // A base typed in the form may not be fetched here; the default branch then tells which commits are new.
+  const read = (ref: string) => git(root, "log", "--reverse", "--format=%s%x1f%b%x1e", `${ref}..${branch}`);
+  const raw = await read(baseRef).catch(() => fallbackRef ? read(fallbackRef) : "").catch(() => "");
   const commits = raw.split("\x1e").map(entry => entry.trim()).filter(Boolean).map(entry => { const [subject, body = ""] = entry.split("\x1f"); return { subject: subject.trim(), body: body.trim() }; });
   if (commits.length === 1) return { title: commits[0].subject, body: commits[0].body };
   const words = branch.replace(/^[^/]+\//, "").replace(/[-_]+/g, " ").trim();
@@ -161,7 +208,7 @@ export async function fillFromCommits(root: string, baseRef: string, branch: str
 
 export const gitlab: GitHostProvider = {
   kind: "gitlab",
-  name: "GitLab",
+  name: hosts.gitlab.name,
   terms: MERGE_TERMS,
   supported: true,
 
@@ -177,7 +224,7 @@ export const gitlab: GitHostProvider = {
     } catch (error) { return failed(error, ctx.domain); }
   },
 
-  async open(root, branch, draft, host) {
+  async open(root, branch, draft, host, fields = {}) {
     const ctx = await context(root, host);
     if (!("base" in ctx)) return { ok: false, reason: ctx.reason, message: ctx.message };
     try {
@@ -186,8 +233,9 @@ export const gitlab: GitHostProvider = {
         throw error;
       });
       const { json: project } = await call<Json>(ctx, "");
-      const target = String(obj(project).default_branch ?? "main");
-      const fill = await fillFromCommits(root, `${host.remote ?? "origin"}/${target}`, branch);
+      const main = String(obj(project).default_branch ?? "main"), target = fields.base || main;
+      const commits = await fillFromCommits(root, `${host.remote ?? "origin"}/${target}`, branch, `${host.remote ?? "origin"}/${main}`);
+      const fill = { title: fields.title || commits.title, body: fields.body || commits.body };
       const title = draft && !/^draft:/i.test(fill.title) ? `Draft: ${fill.title}` : fill.title;
       try {
         const { json } = await call<Json>(ctx, "/merge_requests", { method: "POST", body: { source_branch: branch, target_branch: target, title, description: fill.body, remove_source_branch: true } });
@@ -204,6 +252,12 @@ export const gitlab: GitHostProvider = {
       const result = failed(error, ctx.domain);
       return { ok: false, reason: result.reason ?? "failed", message: result.message ?? "GitLab refused the merge request." };
     }
+  },
+
+  async watch(root, request, host) {
+    const ctx = await context(root, host);
+    if (!("base" in ctx)) throw new Error(String(ctx.message));
+    return watchRequest(ctx, request.number, request.known, request.seen);
   },
 
   async merge(root, request: MergeRequest, host) {

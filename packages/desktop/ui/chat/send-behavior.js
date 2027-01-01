@@ -1,3 +1,4 @@
+import { words } from "../git-words.js";
 // Phone parity rules, independent of the DOM and transport.
 export const PASTE_ATTACHMENT_BYTES = 32 * 1024;
 export const PASTE_ATTACHMENT_NAME = "pasted-text.txt";
@@ -44,8 +45,8 @@ export function pullRequestLanded(result, host) {
   if (url.protocol !== "https:" || !url.hostname) return null;
   const tail = url.pathname.split("/").filter(Boolean).at(-1);
   const number = Number.isInteger(result.number) && result.number > 0 ? result.number : /^\d+$/.test(tail || "") && Number(tail) > 0 ? Number(tail) : null;
-  const gitlab = host?.kind === "gitlab" || host === "gitlab";
-  const reference = number ? `${gitlab ? "MR !" : "PR #"}${number}` : gitlab ? "Merge request" : "Pull request";
+  const request = words(typeof host === "string" ? { kind: host } : host).request;
+  const reference = number ? `${request.short} ${request.ref}${number}` : request.long[0].toUpperCase() + request.long.slice(1);
   return { text: `${reference} ${result.existing === true ? "was already open" : "opened"}`, url: url.href, number };
 }
 

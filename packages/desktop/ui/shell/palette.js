@@ -11,6 +11,7 @@ import { hookGet, hookPost, targetQuery } from "../api.js";
 import { sectionHandle, sectionIds, sectionLabel, showSection } from "./sections.js";
 import { projectOf, store } from "./store.js";
 import { checksStrip, lastChecks } from "./ci-watch.js";
+import { words } from "../git-words.js";
 import { checksWord } from "../git-review.js";
 import { blend, clearRecent, readRecent, recentRows, recordPick, weights } from "./palette-recent.js";
 
@@ -26,7 +27,7 @@ export function registerCommand(cmd) {
 }
 
 const PROVIDER = { claude: "C", codex: "X", opencode: "O", copilot: "G", phren: "P" };
-const GROUP_ORDER = { Recent: -1, Sessions: 0, "Pull requests": 1, Projects: 2, "Go to": 3, Commands: 4, Files: 5 };
+const GROUP_ORDER = { Recent: -1, Sessions: 0, "Pull requests": 1, "Merge requests": 1, Requests: 1, Projects: 2, "Go to": 3, Commands: 4, Files: 5 };
 const CHECK_ICON = { failing: "✕", pending: "●", passing: "✓" };
 const MAX_ROWS = 200;
 const MEMORY_LIMIT = 20;
@@ -101,14 +102,16 @@ function sessionItems() {
 /** Palette rows for the open requests the CI watch last saw (failing first);
  * Enter opens the session's Changes › PRs. No Hook call of its own. */
 export function pullItems(pulls, openPulls) {
+  const terms = new Set((pulls ?? []).map(p => words(p.host).request.plural));
+  const group = terms.size > 1 ? "Requests" : terms.has("merge requests") ? "Merge requests" : "Pull requests";
   return checksStrip(pulls ?? []).map((pull) => ({
     id: `pull:${pull.computer}:${pull.project}:${pull.number}`,
-    group: "Pull requests",
+    group,
     kind: pull.checks === "failing" ? "needs" : "idle",
     boost: pull.checks === "failing" ? 400 : 0,
     icon: CHECK_ICON[pull.checks] ?? "#",
     title: `${pull.ref}${pull.number} ${pull.title}`,
-    meta: [checksWord(pull.checks) || "No checks", pull.project, pull.computer].filter(Boolean).join(" · "),
+    meta: [checksWord(pull.checks, words(pull.host).checks.status) || "No checks", pull.project, pull.computer].filter(Boolean).join(" · "),
     run() { openPulls(pull.computer, store.find(pull.computer, pull.child.id)?.child ?? pull.child); },
   }));
 }

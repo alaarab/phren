@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, open, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { BridgeError, type Json } from "./protocol.js";
 import { fingerprint, git, gitHead, gitRoot, withReviewIndex, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
@@ -122,6 +122,8 @@ export interface GitStatus {
   staged: number; unstaged: number; untracked: number; additions: number; deletions: number; files: GitStatusFile[];
   /** The branch a push guards: the upstream remote's `HEAD`, else `main`/`master`. */
   defaultBranch: string | null;
+  /** Everything here that the base branch lacks, committed or not. Null without a base. */
+  base?: { branch: string; commits: number; additions: number; deletions: number } | null;
   host: Awaited<ReturnType<typeof detectHost>>;
 }
 
@@ -129,6 +131,95 @@ async function repository(cwd: string): Promise<string> {
   const root = await gitRoot(cwd);
   if (!root) throw new BridgeError(409, "This pane is not in a Git repository.", { code: "git-not-repository" });
   return root;
+}
+
+/** The commit where the branch left its base; null with no base to compare with.
+ * The remote's copy of the base counts: a local one is often behind. */
+async function forkPoint(root: string, remote: string, base: string | null): Promise<string | null> {
+  if (!base) return null;
+  const refs = new Set((await git(root, "for-each-ref", "--format=%(refname)", `refs/remotes/${remote}/${base}`, `refs/heads/${base}`)).split("\n"));
+  const ref = [`refs/remotes/${remote}/${base}`, `refs/heads/${base}`].find(name => refs.has(name));
+  if (!ref) return null;
+  try { return (await git(root, "merge-base", "HEAD", ref)).trim(); }
+  catch (error) {
+    // No commit yet, or no common history: there is nothing to compare with.
+    if (error instanceof BridgeError && ["1", "128"].includes(String(error.details?.exitCode))) return null;
+    throw error;
+  }
+}
+
+/** The branch's own work since it left its base, read against the working tree. */
+async function baseChanges(root: string, remote: string, base: string | null, untracked: number): Promise<GitStatus["base"]> {
+  const fork = await forkPoint(root, remote, base);
+  if (!fork) return null;
+  const [commits, out] = await Promise.all([
+    git(root, "rev-list", "--count", `${fork}..HEAD`),
+    git(root, ...NO_DIFF, "--numstat", "-z", fork, "--"),
+  ]);
+  const counts = [...parseNumstat(out).values()];
+  return { branch: base!, commits: Number(commits), additions: untracked + counts.reduce((total, file) => total + file.additions, 0),
+    deletions: counts.reduce((total, file) => total + file.deletions, 0) };
+}
+
+/** Everything the branch changed since it left its base, committed or not, in
+ * the shape a commit has. A new file nobody staged is listed without a patch,
+ * each by itself also when its whole folder is new. */
+export function gitBranchDiff(cwd: string): Promise<Json> {
+  return withGitReadDeadline(async () => {
+    const root = await repository(cwd);
+    const branch = (await git(root, "branch", "--show-current")).trim();
+    const upstream = branch ? (await git(root, "for-each-ref", "--format=%(upstream:short)", `refs/heads/${branch}`)).trim() : "";
+    const remote = upstream.split("/")[0] || "origin", baseBranch = await defaultBranch(root, remote);
+    const fork = await forkPoint(root, remote, baseBranch);
+    if (!fork) return { base: null, files: [], totalFiles: 0, additions: 0, deletions: 0, truncated: false };
+    const [names, counts, untracked] = await Promise.all([
+      git(root, ...NO_DIFF, "-M", "--name-status", "-z", fork, "--"), git(root, ...NO_DIFF, "-M", "--numstat", "-z", fork, "--"),
+      newFiles(root),
+    ]);
+    const changed = await rangeFiles(root, [fork], names, counts, "branch");
+    const fresh = untracked.files;
+    const files = [...changed.files];
+    let additions = changed.additions, budget = MAX_FRESH_BYTES;
+    for (const file of fresh.slice(0, Math.max(0, MAX_SHOW_FILES - files.length))) {
+      if (file.endsWith("/")) { files.push({ path: file, status: "?", directory: true, ...UNKNOWN_COUNTS, binary: false, sections: [] }); continue; }
+      const count = await freshCounts(root, file, budget);
+      budget -= count.read; additions += count.additions;
+      files.push({ path: file, status: "?", additions: count.additions, deletions: 0, binary: count.binary, countsComplete: count.countsComplete, sections: [] });
+    }
+    const totalFiles = changed.totalFiles + fresh.length;
+    return { base: { branch: baseBranch, sha: fork }, branch, files, totalFiles, additions, deletions: changed.deletions,
+      truncated: changed.truncated || untracked.folders || files.length < totalFiles };
+  });
+}
+
+/** The new files nobody staged. With more of them than one answer holds, as in a
+ * build or data folder nobody ignored, each new folder is one row ending in a slash. */
+async function newFiles(root: string): Promise<{ files: string[]; folders: boolean }> {
+  const list = async (...options: string[]) => (await git(root, "ls-files", "--others", "--exclude-standard", "--full-name", "-z", ...options)).split("\0").filter(Boolean);
+  try {
+    // A nested repository is named with a slash at its end; its files are not this branch's.
+    return { files: (await list()).filter(file => !file.endsWith("/")), folders: false };
+  } catch (error) {
+    if (!tooLong(error)) throw error;
+    const rows = await list("--directory", "--no-empty-directory");
+    const nested = await Promise.all(rows.map(row => row.endsWith("/") ? lstat(path.join(root, row, ".git")).then(() => true, () => false) : false));
+    return { files: rows.filter((_, index) => !nested[index]), folders: true };
+  }
+}
+
+const MAX_FRESH_BYTES = 50_000_000;
+/** A new file's lines counted here: a Git call for each of hundreds would use up the time a read has. */
+async function freshCounts(root: string, file: string, budget: number): Promise<Counts & { read: number }> {
+  const unknown = { additions: 0, deletions: 0, binary: false, countsComplete: false, read: 0 };
+  const info = await lstat(path.join(root, file)).catch(() => undefined);
+  if (!info?.isFile() || info.size > Math.min(5_000_000, budget)) return unknown;
+  const bytes = await readFile(path.join(root, file)).catch(() => undefined);
+  if (!bytes) return unknown;
+  const read = bytes.length;
+  if (bytes.subarray(0, 8000).includes(0)) return { ...unknown, binary: true, read };
+  let lines = 0;
+  for (let at = bytes.indexOf(10); at >= 0; at = bytes.indexOf(10, at + 1)) lines++;
+  return { ...unknown, additions: lines + (read && bytes[read - 1] !== 10 ? 1 : 0), countsComplete: true, read };
 }
 
 /** Working-tree status, one record per section: a file edited in both the index
@@ -141,7 +232,8 @@ async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitSt
   const root = await repository(cwd);
   treeCache.delete(root);
   const { data, indexTree } = await withReviewIndex(root, () => collect(root));
-  const fallback = await defaultBranch(root, data.upstream?.split("/")[0] || "origin");
+  const remote = data.upstream?.split("/")[0] || "origin";
+  const fallback = await defaultBranch(root, remote);
   const host = await detectHost(root, data.branch);
   const { apiHost } = await tokenDestination(root, host);
   host.apiHost = apiHost;
@@ -182,13 +274,15 @@ async function readGitStatus(cwd: string, untrackedPath?: string): Promise<GitSt
     if (!row.staged && !row.directory) row.fingerprint = await fingerprint(root, row.path);
   }
   const truncated = data.staged.size + data.unstaged.size + data.untracked.length > files.length;
+  const base = untrackedPath === undefined
+    ? await baseChanges(root, remote, fallback, files.reduce((total, file) => total + (file.status === "?" ? file.additions : 0), 0)) : undefined;
   return { repository: root, indexTree, observedAt: new Date().toISOString(), truncated,
     countsComplete: !truncated && files.every(file => file.countsComplete === true),
     totalFiles: new Set([...data.staged.keys(), ...data.unstaged.keys(), ...data.untracked]).size,
     branch: data.branch, upstream: data.upstream ?? null, ahead: data.ahead, behind: data.behind,
     staged: data.staged.size, unstaged: data.unstaged.size, untracked: data.untracked.length,
     additions: files.reduce((total, file) => total + file.additions, 0), deletions: files.reduce((total, file) => total + file.deletions, 0), files,
-    defaultBranch: fallback, host };
+    defaultBranch: fallback, ...(base === undefined ? {} : { base }), host };
 }
 
 /** The repository's remotes, so a branch ref can be told from a remote-tracking
@@ -413,7 +507,8 @@ export async function gitPulls(cwd: string, retried = false): Promise<Json> {
       // when the host's tool picked it, else the remote's. With no requests listed there is no card to bind.
       const { repository: listed, ...rest } = list;
       const remote = host.domain ? listed ?? host.webUrl : null;
-      return { ...rest, branch: branch || null, host, remote: remote ? normalizeRemote(remote) : null };
+      // `readAt`: a cached answer is not a second look.
+      return { ...rest, branch: branch || null, host, remote: remote ? normalizeRemote(remote) : null, readAt: Date.now() };
     })).then(list => ({
       // Outside the cache, which worktrees of one repository share: this checkout, what `expectedRepository` is checked against.
       ...list, repository: root,
@@ -686,6 +781,81 @@ async function emptyTree(root: string): Promise<string> {
 
 const MAX_SHOW_FILES = 300, MAX_SHOW_PATCH = 1_000_000, MAX_FILE_PATCH = 200_000;
 
+const tooLong = (error: unknown) => error instanceof BridgeError && error.details?.code === "git-output-limit";
+
+interface PatchWanted { file: string; oldPath?: string; lines: number }
+const pathspecs = ({ file, oldPath }: PatchWanted) => [file, ...(oldPath ? [oldPath] : [])].map(name => `:(literal)${name}`);
+
+const ESCAPES: Record<number, string> = { 7: "\\a", 8: "\\b", 9: "\\t", 10: "\\n", 11: "\\v", 12: "\\f", 13: "\\r", 34: "\\\"", 92: "\\\\" };
+/** A path as Git writes it in a patch: quoted when it holds a control, quote or non-ASCII character. */
+function quoted(name: string): string {
+  if (/^[ !#-[\]-~]*$/.test(name)) return name;
+  return '"' + [...Buffer.from(name)].map(byte => ESCAPES[byte] ?? (byte < 32 || byte > 126 ? "\\" + byte.toString(8).padStart(3, "0") : String.fromCharCode(byte))).join("") + '"';
+}
+
+/** The patches of many files, by path, from as few Git calls as possible: hundreds
+ * of calls do not finish within a read's time limit. A call is kept small enough for
+ * its output limit and a Windows command line. A file it cannot answer, one whose name
+ * Git quotes or whose patch is over the limit, is asked for alone; null is still too long. What no answer has room for is left out. */
+async function patchesOf(root: string, range: string[], wanted: PatchWanted[]): Promise<Map<string, string | null>> {
+  const found = new Map<string, string | null>();
+  // What an answer still has room for, counted as rangeFiles does: past it nobody sees a patch, so none is read.
+  let room = MAX_SHOW_PATCH;
+  for (let next = 0; next < wanted.length && room > 0;) {
+    const group: PatchWanted[] = [];
+    for (let lines = 0, chars = 0; next < wanted.length; next++) {
+      lines += wanted[next].lines; chars += pathspecs(wanted[next]).join(" ").length + 1;
+      if (group.length && (lines > 20_000 || chars > 16_000)) break;
+      group.push(wanted[next]);
+    }
+    const headers = new Map(group.map(item => [`diff --git ${quoted(`a/${item.oldPath ?? item.file}`)} ${quoted(`b/${item.file}`)}`, item.file]));
+    try {
+      const out = await git(root, ...NO_DIFF, "--src-prefix=a/", "--dst-prefix=b/", "-M", ...range, "--", ...group.flatMap(pathspecs));
+      // Inside a patch every line starts with a mark, so this opens a file. A file that became a link has two parts.
+      for (const part of ("\n" + out).split("\ndiff --git ").slice(1)) {
+        const text = "diff --git " + part, file = headers.get(text.slice(0, text.indexOf("\n")));
+        if (file !== undefined) found.set(file, (found.get(file) ?? "") + text + (text.endsWith("\n") ? "" : "\n"));
+      }
+    } catch (error) { if (!tooLong(error)) throw error; }
+    for (const item of group) {
+      if (room <= 0) break;
+      if (!found.has(item.file)) {
+        try { found.set(item.file, await git(root, ...NO_DIFF, "-M", ...range, "--", ...pathspecs(item))); }
+        catch (error) { if (!tooLong(error)) throw error; found.set(item.file, null); }
+      }
+      room -= Math.min(found.get(item.file)?.length ?? 0, MAX_FILE_PATCH);
+    }
+  }
+  return found;
+}
+
+/** Each file between `range` (one commit: up to the working tree) with its counts and patch, within one budget. */
+async function rangeFiles(root: string, range: string[], names: string, counts: string, kind: "commit" | "branch") {
+  const stats = parseNumstat(counts), tokens = names.split("\0");
+  const rows: { file: string; oldPath?: string; status: string; count: Counts }[] = [];
+  let totalFiles = 0, truncated = false, remaining = MAX_SHOW_PATCH, additions = 0, deletions = 0;
+  for (let index = 0; index < tokens.length; index++) {
+    const code = tokens[index]; if (!code) continue;
+    const oldPath = /^[RC]/.test(code) ? tokens[++index] : undefined, file = tokens[++index];
+    if (!file) break;
+    totalFiles++;
+    const count = stats.get(file) ?? { additions: 0, deletions: 0, binary: false, countsComplete: false };
+    additions += count.additions; deletions += count.deletions;
+    if (rows.length < MAX_SHOW_FILES) rows.push({ file, oldPath, status: statusLetter(code), count }); else truncated = true;
+  }
+  const patches = await patchesOf(root, range, rows.filter(row => !row.count.binary)
+    .map(({ file, oldPath, count }) => ({ file, oldPath, lines: count.additions + count.deletions })));
+  const files: Json[] = rows.map(({ file, oldPath, status, count }) => {
+    const patch = count.binary ? "" : patches.get(file) ?? null, limit = Math.min(MAX_FILE_PATCH, remaining);
+    const clipped = patch === null || patch.length > limit;
+    remaining -= Math.min(patch?.length ?? 0, limit); truncated ||= clipped;
+    const section = { id: `${kind}:${file}`, kind, binary: count.binary || /^(?:Binary files |GIT binary patch)/m.test(patch ?? ""), loadState: "loaded", patch: (patch ?? "").slice(0, limit), truncated: clipped };
+    return { path: file, ...(oldPath ? { oldPath } : {}), status, additions: count.additions, deletions: count.deletions,
+      binary: count.binary, countsComplete: count.countsComplete, sections: [section] };
+  });
+  return { files, totalFiles, additions, deletions, truncated };
+}
+
 /** One commit as the phone's commit screen shows it: message, author and
  * committer, parents and refs, and every file it changed against its first
  * parent (what GitHub shows for a merge) with counts and a bounded patch in
@@ -712,33 +882,7 @@ async function readGitShow(cwd: string, sha: unknown): Promise<Json> {
     git(root, "diff-tree", "-r", "-z", "-M", "--no-commit-id", "--name-status", ...range),
     git(root, "diff-tree", "-r", "-z", "-M", "--no-commit-id", "--numstat", ...range),
   ]);
-  const stats = parseNumstat(counts);
-  const tokens = names.split("\0");
-  const files: Json[] = [];
-  let totalFiles = 0, truncated = false, remaining = MAX_SHOW_PATCH, additions = 0, deletions = 0;
-  for (let index = 0; index < tokens.length; index++) {
-    const code = tokens[index]; if (!code) continue;
-    const renamed = /^[RC]/.test(code);
-    const oldPath = renamed ? tokens[++index] : undefined, file = tokens[++index];
-    if (!file) break;
-    totalFiles++;
-    const count = stats.get(file) ?? { additions: 0, deletions: 0, binary: false, countsComplete: false };
-    additions += count.additions; deletions += count.deletions;
-    if (files.length >= MAX_SHOW_FILES) { truncated = true; continue; }
-    const status = statusLetter(code);
-    let section: Json;
-    if (remaining <= 0 || count.binary) {
-      section = { id: `commit:${file}`, kind: "commit", binary: count.binary, loadState: "loaded", patch: "", truncated: !count.binary };
-      truncated ||= !count.binary;
-    } else {
-      const patch = await git(root, ...NO_DIFF, "-M", ...range, "--", ...[file, ...(oldPath ? [oldPath] : [])].map(name => `:(literal)${name}`));
-      const limit = Math.min(MAX_FILE_PATCH, remaining), clipped = patch.length > limit;
-      section = { id: `commit:${file}`, kind: "commit", binary: /^(?:Binary files |GIT binary patch)/m.test(patch), loadState: "loaded", patch: patch.slice(0, limit), truncated: clipped };
-      remaining -= Math.min(patch.length, limit); truncated ||= clipped;
-    }
-    files.push({ path: file, ...(oldPath ? { oldPath } : {}), status, additions: count.additions, deletions: count.deletions,
-      binary: count.binary, countsComplete: count.countsComplete, sections: [section] });
-  }
+  const { files, totalFiles, additions, deletions, truncated } = await rangeFiles(root, range, names, counts, "commit");
   return { sha: full, short, subject, body: newline < 0 ? "" : body.slice(newline + 1).replace(/^\n+/, ""), author, authorEmail, date,
     committer, committed, parents, refs: refEntries(spec ?? "", await remotes(root)), files, totalFiles, additions, deletions, truncated };
 }

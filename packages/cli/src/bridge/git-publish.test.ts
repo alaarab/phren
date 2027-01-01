@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { checkRollup, gitPulls, gitStatus, invalidatePulls } from "./git.js";
-import { gitCommit, gitPullRequest, gitPush, runCombined } from "./git-publish.js";
+import { gitCommit, gitPullRequest, gitPush, requestFields, runCombined } from "./git-publish.js";
 import { BridgeError } from "./protocol.js";
 
 const execFileAsync = promisify(execFile);
@@ -347,6 +347,31 @@ GIT_INDEX_FILE=.git/index git add ${file}
   });
 
   // The fake gh is a /bin/sh script, which Windows cannot execute.
+  it.skipIf(process.platform === "win32")("publishes only the branch and commit the client looked at", async () => {
+    const { root, git, remoteGit } = await clone();
+    await git("checkout", "-q", "-b", "feature/seen");
+    await git("commit", "-q", "--allow-empty", "-m", "Seen");
+    const head = (await git("rev-parse", "HEAD")).trim();
+    await git("commit", "-q", "--allow-empty", "-m", "Nobody saw this");
+    await expect(gitPush(root, undefined, undefined, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-head-changed" } });
+    await git("reset", "-q", "--hard", head);
+    await git("checkout", "-q", "-b", "feature/other");
+    await expect(gitPush(root, undefined, undefined, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-branch-changed" } });
+    await expect(gitPullRequest(root, false, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-branch-changed" } });
+    expect((await remoteGit("branch", "--list", "feature/*")).trim()).toBe("");
+
+    await git("checkout", "-q", "feature/seen");
+    await expect(gitPullRequest(root, false, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-head-changed" } });
+    expect(await gitPush(root, undefined, undefined, { branch: "feature/seen", head })).toMatchObject({ ok: true, setUpstream: true, upstream: "origin/feature/seen" });
+    expect((await remoteGit("rev-parse", "feature/seen")).trim()).toBe(head);
+    expect((await git("rev-parse", "--abbrev-ref", "feature/seen@{upstream}")).trim()).toBe("origin/feature/seen");
+    // Past both checks: gh is asked, and is not signed in.
+    expect(await gitPullRequest(root, false, { branch: "feature/seen", head })).toMatchObject({ ok: false, reason: "auth" });
+    await git("checkout", "-q", "main");
+    await git("commit", "-q", "--allow-empty", "-m", "On main");
+    await expect(gitPush(root, undefined, undefined, { branch: "main", head: (await git("rev-parse", "HEAD")).trim() })).rejects.toMatchObject({ status: 409, details: { defaultBranch: "main" } });
+  });
+
   it.skipIf(process.platform === "win32")("reports a missing or signed-out gh, and opens or finds the branch's pull request", async () => {
     const { root, git } = await clone();
     await git("checkout", "-q", "-b", "feature/pr");
@@ -361,6 +386,12 @@ GIT_INDEX_FILE=.git/index git add ${file}
     expect(await gitPullRequest(root, true)).toMatchObject({ ok: true, url: "https://github.com/sam/phren/pull/51", branch: "feature/pr", draft: true,
       host: { kind: "github", name: "GitHub", source: "remote-override", terms: { short: "PR" } } });
     expect(await readFile(path.join(stub, "calls.log"), "utf8")).toContain("pr create --fill --head feature/pr --draft");
+
+    await gitPullRequest(root, false, {}, requestFields({ title: " -x: typed ", body: "My words", base: "release/1" }));
+    expect(await readFile(path.join(stub, "calls.log"), "utf8")).toContain("pr create --fill --head feature/pr --title=-x: typed --body=My words --base=release/1");
+    await rejects(gitPullRequest(root, false, {}, { base: "feature/pr" }), 400, /into itself/);
+    expect(requestFields({ title: " ", body: "", base: "" })).toEqual({});
+    for (const bad of [{ title: "two\nlines" }, { base: "--web" }, { base: "a b" }, { base: "a..b" }, { title: 4 }]) expect(() => requestFields(bad)).toThrow();
 
     await writeFile(path.join(stub, "create.out"), "a pull request for branch \"feature/pr\" into branch \"main\" already exists:\nhttps://github.com/sam/phren/pull/51\n");
     await writeFile(path.join(stub, "create.code"), "1");

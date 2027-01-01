@@ -144,12 +144,13 @@ export interface StatusEvent {
   message: string;
 }
 
-/** Agent completed its task successfully. */
+/** A child finished running, possibly before completing the task. */
 export interface DoneEvent {
   type: "done";
   agentId: string;
   result: {
     finalText: string;
+    stopReason?: import("../agent-loop/types.js").TurnStopReason;
     turns: number;
     toolCalls: number;
     totalCost?: string;

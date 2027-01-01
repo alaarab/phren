@@ -7,7 +7,7 @@ import { fileVersion } from "./file-range.js";
 import { writeRepoFile } from "./file-write.js";
 
 // Lets a test hold the final rename open, so two saves overlap at the swap.
-const slowRename = vi.hoisted(() => ({ noLinks: false, full: false, ms: 0, foldCase: false, preserveSpelling: false, replacement: "", rewrite: "", omitDevice: false }));
+const slowRename = vi.hoisted(() => ({ noLinks: false, full: false, ms: 0, foldCase: false, preserveSpelling: false, replacement: "", rewrite: "", omitDevice: false, closeStamps: false }));
 vi.mock("node:fs/promises", async original => {
   const actual = await original<typeof import("node:fs/promises")>();
   // Emulate a case-insensitive volume when the test host has distinct paths.
@@ -26,6 +26,17 @@ vi.mock("node:fs/promises", async original => {
         vi.spyOn(handle, "sync").mockImplementationOnce(async () => {
           await sync();
           await actual.rename(slowRename.replacement, args[0]);
+        });
+      }
+      if (slowRename.closeStamps) {
+        const close = handle.close.bind(handle);
+        vi.spyOn(handle, "close").mockImplementationOnce(async () => {
+          const { ino } = await handle.stat();
+          await close();
+          for (const name of await actual.readdir(path.dirname(String(args[0])))) {
+            const file = path.join(path.dirname(String(args[0])), name);
+            if ((await actual.lstat(file)).ino === ino) await actual.chmod(file, 0o600);
+          }
         });
       }
       if (slowRename.full) vi.spyOn(handle, "writeFile").mockImplementationOnce(async () => {
@@ -76,8 +87,10 @@ describe("writeRepoFile", () => {
     slowRename.replacement = path.join(root, "other");
     try {
       await writeFile(slowRename.replacement, "other");
-      expect(await code(writeRepoFile(root, "dest", "first"))).toBe("409:file-changed");
-      expect(await readFile(path.join(root, "dest"), "utf8")).toBe("other");
+      const result = await code(writeRepoFile(root, "dest", "first"));
+      // Windows refuses to replace the file while the save still holds it open.
+      expect(result).toBe(process.platform === "win32" ? "undefined:" : "409:file-changed");
+      expect(await readFile(path.join(root, "dest"), "utf8")).toBe(process.platform === "win32" ? "first" : "other");
     } finally { slowRename.noLinks = false; slowRename.replacement = ""; }
   });
 
@@ -114,6 +127,21 @@ describe("writeRepoFile", () => {
       expect(await code(writeRepoFile(root, "src/a.ts", "stale", created.version))).toBe("409:file-changed");
     } finally {
       slowRename.omitDevice = false;
+      Object.defineProperty(process, "platform", { value: platform });
+    }
+  });
+
+  it("returns a version the next save can name when closing the file moves its change time, as on Windows", async () => {
+    const platform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32" });
+    slowRename.closeStamps = true;
+    try {
+      const created = await writeRepoFile(root, "src/a.ts", "first");
+      expect(created.version).toBe(await versionOf("src/a.ts"));
+      const saved = await writeRepoFile(root, "src/a.ts", "second", created.version);
+      expect(saved.version).toBe(await versionOf("src/a.ts"));
+    } finally {
+      slowRename.closeStamps = false;
       Object.defineProperty(process, "platform", { value: platform });
     }
   });

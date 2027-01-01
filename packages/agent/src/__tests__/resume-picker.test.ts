@@ -1,3 +1,4 @@
+import { saveSessionMessages } from "../memory/session.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
@@ -37,6 +38,26 @@ describe("/resume", () => {
     return c;
   }
   const printed = () => stderr.mock.calls.map((c) => String(c[0])).join("");
+
+  it("outside a project offers only this directory even with a store", async () => {
+    writeSession(store, "dddd4444", "here", { cwd: process.cwd() });
+    const c = ctx();
+    c.phrenCtx = { project: null } as never;
+    const pick = vi.fn().mockResolvedValue(null);
+    c.pickFromList = pick;
+    await resumeCommand(["/resume"], c);
+    expect(pick.mock.calls[0][1]).toEqual([expect.objectContaining({ label: "here" })]);
+  });
+
+  it("outside a project never falls back to a foreign snapshot", async () => {
+    fs.rmSync(path.join(store, ".sessions"), { recursive: true });
+    saveSessionMessages(store, "aaaa1111", [{ role: "user", content: "foreign" }], "app");
+    const c = ctx();
+    c.phrenCtx = { project: null } as never;
+    await resumeCommand(["/resume"], c);
+    expect(c.session.messages).toEqual([]);
+    expect(printed()).toContain("No previous session");
+  });
 
   it("opens the picker with this project's sessions, newest first, and loads the one picked", async () => {
     const c = ctx();

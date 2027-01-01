@@ -420,7 +420,7 @@ test("projects section renders", async ({ page }) => {
   await expect(forge.locator(".pj-forge-branch")).toContainText("feat/login");
   await expect(forge.locator(".pj-forge-branch .pj-checks.failing")).toBeVisible();
   await expect(forge.locator(".pj-row")).toHaveCount(2);
-  await expect(forge.locator(".pj-row", { hasText: "#41 Faster store sync" })).toContainText("Checks pass");
+  await expect(forge.locator(".pj-row", { hasText: "#41 Faster store sync" })).toContainText("Pipeline passing");
   await page.screenshot({ path: test.info().outputPath("project-forge.png") });
   // New agent opens the shared launch sheet on this project.
   await page.getByRole("button", { name: "New agent" }).click();

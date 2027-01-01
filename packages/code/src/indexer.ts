@@ -141,25 +141,26 @@ function authorHashOf(authorLine: string): string {
  * what makes a cold index of a real repository affordable. Author identity is
  * reduced to a hash immediately.
  */
-export function collectLastCommit(repoRoot: string, wanted: ReadonlySet<string>): Map<string, BlameInfo> {
+export function collectLastCommit(repoRoot: string, wanted: ReadonlySet<string>): Map<string, BlameInfo> | null {
   const result = new Map<string, BlameInfo>();
   if (wanted.size === 0) return result;
   let output: string;
   try {
-    output = runGit(repoRoot, ["log", "--no-merges", `--format=${AUTHOR_HEADER}%an <%ae>${FIELD_SEPARATOR}%aI`, "--name-only"]) as string;
+    output = runGit(repoRoot, ["log", "--no-merges", `--format=${AUTHOR_HEADER}%an <%ae>${FIELD_SEPARATOR}%aI`, "--name-only", "-z"]) as string;
   } catch (err: unknown) {
     logger.debug("code", `git log failed for ${repoRoot}: ${errorMessage(err)}`);
-    return result;
+    return null;
   }
   let current: BlameInfo | undefined;
-  for (const line of output.split("\n")) {
+  for (const line of output.split("\0")) {
     if (line.startsWith(AUTHOR_HEADER)) {
       const parts = line.slice(AUTHOR_HEADER.length).split(FIELD_SEPARATOR);
       current = { authorHash: authorHashOf(parts[0] ?? ""), at: parts[1] ?? "" };
       continue;
     }
     if (!current) continue;
-    const file = normalizeNameOnlyPath(line);
+    // Git inserts a newline before the first path after each commit header.
+    const file = line.replace(/^\n/, "");
     if (!file || !wanted.has(file) || result.has(file)) continue;
     result.set(file, current);
   }
@@ -167,7 +168,7 @@ export function collectLastCommit(repoRoot: string, wanted: ReadonlySet<string>)
 }
 
 /** A single file's last commit, used by the incremental path to stay fast. */
-export function collectFileLastCommit(repoRoot: string, file: string): BlameInfo | undefined {
+export function collectFileLastCommit(repoRoot: string, file: string): BlameInfo | undefined | null {
   try {
     const output = runGit(repoRoot, ["log", "-1", "--no-merges", `--format=${AUTHOR_HEADER}%an <%ae>${FIELD_SEPARATOR}%aI`, "--", file]) as string;
     const line = output.split("\n").find(entry => entry.startsWith(AUTHOR_HEADER));
@@ -176,18 +177,8 @@ export function collectFileLastCommit(repoRoot: string, file: string): BlameInfo
     return { authorHash: authorHashOf(parts[0] ?? ""), at: parts[1] ?? "" };
   } catch (err: unknown) {
     logger.debug("code", `${file}: git log failed: ${errorMessage(err)}`);
-    return undefined;
+    return null;
   }
-}
-
-function normalizeNameOnlyPath(line: string): string {
-  const trimmed = line.trim();
-  if (!trimmed) return "";
-  // Renames print as "old => new" (or "{old => new}/suffix"). Take the target.
-  if (trimmed.includes(" => ")) {
-    return trimmed.replace(/\{([^}]*?) => ([^}]*?)\}/g, "$2").split(" => ").pop()!.replace(/\{|\}/g, "").trim();
-  }
-  return trimmed;
 }
 
 // Published versions of @phren/cli before the forge layer lack the shared lookup.
@@ -277,6 +268,22 @@ async function indexProjectLocked(store: string, project: string, options: Index
       existing = new Map();
     }
 
+    // A commit can change attribution without changing the bytes we parsed.
+    const previousHead = getMeta(db, "indexed_head");
+    let head = "";
+    let touched: Set<string> | undefined;
+    try {
+      head = runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]).toString().trim();
+      if (previousHead && previousHead !== head && !rootChanged) {
+        // Include both sides of a branch switch and edits reverted within the range.
+        const paths = runGit(repoRoot, ["log", "--format=", "--name-only", "-z", "--no-renames", `${previousHead}...${head}`]);
+        touched = new Set(paths.toString().split("\0"));
+      }
+    } catch (err) {
+      // Unborn branch or unavailable history: refresh all cached paths on the next known HEAD.
+      logger.debug("code", `history range unavailable: ${errorMessage(err)}`);
+    }
+    const refresh: string[] = [];
     const untracked = new Set<string>();
     const files = gitSourceFiles(repoRoot, untracked).filter(shouldIndex);
     const currentPaths = new Set<string>();
@@ -303,21 +310,33 @@ async function indexProjectLocked(store: string, project: string, options: Index
       }
       currentPaths.add(file);
       const hash = crypto.createHash("sha256").update(source).digest("hex");
-      if (!options.full && !rootChanged && !needsReferenceNames && !needsSymbolChanges && existing.get(file)?.hash === hash) continue;
+      if (!options.full && !rootChanged && !needsReferenceNames && !needsSymbolChanges && existing.get(file)?.hash === hash) {
+        if (head && head !== previousHead && (!touched || touched.has(file))) refresh.push(file);
+        continue;
+      }
 
       pending.push({ file, hash, language: languageForFile(file)?.name ?? "unknown", mtime: Math.floor(stat.mtimeMs), source });
     }
 
     const vanished = [...existing.keys()].filter(file => !currentPaths.has(file));
-    const changed = pending.map(entry => entry.file).filter(file => !untracked.has(file));
+    const changed = pending.map(entry => entry.file).concat(refresh).filter(file => !untracked.has(file));
+    // A failed lookup (null) must not erase cached attribution. A successful
+    // lookup with no commit (undefined) really does have no attribution.
+    const failed = new Set<string>();
     const blame = new Map<string, BlameInfo>();
     if (changed.length > 0 && changed.length <= 24) {
       for (const file of changed) {
         const info = collectFileLastCommit(repoRoot, file);
-        if (info) blame.set(file, info);
+        if (info === null) failed.add(file);
+        else if (info) blame.set(file, info);
       }
     } else {
-      for (const [file, info] of collectLastCommit(repoRoot, new Set(changed))) blame.set(file, info);
+      const history = collectLastCommit(repoRoot, new Set(changed));
+      if (history) {
+        for (const [file, info] of history) blame.set(file, info);
+      } else {
+        for (const file of changed) failed.add(file);
+      }
     }
 
     let parsedCount = 0;
@@ -342,7 +361,8 @@ async function indexProjectLocked(store: string, project: string, options: Index
           parent: symbol.parent,
           exported: symbol.exported,
         }));
-        replaceFileSymbols(db, entry.file, symbols, blameForFile(symbols, blame.get(entry.file)), entry.source);
+        const attribution = !rootChanged && failed.has(entry.file) ? null : blameForFile(symbols, blame.get(entry.file));
+        replaceFileSymbols(db, entry.file, symbols, attribution, entry.source);
         replaceReferenceNames(db, entry.file, result.references);
         upsertFileRow(db, { path: entry.file, hash: entry.hash, language: entry.language, mtime: entry.mtime });
         parsedCount += 1;
@@ -350,6 +370,16 @@ async function indexProjectLocked(store: string, project: string, options: Index
         options.onProgress?.({ file: entry.file, index: done, total: pending.length });
       }
 
+      for (const file of refresh) {
+        if (failed.has(file)) continue;
+        db.run("DELETE FROM blame WHERE file = ?", [file]);
+        const info = blame.get(file);
+        if (info) db.run(
+          "INSERT OR REPLACE INTO blame (file, line, author_hash, at) SELECT file, line, ?, ? FROM symbols WHERE file = ?",
+          [info.authorHash, info.at, file],
+        );
+      }
+      setMeta(db, "indexed_head", failed.size ? "" : head);
       for (const file of vanished) purgeFile(db, file);
 
       if (parsedCount > 0 || vanished.length > 0) resolveReferences(db);

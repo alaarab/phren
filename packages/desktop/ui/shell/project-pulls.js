@@ -148,13 +148,21 @@ export function createPullsFeed({
       if (hit?.skipUntil && now() < hit.skipUntil) continue;
       readable++;
       const old = hit?.data && now() - hit.at > DROP_MS;
-      if (hit?.data && !old) pulls.push({ computer, project, directory, data: hit.data, at: hit.at, stale: hit.stale === true });
+      if (hit?.data && !old) pulls.push({ computer, project, directory: hit.data.directory || directory, data: hit.data, at: hit.at, stale: hit.stale === true });
       if (hit?.failed || hit?.stale || old) unread++;
     }
     return { pulls, unread, readable };
   }
 
-  const registered = (body) => (Array.isArray(body?.repos) ? body.repos : []).filter((r) => r.registered && r.name);
+  function registered(body) {
+    // The route accepts a registered project name, which may differ from the folder.
+    const projects = new Map();
+    for (const repo of Array.isArray(body?.repos) ? body.repos : []) {
+      const name = repo.project || repo.name;
+      if (repo.registered && name && !projects.has(name)) projects.set(name, { name, directory: repo.directory });
+    }
+    return [...projects.values()];
+  }
   async function repos(computer, force) {
     const body = await repositories.read(computer, {
       force, now, load: () => limit(computer, () => { guard(); return get(computer, "/v1/projects/repos"); }),
@@ -203,8 +211,10 @@ export function createPullsFeed({
         attempted++;
         try {
           const data = await limit(computer, () => { guard(); return get(computer, `/v1/projects/${encodeURIComponent(repo.name)}/git`); });
+          if (cache.get(k) !== prev || !computers().includes(computer) || (data?.project && data.project !== repo.name)) return;
           if (rememberProjectGit(computer, repo.name, data, now()) === "failed") failed++;
         } catch (error) {
+          if (cache.get(k) !== prev || !computers().includes(computer)) return;
           if (error === CANCELLED) { attempted--; return; }
           if (error?.status === 404) rememberNoCheckout(computer, repo.name, now());
           else { failed++; rememberFailure(computer, repo.name, now()); }

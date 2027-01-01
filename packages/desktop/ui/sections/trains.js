@@ -1,3 +1,4 @@
+import { words } from "../git-words.js";
 import { dispatches, repositories } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Trains: release trains. Groups the open PRs waiting to ship per repository,
@@ -191,7 +192,7 @@ export function mountTrains(container, { scoped = false } = {}) {
       state.pulls.set(key, {
         available: body?.available === true,
         pulls: Array.isArray(body?.pulls) ? body.pulls : [],
-        current: body?.current ?? null, source: releaseSource(project ? { ...at, project } : at, body), known: !!project, error: "",
+        host: body?.host, current: body?.current ?? null, source: releaseSource(project ? { ...at, project } : at, body), known: !!project, error: "",
       });
     } catch (err) {
       const last = state.pulls.get(key);
@@ -296,7 +297,8 @@ export function mountTrains(container, { scoped = false } = {}) {
     return { source, known, key: source.key, computer: source.computer, project: source.project, repo, prs: new Map() };
   }
 
-  function addPulls(group, { pulls, current }, heads) {
+  function addPulls(group, { pulls, current, host }, heads) {
+    group.host = host;
     for (const pull of pulls ?? []) {
       if (pull?.number == null || !belongsTo(group.source, pull)) continue;
       const pr = mergePr(group, `#${pull.number}`, pull, heads);
@@ -409,7 +411,7 @@ export function mountTrains(container, { scoped = false } = {}) {
   function renderRepos() {
     if (!repos.length) {
       const text = !onlineComputers().length ? "No computer online."
-        : state.error || (state.settled ? "No open pull requests waiting." : "Loading\u2026");
+        : state.error || (state.settled ? `No open ${words(state.scope?.forge?.data?.host).request.plural} waiting.` : "Loading\u2026");
       patchChildren(reposEl, [{ key: "empty", node: el("div", "trains-empty", text) }]);
       return;
     }
@@ -419,13 +421,15 @@ export function mountTrains(container, { scoped = false } = {}) {
   }
 
   function prRow(group, pr) {
+    const forge = state.scope?.forge;
+    const request = words(forge?.data?.host ?? group.host).request;
     const wrap = el("div", "trains-pr");
     const main = el("div", "trains-pr-main");
     const body = el("div", "trains-pr-main-body");
     const title = pr.url ? el("a", "trains-pr-title") : el("div", "trains-pr-title");
     if (pr.url) { title.href = pr.url; title.target = "_blank"; title.rel = "noopener noreferrer"; }
-    if (pr.number != null) title.append(el("span", "trains-pr-number", `#${pr.number} `));
-    title.append(document.createTextNode(pr.title || pr.branch || pr.url || "Pull request"));
+    if (pr.number != null) title.append(el("span", "trains-pr-number", `${request.ref}${pr.number} `));
+    title.append(document.createTextNode(pr.title || pr.branch || pr.url || request.long));
     body.append(title);
 
     const meta = el("div", "trains-pr-meta");
@@ -434,7 +438,13 @@ export function mountTrains(container, { scoped = false } = {}) {
     const who = pr.worker || pr.author;
     if (who) meta.append(el("span", "trains-pr-author", who));
     if (pr.draft) meta.append(el("span", "trains-chip", "draft"));
-    if (pr.checks) meta.append(checksChip(pr.checks));
+    if (pr.checks) {
+      const chip = checksChip(pr.checks);
+      if (forge?.data?.host?.kind && !pr.checks.counts) {
+        chip.textContent = cap(pr.checks.state);
+        main.append(chip);
+      } else meta.append(chip);
+    }
     if (pr.checks?.rc) meta.append(el("span", "trains-chip rc", `RC ${pr.checks.rc.state}`));
     if (pr.tests) { const note = el("span", "trains-autonomous", pr.tests); note.title = pr.tests; meta.append(note); }
     const updated = age(pr.updated);
@@ -445,7 +455,7 @@ export function mountTrains(container, { scoped = false } = {}) {
       }
     }
     body.append(meta);
-    main.append(body);
+    main.prepend(body);
 
     const actions = el("div", "trains-pr-actions");
     for (const action of ["merge", "publish"]) {
@@ -493,11 +503,11 @@ export function mountTrains(container, { scoped = false } = {}) {
     if (scoped) { renderScoped(group, head, prs); return; }
     const section = el("section");
     const label = el("h3", "trains-section-label");
-    label.append(document.createTextNode("Pull requests"), el("span", "trains-section-count", String(group.prs.size)));
+    label.append(document.createTextNode(cap(words(group.host).request.plural)), el("span", "trains-section-count", String(group.prs.size)));
     const live = patchChildren(detailEl, [{ key: `head:${group.key}`, node: head }, { key: `prs:${group.key}`, node: section }]);
     const body = patchChildren(live.get(`prs:${group.key}`), [{ key: "label", node: label }, prs.length
       ? { key: "list", node: el("div", "trains-prs") }
-      : { key: "none", node: el("div", "trains-note", "No open pull requests for this repository.") }]);
+      : { key: "none", node: el("div", "trains-note", `No open ${words(group.host).request.plural} for this repository.`) }]);
     // A row carries its own confirmation, so it is redrawn when that changes and left alone otherwise.
     if (prs.length) patchChildren(body.get("list"), prs.map((pr) => shown.hold().row(pr.target, prRow(group, pr), rowData(pr))));
   }
@@ -523,7 +533,7 @@ export function mountTrains(container, { scoped = false } = {}) {
     const unread = data?.available === false ? data.message || "The requests of this checkout could not be read." : "";
     patchChildren(detailEl, [
       ...list("ready", "Ready to merge", ready),
-      ...(prs.length && !unread ? [] : [{ key: "none", node: el("div", "trains-note", unread || (state.settled ? "No open pull requests." : "Loading\u2026")) }]),
+      ...(prs.length && !unread ? [] : [{ key: "none", node: el("div", "trains-note", unread || (state.settled ? `No open ${words(data?.host).request.plural}.` : "Loading\u2026")) }]),
       // Who ships it and what needs a yes: said only where a computer knows one of the two.
       ...(group.authority || group.integrator ? [{ key: `head:${group.key}`, node: head }] : []),
       ...list("work", "In work", prs.filter((pr) => !ready.includes(pr))),
@@ -558,7 +568,7 @@ export function mountTrains(container, { scoped = false } = {}) {
   function askConfirm(group, pr, action) {
     state.confirm = {
       id: ++confirmationId, groupKey: group.key, prKey: pr.target, action, source: pr.from, headSha: pr.headSha,
-      what: `${repoBasename(pr.from.path)} #${pr.number} ${pr.title || pr.branch}`.trim(),
+      what: `${repoBasename(pr.from.path)} ${words(state.scope?.forge?.data?.host ?? group.host).request.ref}${pr.number} ${pr.title || pr.branch}`.trim(),
       status: "idle", note: "",
     };
     renderDetail();

@@ -1,16 +1,13 @@
+import { markFor, words } from "../git-words.js";
 // Pure helpers of the Changes pane: small DOM builders, path and time words,
 // the host mark, and the publish plan (unit tested in src/changes.test.ts).
-/** A small mark for the remote's host: GitHub's pull-request glyph, GitLab's
+/** A small mark for the remote's host: GitHub's cat, GitLab's
  * fox, gitboy's handheld, or a neutral branch for an unknown host. */
 export function hostMark(kind, size = 18) {
-  const paths = {
-    github: '<circle cx="6" cy="6" r="2.4"/><circle cx="6" cy="18" r="2.4"/><circle cx="18" cy="18" r="2.4"/><path d="M6 8.4v7.2M18 15.6V10a3 3 0 0 0-3-3h-4m0 0 2.5-2.5M11 7l2.5 2.5" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
-    gitlab: '<path d="M12 21.2 3.3 13.6l1.6-7.9 2.6 6.1h9l2.6-6.1 1.6 7.9z" stroke="none"/>',
-    gitboy: '<rect x="5" y="2.5" width="14" height="19" rx="3" fill="none" stroke-width="1.8"/><rect x="8" y="5.5" width="8" height="6" rx="1" stroke="none"/><path d="M9 15v4M7 17h4" fill="none" stroke-width="1.6" stroke-linecap="round"/><circle cx="15.5" cy="16" r="1.1" stroke="none"/><circle cx="17" cy="18.4" r="1.1" stroke="none"/>',
-  };
+
   const mark = document.createElement("span");
   mark.className = "chg-mark " + (kind || "none");
-  mark.innerHTML = `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" fill="currentColor" stroke="currentColor">${paths[kind] || '<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 8.2v7.6M18 10.2c0 4-6 3-11 6" fill="none" stroke-width="1.7"/>'}</svg>`;
+  mark.innerHTML = `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" fill="currentColor" stroke="currentColor">${markFor(kind) || '<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 8.2v7.6M18 10.2c0 4-6 3-11 6" fill="none" stroke-width="1.7"/>'}</svg>`;
   return mark;
 }
 
@@ -90,7 +87,7 @@ export function pushReason(status) {
 
 /** Why the pull request action is disabled, or "" when it is possible.
  * `term` is the host's word for it ("merge request" on GitLab). */
-export function prReason(status, term = "pull request") {
+export function prReason(status, term = words().request.long) {
   if (!status || !status.branch) return `No branch to open a ${term} from.`;
   if (isDefaultBranch(status)) return "This is the default branch.";
   if (!status.upstream) return "Push the branch first.";

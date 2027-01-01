@@ -10,11 +10,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - The Hook accepts a store ID for launches and folder lookup. Projects with the same name use their own checkout and memory while session logs and approvals stay in the main store.
 - **Hook:** `/v1/store/directory` names each store's remote on any Git host, `/v1/projects/repos` says which project a checkout belongs to and whether it is a worktree, and project memory can be read from a chosen store (`?store=<id>`) when two stores have a project of the same name.
 - **Hook:** `/v1/workspaces/close` can be asked to end a plain shell only (`shell: "idle"` or `"any"`). It refuses a pane that runs an agent, and with `idle` a shell that runs a command. The capability is `shellClose`.
+- **Hook:** the Git status counts a branch's lines against its base. Push and open request can name the branch and commit a client looked at, and refuse when another is there now. An automatic merge needs a written yes in the release rights of the project with this remote.
+- **Hook:** opening a request takes a title, a body and a base branch on GitHub, GitLab and gitboy (capability `gitRequestFields`).
+- **Hook:** `/v1/git/branch-diff` answers everything a branch changed since it left its base, committed or not, and `/v1/git/session-changes` can answer the last turn alone (`lastTurn`). The capability is `gitDiffChoice`.
+- **Hook:** `POST /v1/git/pr/watch` watches an open request for an agent and wakes it at most three times when a check fails, the branch conflicts, or somebody with write access reviews or comments. `/v1/git/pulls` answers `watch` and an agent's row `watching`. The capability is `pullWatch`.
 
 ### Fixed
 
 - Cancelling a message that waits for the end of the turn answers with the state it had (`from`), so an app does not send again what may already have been typed.
 - **Windows:** starting a program such as `pnpm` waits up to 30 seconds for Windows to find it, and says so when the search does not finish. On a busy computer it gave up after 5 seconds and failed with `spawnSync pnpm ENOENT`.
+- **Windows:** `phren heavy` recognises the process that holds a slot even when Windows is slow to answer the first time.
 
 ## [0.4.18] - 2026-12-31
 

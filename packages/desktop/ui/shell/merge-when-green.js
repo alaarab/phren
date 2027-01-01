@@ -8,6 +8,9 @@ import { hookPost } from "../api.js";
 
 export const MERGE_WATCH_MS = 60_000;
 
+/** The connection ended or the Hook broke off: what was asked may have happened. */
+export const noAnswer = (error) => !error?.status || error.status >= 500;
+
 const armed = new Map(); // key -> { key, computer, scope, number, method, headSha, repository, ref, title, project }
 const listeners = new Set();
 let wake = null;
@@ -31,6 +34,24 @@ export function mergeDecision(arm, pull) {
   return "merge";
 }
 
+/** The same for a request nobody will look at again ("all steps in one go").
+ * `body` is a whole /v1/git/pulls answer. On top of the rules above it needs the
+ * project's own yes at this moment, the base that was agreed to, a merge state
+ * the host vouches for, and one real success among the same finished checks in
+ * two reads a minute apart: a quick check can be green before the others exist. */
+export function automaticDecision(arm, body) {
+  const pull = body.current, decision = mergeDecision(arm, pull);
+  if (decision?.stop) return decision;
+  if (body.mergeAllowed !== true) return { stop: "this project does not allow merging by itself" };
+  if (arm.base && pull.base !== arm.base) return { stop: `it goes into ${pull.base || "another branch"} now` };
+  const runs = pull.checkRuns || [];
+  const green = decision === "merge" && ["CLEAN", "HAS_HOOKS"].includes(pull.mergeState) && pull.checksCurrent !== false && runs.some(run => run.state === "passing");
+  if (!green || !body.readAt) { arm.seen = null; return "wait"; }
+  const checks = JSON.stringify(runs.map(run => [run.workflow || "", run.name, run.state]).sort());
+  if (arm.seen?.checks !== checks) { arm.seen = { checks, at: body.readAt }; return "wait"; }
+  return body.readAt - arm.seen.at >= MERGE_WATCH_MS ? "merge" : "wait";
+}
+
 /** Whether this request is armed. */
 export function isArmed(computer, repository, number) {
   return armed.has(keyOf(computer, repository, number));
@@ -38,10 +59,10 @@ export function isArmed(computer, repository, number) {
 
 /** Arm a request. `scope` is the /v1/git body that finds its branch
  *  ({ target, worktree? }); `headSha` pins the commit that may be merged. */
-export function armMerge({ computer, scope, number, method, headSha, repository, remote, ref = "#", title = "", project = "" }) {
+export function armMerge({ computer, scope, number, method, headSha, repository, remote, ref = "#", title = "", project = "", automatic = false, base = "" }) {
   if (!repository || !headSha) return;
   const key = keyOf(computer, repository, number);
-  armed.set(key, { generation: ++generation, remote, key, computer, scope, number, method, headSha, repository, ref, title, project });
+  armed.set(key, { generation: ++generation, remote, key, computer, scope, number, method, headSha, repository, ref, title, project, automatic, base, seen: null });
   changed();
   wake?.();
 }
@@ -61,9 +82,9 @@ export function startMergeWhenGreen({ notify }) {
   let running = false;
   const tell = (arm, what) => notify?.(`${arm.project || "Merge when green"}: ${arm.ref}${arm.number} ${what}`, arm.title);
   async function look(arm) {
-    const body = await hookPost(arm.computer, "/v1/git/pulls", arm.scope).catch(() => null);
+    const body = await hookPost(arm.computer, "/v1/git/pulls", { ...arm.scope, ...(arm.automatic ? { mergeRule: true } : {}) }).catch(() => null);
     if (!body || armed.get(arm.key)?.generation !== arm.generation) return; // a failed read waits for the next look
-    const decision = body.repository === arm.repository && body.remote === arm.remote ? mergeDecision(arm, body.current) : { stop: "the checkout changed" };
+    const decision = body.repository === arm.repository && body.remote === arm.remote ? (arm.automatic ? automaticDecision(arm, body) : mergeDecision(arm, body.current)) : { stop: "the checkout changed" };
     if (decision === "wait") return;
     armed.delete(arm.key);
     changed();
@@ -71,8 +92,11 @@ export function startMergeWhenGreen({ notify }) {
     const res = await hookPost(arm.computer, "/v1/git/pr/merge", {
       ...arm.scope, number: arm.number, method: arm.method,
       expectedHeadSha: arm.headSha, ...(arm.remote ? { expectedRemote: arm.remote } : {}),
-      expectedRepository: arm.repository,
-    }).catch((e) => ({ ok: false, message: e?.message }));
+      expectedRepository: arm.repository, ...(arm.automatic ? { automatic: true } : {}),
+    }).catch((e) => ({ ok: false, message: e?.message, lost: noAnswer(e) }));
+    // Something changed between the two looks and the call: watch on from there.
+    if (res?.reason === "not-ready") { if (!armed.has(arm.key)) { arm.seen = null; armed.set(arm.key, arm); changed(); } return; }
+    if (res?.lost) { tell(arm, "may be merged: no answer came back. Look at it before trying again"); return; }
     tell(arm, res && res.ok ? "merged" : `not merged: ${(res && res.message) || "the host refused it"}`);
   }
   async function tick() {
