@@ -78,8 +78,9 @@ export const CHANGES_CSS = `
 .chg-msg{flex:1;min-height:34px;max-height:96px;resize:none;padding:8px 10px;background:var(--sunken);border:1px solid var(--border);border-radius:12px;color:var(--text);font:13px/1.4 system-ui,sans-serif;outline:none}
 .chg-msg:focus{border-color:var(--border-strong)}
 .chg-btn{border:none;border-radius:10px;padding:9px 14px;font:600 13px system-ui,sans-serif;cursor:pointer;white-space:nowrap}
-.chg-btn:disabled{cursor:default;opacity:.35}
+.chg-btn:disabled{cursor:default;opacity:var(--button-off,.35)}
 .chg-btn.commit{background:var(--accent-solid);color: #fff}
+.chg-btn.stage,.chg-btn.push{box-shadow:inset 0 0 0 1px var(--button-edge,transparent)}
 .chg-btn.stage{background:var(--raised);color:var(--text)}
 .chg-btn.danger{background:var(--danger);color:var(--bg)}
 .chg-btn.push{background:var(--card);color:var(--accent);border-radius:999px}

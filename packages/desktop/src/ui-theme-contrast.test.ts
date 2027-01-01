@@ -23,6 +23,11 @@ describe("Daylight", () => {
     expect(weak).toEqual([]);
   });
 
+  it("keeps small grey words well readable, and gives a grey button an edge that is seen", () => {
+    for (const field of ["muted", "dim", "sessionMeta", "note"]) for (const ground of grounds) expect(contrast(day[field], day[ground]), `${field} on ${ground}`).toBeGreaterThanOrEqual(6);
+    for (const ground of ["background", "sunken"]) expect(contrast(lightVars["--button-edge"], day[ground])).toBeGreaterThanOrEqual(3);
+  });
+
   it("keeps the computers' names, and text on coloured buttons and badges, readable", () => {
     const hosts = Object.entries(lightVars).filter(([name]) => name.startsWith("--host-"));
     expect(hosts).toHaveLength(6);

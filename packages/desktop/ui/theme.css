@@ -86,6 +86,8 @@
   --good: #1E7A55;
   --good-text: #FFFFFF;
   --switch-thumb: #FFFFFF;
+  --button-edge: #857D95;
+  --button-off: .6;
   --host-1: #2A64A0; --host-2: #9C4918; --host-3: #186A72; --host-4: #A13A83; --host-5: #6B651A; --host-6: #4A57B8;
 }
 
