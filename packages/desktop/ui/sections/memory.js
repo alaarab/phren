@@ -8,6 +8,7 @@ import { citationData, freshnessChip, isStale, staleCount } from "../citation-fr
 // Reads the daemon's /api/memory and /api/graph routes; review counts are
 // the only writes here, and only through POST /api/memory/<computer>/review.
 import { store } from "../shell/store.js";
+import { mainStores, storeDirectories } from "../shell/store-projects.js";
 import { skeleton } from "../shell/skeleton.js";
 import { createSyncControl } from "../store-sync.js";
 import { countOf } from "../text.js";
@@ -197,6 +198,18 @@ export function mountMemory(root) {
 
   // ── Rail ───────────────────────────────────────────────────────────────
   let lastComputerSig = null;
+  // The picker offers stores: several computers holding one store are one entry, read from the first of them.
+  const directories = new Map(); // computer -> its stores, once it has answered (null: an older Hook)
+  const stores = () => mainStores(state.computers.filter((name) => directories.has(name)), (name) => directories.get(name));
+  const storeOf = (computer) => stores().find((one) => one.computers.includes(computer));
+  function readDirectories(names) {
+    for (const name of names) {
+      storeDirectories.read(name).catch(() => null).then((directory) => {
+        directories.set(name, directory);
+        if (state.computers.includes(name)) renderComputer();
+      });
+    }
+  }
   function switchComputer(computer) {
     if (computer === state.computer) return;
     // Drop old controls and pending responses before requesting the new store.
@@ -214,10 +227,12 @@ export function mountMemory(root) {
     const sig = names.join("|");
     if (sig === lastComputerSig) return;
     lastComputerSig = sig;
+    const holders = storeOf(state.computer)?.computers ?? [];
     state.computers = names;
+    readDirectories(names);
     // Another computer coming or going changes only the picker: the page being read stays as it is.
     if (state.computer && state.computer === state.loadedFor && names.includes(state.computer)) { renderComputer(); return; }
-    if (!names.includes(state.computer)) switchComputer(names[0] ?? null);
+    if (!names.includes(state.computer)) switchComputer(holders.find((name) => names.includes(name)) ?? names[0] ?? null);
     renderComputer();
     if (state.computer) void loadProjects();
     else { renderRail(); renderBody(); }
@@ -229,23 +244,27 @@ export function mountMemory(root) {
       patchChildren(computerEl, [{ key: "none", node: el("div", "mem-rail-note", "No computer is online.") }]);
       return;
     }
-    if (state.computers.length === 1) {
-      patchChildren(computerEl, [{ key: "name", node: el("div", "mem-computer-name", state.computers[0]) }, { key: "host", node: el("div", "mem-computer-host", "online") }]);
+    const list = stores();
+    const here = storeOf(state.computer);
+    if (list.length < 2 || !here) {
+      const name = el("div", "mem-computer-name", here?.label ?? "Store");
+      name.title = `Read from the copy on ${state.computer}`;
+      patchChildren(computerEl, [{ key: "name", node: name }]);
       return;
     }
     const select = el("select", "mem-computer-select");
-    select.setAttribute("aria-label", "Computer");
-    for (const name of state.computers) {
-      const option = el("option", undefined, name);
-      option.value = name;
-      option.selected = name === state.computer;
+    select.setAttribute("aria-label", "Store");
+    for (const one of list) {
+      const option = el("option", undefined, one.label);
+      option.value = one.computer;
+      option.selected = one === here;
       select.append(option);
     }
     select.addEventListener("change", () => {
       switchComputer(select.value);
       void loadProjects();
     });
-    patchChildren(computerEl, [{ key: "select", node: select }]).get("select").value = state.computer;
+    patchChildren(computerEl, [{ key: "select", node: select }]).get("select").value = here.computer;
   }
 
   /** `soft` reads again what is already shown (after a sync): it stays up until the answer is here. */

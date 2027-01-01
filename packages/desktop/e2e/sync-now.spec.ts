@@ -40,7 +40,8 @@ const pullCalls = (hook: Harness["hook"]) => hook.calls.filter((c) => c.method =
 
 test("switching computers clears a pending note deletion and submits only the newly displayed note", async ({ page }) => {
   test.setTimeout(20_000);
-  h = await startHarness("note-switch", { overviewFrames: [overview()], peer: { name: "Peer", options: { overviewFrames: [overview()] } } });
+  h = await startHarness("note-switch", { overviewFrames: [overview()], peer: { name: "Peer", options: { overviewFrames: [overview()],
+    routes: { "GET /v1/store/directory": () => ({ json: { stores: [{ id: "peerstore", name: "peer", role: "primary", primary: true, available: true, projects: ["demo"] }] } }) } } } });
   const deletes: Array<{ computer: string; body: unknown }> = [];
   await page.route("**/api/memory/**", route => {
     const request = route.request();

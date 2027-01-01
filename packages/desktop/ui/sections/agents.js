@@ -903,6 +903,8 @@ export function mountAgents(root) {
     tiles: tabs,
     toggleConsole() { tabs.activeHandle()?.toggleMode?.(); },
     openTerminalDoc,
+    /** A shell in a folder of that computer, as a tab. */
+    openShell(computer, folder) { return tabs.open(terminalDoc(computer, { folder })); },
     mirrorHerdrTab,
     nextTab: () => tabs.step(1),
     previousTab: () => tabs.step(-1),

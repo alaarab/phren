@@ -17,6 +17,8 @@ GitHub release notes, and the app shows them when that version is available.
 - **An agent's page has four tabs**: **Result** (uncommitted changes, what this agent changed, its pull request), **Files** with the search, **History** (commits, branches, workers) and **Memory**, what Phren knows about the project. Under a finished agent's Result stand **Looks good**, **Send back** and the next finished job.
 - **Terminal** and **End agent** are buttons at the top of a chat. In a narrow pane the title keeps its room, then the project; branch and computer stand under the message box.
 - **All look good** says how many jobs it means and asks first.
+- **Projects lists each project of your store once**, however many computers hold a copy of that store. With more than one store each project names its own, so the same name in two stores is two projects. A computer's square means the code is checked out there or an agent works on it there. Search, **New agent** and Memory follow the same rule, and Memory asks for a store instead of a computer.
+- **A project's page** shows its agents on every computer, today, its code and pull requests, the open issues and what Phren remembers.
 - **The pane actions are one menu** in the corner of the tabs' row: Shell, Split, Zoom, Mirror tab. Their own row above the chat is gone.
 - **The key that hid the sidebar** folds the list to icons, so the pages stay in reach.
 

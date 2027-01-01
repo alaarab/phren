@@ -45,12 +45,12 @@ describe("pullItems", () => {
 });
 
 describe("projectItems", () => {
-  it("lists each computer's projects and opens the chosen one", () => {
+  it("lists each project once, with its store when there are several, and opens the chosen one", () => {
     const opened: unknown[] = [];
-    const items = projectItems([{ computer: "mini", name: "phren" }, { computer: "jets", name: "gitboy" }], (p: unknown) => opened.push(p));
-    expect(items.map((i) => [i.group, i.title, i.meta])).toEqual([["Projects", "phren", "Project · mini"], ["Projects", "gitboy", "Project · jets"]]);
+    const items = projectItems([{ computer: "mini", name: "phren" }, { computer: "jets", name: "gitboy", store: "github \u00b7 team" }], (p: unknown) => opened.push(p));
+    expect(items.map((i) => [i.group, i.title, i.meta])).toEqual([["Projects", "phren", "Project"], ["Projects", "gitboy", "Project · github · team"]]);
     items[1].run();
-    expect(opened).toEqual([{ computer: "jets", name: "gitboy" }]);
+    expect(opened).toEqual([{ computer: "jets", name: "gitboy", store: "github \u00b7 team" }]);
   });
 });
 

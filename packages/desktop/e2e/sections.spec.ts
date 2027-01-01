@@ -206,18 +206,20 @@ test("Projects redraws nothing for unchanged frames, keeps focus and the filter 
   await page.locator(".pj-search").click();
   await page.keyboard.type("phr");
   release();
-  await expect(page.locator(".pj-card", { hasText: "Devbox" }).first()).toBeVisible();
+  const row = page.locator('.pj-card[data-project="phren"]');
+  await expect(row).toHaveCount(1); // on two computers, listed once
+  await expect(row.locator(".pj-marks")).toHaveAttribute("title", "This computer, Devbox");
   await page.keyboard.type("en");
   await expect(page.locator(".pj-search")).toHaveValue("phren");
-  await page.locator(".pj-card", { hasText: "This computer" }).first().focus();
+  await row.focus();
   await page.waitForTimeout(300);
   await watch(page, ".section-projects");
   for (let i = 0; i < 5; i++) await pushFrame(page, overview(rows));
   expect(await churn(page)).toBe(0);
-  await expect(page.locator(".pj-card", { hasText: "This computer" }).first()).toBeFocused();
+  await expect(row).toBeFocused();
   // The project page: the same, and a real change still lands.
   await page.keyboard.press("Enter");
-  await expect(page.locator(".pj-block", { hasText: "Sessions" }).first()).toBeVisible();
+  await expect(page.locator(".pj-sessions")).toBeVisible();
   await page.locator(".pj-forge").getByRole("button", { name: "Refresh" }).focus();
   await page.waitForTimeout(400);
   await watch(page, ".section-projects");

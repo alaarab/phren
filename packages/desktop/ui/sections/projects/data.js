@@ -181,6 +181,38 @@ export function applyKnobs(yaml, values) {
 
 // ------------------------------------------------------------- computer data
 
+/**
+ * Every project of every store, each once: where it is checked out or has an
+ * agent, its agents on any computer, and the newest facts. `copies` come from
+ * shell/store-projects.js; `sessions` maps a project's key to its agents.
+ */
+export function mergeProjects(copies, sessions) {
+  const merged = new Map();
+  for (const copy of copies) {
+    let one = merged.get(copy.key);
+    if (!one) {
+      one = { key: copy.key, name: copy.name, store: copy.store.title, computers: [], copies: [], sessions: sessions.get(copy.key) ?? [], findings: 0, summaryLine: "", last: "" };
+      for (const { child } of one.sessions) if (child.lastChangedAt > one.last) one.last = child.lastChangedAt;
+      merged.set(copy.key, one);
+    }
+    one.copies.push(copy);
+    // A synced copy of the store is no place of the project: its code or an agent is.
+    if (copy.directory) one.computers.push(copy.computer);
+    one.findings = Math.max(one.findings, copy.counts?.findings ?? 0);
+    one.summaryLine ||= copy.summaryLine ?? "";
+    if (copy.lastSeen > one.last) one.last = copy.lastSeen;
+  }
+  for (const one of merged.values()) for (const row of one.sessions) if (!one.computers.includes(row.computer)) one.computers.push(row.computer);
+  return [...merged.values()];
+}
+
+/** The copy a project's page opens on: the checkout its newest agent works beside, else a checkout, else one whose main store has it. */
+export function mainCopy(project) {
+  const on = (computer) => project.copies.find((copy) => copy.computer === computer && copy.directory);
+  const newest = project.sessions.filter((row) => on(row.computer)).sort((a, b) => String(b.child.lastChangedAt ?? "").localeCompare(String(a.child.lastChangedAt ?? "")))[0];
+  return (newest && on(newest.computer)) ?? project.copies.find((copy) => copy.directory) ?? project.copies.find((copy) => copy.main) ?? project.copies[0];
+}
+
 /** The store-tree nodes under one project: its blob paths by relative name. */
 export function projectFiles(tree, name) {
   const files = new Map();

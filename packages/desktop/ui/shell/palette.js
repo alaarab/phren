@@ -117,12 +117,12 @@ export function pullItems(pulls, openPulls) {
  * that project's page (its Code block and memory). */
 export function projectItems(projects, openProject) {
   return (projects ?? []).map((p) => ({
-    id: `project:${p.computer}:${p.name}`,
+    id: `project:${p.key ?? p.name}`,
     group: "Projects",
     kind: "idle",
     icon: "▣",
     title: p.name,
-    meta: `Project · ${p.computer}`,
+    meta: ["Project", p.store].filter(Boolean).join(" · "),
     run() { openProject(p); },
   }));
 }
@@ -270,7 +270,7 @@ function askMemory(sources, query, everywhere) {
             await Promise.race([...memoryReads].map((read) => read.catch(() => {})));
           }
           if (request.controller.signal.aborted) return;
-          const read = hookGet(p.computer, `/v1/projects/${encodeURIComponent(p.name)}/memory/search`, { q: query, limit: String(MEMORY_LIMIT) }, { signal: request.controller.signal });
+          const read = hookGet(p.computer, `/v1/projects/${encodeURIComponent(p.name)}/memory/search`, { q: query, limit: String(MEMORY_LIMIT), ...(p.storeId ? { store: p.storeId } : {}) }, { signal: request.controller.signal });
           memoryReads.add(read);
           let body;
           try { body = await read; }

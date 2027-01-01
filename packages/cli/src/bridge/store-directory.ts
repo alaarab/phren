@@ -1,6 +1,6 @@
 import * as path from "node:path";
 import { resolveAllStores, registeredStoreIdentity, getStoreProjectDirs } from "../store-registry.js";
-import { storeRepositoryIdentity } from "./memory-store.js";
+import { storeRemote, storeRepositoryIdentity } from "./memory-store.js";
 
 
 function directoryStores(base: string) {
@@ -24,11 +24,13 @@ export async function storeDirectory(base: string) {
     const available = store.available !== false;
     const ambiguous = !!store.storeId && stores.filter(entry => entry.storeId === store.storeId).length > 1;
     const repositoryIdentity = available && !ambiguous ? await storeRepositoryIdentity(store.path) : undefined;
+    const remote = available ? await storeRemote(store.path) : undefined;
     return {
       id: store.storeId ?? null, name: store.name, role: store.role, primary: store.role === "primary", available,
       // Older phones decode these fields before resolving the store for finding freshness.
       identityReady: !!store.storeId && !ambiguous, ambiguous, metadataWritable: false,
       ...(repositoryIdentity ? { repositoryIdentity } : {}),
+      ...(remote ? { remote } : {}),
       projects: storeProjects(store),
     };
   })) };

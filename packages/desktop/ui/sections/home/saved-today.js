@@ -14,7 +14,7 @@ const PER_COMPUTER = 2;
 const ONLINE_DEBOUNCE_MS = 1500;
 const WINDOW_DAYS = 3;
 const reads = new Map();
-const readKey = (computer, project) => JSON.stringify([computer, project]);
+const readKey = (computer, project, storeId) => JSON.stringify([computer, project, storeId]);
 
 /** Keep only findings recent enough to be "today" in any zone; the card filters them by the live day. */
 function recent(findings) {
@@ -23,16 +23,23 @@ function recent(findings) {
     .map((f) => ({ id: String(f.id), text: String(f.text ?? "").replace(/\s+/g, " ").trim(), created: f.created }));
 }
 
-export function loadFindings(computer, project, { fetchStale, force = false }) {
-  const key = readKey(computer, project);
+const LATEST = 12;
+/** The newest findings of the last read, however old: a project's page shows them. */
+export const latestFindings = (computer, project, storeId) => reads.get(readKey(computer, project, storeId))?.latest ?? [];
+
+/** `storeId` names the store when two of this computer's have a project of that name. */
+export function loadFindings(computer, project, { fetchStale, force = false, storeId }) {
+  const key = readKey(computer, project, storeId);
   const cached = reads.get(key);
   if (cached?.pending) return cached.promise;
   if (cached && !force && (!fetchStale || Date.now() - cached.at < FINDINGS_TTL_MS)) return Promise.resolve(cached.value);
-  const entry = { at: Date.now(), pending: true, value: cached?.value ?? [] };
-  entry.promise = hookGet(computer, `/v1/projects/${encodeURIComponent(project)}/memory`).then((body) => {
+  const entry = { at: Date.now(), pending: true, value: cached?.value ?? [], latest: cached?.latest };
+  entry.promise = hookGet(computer, `/v1/projects/${encodeURIComponent(project)}/memory`, storeId ? { store: storeId } : {}).then((body) => {
     entry.pending = false;
     entry.at = Date.now();
-    entry.value = recent(Array.isArray(body?.findings) ? body.findings : []);
+    const all = Array.isArray(body?.findings) ? body.findings : [];
+    entry.value = recent(all);
+    entry.latest = all.filter((f) => f?.text).sort((a, b) => String(b.created ?? "").localeCompare(String(a.created ?? ""))).slice(0, LATEST);
     return entry.value;
   }, (error) => {
     if (reads.get(key) === entry) { if (cached) reads.set(key, cached); else reads.delete(key); }

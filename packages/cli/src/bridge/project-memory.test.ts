@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initTestPhrenRoot, makeTempDir } from "../test-helpers.js";
 import { clearProjectConfigCache, getProjectRemote } from "../project-config.js";
-import { registerStoreIdentity } from "../store-registry.js";
+import { addStoreToRegistry, registerStoreIdentity } from "../store-registry.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { MEMORY_LIMITS, memoryForFiles, memorySearch, projectMemory, saveFinding } from "./project-memory.js";
 
@@ -67,6 +67,24 @@ it("lets older phones verify the store before reading finding freshness", async 
   expect(await hookGet("/v1/store/directory")).toEqual(legacy);
   expect((await hookGet("/v1/projects/app/memory")).body).toMatchObject({ store_id: storeId });
   expect((await hookGet("/v1/tasks/stores", "POST")).status).toBe(405);
+});
+
+it("reads the named store when two hold a project of the same name", async () => {
+  write("app/FINDINGS.md", "# app Findings\n\n## 2026-01-01\n\n- Mine.\n");
+  const mine = registerStoreIdentity(store);
+  const { path: team, cleanup: remove } = makeTempDir("project-memory-team-");
+  try {
+    initTestPhrenRoot(team);
+    fs.mkdirSync(path.join(team, "app"));
+    fs.writeFileSync(path.join(team, "app/FINDINGS.md"), "# app Findings\n\n## 2026-01-01\n\n- The team's.\n");
+    const theirs = registerStoreIdentity(team);
+    addStoreToRegistry(store, { id: theirs, name: "team", path: team, role: "team", sync: "managed-git" });
+    const text = async (id: string) => (await hookGet(`/v1/projects/app/memory?store=${id}`)).body.findings?.map((f: { text: string }) => f.text);
+    expect(await text(mine)).toEqual(["Mine."]);
+    expect(await text(theirs)).toEqual(["The team's."]);
+    expect((await hookGet("/v1/projects/app/memory?store=00000000")).status).toBe(404);
+    expect((await hookGet(`/v1/projects/app/memory/search?q=team&store=${theirs}`)).body.results[0].text).toContain("The team's.");
+  } finally { remove(); }
 });
 
 describe("GET /v1/projects/:project/memory", () => {

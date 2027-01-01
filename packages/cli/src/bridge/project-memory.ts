@@ -1,4 +1,4 @@
-import { registeredStoreIdentity } from "../store-registry.js";
+import { getStoreProjectDirs, registeredStoreIdentity, resolveAllStores } from "../store-registry.js";
 import { cachedCitationFreshness, refreshCitationFreshness, type CitationFreshness, type CitationFreshnessOptions } from "../content/citation-freshness.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -60,11 +60,17 @@ function finding(item: FindingItem, opts: CitationFreshnessOptions): MemoryFindi
   };
 }
 
-function locate(base: string, rawProject: string): { project: string; root: string; storeId: string | null } {
+/** `storeId` picks the store when two have a project of that name. */
+function locate(base: string, rawProject: string, storeId?: string | null): { project: string; root: string; storeId: string | null } {
   let project: string;
   try { project = decodeURIComponent(rawProject); } catch { throw new BridgeError(400, "Invalid project name."); }
   if (!isValidProjectName(project)) throw new BridgeError(400, "Invalid project name.");
   let root: string;
+  if (storeId) {
+    const store = resolveAllStores(base, { migrateAttachments: false }).find(entry => entry.available !== false && registeredStoreIdentity(entry.path) === storeId);
+    if (!store || !getStoreProjectDirs(store).some(dir => path.basename(dir) === project)) throw new BridgeError(404, "Project not found.");
+    return { project, root: store.path, storeId };
+  }
   try { root = resolveProject(base, project).store.path; }
   catch { throw new BridgeError(404, "Project not found."); }
   return { project, root, storeId: registeredStoreIdentity(root) ?? null };
@@ -86,8 +92,8 @@ function readTruths(root: string, project: string): string[] {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(line => line.startsWith("- ")).map(line => line.slice(2).trim()) : [];
 }
 
-export function projectMemory(base: string, rawProject: string): ProjectMemory {
-  const { project, root, storeId } = locate(base, rawProject);
+export function projectMemory(base: string, rawProject: string, store?: string | null): ProjectMemory {
+  const { project, root, storeId } = locate(base, rawProject, store);
   const opts = freshnessOptions(root, project);
   const allFindings = sortedFindings(root, project, opts);
   const truths = readTruths(root, project).map(text => ({ text: safe(text) }));
@@ -151,8 +157,8 @@ export interface SearchHit {
  * `score` is the matched share of that weight, 0 to 1; findings that are no
  * longer active count half.
  */
-export function memorySearch(base: string, rawProject: string, q: string, limit: number) {
-  const { project, root } = locate(base, rawProject);
+export function memorySearch(base: string, rawProject: string, q: string, limit: number, store?: string | null) {
+  const { project, root } = locate(base, rawProject, store);
   const opts = freshnessOptions(root, project);
   if (!isSearchText(q)) throw new BridgeError(400, "q must be 1 to 1000 characters of text.");
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT) throw new BridgeError(400, `limit must be 1 to ${MAX_SEARCH_LIMIT}.`);
