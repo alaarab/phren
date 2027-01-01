@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import fsCjs from "fs";
 import { syncBuiltinESMExports } from "module";
@@ -9,6 +9,7 @@ import { makeTempDir, writeFile, grantAdmin, resetTestPhrenPath } from "./test-h
 import { writeProjectTopics } from "./project-topics.js";
 import {
   buildIndex,
+  flushEmbeddingQueue,
   buildSourceDocKey,
   queryRows,
   resolveImports,
@@ -27,6 +28,25 @@ import { getProjectSourcePath, readProjectConfig, recordProjectSourcePath } from
 
 let tmpDir: string;
 let tmpCleanup: (() => void) | undefined;
+
+it("replaces an embedding when the indexed text changes at the same path", async () => {
+  const model = await import("./shared/ollama.js");
+  const { getEmbeddingCache } = await import("./shared/embedding-cache.js");
+  const root = makePhren();
+  const file = path.join(root, "alpha", "reference", "guide.md");
+  vi.spyOn(model, "getEmbeddingModel").mockReturnValue("fixture");
+  vi.spyOn(model, "embedText").mockImplementation(async text => text.includes("Deploy") ? [1, 0] : [0, 1]);
+  try {
+    for (const [text, expected] of [["Deploy", [1, 0]], ["Accounting", [0, 1]]] as const) {
+      makeProject(root, "alpha", { "reference/guide.md": text });
+      (await buildIndex(root)).close();
+      await flushEmbeddingQueue();
+      expect(getEmbeddingCache(root).get(file, "fixture")).toEqual(expected);
+    }
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
 
 function makePhren(): string {
   ({ path: tmpDir, cleanup: tmpCleanup } = makeTempDir("phren-index-test-"));

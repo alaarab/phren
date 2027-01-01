@@ -54,10 +54,11 @@ export async function backgroundEmbedMissingDocs(
     let count = 0;
     for (const row of rows) {
       const [docPath, content] = decodeStringRow(row, 2, "backgroundEmbedMissingDocs");
-      if (cache.get(docPath, model)) continue;
-      const vec = await resolved.embedText(content.slice(0, 8000));
+      const input = content.slice(0, 8000);
+      if (cache.get(docPath, model, input)) continue;
+      const vec = await resolved.embedText(input);
       if (vec) {
-        cache.set(docPath, model, vec);
+        cache.set(docPath, model, vec, input);
         count++;
         if (count % 10 === 0) await cache.flush();
       }

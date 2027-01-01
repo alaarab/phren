@@ -8,6 +8,7 @@ interface EmbeddingEntry {
   model: string;
   vec: number[];
   at: string;
+  digest?: string;
 }
 
 type EmbeddingMap = Record<string, EmbeddingEntry>;
@@ -62,6 +63,10 @@ function readEmbeddingMapFromDisk(filePath: string): EmbeddingMap {
   return data;
 }
 
+function contentDigest(content: string): string {
+  return crypto.createHash("sha256").update(content).digest("hex");
+}
+
 export class EmbeddingCache {
   private phrenPath: string;
   private cache: Map<string, EmbeddingEntry> = new Map();
@@ -105,14 +110,16 @@ export class EmbeddingCache {
     return this.source;
   }
 
-  get(docPath: string, model: string): number[] | null {
+  get(docPath: string, model: string, content?: string): number[] | null {
     const entry = this.cache.get(docPath);
     if (!entry || entry.model !== model) return null;
+    if (content !== undefined && entry.digest !== contentDigest(content)) return null;
     return entry.vec;
   }
 
-  set(docPath: string, model: string, vec: number[]): void {
-    this.cache.set(docPath, { model, vec, at: new Date().toISOString().slice(0, 10) });
+  set(docPath: string, model: string, vec: number[], content?: string): void {
+    const digest = content === undefined ? undefined : contentDigest(content);
+    this.cache.set(docPath, { model, vec, digest, at: new Date().toISOString().slice(0, 10) });
     this.dirty = true;
     this.dirtyUpserts.add(docPath);
     this.dirtyDeletes.delete(docPath);
