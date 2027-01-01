@@ -141,7 +141,7 @@ function authorHashOf(authorLine: string): string {
  * what makes a cold index of a real repository affordable. Author identity is
  * reduced to a hash immediately.
  */
-export function collectLastCommit(repoRoot: string, wanted: ReadonlySet<string>): Map<string, BlameInfo> {
+export function collectLastCommit(repoRoot: string, wanted: ReadonlySet<string>): Map<string, BlameInfo> | null {
   const result = new Map<string, BlameInfo>();
   if (wanted.size === 0) return result;
   let output: string;
@@ -149,7 +149,7 @@ export function collectLastCommit(repoRoot: string, wanted: ReadonlySet<string>)
     output = runGit(repoRoot, ["log", "--no-merges", `--format=${AUTHOR_HEADER}%an <%ae>${FIELD_SEPARATOR}%aI`, "--name-only", "-z"]) as string;
   } catch (err: unknown) {
     logger.debug("code", `git log failed for ${repoRoot}: ${errorMessage(err)}`);
-    return result;
+    return null;
   }
   let current: BlameInfo | undefined;
   for (const line of output.split("\0")) {
@@ -168,7 +168,7 @@ export function collectLastCommit(repoRoot: string, wanted: ReadonlySet<string>)
 }
 
 /** A single file's last commit, used by the incremental path to stay fast. */
-export function collectFileLastCommit(repoRoot: string, file: string): BlameInfo | undefined {
+export function collectFileLastCommit(repoRoot: string, file: string): BlameInfo | undefined | null {
   try {
     const output = runGit(repoRoot, ["log", "-1", "--no-merges", `--format=${AUTHOR_HEADER}%an <%ae>${FIELD_SEPARATOR}%aI`, "--", file]) as string;
     const line = output.split("\n").find(entry => entry.startsWith(AUTHOR_HEADER));
@@ -177,7 +177,7 @@ export function collectFileLastCommit(repoRoot: string, file: string): BlameInfo
     return { authorHash: authorHashOf(parts[0] ?? ""), at: parts[1] ?? "" };
   } catch (err: unknown) {
     logger.debug("code", `${file}: git log failed: ${errorMessage(err)}`);
-    return undefined;
+    return null;
   }
 }
 
@@ -320,14 +320,23 @@ async function indexProjectLocked(store: string, project: string, options: Index
 
     const vanished = [...existing.keys()].filter(file => !currentPaths.has(file));
     const changed = pending.map(entry => entry.file).concat(refresh).filter(file => !untracked.has(file));
+    // A failed lookup (null) must not erase cached attribution. A successful
+    // lookup with no commit (undefined) really does have no attribution.
+    const failed = new Set<string>();
     const blame = new Map<string, BlameInfo>();
     if (changed.length > 0 && changed.length <= 24) {
       for (const file of changed) {
         const info = collectFileLastCommit(repoRoot, file);
-        if (info) blame.set(file, info);
+        if (info === null) failed.add(file);
+        else if (info) blame.set(file, info);
       }
     } else {
-      for (const [file, info] of collectLastCommit(repoRoot, new Set(changed))) blame.set(file, info);
+      const history = collectLastCommit(repoRoot, new Set(changed));
+      if (history) {
+        for (const [file, info] of history) blame.set(file, info);
+      } else {
+        for (const file of changed) failed.add(file);
+      }
     }
 
     let parsedCount = 0;
@@ -352,7 +361,8 @@ async function indexProjectLocked(store: string, project: string, options: Index
           parent: symbol.parent,
           exported: symbol.exported,
         }));
-        replaceFileSymbols(db, entry.file, symbols, blameForFile(symbols, blame.get(entry.file)), entry.source);
+        const attribution = !rootChanged && failed.has(entry.file) ? null : blameForFile(symbols, blame.get(entry.file));
+        replaceFileSymbols(db, entry.file, symbols, attribution, entry.source);
         replaceReferenceNames(db, entry.file, result.references);
         upsertFileRow(db, { path: entry.file, hash: entry.hash, language: entry.language, mtime: entry.mtime });
         parsedCount += 1;
@@ -361,6 +371,7 @@ async function indexProjectLocked(store: string, project: string, options: Index
       }
 
       for (const file of refresh) {
+        if (failed.has(file)) continue;
         db.run("DELETE FROM blame WHERE file = ?", [file]);
         const info = blame.get(file);
         if (info) db.run(
@@ -368,7 +379,7 @@ async function indexProjectLocked(store: string, project: string, options: Index
           [info.authorHash, info.at, file],
         );
       }
-      setMeta(db, "indexed_head", head);
+      setMeta(db, "indexed_head", failed.size ? "" : head);
       for (const file of vanished) purgeFile(db, file);
 
       if (parsedCount > 0 || vanished.length > 0) resolveReferences(db);

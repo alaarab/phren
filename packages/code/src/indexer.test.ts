@@ -234,3 +234,30 @@ it("refreshes a batch of committed UTF-8 paths without parsing again", async () 
   database!.close();
   expect(rows).toHaveLength(files.length);
 });
+
+it.each([1, 25])("keeps cached attribution pending when Git history fails for %i files", async count => {
+  const files = Array.from({ length: count }, (_, i) => `pending-${i}.ts`);
+  for (const file of files) fs.writeFileSync(path.join(repo, file), "export function pending() {}\n");
+  git("add", ...files);
+  git("commit", "-m", "initial");
+  await indexProject(store, "fixture", { repoRoot: repo });
+  const attribution = async () => {
+    const database = (await openCodeDatabase(store, "fixture", false))!;
+    const rows = database.db.exec("SELECT author_hash FROM blame WHERE file LIKE 'pending-%'")[0]?.values;
+    database.close();
+    return rows;
+  };
+  const cached = await attribution();
+  expect(cached).toHaveLength(count);
+  const author = "Next Author <next@example.com>";
+  for (const file of files) fs.appendFileSync(path.join(repo, file), "// edited\n");
+  await indexProject(store, "fixture", { repoRoot: repo });
+  git("commit", "-a", "--author", author, "-m", "already indexed");
+  // Break git log only, leaving HEAD and the working tree available.
+  git("config", "log.date", "invalid-date-mode");
+  await indexProject(store, "fixture", { repoRoot: repo });
+  expect(await attribution()).toEqual(cached);
+  git("config", "--unset", "log.date");
+  expect((await indexProject(store, "fixture", { repoRoot: repo })).parsed).toBe(0);
+  expect(await attribution()).toEqual(files.map(() => [createHash("sha256").update(author).digest("hex")]));
+});

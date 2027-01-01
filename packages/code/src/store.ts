@@ -229,7 +229,7 @@ export function replaceFileSymbols(
   db: CodeSqlDatabase,
   file: string,
   symbols: SymbolInput[],
-  blame: BlameInput[],
+  blame: BlameInput[] | null,
   source?: string,
 ): Map<string, number> {
   const oldSymbols: OldSymbol[] = rowsOf(db, `SELECT id, name, line FROM symbols WHERE file = ?`, [file]).map(row => ({
@@ -239,7 +239,7 @@ export function replaceFileSymbols(
   let nextId = numberAt(rowsOf(db, `SELECT COALESCE(MAX(id), 0) FROM symbols`)[0], 0) + 1;
   db.run(`DELETE FROM symbols_fts WHERE rowid IN (SELECT id FROM symbols WHERE file = ?)`, [file]);
   db.run(`DELETE FROM symbols WHERE file = ?`, [file]);
-  db.run(`DELETE FROM blame WHERE file = ?`, [file]);
+  if (blame !== null) db.run(`DELETE FROM blame WHERE file = ?`, [file]);
   db.run(`DELETE FROM "references" WHERE file = ?`, [file]);
 
   const sourceLines = source?.split("\n");
@@ -263,7 +263,7 @@ export function replaceFileSymbols(
       upsertChange.run([id, hash, observedAt]);
       newIdsByKey.set(key, id);
     }
-    for (const entry of blame) insertBlame.run([file, entry.line, entry.authorHash, entry.at]);
+    for (const entry of blame ?? []) insertBlame.run([file, entry.line, entry.authorHash, entry.at]);
   } finally {
     insert.free();
     fts.free();
