@@ -75,6 +75,7 @@ test("the last empty tile cannot be closed and has no \u00d7", async ({ page }) 
 test("closing a zoomed empty split does not leave the next split zoomed", async ({ page }) => {
   await openChat(page);
   await split(page);
+  await page.locator(".layout-more").click();
   await page.locator('[data-act="zoom"]').click();
   await close(page).click();
   await expect(tiles(page)).toHaveCount(1);

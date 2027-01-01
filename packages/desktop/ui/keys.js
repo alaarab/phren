@@ -263,7 +263,7 @@ function run(action, arg) {
     case "next_needs_you": return nextNeedsYou();
     case "rename_tab": return renameSession();
     case "toggle_sidebar":
-    case "sidebar": return document.body.classList.toggle("sidebar-hidden");
+    case "sidebar": return document.querySelector("#list .doc-sidebar-toggle")?.click(); // the strip keeps the pages in reach
     case "focus_pane_left": return app.tiles?.focusDir("left") || focusColumn(-1);
     case "focus_pane_right": return app.tiles?.focusDir("right") || focusColumn(1);
     case "focus_pane_up": return app.tiles?.focusDir("up");
@@ -312,7 +312,6 @@ function reopenChat() {
 
 /** filter_sessions: reveal the sidebar and put the caret in its filter box. */
 function focusFilter() {
-  document.body.classList.remove("sidebar-hidden");
   const find = () => document.querySelector("#sidebar .sb-filter-input");
   // shell/list.js widens the list when it is narrow and opens its tools.
   document.getElementById("sidebar").dispatchEvent(new CustomEvent("phren:focus-filter"));
@@ -355,7 +354,6 @@ function focusColumn(delta, wrap = false) {
 
 /** workspace_picker: walk the sidebar with arrows or j/k, Enter opens, t opens its terminal, Esc leaves. */
 function navigate() {
-  document.body.classList.remove("sidebar-hidden");
   const list = rows();
   const row = activeRow() ?? list[0];
   row?.focus();
@@ -605,7 +603,6 @@ const STYLE = `
 .keys-item mark { background: transparent; color: var(--accent); font-weight: 600; }
 .keys-empty { padding: 8px 12px; color: var(--muted); font: 13px system-ui; }
 .list.on-agents #sidebar .sb-row.sb-active { background: var(--raised); }
-body.sidebar-hidden #list { display: none; }
 @media (prefers-reduced-motion: reduce) { .keys-hint { transition: none; } }
 `;
 

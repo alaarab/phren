@@ -128,12 +128,15 @@ test("\u00d7 on a pane that runs an agent only closes the tab", async ({ page })
 test("this app's own shell: idle closes at once, a running command is asked about", async ({ page }) => {
   await start(page);
   await page.locator(".sb-row", { hasText: "Alpha chat" }).click();
+  await page.locator(".layout-more").click();
   await page.locator('[data-act="terminal"]').click();
   await expect(page.locator(".doc-tab", { hasText: "Shell" })).toHaveCount(1);
   await expect(page.locator(".term-host .xterm-rows, .term-host canvas").first()).toBeVisible();
   await page.waitForTimeout(1500); // the login shell reaches its prompt
   await closeTab(page, "Shell");
   await expect(page.locator(".doc-tab", { hasText: "Shell" })).toHaveCount(0);
+
+  await page.locator(".layout-more").click();
 
   await page.locator('[data-act="terminal"]').click();
   await page.waitForTimeout(1500);

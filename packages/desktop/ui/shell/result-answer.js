@@ -54,7 +54,7 @@ export function createResultAnswer({ sendBack, openSession }) {
     if (!visible || !keys) { if (!el.hidden) el.hidden = true; drawn = ""; return; }
     const answered = keys.every((id) => checked.has(id));
     const next = nextDone(row);
-    const sig = JSON.stringify([rowKey(row), answered, next && [rowKey(next), titleOf(next.child)]]);
+    const sig = JSON.stringify([rowKey(row), keys, answered, next && [rowKey(next), titleOf(next.child)]]);
     el.hidden = false;
     if (sig === drawn) return;
     drawn = sig;

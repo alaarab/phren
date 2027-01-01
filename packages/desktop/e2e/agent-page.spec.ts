@@ -140,3 +140,17 @@ test("files and memory that cannot be read say so, and the tree loads on another
   await expect(page.locator(".ed-node", { hasText: "app.ts" })).toBeVisible();
   await expect(page.locator(".ed-note")).toHaveCount(0);
 });
+
+test("under 1200 px a finished agent's answers stand under Result, although the chat was already seen", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  const rows = (status: string) => overviewFrame([chat("fix", "Fix login", status, { statusSince: "2026-01-01T10:00:00.000Z" })]);
+  h = await startHarness("agent-narrow-answer", { overviewFrames: [rows("done")] });
+  await page.goto(`${h.url}#/agents`, { waitUntil: "domcontentloaded" });
+  await open(page, "Fix login");
+  h.hook.pushOverview(rows("idle")); // the chat told the Hook it was seen
+  await expect(page.locator(".sb-row .sb-state.done")).toHaveCount(0);
+  await page.locator(".layout-panel").click();
+  await expect(page.getByRole("button", { name: "Looks good" })).toBeVisible();
+  await page.getByRole("button", { name: "Looks good" }).click();
+  await expect(page.locator(".bench-answer")).toContainText("Checked");
+});

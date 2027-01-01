@@ -278,7 +278,9 @@ export function openChanges(el, ctx) {
     state.worktree = wt.id;
     state.worktreeTitle = worktreeTitle(wt);
     clearScope();
-    state.view = "changes"; state.confirm = null;
+    // A worktree opens on its own changes, under Result; its History starts at the commits.
+    lastView.result = state.view = "changes"; lastView.history = "history"; state.confirm = null;
+    ctx.onGroup?.("result");
     render();
     refresh(true);
   }
@@ -286,7 +288,8 @@ export function openChanges(el, ctx) {
   function closeWorktree() {
     state.worktree = null; state.worktreeTitle = null;
     clearScope();
-    state.view = "worktrees";
+    lastView.history = state.view = "worktrees";
+    ctx.onGroup?.("history");
     render();
     refresh(true);
   }
@@ -1780,6 +1783,7 @@ export function openChanges(el, ctx) {
     refresh: () => refresh(),
     showView: selectView,
     showGroup,
+    inWorktree: () => Boolean(state.worktree),
     close() { visible = false; stopNotes(); stopLive(); clearInterval(deferredLive); stopTimer(); stopWatchingShown(); window.removeEventListener("phren:git-changed", onGitChanged); stopArmedChange(); el.innerHTML = ""; },
   };
 }

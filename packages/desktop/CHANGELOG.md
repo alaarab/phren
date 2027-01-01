@@ -6,12 +6,6 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
-## [0.2.2] - 2026-12-31
-
-### Added
-
-- **End a shell or an agent.** × on a plain shell ends it, and asks first when a command is running. × on an agent closes the tab, says that the agent goes on, and offers **End agent**. That is also in the tab's and the sidebar's menu. On a computer with an older Hook, × on a shell always asks.
-
 ### Changed
 
 - **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
@@ -23,6 +17,21 @@ GitHub release notes, and the app shows them when that version is available.
 - **An agent's page has four tabs**: **Result** (uncommitted changes, what this agent changed, its pull request), **Files** with the search, **History** (commits, branches, workers) and **Memory**, what Phren knows about the project. Under a finished agent's Result stand **Looks good**, **Send back** and the next finished job.
 - **Terminal** and **End agent** are buttons at the top of a chat. In a narrow pane the title keeps its room, then the project; branch and computer stand under the message box.
 - **All look good** says how many jobs it means and asks first.
+- **The pane actions are one menu** in the corner of the tabs' row: Shell, Split, Zoom, Mirror tab. Their own row above the chat is gone.
+- **The key that hid the sidebar** folds the list to icons, so the pages stay in reach.
+
+### Fixed
+
+- **Every view of an agent that cannot load says why in plain words**, with **Try again** or the update command. An unreadable file list stayed empty, and unreadable memory claimed there were no findings.
+
+## [0.2.2] - 2026-12-31
+
+### Added
+
+- **End a shell or an agent.** × on a plain shell ends it, and asks first when a command is running. × on an agent closes the tab, says that the agent goes on, and offers **End agent**. That is also in the tab's and the sidebar's menu. On a computer with an older Hook, × on a shell always asks.
+
+### Changed
+
 - **A subagent's conversation reads like a chat.** It opens in place of the chat with the same bubbles and folded tool calls, its name, model and state, and Back (or Esc) to return. New lines arrive by themselves, and its report stands at the end as its reply. It was plain text in a small box before.
 - **More compact**: sidebar rows, the chat's header, the space round the input and the Files list stand closer together, at the same text size. At 1080 pixels high the conversation gains about 70 pixels.
 
@@ -30,7 +39,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 - **Files open at once and in colour.** The text shows while the editor still loads, and Markdown, JSON, YAML and shell files are no longer plain white.
 - **Tabs load calmly.** A tab you opened before shows its last content at once, answers are drawn together, and one slow computer no longer holds up the others.
-- **The panel on the right stays closed** when you closed it, also when you open another session or restart. In a wide window it opened again with every session. **Result** in the bar above the chat opens it again.
+- **The Changes, Files and Search panel stays closed** when you closed it, also when you open another session or restart. In a wide window it opened again with every session. **Changes** in the bar above the chat opens it again.
 - **An empty split can be closed**: with its ×, with **Close split** in its right-click menu, or with the key that closes a tab. Before, it stayed until you opened something in it.
 - **Open on an agent's card** opens that agent. It always said the transcript could not be read.
 - **A queued message is shown once**, above the input with its actions. It stood in the conversation twice and above the input twice. Attached pictures and files are named there, and Edit brings them back.

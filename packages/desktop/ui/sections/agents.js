@@ -134,7 +134,7 @@ export function mountAgents(root) {
   const handle = document.createElement("div");
   handle.className = "bench-handle";
   const answer = createResultAnswer({
-    sendBack: () => { if (panelOverlays()) closePanel(); tabs.activeHandle()?.focus?.(); },
+    sendBack: () => { if (panelOverlays()) closePanel(); openSession(session.computer, session.child)?.focus?.(); },
     openSession: (computer, child) => openSession(computer, child),
   });
   sideEl.append(handle, benchBar, fileSwitch, benchBody, answer.el);
@@ -236,6 +236,11 @@ export function mountAgents(root) {
     return bench.bodies[key];
   }
 
+  /** The question belongs to this agent's own result, not to a worker's checkout opened beside it. */
+  function syncAnswer() {
+    answer.sync(session, !sideEl.hidden && bench.pane === "changes" && !bench.handles.changes?.inWorktree?.());
+  }
+
   /** Mark the tab of the pane on screen, and the answers under a result. */
   function markPane(key) {
     bench.pane = key;
@@ -243,7 +248,7 @@ export function mountAgents(root) {
     for (const [tab] of TABS) segmentButtons[tab].classList.toggle("selected", tab === TAB_OF[key]);
     fileSwitch.hidden = TAB_OF[key] !== "files";
     for (const [k] of FILE_PANES) fileButtons[k].classList.toggle("selected", k === key);
-    answer.sync(session, key === "changes");
+    syncAnswer();
   }
 
   function showPane(key, terminalTarget) {
@@ -394,6 +399,7 @@ export function mountAgents(root) {
     onActivate(doc) {
       // The focused tab of the focused tile, whatever its kind: the window title's source (shell/window-title.js).
       focusedDoc = doc;
+      if (doc.child) sidebarEl.dataset.active = `${doc.computer}/${doc.child.id}`; // its row never folds away
       document.dispatchEvent(new Event("phren:tabs-changed"));
       if (!doc.child) { quotaWarning.close(); return; }
       const key = `${doc.computer}/${doc.child.id}`;
@@ -413,6 +419,7 @@ export function mountAgents(root) {
         else if (!sideEl.hidden) closePanel();
         else syncPanelBtn();
       } else if (changed && widePanelOpen) showPane(bench.pane ?? "changes");
+      syncAnswer(); // also with the panel closed: the turn is noted before the chat marks it seen
       syncTerminal();
       void quotaWarning.check();
     },
@@ -461,8 +468,8 @@ export function mountAgents(root) {
   document.addEventListener("pointerdown", (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
     if (moreOpen() && !target?.closest(".layout-more, .layout-actions")) setMoreOpen(false);
-    // A press outside the overlay panel (its uncovered strip, the chat) closes it.
-    if (panelOverlays() && !sideEl.hidden && !root.hidden && !target?.closest("#side, .layout-panel")) closePanel();
+    // A press on the chat or the list closes the overlay panel; a sheet or menu opened from the panel does not.
+    if (panelOverlays() && !sideEl.hidden && !root.hidden && target?.closest("#main, #list") && !target.closest(".layout-panel")) closePanel();
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || root.hidden) return;
@@ -856,7 +863,7 @@ export function mountAgents(root) {
       if (!waiting) { if (!tabs.list().length) tabs.restore(pendingLayout, resolveSaved); pendingLayout = null; }
     }
     if (session) setActiveSession(session.computer, session.child);
-    answer.sync(session, !sideEl.hidden && bench.pane === "changes");
+    syncAnswer();
     // A session renamed since its tab opened (the Hook titles it from the first prompt).
     for (const doc of tabs.list()) {
       if (doc.kind !== "chat") continue;
