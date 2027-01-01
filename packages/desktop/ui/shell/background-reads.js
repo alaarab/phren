@@ -3,7 +3,7 @@
 // handful of slow answers from a Git host would hold up the chat just clicked until they are all in. These reads share
 // one queue that leaves connections free. What the person asks for goes straight to api.js, never through here.
 
-/** Reads out at once, of the browser's six connections; account usage takes one more. */
+/** Reads out at once, of the browser's six connections. */
 export const IN_TOTAL = 3;
 /** And at one computer: one that does not answer leaves the others their turn. */
 export const PER_COMPUTER = 2;
@@ -35,3 +35,6 @@ export function createLimiter(per = PER_COMPUTER, total = IN_TOTAL) {
 
 /** The one queue: `background(computer, run)` resolves with what `run` answers. */
 export const background = createLimiter();
+
+/** What the next click will probably ask for, read from the checkout itself: short, one at a time, and never behind a Git host. */
+export const ahead = createLimiter(1, 1);

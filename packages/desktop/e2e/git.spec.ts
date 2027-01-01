@@ -666,6 +666,21 @@ test("a failing check shows what Phren has seen before, and Ask the agent puts i
   expect(errors).toEqual([]);
 });
 
+test("a file's diff asks for both versions without waiting for the patch", async ({ page }) => {
+  await openSession(page);
+  let patch: (() => Promise<void>) | undefined, files = 0;
+  await page.route("**/v1/diff", (route) => {
+    if (!route.request().postDataJSON()?.paths) return route.continue();
+    patch = () => route.continue();
+  }, { times: 1 });
+  page.on("request", (request) => { if (/\/v1\/(git\/file|files\/range)/.test(request.url())) files++; });
+  await page.locator(".chg-row", { hasText: "app.ts" }).first().locator(".chg-name").click();
+  await expect.poll(() => files).toBe(2);
+  await patch!();
+  await expect(page.locator(".dd-doc .dd-pos")).toHaveText("1/2", { timeout: 20_000 });
+  expect(files).toBe(2);
+});
+
 test("a same-side refresh cannot stage a patch before the matching file is displayed", async ({ page }) => {
   await openSession(page);
   await page.locator(".chg-row", { hasText: "app.ts" }).first().locator(".chg-name").click();
