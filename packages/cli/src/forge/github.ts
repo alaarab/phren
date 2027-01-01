@@ -13,7 +13,7 @@ export const githubIssues = issueProvider("github", async ({ domain, path, repo 
 
   async function gh(endpoint: string, method = "GET", body?: Json): Promise<unknown> {
     const selected = currentAccount.getStore();
-    if (selected && domain !== "github.com") {
+    if (selected?.token && domain !== "github.com") {
       try {
         return (await hostJson(selected.origin + "/api/v3/" + endpoint, { token: selected.token, scheme: "bearer", method: method as "GET" | "POST" | "PATCH" | "DELETE", body })).json;
       } catch (error) { throw forgeFailure(error instanceof HostApiError ? error.status : 0); }

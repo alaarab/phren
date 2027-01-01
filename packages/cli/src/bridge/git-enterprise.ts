@@ -4,11 +4,11 @@ import { fillFromCommits } from "./git-host-gitlab.js";
 import type { GitHost, MergeRequest, RequestList } from "./git-hosts.js";
 import type { Json } from "./protocol.js";
 
-/** Enterprise PATs stay in the HTTP client. gh would look up the active
- * account and choose its own API host, which can differ from this address. */
+/** Enterprise fallback only when gh is absent. Never replay a failed gh
+ * operation here: a mutation may already have reached the server. */
 export function enterprise(host: GitHost) {
   const account = currentAccount.getStore();
-  if (host.kind !== "github" || !host.domain || host.domain === "github.com" || !account) return;
+  if (host.kind !== "github" || !host.domain || host.domain === "github.com" || !account?.token) return;
   const repo = host.webUrl?.split("/").slice(3).join("/");
   if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo) || account.kind !== host.kind || account.domain !== host.domain) {
     throw new HostApiError("failed", "Invalid repository.");
@@ -17,7 +17,7 @@ export function enterprise(host: GitHost) {
   const call = async <T>(suffix: string, method: "GET" | "PUT" | "POST" = "GET", body?: Json) =>
     (await hostJson<T>(base + suffix, { token: account.token, scheme: "bearer", method, body })).json;
   const failure = (error: unknown) => ({
-    reason: error instanceof HostApiError ? error.reason : "failed", message: "Could not complete this request on the host.",
+    reason: error instanceof HostApiError ? error.reason : "failed", message: error instanceof HostApiError ? error.message : "Could not complete this request on the host.",
   });
   function pull(row: Json) {
     return { number: row.number, title: row.title, url: safeLink(row.html_url), head: (row.head as Json)?.ref,
@@ -48,7 +48,7 @@ export function enterprise(host: GitHost) {
     async merge(request: MergeRequest) {
       try {
         const result = await call<Json>("/pulls/" + request.number + "/merge", "PUT", { merge_method: request.method, sha: request.expectedHeadSha });
-        return result.merged === true ? { ok: true, number: request.number, method: request.method } : { ok: false, reason: "blocked" };
+        return result.merged === true ? { ok: true, number: request.number, method: request.method } : { ok: false, reason: "blocked", message: result.message };
       } catch (error) { return { ok: false, ...failure(error) }; }
     },
   };

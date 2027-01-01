@@ -128,6 +128,14 @@ it("handles a configured Enterprise server without gh or forwarding redirects", 
   const { gitMergeRequest } = await import("./git-publish.js");
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, timeout: 5000 });
   vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(dir, "global"));
+  const probes = await import("./probe-processes.js");
+  const publish = await import("./git-publish.js");
+  const exec = probes.execProbe;
+  vi.spyOn(probes, "execProbe").mockImplementation(async (file, args, options) => {
+    if (file === "gh") throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    return exec(file, args, options);
+  });
+  vi.spyOn(publish, "runCombined").mockResolvedValue({ missing: true, code: null, output: "", timedOut: false });
   const domain = "code.example:8443";
   git("init", "-q", "-b", "topic");
   git("remote", "add", "origin", "https://code.example:8443/team/app.git");
@@ -256,7 +264,7 @@ it.skipIf(process.platform === "win32")("selects the gh user who can read and se
   await writeFile(path.join(dir, "gh"), `#!/bin/sh
 case "$1 $2" in
   "auth token") echo "test-$6" ;;
-  "pr list") test "$GH_TOKEN" = "test-lee" || exit 1; echo '[]' ;;
+  "pr list") test "$GH_TOKEN" = "test-lee" || { echo "HTTP 404" >&2; exit 1; }; echo '[]' ;;
   "pr view") echo 'null' ;;
   "pr merge") test "$GH_TOKEN" = "test-lee" || exit 1 ;;
   *) exit 1 ;;
@@ -266,4 +274,251 @@ esac
   expect(value.account).toMatchObject({ user: "lee" });
   expect(await gitMergeRequest(dir, { number: 3, expectedAccount: (value.account as { id: string }).id })).toMatchObject({ ok: true });
   expect(JSON.stringify(value)).not.toContain("test-lee");
+});
+
+it("preserves additional and Enterprise accounts across a legacy rewrite", async () => {
+  const { writeHostToken, listHostTokens } = await import("./git-host-auth.js");
+  await writeHostToken(domain, kind, "secret-one", "one");
+  await writeHostToken(domain, kind, "secret-two", "two");
+  await writeHostToken("code.example", "github", "secret-three", "three");
+  const file = gitHostsFile();
+  const { hosts } = JSON.parse(await readFile(file, "utf8"));
+  await writeFile(file, JSON.stringify({ hosts: { [domain]: hosts[domain] } }));
+  expect((await listHostTokens())).toHaveLength(3);
+  if (process.platform !== "win32") expect((await stat(file + ".accounts")).mode & 0o777).toBe(0o600);
+});
+
+it("retries saving an approved device without redeeming the code twice", async () => {
+  vi.stubEnv("PHREN_GITLAB_CLIENT_ID", "test-app");
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const replies = [
+    Response.json({ device_code: "private-code", user_code: "ABCD", verification_uri: "https://gitlab.com/oauth/device", expires_in: 100 }),
+    Response.json({ access_token: "private-token" }), new Response(null, { status: 503 }), Response.json({ username: "sam" }),
+  ];
+  const fetch = vi.fn(async (_url: string) => replies.shift()!);
+  vi.stubGlobal("fetch", fetch);
+  const { id } = await accountRoute("device", {});
+  now += 5000;
+  expect(await accountRoute("poll", { id })).toEqual({ state: "pending", interval: 5 });
+  now += 5000;
+  expect(await accountRoute("poll", { id })).toMatchObject({ state: "connected", account: { user: "sam" } });
+  expect(fetch.mock.calls.map(args => String(args[0])).filter(url => url.endsWith("/oauth/token"))).toHaveLength(1);
+});
+
+it.skipIf(process.platform === "win32")("starts only the two original gh commands for one login and resolves only the selected login for many", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { gitPulls, invalidatePulls } = await import("./git.js");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, timeout: 5000 });
+  vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(dir, "global"));
+  vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH);
+  git("init", "-q", "-b", "topic");
+  git("remote", "add", "origin", "https://github.com/team/app.git");
+  const config = "github.com:\n  user: sam\n  users:\n    sam: {}\n";
+  const starts = path.join(dir, "starts");
+  await writeFile(path.join(dir, "hosts.yml"), config);
+  await writeFile(path.join(dir, "gh"), `#!/bin/sh
+echo "$1 $2 $6" >> "$GH_CONFIG_DIR/starts"
+case "$1 $2" in
+  "auth token") echo "test-$6" ;;
+  "pr list") echo '[]' ;;
+  "pr view") echo 'null' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  expect((await gitPulls(dir)).account).toMatchObject({ user: "sam" });
+  expect((await readFile(starts, "utf8")).trim().split("\n")).toHaveLength(2);
+  await writeFile(path.join(dir, "hosts.yml"), config + "    lee: {}\n");
+  invalidatePulls(dir);
+  expect((await gitPulls(dir)).account).toMatchObject({ user: "sam" });
+  expect(await readFile(starts, "utf8")).not.toContain("auth token lee");
+});
+
+it.each([
+  ["gitlab.example", "https://api.example:8443/api/v4"],
+  ["gitlab.example:9443", "https://gitlab.example/api/v4"],
+])("uses a legacy key only at main's API destination for %s", async (remote, api) => {
+  const { execFileSync } = await import("node:child_process");
+  const { gitPulls } = await import("./git.js");
+  vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(dir, "global"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, timeout: 5000 });
+  git("init", "-q", "-b", "topic");
+  git("remote", "add", "origin", "https://" + remote + "/team/app.git");
+  if (remote === domain) git("config", "--global", "phren.gitlab.example.api", api);
+  await writeFile(gitHostsFile(), JSON.stringify({ hosts: { [domain]: { kind, token: "legacy-key", user: "sam" } } }), { mode: 0o600 });
+  const calls: string[] = [];
+  vi.stubGlobal("fetch", async (url, init) => {
+    if (new Headers(init.headers).get("private-token") === "legacy-key") calls.push(url);
+    return Response.json(url.endsWith("/user") ? { username: "sam" } : []);
+  });
+  expect(await gitPulls(dir)).toMatchObject({ available: true, account: { user: "sam" } });
+  expect((await accountRoute("list", {})).accounts[0].address).toBe(new URL(api).host);
+  expect(calls.length).toBeGreaterThan(1);
+  expect(calls.every(url => url.startsWith(api + "/"))).toBe(true);
+});
+
+it("does not try or remember a second login after a transient read failure", async () => {
+  const { writeHostToken, currentAccount } = await import("./git-host-auth.js");
+  const { listWithAccount } = await import("./git-selection.js");
+  const { hostInfo } = await import("./git-hosts.js");
+  const host = hostInfo(kind, { domain, remote: "origin", source: "url", webUrl: "https://gitlab.example/team/app" });
+  for (const user of ["one", "two"]) await writeHostToken(domain, kind, "private-" + user, user);
+  const read = vi.fn(async () => ({ available: currentAccount.getStore()?.user === "two", reason: "failed", pulls: [], current: null }));
+  expect(await listWithAccount(dir, host, read)).toMatchObject({ available: false });
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(await listWithAccount(dir, host, async () => ({ available: true, pulls: [], current: null }))).toMatchObject({ account: { user: "one" } });
+});
+
+it.skipIf(process.platform === "win32")("returns the host refusal without the selected or environment keys", async () => {
+  const { hostInfo, providerFor } = await import("./git-hosts.js");
+  const { currentAccount } = await import("./git-host-auth.js");
+  vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH);
+  vi.stubEnv("GITLAB_TOKEN", "private-env");
+  await writeFile(path.join(dir, "gh"), `#!/bin/sh
+test "$1" = --version && exit 0
+echo "review required by policy $GH_TOKEN $GITLAB_TOKEN" >&2
+exit 1
+`, { mode: 0o700 });
+  const host = hostInfo("github", { domain: "github.com", webUrl: "https://github.com/team/app", source: "url", remote: "origin" });
+  const provider = providerFor(host)!;
+  await currentAccount.run({ kind: "github", domain: "github.com", origin: "https://github.com", source: "cli", token: "private-selected", id: "id" }, async () => {
+    for (const result of [await provider.open(dir, "topic", false, host), await provider.merge(dir, { number: 7, method: "merge" }, host)]) {
+      expect(result.message).toContain("review required by policy");
+      expect(JSON.stringify(result)).not.toContain("private-");
+    }
+  });
+});
+
+it.skipIf(process.platform === "win32")("keeps Enterprise check runs and reviews through the selected gh login", async () => {
+  const { hostInfo, providerFor } = await import("./git-hosts.js");
+  const { currentAccount } = await import("./git-host-auth.js");
+  vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH);
+  vi.stubGlobal("fetch", async () => Response.json([]));
+  await writeFile(path.join(dir, "gh"), `#!/bin/sh
+test "$GH_HOST" = code.example && test "$GH_ENTERPRISE_TOKEN" = private-selected || exit 1
+if test "$2" = list; then echo '[]'; else
+echo '{"number":7,"headRefName":"topic","isDraft":true,"reviewDecision":"CHANGES_REQUESTED","mergeStateStatus":"BLOCKED","statusCheckRollup":[{"name":"build","status":"COMPLETED","conclusion":"FAILURE"}]}'
+fi
+`, { mode: 0o700 });
+  const host = hostInfo("github", { domain: "code.example", webUrl: "https://code.example/team/app", source: "url", remote: "origin" });
+  const result = await currentAccount.run({ kind: "github", domain: "code.example", origin: "https://code.example", source: "cli", token: "private-selected", id: "id" },
+    () => providerFor(host)!.list(dir, "topic", host));
+  expect(result.current).toMatchObject({ draft: true, reviewDecision: "CHANGES_REQUESTED", mergeState: "BLOCKED", checkRuns: [{ name: "build", state: "failing" }] });
+});
+
+it("keeps unknown and empty entries intact while updating a valid account", async () => {
+  const { writeHostToken, listHostTokens } = await import("./git-host-auth.js");
+  const odd = { "future.example": { kind: "future", token: "future-key", version: 2 }, "empty.example": { kind, token: "" } };
+  await writeFile(gitHostsFile(), JSON.stringify({ hosts: { ...odd, [domain]: { kind, token: "private-old", user: "sam" } } }), { mode: 0o600 });
+  expect(await listHostTokens()).toHaveLength(1);
+  await writeHostToken(domain, kind, "private-new", "sam");
+  expect(JSON.parse(await readFile(gitHostsFile(), "utf8")).hosts).toMatchObject(odd);
+});
+
+it("waits for a concurrent account writer and merges its changes", async () => {
+  const { writeHostToken, listHostTokens } = await import("./git-host-auth.js");
+  const { tryFileLock } = await import("../governance/locks.js");
+  const release = tryFileLock(gitHostsFile())!;
+  const writer = writeHostToken(domain, kind, "private-two", "two");
+  const competing = async () => {
+    try {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await writeFile(gitHostsFile(), JSON.stringify({ hosts: { [domain]: { kind, token: "private-one", user: "one" } } }), { mode: 0o600 });
+    } finally { release(); }
+  };
+  await Promise.all([writer, competing()]);
+  expect(await listHostTokens()).toHaveLength(2);
+});
+
+it("keeps both programs' saved accounts when writers overlap", async () => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const { listHostTokens } = await import("./git-host-auth.js");
+  const module = new URL("./git-host-auth.ts", import.meta.url).href;
+  const program = `import { writeHostToken } from ${JSON.stringify(module)};
+    for (let i = 0; i < 5; i++) {
+      const user = process.argv[1] + i;
+      await writeHostToken("gitlab.example", "gitlab", "private-" + user, user);
+    }`;
+  await Promise.all(["first", "second"].map(prefix => promisify(execFile)(process.execPath,
+    ["--import", "tsx", "--input-type=module", "-e", program, prefix], { timeout: 15000, env: { ...process.env, PHREN_BRIDGE_HOME: dir } })));
+  expect(await listHostTokens()).toHaveLength(10);
+}, 20000);
+
+it("redacts environment keys from HTTP host diagnostics and distinguishes rate limits", async () => {
+  vi.stubEnv("GH_TOKEN", "private-env");
+  vi.stubGlobal("fetch", async () => Response.json({ message: "required job: docs private-env private-choice" }, { status: 422 }));
+  const call = () => hostJson("https://gitlab.example/api/v4/test", { token: "private-choice", scheme: "private-token" });
+  await expect(call()).rejects.toMatchObject({ message: expect.stringContaining("required job: docs") });
+  await expect(call()).rejects.toMatchObject({ message: expect.not.stringContaining("private-") });
+  vi.stubGlobal("fetch", async () => Response.json({ message: "rate limit exceeded" }, { status: 403 }));
+  await expect(call()).rejects.toMatchObject({ reason: "failed" });
+});
+
+it.skipIf(process.platform === "win32")("scopes glab and environment logins to the owner's configured API", async () => {
+  const { credentials } = await import("./git-host-auth.js");
+  vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(dir, "global"));
+  vi.stubEnv("GITLAB_HOST", domain);
+  vi.stubEnv("GITLAB_TOKEN", "private-env");
+  vi.stubEnv("PATH", dir + path.delimiter + process.env.PATH);
+  await writeFile(path.join(dir, "global"), '[phren "gitlab.example"]\n api = https://api.example:8443/api/v4\n');
+  await writeFile(path.join(dir, "glab"), '#!/bin/sh\necho private-cli\n', { mode: 0o700 });
+  const rows = await credentials(kind, domain, { origin: "https://api.example:8443" });
+  expect(rows.map(row => row.source)).toEqual(["environment", "cli"]);
+  expect(await credentials(kind, domain, { origin: "https://api.example:9443" })).toEqual([]);
+  expect(await credentials(kind, domain, { origin: "https://gitlab.example" })).toEqual([]);
+});
+
+// Stop just after the first rename, before any second file can be changed.
+async function interruptSave(operation: () => Promise<unknown>) {
+  const protocol = await import("./protocol.js");
+  const atomic = protocol.atomic;
+  vi.spyOn(protocol, "atomic").mockImplementationOnce(async (...args) => {
+    await atomic(...args);
+    throw new Error("interrupted");
+  });
+  await expect(operation()).rejects.toThrow("interrupted");
+}
+
+it.each([true, false])("keeps exactly the replacement after interruption with browser sign-in %s", async browser => {
+  const { credentials, writeHostToken } = await import("./git-host-auth.js");
+  const file = gitHostsFile();
+  const replace = (token: string, oauth: boolean) => writeHostToken(domain, kind, token, "sam", file, false, "https://" + domain, oauth);
+  await replace("private-old", !browser);
+  await interruptSave(() => replace("private-new", browser));
+  const read = async () => (await credentials(kind, domain, { cli: false })).map(row => row.token);
+  expect(await read()).toEqual(["private-new"]);
+  await writeHostToken("other.example", kind, "private-other", "lee");
+  expect(await read()).toEqual(["private-new"]);
+  for (const path of [file, file + ".accounts"]) expect(await readFile(path, "utf8")).not.toContain("private-old");
+});
+
+it("does not revive a shadowed legacy login when removal is interrupted", async () => {
+  const { credentials, removeSaved, writeHostToken } = await import("./git-host-auth.js");
+  const file = gitHostsFile();
+  await writeFile(file, JSON.stringify({ hosts: { [domain]: { kind, user: "sam", token: "private-old" } } }), { mode: 0o600 });
+  await writeFile(file + ".accounts", JSON.stringify({ hosts: {}, others: [
+    { domain, kind, user: "sam", token: "private-new", oauth: true, origin: "https://" + domain },
+    { domain, kind, user: "lee", token: "private-other" },
+  ] }), { mode: 0o600 });
+  const read = () => credentials(kind, domain, { cli: false });
+  const selected = (await read()).find(row => row.oauth)!;
+  await interruptSave(() => removeSaved(selected));
+  expect((await read()).map(row => row.user)).toEqual(["lee"]);
+  await writeHostToken("other.example", kind, "private-another", "alex");
+  expect(await readFile(file, "utf8")).not.toContain("private-old");
+  expect((await read()).map(row => row.user)).toEqual(["lee"]);
+});
+
+it("keeps the removed key hidden across an interrupted sign-in after removal", async () => {
+  const { credentials, writeHostToken, removeSaved } = await import("./git-host-auth.js");
+  const replace = (token: string, browser: boolean) => writeHostToken(domain, kind, token, "sam", gitHostsFile(), false, "https://" + domain, browser);
+  const read = () => credentials(kind, domain, { cli: false });
+  await replace("private-old", false);
+  await interruptSave(() => replace("private-browser", true));
+  const [browser] = await read();
+  await interruptSave(() => removeSaved(browser));
+  expect(await read()).toEqual([]);
+  await interruptSave(() => replace("private-latest", false));
+  expect((await read()).map(row => row.token)).toEqual(["private-latest"]);
 });

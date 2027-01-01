@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { address, chooseHost } from "./git-discovery.js";
+import { address, chooseHost, markQuestionShown } from "./git-discovery.js";
 import { pollDevice, startDevice } from "./git-device.js";
-import { allCredentials, type Credential, removeSaved, setConnected, writeHostToken } from "./git-host-auth.js";
+import { allCredentials, type Credential, materialize, removeSaved, setConnected, writeHostToken } from "./git-host-auth.js";
 import { HostApiError, hostJson } from "./git-host-http.js";
 import { invalidatePullsForDomain } from "./git.js";
 import { BridgeError, type Json } from "./protocol.js";
@@ -25,7 +25,7 @@ function publicAccount(row: Credential, user = row.user) {
 
 async function check(row: Credential) {
   try {
-    const { user } = await identity(row.kind, row.origin, row.token, row.oauth);
+    const { user } = await identity(row.kind, row.origin, (await materialize(row)).token, row.oauth);
     if (row.user && row.user !== user) throw new HostApiError("auth", "Account changed.");
     return { ...publicAccount(row, user), state: "connected" };
   } catch (error) {
@@ -50,6 +50,10 @@ export async function accountRoute(action: string, data: Json) {
     case "list": return { accounts: await Promise.all((await allCredentials()).map(check)), gitlabDevice: !!process.env.PHREN_GITLAB_CLIENT_ID?.trim() };
     case "host": {
       const domain = address(z.string().parse(data.domain));
+      if (data.shown === true && data.kind === undefined) {
+        markQuestionShown(domain);
+        return { ok: true, domain, shown: true };
+      }
       const kind = z.enum(["github", "gitlab", "gitboy", "later"]).parse(data.kind);
       if (domain === "github.com" || domain === "gitlab.com") throw new BridgeError(400, "This host is already known.");
       await chooseHost(domain, kind);

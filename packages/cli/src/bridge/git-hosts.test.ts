@@ -90,7 +90,7 @@ describe("git hosts", () => {
 
 });
 
-it("asks for a domain only once across cached pulls and remembers Not now", async () => {
+it("keeps asking across background reads until the page confirms display", async () => {
   const { vi } = await import("vitest");
   const { accountRoute } = await import("./git-accounts.js");
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "phren-domain-")));
@@ -101,6 +101,8 @@ it("asks for a domain only once across cached pulls and remembers Not now", asyn
     await execFileAsync("git", ["init", "-q", "-b", "main", root], { timeout: 5000 });
     await execFileAsync("git", ["-C", root, "remote", "add", "origin", "https://code.example/team/app"], { timeout: 5000 });
     expect(await gitPulls(root)).toMatchObject({ ask: true });
+    expect(await gitPulls(root)).toMatchObject({ ask: true });
+    expect(await accountRoute("host", { domain: "code.example", shown: true })).toMatchObject({ ok: true });
     expect(await gitPulls(root)).toMatchObject({ ask: false });
     await accountRoute("host", { domain: "code.example", kind: "later" });
     expect(await gitPulls(root)).toMatchObject({ ask: false, reason: "unknown-host" });

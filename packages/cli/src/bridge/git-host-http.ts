@@ -46,6 +46,15 @@ export async function tokenDestination(root: string, host: { kind: string | null
   return { api, apiHost: url.host.toLowerCase() };
 }
 
+export function hostRedactor(token?: string) {
+  const keys = Object.entries(process.env).filter(([key]) => /(?:_TOKEN|_PASSWORD|_SECRET|_KEY)$/i.test(key)).map(([, value]) => value);
+  const secrets = [...new Set([token, ...keys].filter((value): value is string => !!value))].sort((a, b) => b.length - a.length);
+  return (text: string) => {
+    for (const secret of secrets) text = text.replaceAll(secret, "[redacted]");
+    return text;
+  };
+}
+
 export interface HostRequest {
   token?: string;
   /** How the token is sent: GitLab's PRIVATE-TOKEN header or a bearer token. */
@@ -77,20 +86,25 @@ export async function hostJson<T = unknown>(url: string, request: HostRequest): 
   if (response.status >= 300 && response.status < 400) throw new HostApiError("failed", `${new URL(url).host} redirected the API call; set its API address with git config phren.<domain>.api <url>.`, response.status);
   const text = await response.text().catch(() => { throw new HostApiError("unreachable", "Incomplete host response."); });
   let json: unknown = null;
+  const redact = hostRedactor(request.token);
   // A host can echo a submitted credential in any field, including errors.
   try {
     json = text ? JSON.parse(text, (key, value) => {
-      if (!request.token) return value;
-      if (key.includes(request.token)) return undefined;
-      return typeof value === "string" ? value.replaceAll(request.token, "[redacted]") : value;
+      if (redact(key) !== key) return undefined;
+      return typeof value === "string" ? redact(value) : value;
     }) : null;
   } catch { json = null; }
-  if (response.status === 401) throw new HostApiError("auth", "The host refused the token: it is missing, expired or revoked.", 401);
-  if (response.status === 403) throw new HostApiError("auth", "The token cannot read this repository; it needs read access to its code, requests and pipelines.", 403);
-  if (response.status === 404) throw new HostApiError("not-found", "The host has no such repository, or the token cannot see it.", 404);
   if (response.status >= 400) {
     const message = json && typeof json === "object" ? (json as Json).message ?? (json as Json).error : undefined;
-    throw new HostApiError("failed", `${new URL(url).host} answered ${response.status}${message ? `: ${typeof message === "string" ? message : JSON.stringify(message)}` : ""}`.slice(0, 500), response.status, json);
+    const detail = (typeof message === "string" ? message : message ? JSON.stringify(message) : "").slice(0, 500);
+    const status = response.status;
+    if (status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after") || /rate limit|too many requests/i.test(detail))) {
+      throw new HostApiError("failed", detail || "The host rate limit was reached.", 429);
+    }
+    if (status === 401) throw new HostApiError("auth", detail || "The host refused the token: it is missing, expired or revoked.", 401);
+    if (status === 403) throw new HostApiError("auth", detail || "The token cannot read this repository; it needs read access to its code, requests and pipelines.", 403);
+    if (status === 404) throw new HostApiError("not-found", detail || "The host has no such repository, or the token cannot see it.", 404);
+    throw new HostApiError("failed", `${new URL(url).host} answered ${status}${detail ? ": " + detail : ""}`, status, json);
   }
   return { status: response.status, json: json as T, headers: response.headers };
 }
