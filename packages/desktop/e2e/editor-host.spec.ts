@@ -57,11 +57,18 @@ test("editor theme changes preserve settings and show the active list selection"
     const el = document.createElement("div");
     el.style.cssText = "position:fixed;inset:0;z-index:999";
     document.body.append(el);
-    const editor = monaco.editor.create(el, { value: "sampleWord\nsam", language: "plaintext" });
-    editor.focus();
-    editor.setPosition({ lineNumber: 2, column: 4 });
-    editor.trigger("test", "editor.action.triggerSuggest", {});
+    monaco.languages.registerCompletionItemProvider("plaintext", {
+      provideCompletionItems: () => ({ suggestions: [{
+        label: "sampleWord", kind: monaco.languages.CompletionItemKind.Text,
+        insertText: "sampleWord", range: new monaco.Range(2, 1, 2, 4),
+      }] }),
+    });
+    el.id = "suggest-check";
+    monaco.editor.create(el, { value: "sampleWord\nsam", language: "plaintext" });
   });
+  await page.locator("#suggest-check .view-line").last().click();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Control+Space");
   const row = page.locator(".suggest-widget .monaco-list-row.focused").first();
   await expect(row).toBeVisible();
   await expect(row).toHaveCSS("background-color", "rgb(227, 222, 236)");
