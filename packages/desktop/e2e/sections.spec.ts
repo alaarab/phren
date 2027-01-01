@@ -208,7 +208,7 @@ test("Projects redraws nothing for unchanged frames, keeps focus and the filter 
   release();
   const row = page.locator('.pj-card[data-project="phren"]');
   await expect(row).toHaveCount(1); // on two computers, listed once
-  await expect(row.locator(".pj-marks")).toHaveAttribute("title", "This computer, Devbox");
+  await expect(row.locator(".pj-marks")).toHaveAttribute("title", "Checked out on This computer, Devbox");
   await page.keyboard.type("en");
   await expect(page.locator(".pj-search")).toHaveValue("phren");
   await row.focus();

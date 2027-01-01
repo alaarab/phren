@@ -534,6 +534,7 @@ test("the window opens on Home", async ({ page }) => {
 });
 
 test("Memory's Saved today lists today's findings and opens the selected finding", async ({ page }) => {
+  await page.route("**/v1/store/directory", route => route.fulfill({ json: { ok: true, version: 1, stores: [{ id: "personal", name: "Personal", role: "primary", primary: true, available: true, projects: ["phren", "website"] }] } }));
   await page.route("**/api/memory/*/projects", route => route.fulfill({ json: { projects: [{ name: "phren", findings: 2 }, { name: "website", findings: 2 }] } }));
   await page.route("**/api/memory/*/findings?*", route => route.fulfill({ json: { items: [
     { id: "fid:phren-today", text: "[pitfall] Sample finding saved today: the Hook caps findings at 500 per project.", date: "2026-01-01" },
@@ -970,7 +971,7 @@ test("⌘K lists projects and opens one's page", async ({ page }) => {
   await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("phren");
   // The first open loads the Projects list, then the row fills in.
-  const row = page.locator(".palette-row", { hasText: "Project · This computer" });
+  const row = page.locator(".palette-row", { hasText: /phren.*Project$/ }); // a project is its store's, on no computer
   await expect(row).toContainText("phren");
   await page.waitForTimeout(200);
   await page.screenshot({ path: test.info().outputPath("desktop-palette-projects.png") });
