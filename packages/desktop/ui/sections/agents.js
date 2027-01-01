@@ -840,7 +840,7 @@ export function mountAgents(root) {
     return tabs.open(doc, options);
   }
 
-  // A shell opened or closed: the list names it at once.
+  // A shell or chat opened or closed: the list follows at once.
   document.addEventListener("phren:tabs-changed", () => { if (store.merged) renderSidebar(sidebarEl, store.merged, handlers); });
 
   const handlers = {
@@ -853,6 +853,8 @@ export function mountAgents(root) {
       const row = store.sessions().find((r) => projectOf(r.child) === name);
       if (row) sectionHandle("projects")?.open?.({ computer: row.computer, name });
     },
+    // The chats open in this window, by row: the list never folds one away.
+    openChats: () => tabs.list().filter((doc) => doc.kind === "chat").map((doc) => `${doc.computer}/${doc.child.id}`),
     // The shells open in this window, listed under their project; the \u00d7 asks first when a command still runs.
     shells: () => tabs.list().filter((doc) => doc.kind === "terminal" || doc.kind === "console").map((doc) => ({
       id: doc.id,

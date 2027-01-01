@@ -82,6 +82,11 @@ test("looked at, a result goes to the foot; a pinned, drafted or open chat stays
   await row("First result").click();
   await expect(row("First result")).not.toHaveClass(/sb-calls/); // open: one line, in its place
   await row("Second result").click();
+  await expect(page.locator(".chat-title", { hasText: "Second result" })).toBeVisible();
+  await expect(row("First result")).toBeVisible(); // still open in its tab
+  const tab = page.locator(".doc-tab", { hasText: "First result" });
+  await tab.hover();
+  await tab.locator(".doc-tab-close").click();
   await expect(list.getByRole("button", { name: "2 done" })).toBeVisible();
   await expect(row("First result")).toHaveCount(0);
   await expect(row("Second result")).toBeVisible();
@@ -169,7 +174,7 @@ test("in a 1024 px window the panel leaves the chat free until Changes is presse
 
 test("an agent that stopped with an error counts as Needs you, until it is looked at or snoozed", async ({ page }) => {
   const sent: string[] = [];
-  const stop = (id: string, title: string) => chat(id, title, "shop", "error", 3, { lastReply: "The disk is full.", statusSince: ago(3) });
+  const stop = (id: string, title: string) => chat(id, title, "shop", "error", 3, { lastReply: "The disk is full.", statusSince: new Date(Date.now() - 180_000).toISOString() });
   h = await startHarness("stopped", { overviewFrames: [overviewFrame([stop("one", "Load prices"), stop("two", "Load sizes"), chat("ask", "Ask about tax", "shop", "waiting", 2, { lastReply: "Which rate?" })])],
     routes: { "POST /v1/prompt": (_req, body) => { sent.push((body as { text: string }).text); return { body: { ok: true } }; } } });
   await page.setViewportSize({ width: 1440, height: 900 });

@@ -318,9 +318,10 @@ function buildProjectModel(sb, rows, filtering) {
     desired.push(header("pinned", "Pinned", pinned.length));
     for (const row of pinned) desired.push(line(row));
   }
-  // A draft, work left running and the chat on screen keep a row in its place.
+  // A draft, work left running and a chat open in this window keep a row in its place.
+  const open = new Set([active, ...(sb.handlers.openChats?.() ?? [])]);
   const settled = (row) => !filtering && ["done", "idle", "error"].includes(kindOf(row.child)) && !callOf(sb, row, active)
-    && keyOf(row.computer, row.child) !== active && !sb.drafted?.has(keyOf(row.computer, row.child)) && !row.child.backgroundTasks;
+    && !open.has(keyOf(row.computer, row.child)) && !sb.drafted?.has(keyOf(row.computer, row.child)) && !row.child.backgroundTasks;
   const projects = new Map(), folded = [];
   // A folder's upper and lower case is one project.
   const at = (name) => { const key = name.toLowerCase(); if (!projects.has(key)) projects.set(key, { name, rows: [], shells: [] }); return projects.get(key); };
@@ -336,10 +337,10 @@ function buildProjectModel(sb, rows, filtering) {
     for (const shell of project.shells) desired.push({ id: `shell:${shell.id}`, kind: "shell", shell });
   }
   if (folded.length) {
-    const open = sb.unfolded.has("done");
-    desired.push({ id: "fold:done", kind: "fold", fold: "done", open, text: `${folded.length} done` });
+    const unfolded = sb.unfolded.has("done");
+    desired.push({ id: "fold:done", kind: "fold", fold: "done", open: unfolded, text: `${folded.length} done` });
     // The rows of every project stand together here, so each names its project.
-    if (open) for (const row of folded) desired.push(line(row, { folded: true }));
+    if (unfolded) for (const row of folded) desired.push(line(row, { folded: true }));
   }
   return desired;
 }
