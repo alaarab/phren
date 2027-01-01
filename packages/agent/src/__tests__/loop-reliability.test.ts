@@ -248,3 +248,24 @@ describe("past 75% context", () => {
     expect(JSON.stringify(requests[1])).not.toMatch(/Before continuing|summarize/i);
   });
 });
+
+it("joins consecutive truncated replies in this turn", async () => {
+  const parts = ["one ", "two ", "three"];
+  const provider: LlmProvider = { name: "mock", async chat() {
+    const text = parts.shift()!;
+    return { content: [{ type: "text", text }], stop_reason: parts.length ? "max_tokens" : "end_turn" };
+  } };
+  expect((await runTurn("count", createSession(200_000), config(provider), quiet)).text).toBe("one two three");
+});
+
+it("returns no earlier answer when the next turn has no budget", async () => {
+  const session = createSession(200_000);
+  const provider: LlmProvider = { name: "mock", async chat() {
+    return { content: [{ type: "text", text: "previous" }], stop_reason: "end_turn" };
+  } };
+  await runTurn("first", session, config(provider), quiet);
+  const { createCostTracker } = await import("../cost.js");
+  const costTracker = createCostTracker("gpt-4o", 0);
+  expect(await runTurn("second", session, config(provider, { costTracker }), quiet))
+    .toMatchObject({ text: "", turns: 0, stopReason: "budget" });
+});

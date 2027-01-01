@@ -254,7 +254,11 @@ describe("agent-loop", () => {
 
     const result = await runAgent("long task", makeConfig({ provider }));
 
-    expect(result.finalText).toBe("...completed.");
+    expect(result.finalText).toBe("partial......completed.");
+    expect(result.messages.filter(m => m.role === "assistant").map(m => m.content)).toEqual([
+      [{ type: "text", text: "partial..." }],
+      [{ type: "text", text: "...completed." }],
+    ]);
     expect(result.turns).toBe(2);
     // Second call should include the continuation prompt as a user message
     const lastUserMsg = messagesReceived[1]?.findLast(m => m.role === "user");

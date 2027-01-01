@@ -129,6 +129,8 @@ export async function runTurn(
   let stopHooksRan = false;
 
   // Why the loop ended; stays "max_turns" if the turn cap runs out.
+  let text = "";
+  let continuing = false;
   let endReason: TurnStopReason = "max_turns";
   while (session.turns - turnStart < maxTurns) {
     // Abort check
@@ -321,6 +323,13 @@ export async function runTurn(
     if (stopReason === "tool_use" && !assistantContent.some((b) => b.type === "tool_use")) {
       stopReason = "end_turn";
     }
+
+    const reply = assistantContent
+      .filter((b): b is { type: "text"; text: string } => b.type === "text")
+      .map((b) => b.text)
+      .join("\n");
+    text = continuing ? text + reply : reply;
+    continuing = stopReason === "max_tokens";
 
     session.log.append("assistant/message", {
       message: { role: "assistant", content: assistantContent },
@@ -541,18 +550,6 @@ export async function runTurn(
         turn: session.turns,
       });
     }
-  }
-
-  // Extract text from the last assistant message in this turn
-  const lastAssistant = [...session.messages].reverse().find((m) => m.role === "assistant");
-  let text = "";
-  if (lastAssistant && Array.isArray(lastAssistant.content)) {
-    text = lastAssistant.content
-      .filter((b): b is { type: "text"; text: string } => b.type === "text")
-      .map((b) => b.text)
-      .join("\n");
-  } else if (lastAssistant && typeof lastAssistant.content === "string") {
-    text = lastAssistant.content;
   }
 
   if (hookConfig && !stopHooksRan) {
