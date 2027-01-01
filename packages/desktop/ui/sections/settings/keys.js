@@ -1,4 +1,5 @@
 // Settings › Keys: the shortcut bindings and the summon hotkey.
+import { keyText, isMac } from "../../shell/key-text.js";
 import { DEFAULT_SUMMON, acceleratorFromEvent, formatAccelerator, setSummonKey, summonAvailable, summonKey } from "../../shell/summon.js";
 import { api, button, el, heading, noticeLine, showNotice, toggleRow } from "./ui.js";
 import { RECENT_KEY, recentSwitchEnabled, writeFlag } from "./prefs.js";
@@ -98,7 +99,7 @@ function summonRow() {
   const wrap = el("div", "settings-summon");
   const row = el("div", "settings-keyrow");
   const text = el("span", "settings-keylabel");
-  text.append(el("span", "", "Summon Phren from any app"), el("span", "settings-summon-sub", "Brings the window forward with ⌘K open"));
+  text.append(el("span", "", "Summon Phren from any app"), el("span", "settings-summon-sub", `Brings the window forward with ${keyText("cmd+k")} open`));
   const caps = el("span", "settings-caps");
   const key = button("");
   key.className = "settings-kbd settings-summon-key";
@@ -133,7 +134,12 @@ function summonRow() {
     if (ev.key === "Escape") { recording = false; paint(); return; }
     const accel = acceleratorFromEvent(ev, platform);
     if (accel) void save(accel);
-    else if (!["Shift", "Control", "Alt", "Meta"].includes(ev.key)) showNotice(note, "Use ⌘ or Ctrl (or ⌥/Alt) with a letter, number, Space or F-key.", true);
+    else if (!["Shift", "Control", "Alt", "Meta"].includes(ev.key)) {
+      const mods = isMac()
+        ? `Use ${keyText("cmd")} or Ctrl (or ${keyText("alt")}/Alt)`
+        : "Use Ctrl or Super (or Alt)";
+      showNotice(note, `${mods} with a letter, number, Space or F-key.`, true);
+    }
   });
   off.addEventListener("click", () => void save(""));
   reset.addEventListener("click", () => void save(DEFAULT_SUMMON));

@@ -13,6 +13,7 @@ import { additionHunks, parsePatch } from "../patch.js";
 import { renderMarkdown } from "../chat/markdown.js";
 import { readAhead } from "../shell/read-ahead.js";
 import { countOf } from "../text.js";
+import { keyText } from "../shell/key-text.js";
 import { createPaint, stableOrder, createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "review-css";
@@ -23,7 +24,7 @@ const PREFETCH = 3;
 const PR_RE = /\bPR\s*#\d+|\/pull\/\d+/i;
 const VIEWED_KEY = "phren.desktop.review.viewed";
 const VIEWED_CAP = 2000;
-const TRAY_HINT = "Click a line or + to comment · ⌘-click opens the file · v marks viewed · j/k items · n/p files";
+const TRAY_HINT = () => `Click a line or + to comment · ${keyText("cmd")}-click opens the file · v marks viewed · j/k items · n/p files`;
 
 /** Add this section's stylesheet once (index.html does not load it). */
 function ensureCss() {
@@ -810,7 +811,7 @@ export function mountReview(root) {
     const item = selectedItem();
     const comments = commentsFor(item);
     if (!comments.length) {
-      trayEl.append(el("div", "review-tray-hint", state.hint || TRAY_HINT));
+      trayEl.append(el("div", "review-tray-hint", state.hint || TRAY_HINT()));
       return;
     }
     const list = el("div", "review-tray-list");

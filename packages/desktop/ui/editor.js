@@ -11,6 +11,7 @@ import { store } from "./shell/store.js";
 import { sameBinding } from "./shell/session-binding.js";
 import { openDiffDoc } from "./diff-doc.js";
 import { createPathMatcher } from "./quick-paths.js";
+import { keyText } from "./shell/key-text.js";
 
 const MONO = '"JetBrains Mono", ui-monospace, Menlo, monospace';
 const LINE_HEIGHT = 19;
@@ -535,7 +536,7 @@ export function openFileTree(el, ctx) {
   title.textContent = "Files";
   const quickButton = document.createElement("button");
   quickButton.className = "ed-qp";
-  quickButton.textContent = "⌘P";
+  quickButton.textContent = keyText("cmd+p");
   quickButton.addEventListener("click", () => openQuick());
   header.append(title, quickButton);
   const tree = document.createElement("div");
