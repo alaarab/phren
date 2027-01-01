@@ -593,7 +593,7 @@ try {
  * an ephemeral npx copy and the wrapper already runs a lasting entry that exists. */
 export function keepsWrapperEntry(existing: string, entry: string, exists: (file: string) => boolean = fs.existsSync): boolean {
   if (!isEphemeralNpxPath(entry)) return true;
-  const current = [...existing.matchAll(/exec node '([^']+)'/g)].map(match => match[1]);
+  const current = [...existing.matchAll(/exec node '([^']+)'|\(node "([^"]+)" %\*/g)].map(match => match[1] ?? match[2]);
   return !current.some(file => !isEphemeralNpxPath(file) && exists(file));
 }
 

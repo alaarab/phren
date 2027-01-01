@@ -48,7 +48,10 @@ export function createPageState(file) {
         mkdirSync(path.dirname(file), { recursive: true });
         await writeFile(`${file}.tmp`, text, { mode: 0o600 });
         // Skipped when `flush` has written this or something newer meanwhile.
-        if (writing) replace(`${file}.tmp`);
+        if (writing) {
+          replace(`${file}.tmp`);
+          if (unwritten === null) last = null;
+        }
       } catch { /* the page still has its own localStorage */ }
     }
     writing = null;
@@ -85,12 +88,13 @@ export function createPageState(file) {
     },
     /** Write what is not on disk yet, before the app ends. */
     flush() {
-      if (!writing || last === null) return;
+      if (last === null) return;
       writing = null;
       unwritten = null;
       try {
         writeFileSync(`${file}.last.tmp`, last, { mode: 0o600 });
         replace(`${file}.last.tmp`);
+        last = null;
       } catch { /* as above */ }
     },
     /** Settled once nothing is waiting to be written and no write still runs. */
