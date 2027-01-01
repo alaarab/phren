@@ -500,6 +500,22 @@ describe("git routes", () => {
     expect(diff.truncated).toBe(true);
   }, windows ? 60_000 : 15_000);
 
+  it("a diff too large to read fails the list only while the answer has room for it", async () => {
+    const { root, git } = await repository();
+    const names = Array.from({ length: 6 }, (_, i) => `mix-${i}.txt`);
+    for (const name of names) await writeFile(path.join(root, name), "old\n");
+    await git("add", "."); await git("commit", "-qm", "mixed sizes");
+    const fill = (sizes: number[]) => Promise.all(names.map((name, i) => writeFile(path.join(root, name), `${"x".repeat(sizes[i])}\n`)));
+    // Five full patches use up the answer, so the sixth is only named.
+    await fill([250_000, 250_000, 250_000, 250_000, 250_000, 5_000_000]);
+    const diff = await repositoryDiff(root) as { files: Array<{ path: string; sections: Array<{ patch: string; truncated: boolean }> }> };
+    expect(diff.files.map(file => file.path)).toEqual(names);
+    expect(diff.files.slice(0, 5).map(file => file.sections[0].patch.length)).toEqual(Array(5).fill(200_000));
+    expect(diff.files[5].sections).toMatchObject([{ patch: "", truncated: true }]);
+    await fill([10, 10, 10, 10, 10, 5_000_000]);
+    await expect(repositoryDiff(root)).rejects.toMatchObject({ status: 413, details: { code: "git-output-limit" } });
+  }, windows ? 60_000 : 15_000);
+
   it("reports large-file uncertainty, patch truncation, index locks and corrupt indexes explicitly", async () => {
     const { root, git } = await repository();
     await writeFile(path.join(root, "large.txt"), "x".repeat(5_000_001));

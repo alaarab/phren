@@ -197,21 +197,24 @@ async function statusFiles(root: string, pathspecs: string[] = []): Promise<{ fi
     const read = await readEach(listed.slice(from, from + SIDE_BY_SIDE), async ({ code, file, original }) => {
       // Capture before Git reads the patch so a later save cannot authorize discarding it.
       const stamp = code[1] !== " " && !file.endsWith("/") ? await fingerprint(root, file) : undefined;
-      const patches: Array<{ kind: string; patch: string }> = [];
+      const patches: Array<{ kind: string; patch: string; failed?: unknown }> = [];
       for (const [kind, staged, column] of [["staged", true, 0], ["unstaged", false, 1]] as const) {
         if (code === "??" || code[column] === " ") continue;
-        patches.push({ kind, patch: full ? "" : await git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", ...(staged ? ["--cached"] : []), "--",
-          ...[file, ...(original ? [original] : [])].map(name => `:(literal)${name}`)) });
+        if (full) { patches.push({ kind, patch: "" }); continue; }
+        // A failure counts only if the answer still has room when this file's turn comes, as if files were read one by one.
+        patches.push(await git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-color", ...(staged ? ["--cached"] : []), "--",
+          ...[file, ...(original ? [original] : [])].map(name => `:(literal)${name}`)).then(patch => ({ kind, patch }), failed => ({ kind, patch: "", failed })));
       }
       return { code, file, stamp, patches };
     });
     for (const { code, file, stamp, patches } of read) {
       const sections: Json[] = [];
-      for (const { kind, patch } of patches) {
+      for (const { kind, patch, failed } of patches) {
         if (remaining <= 0) {
           sections.push({ id: `${kind}:${file}`, kind, loadState: "loaded", patch: "", truncated: true });
           truncated = true;
-        } else if (patch) {
+        } else if (failed) throw failed;
+        else if (patch) {
           const limit = Math.min(200_000, remaining), clipped = patch.length > limit;
           sections.push({ id: `${kind}:${file}`, kind, binary: /^(?:Binary files |GIT binary patch)/m.test(patch), loadState: "loaded", patch: patch.slice(0, limit), truncated: clipped });
           remaining -= Math.min(patch.length, limit); truncated ||= clipped;
