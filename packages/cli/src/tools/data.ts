@@ -4,7 +4,8 @@ import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
 import { isValidProjectName, errorMessage, safeProjectPath } from "../utils.js";
-import { readFindings, FINDINGS_FILENAME } from "../data/access.js";
+import { parseFindingId } from "../content/metadata.js";
+import { parseFindingsContent, FINDINGS_FILENAME } from "../data/access.js";
 import { debugLog, findArchivedProjectNameCaseInsensitive, findProjectNameCaseInsensitive, normalizeProjectNameForCreate } from "../shared.js";
 import { withFileLock } from "../governance/locks.js";
 import { logger } from "../logger.js";
@@ -42,10 +43,12 @@ export function register(server: McpServer, ctx: McpContext): void {
       // Resolve store-qualified project names (e.g. "team-shared/web")
       let resolvedPhrenPath: string;
       let project: string;
+      let team: boolean;
       try {
         const resolved = resolveStoreForProject(ctx, projectInput, "read");
         resolvedPhrenPath = resolved.phrenPath;
         project = resolved.project;
+        team = resolved.storeRole === "team";
       } catch (err: unknown) {
         return mcpResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }
@@ -60,10 +63,27 @@ export function register(server: McpServer, ctx: McpContext): void {
       const summaryPath = safeProjectPath(projectDir, "summary.md");
       if (summaryPath && fs.existsSync(summaryPath)) exported.summary = fs.readFileSync(summaryPath, "utf8");
 
-      const learningsResult = readFindings(resolvedPhrenPath, project);
-      if (learningsResult.ok) exported.learnings = learningsResult.data;
       const findingsPath = safeProjectPath(projectDir, FINDINGS_FILENAME);
-      if (findingsPath && fs.existsSync(findingsPath)) exported.findingsRaw = fs.readFileSync(findingsPath, "utf8");
+      let raw = findingsPath && fs.existsSync(findingsPath) ? fs.readFileSync(findingsPath, "utf8") : undefined;
+      const journal = team && safeProjectPath(projectDir, "journal");
+      if (journal && fs.existsSync(journal)) {
+        const seen = new Set((raw ?? "").split("\n").map(line => parseFindingId(line) ?? line.trim()));
+        for (const file of fs.readdirSync(journal).sort()) {
+          const date = /^(\d{4}-\d{2}-\d{2})-.+\.md$/.exec(file)?.[1];
+          const source = safeProjectPath(journal, file);
+          if (!date || !source) continue;
+          const entries = fs.readFileSync(source, "utf8").split("\n").filter(line => {
+            if (!line.startsWith("- ")) return false;
+            const key = parseFindingId(line) ?? line.trim();
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+          if (entries.length) raw = `${raw ?? `# ${project} findings`}\n\n## ${date}\n\n${entries.join("\n")}\n`;
+        }
+      }
+      exported.learnings = parseFindingsContent(raw ?? "");
+      if (raw !== undefined) exported.findingsRaw = raw;
 
       const agentsPath = safeProjectPath(projectDir, "AGENTS.md");
       const legacyPath = safeProjectPath(projectDir, "CLAUDE.md");

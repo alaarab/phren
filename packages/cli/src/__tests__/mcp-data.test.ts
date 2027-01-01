@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir, grantAdmin, writeFile } from "../test-helpers.js";
+import { appendTeamJournal, materializeTeamFindings } from "../finding/journal.js";
+import { readFindings } from "../data/access.js";
 import { register } from "../tools/data.js";
 import type { McpContext } from "../tools/types.js";
 
@@ -66,6 +68,27 @@ describe("mcp-data: export/import round-trip", () => {
     expect(fs.readFileSync(file, "utf8")).toBe("initialsaved");
     expect(fs.existsSync(path.join(tmp.path, "sample", "summary.md"))).toBe(false);
     expect(result.error).toMatch(/incomplete rollback/i);
+  });
+
+  it.each([false, true])("round-trips team entries once (materialized=%s)", async materialized => {
+    const team = path.join(tmp.path, "team-store");
+    writeFile(path.join(tmp.path, "stores.yaml"), JSON.stringify({ version: 1, stores: [
+      { id: "aaaaaaaa", name: "personal", path: tmp.path, role: "primary", sync: "managed-git" },
+      { id: "bbbbbbbb", name: "team", path: team, role: "team", sync: "managed-git" },
+    ] }));
+    const entry = appendTeamJournal(team, "demo", "Rotate backups weekly", "tester", "fixture");
+    if (!entry.ok) throw new Error(entry.error);
+    const raw = fs.readFileSync(path.join(team, "demo", "journal", entry.data), "utf8");
+    const stableId = raw.match(/fid:([a-f0-9]+)/)![1];
+    if (materialized) expect(materializeTeamFindings(team, "demo").ok).toBe(true);
+    register(server as any, makeCtx(tmp.path));
+    const backup = parseResult(await server.call("export_project", { project: "team/demo" }));
+    expect(backup.ok).toBe(true);
+    const expected = [{ stableId, text: "Rotate backups weekly", actor: "tester", machine: "fixture" }];
+    expect(backup.data.learnings).toMatchObject(expected);
+    const data = JSON.stringify({ ...backup.data, project: "restored" });
+    expect(parseResult(await server.call("import_project", { data })).ok).toBe(true);
+    expect(readFindings(tmp.path, "restored")).toMatchObject({ ok: true, data: expected });
   });
 
   it("exports a project with findings and summary", async () => {
