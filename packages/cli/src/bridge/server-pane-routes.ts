@@ -1,3 +1,4 @@
+import { gitFeedback } from "./git-feedback.js";
 import { checkpointRoute } from "./checkpoints.js";
 import { turnQueueRoute, type TurnQueue } from "./turn-queue.js";
 import type { IncomingHttpHeaders, ServerResponse } from "node:http";
@@ -532,6 +533,7 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   // discarding or force-removing work directly, past the agents' permission modes.
   // Keep the checkpoint list owner-only as well.
   const gitWrite = isGitWriteRoute(url.pathname);
+  if ((url.pathname === "/v1/git/host-token" || url.pathname === "/v1/git/pr/feedback") && (headers["x-phren-origin"] !== undefined || data.origin !== undefined)) throw new BridgeError(403, "Only the owner can perform this Git action.");
   if (gitWrite) requireGitWrite(url.pathname, data.expectedRepository, headers, ctx.gitWrites);
   if (headers["x-phren-origin"] === "peer" && checkpointAction(url.pathname) === "list")
     throw new BridgeError(403, "Another computer can't read checkpoints here.");
@@ -1088,8 +1090,9 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     else if (url.pathname === "/v1/git/discard") result = await gitDiscard(cwd, data.paths);
     else if (url.pathname === "/v1/git/commit") result = await gitCommit(cwd, data.message);
     else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault);
-    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft);
+    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft, data.expectedAccount);
     else if (url.pathname === "/v1/git/pr/merge") result = await gitMergeRequest(cwd, data);
+    else if (url.pathname === "/v1/git/pr/feedback") result = await gitFeedback(cwd, data);
     else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data);
     else if (url.pathname === "/v1/git/show") result = await gitShow(cwd, data.sha);
     else if (url.pathname === "/v1/git/checkout") result = await gitCheckout(cwd, data);
