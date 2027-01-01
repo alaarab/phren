@@ -734,8 +734,7 @@ export class AgentHooks {
     // a return to working after that snapshot means the pane resumed.
     if (target.source === "codex" && entry && !entry.dialog && !entry.released && !entry.questions) {
       if (active) entry.waitingSeen = true;
-      // Answered before any snapshot saw it waiting, it must not linger.
-      else if (status === "working" && !entry.waitingSeen && Date.now() - entry.at < 30_000) return;
+      else if (status === "working" && !entry.waitingSeen) return;
     }
     if (!active) this.clearTerminalPrompt(target);
     const running = this.dialogFlights.get(key);
