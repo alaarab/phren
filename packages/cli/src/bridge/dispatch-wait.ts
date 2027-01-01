@@ -2,7 +2,7 @@ import { peekReturns } from "./dispatch-peek.js";
 import { setTimeout as sleepTimer } from "node:timers/promises";
 import { hookRequest } from "./client.js";
 import { workingAfterReturn } from "./dispatch.js";
-import { watched, WAIT_UNFINISHED_PREFIX } from "./dispatch-returns.js";
+import { watched, workerTurnKey, WAIT_UNFINISHED_PREFIX } from "./dispatch-returns.js";
 import type { Json } from "./protocol.js";
 
 /**
@@ -40,6 +40,12 @@ function objects(value: unknown): Json[] {
 }
 function object(value: unknown): Json {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
+}
+function completedTurn(worker: Json | undefined): string | undefined {
+  if (!worker || typeof worker.endedAt !== "string") return;
+  if (worker.state !== "done" && !(worker.state === "idle" && worker.completed === true)) return;
+  return workerTurnKey({ endedAt: worker.endedAt, stopSeq: typeof worker.stopSeq === "number" ? worker.stopSeq : undefined },
+    typeof worker.error === "string" ? worker.error : undefined);
 }
 function reason(error: unknown): string {
   const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
@@ -80,7 +86,7 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
   let unknownSince: number | undefined;
   let failingSince: number | undefined;
   let lastWorkingAt: number | undefined;
-  let supersededAt: string | undefined;
+  let displaced: { at: string; turn?: string; since?: string } | undefined;
   let attempt = 0;
 
   const emit = (state: string, extra: Json = {}) => {
@@ -115,9 +121,17 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     // The workers route sees local panes only. For peers use the returns loop's
     // observation on the receipt. A historical needs-you return must not mask
     // a worker that has resumed.
-    if (receipt?.target && !receipt.closedAt && (!receipt.computerId || receipt.computerId === localId)) {
+    const probe = receipt?.target && !receipt.closedAt;
+    if (probe && receipt?.computerId && !localId) {
       try {
-        const answer = await request("/v1/dispatch/workers", { targets: [{ ...object(receipt.target), dispatch: id }] });
+        localId = object((await request("/v1/health")).computer).id;
+        if (!localId) throw new Error("Missing Hook computer identity.");
+      } catch (error) { workerError = error; }
+    }
+    const local = !receipt?.computerId || receipt.computerId === localId;
+    if (probe && local) {
+      try {
+        const answer = await request("/v1/dispatch/workers", { targets: [{ ...object(receipt?.target), dispatch: id }] });
         worker = objects(answer.workers)[0];
       } catch (error) { workerError = error; }
     }
@@ -144,10 +158,20 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     // Remember the displaced timestamp even when the next probe sees idle.
     const returnedAt = Date.parse(String(returned?.at ?? ""));
     const liveSince = typeof worker?.since === "string" ? Date.parse(worker.since) : lastWorkingAt;
-    const resumed = workingAfterReturn(object(receipt?.worker), returned?.at)
+    const observed = object(receipt?.worker);
+    const resumed = workingAfterReturn(observed, returned?.at)
       || (worker?.state === "working" && (liveSince === undefined || returnedAt < liveSince));
-    if (terminal && resumed && typeof returned?.at === "string") supersededAt = returned.at;
-    if (terminal && !resumed && (!supersededAt || String(returned?.at) > supersededAt)) {
+    // Peek rows omit the turn key. A repeated Stop updates only the worker
+    // row on the peer, while a local probe can identify the Stop directly.
+    const turn = returned?.turn ?? (fromReceipt?.at === returned?.at ? fromReceipt?.turn : undefined);
+    if (terminal && resumed && typeof returned?.at === "string") {
+      displaced = { at: returned.at, turn: typeof turn === "string" ? turn : undefined,
+        since: typeof observed.since === "string" ? observed.since : undefined };
+    }
+    const reread = displaced?.turn && displaced.at === returned?.at && displaced.turn === turn
+      && (local ? completedTurn(worker) === turn
+        : observed.state === state && displaced.since && typeof observed.since === "string" && observed.since > displaced.since);
+    if (terminal && !workerError && !resumed && (!displaced || String(returned?.at) > displaced.at || reread)) {
       // An older Hook may refuse the timestamp. An id-only retry could read a different turn.
       if ((peeked || fromReceipt?.read === false) && typeof returned?.at === "string") {
         await request("/v1/dispatch/returns/ack", { dispatch: id, at: returned.at }).catch(() => undefined);

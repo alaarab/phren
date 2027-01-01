@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { workerTurnKey } from "./dispatch-returns.js";
 import { waitForDispatch } from "./dispatch-wait.js";
 import { BridgeError, type Json } from "./protocol.js";
 
@@ -79,6 +80,58 @@ describe("dispatch wait", () => {
     expect(lines.at(-1)).toMatchObject({ final_reply: "A" });
     expect(acked).toEqual([{ dispatch: id, at }]);
     expect(pending).toBe("B");
+  });
+
+  it.each(["here", "peer"])("settles a confirmed reread of the same Stop on %s", async computerId => {
+    let reads = 0;
+    const acked: Json[] = [];
+    const endedAt = "2026-11-08T09:59:59.000Z";
+    const turn = workerTurnKey({ endedAt, stopSeq: 2 });
+    const result = { state: "done", at, reply: "finished" };
+    const { code } = await run(async (route, data) => {
+      if (route.includes("?id=")) {
+        reads++;
+        const worker = computerId === "here" ? { state: "done", since: at }
+          : { state: reads === 1 ? "working" : "done", since: new Date(Date.parse(at) + reads * 1000).toISOString() };
+        return { computerId: "here", dispatches: [{ id, target, computerId, worker, returned: { ...result, turn } }] };
+      }
+      if (route.includes("peek")) return { returns: [{ id, ...result }] };
+      if (route.endsWith("/ack")) { acked.push(data!); return {}; }
+      return { workers: [reads === 1 ? { state: "working" } : { state: "done", completed: true, endedAt, stopSeq: 2 }] };
+    });
+    expect(code).toBe(0);
+    expect(reads).toBe(2);
+    expect(acked).toEqual([{ dispatch: id, at }]);
+  });
+
+  it("requires the same Stop sequence before settling a completed idle probe", async () => {
+    const endedAt = "2026-11-08T09:59:59.000Z";
+    const returned = { state: "done", at, turn: workerTurnKey({ endedAt, stopSeq: 2 }) };
+    let probes = 0;
+    const { code } = await run(async route => {
+      if (route.includes("?id=")) return { dispatches: [{ id, target, returned }] };
+      if (route.includes("peek")) return { returns: [] };
+      return { workers: [++probes === 1 ? { state: "working" }
+        : { state: "idle", completed: true, endedAt, stopSeq: probes === 2 ? 3 : 2 }] };
+    });
+    expect(code).toBe(0);
+    expect(probes).toBe(3);
+  });
+
+  it("checks local workers through health on older Hooks", async () => {
+    let probes = 0;
+    const acked: Json[] = [];
+    const later = new Date(Date.parse(at) + 1000).toISOString();
+    const { code } = await run(async (route, data) => {
+      if (route.includes("?id=")) return { dispatches: [{ id, target, computerId: "here" }] };
+      if (route === "/v1/health") return { computer: { id: "here" } };
+      if (route.includes("peek")) return { returns: [{ id, state: "done", at: probes ? later : at }] };
+      if (route.endsWith("/ack")) { acked.push(data!); return {}; }
+      return { workers: [{ state: probes++ ? "done" : "working" }] };
+    });
+    expect(code).toBe(0);
+    expect(probes).toBe(2);
+    expect(acked).toEqual([{ dispatch: id, at: later }]);
   });
 
   it("holds the old reply until the live worker's next return arrives", async () => {
