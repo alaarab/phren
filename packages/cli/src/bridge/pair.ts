@@ -11,6 +11,7 @@ import { appendAuthorizedKey, publicComputerKey } from "./computers.js";
 import { localHostKeyLine } from "./host-key.js";
 import { forcedCommand, install, scopedForcedCommand, scopedGatewayPath } from "./install.js";
 import { GATEWAY_SCOPES, type GatewayScope, isGatewayScope, SCOPE_KEY_COMMENT, SCOPE_ROUTES } from "./scoped-gateway.js";
+import { PhoneKeys } from "./phone-keys.js";
 import { BridgeError, bridgeRoot } from "./protocol.js";
 
 // `phren pair` connects a phone in one scan. The QR code carries where to
@@ -396,6 +397,9 @@ export async function runPair(args: string[], version: string): Promise<number> 
   try {
     const paired = await session.done;
     console.log(`\n✓ Paired ${paired.name ?? "your phone"}. It can reach Phren Hook on ${name} as ${user}.`);
+    const wire = paired.publicKey.split(" ")[1];
+    if ((await new PhoneKeys().read().catch(() => undefined))?.waiting.some(key => Buffer.from(wire, "base64").subarray(19).toString("base64") === key.raw))
+      console.log("  Open Phren on a phone you paired before and say yes to this one. Until then it cannot confirm anything for you.");
     console.log("  To remove it later, run: phren unpair");
     return 0;
   } catch (error) {

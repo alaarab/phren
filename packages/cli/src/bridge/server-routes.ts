@@ -57,6 +57,7 @@ import { BUILTIN_MODULES, disabledHint } from "../modules/registry.js";
 import type { ActivityJournal } from "./activity.js";
 import type { PullWatches } from "./pull-watch.js";
 import type { RequestReviews } from "./request-review.js";
+import type { PhoneAdmission } from "./phone-keys.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import { homeDir } from "../home-paths.js";
 import { resolveCodeStore, CodeRoutes } from "./code-routes.js";
@@ -162,6 +163,7 @@ export interface RouteContext {
   /** Requests whose failures wake an agent (pull-watch.ts). */
   pullWatches?: PullWatches;
   requestReviews?: RequestReviews;
+  phoneAdmission?: PhoneAdmission;
   version: string;
   modules: ModuleSnapshot;
   info: HookInfo;
@@ -647,6 +649,7 @@ async function peerContinuationIntent(caller: PeerIdentity, id: string, conversa
 }
 
 export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage, response: ServerResponse) => Promise<void> {
+  ownerProof.newPhone = raw => { void ctx.phoneAdmission?.look(raw); };
   const chatFiles = new ChatFiles();
   const { version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks, journal,
     modelCatalog, accountUsage, resources, launches, locatedDirectories, fanoutMessages, canary } = ctx;
@@ -1106,7 +1109,7 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
           case "/v1/push/status": result = agentHooks.push.status; break;
           case "/v1/sudo": result = { requests: agentHooks.sudo.list() }; break;
           case "/v1/secrets": result = { requests: agentHooks.secrets.list() }; break;
-          case "/v1/owner-confirms": result = { requests: agentHooks.ownerConfirms.list() }; break;
+          case "/v1/owner-confirms": void ctx.phoneAdmission?.look(); result = { requests: agentHooks.ownerConfirms.list() }; break;
           case "/v1/projects/locate": {
             const project = url.searchParams.get("project") ?? "";
             const store = url.searchParams.get("store");
