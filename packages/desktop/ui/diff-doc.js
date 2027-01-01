@@ -330,7 +330,7 @@ export function openDiffDoc(el, opts, env) {
       try { return await newSides(); }
       catch (err) {
         // A Hook that predates /v1/git/file answers 404 for the route itself.
-        if (err.status !== 404 || !/Unknown Phren Hook route/i.test(err.message || "")) throw err;
+        if (err.code !== "route-not-found") throw err;
         review = false;
       }
     }

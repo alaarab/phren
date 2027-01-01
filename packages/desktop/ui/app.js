@@ -68,6 +68,11 @@ const ICONS = {
   schedules: ICON('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
   studio: ICON('<rect x="3" y="4.5" width="18" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4 4 3 3-3 5 4"/>'),
   conductor: ICON('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>'),
+  code: ICON('<path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/>'),
+  forge: ICON('<circle cx="12" cy="12" r="8.5"/><path d="M8 12.5l2.8 2.8L16 9.5"/>'),
+  trains: ICON('<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="18" r="2.2"/><path d="M6 8.2v7.6M18 15.8V10a4 4 0 0 0-4-4h-3"/>'),
+  previews: ICON('<path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/><circle cx="12" cy="12" r="2.5"/>'),
+  browsers: ICON('<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M3 9h18"/>'),
   settings: ICON('<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'),
 };
 registerSection("home", { label: "Home", order: 10, icon: ICONS.home, badge: true, mount: (el) => mountHome(el, {
@@ -82,11 +87,11 @@ registerSection("schedules", { label: "Schedules", order: 50, icon: ICONS.schedu
 registerSection("studio", { label: "Studio", order: 60, icon: ICONS.studio, mount: (el) => mountStudio(el) });
 registerSection("conductor", { label: "Conductor", order: 70, icon: ICONS.conductor, readAhead: true, mount: (el) => mountConductor(el) });
 // These move into the project, agent and computer pages; until then they stand folded under More.
-registerSection("code", { label: "Code", order: 80, place: "more", readAhead: true, mount: (el) => mountCode(el) });
-registerSection("forge", { label: "CI", order: 81, place: "more", mount: (el) => mountForge(el) });
-registerSection("trains", { label: "Trains", order: 82, place: "more", mount: (el) => mountTrains(el) });
-registerSection("previews", { label: "Previews", order: 83, place: "more", mount: (el) => mountPreviews(el) });
-registerSection("browsers", { label: "Browsers", order: 84, place: "more", mount: (el) => mountBrowsers(el) });
+registerSection("code", { label: "Code", order: 80, place: "more", icon: ICONS.code, readAhead: true, mount: (el) => mountCode(el) });
+registerSection("forge", { label: "CI", order: 81, place: "more", icon: ICONS.forge, mount: (el) => mountForge(el) });
+registerSection("trains", { label: "Trains", order: 82, place: "more", icon: ICONS.trains, mount: (el) => mountTrains(el) });
+registerSection("previews", { label: "Previews", order: 83, place: "more", icon: ICONS.previews, mount: (el) => mountPreviews(el) });
+registerSection("browsers", { label: "Browsers", order: 84, place: "more", icon: ICONS.browsers, mount: (el) => mountBrowsers(el) });
 registerSection("settings", { label: "Settings", order: 90, place: "foot", icon: ICONS.settings, mount: (el) => mountSettings(el) });
 // One finished job's report and changes, opened from Home's "Finished, please check".
 registerSection("review", { label: "Finished work", order: 95, place: "none", parent: "home", readAhead: true, mount: (el) => mountReview(el) });

@@ -209,13 +209,13 @@ test("pull request numbers are not read again while the sidebar is off screen", 
   await holdOverview(page);
   await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.goto(`${h.url}#/settings`, { waitUntil: "load" });
-  await page.evaluate(() => document.body.classList.add("sidebar-hidden"));
+  await page.evaluate(() => { document.getElementById("list")!.style.display = "none"; });
   await push(page, quiet);
   await page.waitForTimeout(300);
   const first = sidebarReads;
   for (let i = 0; i < 3; i++) { await page.clock.fastForward(61_000); await push(page, quiet); await page.waitForTimeout(100); }
   expect(sidebarReads).toBe(first);
-  await page.evaluate(() => document.body.classList.remove("sidebar-hidden"));
+  await page.evaluate(() => { document.getElementById("list")!.style.display = ""; });
   await push(page, quiet);
   await expect.poll(() => sidebarReads).toBeGreaterThan(first);
   await expect(sidebarRow(page, "Build the app").locator(".sb-pr")).toHaveText("#7");
@@ -241,6 +241,7 @@ test("Home's polls wait while the window is hidden and catch up when it returns"
 
 test("zooming a tile keeps the caret in its composer", async ({ page }) => {
   await openChat(page, h.url, "Alpha chat", "Patched the login form");
+  await page.locator(".layout-more").click();
   await page.locator('[data-act="split-right"]').click();
   await page.locator(".sb-row", { hasText: "Bravo chat" }).click();
   const input = page.locator(".tile-focused .pc-input");

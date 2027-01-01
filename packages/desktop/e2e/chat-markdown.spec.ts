@@ -24,7 +24,7 @@ test.describe("a chat that fits one page", () => {
     await openChat(page, h.url, "Fix login", OPENED);
     await page.locator(".chat-more").click();
     await expect(page.getByRole("menuitem")).toHaveText(["Switch account…", "Rename", "Copy as Markdown", "Save as Markdown…", "Copy session id", "Mute notifications",
-    "Result", "What Phren knows", "Split right", "Split down", "Zoom", "Mirror tab", "End agent…"]);
+    "Result", "What Phren knows", "End agent…"]);
     await page.getByRole("menuitem", { name: "Copy as Markdown" }).click();
     await expect(page.locator(".pt-toast")).toHaveText(/Copied \d+ messages?/);
     const text = await page.evaluate(() => navigator.clipboard.readText());

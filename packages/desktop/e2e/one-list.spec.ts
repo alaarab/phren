@@ -104,3 +104,53 @@ test("in a 1024 px window the panel leaves the chat free until Changes is presse
   await page.locator(".chat-title").click();
   await expect(page.locator("#side")).toBeHidden();
 });
+
+test("each Send back form sends to its own agent, and a checked return takes its session's turn with it", async ({ page }) => {
+  const live = (id: string, title: string) => ({ ...chat(id, title, "phren", "done", 20), statusSince: iso(20), target: receipt(id, title, 20).target });
+  const dispatches = [receipt("r1", "Job one", 20), receipt("r2", "Job two", 30)];
+  h = await startHarness("one-list-forms", { overviewFrames: [overviewFrame([live("r1", "Session one"), live("r2", "Session two")])], routes: { "GET /v1/dispatch": () => ({ json: { dispatches } }) } });
+  const sent: Array<{ text: string; target: { session: string }; deliveryId: string }> = [];
+  await page.route("**/v1/hand-off", async (route) => { sent.push(route.request().postDataJSON()); await route.fulfill({ json: sent.length === 1 ? { deliveryUncertain: true } : { delivered: true } }); });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  const rows = finished(page).locator(".home-item.check");
+  await expect(rows).toHaveCount(2);
+  await page.getByRole("button", { name: "Send Job one back" }).click();
+  await page.getByRole("button", { name: "Send Job two back" }).click();
+  await page.keyboard.type("For the second");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]!.target.session).toBe("r2");
+  // Other words after an uncertain try are another message.
+  await finished(page).getByLabel("What is missing in Job two?").fill("For the second, again");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]!.deliveryId).not.toBe(sent[0]!.deliveryId);
+  await expect(rows).toHaveCount(1);
+  await page.getByRole("button", { name: "Job one: looks good" }).click();
+  await expect(rows).toHaveCount(0);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator(".sb-row", { hasText: "Session one" })).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(rows).toHaveCount(0);
+});
+
+test("a project opened from the list before Projects was read shows its page whole", async ({ page }) => {
+  h = await startHarness("one-list-project", { overviewFrames: [overviewFrame([chat("fix", "Fix login", "shop", "working")])], routes: {
+    "GET /v1/projects/repos": async () => { await new Promise((done) => setTimeout(done, 400)); return { json: { repos: [{ name: "shop", project: "shop", directory: "/Users/you/shop", registered: true }] } }; },
+  } });
+  const forge = page.waitForRequest((request) => request.url().includes("/v1/projects/shop/git"));
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  await page.locator("#sidebar .sb-project-name", { hasText: "shop" }).click();
+  await forge;
+  await expect(page.locator(".pj-body, .section:not([hidden])").first()).not.toContainText("not on this computer");
+});
+
+test("in the narrow strip every page stays in reach, and the sidebar key folds to it", async ({ page }) => {
+  await page.setViewportSize({ width: 860, height: 800 });
+  h = await startHarness("one-list-strip", { overviewFrames: [overviewFrame([chat("fix", "Fix login", "shop", "working")])] });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  await page.locator("#list-more > summary").click();
+  await page.locator('#list-more .section-pill[data-section="trains"]').click();
+  await expect(page).toHaveURL(/#\/trains$/);
+  await expect(page.locator('#list-more .section-pill[data-section="trains"]')).toHaveClass(/selected/);
+});

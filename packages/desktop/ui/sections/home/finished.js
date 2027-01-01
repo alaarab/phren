@@ -79,10 +79,10 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
       return shell.button;
     }]);
     const activity = [...summary.rows, ...(summary.events ?? [])].sort((a, b) => b.at - a.at).slice(0, 20);
-    // A chat still at "done" is asked about below; here it would stand twice.
+    // A chat still at "done" is asked about below; here it would stand twice, and a checked one is settled.
     const ended = activity.filter((entry) => {
       const live = entry.kind === "quota" ? null : store.find(entry.computer, entry.child.id);
-      return !live || sessionKind(live.child) !== "done" || checked.has(turnKey(live));
+      return !live || (sessionKind(live.child) !== "done" && !checked.has(turnKey(live)));
     });
     awayRows = [...checkRows, ...ended.map((entry) => {
       // The row as it is now, when the session is still there.
@@ -126,7 +126,7 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
       choices: [{ id: "good", label: `All ${keys.length} look good` }] });
     if (answer !== "good") return;
     for (const row of rows) tellSeen(row);
-    checked.add(...keys);
+    checked.add(...keys, ...rows.map(turnKey));
   });
 
   function overviewChild(target) {
@@ -152,17 +152,24 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
   const doneRows = () => sessions(state.merged).filter((row) => sessionKind(row.child) === "done" && !checked.has(turnKey(row)));
 
   const lines = new Map();   // return key -> { add, del }, once its changes are read
+  const unread = new Map();  // return key -> when its changes could not be read; asked again after a minute
   const sendBack = new Map(); // key -> { open, text, note, busy }: survives a redraw
 
   function readLines(computer, receipt) {
     const key = returnKey(receipt);
-    if (lines.has(key) || !receipt.target) return;
+    if (lines.has(key) || !receipt.target || Date.now() - (unread.get(key) ?? 0) < 60_000) return;
     lines.set(key, null);
-    returnFiles(computer, receipt).then((files) => { lines.set(key, countLines(files)); renderReturns(); }, () => {});
+    returnFiles(computer, receipt).then((files) => { lines.set(key, countLines(files)); renderReturns(); }, () => { lines.delete(key); unread.set(key, Date.now()); });
+  }
+
+  /** A return or a run is one job with the turn its session ended: both are checked, or the turn would ask again. */
+  function check(key, row) {
+    if (row) tellSeen(row);
+    checked.add(key, ...(row && sessionKind(row.child) === "done" ? [turnKey(row)] : []));
   }
 
   /** One finished job: title and where it ran, then what it says, its changes and the two answers. */
-  function checkRow({ key, title, tone, chip, tag, project, computer, at, text, diff, openIt, target, good }) {
+  function checkRow({ key, title, tone, chip, tag, project, computer, at, text, diff, openIt, target, live }) {
     const sending = sendBack.get(key);
     const shell = rowShell({ tone, sub: el("span", "home-row-sub", text) });
     shell.title.textContent = title;
@@ -178,7 +185,7 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
     const fine = el("button", "home-act good", "Looks good");
     fine.type = "button";
     fine.setAttribute("aria-label", `${title}: looks good`);
-    fine.addEventListener("click", () => { good?.(); checked.add(key); });
+    fine.addEventListener("click", () => check(key, live?.()));
     acts.append(fine);
     if (target?.session) {
       const back = el("button", "home-act", "Send back");
@@ -188,25 +195,27 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
       back.addEventListener("click", () => {
         if (sendBack.has(key)) sendBack.delete(key); else sendBack.set(key, { text: "", note: "", busy: false });
         renderReturns();
-        block("finished").querySelector(".home-send-back input")?.focus();
+        [...block("finished").querySelectorAll(".home-send-back")].find((form) => form.dataset.key === key)?.querySelector("input")?.focus();
       });
       acts.append(back);
     }
     const item = el("div", "home-item check");
     item.append(shell.button, acts);
-    if (sending) item.append(sendBackForm(key, title, computer, target, sending));
+    if (sending) item.append(sendBackForm(key, title, computer, target, sending, live));
     return item;
   }
 
-  function sendBackForm(key, title, computer, target, sending) {
+  function sendBackForm(key, title, computer, target, sending, live) {
     const form = el("form", "home-reply home-send-back");
+    form.dataset.key = key;
     const input = el("input", "home-reply-input");
     input.type = "text";
     input.value = sending.text;
     input.placeholder = "What is missing?";
     input.setAttribute("aria-label", `What is missing in ${title}?`);
     input.readOnly = sending.busy;
-    input.addEventListener("input", () => { sending.text = input.value; });
+    // Other words are another message: only an unchanged second try keeps its id.
+    input.addEventListener("input", () => { sending.text = input.value; delete sending.deliveryId; });
     input.addEventListener("keydown", (event) => { if (event.key === "Escape") { event.stopPropagation(); sendBack.delete(key); renderReturns(); } });
     const send = el("button", "home-act", "Send");
     send.disabled = sending.busy;
@@ -217,6 +226,7 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
       event.preventDefault();
       const text = sending.text.trim();
       if (!text || sending.busy) return;
+      const before = live?.(); // the turn this answers, not one that ends while it is sent
       Object.assign(sending, { busy: true, note: "Sending\u2026" });
       renderReturns();
       try {
@@ -225,7 +235,7 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
         const body = await hookPost(computer, "/v1/hand-off", { target, text, deliveryId: sending.deliveryId });
         if (!body?.delivered && !body?.queued) throw new Error(body?.deliveryUncertain ? "It may not have arrived; look in the chat." : "It could not be delivered.");
         sendBack.delete(key);
-        checked.add(key);
+        check(key, before);
       } catch (error) {
         Object.assign(sending, { busy: false, note: error?.message || "Could not send." });
         renderReturns();
@@ -244,7 +254,7 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
     return { key, at: String(r.returned.at), computer: entry.computer, project: r.project, title: r.label || r.project || "Worker",
       tone: cls === "needs" ? "waiting" : cls === "failed" ? "failed" : "done",
       chip: cls === "done" ? null : { cls, text: RETURN_STATE[status] ?? status },
-      text: firstLine(r.returned.reply || r.returned.question || r.returned.error), target: r.target, receipt: r,
+      text: firstLine(r.returned.reply || r.returned.question || r.returned.error), target: r.target, receipt: r, live: () => overviewChild(r.target),
       openIt: () => { showSection("review"); sectionHandle("review")?.openReturn?.(key); } };
   }
 
@@ -255,14 +265,14 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
     const match = launched(entry);
     return { key: entry.id, at: entry.at, computer: entry.computer, project: run.project, title: schedule.name || "Scheduled prompt", tag: "Scheduled",
       tone: cls === "needs" ? "waiting" : cls === "failed" ? "failed" : "done",
-      chip: cls === "done" ? null : { cls, text: RUN_STATE[status] ?? status }, text: firstLine(run.reason), target: match?.child.target,
+      chip: cls === "done" ? null : { cls, text: RUN_STATE[status] ?? status }, text: firstLine(run.reason), target: match?.child.target, live: () => launched(entry),
       openIt: () => { const now = launched(entry); if (now) open(now.computer, now.child); else showSection("schedules"); } };
   }
 
   function turnItem(row) {
     const { computer, child } = row;
     return { key: turnKey(row), at: child.statusSince ?? child.lastChangedAt ?? "", computer, project: projectOf(child), title: child.title || child.label || projectOf(child),
-      tone: "done", text: firstLine(child.lastReply), target: child.target, good: () => tellSeen(row), openIt: () => open(computer, store.find(computer, child.id)?.child ?? child) };
+      tone: "done", text: firstLine(child.lastReply), target: child.target, live: () => row, openIt: () => open(computer, store.find(computer, child.id)?.child ?? child) };
   }
 
   const order = stableOrder();
@@ -277,7 +287,13 @@ export function createFinished({ state, open, openPrs, block, cacheOf, rowSig, f
       const key = returnKey(entry.receipt);
       if (ids.has(key)) continue; // two computers can report the same return
       ids.add(key);
-      if (checked.return(entry.receipt) || !recent(entry.receipt.returned.at)) { before++; continue; }
+      if (checked.return(entry.receipt) || !recent(entry.receipt.returned.at)) {
+        before++;
+        // Checked on the other page or before an update: the turn that made this return is checked with it, a later one is not.
+        const row = checked.return(entry.receipt) && overviewChild(entry.receipt.target);
+        if (row && !(Date.parse(row.child.statusSince) > Date.parse(entry.receipt.returned.at) + 60_000)) mine.add(row.key);
+        continue;
+      }
       items.push(returnItem(entry));
       const row = overviewChild(entry.receipt.target);
       if (row) mine.add(row.key);

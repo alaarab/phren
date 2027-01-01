@@ -164,8 +164,8 @@ button, input, select, textarea { font-family: inherit; }
 [hidden] { display: none !important; }
 
 /* Electron: the head of the list and the tab tools are the window's drag handle; leave room for macOS's window buttons. */
-.electron .list-head, .electron .layout-bar { -webkit-app-region: drag; user-select: none; }
-.electron .list-head button, .electron .layout-bar button, .electron .layout-actions { -webkit-app-region: no-drag; }
+.electron .list-head, .electron .layout-bar, .electron .tile-bar { -webkit-app-region: drag; user-select: none; }
+.electron .list-head button, .electron .layout-bar button, .electron .layout-actions, .electron .doc-tab { -webkit-app-region: no-drag; }
 .electron.platform-darwin .list-head { padding-left: 80px; }
 .electron.platform-darwin .list-head .wordmark { display: none; }
 .electron.platform-darwin .list.strip { width: 80px; }
@@ -188,7 +188,9 @@ button, input, select, textarea { font-family: inherit; }
 .bench-bar .segment.selected { background: none; color: var(--text); border-bottom-color: var(--accent); }
 .bench-files-switch { flex: none; margin: 8px 12px 0; align-self: flex-start; }
 .bench-files-switch[hidden] { display: none; }
-.bench-files-switch .segment { padding: 3px 12px; font-size: 12px; }
+.bench-files-switch.segments { padding: 0; gap: 14px; background: none; }
+.bench-files-switch .segment { padding: 4px 0; font-size: 12px; }
+.bench-files-switch .segment.selected { background: none; color: var(--text); font-weight: 600; }
 .bench-answer { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border); background: var(--surface); }
 .bench-answer[hidden] { display: none; }
 .bench-answer .home-act { flex: none; white-space: nowrap; }
@@ -559,9 +561,21 @@ button.sb-computer-row:focus-visible { outline: 2px solid var(--accent); outline
  .settings-version.behind { color: var(--waiting); }
 
 /* Tiles: Herdr-style splits in the centre, each tile with its own tabs. */
-.layout-bar { display: flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 8px; background: var(--sunken); border-bottom: 1px solid var(--border); }
+/* The pane actions sit in the corner of the tabs' row, not in a row of their own. */
+.main { position: relative; --corner-room: 40px; }
+.main:has(.layout-panel[aria-expanded="false"]) { --corner-room: 104px; }
+.layout-bar { position: absolute; top: 0; inset-inline-end: 0; z-index: 6; display: flex; align-items: center; justify-content: flex-end; gap: 4px; height: 35px; padding: 0 6px; background: var(--sunken); border-bottom: 1px solid var(--border); }
+.main:has(.tile-corner > .tile-bar:empty) .layout-bar { background: none; border-color: transparent; }
+.tile-corner > .tile-bar { padding-inline-end: var(--corner-room); scroll-padding-inline-end: var(--corner-room); }
+.tile-corner .tile-empty-close { inset-inline-end: var(--corner-room); }
+.layout-more { width: 28px; padding: 0; font-size: 15px; }
+.layout-more[aria-expanded="true"] { background: var(--raised); color: var(--text); }
+.layout-actions { display: none; position: absolute; top: 100%; inset-inline-end: 6px; z-index: 35; flex-direction: column; min-width: 160px; max-height: calc(100vh - 120px); overflow-y: auto; padding: 4px; gap: 2px; background: var(--raised); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
+.layout-bar.more-open .layout-actions { display: flex; }
 .layout-btn { height: 24px; padding: 0 10px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font: 500 12px system-ui; cursor: pointer; }
 .layout-btn:hover { background: var(--raised); color: var(--text); }
+.layout-actions .layout-btn { height: 32px; text-align: left; border-radius: 8px; }
+.layout-actions .layout-btn:hover { background: var(--surface); }
 .tiles-root, .tiles { flex: 1; min-height: 0; display: flex; position: relative; }
 .tile-split { flex: 1; min-width: 0; min-height: 0; display: flex; }
 .tile-split-row { flex-direction: row; }
@@ -815,22 +829,12 @@ button.handoff-link:hover { color: var(--accent); }
 /* Text retained in the accessibility tree without changing titlebar geometry. */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
-/* Narrow windows: pane actions fold into the "⋯" menu and the right panel
-   opens on demand over the centre (agents.js reads the same 760 px). */
-.layout-more { display: none; }
+/* Narrow windows: the right panel opens on demand over the centre (agents.js reads the same 760 px). */
 @media (min-width: 761px) { .layout-panel[aria-expanded="true"] { display: none; } } /* wide: the open panel has its own close button */
-.layout-actions { display: contents; }
 @media (max-width: 760px) {
-  .layout-bar { position: relative; gap: 4px; padding: 0 6px; }
-  .layout-panel, .layout-more { display: inline-block; flex: none; }
-  .layout-more { width: 28px; padding: 0; font-size: 15px; }
-  .layout-panel[aria-expanded="true"], .layout-more[aria-expanded="true"] { background: var(--raised); color: var(--text); }
-  .layout-actions { display: none; position: absolute; top: 100%; inset-inline-end: 6px; z-index: 35; flex-direction: column; min-width: 160px; max-height: calc(100vh - 120px); overflow-y: auto; padding: 4px; gap: 2px; background: var(--raised); border: 1px solid var(--border-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); }
-  .layout-bar.more-open .layout-actions { display: flex; }
-  .layout-actions .layout-btn { height: 32px; text-align: left; border-radius: 8px; }
-  .layout-actions .layout-btn:hover { background: var(--surface); }
+  .layout-panel[aria-expanded="true"] { background: var(--raised); color: var(--text); }
   /* An overlay under the layout bar (so its toggle stays reachable); a saved drag width is clamped, not overridden. */
-  .side { top: 32px; max-width: calc(100vw - 48px); }
+  .side { top: 35px; max-width: calc(100vw - 48px); }
 }
 
 /* Settings in a narrow window or pane: the page list becomes a scrolling tab row above the page, rows stack
@@ -908,13 +912,17 @@ button.handoff-link:hover { color: var(--accent); }
 
 /* The narrow strip: icons, and one state dot per agent. */
 .list.strip { width: 56px; }
-.list.strip :is(.wordmark, .section-name, .section-note, .list-more > summary, #list-filter, .conn) { display: none; }
+.list.strip :is(.wordmark, .section-name, .section-note, #list-filter, .conn) { display: none; }
 .list.strip .list-agents { padding: 5px 0 0; }
 .list.strip .list-head { flex-direction: column; gap: 6px; padding: 8px 0 6px; }
 .list.strip .list-new { width: 30px; margin: 0; padding: 0; overflow: hidden; color: transparent; position: relative; }
 .list.strip .list-new::after { content: "+"; position: absolute; inset: 0; color: #fff; font: 600 16px/25px var(--prose); }
 .list.strip .section-pill { position: relative; justify-content: center; padding: 0; }
-.list.strip .list-more { display: none; }
+.list.strip .list-more > summary { justify-content: center; padding: 0; font-size: 0; }
+.list.strip .list-more > summary::after { content: "\22EF"; margin: 0; transform: none; font-size: 15px; }
+.list:not(.strip) .list-more .section-symbol { display: none; }
+.list.strip .update-chip { position: relative; width: 30px; height: 24px; padding: 0; overflow: hidden; color: transparent; }
+.list.strip .update-chip::after { content: "\2191"; position: absolute; inset: 0; color: var(--accent); font: 600 14px/22px var(--prose); }
 .list.strip .section-badge { position: absolute; top: -2px; right: 2px; min-width: 14px; padding: 0 3px; font-size: 10px; line-height: 14px; }
 .list.strip .list-foot { flex-direction: column; padding: 6px 0; }
 .list.strip .list-foot .spacer { display: none; }

@@ -8,10 +8,10 @@ export const CHANGES_CSS = `
 
 .chg{display:flex;flex-direction:column;height:100%;min-height:0;color:var(--text-2);font:13px/1.45 system-ui,sans-serif}
 .chg-top{padding:12px 12px 8px;flex:none}
-.chg-segs{display:flex;gap:3px;background:var(--surface);border-radius:999px;padding:3px}
-.chg-seg{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;border:none;background:none;color:var(--muted);font:11.5px system-ui,sans-serif;padding:5px 4px;border-radius:999px;cursor:pointer;white-space:nowrap;transition:background .18s ease,color .18s ease}
+.chg-segs{display:flex;gap:14px}
+.chg-seg{min-width:0;overflow:hidden;text-overflow:ellipsis;border:none;background:none;color:var(--muted);font:12px system-ui,sans-serif;padding:4px 0;cursor:pointer;white-space:nowrap;transition:color .18s ease}
 .chg-seg:hover{color:var(--text-2)}
-.chg-seg.sel{background:var(--card);color:var(--accent)}
+.chg-seg.sel{color:var(--text);font-weight:600}
 .chg-sub{margin-top:7px;font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chg-scope{display:flex;align-items:center;gap:8px;margin-top:7px;padding:6px 10px;background:var(--surface);border:1px solid var(--border);border-radius:10px}
 .chg-scope-back{border:none;background:none;color:var(--accent);font:600 12px system-ui,sans-serif;cursor:pointer;padding:0}

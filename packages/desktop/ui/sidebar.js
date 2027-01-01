@@ -310,7 +310,7 @@ function buildProjectModel(sb, rows, filtering) {
   for (const row of ordered) if (!pinned.includes(row)) at(projectOf(row.child) || "Chats").rows.push(row);
   if (!filtering) for (const shell of sb.handlers.shells?.() ?? []) at(shell.project || "Terminals").shells.push(shell);
   const fold = !filtering && rows.length > FOLD_OVER;
-  const active = document.querySelector("#sidebar .sb-row.sb-active")?.dataset.session;
+  const active = document.getElementById("sidebar")?.dataset?.active;
   const quiet = (row) => fold && kindOf(row.child) === "idle" && !(row.child.completion?.id && row.child.completion.id !== row.child.seenCompletion) && keyOf(row.computer, row.child) !== active;
   const list = sb.projectOrder([...projects.values()], (p) => p.name);
   const still = [];

@@ -86,3 +86,71 @@ test("\"All look good\" names the number and asks first", async ({ page }) => {
   await page.getByRole("button", { name: "All 3 look good" }).click();
   await expect(rows).toHaveCount(0);
 });
+
+test("a view that cannot load says why in plain words, with what helps", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  let broken = true;
+  h = await startHarness("agent-plain-words", { overviewFrames: [overviewFrame([chat("fix", "Fix login", "working")])], routes: {
+    "POST /v1/git/branches": () => (broken ? { status: 500, json: { error: "The repository is busy." } } : { json: { branch: "main", local: [], remote: [] } }),
+  } });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  await open(page, "Fix login");
+  await tab(page, "History").click();
+  const note = page.locator("#side .chg-empty");
+  await expect(note).toContainText("This computer needs a newer Phren for this.");
+  await expect(page.locator("#side")).not.toContainText("route");
+  await note.getByRole("button", { name: "Copy the update command" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("bridge update");
+  await page.locator(".chg-seg", { hasText: "Branches" }).click();
+  await expect(note).toContainText("The repository is busy.");
+  broken = false;
+  await note.getByRole("button", { name: "Try again" }).click();
+  await expect(note.getByRole("button", { name: "Try again" })).toHaveCount(0);
+});
+
+test("the pane actions share the tabs' row and never cover a tab", async ({ page }) => {
+  h = await startHarness("agent-corner", { overviewFrames: [overviewFrame(["a", "b", "c", "d", "e", "f"].map((id) => chat(id, `A rather long title ${id}`, "working")))] });
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  for (const id of ["a", "b", "c", "d", "e", "f"]) await open(page, `A rather long title ${id}`);
+  const last = (await page.locator(".doc-tab.selected").boundingBox())!;
+  const corner = (await page.locator(".layout-bar").boundingBox())!;
+  expect(last.x + last.width).toBeLessThanOrEqual(corner.x + 1);
+  await page.locator(".layout-more").click();
+  await page.getByRole("menuitem", { name: "Split →" }).click();
+  await expect(page.locator(".tile")).toHaveCount(2);
+  await expect(page.locator(".tile-corner")).toHaveCount(1);
+});
+
+test("files and memory that cannot be read say so, and the tree loads on another try", async ({ page }) => {
+  let broken = true;
+  h = await startHarness("agent-unread", { overviewFrames: [overviewFrame([chat("fix", "Fix login", "working")])], routes: {
+    "POST /v1/git/tree": () => (broken ? { status: 500, json: { error: "The folder could not be read." } } : { json: { entries: [{ name: "app.ts", path: "app.ts", kind: "file" }] } }),
+  } });
+  await page.route("**/api/memory/**", (route) => route.fulfill({ status: 500, json: { error: "busy" } }));
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  await open(page, "Fix login");
+  await tab(page, "Memory").click();
+  await expect(page.locator(".bench-memory")).toContainText("could not be read");
+  await expect(page.locator(".bench-memory")).not.toContainText("No findings in this project yet");
+  await tab(page, "Files").click();
+  await expect(page.locator(".ed-note")).toContainText("The folder could not be read.");
+  broken = false;
+  await page.locator(".ed-note button").click();
+  await expect(page.locator(".ed-node", { hasText: "app.ts" })).toBeVisible();
+  await expect(page.locator(".ed-note")).toHaveCount(0);
+});
+
+test("under 1200 px a finished agent's answers stand under Result, although the chat was already seen", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
+  const rows = (status: string) => overviewFrame([chat("fix", "Fix login", status, { statusSince: "2026-01-01T10:00:00.000Z" })]);
+  h = await startHarness("agent-narrow-answer", { overviewFrames: [rows("done")] });
+  await page.goto(`${h.url}#/agents`, { waitUntil: "domcontentloaded" });
+  await open(page, "Fix login");
+  h.hook.pushOverview(rows("idle")); // the chat told the Hook it was seen
+  await expect(page.locator(".sb-row .sb-state.done")).toHaveCount(0);
+  await page.locator(".layout-panel").click();
+  await expect(page.getByRole("button", { name: "Looks good" })).toBeVisible();
+  await page.getByRole("button", { name: "Looks good" }).click();
+  await expect(page.locator(".bench-answer")).toContainText("Checked");
+});

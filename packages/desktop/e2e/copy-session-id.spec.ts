@@ -29,5 +29,5 @@ test("the item is hidden when the session id is unknown", async ({ page }) => {
   await openChat(page, h.url, "Fix login", "Patched the login form");
   await page.locator(".chat-more").click();
   await expect(page.getByRole("menuitem")).toHaveText(["Switch account…", "Rename", "Copy as Markdown", "Save as Markdown…", "Mute notifications",
-    "Result", "What Phren knows", "Split right", "Split down", "Zoom", "Mirror tab"]);
+    "Result", "What Phren knows"]);
 });

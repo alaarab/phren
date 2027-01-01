@@ -40,7 +40,6 @@ const TERM_MIN = 120;
 // Below this width (the titlebar's own breakpoint) pane actions collapse into a
 // menu and the right panel starts closed; keep in step with theme.css.
 const NARROW_QUERY = "(max-width: 760px)";
-const narrowWindow = () => window.matchMedia?.(NARROW_QUERY).matches === true;
 // Here the right panel floats over the chat (theme.css), so it opens only when asked.
 const OVERLAY_QUERY = "(max-width: 1199px)";
 const panelOverlays = () => window.matchMedia?.(OVERLAY_QUERY).matches === true;
@@ -61,15 +60,14 @@ export function mountAgents(root) {
     <div class="columns">
       <main id="main" class="main">
         <div class="layout-bar">
-          <span class="spacer"></span>
           <button class="layout-btn layout-panel" data-act="panel" type="button" title="Show or hide the agent's result, files, history and memory" aria-label="Show or hide the result panel" aria-expanded="false">Result</button>
-          <button class="layout-btn layout-more" data-act="more" type="button" title="More pane actions" aria-label="More pane actions" aria-haspopup="menu" aria-expanded="false">\u22ef</button>
-          <div class="layout-actions" role="group" aria-label="Pane actions">
-            <button class="layout-btn" data-act="mirror" type="button" title="Arrange tiles like this session's Herdr tab">Mirror tab</button>
-            <button class="layout-btn" data-act="terminal" type="button" title="A shell in this project, in a new tile">Shell</button>
-            <button class="layout-btn" data-act="split-right" type="button" title="Split side by side (\u2318\\)">Split \u2192</button>
-            <button class="layout-btn" data-act="split-down" type="button" title="Split top and bottom (\u2318\u21e7\\)">Split \u2193</button>
-            <button class="layout-btn" data-act="zoom" type="button" title="Zoom the focused tile">Zoom</button>
+          <button class="layout-btn layout-more" data-act="more" type="button" title="Split, zoom, shell" aria-label="Pane actions" aria-haspopup="menu" aria-expanded="false">\u25eb</button>
+          <div class="layout-actions" role="menu" aria-label="Pane actions">
+            <button class="layout-btn" role="menuitem" tabindex="-1" data-act="mirror" type="button" title="Arrange tiles like this session's Herdr tab">Mirror tab</button>
+            <button class="layout-btn" role="menuitem" tabindex="-1" data-act="terminal" type="button" title="A shell in this project, in a new tile">Shell</button>
+            <button class="layout-btn" role="menuitem" tabindex="-1" data-act="split-right" type="button" title="Split side by side (\u2318\\)">Split \u2192</button>
+            <button class="layout-btn" role="menuitem" tabindex="-1" data-act="split-down" type="button" title="Split top and bottom (\u2318\u21e7\\)">Split \u2193</button>
+            <button class="layout-btn" role="menuitem" tabindex="-1" data-act="zoom" type="button" title="Zoom the focused tile">Zoom</button>
           </div>
         </div>
         <div class="tiles-root"></div>
@@ -136,7 +134,7 @@ export function mountAgents(root) {
   const handle = document.createElement("div");
   handle.className = "bench-handle";
   const answer = createResultAnswer({
-    sendBack: () => { if (panelOverlays()) closePanel(); tabs.activeHandle()?.focus?.(); },
+    sendBack: () => { if (panelOverlays()) closePanel(); openSession(session.computer, session.child)?.focus?.(); },
     openSession: (computer, child) => openSession(computer, child),
   });
   sideEl.append(handle, benchBar, fileSwitch, benchBody, answer.el);
@@ -238,6 +236,11 @@ export function mountAgents(root) {
     return bench.bodies[key];
   }
 
+  /** The question belongs to this agent's own result, not to a worker's checkout opened beside it. */
+  function syncAnswer() {
+    answer.sync(session, !sideEl.hidden && bench.pane === "changes" && !bench.handles.changes?.inWorktree?.());
+  }
+
   /** Mark the tab of the pane on screen, and the answers under a result. */
   function markPane(key) {
     bench.pane = key;
@@ -245,7 +248,7 @@ export function mountAgents(root) {
     for (const [tab] of TABS) segmentButtons[tab].classList.toggle("selected", tab === TAB_OF[key]);
     fileSwitch.hidden = TAB_OF[key] !== "files";
     for (const [k] of FILE_PANES) fileButtons[k].classList.toggle("selected", k === key);
-    answer.sync(session, key === "changes");
+    syncAnswer();
   }
 
   function showPane(key, terminalTarget) {
@@ -396,6 +399,7 @@ export function mountAgents(root) {
     onActivate(doc) {
       // The focused tab of the focused tile, whatever its kind: the window title's source (shell/window-title.js).
       focusedDoc = doc;
+      if (doc.child) sidebarEl.dataset.active = `${doc.computer}/${doc.child.id}`; // its row never folds away
       document.dispatchEvent(new Event("phren:tabs-changed"));
       if (!doc.child) { quotaWarning.close(); return; }
       const key = `${doc.computer}/${doc.child.id}`;
@@ -415,6 +419,7 @@ export function mountAgents(root) {
         else if (!sideEl.hidden) closePanel();
         else syncPanelBtn();
       } else if (changed && widePanelOpen) showPane(bench.pane ?? "changes");
+      syncAnswer(); // also with the panel closed: the turn is noted before the chat marks it seen
       syncTerminal();
       void quotaWarning.check();
     },
@@ -436,7 +441,7 @@ export function mountAgents(root) {
     },
   });
 
-  /** Narrow windows: the pane actions live in the "\u22ef" menu and the panel opens on demand. */
+  /** The pane actions: one menu in the corner of the tabs' row. */
   const actionsEl = layoutBar.querySelector(".layout-actions");
   const menuItems = () => [...actionsEl.querySelectorAll(".layout-btn")];
   const moreOpen = () => layoutBar.classList.contains("more-open");
@@ -451,23 +456,9 @@ export function mountAgents(root) {
     const next = delta === "first" ? 0 : delta === "last" ? items.length - 1 : (at + delta + items.length) % items.length;
     items[next]?.focus();
   }
-  /** The actions are a real menu only while narrow; wide they are plain bar buttons. */
-  function syncNarrow() {
-    const narrow = narrowWindow();
-    if (narrow) actionsEl.setAttribute("role", "menu"); else actionsEl.setAttribute("role", "group");
-    for (const item of menuItems()) {
-      if (narrow) { item.setAttribute("role", "menuitem"); item.tabIndex = -1; } else { item.removeAttribute("role"); item.removeAttribute("tabindex"); }
-    }
-    moreBtn.setAttribute("aria-haspopup", narrow ? "menu" : "false");
-  }
-  syncNarrow();
   syncPanelBtn();
   // Crossing a breakpoint: with room the panel takes its wide state again, without it the overlay closes.
-  const narrowQuery = window.matchMedia?.(NARROW_QUERY);
-  narrowQuery?.addEventListener("change", () => {
-    setMoreOpen(false);
-    syncNarrow();
-  });
+  window.matchMedia?.(NARROW_QUERY)?.addEventListener("change", () => setMoreOpen(false));
   const overlayQuery = window.matchMedia?.(OVERLAY_QUERY);
   overlayQuery?.addEventListener("change", () => {
     if (overlayQuery.matches) { if (activeDoc) activeDoc.panelOpen = false; if (!sideEl.hidden) closePanel(); else syncPanelBtn(); }
@@ -477,8 +468,8 @@ export function mountAgents(root) {
   document.addEventListener("pointerdown", (ev) => {
     const target = ev.target instanceof Element ? ev.target : null;
     if (moreOpen() && !target?.closest(".layout-more, .layout-actions")) setMoreOpen(false);
-    // A press outside the overlay panel (its uncovered strip, the chat) closes it.
-    if (panelOverlays() && !sideEl.hidden && !root.hidden && !target?.closest("#side, .layout-panel")) closePanel();
+    // A press on the chat or the list closes the overlay panel; a sheet or menu opened from the panel does not.
+    if (panelOverlays() && !sideEl.hidden && !root.hidden && target?.closest("#main, #list") && !target.closest(".layout-panel")) closePanel();
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || root.hidden) return;
@@ -495,7 +486,7 @@ export function mountAgents(root) {
   layoutBar.addEventListener("keydown", (ev) => {
     const onTrigger = ev.target === moreBtn;
     const inMenu = actionsEl.contains(ev.target);
-    if (!narrowWindow() || !(onTrigger || inMenu)) return;
+    if (!(onTrigger || inMenu)) return;
     if (onTrigger && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) { ev.preventDefault(); setMoreOpen(true, { focus: true }); if (ev.key === "ArrowUp") moveMenuFocus("last"); }
     else if (inMenu && ev.key === "ArrowDown") { ev.preventDefault(); moveMenuFocus(1); }
     else if (inMenu && ev.key === "ArrowUp") { ev.preventDefault(); moveMenuFocus(-1); }
@@ -608,7 +599,6 @@ export function mountAgents(root) {
       onConsole: () => setMode("console"),
       menu: [
         [["Result", () => showPane("changes")], ["What Phren knows", () => showPane("memory")]],
-        [["Split right", () => tabs.split("right")], ["Split down", () => tabs.split("down")], ["Zoom", () => tabs.zoom()], ["Mirror tab", () => void mirrorHerdrTab()]],
         ...(canEndAgent(child) ? [[["End agent\u2026", () => void endAgent(computer, doc.child)]]] : []),
       ],
       onInteractions(pending) { doc.quotaInteractionPending = pending; void quotaWarning.check(); },
@@ -873,7 +863,7 @@ export function mountAgents(root) {
       if (!waiting) { if (!tabs.list().length) tabs.restore(pendingLayout, resolveSaved); pendingLayout = null; }
     }
     if (session) setActiveSession(session.computer, session.child);
-    answer.sync(session, !sideEl.hidden && bench.pane === "changes");
+    syncAnswer();
     // A session renamed since its tab opened (the Hook titles it from the first prompt).
     for (const doc of tabs.list()) {
       if (doc.kind !== "chat") continue;
