@@ -72,6 +72,15 @@ function stores() {
   return { root, remote, mini, macbook: clone("macbook") };
 }
 
+it.each([false, true])("excludes legacy import backups from auto-save (team=%s)", async team => {
+  const { mini } = stores();
+  writeFile(path.join(mini, ".phren-import-demo-old", "previous", "FINDINGS.md"), "private");
+  writeFile(path.join(mini, "demo", "summary.md"), "updated");
+  await syncStore(mini, { team, git: runPollGit });
+  expect(git(mini, "show", "HEAD:demo/summary.md")).toBe("updated");
+  expect(git(mini, "ls-files")).not.toContain(".phren-import-");
+});
+
 it.each(["add", "reset"])("stops team sync on a failed %s", async operation => {
   const { mini: store } = stores();
   writeFile(path.join(store, "demo", "journal", "entry.md"), "- New finding\n");

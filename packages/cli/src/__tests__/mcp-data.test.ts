@@ -55,9 +55,11 @@ describe("mcp-data: export/import round-trip", () => {
   });
 
   it.each([false, true])("keeps intervening writes when import fails (overwrite=%s)", async overwrite => {
-    const file = path.join(tmp.path, "sample", "FINDINGS.md");
+    const store = path.join(tmp.path, "store");
+    fs.mkdirSync(store);
+    const file = path.join(store, "sample", "FINDINGS.md");
     if (overwrite) writeFile(file, "previous");
-    register(server as any, makeCtx(tmp.path, {
+    register(server as any, makeCtx(store, {
       rebuildIndex: async () => {
         execFileSync(process.execPath, ["-e", "require('fs').appendFileSync(process.argv[1], 'saved')", file], { timeout: 5000 });
         throw new Error("busy");
@@ -66,8 +68,17 @@ describe("mcp-data: export/import round-trip", () => {
     const data = JSON.stringify({ project: "sample", overwrite, findingsRaw: "initial", summary: "temporary" });
     const result = parseResult(await server.call("import_project", { data }));
     expect(fs.readFileSync(file, "utf8")).toBe("initialsaved");
-    expect(fs.existsSync(path.join(tmp.path, "sample", "summary.md"))).toBe(false);
+    expect(fs.existsSync(path.join(store, "sample", "summary.md"))).toBe(false);
     expect(result.error).toMatch(/incomplete rollback/i);
+    const recovery = /Recovery files retained in (.+)\.$/.exec(result.error)![1];
+    expect(path.dirname(recovery)).toBe(fs.realpathSync(tmp.path));
+    if (overwrite) {
+      const backup = path.join(recovery, "previous", "FINDINGS.md");
+      expect(fs.readFileSync(backup, "utf8")).toBe("previous");
+      const options = { cwd: tmp.path, timeout: 5000 };
+      execFileSync("git", ["init", "-q"], options);
+      execFileSync("git", ["check-ignore", "-q", "--", path.relative(fs.realpathSync(tmp.path), backup)], options);
+    }
   });
 
   it.each([false, true])("round-trips team entries once (materialized=%s)", async materialized => {
@@ -80,11 +91,12 @@ describe("mcp-data: export/import round-trip", () => {
     if (!entry.ok) throw new Error(entry.error);
     const raw = fs.readFileSync(path.join(team, "demo", "journal", entry.data), "utf8");
     const stableId = raw.match(/fid:([a-f0-9]+)/)![1];
+    fs.appendFileSync(path.join(team, "demo", "journal", entry.data), "- Keep old backups\n");
     if (materialized) expect(materializeTeamFindings(team, "demo").ok).toBe(true);
     register(server as any, makeCtx(tmp.path));
     const backup = parseResult(await server.call("export_project", { project: "team/demo" }));
     expect(backup.ok).toBe(true);
-    const expected = [{ stableId, text: "Rotate backups weekly", actor: "tester", machine: "fixture" }];
+    const expected = [{ stableId, text: "Rotate backups weekly", actor: "tester", machine: "fixture" }, { text: "Keep old backups" }];
     expect(backup.data.learnings).toMatchObject(expected);
     const data = JSON.stringify({ ...backup.data, project: "restored" });
     expect(parseResult(await server.call("import_project", { data })).ok).toBe(true);

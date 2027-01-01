@@ -301,9 +301,14 @@ export function splitTopicFile(filePath: string, maxBullets = TOPIC_SPLIT_AT): s
   // from it): read and rewrite it under its lock, always taken after the topic's.
   withFileLock(olderPath, () => {
     const prior = fs.existsSync(olderPath) ? fs.readFileSync(olderPath, "utf8").trimEnd() + "\n\n" : `${title} (older archive)\n\nSections moved here from ${path.basename(filePath)} once it passed ${maxBullets} bullets. Still indexed; still searchable.\n\n`;
-    const sectionsToMove = moved.map((sec) => sec.join("\n").trimEnd()).join("\n\n");
-    // A previous pass may have published the archive before the source write failed.
-    if (!prior.endsWith("\n" + sectionsToMove + "\n\n")) atomicWriteText(olderPath, prior + sectionsToMove + "\n");
+    const batch = moved.map(sec => sec.join("\n").trimEnd());
+    // A failed source write may leave a prefix of this batch at the archive's end.
+    const archived = prior.trimEnd().split(/\n(?=## Archived \d{4}-\d{2}-\d{2})/).slice(1).map(sec => sec.trimEnd());
+    let overlap = Math.min(archived.length, batch.length);
+    for (; overlap > 0; overlap--) {
+      if (archived.slice(-overlap).every((section, i) => section === batch[i])) break;
+    }
+    if (overlap < batch.length) atomicWriteText(olderPath, prior + batch.slice(overlap).join("\n\n") + "\n");
   });
   atomicWriteText(filePath, [...head, ...keep.flat()].join("\n").trimEnd() + "\n");
   return olderPath;

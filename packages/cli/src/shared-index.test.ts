@@ -48,6 +48,31 @@ it("replaces an embedding when the indexed text changes at the same path", async
   }
 });
 
+it("drops stale embeddings from memory and disk when startup cannot refresh them", async () => {
+  const { backgroundEmbedMissingDocs } = await import("./startup-embedding.js");
+  const { EmbeddingCache } = await import("./shared/embedding-cache.js");
+  const root = makePhren();
+  makeProject(root, "alpha", { "reference/guide.md": "Accounting" });
+  const file = path.join(root, "alpha", "reference", "guide.md");
+  const cache = new EmbeddingCache(root);
+  const db = await buildIndex(root);
+  try {
+    await flushEmbeddingQueue();
+    cache.set(file, "fixture", [1, 0], "Deploy");
+    await cache.flush();
+    await backgroundEmbedMissingDocs(db, cache, {
+      getOllamaUrl: () => "fixture", checkOllamaAvailable: async () => true,
+      getEmbeddingModel: () => "fixture", embedText: async () => null, sleep: async () => {},
+    });
+    expect(cache.getAllEntries().some(entry => entry.path === file)).toBe(false);
+    const reopened = new EmbeddingCache(root);
+    await reopened.load();
+    expect(reopened.get(file, "fixture")).toBeNull();
+  } finally {
+    db.close();
+  }
+});
+
 function makePhren(): string {
   ({ path: tmpDir, cleanup: tmpCleanup } = makeTempDir("phren-index-test-"));
   writeFile(

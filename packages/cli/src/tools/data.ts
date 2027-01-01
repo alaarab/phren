@@ -4,6 +4,7 @@ import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
 import { isValidProjectName, errorMessage, safeProjectPath } from "../utils.js";
+import { buildSourceComment } from "../content/citation.js";
 import { parseFindingId } from "../content/metadata.js";
 import { parseFindingsContent, FINDINGS_FILENAME } from "../data/access.js";
 import { debugLog, findArchivedProjectNameCaseInsensitive, findProjectNameCaseInsensitive, normalizeProjectNameForCreate } from "../shared.js";
@@ -69,13 +70,15 @@ export function register(server: McpServer, ctx: McpContext): void {
       if (journal && fs.existsSync(journal)) {
         const seen = new Set((raw ?? "").split("\n").map(line => parseFindingId(line) ?? line.trim()));
         for (const file of fs.readdirSync(journal).sort()) {
-          const date = /^(\d{4}-\d{2}-\d{2})-.+\.md$/.exec(file)?.[1];
+          const [, date, actor] = /^(\d{4}-\d{2}-\d{2})-(.+)\.md$/.exec(file) ?? [];
           const source = safeProjectPath(journal, file);
           if (!date || !source) continue;
+          // Materialization adds this attribution to legacy bullets without a source.
+          const attribution = buildSourceComment({ source: "human", actor });
           const entries = fs.readFileSync(source, "utf8").split("\n").filter(line => {
             if (!line.startsWith("- ")) return false;
             const key = parseFindingId(line) ?? line.trim();
-            if (seen.has(key)) return false;
+            if (seen.has(key) || seen.has(`${key} ${attribution}`)) return false;
             seen.add(key);
             return true;
           });
@@ -157,7 +160,7 @@ export function register(server: McpServer, ctx: McpContext): void {
           });
         }
 
-        const stagingRoot = fs.mkdtempSync(path.join(phrenPath, `.phren-import-${projectName}-`));
+        const stagingRoot = fs.mkdtempSync(path.join(path.dirname(fs.realpathSync(phrenPath)), `.phren-import-${projectName}-`));
         const stagedProjectDir = path.join(stagingRoot, projectName);
         const backupDir = path.join(stagingRoot, "previous");
         const replaced = new Map<string, boolean>();
@@ -207,6 +210,8 @@ export function register(server: McpServer, ctx: McpContext): void {
         };
 
         try {
+          // The store's parent may itself be a Git checkout.
+          fs.writeFileSync(path.join(stagingRoot, ".gitignore"), "*\n");
           fs.mkdirSync(stagedProjectDir, { recursive: true });
 
           if (typeof parsed.summary === "string") {

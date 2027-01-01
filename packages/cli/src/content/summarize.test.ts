@@ -149,7 +149,7 @@ describe("topic writes under another writer's lock", () => {
   });
 });
 
-it("retries a split after the source write fails without duplicating IDs", () => {
+it.each([false, true])("retries a failed split without duplicating IDs (new section=%s)", append => {
   const file = path.join(tmp(), "api.md");
   const original = topicDoc([["2026-01-01", ["- Old <!-- fid:aaaaaaaa -->"]], ["2026-02-01", ["- New <!-- fid:bbbbbbbb -->"]]]);
   fs.writeFileSync(file, original);
@@ -163,9 +163,11 @@ it("retries a split after the source write fails without duplicating IDs", () =>
   } finally {
     spy.mockRestore();
   }
+  if (append) fs.appendFileSync(file, "\n## Archived 2026-03-01\n\n- Latest <!-- fid:cccccccc -->\n");
+  const before = fs.readFileSync(file, "utf8");
   const older = splitTopicFile(file, 1)!;
   const combined = fs.readFileSync(older, "utf8") + fs.readFileSync(file, "utf8");
-  expect(combined.match(/fid:\w+/g)).toEqual(original.match(/fid:\w+/g));
+  expect(combined.match(/fid:\w+/g)).toEqual(before.match(/fid:\w+/g));
 });
 
 describe("splitTopicFile", () => {

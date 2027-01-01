@@ -39,7 +39,7 @@ export interface StoreMergeOptions {
 /** The staged diff, added lines only, for `storeAutoCommitBlocker`. */
 export const STAGED_DIFF = ["diff", "--cached", "--no-color", "--no-ext-diff", "-U0"];
 
-export const SENSITIVE_STORE_PATHSPECS = [".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"];
+export const SENSITIVE_STORE_PATHSPECS = [".phren-import-*/*", ".env", "**/.env", "*.pem", "*.key", ".config/auth-profiles.json"];
 
 /**
  * Files phren is allowed to auto-stage in a team store. Anything not in this
