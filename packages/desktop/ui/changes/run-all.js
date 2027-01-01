@@ -45,7 +45,7 @@ export async function runAll(run, { post, commit, repository, branch, target, he
       begin("commit", "Committing…");
       const made = await commit();
       if (!made?.ok) return refuse(made?.message || "The commit was refused.");
-      head = made.sha;
+      head = run.head = made.sha;
       set("commit", "done", `Committed${made.short ? ` · ${made.short}` : ""}`);
       if (halted("The commit is on this computer; nothing was pushed.")) return run;
     }
@@ -58,6 +58,8 @@ export async function runAll(run, { post, commit, repository, branch, target, he
     if (!head || tip !== head) return end("failed", "Another commit was added to this branch meanwhile. Look at it, then start again. Nothing more was done.");
     const expected = { expectedRepository: repository, expectedBranch: branch, expectedHead: head };
     if (isDefaultBranch(status)) return end("stopped", `${branch} is the main branch. Push it yourself.`);
+    // Stop may have been pressed while the checkout was being read.
+    if (halted("Nothing was pushed.")) return run;
     if (!status.upstream || status.ahead > 0) {
       begin("push", "Pushing…");
       const sent = await post("/v1/git/push", expected);

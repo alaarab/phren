@@ -2542,7 +2542,9 @@ rights say in writing (`actions.merge`, else the entry's `default`) that this re
 may be merged without a click. The repository is matched by the remote of the project's
 own folder, never by a folder name; silence, two projects that disagree, or anything that
 cannot be read is `false`. `POST /v1/git/pr/merge` with `automatic: true` asks the same
-again at that moment and answers `reason: "not-allowed"`. `readAt` is when the host was
+again at that moment and answers `reason: "not-allowed"`. It also reads the
+host once more, past the cache, and answers `reason: "not-ready"` when the head, the
+checks or the merge state are no longer what an automatic merge needs. `readAt` is when the host was
 really read, since an answer can come from the cache. On GitLab, `current.checksCurrent:
 false` means the pipeline shown is not the head commit's.
 
