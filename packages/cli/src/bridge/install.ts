@@ -210,16 +210,42 @@ export function launchCommands(domain: string, plist: string): string[] {
 }
 
 const launchAgentPlist = () => path.join(homedir(), "Library/LaunchAgents", `${label}.plist`);
+async function serviceCommand(file: "launchctl" | "systemctl", args: string[], timeout = 30_000) {
+  try {
+    return await exec(file, args, { timeout, killSignal: "SIGKILL" });
+  } catch (error) {
+    if ((error as { killed?: boolean }).killed) {
+      throw new Error(`${file} ${args.join(" ")} timed out after ${timeout} ms`, { cause: error });
+    }
+    throw error;
+  }
+}
+
+const missingLaunchJob = /Could not find (?:specified )?(service|domain)|Boot-out failed: 3: No such process/i;
+const missingUnit = /Unit phren-hook\.service (?:not loaded|not found|does not exist)/i;
+
 async function guiSession(uid: number): Promise<boolean> {
-  return exec("launchctl", ["print", `gui/${uid}`]).then(() => true, () => false);
+  return serviceCommand("launchctl", ["print", `gui/${uid}`], 5000).then(() => true, error => {
+    if (error.cause?.killed) throw error;
+    return false;
+  });
 }
 
 async function stopService() {
   if (process.platform === "darwin") {
     // Either domain may hold the job from an earlier install.
-    for (const gui of [true, false]) await exec("launchctl", ["bootout", `${launchDomain(process.getuid!(), gui)}/${label}`]).catch(() => {});
+    for (const gui of [true, false]) {
+      try { await serviceCommand("launchctl", ["bootout", `${launchDomain(process.getuid!(), gui)}/${label}`]); }
+      catch (error) {
+        if (!missingLaunchJob.test(String((error as { stderr?: string }).stderr))) throw error;
+      }
+    }
+  } else {
+    try { await serviceCommand("systemctl", ["--user", "stop", unit]); }
+    catch (error) {
+      if (!missingUnit.test(String((error as { stderr?: string }).stderr))) throw error;
+    }
   }
-  else await exec("systemctl", ["--user", "stop", unit]).catch(() => {});
 }
 async function startService(): Promise<string | undefined> {
   if (process.platform === "darwin") {
@@ -228,7 +254,7 @@ async function startService(): Promise<string | undefined> {
     // immediate bootstrap can transiently fail with EIO during an update.
     for (let attempt = 0; attempt <= 5; attempt++) {
       try {
-        await exec("launchctl", ["bootstrap", domain, launchAgentPlist()]);
+        await serviceCommand("launchctl", ["bootstrap", domain, launchAgentPlist()]);
         break;
       } catch (error) {
         const stderr = String((error as { stderr?: string }).stderr ?? "");
@@ -238,18 +264,18 @@ async function startService(): Promise<string | undefined> {
         // (one still being released, or loaded by the retry before). The
         // kickstart and the version check below are the real proof, so a
         // loaded job goes on to them instead of a failure the Hook disproves.
-        if (busy && await exec("launchctl", ["print", `${domain}/${label}`]).then(() => true, () => false)) break;
+        if (busy && await serviceCommand("launchctl", ["print", `${domain}/${label}`]).then(() => true, () => false)) break;
         throw new Error(`launchctl could not start the Phren Hook in ${domain}: ${launchctlReason(stderr) || (error as Error).message}\nTo start it by hand:\n  ${launchCommands(domain, launchAgentPlist()).join("\n  ")}`);
       }
     }
     // RunAtLoad does not always fire for a job bootstrapped from an SSH login.
     // A failed kickstart is only fatal if the version check below also fails.
-    const kickstartError = await exec("launchctl", ["kickstart", `${domain}/${label}`]).then(() => undefined, error =>
+    const kickstartError = await serviceCommand("launchctl", ["kickstart", `${domain}/${label}`]).then(() => undefined, error =>
       String((error as { stderr?: string }).stderr || (error as Error).message).trim());
     if (!gui) console.log(`No one is logged in at this Mac's screen, so the Phren Hook runs in ${domain}. After a screen login, run phren bridge install again to move it into gui/${uid}.`);
     return kickstartError;
   }
-  else { await exec("systemctl", ["--user", "daemon-reload"]); await exec("systemctl", ["--user", "enable", "--now", unit]); }
+  else { await serviceCommand("systemctl", ["--user", "daemon-reload"]); await serviceCommand("systemctl", ["--user", "enable", "--now", unit]); }
 }
 
 /** How long install waits for Codex turns that would stop with the Hook. */
@@ -417,7 +443,7 @@ export async function install(version: string, noService = false, force = false)
   if (!modules.has("hook")) throw new Error(disabledHint("hook"));
   // Check the service manager before staging a bundle or replacing any files.
   if (process.platform === "linux" && !noService) {
-    try { await exec("systemctl", ["--user", "show", "--property=Version"], { timeout: 5000 }); }
+    try { await serviceCommand("systemctl", ["--user", "show", "--property=Version"], 5000); }
     catch {
       throw new Error("Phren Hook needs a running systemd user manager. Check systemctl --user status or use phren bridge install --no-service to install without starting it.");
     }
@@ -521,10 +547,10 @@ async function installLocked(version: string, noService: boolean, force: boolean
 async function removeService() {
   if (process.platform === "darwin") {
     const launchctl = async (command: "bootout" | "print", job: string) => {
-      try { await exec("launchctl", [command, job], { timeout: 5000 }); return true; }
+      try { await serviceCommand("launchctl", [command, job], 5000); return true; }
       catch (error) {
         const stderr = String((error as { stderr?: string }).stderr ?? "");
-        if (/Could not find (?:specified )?(service|domain)|Boot-out failed: 3: No such process/i.test(stderr)) return false;
+        if (missingLaunchJob.test(stderr)) return false;
         throw error;
       }
     };
@@ -542,11 +568,11 @@ async function removeService() {
     await missingFile(unlink(launchAgentPlist()));
     return;
   }
-  const systemctl = (...args: string[]) => exec("systemctl", ["--user", ...args], { timeout: 30_000 });
+  const systemctl = (...args: string[]) => serviceCommand("systemctl", ["--user", ...args]);
   let absent = false;
   try { await systemctl("stop", unit); }
   catch (error) {
-    if (!/Unit phren-hook\.service (?:not loaded|not found|does not exist)/i.test(String((error as { stderr?: string }).stderr))) throw error;
+    if (!missingUnit.test(String((error as { stderr?: string }).stderr))) throw error;
     absent = true;
   }
   const status = await systemctl("show", "--property=LoadState", "--property=ActiveState", unit)

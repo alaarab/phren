@@ -135,7 +135,7 @@ it.skipIf(process.platform === "win32")("leaves the Hook alone when init or link
   // The Hook's own store still turns it off.
   setModuleEnabled(store, "hook", false);
   await reconcileModuleHooks(store);
-  expect(state.exec).toHaveBeenCalledWith("systemctl", ["--user", "stop", "phren-hook.service"]);
+  expect(state.exec).toHaveBeenCalledWith("systemctl", ["--user", "stop", "phren-hook.service"], { timeout: 30_000, killSignal: "SIGKILL" });
 });
 
 it.skipIf(process.platform === "win32")("names the Codex workers a restart would stop and waits for their running turns", async () => {
@@ -858,4 +858,19 @@ it.skipIf(process.platform === "win32")("rolls back a service-free Hook without 
   await rollback();
   expect(state.exec).not.toHaveBeenCalled();
   expect(path.basename(await readlink(path.join(process.env.PHREN_BRIDGE_HOME!, "current")))).toBe("0.2.13");
+});
+
+it.skipIf(process.platform === "win32")("bounds a stalled systemctl stop and releases the install lock", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const { execFile } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  state.exec.mockImplementation(async (file: string, args: string[], options?: { timeout?: number; killSignal?: NodeJS.Signals }) => {
+    if (file === "systemctl" && args.includes("stop")) {
+      // Scale down the supplied deadline. Without one the fixture exits on its own.
+      const timeout = options?.timeout && options.timeout <= 30_000 ? 100 : 0;
+      return promisify(execFile)(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], { ...options, timeout });
+    }
+    return { stdout: "", stderr: "" };
+  });
+  await expect(install("0.2.14", false, true)).rejects.toThrow(/systemctl.*stop.*timed out/i);
+  await install("0.2.14", true);
 });
