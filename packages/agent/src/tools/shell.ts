@@ -62,12 +62,14 @@ function finished(task: BackgroundTask): boolean {
   return true;
 }
 
+function killWindowsTree(pid: number) {
+  return promisify(execFile)("taskkill.exe", ["/PID", String(pid), "/T", "/F"], { timeout: 3_000, windowsHide: true });
+}
+
 async function stopBackgroundTask(task: BackgroundTask): Promise<void> {
   const windows = process.platform === "win32";
   const deadline = Date.now() + 4_000;
-  if (windows) {
-    await promisify(execFile)("taskkill.exe", ["/PID", String(task.pid), "/T", "/F"], { timeout: 3_000, windowsHide: true });
-  }
+  if (windows) await killWindowsTree(task.pid);
   for (let attempt = 0; attempt < 160 && Date.now() < deadline; attempt++) {
     if (finished(task)) return;
     if (!windows && (attempt === 0 || attempt === 20)) {
@@ -287,7 +289,7 @@ function runForeground(
     const kill = () => {
       try {
         if (pgid) process.kill(-pgid, "SIGKILL");
-        else child.kill("SIGKILL");
+        else if (child.pid) void killWindowsTree(child.pid).catch(() => child.kill("SIGKILL"));
       } catch { /* already gone */ }
     };
     const timer = setTimeout(() => { timedOut = true; kill(); }, opts.timeout);
