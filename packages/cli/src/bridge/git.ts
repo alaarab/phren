@@ -7,7 +7,7 @@ import { BridgeError, type Json } from "./protocol.js";
 import { git, gitHead, gitRoot, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
 import { tokenDestination } from "./git-host-http.js";
 import { detectHost, providerFor, unknownHost } from "./git-hosts.js";
-import { claimHostQuestion, discoverHost } from "./git-discovery.js";
+import { questionShown, discoverHost } from "./git-discovery.js";
 import { listWithAccount } from "./git-selection.js";
 import { hostCredentialIdentity } from "./git-host-auth.js";
 import { LookupCache } from "./lookup-cache.js";
@@ -412,7 +412,7 @@ export async function gitPulls(cwd: string, retried = false): Promise<Json> {
     })).then(list => ({
       // Outside the cache, which worktrees of one repository share: this checkout, what `expectedRepository` is checked against.
       ...list, repository: root,
-      ...(list.ask && host.domain ? { ask: claimHostQuestion(host.domain) } : {}),
+      ...(list.ask && host.domain ? { ask: !questionShown(host.domain) } : {}),
     }));
   } catch (error) {
     if (!(error instanceof CredentialsChanged)) throw error;

@@ -18,15 +18,16 @@ export function address(raw: string): string {
 
 type Choice = HostKind | "later";
 
-// The lookup cache is shared by many consumers. Claim a prompt on delivery,
-// never while populating the cache. An unanswered prompt can recur on restart.
+// The lookup cache is shared by many consumers. Only the page that showed
+// a prompt can acknowledge it. An unanswered prompt can recur on restart.
 const asked = new Set<string>();
-export function claimHostQuestion(domain: string): boolean {
+export function questionShown(domain: string): boolean { return asked.has(choiceFile(domain)); }
+
+export function markQuestionShown(domain: string) {
   const key = choiceFile(domain);
-  if (asked.has(key)) return false;
+  if (asked.has(key)) return;
   if (asked.size >= 1024) asked.delete(asked.keys().next().value!);
   asked.add(key);
-  return true;
 }
 
 function choiceFile(domain: string) {
