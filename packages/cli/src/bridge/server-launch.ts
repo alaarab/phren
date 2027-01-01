@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { noteBrowserLaunch } from "./browser-watch.js";
 import { markPaneClosed } from "./worker-close.js";
 import { mkdir, mkdtemp, readFile, realpath, rmdir } from "node:fs/promises";
+import { projectPlace } from "../store-routing.js";
 import { phrenStoreRoot } from "./transcripts.js";
 import path from "node:path";
 import { z } from "zod";
@@ -324,7 +325,7 @@ async function requireAvailable(kind: string, account: string | undefined): Prom
 }
 
 export interface LaunchOptions {
-  /** Store-qualified memory project for a name shared by several stores. */
+  /** The store selected by the client, resolved by the receiving Hook. */
   launchProject?: string;
   /** Persist a newly created pane before starting or prompting its harness. */
   onPlaced?: (paneTarget: Json) => Promise<void>;
@@ -607,7 +608,10 @@ async function startSession(server: string, data: Json, options: LaunchOptions):
     });
   }
   const envVariables = keyedEnv ?? { ...variables };
-  if (options.launchProject) Object.assign(envVariables, { PHREN_LAUNCH_PROJECT: options.launchProject });
+  if (role === "agent" && projectDirectory) {
+    const place = projectPlace(phrenStoreRoot(), { cwd: projectDirectory, pin: options.launchProject ?? null });
+    if (place.qualified) Object.assign(envVariables, { PHREN_LAUNCH_PROJECT: place.qualified });
+  }
   const env = Object.keys(envVariables).length ? envVariables : undefined;
   // Claude's folder-trust screen defaults to "No, exit" and Codex's holds the
   // agent too. Trust the actual launch directory, including a newly created worktree.
