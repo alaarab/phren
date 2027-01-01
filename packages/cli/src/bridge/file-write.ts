@@ -81,6 +81,9 @@ async function writeRepoFileNow(base: string, requested: string, content: string
       return fileVersion(opened) === expectedVersion && pathVersion(metadata, opened) === expectedVersion;
     } finally { await handle.close(); }
   }
+  // The version is read again once the handle is closed: Windows moves a
+  // file's change time when a written handle closes, and the editor's next
+  // save names the version it was given here.
   async function savedFile(handle: FileHandle, before?: Stats) {
     const written = await handle.stat();
     const saved = await lstat(file).catch(() => undefined);
@@ -89,7 +92,11 @@ async function writeRepoFileNow(base: string, requested: string, content: string
         || (before && (written.size !== before.size || written.mtimeMs !== before.mtimeMs))) {
       throw new BridgeError(409, "The file changed while saving.", { code: "file-changed" });
     }
-    return { path: requested, version: fileVersion(written), size: written.size, created: !before };
+    await handle.close();
+    const closed = await lstat(file).catch(() => undefined);
+    if (!closed?.isFile() || closed.ino !== written.ino || closed.size !== written.size || closed.mtimeMs !== written.mtimeMs
+        || (process.platform !== "win32" && fileVersion(closed) !== fileVersion(written))) throw new BridgeError(409, "The file changed while saving.", { code: "file-changed" });
+    return { path: requested, version: pathVersion(closed, written), size: written.size, created: !before };
   }
 
   if (expectedVersion === undefined) {

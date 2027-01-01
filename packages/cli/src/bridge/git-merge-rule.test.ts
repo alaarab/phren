@@ -30,10 +30,13 @@ const SHOP = "gitlab.example/sam/shop";
 it("takes a written yes of the project whose own folder has this remote", async () => {
   await project("shop", "work/shop", "sam/shop");
   expect(await automaticMergeAllowed(SHOP)).toBe(false);
+  // The rights file must be private (0600). Windows cannot show that, and the
+  // Hook runs inside WSL there, so a plain Windows process always gets a no.
+  const yes = process.platform !== "win32";
   await rights({ shop: { actions: { merge: "go" } } });
-  expect(await automaticMergeAllowed(SHOP)).toBe(true);
+  expect(await automaticMergeAllowed(SHOP)).toBe(yes);
   await rights({ shop: { default: "go" } });
-  expect(await automaticMergeAllowed(SHOP)).toBe(true);
+  expect(await automaticMergeAllowed(SHOP)).toBe(yes);
 });
 
 it.each([["silent about merging", { actions: { deploy: "ask" } }], ["empty", {}], ["ask", { default: "go", actions: { merge: "ask" } }]])("is no when the entry is %s", async (_, entry) => {
