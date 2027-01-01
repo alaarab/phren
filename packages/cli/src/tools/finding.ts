@@ -8,7 +8,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { logger } from "../logger.js";
 import { isValidProjectName, errorMessage } from "../utils.js";
-import { storeAwareProjectPath } from "../store-routing.js";
+import { launchedProject, storeAwareProjectPath } from "../store-routing.js";
 import {
   removeFinding as removeFindingCore,
   removeFindings as removeFindingsCore,
@@ -815,6 +815,7 @@ async function handlePushChanges(
 // ── Registration ─────────────────────────────────────────────────────────────
 
 export function register(server: McpServer, ctx: McpContext): void {
+  const pinned = launchedProject();
   server.registerTool(
     "add_finding",
     {
@@ -826,7 +827,7 @@ export function register(server: McpServer, ctx: McpContext): void {
         " Pass a single string or an array of strings." +
         " Optionally classify with findingType: decision, pitfall, pattern, tradeoff, architecture, or bug.",
       inputSchema: z.object({
-        project: z.string().describe("Project name (must match a directory in your phren store)."),
+        project: (pinned ? z.string().default(pinned) : z.string()).describe("Project name (must match a directory in your phren store)."),
         finding: z.preprocess(
           (v) => (typeof v === "string" ? [v] : v),
           z.array(z.string()).min(1),

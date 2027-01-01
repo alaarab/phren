@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import { makeTempDir, grantAdmin, writeFile } from "../test-helpers.js";
+import { addStoreToRegistry } from "../store-registry.js";
 import { register } from "../tools/search.js";
 import { buildIndex, type SqlJsDatabase } from "../shared/index.js";
 import type { McpContext } from "../tools/types.js";
@@ -67,6 +68,26 @@ describe("mcp-search: project filter", () => {
     delete process.env.PHREN_ACTOR;
     db.close();
     tmp.cleanup();
+  });
+
+  it("opens launched search results in the selected namesake", async () => {
+    const team = path.join(tmp.path, ".team");
+    makeProject(team, "project-a", { "FINDINGS.md": "# Findings\n\n- Redis caching uses a dedicated namespace for inventory.\n" });
+    addStoreToRegistry(tmp.path, { name: "shared", id: "1234abcd", path: team, role: "team", sync: "managed-git" });
+    db.close();
+    db = await buildIndex(tmp.path);
+    vi.stubEnv("PHREN_LAUNCH_PROJECT", "shared/project-a");
+    vi.stubEnv("PHREN_CLANKER", "off");
+    try {
+      const search = parseResult(await server.call("search_knowledge", { query: "Redis caching" }));
+      expect(search.message).toContain("dedicated namespace");
+      expect(search.message).not.toContain("300 seconds");
+      const id = search.data.results[0].id;
+      expect(id).toBe("mem:shared/project-a/FINDINGS.md");
+      const detail = parseResult(await server.call("get_memory_detail", { id }));
+      expect(detail.message).toContain("dedicated namespace");
+      expect(detail.message).not.toContain("300 seconds");
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it.each([false, true])("marks changed gitboy citations in search (clanker=%s)", async clanker => {
