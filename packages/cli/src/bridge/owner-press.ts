@@ -10,7 +10,7 @@ import type { OwnerCard } from "./owner-confirm.js";
  *
  * The press outlives the connection: the desktop's calls end after a minute
  * and the phone has two. A call answers `{ ok: false, reason: "confirm" }` once
- * the phone is asked, `working` once it said yes, and the desktop asks again with
+ * the phone is asked, `working` before that and once it said yes, and the desktop asks again with
  * the same `press` until there is a result.
  * A second press on the same thing joins the first and never makes a second card.
  */
@@ -107,6 +107,7 @@ export class OwnerPresses {
       const done = await Promise.race([current.result, wait, news]);
       if (done) return done;
       current.ids.set(id, current.stage);
+      if (current.stage === "reading") return { ok: false, reason: "working", message: "Looking at what this changes. Your phone is asked next." };
       return current.stage === "asking" ? { ok: false, reason: "confirm", message: "Confirm this on your phone.", confirm: { ...current.card } } : { ok: false, reason: "working", message: "Your phone said yes. This is being done." };
     } finally { clearTimeout(timer); }
   }
