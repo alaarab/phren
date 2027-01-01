@@ -17,7 +17,7 @@
 .pc-attach img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .pc-attach-x {
   position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border: none;
-  border-radius: 999px; background: rgba(0,0,0,0.65); color: var(--text); font-size: 11px;
+  border-radius: 999px; background: rgba(0,0,0,0.65); color: white; font-size: 11px;
   line-height: 18px; padding: 0; cursor: pointer;
 }
 .pc-attach-x:hover { background: var(--danger); color: var(--on-accent); }
@@ -105,7 +105,7 @@
 .pc-popover {
   position: fixed; z-index: 40; min-width: 240px; max-width: 360px; max-height: 360px; overflow-y: auto;
   background: var(--raised); border: 1px solid var(--border-strong); border-radius: 10px; padding: 4px;
-  box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+  box-shadow: 0 8px 24px var(--shade-40);
 }
 .pc-pop-head { padding: 6px 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .pc-pop-row { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border-radius: 8px; cursor: pointer; font-size: 12.5px; color: var(--text); }

@@ -9,7 +9,7 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--shade-50);
 }
 .launch-sheet {
   width: 100%;
@@ -20,7 +20,7 @@
   border: 1px solid var(--border-strong);
   border-radius: 18px;
   background: var(--surface);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 24px 60px var(--shade-50);
   overflow: hidden;
 }
 .launch-head {
@@ -177,7 +177,7 @@
 }
 .launch-btn:hover { color: var(--accent-hover); }
 .launch-btn.accent { background: var(--accent-solid); border-color: transparent; color: #fff; }
-.launch-btn.accent:hover { background: #8459bd; color: #fff; }
+.launch-btn.accent:hover { background: var(--solid-hover); color: #fff; }
 .launch-btn:disabled { opacity: .5; cursor: default; }
 
 @media (prefers-reduced-motion: reduce) {

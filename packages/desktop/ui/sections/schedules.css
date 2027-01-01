@@ -63,10 +63,10 @@
 .sch-empty { padding: 32px; text-align: center; color: var(--muted); }
 
 /* Overlays: history drawer and editor sheet */
-.sch-overlay { position: fixed; inset: 0; z-index: 80; display: flex; background: rgba(0, 0, 0, 0.5); }
+.sch-overlay { position: fixed; inset: 0; z-index: 80; display: flex; background: var(--shade-50); }
 .sch-overlay.sheet { align-items: flex-start; justify-content: center; padding-top: 8vh; }
 .sch-overlay.drawer { justify-content: flex-end; }
-.sch-sheet { display: flex; flex-direction: column; width: min(620px, 92vw); max-height: 84vh; overflow: hidden; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 18px; box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5); }
+.sch-sheet { display: flex; flex-direction: column; width: min(620px, 92vw); max-height: 84vh; overflow: hidden; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 18px; box-shadow: 0 24px 60px var(--shade-50); }
 .sch-drawer { width: min(520px, 92vw); height: 100%; display: flex; flex-direction: column; background: var(--surface); border-left: 1px solid var(--border-strong); }
 .sch-sheet-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
 .sch-sheet-title { font-size: 15px; font-weight: 600; color: var(--text); }

@@ -90,7 +90,7 @@
   padding: 6px 12px;
   border-radius: 999px;
   cursor: pointer;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, .45);
+  box-shadow: 0 10px 26px var(--shade-45);
 }
 .knows-sel-btn:hover { color: var(--accent-hover); }
 
@@ -105,7 +105,7 @@
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 10px;
-  box-shadow: 0 14px 34px rgba(0, 0, 0, .5);
+  box-shadow: 0 14px 34px var(--shade-50);
 }
 .knows-confirm-head { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
 .knows-confirm-text {
@@ -159,6 +159,6 @@
   border: 1px solid var(--border-strong);
   color: var(--text);
   font: 13px system-ui;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, .4);
+  box-shadow: 0 12px 30px var(--shade-40);
 }
 .knows-toast.error { color: var(--danger); }

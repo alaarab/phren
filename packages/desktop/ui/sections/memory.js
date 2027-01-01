@@ -662,7 +662,7 @@ export function mountMemory(root) {
     }
     const note = el("div", undefined, text);
     note.style.cssText = "padding:8px 14px;background:var(--card);border:1px solid var(--border-strong);"
-      + "border-radius:999px;color:var(--text);font:12.5px system-ui;box-shadow:0 8px 24px rgba(0,0,0,.4)";
+      + "border-radius:999px;color:var(--text);font:12.5px system-ui;box-shadow:0 8px 24px var(--shade-40)";
     toastHost.append(note);
     setTimeout(() => note.remove(), 2200);
   }

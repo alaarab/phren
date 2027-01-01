@@ -127,7 +127,7 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--card);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 16px 40px var(--shade-45);
   display: grid;
   gap: 4px;
 }
@@ -163,7 +163,7 @@
 }
 .cd-btn:hover { color: var(--accent-hover); }
 .cd-btn.accent { background: var(--accent-solid); color: #fff; border-color: transparent; }
-.cd-btn.accent:hover { color: #fff; background: #8459bd; }
+.cd-btn.accent:hover { color: #fff; background: var(--solid-hover); }
 .cd-btn:disabled { opacity: .5; cursor: default; }
 
 .cd-select {
@@ -384,7 +384,7 @@ button.cd-item:hover { background: var(--card); }
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.5);
+  background: var(--shade-50);
 }
 .cd-sheet {
   width: 100%;
@@ -395,7 +395,7 @@ button.cd-item:hover { background: var(--card); }
   border: 1px solid var(--border-strong);
   border-radius: 18px;
   background: var(--surface);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 24px 60px var(--shade-50);
   overflow: hidden;
 }
 .cd-sheet-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
@@ -467,6 +467,6 @@ button.cd-item:hover { background: var(--card); }
   background: var(--raised);
   color: var(--text-2);
   font-size: 12.5px;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 12px 30px var(--shade-45);
   z-index: 70;
 }

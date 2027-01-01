@@ -42,8 +42,8 @@ function ensureStyle() {
 .ext-note { color: var(--muted); font-size: 12px; }
 .ext-empty { color: var(--muted); font-size: 12px; padding: 8px 0; }
 .ext-reload { color: var(--waiting); padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; background: var(--sunken); display: flex; align-items: center; gap: 10px; }
-.ext-consent { position: absolute; inset: 0; background: rgba(0,0,0,.55); display: grid; place-items: center; padding: 24px; z-index: 5; }
-.ext-consent-card { width: 100%; max-width: 420px; background: var(--raised); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
+.ext-consent { position: absolute; inset: 0; background: var(--shade-55); display: grid; place-items: center; padding: 24px; z-index: 5; }
+.ext-consent-card { width: 100%; max-width: 420px; background: var(--raised); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: 0 12px 40px var(--shade-40); }
 .ext-consent-title { margin: 0 0 10px; font-size: 15px; font-weight: 600; color: var(--text); }
 .ext-consent-text { margin: 0 0 18px; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .ext-consent-actions { display: flex; justify-content: flex-end; gap: 8px; }

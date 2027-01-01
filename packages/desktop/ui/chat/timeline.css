@@ -30,7 +30,7 @@
   position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%);
   padding: 6px 14px; border: 1px solid var(--border-strong); border-radius: 999px;
   background: var(--raised); color: var(--text-2); font: 500 12px var(--prose);
-  cursor: pointer; box-shadow: 0 4px 14px rgba(0, 0, 0, .4);
+  cursor: pointer; box-shadow: 0 4px 14px var(--shade-40);
 }
 .ct-jump:hover { color: var(--accent); border-color: var(--accent); }
 
@@ -342,7 +342,7 @@
   position: absolute; inset-inline-end: calc(100% + 6px); transform: translateY(-50%); max-width: 280px;
   padding: 5px 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--raised);
   color: var(--text); font: 500 12px var(--prose); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, .4); pointer-events: none;
+  box-shadow: 0 4px 14px var(--shade-40); pointer-events: none;
 }
 .ct-outline-tip[hidden] { display: none; }
 /* Prompts behind the fold: hollow ticks in a compressed segment above a hairline. */

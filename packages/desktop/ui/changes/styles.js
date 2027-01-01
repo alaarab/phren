@@ -23,7 +23,7 @@ export const CHANGES_CSS = `
 .chg-pill{background:var(--raised);border-radius:999px;padding:1px 8px;font-size:11px;color:var(--text-2)}
 .chg-row{display:flex;align-items:center;gap:8px;min-height:32px;padding:2px 6px;border-radius:10px;cursor:pointer;position:relative}
 .chg-row:hover,.chg-row:focus-within{background:var(--surface)}
-.chg-row-menu{position:absolute;top:32px;right:6px;z-index:7;min-width:140px;background:var(--card);border:1px solid var(--border-strong);border-radius:12px;padding:6px;box-shadow:0 16px 40px rgba(0,0,0,.5)}
+.chg-row-menu{position:absolute;top:32px;right:6px;z-index:7;min-width:140px;background:var(--card);border:1px solid var(--border-strong);border-radius:12px;padding:6px;box-shadow:0 16px 40px var(--shade-50)}
 .chg-row-item{display:block;width:100%;text-align:left;border:none;background:none;color:var(--text-2);font:13px system-ui,sans-serif;padding:8px 10px;border-radius:9px;cursor:pointer}
 .chg-row-item:hover{background:var(--raised)}
 .chg-row-item.danger{color:var(--danger)}
@@ -126,7 +126,7 @@ export const CHANGES_CSS = `
 .chg-notice{margin:8px 0;padding:10px;background:var(--surface);border:1px solid var(--border-strong);border-radius:10px;font-size:12.5px;color:var(--text-2)}
 .chg-notice-title{font-weight:600;color:var(--text);margin-bottom:3px}
 .chg-notice-link{display:inline-block;margin-top:6px;color:var(--link);cursor:pointer;text-decoration:none}
-.chg-sheet{position:fixed;inset:0;z-index:12;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.45)}
+.chg-sheet{position:fixed;inset:0;z-index:12;display:flex;align-items:center;justify-content:center;background:var(--shade-45)}
 .chg-sheet-card{width:min(440px,90vw);background:var(--card);border:1px solid var(--border-strong);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px}
 .chg-sheet-h{font-weight:600;font-size:15px;color:var(--text)}
 .chg-field{display:flex;flex-direction:column;gap:4px}
@@ -174,7 +174,7 @@ export const CHANGES_CSS = `
 .chg-edit-label{display:flex;align-items:center;gap:8px;padding:5px 10px;background:var(--sunken);font-size:11px;letter-spacing:.04em;color:var(--muted)}
 .chg-edit-label .chg-stat{margin-left:auto}
 .chg-mark{display:inline-flex;flex:none;align-items:center;justify-content:center}
-.chg-mark.github{color:var(--text)}.chg-mark.gitlab{color:#FC6D26}.chg-mark.gitboy{color:var(--accent)}.chg-mark.none{color:var(--muted)}
+.chg-mark.github{color:var(--text)}.chg-mark.gitlab{color:var(--gitlab)}.chg-mark.gitboy{color:var(--accent)}.chg-mark.none{color:var(--muted)}
 .chg-host{display:flex;align-items:center;gap:10px;margin-top:10px;padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:linear-gradient(180deg,var(--surface),transparent)}
 .chg-host-who{flex:1;min-width:0}
 .chg-host-name{font-weight:600;color:var(--text);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
