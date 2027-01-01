@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.4.21] - 2027-01-01
+
 ### Added
 
 - **Hook:** `/v1/projects/:project/git/review` reads a request with its files and line comments, keeps a review as a draft and sends it as one review on GitHub, GitLab and gitboy. It goes out after a yes on the paired phone, for exactly what its card says. A send that stopped halfway never sends a comment twice. The capability is `requestReview`.
@@ -13,6 +15,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Hook:** `/v1/git/accounts/*` lists, adds, checks and removes accounts on GitHub, GitLab and gitboy, also on servers of your own. The paired phone says yes to each one added or removed, also from `phren bridge git-host`. The capability is `gitAccounts`.
 - **Hook:** a phone you pair while another is paired confirms things for you once you say yes to it on the earlier phone. Phones paired so far stay as they are.
 - **Hook:** when a card waits for a yes, the paired phone gets a notice, "<computer> asks for your yes". It never says what the card is about.
+
+### Fixed
+
+- **Hook:** the live preview of an agent no longer shows the text of the command it runs.
+- **Hook:** a store is recognized on any Git host.
 
 ## [0.4.20] - 2027-01-01
 
