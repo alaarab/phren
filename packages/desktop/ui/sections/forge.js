@@ -49,10 +49,11 @@ export function mountForge(root, { scoped = false } = {}) {
   function unavailable() {
     stop(); source = null; run = null; job = null; heading(); controls.replaceChildren();
     // On a project's page only what is real: the host has the runs and their logs.
-    banner.hidden = scoped;
-    if (scoped) {
+    banner.hidden = scoped || !!scope.host?.kind;
+    if (banner.hidden) {
+      const runs = words(scope.host).checks.heading.toLowerCase();
       const host = scope.host?.name || "code host";
-      body.replaceChildren(el("p", "forge-meta", webUrl(scope.webUrl) ? `The runs and their logs are on ${host}.` : "This project's runs and logs are on its code host."));
+      body.replaceChildren(el("p", "forge-meta", webUrl(scope.webUrl) ? `The ${runs} and their logs are on ${host}.` : `This project's ${runs} and logs are on its code host.`));
       openWeb(scope.webUrl, host);
       return;
     }

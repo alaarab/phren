@@ -560,12 +560,12 @@ export function openChanges(el, ctx) {
   function renderTop() {
     const top = div("chg-top");
     const segs = div("chg-segs");
-    const request = hostWords(state.pulls?.host).request;
+    const { request, checks } = hostWords(state.pulls?.host);
     for (const [key, label, title, group] of VIEWS) {
       if (group !== groupOf(state.view)) continue;
       if ((key === "worktrees" || key === "session") && state.worktree) continue;
       const seg = button(key === "pulls" ? request.shortPlural : label, "chg-seg" + (state.view === key ? " sel" : ""), () => selectView(key));
-      seg.title = key === "pulls" ? `${capitalize(request.plural)} and checks` : title;
+      seg.title = key === "pulls" ? `${capitalize(request.plural)} and ${checks.one === "pipeline" ? checks.plural : "checks"}` : title;
       seg.dataset.view = key;
       segs.appendChild(seg);
     }
@@ -1260,7 +1260,6 @@ export function openChanges(el, ctx) {
       // say why in the host's own terms (a missing CLI, an unplaced remote).
       if (res.reason === "auth" && res.host && (res.host.kind === "gitlab" || res.host.kind === "gitboy")) { body.appendChild(renderConnect(res)); return body; }
       const empty = div("chg-empty");
-      empty.appendChild(hostMark(res.host && res.host.kind, 28));
       const t = hostTerms(res.host);
       empty.appendChild(div("", `${capitalize(hostWords(state.pulls?.host).request.plural)} are not available here`));
       empty.appendChild(div("chg-folder", res.message || `${t.name} did not answer on this computer.`));
@@ -1271,7 +1270,6 @@ export function openChanges(el, ctx) {
     if (res.current) body.appendChild(renderCurrentPull(res.current, res.host));
     if (!pulls.length && !res.current) {
       const empty = div("chg-empty");
-      empty.appendChild(hostMark(res.host && res.host.kind, 28));
       empty.appendChild(div("", `No open ${hostWords(state.pulls?.host).request.plural}`));
       body.appendChild(empty);
       return body;
@@ -1286,7 +1284,6 @@ export function openChanges(el, ctx) {
   function renderHostBar(res) {
     const host = res.host || {};
     const bar = div("chg-host");
-    bar.appendChild(hostMark(host.kind, 18));
     const who = div("chg-host-who");
     who.appendChild(div("chg-host-name", host.kind ? `${host.name}${host.domain && host.domain !== hostWords(host).publicDomain ? ` · ${host.domain}` : ""}` : "No git host"));
     const account = res.account;
@@ -1409,7 +1406,7 @@ export function openChanges(el, ctx) {
     const head = div("chg-pipe-h");
     // GitHub reports checks; GitLab and gitboy run a pipeline.
     const what = hostWords(state.pulls?.host).checks.status;
-    const word = checksWord(p.checks, what) || "Checks";
+    const word = checksWord(p.checks, what) || what;
     const label = span("chg-pipe-word " + (p.checks || ""), word);
     if (p.pipeline && p.pipeline.url) { label.classList.add("link"); label.onclick = () => window.open(p.pipeline.url, "_blank", "noopener"); label.title = p.pipeline.url; }
     head.appendChild(label);
@@ -1538,6 +1535,7 @@ export function openChanges(el, ctx) {
     const bar = div("chg-merge");
     const repository = state.pulls?.repository;
     if (!avail.enabled || !repository) { bar.appendChild(div("chg-log-meta", avail.why || "Refresh to identify the checkout.")); return bar; }
+    const whenReady = hostWords(host).checks.one === "pipeline" ? "when the pipeline passes" : "when checks pass";
     const methodLabel = (mergeMethods(host).find(([k]) => k === m.method) || [, "Merge"])[1];
     if (m.confirm) {
       const sha = p.headSha ? p.headSha.slice(0, 7) : "";
@@ -1550,7 +1548,7 @@ export function openChanges(el, ctx) {
     }
     if (isArmed(computer, repository, p.number)) {
       const row = div("chg-merge-row");
-      row.appendChild(div("chg-merge-armed", `${methodLabel} when checks pass`));
+      row.appendChild(div("chg-merge-armed", `${methodLabel} ${whenReady}`));
       row.appendChild(button("Cancel", "chg-btn stage", () => disarmMerge(computer, repository, p.number)));
       bar.appendChild(row);
       bar.appendChild(div("chg-log-meta", "While this app is open. New commits or a failing check cancel it."));
@@ -1565,7 +1563,7 @@ export function openChanges(el, ctx) {
     row.appendChild(button(avail.ready ? "Merge" : "Merge…", "chg-btn merge" + (avail.ready ? " ready" : ""), () => { m.confirm = true; render(); }));
     bar.appendChild(row);
     if (p.headSha && !avail.ready && p.checks !== "failing" && state.pulls?.current?.number === p.number) {
-      bar.appendChild(button("Merge when checks pass", "chg-btn stage chg-merge-later", () => armMerge({
+      bar.appendChild(button(`Merge ${whenReady}`, "chg-btn stage chg-merge-later", () => armMerge({
         computer, scope: scopeBody(), number: p.number, method: m.method, headSha: p.headSha, repository, remote,
         ref: terms().ref, title: p.title || "", project: projectOf(ctx.child),
       })));
