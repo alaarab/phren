@@ -75,7 +75,7 @@ export function createGrid(ctx) {
       agents.append(part);
     }
     row.append(agents, el("span", "pj-card-summary", project.summaryLine || ""));
-    row.append(el("span", "pj-stat", project.findings ? `${project.findings} remembered` : ""));
+    row.append(el("span", "pj-stat", project.findings > 1 ? `${project.findings} remembered` : ""));
     row.append(computerMarks(names, project.computers), el("span", "pj-age", age(project.last)));
     row.addEventListener("click", () => ctx.open({ name: project.name }));
     return row;
