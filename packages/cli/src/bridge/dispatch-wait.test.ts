@@ -14,6 +14,17 @@ function run(request: (route: string, data?: Json) => Promise<Json>): Promise<{ 
 }
 
 describe("dispatch wait", () => {
+  it("follows the peer observation when the local pane is missing", async () => {
+    let reads = 0;
+    const { code, lines } = await run(async route => {
+      if (route.includes("?id=")) return { computerId: "here", dispatches: [{ id, target, computerId: "peer",
+        worker: { state: "working" }, ...(reads++ ? { returned: { state: "done", at, reply: "finished" } } : {}) }] };
+      if (route.includes("peek")) return { returns: [] };
+      return { workers: [{ state: "gone" }] };
+    });
+    expect(code).toBe(0);
+    expect(lines.map(line => line.state)).toEqual(["running", "done"]);
+  });
   it("ends a closed dispatch without following the next worker in its pane", async () => {
     let probes = 0;
     const { code, lines } = await run(async route => {

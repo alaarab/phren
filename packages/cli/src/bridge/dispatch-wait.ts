@@ -91,11 +91,13 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
 
   while (remaining() > 0) {
     let receipt: Json | undefined, returned: Json | undefined, worker: Json | undefined, peeked: Json | undefined;
+    let localId: unknown;
     let listError: unknown, peekError: unknown, workerError: unknown;
     try {
       // The list is bounded to the newest activity; ask for this receipt by
       // id. A Hook that predates `id` answers with every receipt.
       const list = await request(`/v1/dispatch?id=${encodeURIComponent(id)}`);
+      localId = list.computerId;
       receipt = objects(list.dispatches).find(row => row.id === id);
     } catch (error) { listError = error; }
     try {
@@ -109,9 +111,10 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
     // A return the conductor already read is still this dispatch's latest;
     // use whichever of the peek and the receipt names the newer one.
     returned = fromReceipt && String(fromReceipt.at ?? "") > String(peeked?.at ?? "") ? fromReceipt : peeked ?? fromReceipt;
-    // Live state is read on every poll, even when a return exists: a historical
+    // The workers route sees local panes only. For peers use the returns loop's
+    // observation on the receipt. A historical
     // needs-you return must not mask a worker that has resumed.
-    if (receipt?.target && !receipt.closedAt) {
+    if (receipt?.target && !receipt.closedAt && (!receipt.computerId || receipt.computerId === localId)) {
       try {
         const answer = await request("/v1/dispatch/workers", { targets: [{ ...object(receipt.target), dispatch: id }] });
         worker = objects(answer.workers)[0];
