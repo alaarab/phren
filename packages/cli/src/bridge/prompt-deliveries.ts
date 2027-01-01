@@ -82,7 +82,8 @@ export function promptKey(text: string): string {
 const PICTURE_PATH_LINE = /^\s*\/.*\.(?:png|jpe?g|gif|webp)\s*$/i;
 // A picture-only send has no words. Keep the exact input in its hash so two
 // different files cannot claim each other's receipt or match a blank callback.
-export const promptHash = (text: string) => createHash("sha256").update(promptKey(text) || text).digest("hex");
+const exactHash = (text: string) => createHash("sha256").update(text).digest("hex");
+export const promptHash = (text: string) => exactHash(promptKey(text) || text);
 /** A submitted prompt is searched for held messages joined into it over at most this many of its lines. */
 const JOINED_MAX_LINES = 64;
 /** Of the open messages in a pane, at most this many are matched against a joined prompt's lines. */
@@ -118,7 +119,7 @@ const recordSchema = z.object({
  * a phone message landed as (`landed`), as `entryLine` (0-based, as the conversation stream numbers rows),
  * `entryUuid` (Claude's row id) and `entryShown`, the offset of the row the stream shows for it when that is not
  * the claimed entry (a Codex rollout's user item, written beside the event that is the turn). */
-type Record = z.infer<typeof recordSchema> & { idleSince?: number; checkedAt?: number; hookClaim?: boolean; seenRow?: number; awaitingRow?: boolean;
+type Record = z.infer<typeof recordSchema> & { messageDigest?: string; idleSince?: number; checkedAt?: number; hookClaim?: boolean; seenRow?: number; awaitingRow?: boolean;
   entryLate?: boolean; entryLine?: number; entryUuid?: string; entryShown?: number; entryDigest?: string; promptEntryId?: string;
   /** The Claude queue enqueue occurrence this phone message was typed as, and the queue rows that
    * took it: the byte offset of each. The transcript's own queue rows carry no phone id, so the
@@ -192,6 +193,7 @@ export class PromptDeliveries {
     if (!file) return;
     try {
       const saved = object(JSON.parse(readFileSync(file, "utf8"))), claims = object(saved.promptClaims), digests = object(saved.rowDigests);
+      const messages = object(saved.messageDigests);
       for (const row of objects(saved.records)) {
         const parsed = recordSchema.safeParse(row);
         if (!parsed.success || (!parsed.data.session && !parsed.data.startingScope)) continue;
@@ -199,6 +201,8 @@ export class PromptDeliveries {
         // nowhere: wait for the agent, and give up as for any other.
         const record: Record = { ...parsed.data, state: parsed.data.state === "typed" ? "queued" : parsed.data.state };
         if (record.state === "delivered") record.promptEntryId = normalizedPromptEntryId(claims[promptClaimKey(record)]);
+        const message = record.id && messages[record.id];
+        if (typeof message === "string" && /^[0-9a-f]{64}$/.test(message)) record.messageDigest = message;
         const digest = record.id && digests[record.id];
         if (typeof digest === "string" && /^[0-9a-f]{64}$/.test(digest)) record.entryDigest = digest;
         if (record.id && record.promptEntryId && record.entry === undefined) record.awaitingRow = true;
@@ -260,9 +264,10 @@ export class PromptDeliveries {
     // A record without a phone id is kept once it claimed a transcript row, so after a restart that row is not offered to another message.
     const kept = this.records.filter(record => record.id || record.entry !== undefined || record.joined === "turn" || record.promptEntryId);
     // Keep claims in the same snapshot under keys that survive filtering or reordering the records.
-    const promptClaims: Json = {}, rowDigests: Json = {};
-    const rows = kept.map(({ idleSince: _, checkedAt: __, hookClaim: ___, seenRow: ____, awaitingRow: _____, entryLate: _a, entryLine: _b, entryUuid: _c, entryShown: _d, entryDigest, promptEntryId,
+    const promptClaims: Json = {}, rowDigests: Json = {}, messageDigests: Json = Object.create(null);
+    const rows = kept.map(({ messageDigest, idleSince: _, checkedAt: __, hookClaim: ___, seenRow: ____, awaitingRow: _____, entryLate: _a, entryLine: _b, entryUuid: _c, entryShown: _d, entryDigest, promptEntryId,
       queueOffset: _e, queueAt: _f, queueRemoveOffset: _g, queueUserOffset: _h, queueDequeueOffset: _i, queueKey: _j, queueEnd: _k, ...row }) => {
+      if (row.id && messageDigest) messageDigests[row.id] = messageDigest;
       if (row.id && entryDigest) rowDigests[row.id] = entryDigest;
       if (!promptEntryId) return row;
       // Anonymous turns with identical words can settle in the same millisecond.
@@ -287,7 +292,7 @@ export class PromptDeliveries {
     }
     const file = this.file;
     this.writing = this.writing.then(async () => {
-      await atomicInPrivateDir(file, { records: rows, promptClaims, rowDigests });
+      await atomicInPrivateDir(file, { records: rows, promptClaims, rowDigests, messageDigests });
       await atomicInPrivateDir(landedFile(file), landed);
       await atomicInPrivateDir(queueBindingsFile(file), queue);
       this.unsaved = false;
@@ -318,7 +323,7 @@ export class PromptDeliveries {
     if ((!startingScope && !promptKey(text) && !(id && text.split("\n").some(line => PICTURE_PATH_LINE.test(line)))) || signal?.aborted) return Promise.resolve("pending");
     this.prune();
     if (id) this.records = this.records.filter(record => record.id !== id);
-    const record: Record = { ...(id ? { id } : {}), hash: promptHash(text), server: target.server, pane: target.pane, source: target.source,
+    const record: Record = { ...(id ? { id, messageDigest: exactHash(text) } : {}), hash: promptHash(text), server: target.server, pane: target.pane, source: target.source,
       session: target.session, ...(startingScope ? { startingScope } : {}), ...(sessionBound ? { sessionBound: true } : {}), ...(typeof terminal === "string" ? { terminal } : {}), state: "typed", at: this.now() };
     this.records.push(record);
     this.lengths.set(record, promptKey(text).length);
@@ -417,7 +422,7 @@ export class PromptDeliveries {
   delivered(id: string | undefined, target: Target, text: string, sessionBound = false): void {
     if (!id) return;
     this.records = this.records.filter(record => record.id !== id);
-    this.records.push({ id, hash: promptHash(text), server: target.server, pane: target.pane, source: target.source, session: target.session,
+    this.records.push({ id, messageDigest: exactHash(text), hash: promptHash(text), server: target.server, pane: target.pane, source: target.source, session: target.session,
       ...(sessionBound ? { sessionBound: true } : {}),
       state: "delivered", at: this.now(), settledAt: this.now() });
     this.save();
@@ -490,7 +495,11 @@ export class PromptDeliveries {
   /** False when `id` names another message: other words or another pane. */
   sameMessage(id: string, target: Pick<Target, "server" | "pane" | "source">, text: string): boolean {
     const record = this.byId(id);
-    return !record || (this.sameDestination(record, target) && (record.startingScope ? record.startingScope === promptScope(target, text) : record.hash === promptHash(text)));
+    if (!record) return true;
+    if (!this.sameDestination(record, target)) return false;
+    if (record.startingScope) return record.startingScope === promptScope(target, text);
+    // Older records only have the normalized transcript hash.
+    return record.messageDigest ? record.messageDigest === exactHash(text) : record.hash === promptHash(text);
   }
   /** What became of phone message `id` in `target`'s pane. `unknown` while the
    * Hook has not answered it, for another pane, or past retention. */

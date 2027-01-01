@@ -97,6 +97,19 @@ describe("first prompt across Hook restarts", () => {
     expect(prompt).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects a changed captioned attachment before and after restart", async () => {
+    const store = restart();
+    const original = "Review this\n/tmp/a.png";
+    void store.expect(target, original, 0, undefined, deliveryId);
+    await store.submitted(target, "[Image #1] Review this");
+    await store.flush();
+    for (const current of [store, restart()]) {
+      await expect(send(current, target, original)).resolves.toMatchObject({ delivered: true, replayed: true });
+      await expect(send(current, target, "Review this\n/tmp/b.png")).rejects.toMatchObject({ status: 409 });
+    }
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
   it("sends once across a full disk and an established session restart", async () => {
     const store = restart();
     const write = vi.spyOn(protocol, "atomicInPrivateDir").mockRejectedValue(Object.assign(new Error("full"), { code: "ENOSPC" }));
