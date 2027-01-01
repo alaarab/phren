@@ -63,6 +63,24 @@ describe("mcp mode configuration", () => {
     expect(parseMcpMode("")).toBeUndefined();
   });
 
+  it("plans a clone without running git clone or creating the store", async () => {
+    const destination = path.join(tmpRoot, "clone");
+    execFileSync("git", ["init", "--bare", phrenPath], { timeout: 5000 });
+    const trace = path.join(tmpRoot, "git.trace");
+    vi.stubEnv("GIT_TRACE", trace);
+    vi.stubEnv("PHREN_PATH", destination);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      await runInit({ dryRun: true, yes: true, _walkthroughCloneUrl: phrenPath });
+      expect(fs.existsSync(destination)).toBe(false);
+      if (fs.existsSync(trace)) expect(fs.readFileSync(trace, "utf8")).not.toContain("git clone");
+      expect(output.mock.calls.flat().join("")).toContain(`Would clone into ${destination}`);
+    } finally {
+      output.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("supports init --dry-run without creating files", async () => {
     const dryRunPath = path.join(tmpRoot, "dry-run-phren");
     process.env.PHREN_PATH = dryRunPath;

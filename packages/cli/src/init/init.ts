@@ -407,7 +407,7 @@ export async function runInit(opts: InitOptions = {}) {
   }
 
   // If the walkthrough provided a clone URL, clone it and treat as existing install
-  if (opts._walkthroughCloneUrl) {
+  if (!dryRun && opts._walkthroughCloneUrl) {
     log("\nCloning existing phren...");
     try {
       execFileSync("git", ["clone", opts._walkthroughCloneUrl, phrenPath], {
@@ -524,8 +524,9 @@ export async function runInit(opts: InitOptions = {}) {
         log(`  Would set PHREN_PATH in ${path.join(storageRepoRoot, ".env")}`);
       }
     }
-    if (hasExistingInstall) {
-      log(`phren install detected at ${phrenPath}`);
+    if (opts._walkthroughCloneUrl || hasExistingInstall) {
+      if (opts._walkthroughCloneUrl) log(`Would clone into ${phrenPath}`);
+      else log(`phren install detected at ${phrenPath}`);
       log(`Would update configuration for the existing install:\n`);
       log(`  MCP mode: ${mcpLabel}`);
       log(`  Hooks mode: ${hooksLabel}`);
