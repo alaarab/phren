@@ -913,14 +913,16 @@ test("Computers flags a computer whose Hook is older than the newest seen", asyn
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.locator('.section-pill[data-section="computers"]').click();
-  const computers = page.locator('[data-block="computers"]');
-  await expect(computers.locator(".home-computer", { hasText: "This computer" }).locator(".home-hook")).toHaveText("Hook 0.3.45");
-  const box = computers.locator(".home-computer", { hasText: "Build box" });
-  await expect(box.locator(".home-hook.behind")).toHaveText("Hook 0.3.44");
+  const computers = page.locator(".computers-page");
+  await expect(computers.locator(".cm-facts")).toContainText("Phren 0.3.45");
+  await expect(computers.locator(".cm-note.update")).toHaveCount(0);
+  await computers.getByRole("button", { name: "Update 1" }).click();
+  await expect(computers.locator(".cm-detail-name")).toHaveText("Build box");
+  await expect(computers.locator(".cm-facts")).toContainText("Phren 0.3.44");
   await page.waitForTimeout(300);
   await computers.screenshot({ path: test.info().outputPath("desktop-hook-drift.png") });
-  await box.locator(".home-hook-update").click();
-  await expect(box.locator(".home-hook-update")).toHaveText("command copied");
+  await computers.getByRole("button", { name: "Copy the update command" }).click();
+  await expect(computers.locator(".cm-note.update button")).toHaveText("Copied, run it there");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("npx --yes @phren/cli@0.3.45 bridge update");
 });
 

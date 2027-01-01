@@ -29,8 +29,7 @@ async function start(details: object = DETAILS) {
 
 async function openComputers(page: import("@playwright/test").Page) {
   await page.goto(h!.url, { waitUntil: "domcontentloaded" });
-  await page.locator('.section-pill[data-section="settings"]').click();
-  await page.locator(".settings-tab", { hasText: "Computers" }).click();
+  await page.locator('.section-pill[data-section="computers"]').click();
 }
 
 test("each computer card shows a chip per peer, with unreachable styled and the error in its tooltip", async ({ page }) => {

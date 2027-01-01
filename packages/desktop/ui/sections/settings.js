@@ -1,12 +1,11 @@
 // Settings: one home for global configuration, a left list of pages and the
-// page on the right. Each page lives in ./settings/ (Computers, Keys, Appearance,
+// page on the right. Each page lives in ./settings/ (Approvals, Keys, Appearance,
 // Notifications, Diagnostics, About); Extensions is the extensions host.
 // The theme picker is filled by app.js into #appearance-themes; notifications
 // and the dock badge are read back through notifyEnabled()/badgeEnabled().
 import { openExtensions } from "../extensions.js";
 import { registerPauseCommand } from "../shell/pause-all.js";
 import { button, el, heading } from "./settings/ui.js";
-import { buildComputers } from "./settings/computers.js";
 import { buildApprovals } from "./settings/approvals.js";
 import { buildKeys } from "./settings/keys.js";
 import { buildStudio } from "./settings/studio.js";
@@ -18,12 +17,11 @@ import { buildAbout } from "./settings/about.js";
 export { badgeEnabled, ciNotifyEnabled, notifyEnabled, prNotifyEnabled, recentSwitchEnabled, stallNotifyEnabled, titleChatEnabled } from "./settings/prefs.js";
 
 // The "Pause all agents" palette command is app-wide: register it once, at
-// import, so it is there before the Computers page is ever opened.
+// import, so it is there before Settings is ever opened.
 registerPauseCommand();
 
 // ------------------------------------------------------------ section
 const PAGES = [
-  { id: "computers", label: "Computers" },
   { id: "approvals", label: "Approvals" },
   { id: "keys", label: "Keys" },
   { id: "extensions", label: "Extensions" },
@@ -81,7 +79,7 @@ export function mountSettings(root) {
   }
 
   for (const def of PAGES) panes.get(def.id).tab.addEventListener("click", () => select(def.id));
-  select("computers");
+  select("approvals");
 
   return {
     show() { if (current) panes.get(current)?.refresh?.(); },
@@ -92,7 +90,6 @@ export function mountSettings(root) {
 }
 
 const BUILDERS = {
-  computers: buildComputers,
   approvals: buildApprovals,
   keys: buildKeys,
   extensions: buildExtensions,

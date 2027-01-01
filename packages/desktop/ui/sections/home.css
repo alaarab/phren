@@ -26,7 +26,6 @@ button.home-row:disabled { cursor: default; opacity: .6; }
 .home-away-for { color: var(--muted); font-weight: 400; letter-spacing: 0; text-transform: none; }
 .home-away-dismiss { position: absolute; top: -3px; right: 0; padding: 2px 8px; border: 0; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
 .home-away-dismiss:hover { background: var(--raised); color: var(--text); }
-.home-computer.state-online .home-row-meta { color: var(--done); }
 .home-empty { padding: 10px 12px; color: var(--muted); }
 /* Checks: the open pull requests of working and recent sessions, failing first. */
 .home-checks { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -78,21 +77,8 @@ button.home-row:disabled { cursor: default; opacity: .6; }
 .home-chip.failed { background: rgba(239,152,152,0.16); color: var(--danger); }
 .home-chip.gone { background: var(--raised); color: var(--dim); }
 
-.home-computer { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name state" "load load"; gap: 6px 12px; }
-.home-computer-name { grid-area: name; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
-.home-computer-meta { grid-area: state; display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
-.home-load { grid-area: load; display: flex; align-items: center; gap: 8px; }
-.home-load-bar { flex: 1 1 auto; height: 5px; border-radius: 999px; background: var(--sunken); overflow: hidden; }
-.home-load-fill { display: block; height: 100%; border-radius: 999px; background: var(--done); transition: width .18s ease; }
-.home-load-fill.busy { background: var(--waiting); }
-.home-load-fill.stressed { background: var(--danger); }
-.home-load-text { flex: none; color: var(--muted); font-size: 11.5px; font-family: "JetBrains Mono", ui-monospace, monospace; }
 .home-error { color: var(--danger); font-size: 12px; }
 /* Hook version on a computer row; an older one than the newest seen offers its update command. */
-.home-hook { font-family: var(--mono); }
-.home-hook.behind { color: var(--waiting); }
-.home-hook-update { padding: 1px 8px; border: 1px solid var(--waiting); border-radius: 999px; background: none; color: var(--waiting); font: inherit; font-size: 11px; cursor: pointer; }
-.home-hook-update:hover { background: var(--raised); }
 .home-start-note { color: var(--muted); font-size: 12px; }
 
 /* Home: long return text and activity lines never widen the column. */
@@ -136,21 +122,7 @@ button.home-quota-row:hover .handoff-link { color: var(--accent); }
 .home-upnext-label { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* Home resource jobs share the overview reading; keep their controls stable. */
-.home-computer-card { min-width: 0; }
-.home-computer-resources { display: contents; }
-.home-jobs { display: grid; gap: 4px; padding: 0 12px 10px; }
-.home-jobs[hidden] { display: none; }
-.home-job { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; width: 100%; min-width: 0; padding: 6px 8px; border: 0; border-radius: 6px; background: var(--card); color: var(--text); text-align: left; font: inherit; font-size: 12px; }
-button.home-job { cursor: pointer; }
-button.home-job:hover { background: var(--raised); }
-button.home-job:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.home-job-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.home-job-cpu, .home-job-duration, .home-jobs-more { color: var(--muted); font-size: 11px; }
-.home-jobs-more { padding: 2px 8px; }
 @media (max-width: 600px) {
-  .home-computer { grid-template-columns: minmax(0, 1fr); grid-template-areas: "name" "state" "load"; }
-  .home-computer-meta { flex-wrap: wrap; }
-  .home-job { gap: 6px; }
 }
 
 .home-active-task { align-items: center; }
@@ -336,10 +308,6 @@ button.home-job:focus-visible { outline: 2px solid var(--accent); outline-offset
 .home-upnext-actions { position: absolute; top: 2px; right: 6px; opacity: 0; }
 .home-upnext-wrap:is(:hover, :focus-within) .home-upnext-actions { opacity: 1; }
 .home-upnext-run { padding: 2px 8px; background: var(--raised); }
-.computers-page { max-width: 880px; }
-.computers-page .home-list { gap: 4px; }
-.computers-page .home-row.home-computer { grid-template-columns: minmax(0, 1fr) auto; padding: 9px 11px; gap: 6px 12px; background: var(--surface); border-radius: 8px; }
-.computers-page .home-row.home-computer::before { display: none; }
 .mem-today { flex: none; }
 .mem-today > summary { padding: 8px 12px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .mem-today .home-list { max-height: 40vh; overflow-y: auto; }

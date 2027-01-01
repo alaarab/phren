@@ -237,14 +237,14 @@ test("Projects redraws nothing for unchanged frames, keeps focus and the filter 
   await expect(page.locator(".pj-row", { hasText: "Docs, once more" }).first()).toBeVisible();
 });
 
-test("Settings › Computers keeps focus while overview frames arrive", async ({ page }) => {
+test("Computers keeps focus while overview frames arrive", async ({ page }) => {
   const rows = [chatRow("a", "Fix login", "working")];
   h = await startHarness("sec-settings", { overviewFrames: [overview(rows)] });
-  await open(page, "settings");
+  await open(page, "computers");
   await page.locator(".comp-toggle").first().click();
   await page.locator(".comp-toggle").first().focus();
   await page.waitForTimeout(400);
-  await watch(page, ".comp-cards", false);
+  await watch(page, ".computers-page", false);
   for (let i = 0; i < 3; i++) await pushFrame(page, overview(rows));
   expect(await churn(page)).toBe(0);
   await expect(page.locator(".comp-toggle").first()).toBeFocused();

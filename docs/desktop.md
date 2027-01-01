@@ -99,7 +99,7 @@ node packages/desktop/dist/src/main.js list
 ```
 
 `link` installs the key with your own SSH login and pins the computer's
-ed25519 host key in `<bridge>/desktop.yaml`. Settings › Computers can also
+ed25519 host key in `<bridge>/desktop.yaml`. Computers › Add computer can also
 link and revoke computers. Without `desktop.yaml`, the desktop falls back to
 the Hook's `hooks.yaml` peers and the dispatch key.
 
@@ -124,7 +124,7 @@ Browsers are under More. ⌘[ and ⌘] go back and forward.
 |---|---|
 | Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open pull requests, the scheduled prompts due in the next 12 hours (Next) |
 | Agents | In the list: sessions by project, status or computer. On the page: centre tiles, the panel on the right (Result, Files, History, Memory), a bottom terminal |
-| Computers | Each computer's load, Hook version and state |
+| Computers | A card per computer with its agents, CPU, memory, disk and graphics cards; the chosen one with its agents, health, connections, activity and files |
 | Finished work | Opens from a finished row on Home: reports and diffs, line comments sent back as one prompt |
 | Trains | Open pull requests per repository with checks and release authority |
 | Conductor | The running conductor, dispatches and returns, the owner inbox, standing grants, computer sets, release authority |
@@ -134,7 +134,7 @@ Browsers are under More. ⌘[ and ⌘] go back and forward.
 | Schedules | Scheduled prompts, the next runs, history, run now, edit |
 | Previews | Every computer's local web servers and simulators |
 | Studio | Phren Studio from one of your computers over Tailscale, in a view of its own |
-| Settings | Computers and their health, keys, extensions, themes, notifications |
+| Settings | Approvals, keys, extensions, themes, notifications |
 
 Studio shows the web page of Phren Studio running on one of your computers.
 Set its Tailscale address in Settings › Studio: only an address ending in

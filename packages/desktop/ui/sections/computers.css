@@ -1,0 +1,68 @@
+/* Computers: cards on the left, the chosen computer on the right. */
+.computers-page { container: computers / inline-size; display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.cm-head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 0 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.cm-title { margin: 0; font: 600 15px var(--prose); }
+.cm-count, .cm-facts, .cm-platform, .cm-age { color: var(--muted); font-size: 12px; }
+.cm-count, .cm-age { white-space: nowrap; }
+.cm-btn { flex: none; height: 26px; padding: 0 12px; border: 0; border-radius: 6px; background: var(--raised); color: var(--text); font: 500 12px var(--prose); cursor: pointer; }
+.cm-btn:hover { background: var(--card); }
+.cm-btn.accent { background: var(--accent-solid); }
+.cm-btn:disabled { opacity: .5; cursor: default; }
+.cm-form { flex: none; padding: 12px 14px; border-top: 0; border-bottom: 1px solid var(--border); }
+.cm-columns { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 420px) minmax(0, 1fr); }
+.cm-list { overflow-y: auto; padding: 8px; border-right: 1px solid var(--border); }
+.cm-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); gap: 4px 14px; width: 100%; padding: 9px 11px; margin-bottom: 4px; border: 0; border-radius: 8px; background: none; color: var(--text-2); font: 12.5px var(--prose); text-align: left; cursor: pointer; }
+.cm-card:hover { background: var(--surface); }
+.cm-card[aria-selected="true"] { background: var(--raised); }
+.cm-card:focus-visible, .cm-btn:focus-visible, .cm-agent:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cm-about { display: grid; align-content: start; gap: 9px; min-width: 0; }
+.cm-name { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.cm-name .conn-mark, .cm-head .conn-mark { flex: none; width: 9px; height: 9px; }
+.cm-name b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }
+.cm-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--muted); font-size: 12px; }
+.cm-kind { display: inline-flex; align-items: center; gap: 5px; }
+.cm-bars { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.cm-bar { display: grid; grid-template-columns: minmax(52px, 92px) minmax(0, 1fr) 42px; align-items: center; gap: 8px; color: var(--muted); font-size: 11.5px; line-height: 15px; }
+.cm-bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-bar-value { text-align: right; font-variant-numeric: tabular-nums; }
+.cm-track { height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--muted) 26%, transparent); overflow: hidden; }
+.cm-fill { display: block; height: 100%; border-radius: 2px; background: var(--muted); transition: width .18s ease; }
+.cm-bar.full { color: var(--danger); }
+.cm-bar.full .cm-fill { background: var(--danger); }
+.cm-detail { overflow-y: auto; padding: 0 16px 24px; }
+.cm-detail > .cm-head { min-height: 50px; padding: 0; background: none; border: 0; }
+.cm-detail-name { margin: 0; font: 600 14px var(--prose); }
+.cm-notes { display: grid; gap: 6px; }
+.cm-note { display: flex; align-items: center; gap: 10px; min-height: 32px; padding: 3px 6px 3px 10px; border-radius: 7px; background: var(--surface); color: var(--text-2); font-size: 12.5px; }
+.cm-note.warn { background: color-mix(in srgb, var(--waiting) 12%, transparent); color: var(--waiting); }
+.cm-note-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cm-detail .section-label { display: flex; gap: 7px; margin: 18px 0 5px; }
+.cm-agent { display: grid; grid-template-columns: 10px auto minmax(0, 1fr) auto 34px; align-items: center; gap: 9px; width: 100%; min-height: 27px; padding: 0 4px; border: 0; border-radius: 5px; background: none; color: var(--text); font: 12.5px var(--prose); text-align: left; cursor: pointer; }
+.cm-agent:hover { background: var(--surface); }
+.cm-agent.idle .cm-agent-title { color: var(--text-2); }
+.cm-agent-title { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-agent-says { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.cm-agent-project { color: #C2AAFF; white-space: nowrap; }
+.cm-agent .cm-age { text-align: right; }
+.cm-empty { padding: 6px 4px; color: var(--muted); font-size: 12.5px; }
+.cm-most .home-jobs { display: grid; gap: 0; padding: 0; }
+.cm-most .home-jobs[hidden] { display: none; }
+.cm-most .home-job { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 14px; align-items: center; width: 100%; min-height: 27px; padding: 0 4px; border: 0; border-radius: 5px; background: none; color: var(--text); font: 12.5px var(--prose); text-align: left; }
+.cm-most button.home-job { cursor: pointer; }
+.cm-most button.home-job:hover { background: var(--surface); }
+.cm-most .home-job-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-most :is(.home-job-cpu, .home-job-duration, .home-jobs-more) { color: var(--muted); font-size: 11.5px; }
+.cm-most .home-jobs-more { padding: 4px; }
+.cm-more { margin-top: 20px; }
+@container computers (max-width: 760px) {
+  .cm-columns { display: block; overflow-y: auto; }
+  .cm-list { border-right: 0; border-bottom: 1px solid var(--border); overflow: visible; }
+  .cm-detail { overflow: visible; }
+  .cm-agent { grid-template-columns: 10px minmax(0, 1fr) auto 34px; }
+  .cm-agent-says { display: none; }
+}
+@container computers (max-width: 460px) {
+  .cm-card { grid-template-columns: minmax(0, 1fr); }
+  .cm-head { flex-wrap: wrap; padding-block: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { .cm-fill { transition: none; } }

@@ -56,11 +56,11 @@ test("on Computers a load reading shows, and redraws nothing outside that page",
   await holdOverview(page);
   await page.goto(`${h.url}#/computers`, { waitUntil: "load" });
   await push(page, frame());
-  await expect(page.locator(".home-computer")).toHaveCount(1);
-  const load = await changes(page, frame({}, 4), "#list, .home");
-  expect(load.length).toBeGreaterThan(0);
-  expect(load.filter((line) => !line.startsWith("computers:"))).toEqual([]);
-  await expect(page.locator(".home-load-text")).toHaveText("load 4.0 / 8 cores");
+  await expect(page.locator(".cm-card")).toHaveCount(1);
+  expect(await changes(page, frame({}, 2), "#list, .home")).toEqual([]);
+  // On the page itself only the card with the new reading is drawn again.
+  expect(await changes(page, frame({}, 4), ".computers-page")).toEqual(["sections: childList cm-card"]);
+  await expect(page.locator('.cm-card [data-bar="cpu"] .cm-bar-value')).toHaveText("50%");
 });
 
 test("ages keep moving on rows nothing else has changed on", async ({ page }) => {

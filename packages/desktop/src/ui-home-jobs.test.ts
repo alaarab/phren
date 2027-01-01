@@ -15,18 +15,10 @@ vi.mock("../ui/shell/store.js", async (importOriginal) => ({
   store: { subscribe: (fn: (value: unknown) => void) => { hooks.publish = fn; fn(hooks.merged); return () => {}; }, find: () => null },
   needsYou: () => [],
 }));
-vi.mock("../ui/shell/sections.js", () => ({ setSectionNote: () => {}, showSection: hooks.showSection }));
-vi.mock("../ui/shell/approvals.js", () => ({ approvals: { approval: () => null, answerKey: vi.fn(), subscribe: () => () => {} } }));
-vi.mock("../ui/shell/ci-watch.js", () => ({ checksStrip: () => [], followChecks: () => () => {} }));
-vi.mock("../ui/shell/away.js", () => ({ away: { current: () => null, subscribe: () => () => {}, dismiss: () => {} } }));
-vi.mock("../ui/shell/usage-rings.js", () => ({ openUsage: vi.fn(), followUsage: () => () => {} }));
-vi.mock("../ui/shell/quota-warn-prefs.js", () => ({ loadQuotaState: async () => {}, quotaSettings: () => ({ threshold: 90 }) }));
-vi.mock("../ui/shell/quota-warn-sheet.js", () => ({ openQuotaSwitch: vi.fn() }));
-vi.mock("../ui/shell/needs-notify.js", () => ({ sendReply: vi.fn() }));
 // @ts-expect-error plain ESM without declarations
-import { mountComputers } from "../ui/sections/computers.js";
+import { renderJobs } from "../ui/sections/home/jobs.js";
 
-// Home's mount needs only these DOM operations. Focus follows the DOM's rule:
+// The jobs list needs only these DOM operations. Focus follows the DOM's rule:
 // replacing a list's children blurs a focused child, even one put back.
 const doc = { activeElement: null as unknown };
 class FakeNode {
@@ -74,19 +66,28 @@ function stubDocument() {
 const pane = { server: "default", workspace: "Build workspace", pane: "1" };
 const child = { id: "chat", title: "Build app", target: { ...pane, workspace: "workspace-id", session: "chat" } };
 const job = (pid: number, cpuPercent: number, extra: object = {}) => ({ pid, name: `Job ${pid}`, cpuPercent, ...extra });
-function publish(heavy: object[], extraComputers: object[] = []) {
-  hooks.publish!({ computers: [{ computer: "Desk", state: "online", resources: { heavy }, overview: { groups: [{ children: [child] }] } }, ...extraComputers] });
-}
+let publish: (heavy: object[], extraComputers?: object[]) => void;
 function setup() {
   stubDocument();
-  const root = new FakeNode();
-  const list = root.querySelector('[data-block="computers"]').querySelector(".home-list");
+  const list = { children: [] as Array<{ children: FakeNode[] }> };
   const openSession = vi.fn();
-  const home = mountComputers(root, { openSession });
-  home.show();
-  return { list, home, openSession };
+  const records = new Map<string, { list: FakeNode; jobs: Map<unknown, unknown>; observed: Map<unknown, unknown>; more: FakeNode }>();
+  publish = (heavy, extraComputers = []) => hooks.publish!({ computers: [{ computer: "Desk", state: "online", resources: { heavy }, overview: { groups: [{ children: [child] }] } }, ...extraComputers] });
+  const rows = new Map<string, { children: FakeNode[] }>();
+  hooks.publish = (value) => {
+    const merged = value as { computers: object[] };
+    list.children = merged.computers.map((c) => {
+      const name = (c as { computer: string }).computer;
+      if (!records.has(name)) records.set(name, { list: new FakeNode(), jobs: new Map(), observed: new Map(), more: new FakeNode() });
+      const record = records.get(name)!;
+      renderJobs(record, c, { merged, open: openSession });
+      if (!rows.has(name)) rows.set(name, { children: [new FakeNode(), record.list] });
+      return rows.get(name)!;
+    });
+  };
+  return { list, openSession, home: { destroy() {} } };
 }
-const jobsOf = (list: FakeNode, index = 0) => list.children[index].children[1];
+const jobsOf = (list: { children: Array<{ children: FakeNode[] }> }, index = 0) => list.children[index]!.children[1]!;
 
 it("shows the three highest CPU jobs, overflow and observed time from overview data without reads", () => {
   vi.useFakeTimers();
@@ -172,28 +173,4 @@ it("clears cached jobs and their observation time when a computer disconnects", 
     publish([]);
     expect(jobs.children).toHaveLength(0);
   } finally { home.destroy(); vi.useRealTimers(); }
-});
-
-it("keeps the focused Hook update button while resource timestamps, load and job CPU change", () => {
-  const { list, home } = setup();
-  const publishResources = (collectedAt: string, load1: number, cpuPercent: number) => hooks.publish!({ computers: [
-    { computer: "Desk", state: "online", resources: { collectedAt, cpu: { cores: 8, load1 }, heavy: [job(1, cpuPercent, { pane })] }, overview: { phren: { version: "0.3.50" }, groups: [{ children: [child] }] } },
-    { computer: "Laptop", state: "online", overview: { phren: { version: "0.3.51" }, groups: [] } },
-  ] });
-  const find = (node: FakeNode): FakeNode | undefined => node.className === "home-hook-update" ? node : node.children.map(find).find(Boolean);
-  try {
-    publishResources("2026-10-15T12:00:00Z", 1, 70);
-    const button = find(list)!;
-    expect(button?.tagName).toBe("BUTTON");
-    button.focus();
-    publishResources("2026-10-15T12:00:10Z", 1, 70);
-    expect(find(list)).toBe(button);
-    expect(doc.activeElement).toBe(button);
-    publishResources("2026-10-15T12:00:20Z", 3, 190);
-    expect(find(list)).toBe(button);
-    expect(doc.activeElement).toBe(button);
-    const texts = (node: FakeNode): string[] => [node.textContent, ...node.children.flatMap(texts)];
-    expect(texts(list)).toContain("load 3.0 / 8 cores");
-    expect(texts(list)).toContain("190.0% CPU");
-  } finally { home.destroy(); }
 });
