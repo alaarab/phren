@@ -1087,7 +1087,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     else if (url.pathname === "/v1/git/unstage") result = await gitUnstage(cwd, data.paths);
     else if (url.pathname === "/v1/git/discard") result = await gitDiscard(cwd, data.paths, data.fingerprints);
     else if (url.pathname === "/v1/git/commit") result = await gitCommit(cwd, data.message);
-    else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault);
+    else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault, data.pushReview);
     else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft);
     else if (url.pathname === "/v1/git/pr/merge") result = await gitMergeRequest(cwd, data);
     else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data);

@@ -473,13 +473,13 @@ export function openChanges(el, ctx) {
     if (state.busy) return;
     state.busy = "push";
     try {
-      const res = await hookPost(computer, "/v1/git/push", scopeBody({ expectedRepository: repo(), ...(confirmDefault ? { confirmDefault: true } : {}) }));
+      const res = await hookPost(computer, "/v1/git/push", scopeBody({ expectedRepository: repo(), ...(confirmDefault ? { confirmDefault: true, pushReview: state.confirm.pushReview } : {}) }));
       if (res && res.ok === false) { state.notice = { title: "The push was refused", message: res.output || "git push failed." }; }
       else { state.landed = `Pushed to ${res.upstream || "origin"}`; state.confirm = null; }
       state.error = "";
       await refresh();
     } catch (e) {
-      if (e.status === 409 && e.body && e.body.defaultBranch) { state.confirm = { kind: "push", branch: e.body.defaultBranch }; state.error = ""; }
+      if (e.status === 409 && e.body && e.body.defaultBranch) { state.confirm = { kind: "push", branch: e.body.defaultBranch, pushReview: e.body.pushReview }; state.error = ""; }
       else state.notice = { title: "Could not push", message: e.message || String(e) };
     } finally { state.busy = null; render(); }
   }

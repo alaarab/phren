@@ -147,6 +147,20 @@ describe("git publish routes", () => {
     expect((await remoteGit("rev-parse", "feature/finish")).trim()).toBe((await git("rev-parse", "HEAD")).trim());
   });
 
+  async function pushReview(root: string) {
+    return gitPush(root, undefined).then(() => { throw new Error("Expected confirmation"); }, (error: BridgeError) => error.details?.pushReview);
+  }
+
+  it("rejects a stale push confirmation after switching branches", async () => {
+    const { root, git, remoteGit } = await clone();
+    const before = await remoteGit("show-ref");
+    const review = await pushReview(root);
+    await git("checkout", "-qb", "feature");
+    await git("commit", "--allow-empty", "-qm", "Unpublished");
+    await expect(gitPush(root, true, review)).rejects.toMatchObject({ status: 409 });
+    expect(await remoteGit("show-ref")).toBe(before);
+  });
+
   it("refuses the default branch unless confirmed, and never forces a rejected push", async () => {
     const { root, git, remote } = await clone();
     expect((await gitStatus(root)).defaultBranch).toBe("main");
@@ -155,7 +169,7 @@ describe("git publish routes", () => {
     await gitCommit(root, "On main");
     await rejects(gitPush(root, undefined), 409, /main is the default branch/);
     await rejects(gitPush(root, "yes"), 409, /default branch/);
-    expect(await gitPush(root, true)).toMatchObject({ ok: true, branch: "main", upstream: "origin/main" });
+    expect(await gitPush(root, true, await pushReview(root))).toMatchObject({ ok: true, branch: "main", upstream: "origin/main" });
 
     // Someone else moves the remote; our diverged commit is rejected, not forced.
     const other = path.join(path.dirname(root), "other");
@@ -168,7 +182,7 @@ describe("git publish routes", () => {
     await writeFile(path.join(root, "e.txt"), "e\n");
     await git("add", "e.txt");
     await gitCommit(root, "Ours");
-    const rejected = await gitPush(root, true);
+    const rejected = await gitPush(root, true, await pushReview(root));
     expect(rejected.ok).toBe(false);
     expect(String(rejected.output)).toMatch(/rejected/);
     expect((await execFileAsync("git", ["--git-dir", remote, "rev-parse", "main"])).stdout.trim()).toBe(theirs);

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { nonInteractiveGitEnv } from "../utils-helpers.js";
 import { BridgeError, type Json } from "./protocol.js";
@@ -133,7 +134,7 @@ export async function gitCommit(cwd: string, message: unknown): Promise<Json> {
 /** The current branch to its upstream, or to `origin` with the upstream set.
  * Never forced: no `--force`, no `+` refspec, no `--no-verify`. The default
  * branch needs the phone's explicit `confirmDefault`. */
-export async function gitPush(cwd: string, confirmDefault: unknown): Promise<Json> {
+export async function gitPush(cwd: string, confirmDefault: unknown, review?: unknown): Promise<Json> {
   const root = await repository(cwd);
   const branch = await currentBranch(root);
   const upstreamRemote = await config(root, `branch.${branch}.remote`);
@@ -146,16 +147,26 @@ export async function gitPush(cwd: string, confirmDefault: unknown): Promise<Jso
   }
   const destination = tracked ? merge!.slice("refs/heads/".length) : branch;
   const fallback = await defaultBranch(root, remote);
-  if ((destination === fallback || branch === fallback) && confirmDefault !== true) {
-    throw new BridgeError(409, `${branch} is the default branch. Confirm to push it.`, { defaultBranch: fallback });
+  let source = `refs/heads/${branch}`;
+  if (confirmDefault === true || destination === fallback || branch === fallback) {
+    const urls = await git(root, "remote", "get-url", "--push", "--all", remote);
+    const sha = (await git(root, "rev-parse", source)).trim();
+    const pushReview = createHash("sha256").update(JSON.stringify([branch, remote, urls, destination, sha])).digest("hex");
+    if (confirmDefault !== true) {
+      throw new BridgeError(409, `${fallback} is the default branch. Confirm to push it.`, { defaultBranch: fallback!, pushReview });
+    }
+    if (review !== pushReview) throw new BridgeError(409, "Push target or commit changed. Review the push again.");
+    source = sha;
   }
-  const args = ["-C", root, "--no-pager", "push", "--porcelain", ...(tracked ? [] : ["--set-upstream"]), remote, `refs/heads/${branch}:refs/heads/${destination}`];
+  const args = ["-C", root, "--no-pager", "push", "--porcelain", ...(tracked || confirmDefault === true ? [] : ["--set-upstream"]), remote, `${source}:refs/heads/${destination}`];
   countGit("projects");
   const run = await runCombined("git", args, root, PUSH_TIMEOUT_MS);
   invalidateTree(root);
   if (run.code !== 0) {
     return { ok: false, output: run.timedOut ? `${run.output}\n[git push did not finish within ${PUSH_TIMEOUT_MS / 1000} seconds]`.trim() : run.output || "git push failed." };
   }
+  // Git cannot infer the local branch from a pinned commit.
+  if (!tracked && confirmDefault === true) await git(root, "branch", "--set-upstream-to", `${remote}/${destination}`, branch);
   return { ok: true, branch, remote, upstream: `${remote}/${destination}`, setUpstream: !tracked, output: run.output };
 }
 
