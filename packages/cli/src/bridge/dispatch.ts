@@ -534,7 +534,7 @@ function launchFailureOutcome(error: unknown): "not-started" | "ambiguous" {
   if (error.status >= 400 && error.status < 500) {
     const code = typeof error.details?.code === "string" ? error.details.code : undefined;
     if (code === "harness_unavailable" || code === "account_unavailable" || code === "outside_set" || code === "account_pool") return "not-started";
-    if ([400, 401, 403, 404, 422].includes(error.status)) return "not-started";
+    if ([400, 401, 403, 404, 422, 429].includes(error.status)) return "not-started";
     return "ambiguous";
   }
   return "ambiguous";
@@ -1727,7 +1727,8 @@ export class DispatchService {
         } else {
           if (receipt.target) receipt.launchOutcome = "started";
           else receipt.launchOutcome = launchFailureOutcome(error);
-          receipt.state = receipt.state === "launching" && error instanceof BridgeError && [400, 404, 429, 504].includes(error.status) ? "failed" : "uncertain";
+          receipt.state = receipt.state === "launching" && (receipt.launchOutcome === "not-started"
+            || (receipt.brief === "typed" && error instanceof BridgeError && error.status === 504)) ? "failed" : "uncertain";
           receipt.error = error instanceof BridgeError ? error.message.slice(0, 500) : "Remote delivery was not confirmed. Inspect this dispatch before retrying.";
         }
       }

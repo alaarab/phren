@@ -1,10 +1,11 @@
+import { boundOutputDrain, groupRemaining, superviseGroup } from "../process-group.js";
 import { spawn, execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { prepareCommand } from "../process-launch.js";
 import { atomicWriteText } from "../phren-paths.js";
-import { livenessSchema, localComputerID, manifestSchema, type FanoutManifest } from "../bridge/fanouts.js";
+import { livenessGone, livenessSchema, localComputerID, manifestSchema, type FanoutManifest } from "../bridge/fanouts.js";
 import { codex } from "./adapters/codex.js";
 import { opencode } from "./adapters/opencode.js";
 import { claude } from "./adapters/claude.js";
@@ -12,7 +13,7 @@ import { uuid, type LaunchOptions, type Provider } from "./adapters/types.js";
 import { LoopWatchdog, stderrRefusal } from "./watchdog.js";
 export const adapters = { codex, opencode, claude };
 const TERMINATION_GRACE_MS = 5_000;
-export interface JobOptions extends Omit<LaunchOptions, "job"> { onOutput?: () => void; signal?: AbortSignal; store: string; provider: Provider; label: string; reason: string; prompt: string }
+export interface JobOptions extends Omit<LaunchOptions, "job"> { onGroup?: (pid: number) => void | (() => void); onOutput?: () => void; signal?: AbortSignal; store: string; provider: Provider; label: string; reason: string; prompt: string }
 export function jobsRoot(store: string): string { return path.join(store, ".runtime", "agent-fanouts"); }
 export function readJob(store: string, id: string): FanoutManifest {
   if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(id)) throw new Error("Invalid job id.");
@@ -27,6 +28,30 @@ export function readJob(store: string, id: string): FanoutManifest {
 export function listJobs(store: string): FanoutManifest[] {
   if (!fs.existsSync(jobsRoot(store))) return [];
   return fs.readdirSync(jobsRoot(store)).flatMap(id => { try { return [readJob(store, id)]; } catch { return []; } });
+}
+/** Called under the launch lock. Only this computer's matching round can be retired. */
+export async function runningJobs(store: string, env: NodeJS.ProcessEnv = process.env) {
+  const running: FanoutManifest[] = [];
+  const jobs = listJobs(store);
+  if (!jobs.length) return running;
+  const root = fs.realpathSync(jobsRoot(store));
+  for (const job of jobs) {
+    if (job.status !== "running" && job.status !== "queued") continue;
+    const directory = path.join(root, job.id), exit = path.join(directory, "exit.txt");
+    if (fs.existsSync(exit)) continue;
+    if (job.status === "running" && await livenessGone(directory, job, env)) {
+      const fresh = readJob(store, job.id);
+      if (fs.existsSync(exit) || (fresh.status !== "running" && fresh.status !== "queued")) continue;
+      if (fresh.startedAt === job.startedAt && fresh.status === "running") {
+        const now = new Date().toISOString();
+        writeManifest(directory, { ...fresh, status: "failed", exitCode: 1, finishedAt: now, updatedAt: now });
+        atomicWriteText(exit, "1\n", { mode: 0o600 });
+        continue;
+      }
+    }
+    running.push(job);
+  }
+  return running;
 }
 export function swiftBuildCount(): number {
   if (process.platform === "win32") return 0;
@@ -89,7 +114,7 @@ function writeLiveness(job: string, round: string, computer: string | null, chil
 /** `terminationGraceMs` is how long a cancelled worker has after SIGTERM before SIGKILL; tests shorten it so they
  * never race the real five seconds. */
 export async function launch(options: JobOptions, reservation = createJob(options),
-  timing: { terminationGraceMs?: number } = {}): Promise<number> {
+  timing: { terminationGraceMs?: number; drainMs?: number } = {}): Promise<number> {
   const terminationGraceMs = timing.terminationGraceMs ?? TERMINATION_GRACE_MS;
   const { job, manifest } = reservation, adapter = adapters[options.provider];
   const posix = process.platform !== "win32";
@@ -101,18 +126,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
   const password = randomBytes(24).toString("hex");
   let pending = "", stderr = "", cancelled = false;
   let childClosed = false;
-  let escalation: ReturnType<typeof setTimeout> | undefined;
-  const signalChild = (signal: NodeJS.Signals) => {
-    try {
-      if (posix && child.pid) process.kill(-child.pid, signal);
-      else child.kill(signal);
-    } catch { /* Already exited. */ }
-  };
-  const kill = () => {
-    if (childClosed || escalation) return;
-    signalChild("SIGTERM");
-    escalation = setTimeout(() => signalChild("SIGKILL"), terminationGraceMs);
-  };
+  const kill = () => { if (!childClosed) group.stop("SIGTERM"); };
   const cancel = () => { cancelled = true; kill(); };
   // Listen before spawning: until a listener exists, SIGTERM kills this process outright and leaves the job
   // "running". Listeners run only once this synchronous stretch ends, by which time `child` is set.
@@ -132,15 +146,23 @@ export async function launch(options: JobOptions, reservation = createJob(option
     for (const signal of signals) process.off(signal, cancel);
     throw error;
   }
+  const group = superviseGroup(child, terminationGraceMs, options.onGroup);
   if (options.signal?.aborted) cancel();
   else options.signal?.addEventListener("abort", cancel, { once: true });
   if (posix && child.pid !== undefined) writeLiveness(job, manifest.startedAt, computer, child.pid);
   let refused: { type: string; pattern: string; message: string } | undefined;
   const watchdog = new LoopWatchdog();
-  const record = (session: string | undefined) => { if (session && !manifest.session) { manifest.session = session; writeManifest(job, manifest); } };
+  let writeFailed = false;
+  const persist = (write: () => void) => {
+    if (writeFailed) return false;
+    try { write(); return true; }
+    catch { writeFailed = true; kill(); return false; }
+  };
+  const record = (session: string | undefined) => { if (session && !manifest.session) { manifest.session = session; persist(() => writeManifest(job, manifest)); } };
   const events = (chunk: Buffer | string) => {
     options.onOutput?.();
-    fs.writeSync(out, typeof chunk === "string" ? chunk : chunk.toString("utf8")); pending += chunk.toString();
+    if (!persist(() => fs.writeSync(out, chunk.toString()))) return;
+    pending += chunk.toString();
     let newline: number;
     while ((newline = pending.indexOf("\n")) >= 0) {
       const line = pending.slice(0, newline); pending = pending.slice(newline + 1);
@@ -149,26 +171,31 @@ export async function launch(options: JobOptions, reservation = createJob(option
     if (pending.length > 1_048_576) pending = "";
   };
   if (!adapter.drive) child.stdout?.on("data", events);
-  child.stderr?.on("data", (chunk: Buffer) => { options.onOutput?.(); fs.writeSync(err, chunk); stderr = (stderr + chunk.toString("utf8")).slice(-16_384); });
+  child.stderr?.on("data", (chunk: Buffer) => { options.onOutput?.(); persist(() => fs.writeSync(err, chunk)); stderr = (stderr + chunk.toString("utf8")).slice(-16_384); });
   child.stdin?.on("error", () => {});
   child.stdin?.end(adapter.drive ? undefined : options.prompt);
   const closed = new Promise<number>(resolve => {
     let spawnFailed = false;
     child.once("error", error => {
-      fs.writeSync(err, `${error.message}\n`);
+      persist(() => fs.writeSync(err, `${error.message}\n`));
       spawnFailed = true;
     });
+    boundOutputDrain(child, timing.drainMs, () => { manifest.survivingDescendants = true; });
     child.once("close", code => {
-      childClosed = true;
-      clearTimeout(escalation);
-      resolve(cancelled ? 130 : spawnFailed ? 127 : code ?? 1);
+      void group.finished(false).then(() => {
+        if (!manifest.survivingDescendants && child.pid && groupRemaining(child.pid)) manifest.survivingDescendants = true;
+        childClosed = true;
+        resolve(cancelled ? 130 : spawnFailed ? 127 : code ?? 1);
+      });
     });
   });
   const timer = setInterval(() => {
     const reason = watchdog.reason();
     if (!reason) return;
-    fs.writeFileSync(path.join(job, "looped.txt"), reason + "\n", { mode: 0o600 });
-    atomicWriteText(path.join(job, "blocked.json"), JSON.stringify({ type: "tool_loop", pattern: "", message: reason, at: new Date().toISOString() }));
+    persist(() => {
+      fs.writeFileSync(path.join(job, "looped.txt"), reason + "\n", { mode: 0o600 });
+      atomicWriteText(path.join(job, "blocked.json"), JSON.stringify({ type: "tool_loop", pattern: "", message: reason, at: new Date().toISOString() }));
+    });
     kill();
   }, 30_000);
   let exitCode: number;
@@ -177,7 +204,7 @@ export async function launch(options: JobOptions, reservation = createJob(option
     // worker's, and the server stops once the session is done.
     const driven = await Promise.race([
       adapter.drive(child, { ...options, worktree: manifest.worktree, job, jobId: manifest.id, password, emit: events, session: record })
-        .catch(error => { fs.writeSync(err, `${error instanceof Error ? error.message : String(error)}\n`); return 1; }),
+        .catch(error => { persist(() => fs.writeSync(err, `${error instanceof Error ? error.message : String(error)}\n`)); return 1; }),
       closed.then(code => code === 0 ? 1 : code)]);
     kill();
     await closed;
@@ -186,7 +213,16 @@ export async function launch(options: JobOptions, reservation = createJob(option
   clearInterval(timer);
   options.signal?.removeEventListener("abort", cancel);
   for (const signal of signals) process.off(signal, cancel);
-  fs.closeSync(out); fs.closeSync(err);
+  for (const fd of [out, err]) {
+    try { fs.closeSync(fd); } catch { writeFailed = true; }
+  }
+  if (writeFailed) {
+    console.error("Could not save worker output.");
+    const now = new Date().toISOString();
+    try { fs.writeFileSync(path.join(job, "exit.txt"), "1\n", { mode: 0o600 }); } catch { /* Disk may still be full. */ }
+    try { writeManifest(job, { ...manifest, status: "failed", exitCode: 1, updatedAt: now, finishedAt: now }); } catch { /* Best effort. */ }
+    return 1;
+  }
   const blockedFile = path.join(job, "blocked.json"), refusal = refused ?? stderrRefusal(stderr);
   if (refusal && !fs.existsSync(blockedFile)) atomicWriteText(blockedFile, JSON.stringify({ ...refusal, at: new Date().toISOString() }));
   const blocked = fs.existsSync(blockedFile);

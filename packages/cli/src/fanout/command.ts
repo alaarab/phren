@@ -7,7 +7,7 @@ import { withFileLock } from "../governance/locks.js";
 import { archiveFinishedFanouts } from "../bridge/fanouts.js";
 import { workerCap, pick, type Candidate, type Tier } from "./picker.js";
 import { readUsage, recentProviderErrors } from "./usage.js";
-import { createJob, jobsRoot, launch, listJobs, nearestAgent, readJob, swiftBuildCount } from "./launcher.js";
+import { createJob, jobsRoot, launch, listJobs, nearestAgent, readJob, runningJobs, swiftBuildCount } from "./launcher.js";
 import { readBudgetSettings, readPressure } from "../heavy/budget.js";
 import { type AcquireOptions, acquire, PRIORITIES, QueueTimeout, workerTag, type Held, type PriorityName } from "../heavy/slots.js";
 
@@ -77,8 +77,8 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
   try {
     const usage = await readUsage(), errors = recentProviderErrors(), needsSwift = /\b(swift|xcodebuild|ios)\b/i.test(prompt);
     fs.mkdirSync(jobsRoot(store), { recursive: true, mode: 0o700 });
-    const reserved = withFileLock(path.join(jobsRoot(store), "launch"), () => {
-      const running = listJobs(store).filter(job => !fs.existsSync(path.join(jobsRoot(store), job.id, "exit.txt")));
+    const reserved = await withFileLock(path.join(jobsRoot(store), "launch"), async () => {
+      const running = await runningJobs(store);
       const chosen = pick({ policy, workerBudget, tier: tier as Tier, usage, errors, running, swiftBuilds: needsSwift ? swiftBuildCount() : 0, needsSwift,
         override: { provider: (flags.provider ?? previous?.provider) as Candidate["provider"] | undefined, model: flags.model ?? previous?.model } });
       // An OpenCode worker is driven over HTTP; there is no command line to extend.
@@ -87,6 +87,6 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
       const options = { ...chosen, store, label, worktree, prompt, review: tier === "review", resume: previous?.session, variant: flags.variant, extra };
       return { options, reservation: createJob(options) };
     });
-    return await launch({ ...reserved.options, onOutput: monitor.output }, reserved.reservation);
+    return await launch({ ...reserved.options, onOutput: monitor.output, onGroup: held.setGroup }, reserved.reservation);
   } finally { monitor.stop(); held.release(); }
 }
