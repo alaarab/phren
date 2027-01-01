@@ -142,6 +142,8 @@ export function mountProjects(root) {
       }
       state.data.set(computer, { projects, tree, at: Date.now() });
       if (wasDetail) state.detail = { computer, name: wasDetail };
+      // A project opened before its computer was read: its page reads now.
+      if (wasDetail && !previous) { loadDetailFiles(); loadForge(); void loadToday(); }
       paint.schedule();
       await Promise.all([...projects.values()].map((project) => hydrate(computer, project)));
     } catch (err) {

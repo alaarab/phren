@@ -8,7 +8,7 @@ import { quotaInteractionPending } from "./shell/quota-warn.js";
 // history and older pages, draws interaction cards and the phone's composer.
 //
 //   openChat(el, computerName, child, opts) -> { close(), focus(), insert(text), attach(files) }
-//   opts: { onConsole?() }   // the session tile's switch to its console
+//   opts: { onConsole?(), menu?: [label, run][][] }   // the session tile's switch to its console
 
 import { isShown, watchShown } from "./shown.js";
 import {
@@ -23,7 +23,7 @@ import { createLinkWatch, createLinkStrip } from "./chat/link-watch.js";
 import { createComposer, contextPercent } from "./chat/composer.js";
 import { renderInteractions, renderSideAnswer, renderSudoRequests } from "./chat/cards.js";
 import { startDictation, createTalkMode, toast } from "./chat/talk.js";
-import { openKnowsDrawer, installRememberSelection } from "./chat/knows.js";
+import { installRememberSelection } from "./chat/knows.js";
 import { renderMarkdownInto } from "./chat/markdown.js";
 import { projectOf } from "./shell/store.js";
 import { muted } from "./shell/muted.js";
@@ -71,7 +71,7 @@ function ensureStyle() {
  * @param {HTMLElement} el container to fill and own
  * @param {string} computerName Hook computer name
  * @param {{title?:string,label?:string,cwd?:string,branch?:string,agentStatus?:string,target?:object}} child overview row
- * @param {{onConsole?:Function}} opts
+ * @param {{onConsole?:Function, menu?:[string,Function][][]}} opts `menu`: more groups for the chat's menu
  * @returns {{close:()=>void, focus:()=>void, insert:(text:string)=>void, attach:(files:FileList|File[])=>void}}
  */
 export function openChat(el, computerName, child, opts = {}) {
@@ -138,6 +138,11 @@ export function openChat(el, computerName, child, opts = {}) {
   const stopMuted = muted.subscribe(showMuted);
   showMuted();
   menu.append(muteItem);
+  for (const group of opts.menu ?? []) {
+    const line = node("div", "chat-menu-line");
+    line.setAttribute("role", "separator");
+    menu.append(line, ...group.map(([label, run]) => menuItem(label, run)));
+  }
   const moreWrap = node("div", "chat-more-wrap");
   moreWrap.append(more, menu);
   function closeMenu() {
@@ -159,11 +164,8 @@ export function openChat(el, computerName, child, opts = {}) {
     menu.querySelector("button")?.focus();
   });
   const contextRing = node("div", "chat-context-ring");
-  const knowsBtn = node("button", "chat-knows-btn", "Phren knows");
-  knowsBtn.type = "button";
-  knowsBtn.addEventListener("click", () => toggleKnows());
   const trailing = node("div", "chat-trailing");
-  trailing.append(knowsBtn, contextRing);
+  trailing.append(contextRing);
   const header = node("div", "chat-header");
   header.append(ring, dot, title, mutedBell, sub, moreWrap, trailing);
 
@@ -261,17 +263,8 @@ export function openChat(el, computerName, child, opts = {}) {
     },
   });
 
-  // ---- the "Phren knows" drawer and "Remember this" selection ----
+  // ---- "Remember this" on a selection ----
   const knowsProject = projectOf(child);
-  let knows = null;
-  function toggleKnows() {
-    if (knows) { knows.close(); return; }
-    knows = openKnowsDrawer(el, {
-      computer: computerName, project: knowsProject,
-      onClose: () => { knows = null; knowsBtn.classList.remove("on"); },
-    });
-    knowsBtn.classList.add("on");
-  }
   const rememberSelection = installRememberSelection(timelineEl, {
     computer: computerName, project: knowsProject,
   });
@@ -1247,7 +1240,6 @@ export function openChat(el, computerName, child, opts = {}) {
       linkWatch.destroy();
       closeWork();
       closeChildView();
-      knows?.close?.();
       rememberSelection.destroy?.();
       cardsHandle?.destroy?.();
       sideHandle?.destroy?.();

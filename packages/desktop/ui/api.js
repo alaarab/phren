@@ -13,9 +13,11 @@ async function parse(response) {
   let body = {};
   try { body = text ? JSON.parse(text) : {}; } catch { body = { error: text.slice(0, 300) }; }
   if (!response.ok) {
-    const error = new Error(body.error || `The Hook answered ${response.status}.`);
+    // A route this Hook does not have yet: callers test the code, people read the sentence.
+    const missing = response.status === 404 && /Unknown Phren Hook route/i.test(body.error || "");
+    const error = new Error(missing ? "This computer needs a newer Phren for this." : body.error || `Phren on this computer could not answer (${response.status}).`);
     error.status = response.status;
-    error.code = body.code;
+    error.code = missing ? "route-not-found" : body.code;
     error.body = body;
     throw error;
   }

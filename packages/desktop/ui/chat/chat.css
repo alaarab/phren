@@ -95,17 +95,9 @@
   flex: 0 0 auto;
   margin-left: auto;
 }
-/* A quiet text button inside the one-line header (overrides knows.css). */
-.chat-header .chat-knows-btn {
-  padding: 2px 4px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font: 500 12.5px var(--prose);
-}
-.chat-header .chat-knows-btn:hover { background: transparent; color: var(--text); }
-.chat-header .chat-knows-btn.on { background: transparent; color: var(--accent); }
+.chat-act { height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--raised); color: var(--text-2); font: 500 12px system-ui; white-space: nowrap; cursor: pointer; }
+.chat-act:hover { background: var(--card); color: var(--text); }
+.chat-menu-line { height: 1px; margin: 4px 6px; background: var(--border); }
 .chat-context-ring { display: block; flex: 0 0 auto; }
 
 .chat-rename {
@@ -330,16 +322,18 @@
 .chat-quota-host:empty, .chat-handoffs:empty { display: none; }
 .chat-handoffs { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: 6px; }
 
-/* Narrow panes (a phone-width window or a split tile; the pane is the .session-doc
-   container): the title and its menu take the first line, the Chat/Console switch
-   and "Phren knows" the second; the project, branch and computer give way
-   (they stay in the title's tooltip). */
+/* Narrow panes (the pane is the .session-doc container): the title keeps its room,
+   then the project; branch and computer stand under the message box already. */
+@container chat (max-width: 680px) {
+  .chat-branch, .chat-computer { display: none; }
+  .chat-sub { flex: 0 4 auto; }
+}
 @container chat (max-width: 460px) {
   .chat-pane { padding: 4px 8px 6px; }
-  .chat-header { flex-wrap: wrap; gap: 4px; padding: 0 0 4px; }
-  .chat-title { flex: 1 1 80px; min-width: 80px; }
-  .chat-sub { display: none; }
-  .chat-trailing { flex: 0 1 auto; min-width: 0; gap: 4px; margin-inline-start: auto; }
+  .chat-header { gap: 6px; }
+  .chat-end { display: none; } /* stays in the chat's menu */
+  .chat-title { min-width: 96px; }
+  .chat-trailing { gap: 4px; }
 }
 
 /* Find in chat -------------------------------------------------------------- */

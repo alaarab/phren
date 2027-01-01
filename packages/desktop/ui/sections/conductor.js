@@ -715,7 +715,7 @@ export function mountConductor(root) {
     let parsed = {};
     try { parsed = text ? JSON.parse(text) : {}; } catch { parsed = { error: text.slice(0, 300) }; }
     if (!res.ok) {
-      const error = new Error(parsed.error || `The Hook answered ${res.status}.`);
+      const error = new Error(parsed.error || `Phren on this computer could not answer (${res.status}).`);
       error.status = res.status;
       error.code = parsed.code;
       error.body = parsed;

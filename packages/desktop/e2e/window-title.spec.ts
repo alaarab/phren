@@ -59,6 +59,7 @@ test("a focused Shell tab names the section, and focusing each tile switches the
   await row(page, "Alpha chat").click();
   await expect(page).toHaveTitle("Alpha chat — Phren");
 
+  await page.locator(".layout-more").click();
   await page.locator('.layout-btn[data-act="terminal"]').click(); // a shell in a new tile
   await expect(page.locator(".doc-tab", { hasText: /Shell|Terminal/ })).toBeVisible();
   await expect(page).toHaveTitle("Agents — Phren");
@@ -71,6 +72,7 @@ test("a focused Shell tab names the section, and focusing each tile switches the
   // An empty tile: splitting focuses it, and clicking back into it after the chat names the section again.
   await page.locator(".doc-tab", { hasText: "Alpha chat" }).click();
   await expect(page).toHaveTitle("Alpha chat — Phren");
+  await page.locator(".layout-more").click();
   await page.locator(".layout-btn", { hasText: "Split →" }).click();
   await expect(page.locator(".tile-empty:visible")).toHaveCount(1);
   await expect(page).toHaveTitle("Agents — Phren");

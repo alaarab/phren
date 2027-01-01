@@ -1,12 +1,13 @@
 import { el } from "../dom.js";
 import { shortDate } from "../time.js";
-// The "Phren knows" drawer for a session's project and "Remember this" for a
+// What Phren knows (the agent page's Memory tab) for a session's project and "Remember this" for a
 // selected line of text. Plain browser ES module. Reads the project's summary,
 // findings and topics; saves a finding with or without a code location.
 
 import { hookGet, hookPost } from "../api.js";
 import { renderMarkdownInto } from "./markdown.js";
 import { countOf } from "../text.js";
+import { projectOf } from "../shell/store.js";
 
 let styleLinked = false;
 function ensureStyle() {
@@ -110,45 +111,27 @@ async function loadKnowsSummary(computer, project) {
 
 // ---- drawer --------------------------------------------------------------
 /**
- * Open the "Phren knows" drawer inside a chat pane.
+ * Fill the agent page's Memory tab with what Phren knows about the session's project.
  * @returns {{ close: () => void }}
  */
-export function openKnowsDrawer(container, { computer, project, onClose } = {}) {
+export function openKnows(container, { computer, child, openMemory }) {
   ensureStyle();
-  const drawer = el("div", "knows-drawer");
+  const project = projectOf(child);
 
   const head = el("div", "knows-head");
-  const headMain = el("div", "knows-head-main");
-  headMain.append(el("div", "knows-title", "Phren knows"), el("div", "knows-sub", project || ""));
-  const close = el("button", "knows-close", "\u00d7");
-  close.type = "button";
-  close.setAttribute("aria-label", "Close");
-  head.append(headMain, close);
+  head.append(el("div", "knows-sub", project || ""));
+  if (project && openMemory) {
+    const all = el("button", "knows-all", "All memory");
+    all.type = "button";
+    all.addEventListener("click", () => openMemory(project));
+    head.append(all);
+  }
   const body = el("div", "knows-body");
   body.append(el("div", "knows-empty", "Loading\u2026"));
-  drawer.append(head, body);
-  container.append(drawer);
-  container.classList.add("knows-open");
-
-  let closed = false;
-  function destroy() {
-    if (closed) return;
-    closed = true;
-    document.removeEventListener("keydown", onKey, true);
-    drawer.remove();
-    container.classList.remove("knows-open");
-    if (typeof onClose === "function") onClose();
-  }
-  function onKey(event) { if (event.key === "Escape") { event.preventDefault(); destroy(); } }
-  close.addEventListener("click", destroy);
-  document.addEventListener("keydown", onKey, true);
-
-  if (!project) {
-    body.replaceChildren(el("div", "knows-empty", "This session has no project yet."));
-  } else {
-    void fill(body, computer, project);
-  }
-  return { close: destroy };
+  container.append(head, body);
+  if (!project) body.replaceChildren(el("div", "knows-empty", "This session has no project yet."));
+  else void fill(body, computer, project);
+  return { close() { head.remove(); body.remove(); } };
 }
 
 /** A titled section whose body is filled by the caller; returns the body. */
@@ -183,13 +166,15 @@ async function fill(body, computer, project) {
 
   const findings = findingsR.status === "fulfilled" && Array.isArray(findingsR.value.items) ? findingsR.value.items.slice() : [];
   findings.sort((a, b) => (String(b.date ?? "") < String(a.date ?? "") ? -1 : String(b.date ?? "") > String(a.date ?? "") ? 1 : 0));
-  renderFindings(section(body, "Recent findings", findings.length || undefined), findings.slice(0, 8));
+  const findingBox = section(body, "Recent findings", findings.length || undefined);
+  if (findingsR.status === "rejected") findingBox.append(el("div", "knows-empty", "Phren's memory of this project could not be read."));
+  else renderFindings(findingBox, findings.slice(0, 8));
 
 
   const topics = topicsR.status === "fulfilled" && Array.isArray(topicsR.value.topics) ? topicsR.value.topics.slice() : [];
   topics.sort((a, b) => topicCount(b) - topicCount(a));
   const topicBox = section(body, "Topics", topics.length || undefined);
-  if (!topics.length) topicBox.append(el("div", "knows-empty", "No topics yet."));
+  if (!topics.length) topicBox.append(el("div", "knows-empty", topicsR.status === "rejected" ? "The topics could not be read." : "No topics yet."));
   else for (const topic of topics.slice(0, 14)) topicBox.append(topicRow(topic));
 }
 

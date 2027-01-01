@@ -128,7 +128,7 @@ test("sidebar, chat and changes render against the fake Hook", async ({ page }) 
   await expect(page.locator(".ct-column")).toContainText("Fix the login flow");
   await expect(page.locator(".ct-column")).toContainText("On it. The session token is dropped before the guard runs.");
 
-  await page.locator("#side .segments .segment", { hasText: "Changes" }).click();
+  await page.locator("#side .bench-bar .segment", { hasText: "Result" }).click();
 
   await expect(page.locator(".chg-name", { hasText: "app.ts" })).toBeVisible();
   await expect(page.locator(".chg-name", { hasText: "README.md" })).toBeVisible();
@@ -302,7 +302,7 @@ test("palette, settings and the three-segment tool panel", async ({ page }) => {
   await page.locator(".sb-row", { hasText: "Fix login" }).click();
 
   // The right panel has exactly Changes · Files · Search; Extensions moved to Settings.
-  await expect(page.locator("#side .segments .segment")).toHaveText(["Changes", "Files", "Search"]);
+  await expect(page.locator("#side .bench-bar .segment")).toHaveText(["Result", "Files", "History", "Memory"]);
 
   // ⌘K opens the palette; typing a session title and Enter opens it.
   await page.keyboard.press("ControlOrMeta+k");
@@ -378,6 +378,7 @@ test("tiles split, move and swap like Herdr panes; a session switches to its con
   await expect(page.locator(".tile")).toHaveCount(1);
 
   // Split side by side, then move the active session into the new tile.
+  await page.locator(".layout-more").click();
   await page.locator(".layout-btn", { hasText: "Split →" }).click();
   await expect(page.locator(".tile")).toHaveCount(2);
   await page.locator(".tile").first().locator(".doc-tab", { hasText: "Ship release" }).click();
@@ -387,11 +388,11 @@ test("tiles split, move and swap like Herdr panes; a session switches to its con
   await expect(page.locator(".tile").first().locator(".doc-tab")).toContainText(["Fix login"]);
 
   // Chat <-> Console on the focused session.
-  await page.locator(".tile").nth(1).locator(".session-switch .segment", { hasText: "Console" }).click();
+  await page.locator(".tile").nth(1).locator(".session-switch .chat-mode", { hasText: "Terminal" }).click();
   await expect(page.locator(".tile").nth(1).locator(".session-console")).toBeVisible();
   await page.waitForTimeout(300);
   await page.screenshot({ path: test.info().outputPath("tiles.png") });
-  await page.locator(".tile").nth(1).locator(".session-switch .segment", { hasText: "Chat" }).click();
+  await page.locator(".tile").nth(1).locator(".session-switch .chat-mode", { hasText: "Chat" }).click();
 
   // Closing the last tab of a tile collapses it.
   await page.locator(".tile").nth(1).locator(".doc-tab-close").click({ force: true });
@@ -1584,15 +1585,16 @@ for (const width of [320, 360, 390, 420]) {
   });
 }
 
-test("a wide window keeps the pane actions in the bar and the Changes panel open", async ({ page }) => {
+test("a wide window keeps the pane actions in one menu and the Changes panel open", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 844 });
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await page.locator('.section-pill[data-section="agents"]').click();
   await page.locator(".sb-row", { hasText: "Fix login" }).click();
   await expect(page.locator(".chat-title")).toHaveText("Fix login");
   await expect(page.locator("#side")).toBeVisible();
-  await expect(page.locator(".layout-more")).toBeHidden();
   await expect(page.locator(".layout-panel")).toBeHidden();
+  await expect(page.locator(".layout-actions")).toBeHidden();
+  await page.locator(".layout-more").click();
   for (const act of ["mirror", "terminal", "split-right", "split-down", "zoom"]) await expect(page.locator(`.layout-actions [data-act="${act}"]`)).toBeVisible();
 });
 
@@ -1604,7 +1606,7 @@ async function openNarrowChat(page: import("@playwright/test").Page, width: numb
   await expect(page.locator(".chat-title")).toHaveText(title);
 }
 
-test("the narrow pane actions are a keyboard menu", async ({ page }) => {
+test("the pane actions are a keyboard menu", async ({ page }) => {
   await openNarrowChat(page, 390);
   const more = page.locator(".layout-more");
   const menu = page.locator(".layout-actions");
@@ -1699,10 +1701,9 @@ test("crossing the narrow breakpoint restores the wide layout and closes the nar
   await page.locator(".layout-more").click();
   await expect(page.locator(".layout-actions")).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 844 });
-  await expect(page.locator(".layout-actions")).toBeVisible(); // the wide bar's own buttons
+  await expect(page.locator(".layout-actions")).toBeHidden();
   await expect(page.locator(".layout-bar")).not.toHaveClass(/more-open/);
   await expect(page.locator("#side")).toBeVisible();
-  await expect(page.locator(".layout-actions")).toHaveAttribute("role", "group");
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.locator("#side")).toBeHidden();
   await expect(page.locator(".layout-panel")).toHaveAttribute("aria-expanded", "false");
@@ -1711,9 +1712,11 @@ test("crossing the narrow breakpoint restores the wide layout and closes the nar
 
 test("a narrow pane in a wide window gets the compact chat header and composer", async ({ page }) => {
   await openNarrowChat(page, 1280);
-  await expect(page.locator(".chat-sub")).toBeVisible();
+  await expect(page.locator(".chat-project")).toBeVisible();
   await page.locator("#side").evaluate((el) => { (el as HTMLElement).style.width = "704px"; }); // the chat pane is now ~320 px
-  await expect(page.locator(".chat-sub")).toBeHidden();
+  // The title, then the project; branch and computer stand under the message box.
+  await expect(page.locator(".chat-project")).toBeVisible();
+  for (const gone of [".chat-branch", ".chat-computer"]) await expect(page.locator(gone)).toBeHidden();
   await expect(page.locator(".chat-title")).toHaveAttribute("title", /phren/);
   const pane = (await page.locator(".session-doc").first().boundingBox())!;
   const send = (await page.locator(".pc-primary").first().boundingBox())!;

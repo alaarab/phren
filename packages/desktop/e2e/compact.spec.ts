@@ -20,7 +20,7 @@ test("rows, header, composer and files stand close together, and no text is cut 
   await page.evaluate(() => localStorage.setItem("phren.desktop.sidebar.group", "status"));
   await page.reload({ waitUntil: "domcontentloaded" });
   await openChat(page, harness.url, "Fix the jumpy login page", "Start here");
-  await page.locator(".segment", { hasText: "Files" }).click();
+  await page.locator("#side .bench-bar .segment", { hasText: "Files" }).click();
   await expect(page.locator(".ed-node")).toBeVisible();
   const height = async (selector: string) => (await page.locator(selector).first().boundingBox())!.height;
   expect(await height(".sb-row")).toBeLessThanOrEqual(36);

@@ -6,6 +6,24 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+### Changed
+
+- **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
+- **Home shows what is new, in one place**: who needs you, **Finished, please check**, who is working, what runs next. **Looks good** puts a finished piece away; **Send back** returns it to its agent with your words. Work older than a day is not in the list, and opens from the line under it.
+- **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are under More › Trains.
+- **Computers is a page of its own.** Saved today moved from Home to Memory, and the conductor's card to Conductor.
+- **A calmer start**: Home reads only what it shows, and pull requests first for projects with a recent session. The other projects follow a minute later, or at once with **Refresh**.
+- **In a window under 1200 px** the panel on the right no longer opens over the chat by itself. **Result** opens it, and a press outside closes it.
+- **An agent's page has four tabs**: **Result** (uncommitted changes, what this agent changed, its pull request), **Files** with the search, **History** (commits, branches, workers) and **Memory**, what Phren knows about the project. Under a finished agent's Result stand **Looks good**, **Send back** and the next finished job.
+- **Terminal** and **End agent** are buttons at the top of a chat. In a narrow pane the title keeps its room, then the project; branch and computer stand under the message box.
+- **All look good** says how many jobs it means and asks first.
+- **The pane actions are one menu** in the corner of the tabs' row: Shell, Split, Zoom, Mirror tab. Their own row above the chat is gone.
+- **The key that hid the sidebar** folds the list to icons, so the pages stay in reach.
+
+### Fixed
+
+- **Every view of an agent that cannot load says why in plain words**, with **Try again** or the update command. An unreadable file list stayed empty, and unreadable memory claimed there were no findings.
+
 ## [0.2.2] - 2026-12-31
 
 ### Added
@@ -14,12 +32,6 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Changed
 
-- **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
-- **Home shows what is new, in one place**: who needs you, **Finished, please check**, who is working, what runs next. **Looks good** puts a finished piece away; **Send back** returns it to its agent with your words. Work older than a day is not in the list, and opens from the line under it.
-- **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are under More › Trains.
-- **Computers is a page of its own.** Saved today moved from Home to Memory, and the conductor's card to Conductor.
-- **A calmer start**: Home reads only what it shows, and pull requests first for projects with a recent session. The other projects follow a minute later, or at once with **Refresh**.
-- **In a window under 1200 px** the Changes panel no longer opens over the chat by itself. **Changes** opens it, and a press outside closes it.
 - **A subagent's conversation reads like a chat.** It opens in place of the chat with the same bubbles and folded tool calls, its name, model and state, and Back (or Esc) to return. New lines arrive by themselves, and its report stands at the end as its reply. It was plain text in a small box before.
 - **More compact**: sidebar rows, the chat's header, the space round the input and the Files list stand closer together, at the same text size. At 1080 pixels high the conversation gains about 70 pixels.
 

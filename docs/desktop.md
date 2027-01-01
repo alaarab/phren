@@ -123,7 +123,7 @@ Browsers are under More. ⌘[ and ⌘] go back and forward.
 | Section | What it holds |
 |---|---|
 | Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open pull requests, the scheduled prompts due in the next 12 hours (Next) |
-| Agents | In the list: sessions by project, status or computer. On the page: centre tiles, the right tool panel (Changes, Files, Search), a bottom terminal |
+| Agents | In the list: sessions by project, status or computer. On the page: centre tiles, the panel on the right (Result, Files, History, Memory), a bottom terminal |
 | Computers | Each computer's load, Hook version and state |
 | Finished work | Opens from a finished row on Home: reports and diffs, line comments sent back as one prompt |
 | Trains | Open pull requests per repository with checks and release authority |
@@ -200,8 +200,9 @@ whose agent is simply waiting has a reply box that sends its next prompt. The la
 
 A session opens as a chat: the phone's timeline, tool cards, approval and
 question cards, and the phone's composer. The composer has attach, console,
-subagents, workers, the model menu, dictation, talk mode and stop. Its
-**Chat | Console** switch shows the agent pane's own terminal instead. Hold F5
+subagents, workers, the model menu, dictation, talk mode and stop. The
+**Terminal** button at the top shows the agent pane's own terminal instead. On the right,
+**Result** has the changes and, for finished work, **Looks good** and **Send back**. Hold F5
 anywhere to talk to the conductor.
 
 The centre is tiled like Herdr's panes, and every tile has its own tabs.
@@ -216,7 +217,7 @@ Herdr's key names apply, so overrides in `~/.config/herdr/config.toml` (and
 | ⌃ + h j k l | Swap with that tile |
 | ⌥ + h j k l | Move the divider |
 | z | Zoom the tile |
-| t | Chat / Console |
+| t | Chat / terminal |
 
 × on a plain shell ends it, and asks first when a command is running. × on an
 agent only closes its tab: **End agent** in the tab's or the sidebar's menu

@@ -58,7 +58,7 @@ export function createDetail(ctx) {
     const project = entry?.projects.get(detail.name);
     const scope = patchChildren(body, [{ key: `detail:${detail.computer}/${detail.name}`, node: el("div", "pj-detail") }]).values().next().value;
     if (!entry || !project) {
-      patchChildren(scope, [{ key: "missing", node: el("div", "pj-empty", "That project is not on this computer.") }]);
+      patchChildren(scope, [{ key: "missing", node: el("div", "pj-empty", state.loading.has(state.detail.computer) ? "Reading\u2026" : "That project is not on this computer.") }]);
       return;
     }
     // Built afresh, but only a block that came out different replaces the one on screen.

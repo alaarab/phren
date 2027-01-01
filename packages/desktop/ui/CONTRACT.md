@@ -46,7 +46,7 @@ tab (`doc.panelOpen`), takes focus on open, and closes on Escape, on a press out
 or on its toggle. The same holds for the panel up to 1199 px (`OVERLAY_QUERY`), where it
 also floats over the chat. Crossing 760 px closes the menu; going under 1200 px closes the
 panel, and above it the panel takes its wide state again. Above 760 px `.layout-more`
-is hidden, `.layout-panel` reads "Changes" while the panel is closed, and
+is hidden, `.layout-panel` reads "Result" while the panel is closed, and
 `.layout-actions` is `display: contents`.
 
 The chat header and composer compact by the chat pane's own width (`.session-doc` is
@@ -177,7 +177,7 @@ split_horizontal, resize_pane_*, zoom, close_pane) plus Phren's move_pane_*,
 swap_pane_*, toggle_console; ⌘\ and ⌘⇧\ split. The layout is saved
 (`phren.desktop.layout`) and rebuilt once its computers report in.
 
-Document kinds: `chat` (a session: Chat or Console, the console being the
+Document kinds: `chat` (a session: its chat or, with the Terminal button, the
 agent pane's own terminal over `/pty?pane=`), `file`, `diff`, `terminal`
 (a whole Herdr/tmux server).
 
@@ -187,7 +187,7 @@ agent pane's own terminal over `/pty?pane=`), `file`, `diff`, `terminal`
 · `#main` = `.doc-bar` (centre tabs) + `.doc-body` + the bottom terminal panel
 (hidden by default, ⌘J / `showPane("terminal")`, follows the active tab's
 session, height remembered) · `#side`, the right tool panel with exactly
-Changes · Files · Search (360 px default, 300 px to 50 %, remembered; overlays
+Result · Files · History · Memory (360 px default, 300 px to 50 %, remembered; overlays
 the centre below 1200 px). Extensions live in Settings.
 
 ## Other shell modules
@@ -331,9 +331,11 @@ side diff, ⌘P, ⌘S, dirty dots); Codex supplies review beside the conversatio
 
 ## Workbench (owned by sections/agents.js)
 
-The right panel `#side` is the workbench: a segment control at its top with
-**Changes · Files · Terminal** (pill segments, raised background, selected
-segment in --accent text on --card). Opening a session's chat also scopes the
+The right panel `#side` is the workbench: one row of tabs at its top:
+**Result · Files · History · Memory**. Result and History are two halves of
+`changes.js` (`showGroup`; Uncommitted, This agent, PRs / Commits, Branches, Workers);
+Files holds the tree and the search; Memory is `chat/knows.js`. Under a finished
+session's Result stand the answers of `shell/result-answer.js`. Opening a session's chat also scopes the
 workbench to that session. A drag handle on its left edge resizes it (280 px to
 75 % of the window), and a maximize button lets it cover the chat.
 

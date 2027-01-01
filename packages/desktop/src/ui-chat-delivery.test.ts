@@ -13,7 +13,7 @@ vi.mock("../ui/chat/timeline-view.js", () => ({ createTimelineView: (_el: Elemen
   return timeline;
 } }));
 vi.mock("../ui/chat/recall.js", () => ({ createRecall: () => ({ el: new Element(), update() {}, destroy() {} }) }));
-vi.mock("../ui/chat/knows.js", () => ({ installRememberSelection: () => ({ destroy() {} }), openKnowsDrawer: vi.fn() }));
+vi.mock("../ui/chat/knows.js", () => ({ installRememberSelection: () => ({ destroy() {} }) }));
 
 // Minimal DOM for exercising the actual composer and chat socket callbacks.
 class Element {

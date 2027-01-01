@@ -129,13 +129,14 @@ test("screenshots", async ({ page }) => {
   await page.waitForTimeout(600);
   await shot(page, "chat");
 
-  await page.locator("#side .segments .segment", { hasText: "Changes" }).click();
+  await page.locator("#side .bench-bar .segment", { hasText: "Result" }).click();
   await expect(page.locator(".chg-name", { hasText: "app.ts" })).toBeVisible();
   await page.waitForTimeout(600);
   await shot(page, "changes");
 
   // Tiles: two chats side by side.
   await openRow(page, "Ship release");
+  await page.locator(".layout-more").click();
   await page.locator(".layout-btn", { hasText: "Split →" }).click();
   await expect(page.locator(".tile")).toHaveCount(2);
   await openRow(page, "Compress the hero image");

@@ -151,7 +151,7 @@ test("a Changes tab answers the click before a slow Hook does", async ({ page })
   const g = gate(), before = git["git/status"]!;
   git["git/status"] = async (b) => { await g.wait; return before(b); };
   await page.evaluate(() => { void (window as any).pane.refresh(); });
-  await page.locator('#pane [data-view="history"]').click();
+  await page.evaluate(() => (window as any).pane.showGroup("history"));
   await expect(page.locator('#pane [data-view="history"]')).toHaveClass(/sel/, { timeout: 500 });
   // Nor does history wait for the status read the old tab started.
   await expect(page.locator("#pane .chg-log-row")).toHaveCount(2, { timeout: 2000 });
@@ -168,6 +168,7 @@ test("an answer for the main checkout never lands in a worker's worktree", async
   git["git/status"] = () => ({ repository: "/repo", branch: "same", files: [] });
   await mount(page, "/changes.js", "openChanges");
   await expect.poll(() => main).toBe(1);
+  await page.evaluate(() => (window as any).pane.showGroup("history"));
   await page.locator('#pane [data-view="worktrees"]').click();
   await page.locator("#pane .chg-wt-row").click();
   await expect(page.locator("#pane .chg-bb-pr")).toHaveText("#22");
@@ -180,7 +181,7 @@ test("the commit opened last is the one shown", async ({ page }) => {
   const g = gate();
   git["git/show"] = async (b) => { const first = b.sha.startsWith("a"); if (first) await g.wait; return { sha: b.sha, short: b.sha.slice(0, 7), subject: first ? "First" : "Second", files: [], totalFiles: 0, parents: [] }; };
   await mount(page, "/changes.js", "openChanges");
-  await page.locator('#pane [data-view="history"]').click();
+  await page.evaluate(() => (window as any).pane.showGroup("history"));
   await page.locator("#pane .chg-log-row").first().click();
   await expect(page.locator("#pane .chg-back")).toBeVisible({ timeout: 1000 });
   await page.locator("#pane .chg-back").click();
@@ -701,6 +702,7 @@ test("replace leaves a file alone when a matched line changed after the search",
 
 test("every way to open a changed file in a worktree opens the worktree's file", async ({ page }) => {
   await mount(page, "/changes.js", "openChanges");
+  await page.evaluate(() => (window as any).pane.showGroup("history"));
   await page.locator('#pane [data-view="worktrees"]').click();
   await page.locator("#pane .chg-wt-row").click();
   const row = page.locator("#pane .chg-row", { hasText: "b.ts" });

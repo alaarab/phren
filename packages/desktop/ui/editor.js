@@ -40,6 +40,8 @@ function injectStyle() {
 .ed-tree{flex:1;min-height:0;overflow:auto;padding-bottom:8px;}
 .ed-children{margin-left:14px;}
 .ed-node{display:flex;align-items:center;gap:4px;height:24px;padding:0 10px;font-family:${MONO};font-size:12.5px;color:var(--muted);white-space:nowrap;cursor:pointer;}
+.ed-note{display:flex;align-items:center;gap:10px;padding:6px 12px;color:var(--muted);font-size:12.5px;}
+.ed-note button{flex:none;border:0;border-radius:8px;padding:4px 10px;background:var(--raised);color:var(--text-2);font:12px system-ui;cursor:pointer;}
 .ed-node:hover{background:var(--surface);}
 .ed-node:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;}
 .ed-disc{width:12px;flex:none;color:var(--dim);}
@@ -599,10 +601,28 @@ export function openFileTree(el, ctx) {
 
   const openFile = (path, options) => ctx.openFile(path, options);
 
+  /** A folder that is empty or could not load says so, in its own place. */
+  function treeNote(container, text, again) {
+    const note = document.createElement("div");
+    note.className = "ed-note";
+    note.textContent = text;
+    if (again) {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Try again";
+      retry.addEventListener("click", () => void again());
+      note.append(retry);
+    }
+    container.querySelector(":scope > .ed-note")?.remove();
+    container.append(note);
+  }
+
   async function loadDir(dirPath, container) {
     let entries;
     try { ({ entries } = await hookPost(computer, "/v1/git/tree", { target, path: dirPath })); }
-    catch { return false; }
+    catch (error) { treeNote(container, error.message, () => loadDir(dirPath, container)); return false; }
+    container.querySelector(":scope > .ed-note")?.remove();
+    if (!entries.length) { treeNote(container, dirPath ? "Empty folder" : "No files here yet"); return true; }
     entries.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name) : (a.kind === "dir" ? -1 : 1));
     for (const entry of entries) {
       if (entry.kind === "dir") addDir(container, entry);
