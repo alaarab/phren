@@ -4,6 +4,7 @@
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import tokens from "../ui/tokens.json" with { type: "json" };
 
 const MAX_BYTES = 24 * 1024 * 1024;
 
@@ -54,6 +55,18 @@ export function createPageState(file) {
   };
   let last = null;
   return {
+    /** Match theme-boot.js before BrowserWindow has a renderer. */
+    initialBackground(dark) {
+      if (!loaded() || !copy) return null;
+      const key = "phren.desktop.theme";
+      const entries = copy.entries;
+      let id = entries[key];
+      if (entries[key + ".follow"] === "on") {
+        id = dark ? entries[key + ".dark"] : "daylight";
+        if (dark && id === "daylight") id = "midnight";
+      }
+      return (Object.hasOwn(tokens.themes, id) ? tokens.themes[id] : tokens.themes.midnight).background;
+    },
     /** What the page at `origin` starts with: the copied entries when another origin
      * wrote last, else null (its own localStorage is the newest). */
     entriesFor(origin) {
