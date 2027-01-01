@@ -632,7 +632,7 @@ export async function searchDocumentsAsync(
 
 // The shared index stores bare names. Scope every search tier, including
 // canonical documents, by its source path without changing the cached index.
-function projectRows(rows: DocRow[] | null, project: string, root: string): DocRow[] | null {
+export function projectRows(rows: DocRow[] | null, project: string, root: string): DocRow[] | null {
   if (!rows || !project.includes("/")) return rows;
   const dir = storeAwareProjectPath(root, project);
   const { projectName } = parseStoreQualified(project);
@@ -650,6 +650,7 @@ export interface SearchKnowledgeRowsOptions {
   query: string;
   maxResults: number;
   fetchLimit?: number;
+  pinnedProject?: string;
   filterProject?: string | null;
   filterType?: string | null;
   phrenPath: string;
@@ -688,6 +689,13 @@ export async function searchKnowledgeRows(
       sql += " AND instr(path, ?) = 1";
       params.push(dir + path.sep);
     }
+  }
+  // Exclude other copies before LIMIT so they cannot displace a matching result.
+  if (!filterProject && options.pinnedProject) {
+    const dir = storeAwareProjectPath(phrenPath, options.pinnedProject);
+    sql += dir ? " AND (project <> ? OR instr(path, ?) = 1)" : " AND project <> ?";
+    params.push(parseStoreQualified(options.pinnedProject).projectName);
+    if (dir) params.push(dir + path.sep);
   }
   if (filterType) {
     sql += " AND type = ?";

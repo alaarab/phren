@@ -580,6 +580,9 @@ and missing projects stop the launch. The Hook uses the registered folder on
 this computer. Only a unique project name can fall back to a usual checkout
 such as `~/Projects/<name>`. For duplicate names, the Hook sets
 `PHREN_LAUNCH_PROJECT` to the local `store/project` for project memory.
+Only the registered checkout and its worktrees honour the pin. A worker in
+another project uses its own folder. Unfiltered memory searches still include
+other projects and exclude the other copies of the pinned project.
 `PHREN_PATH` stays unchanged so the Hook can still read session logs and
 approval requests. A `launchId` reused across stores starts separate sessions.
 

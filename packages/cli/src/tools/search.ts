@@ -45,7 +45,7 @@ import { runCustomHooks } from "../hooks.js";
 import { entryScoreKey, getQualityMultiplier, getRetentionPolicy, recordLookupEvents } from "../shared/governance.js";
 import { bestFindingNodeId } from "../finding-graph-id.js";
 import { callLlm } from "../content/dedup.js";
-import { markStaleCitations, rankResults, searchKnowledgeRows, applyTrustFilter, filterFindings, findingVisibleInScope, holdsFindings, readSourceBullets, searchFederatedStores, type FederatedDocRow } from "../shared/retrieval.js";
+import { markStaleCitations, projectRows, rankResults, searchKnowledgeRows, applyTrustFilter, filterFindings, findingVisibleInScope, holdsFindings, readSourceBullets, searchFederatedStores, type FederatedDocRow } from "../shared/retrieval.js";
 import { parseCitationComment, formatActorAttribution, collectSymbolCitations } from "../content/citation.js";
 import { resolveActiveSessionScope } from "./session.js";
 import { logger } from "../logger.js";
@@ -290,7 +290,8 @@ async function handleSearchKnowledge(
     const filterTag = tag?.toLowerCase();
     const filterStatus = status;
     const includeHistory = include_history ?? false;
-    const filterProject = project?.trim() || launchedProject(phrenPath);
+    const filterProject = project?.trim();
+    const pinnedProject = filterProject ? undefined : launchedProject(phrenPath);
     if (filterProject && !isProjectReference(phrenPath, filterProject)) {
       return mcpResponse({ ok: false, error: `Invalid project name: "${filterProject}"` });
     }
@@ -300,6 +301,7 @@ async function handleSearchKnowledge(
       query,
       maxResults,
       fetchLimit,
+      pinnedProject,
       filterProject,
       filterType,
       phrenPath,
@@ -348,6 +350,9 @@ async function handleSearchKnowledge(
       });
       rows.push(...byPath.values());
     }
+
+    // Also cover fallback, federated and historical rows outside the FTS query.
+    if (pinnedProject) rows = projectRows(rows, pinnedProject, phrenPath) ?? [];
 
     if (rows.length === 0) {
       logSearchMiss(phrenPath, query, filterProject);
