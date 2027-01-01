@@ -154,6 +154,26 @@ export class OwnerProof {
       if (confirm && !NO_CONFIRM_ROUTES.has(`${request.method} ${pathname}`) && request.headers?.[OWNER_CONFIRM_HEADER] === "wait" && pathname !== "/v1/owner-confirms/answer") return confirm();
       throw new BridgeError(403, "Confirm this on your paired phone: this action needs its signature.", { code: "owner-proof-required" });
     }
+    const { raw, now } = await this.verify(header, request.method, pathname, digest);
+    // A strict route must not flip the migration state for other routes.
+    if (!strict && !(await this.isRequired())) {
+      await atomic(this.file, JSON.stringify({ since: new Date(now).toISOString(), key: createHash("sha256").update(raw).digest("hex") }));
+      this.required = true;
+    }
+  }
+
+  /** Paired phones on this computer: none means nobody can say yes. */
+  async phones(): Promise<number> { return (await this.keys()).size; }
+
+  /** Whether the phone itself signed this request. False without a signature; one that does not hold is refused. */
+  async signed(request: Pick<IncomingMessage, "headers" | "method">, pathname: string, digest: string | undefined): Promise<boolean> {
+    const header = request.headers?.[OWNER_PROOF_HEADER];
+    if (typeof header !== "string") return false;
+    await this.verify(header, request.method, pathname, digest);
+    return true;
+  }
+
+  private async verify(header: string, method: string | undefined, pathname: string, digest: string | undefined): Promise<{ raw: Buffer; now: number }> {
     const refused = () => new BridgeError(403, "The phone's signature for this action did not verify.", { code: "owner-proof-invalid" });
     let envelope: z.infer<typeof envelopeSchema>, payload: z.infer<typeof payloadSchema>;
     try {
@@ -165,21 +185,17 @@ export class OwnerProof {
     const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), raw]), format: "der", type: "spki" });
     if (!verify(null, Buffer.from(envelope.payload, "base64"), key, signature)) throw refused();
     const at = Date.parse(payload.at), now = this.now();
-    if (payload.method !== request.method || payload.path !== pathname || payload.body !== digest || !(Math.abs(now - at) <= WINDOW_MS)) throw refused();
-    const fresh = FRESH_ROUTES.has(`${request.method} ${pathname}`), phone = createHash("sha256").update(raw).digest("hex");
+    if (payload.method !== method || payload.path !== pathname || payload.body !== digest || !(Math.abs(now - at) <= WINDOW_MS)) throw refused();
+    const fresh = FRESH_ROUTES.has(`${method} ${pathname}`), phone = createHash("sha256").update(raw).digest("hex");
     if (fresh && (at < this.started || at <= ((await this.earlierMarks()).get(phone) ?? 0))) throw refused();
     // The path is signed too, so a nonce cannot be used again through the other table.
-    const read = READ_ROUTES.has(`${request.method} ${pathname}`), seen = read ? this.reads : this.seen;
+    const read = READ_ROUTES.has(`${method} ${pathname}`), seen = read ? this.reads : this.seen;
     // Every nonce lives equally long, so the oldest come first.
     for (const [nonce, until] of seen) { if (until >= now) break; seen.delete(nonce); }
     if (seen.has(payload.nonce)) throw refused();
     if (seen.size >= (read ? 16_384 : 4_096)) throw new BridgeError(429, "Too many signed owner actions. Try again in a few minutes.");
     seen.set(payload.nonce, now + 2 * WINDOW_MS);
     if (fresh && at > now) await this.mark(phone, at);
-    // A strict route must not flip the migration state for other routes.
-    if (!strict && !(await this.isRequired())) {
-      await atomic(this.file, JSON.stringify({ since: new Date(now).toISOString(), key: createHash("sha256").update(raw).digest("hex") }));
-      this.required = true;
-    }
+    return { raw, now };
   }
 }

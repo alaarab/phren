@@ -223,6 +223,30 @@ Watch stops until you switch it on again, which allows three more. It also ends
 when the request is merged or closed, or its agent is gone. **Fix it** is left
 out while Watch is on, so that two agents do not work on the same failure.
 
+**Review** on a project's **Pull requests** tab opens one request: its files and
+the whole branch's diff, with what others wrote on its lines. Press a line's
+number to comment. Comments stay drafts on that computer, also after a restart,
+until you press **Send review**, which sends them as one review: Comment,
+Approve or Ask for changes. The list shows how many drafts wait, with **Go on**.
+On your own request you can comment, not approve. Under the button stands the
+account it goes out as. A review written with one account is not sent with
+another until you press **Go on as** that account. If the branch moved
+meanwhile, nothing is sent and you look at the new commit first; a comment whose
+line is gone is kept and goes out in the review's own text. One that fits several
+lines waits until you pick its line. If the host stops halfway, **Send the rest** reads
+the request again, so nothing is sent twice. What you change after it had
+arrived stays beside it as new words. It needs a Hook with this feature on that
+computer.
+
+Every review needs a yes on your paired phone. **Confirm on your phone** shows
+what was asked, and **Cancel** takes it back. The phone's card says what goes out,
+where and in whose name. The yes counts for exactly that: if the review, the
+request or the account changed meanwhile, nothing is sent and the page says why.
+Without an answer in two minutes nothing is sent either, and your draft stays. On
+a computer without a paired phone you can read and write drafts, not send. This
+guards what goes out through Phren: a program running as you can still use the
+`gh` you are signed in to.
+
 The desktop also notifies you when the pull request of a working (or recently
 active) session's branch turns failing or passing. It asks each project's Hook
 every two minutes, at most six projects. Turn it off in Settings ›

@@ -2581,7 +2581,33 @@ gitboy's list leaves out rights that come from a team. After an error the Hook w
 at most 15 minutes, before it asks the host about that request again. The number of wakes survives a restart (`<bridge>/pull-watch.json`). An overview row whose agent is
 watched carries `watching: {number, ref, wakes}`.
 
-`phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` does the same from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
+### Reviewing a request
+
+With the `requestReview` capability, a project's open requests can be reviewed with comments on their lines. A request
+that names an agent or another computer's Hook as its origin gets 403. There is no owner proof on these routes, since the
+desktop has no key to sign with: a local program that talks to the Hook's socket and hides what it is passes for the person.
+
+| Route | Body or query | Answer |
+| --- | --- | --- |
+| `GET /v1/projects/:project/git/review` | `number`, `expectedRemote` | The request (`title`, `url`, `author`, `head`, `base`, `state`, `headSha`, `account`, the name that would send, and `own`), its `files` with patches (`truncated` when the host left some out), `remarks` on lines, the saved `draft` or `null`, `phone` (whether a phone is paired that can say yes) and, while one is asked, `confirm: {title, detail}`. |
+| `POST /v1/projects/:project/git/review` | `number`, `expectedRemote`, `action: "save"`, `draft: {headSha, account, verdict, body, notes: [{id, path, side, body, text, from: {line, sha}}], rev}` | `{ok: true, draft, headSha?, account?}`; the last two are the request's, when it was read. `verdict` is `comment`, `approve` or `changes`. `rev` is the draft's number, 0 for a new one; another number than the saved one is refused with 409 `review-changed`. `text` and `from` are the line as it read where the comment was written. A draft is kept on its commit when the branch moved. Another `headSha` than the draft's moves it to that commit, another `account` hands it to that one. `{ok: false, reason}`: `moved`, `account`, or `sent` (what was changed had arrived; `draft` says what). |
+| same | `action: "send"`, `rev`, `headSha`, `press` (a UUID, one per press), `resume?: true` | While the phone is asked `{ok: false, reason: "confirm", confirm: {title, detail}}`, after its yes `working`: ask again with the same `press`; a call waits up to 20 seconds for news. `resume` joins a press under way and never makes one (`over` when there is none). Then `{ok: true, sent, draft: null}` or `{ok: false, reason, message, draft}`. `reason` is `moved` (with the new `headSha`), `account`, `lines` (the lines read differently and were looked up again), `own`, `merged`, `closed` or `words` (the host wants a sentence), `place` (a comment fits several lines), `no-phone`, `denied`, `timeout` (two minutes), `cancelled` or `changed` (something else would go out than the card said): nothing was sent. Or `partly` or `unknown`. |
+| same | `action: "cancel"` | Takes the card off the phone. `cancelled` is false when none was waiting. |
+| same | `action: "discard"` | Deletes the draft, and takes the card off the phone. |
+
+Drafts wait in `<bridge>/request-reviews.json` (mode 600), one per request, and survive a restart. Nothing is sent
+without `action: "send"`. A send that stopped halfway, or whose answer was lost, marks the draft; until it is settled,
+every save and send reads the request first and counts what is already there as sent, so no comment goes out twice. A
+comment's `line` is `null` when no line, or more than one, can be the one it was written on. With more than one, `maybe`
+lists them, and a save that gives the note `at` (one of them, or `null` for none) settles it.
+
+The desktop cannot prove who pressed Send, so the Hook asks the paired phone with a card it writes from what will go out
+(see `GET /v1/owner-confirms`). After the yes it reads the request again, and sends only when everything is as the card
+said. A second press joins the first. A request that carries the phone's own signature (`X-Phren-Owner-Proof`) needs no
+card. `GET
+/v1/projects/:project/git` answers `reviews: {<number>: <comments waiting>}`, 1 for a draft without comments.
+
+`phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` connects a host from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
 
 `phren bridge git-credential` is the git credential helper for a keyed dispatch's worktree. It answers `get` only, for `protocol=https` and a host with a stored gitboy agent token (`agent: true` and a `gba_` prefix), with `username=x-token` and `password=<token>`; `store` and `erase` do nothing. The token never appears in argv, the remote URL or a log.
 

@@ -9,6 +9,7 @@ import { hookGet, hookPost } from "../api.js";
 import { placeKey, shownPlace } from "../shell/place.js";
 import { belongsTo, releaseSource, sameRepository } from "../shell/repository.js";
 import { projectOf, sessions, store } from "../shell/store.js";
+import { openReview, reviewLabel } from "./review-request.js";
 import { createPaint, createPoll, createReads, patchChildren, setText } from "./refresh.js";
 
 const CSS_ID = "trains-css";
@@ -125,6 +126,7 @@ export function mountTrains(container, { scoped = false } = {}) {
 
   const state = {
     scope: null,
+    review: null,            // the request being reviewed, over the list
     returns: new Map(),      // computer -> returned requests with their sources
     pulls: new Map(),        // checkout -> { source, pulls, current, error }
     authority: new Map(),    // computer -> { source, byProject: Map, list }
@@ -466,11 +468,36 @@ export function mountTrains(container, { scoped = false } = {}) {
       btn.addEventListener("click", shown.action(() => { if (btn.isConnected) askConfirm(group, pr, action); }));
       actions.append(btn);
     }
+    const review = reviewPlace(pr);
+    if (review) {
+      const waiting = forge.data.reviews?.[pr.number] ?? 0;
+      if (waiting) actions.prepend(el("span", "trains-drafts", `${waiting} draft${waiting === 1 ? "" : "s"}`));
+      const btn = el("button", "trains-btn", reviewLabel(waiting, !!forge.data.account?.user && pr.author?.toLowerCase() === forge.data.account.user.toLowerCase()));
+      btn.addEventListener("click", shown.action(() => { if (btn.isConnected) startReview(review); }));
+      actions.append(btn);
+    }
     if (actions.childNodes.length) main.append(actions);
     wrap.append(main);
     if (state.confirm?.groupKey === group.key && state.confirm?.prKey === pr.target) wrap.append(inlineConfirm());
     return wrap;
   }
+
+  /** Where a request of this project is reviewed: on the computer whose list names it. Null where that Hook cannot. */
+  function reviewPlace(pr) {
+    const { source, data } = state.scope?.forge ?? {};
+    if (!scoped || !source || pr.number == null || typeof data?.remote !== "string" || pr.from.computer !== source.computer) return null;
+    if (!(data.pulls ?? []).some((pull) => pull.number === pr.number) || store.can(source.computer, "requestReview") !== true) return null;
+    return { computer: source.computer, project: source.project, remote: data.remote, number: pr.number, host: data.host };
+  }
+  function startReview(place) {
+    endReview();
+    detailEl.replaceChildren();
+    const data = state.scope.forge.data;
+    state.review = openReview(detailEl, place, { onClose: () => { endReview(); render(); },
+      onCount: (count) => { data.reviews = { ...data.reviews, [place.number]: count }; } });
+    detailEl.scrollTop = 0;
+  }
+  function endReview() { state.review?.destroy(); state.review = null; }
 
   function actionVerdict(pr, action) {
     if (!pr.authority) return null;
@@ -478,6 +505,7 @@ export function mountTrains(container, { scoped = false } = {}) {
   }
 
   function renderDetail() {
+    if (state.review) return; // the page of one request stands here until it is left
     const group = repos.find((g) => g.key === state.selected) ?? null;
     if (!group) {
       const forge = state.scope?.forge;
@@ -513,7 +541,7 @@ export function mountTrains(container, { scoped = false } = {}) {
   }
 
   /** What a row's buttons use and its text does not show. */
-  const rowData = (pr) => pr.authority?.ask;
+  const rowData = (pr) => [pr.authority?.ask, state.scope?.forge?.data?.reviews?.[pr.number], state.scope?.forge?.data?.account?.user];
 
   /** A project's own pull requests: what can be merged, what the next version takes, what is still in work. */
   function renderScoped(group, head, prs) {
@@ -635,11 +663,12 @@ export function mountTrains(container, { scoped = false } = {}) {
     open(scope) {
       const other = placeKey(state.scope) !== placeKey(scope);
       state.scope = scope;
+      if (other) endReview();
       if (other || (scope.forge?.loading && !state.confirm?.headSha)) state.confirm = null;
       if (other && state.visible) void poll(); else render();
     },
     show() { state.visible = true; timer.start(); void poll(); },
     hide() { state.visible = false; timer.stop(); },
-    destroy() { paint.cancel(); timer.stop(); unsubscribe(); },
+    destroy() { endReview(); paint.cancel(); timer.stop(); unsubscribe(); },
   };
 }

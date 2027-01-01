@@ -8,6 +8,7 @@ import type { Json } from "./protocol.js";
 import { git } from "./projects.js";
 import { runCombined } from "./git-publish.js";
 import { trustNews, watchedChecks, watchedConflict, type WatchLook, type WatchNews, type WatchRequest } from "./git-host-watch.js";
+import type { ReviewFile, ReviewLook, ReviewParts, ReviewRequest, ReviewVerdict } from "./git-host-review.js";
 import { gitboy } from "./git-host-gitboy.js";
 import { gitlab } from "./git-host-gitlab.js";
 import { mergeableWord, type ForgeItem } from "../forge/links.js";
@@ -79,6 +80,10 @@ export interface GitHostProvider {
   /** One open request as Watch needs it (pull-watch.ts): its checks, whether it
    * conflicts, and who reviewed or commented. Throws when the host can't say. */
   watch?(root: string, request: WatchRequest, host: GitHost): Promise<WatchLook>;
+  /** Read one request for a review, and send what a person wrote about it (request-review.ts). `send` throws
+   * when the host refuses or stops answering; what arrived is then read from the request. */
+  review?: { look(root: string, request: ReviewRequest, host: GitHost): Promise<ReviewLook>;
+    send(root: string, request: ReviewRequest, parts: ReviewParts, look: ReviewLook, host: GitHost): Promise<void> };
   /** The newest pull requests (any state) with their head branch and body, for
    * finding the ones that name a task. Throws when the host can't say. */
   recent?(root: string, host: GitHost): Promise<RecentPull[]>;
@@ -235,6 +240,17 @@ function ghRepo(host: GitHost): string {
   if (!host.domain || repo.split("/").length !== 2) throw new Error("No GitHub repository of the form owner/repo.");
   return host.domain === "github.com" ? repo : `${host.domain}/${repo}`;
 }
+/** gh for one named repository, whatever the folder's own remote is. */
+function githubCaller(root: string, repository: string, host: GitHost) {
+  const run = async (args: string[], input?: string) => (await exec("gh", args, { cwd: root, timeout: 30_000, maxBuffer: 33_554_432, env: ghEnv(host), ...(input === undefined ? {} : { input }) })).stdout;
+  return { slug: repository.split("/").slice(-2).join("/"), run, async post(route: string, body: Json) {
+    try { await run(["api", "-X", "POST", route, "--input", "-"], JSON.stringify(body)); }
+    catch (error) {
+      const said = String((error as { stderr?: unknown }).stderr ?? "").trim();
+      throw said ? new Error(said.slice(0, 500)) : error;
+    }
+  } };
+}
 const ghState = (value: unknown): ForgeItem["state"] => String(value).toUpperCase() === "MERGED" ? "merged" : String(value).toUpperCase() === "OPEN" ? "open" : "closed";
 
 const github: GitHostProvider = {
@@ -383,6 +399,33 @@ const github: GitHostProvider = {
       }
     });
     return look;
+  },
+
+  review: {
+    async look(root, request, host) {
+      const gh = githubCaller(root, request.repository, host);
+      const lines = async (route: string, filter: string) => (await gh.run(["api", "--paginate", `repos/${gh.slug}/${route}?per_page=100`, "--jq", `.[] | ${filter} | tojson`])).split("\n").filter(Boolean).map(line => JSON.parse(line) as Json);
+      const pull = JSON.parse(await gh.run(["api", `repos/${gh.slug}/pulls/${request.number}`])) as Json, at = (value: unknown) => (value ?? {}) as Json;
+      const [account, files, remarks, reviews] = await Promise.all([gh.run(["api", "user", "--jq", ".login"]).then(text => text.trim()),
+        lines(`pulls/${request.number}/files`, "{path: .filename, oldPath: .previous_filename, status, additions, deletions, patch}"),
+        lines(`pulls/${request.number}/comments`, "{id, author: .user.login, at: .created_at, body, path, side, line}"),
+        lines(`pulls/${request.number}/reviews`, "select(.submitted_at) | {id, author: .user.login, body, state, sha: .commit_id}")]);
+      const viewer = account.toLowerCase(), mine = (row: Json) => !!viewer && String(row.author ?? "").toLowerCase() === viewer, headSha = String(at(pull.head).sha ?? "");
+      const verdict = (state: unknown): ReviewVerdict | undefined => state === "APPROVED" ? "approve" : state === "CHANGES_REQUESTED" ? "changes" : undefined;
+      const said = reviews.filter(mine), last = said.filter(row => verdict(row.state) || row.state === "DISMISSED").at(-1), standing = last?.sha === headSha ? verdict(last.state) : undefined;
+      return { number: request.number, title: String(pull.title ?? ""), url: String(pull.html_url ?? ""), author: String(at(pull.user).login ?? ""), head: String(at(pull.head).ref ?? ""), base: String(at(pull.base).ref ?? ""),
+        state: pull.merged_at ? "merged" : pull.state === "open" ? "open" : "closed", headSha, account, own: !!viewer && String(at(pull.user).login ?? "").toLowerCase() === viewer, changesNeedWords: true,
+        files: files.map((row): ReviewFile => ({ path: String(row.path), ...(row.oldPath ? { oldPath: String(row.oldPath) } : {}), status: row.status === "added" ? "A" : row.status === "removed" ? "D" : row.status === "renamed" ? "R" : "M",
+          additions: Number(row.additions) || 0, deletions: Number(row.deletions) || 0, ...(typeof row.patch === "string" ? { patch: row.patch } : {}) })), truncated: Number(pull.changed_files) > files.length,
+        remarks: remarks.map(row => ({ id: `l${row.id}`, author: String(row.author ?? ""), own: mine(row), at: String(row.at ?? ""), body: String(row.body ?? ""), path: String(row.path ?? ""), side: row.side === "LEFT" ? "old" : "new", line: typeof row.line === "number" ? row.line : null })),
+        said: said.map(row => ({ id: `r${row.id}`, body: String(row.body ?? ""), ...(verdict(row.state) ? { verdict: verdict(row.state) } : {}), ...(row.sha ? { headSha: String(row.sha) } : {}) })), ...(standing && standing !== "comment" ? { standing } : {}) };
+    },
+    /** One call carries the whole review, pinned to the commit that was read. */
+    async send(root, request, parts, look, host) {
+      const gh = githubCaller(root, request.repository, host), event = parts.verdict === "approve" ? "APPROVE" : parts.verdict === "changes" ? "REQUEST_CHANGES" : "COMMENT";
+      await gh.post(`repos/${gh.slug}/pulls/${request.number}/reviews`, { commit_id: look.headSha, event, body: parts.body ?? "",
+        comments: parts.notes.map(note => ({ path: note.path, side: note.side === "old" ? "LEFT" : "RIGHT", line: note.line, body: note.body })) });
+    },
   },
 
   async recent(root, host) {

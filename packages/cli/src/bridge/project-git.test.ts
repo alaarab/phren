@@ -9,10 +9,10 @@ import { createRouteHandler } from "./server-routes.js";
 
 let store: string, work: string, cleanups: (() => void)[] = [];
 
-async function hookGet(url: string, { git = true, activity = [] as unknown[], data = undefined as unknown, headers = {} } = {}): Promise<{ status: number; body: any }> {
+async function hookGet(url: string, { git = true, activity = [] as unknown[], data = undefined as unknown, headers = {}, reviews = undefined as unknown } = {}): Promise<{ status: number; body: any }> {
   const handler = createRouteHandler({ modules: { has: (name: string) => name !== "git" || git, store }, info: {}, streams: {},
     agentHooks: { overview: { renew() {} }, pendingPanes: () => new Set() }, journal: { record: async () => {}, recent: async () => activity },
-    tabActivity: { observe: async () => ({ generation: 0, stamps: new Map() }), recordStatus: async () => new Map() }, contextUsage: { read: async () => new Map() } } as never);
+    tabActivity: { observe: async () => ({ generation: 0, stamps: new Map() }), recordStatus: async () => new Map() }, contextUsage: { read: async () => new Map() }, requestReviews: reviews } as never);
   let result = "";
   const response = { statusCode: 200, setHeader() {}, end(value: string) { result = value; } };
   await handler({ url, method: data === undefined ? "GET" : "POST", headers, [Symbol.asyncIterator]: async function* () { if (data !== undefined) yield Buffer.from(JSON.stringify(data)); } } as unknown as IncomingMessage, response as unknown as ServerResponse);
@@ -148,5 +148,37 @@ describe("owner git accounts", () => {
     const refused = await hookGet(route, { data });
     expect(refused.status).toBe(502);
     expect(JSON.stringify([refused, logs.map(log => log.mock.calls)])).not.toContain(data.token);
+  });
+});
+
+describe("/v1/projects/:project/git/review", () => {
+  const route = "/v1/projects/forge-review/git/review", remote = "git.example.com/me/forge";
+  const made = () => { register("forge-review", checkout("forge-review")); const calls: unknown[] = [];
+    const say = (name: string) => async (place: { number: number; remote: string }, data?: unknown, signed?: boolean) => { calls.push([name, place.number, place.remote, data, ...(signed === undefined ? [] : [signed])]); return { ok: true }; };
+    return { calls, reviews: { open: say("open"), save: say("save"), send: say("send"), discard: say("discard"), waiting: async () => ({ 7: 2 }) } }; };
+
+  it("opens, keeps and sends a review of the repository the list named, and counts what waits", async () => {
+    const { calls, reviews } = made();
+    expect((await hookGet("/v1/projects/forge-review/git", { reviews })).body).toMatchObject({ remote, reviews: { 7: 2 } });
+    expect(await hookGet(`${route}?number=7&expectedRemote=${encodeURIComponent(remote)}`, { reviews })).toMatchObject({ status: 200, body: { ok: true } });
+    await hookGet(route, { reviews, data: { number: 7, expectedRemote: remote, action: "save", draft: { body: "x" } } });
+    await hookGet(route, { reviews, data: { number: 7, expectedRemote: remote, action: "send", rev: 3, headSha: "a1" } });
+    expect(calls).toEqual([["open", 7, remote, undefined], ["save", 7, remote, { body: "x" }], ["send", 7, remote, { rev: 3, headSha: "a1" }, false]]);
+    expect(await hookGet(route, { reviews, data: { number: 7, expectedRemote: "git.example.com/me/other", action: "send", rev: 3, headSha: "a1" } })).toMatchObject({ status: 409 });
+    expect(await hookGet(route, { reviews, data: { number: 7, expectedRemote: remote } })).toMatchObject({ status: 400 });
+    expect(calls).toHaveLength(3);
+    // A signature that does not hold is no weaker way in: it is refused, not asked about.
+    expect(await hookGet(route, { reviews, data: { number: 7, expectedRemote: remote, action: "send", rev: 3, headSha: "a1" }, headers: { "x-phren-owner-proof": "bm90IGl0" } })).toMatchObject({ status: 403 });
+    expect(calls).toHaveLength(3);
+  });
+
+  it("is a person's alone: an agent and another computer can neither read, write nor send one", async () => {
+    const { calls, reviews } = made(), data = { number: 7, expectedRemote: remote, action: "send", rev: 3, headSha: "a1" };
+    for (const origin of ["peer", "agent"]) {
+      expect(await hookGet(route, { reviews, data, headers: { "x-phren-origin": origin } })).toMatchObject({ status: 403 });
+      expect(await hookGet(`${route}?number=7&expectedRemote=${encodeURIComponent(remote)}`, { reviews, headers: { "x-phren-origin": origin } })).toMatchObject({ status: 403 });
+    }
+    expect(await hookGet(route, { reviews, data: { ...data, origin: { server: "default", pane: "p1" } } })).toMatchObject({ status: 403 });
+    expect(calls).toEqual([]);
   });
 });

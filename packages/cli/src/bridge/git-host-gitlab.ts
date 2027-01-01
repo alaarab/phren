@@ -1,5 +1,6 @@
 import hosts from "../../git-hosts.json" with { type: "json" };
 import type { GitHost, GitHostProvider, HostTerms, MergeRequest, RequestList } from "./git-hosts.js";
+import type { ReviewFile, ReviewLook, ReviewParts, ReviewRemark } from "./git-host-review.js";
 import { trustNews, watchedChecks, watchedConflict, type WatchLook, type WatchNews, type WatchRequest } from "./git-host-watch.js";
 import { resolveHostToken } from "./git-host-auth.js";
 import { apiRoot, HostApiError, hostJson, notThere, safeLink } from "./git-host-http.js";
@@ -185,6 +186,56 @@ async function watchRequest(ctx: Ctx, iid: number, known?: string, seen?: WatchR
   return look;
 }
 
+async function pages(ctx: Ctx, path: string, most = 10): Promise<Json[]> {
+  const all: Json[] = [];
+  for (let page = 1; page <= most; page++) {
+    const { json } = await call<unknown[]>(ctx, `${path}?per_page=100&page=${page}`), rows = (Array.isArray(json) ? json : []).map(obj);
+    all.push(...rows);
+    if (rows.length < 100) break;
+  }
+  return all;
+}
+const placeOf = (position: Json) => ({ path: String(position.new_path ?? position.old_path ?? ""), side: typeof position.new_line === "number" ? "new" as const : "old" as const, line: Number(position.new_line ?? position.old_line) || null });
+
+async function reviewLook(ctx: Ctx, iid: number): Promise<ReviewLook> {
+  const at = `/merge_requests/${iid}`, mr = obj((await call<Json>(ctx, at)).json), refs = obj(mr.diff_refs), headSha = String(mr.sha ?? ""), author = obj(mr.author);
+  const [viewer, diffs, talks, approvals, reviewers] = await Promise.all([hostJson<Json>(`${ctx.base}/user`, { token: ctx.token, scheme: "private-token" }).then(({ json }) => obj(json)), pages(ctx, `${at}/diffs`), pages(ctx, `${at}/discussions`),
+    call<Json>(ctx, `${at}/approvals`).then(({ json }) => obj(json), () => ({}) as Json), call<unknown[]>(ctx, `${at}/reviewers`).then(({ json }) => (Array.isArray(json) ? json : []).map(obj), () => [] as Json[])]);
+  const mine = (user: unknown) => !!viewer.id && String(obj(user).id ?? "") === String(viewer.id);
+  const notes = talks.flatMap(talk => (Array.isArray(talk.notes) ? talk.notes : []).map(obj)).filter(note => note.system !== true);
+  // An approval and a request for changes stand until they are taken back, not for one commit.
+  const approved = (Array.isArray(approvals.approved_by) ? approvals.approved_by : []).some(row => mine(obj(row).user)), asked = reviewers.some(row => mine(row.user) && row.state === "requested_changes");
+  return { number: iid, title: String(mr.title ?? ""), url: safeLink(mr.web_url) ?? "", author: String(author.username ?? ""), head: String(mr.source_branch ?? ""), base: String(mr.target_branch ?? ""),
+    state: mr.state === "opened" ? "open" : mr.state === "merged" ? "merged" : "closed", headSha, account: String(viewer.username ?? ""), own: mine(author),
+    files: diffs.map((row): ReviewFile => {
+      const patch = String(row.diff ?? ""), lines = patch.split("\n"), old = row.renamed_file === true ? String(row.old_path ?? "") : "";
+      return { path: String(row.new_path ?? ""), ...(old ? { oldPath: old } : {}), status: row.new_file === true ? "A" : row.deleted_file === true ? "D" : old ? "R" : "M",
+        additions: lines.filter(line => line.startsWith("+")).length, deletions: lines.filter(line => line.startsWith("-")).length, ...(patch.startsWith("@@") ? { patch } : {}) };
+    }), truncated: diffs.length >= 1000 || diffs.some(row => row.too_large === true || row.collapsed === true),
+    remarks: notes.filter(note => note.position).map((note): ReviewRemark => { const place = placeOf(obj(note.position));
+      return { id: `n${note.id}`, author: String(obj(note.author).username ?? ""), own: mine(note.author), at: String(note.created_at ?? ""), body: String(note.body ?? ""), ...place, line: obj(note.position).head_sha === headSha ? place.line : null }; }),
+    said: notes.filter(note => !note.position && mine(note.author)).map(note => ({ id: `n${note.id}`, body: String(note.body ?? "") })),
+    ...(asked ? { standing: "changes" } : approved ? { standing: "approve" } : {}), anchor: { baseSha: refs.base_sha, startSha: refs.start_sha } };
+}
+
+/** As GitLab does it itself: every comment as a draft, then all published together, then the approval. */
+async function reviewSend(ctx: Ctx, iid: number, parts: ReviewParts, look: ReviewLook): Promise<void> {
+  const at = `/merge_requests/${iid}`, waiting = await pages(ctx, `${at}/draft_notes`), missing = [...parts.notes];
+  const others = waiting.filter(draft => {
+    const place = placeOf(obj(draft.position)), index = missing.findIndex(note => note.path === place.path && note.side === place.side && note.line === place.line && note.body.trim() === String(draft.note ?? "").trim());
+    if (index >= 0) missing.splice(index, 1);
+    return index < 0;
+  });
+  // Publishing sends every draft of this account, also what was written in the browser.
+  if (others.length) throw new HostApiError("failed", `GitLab keeps ${others.length === 1 ? "a comment" : `${others.length} comments`} of yours on this merge request that you have not sent yet. It would go out with this review: send or delete it on GitLab first.`);
+  for (const note of missing) await call(ctx, `${at}/draft_notes`, { method: "POST", body: { note: note.body, position: { position_type: "text", base_sha: look.anchor?.baseSha, start_sha: look.anchor?.startSha, head_sha: look.headSha,
+    old_path: note.oldPath ?? note.path, new_path: note.path, ...(note.side === "new" ? { new_line: note.line, ...(note.otherLine ? { old_line: note.otherLine } : {}) } : { old_line: note.line }) } } });
+  const changes = parts.verdict === "changes" ? { reviewer_state: "requested_changes" } : {};
+  if (parts.notes.length || parts.verdict === "changes") await call(ctx, `${at}/draft_notes/bulk_publish`, { method: "POST", body: { ...(parts.body && parts.notes.length ? { note: parts.body } : {}), ...changes } });
+  if (parts.body && !parts.notes.length) await call(ctx, `${at}/notes`, { method: "POST", body: { body: parts.body } });
+  if (parts.verdict === "approve") await call(ctx, `${at}/approve`, { method: "POST", body: { sha: look.headSha } });
+}
+
 function failed(error: unknown, domain: string): RequestList {
   if (error instanceof HostApiError) {
     const message = error.reason === "auth" ? `${error.message} ${SIGN_IN(domain)}` : error.message;
@@ -204,6 +255,12 @@ export async function fillFromCommits(root: string, baseRef: string, branch: str
   const words = branch.replace(/^[^/]+\//, "").replace(/[-_]+/g, " ").trim();
   const title = words ? words[0].toUpperCase() + words.slice(1) : branch;
   return { title, body: commits.map(commit => `- ${commit.subject}`).join("\n") };
+}
+
+async function contextOrThrow(root: string, host: GitHost): Promise<Ctx> {
+  const ctx = await context(root, host);
+  if (!("base" in ctx)) throw new HostApiError(ctx.reason === "auth" ? "auth" : "failed", ctx.message ?? "GitLab is not reachable.");
+  return ctx;
 }
 
 export const gitlab: GitHostProvider = {
@@ -252,6 +309,11 @@ export const gitlab: GitHostProvider = {
       const result = failed(error, ctx.domain);
       return { ok: false, reason: result.reason ?? "failed", message: result.message ?? "GitLab refused the merge request." };
     }
+  },
+
+  review: {
+    look: async (root, request, host) => reviewLook(await contextOrThrow(root, host), request.number),
+    send: async (root, request, parts, look, host) => reviewSend(await contextOrThrow(root, host), request.number, parts, look),
   },
 
   async watch(root, request, host) {

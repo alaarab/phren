@@ -57,6 +57,7 @@ import type { ModuleSnapshot } from "../modules/runtime.js";
 import { BUILTIN_MODULES, disabledHint } from "../modules/registry.js";
 import type { ActivityJournal } from "./activity.js";
 import type { PullWatches } from "./pull-watch.js";
+import type { RequestReviews } from "./request-review.js";
 import type { AgentHooks } from "./agent-hooks.js";
 import { homeDir } from "../home-paths.js";
 import { resolveCodeStore, CodeRoutes } from "./code-routes.js";
@@ -81,7 +82,7 @@ import { ChatFiles } from "./chat-files.js";
 import { isMediaPath, readMedia } from "./home-media.js";
 import { storeRoute } from "./memory-store.js";
 import { memoryForFiles, memorySearch, PROJECT_MEMORY_ROUTE, projectMemory, saveFinding } from "./project-memory.js";
-import { PROJECT_GIT_ROUTE, projectGit, projectHostToken } from "./project-git.js";
+import { PROJECT_GIT_ROUTE, projectGit, projectHostToken, projectReview } from "./project-git.js";
 import { availablePaneEvidence, childActivity, childFields, effectivePaneEvidence, overviewDialog, OVERVIEW_CODEX_RECOVERY_MS } from "./session-evidence.js";
 import { liveWork, markBackground, ownRecord, paneTurnRecord, provisionalWork, recordTitle, replyExcerpt, resolveEffectiveStatus, turnCompletion } from "./session-activity.js";
 import { herdrTurn, markSessionSeen, readSessionSeen, sessionPin, setSessionPin, tmuxCompletedTurn, tmuxCompletion } from "./session-seen.js";
@@ -161,6 +162,7 @@ export interface RouteContext {
   turnQueue?: TurnQueue;
   /** Requests whose failures wake an agent (pull-watch.ts). */
   pullWatches?: PullWatches;
+  requestReviews?: RequestReviews;
   version: string;
   modules: ModuleSnapshot;
   info: HookInfo;
@@ -258,7 +260,7 @@ async function chatRepositories(target: Target, pane: Json) {
 
 export const capabilities = { browsers: true, ownerBrowser: 1, browserHost: true, browserTasks: true, turnCheckpoints: true, transcript: true, progress: true, images: true, prompt: true, stop: true, terminal: "ssh-pty", shell: "ssh-pty", paneTerminal: "ssh-pty", paneLayout: true, deskPresence: true, herdr: true, sessionRename: true, sessionSeen: true, shellClose: 1, promptIds: true, uploadParts: true, diff: true, webServers: true, webPreview: "ssh-exec", activity: true,
   approvals: true, questions: false, accountUsage: true, providers: ["codex", "claude", "copilot", "opencode"],
-  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, launchStore: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, gitAccounts: 1, pullWatch: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
+  files: true, repositoryFiles: true, fileResolution: true, chatFileCandidates: true, subagents: true, fanoutStop: true, sideQuestions: true, dispatch: true, conductorSets: true, setLink: true, ownerInbox: true, workerReports: true, queuedHandOff: true, ciFailureHandoff: 2, approvalPush: "direct-apns", simulators: process.platform === "darwin", simulatorStream: process.platform === "darwin", simulatorDevices: process.platform === "darwin", simulatorDrag: process.platform === "darwin", macWindows: macWindowsSupported() ? 1 : undefined, macWindowStream: macWindowsSupported() ? 1 : undefined, code: true, codeFiles: true, overviewStream: true, speech: true, speechTimestamps: true, speechTimestampStream: true, speechLive: true, speechVoices: true, speechFormats: [...SPEECH_FORMATS], transcribe: true, memoryStore: true, promptOnce: true, promptStatus: true, afterTurnQueue: true, queuedMessageActions: ["claude"], deliveryFrames: true, paneDeliveries: true, resources: true, resourceHistory: true, sudo: true, sudoOutcome: true, secretExec: true, ownerProof: 1, ownerConfirm: 1, previewDeltas: true, quickChat: true, launchStore: true, agentFolder: true, launchPermissionMode: true, sessionMove: true, moveNewChat: true, moveConductor: true, moveToComputer: true, moveConductorToComputer: true, moveResume: true, moveSummaryByTarget: true, moveConversationCopy: true, claudeAccountAdd: true, accountPools: true, workerRelocation: 1, projectMemory: true, fileWrite: true, fileSearch: true, gitReview: true, memoryStoreBatch: true, gitHosts: true, projectHostToken: true, gitRemoteIdentity: true, gitWatch: true, worktreeRemove: true, gitPinnedPublish: true, gitRequestFields: true, gitDiffChoice: true, gitAccounts: 1, pullWatch: true, requestReview: true, terminalResolve: true, terminalAddresses: true, conversationSearch: true, housekeeping: 1, housekeepingInventory: 1, issues: 1 };
 
 export function capabilitiesForModules(snapshot: ModuleSnapshot): Record<string, unknown> {
   const allowed = new Set(snapshot.modules.flatMap(module => module.capabilities));
@@ -736,15 +738,24 @@ export function createRouteHandler(ctx: RouteContext): (request: IncomingMessage
         else if (route === "memory/search") result = memorySearch(modules.store, project, url.searchParams.get("q") ?? "", Number(url.searchParams.get("limit") ?? "5"), url.searchParams.get("store"));
         else result = await saveFinding(modules.store, project, await body(request));
       } else if (PROJECT_GIT_ROUTE.test(url.pathname)) {
-        const [, project, tokenRoute] = PROJECT_GIT_ROUTE.exec(url.pathname)!;
-        if (request.method !== (tokenRoute ? "POST" : "GET")) throw new BridgeError(405, "Unsupported request method.");
+        const [, project, part] = PROJECT_GIT_ROUTE.exec(url.pathname)!, tokenRoute = part === "host-token";
+        if (part !== "review" && request.method !== (tokenRoute ? "POST" : "GET")) throw new BridgeError(405, "Unsupported request method.");
         if (!modules.has("git")) throw new BridgeError(404, disabledHint("git"));
-        if (tokenRoute) {
+        if (part === "review") {
+          if (request.method !== "GET" && request.method !== "POST") throw new BridgeError(405, "Unsupported request method.");
+          if (!ctx.requestReviews) throw new BridgeError(404, "Reviews are not available on this computer.");
+          const data = request.method === "POST" ? await body(request) : {};
+          // A review speaks for the person, so what names itself an agent or another computer is refused. A local program can
+          // hide what it is, and the desktop has no key to sign with: what it sends goes out after a yes on the phone.
+          if (!ownerRequest(request, data)) throw new BridgeError(403, "Only a person reviews requests, from the desktop or the phone.");
+          result = await projectReview(modules.store, project, await journal.recent(), ctx.requestReviews, request.method === "POST" ? data : Object.fromEntries(url.searchParams), request.method === "POST",
+            await ownerProof.signed(request, url.pathname, bodyDigests.get(request)));
+        } else if (tokenRoute) {
           const data = await body(request);
           if (!ownerRequest(request, data)) throw new BridgeError(403, "Only the owner can manage accounts.");
           requireGitWrite("/v1/projects/:project/git/host-token", data.expectedRepository, request.headers ?? {}, gitWrites);
           result = await projectHostToken(modules.store, project, await journal.recent(), data);
-        } else result = await projectGit(modules.store, project, await journal.recent());
+        } else result = await projectGit(modules.store, project, await journal.recent(), ctx.requestReviews);
       } else if (url.pathname === "/v1/store/directory" || url.pathname === "/v1/tasks/stores") {
         if (request.method !== "GET") throw new BridgeError(405, "Unsupported request method.");
         result = await storeDirectory(modules.store);

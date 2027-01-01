@@ -128,7 +128,7 @@ export const BUILTIN_MODULES: readonly ModuleManifest[] = [
       "/v1/git/accounts/list", "/v1/git/accounts/add", "/v1/git/accounts/remove", "/v1/git/accounts/check", "/v1/git/accounts/device", "/v1/git/accounts/poll", "/v1/git/accounts/host",
       "/v1/git/show", "/v1/git/branch-diff", "/v1/git/checkout", "/v1/git/fetch", "/v1/git/pull", "/v1/git/file", "/v1/git/apply", "/v1/git/session-changes", "/v1/files/write", "/v1/files/search", "/v1/files/list",
     ]), ...routes("WS", ["/v1/git/watch"])],
-    capabilities: ["turnCheckpoints", "git", "diff", "fileWrite", "fileSearch", "gitPinnedPublish", "gitRequestFields", "gitDiffChoice", "pullWatch", "gitReview", "gitHosts", "gitAccounts", "projectHostToken", "gitRemoteIdentity", "gitWatch", "worktreeRemove"], storeFiles: [], localFiles: ["<bridge>/changes/**", "<bridge>/changes-scratch/**", "<bridge>/pull-watch.json"],
+    capabilities: ["turnCheckpoints", "git", "diff", "fileWrite", "fileSearch", "gitPinnedPublish", "gitRequestFields", "gitDiffChoice", "pullWatch", "requestReview", "gitReview", "gitHosts", "gitAccounts", "projectHostToken", "gitRemoteIdentity", "gitWatch", "worktreeRemove"], storeFiles: [], localFiles: ["<bridge>/changes/**", "<bridge>/changes-scratch/**", "<bridge>/pull-watch.json", "<bridge>/request-reviews.json"],
     phoneScreens: [{ screen: "AgentChangesView", capability: "git" }], skills: [],
   },
   {

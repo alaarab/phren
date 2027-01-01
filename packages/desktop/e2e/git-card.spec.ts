@@ -198,6 +198,7 @@ test("the card fits a narrow panel, in the light look too, and its menu works by
   const more = page.getByRole("button", { name: "More Git actions" });
   await more.press("Enter");
   await expect(page.locator(".chg-card-item").first()).toBeFocused();
+  await expect(page.locator(".chg-card-hint")).toHaveCount(0); // a current Hook asks for no update
   await page.keyboard.press("ArrowDown");
   await expect(page.locator(".chg-card-item").nth(1)).toBeFocused();
   await page.keyboard.press("Escape");
