@@ -206,6 +206,17 @@ Watch stops until you switch it on again, which allows three more. It also ends
 when the request is merged or closed, or its agent is gone. **Fix it** is left
 out while Watch is on, so that two agents do not work on the same failure.
 
+**Review** on a project's **Pull requests** tab opens one request: its files and
+the whole branch's diff, with what others wrote on its lines. Press a line's
+number to comment. Comments stay drafts on that computer, also after a restart,
+until you press **Send review**, which sends them as one review: Comment,
+Approve or Ask for changes. The list shows how many drafts wait, with **Go on**.
+On your own request you can comment, not approve. If the branch moved meanwhile,
+nothing is sent and you look at the new commit first; a comment whose line is
+gone is kept and goes out in the review's own text. If the host stops halfway,
+**Send the rest** reads the request again, so nothing is sent twice. Agents
+cannot send your review. It needs a Hook with this feature on that computer.
+
 The desktop also notifies you when the pull request of a working (or recently
 active) session's branch turns failing or passing. It asks each project's Hook
 every two minutes, at most six projects. Turn it off in Settings ›

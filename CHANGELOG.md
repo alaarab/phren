@@ -14,6 +14,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Hook:** opening a request takes a title, a body and a base branch on GitHub, GitLab and gitboy (capability `gitRequestFields`).
 - **Hook:** `/v1/git/branch-diff` answers everything a branch changed since it left its base, committed or not, and `/v1/git/session-changes` can answer the last turn alone (`lastTurn`). The capability is `gitDiffChoice`.
 - **Hook:** `POST /v1/git/pr/watch` watches an open request for an agent and wakes it at most three times when a check fails, the branch conflicts, or somebody with write access reviews or comments. `/v1/git/pulls` answers `watch` and an agent's row `watching`. The capability is `pullWatch`.
+- **Hook:** `/v1/projects/:project/git/review` reads a request with its files and line comments, keeps a review as a draft and sends it as one review on GitHub, GitLab and gitboy. Only a person’s request is taken, and a send that stopped halfway never sends a comment twice. The capability is `requestReview`.
 
 ### Fixed
 

@@ -2579,7 +2579,24 @@ gitboy's list leaves out rights that come from a team. After an error the Hook w
 at most 15 minutes, before it asks the host about that request again. The number of wakes survives a restart (`<bridge>/pull-watch.json`). An overview row whose agent is
 watched carries `watching: {number, ref, wakes}`.
 
-`phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` does the same from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
+### Reviewing a request
+
+With the `requestReview` capability, a project's open requests can be reviewed with comments on their lines. These
+routes answer people only: a request that comes from an agent or from another computer's Hook gets 403.
+
+| Route | Body or query | Answer |
+| --- | --- | --- |
+| `GET /v1/projects/:project/git/review` | `number`, `expectedRemote` | The request (`title`, `url`, `author`, `head`, `base`, `state`, `headSha`, `own`), its `files` with patches (`truncated` when the host left some out), others' `remarks` on lines, and the saved `draft` or `null`. |
+| `POST /v1/projects/:project/git/review` | `number`, `expectedRemote`, `action: "save"`, `draft: {headSha, verdict, body, notes: [{id, path, side, line, body}], rev}` | `{ok: true, draft}`. `verdict` is `comment`, `approve` or `changes`. `rev` is the draft's number, 0 for a new one; another number than the saved one is refused with 409 `review-changed`. A note whose line is not in `headSha` keeps `line: null` and goes out in the review's own text. |
+| same | `action: "send"`, `rev`, `headSha` | `{ok: true, sent, draft: null}` or `{ok: false, reason, message, draft}`. `reason` is `moved` (with the new `headSha`; nothing was sent), `own`, `merged`, `closed`, `words` (the host wants a sentence), `partly` or `unknown`. |
+| same | `action: "discard"` | Deletes the draft. |
+
+Drafts wait in `<bridge>/request-reviews.json` (mode 600), one per request, and survive a restart. Nothing is sent
+without `action: "send"`. A send that stopped halfway, or whose answer was lost, marks the draft; the next one reads the
+request again first and counts what is already there as sent, so no comment goes out twice. `GET
+/v1/projects/:project/git` answers `reviews: {<number>: <comments waiting>}`.
+
+`phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` connects a host from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
 
 `phren bridge git-credential` is the git credential helper for a keyed dispatch's worktree. It answers `get` only, for `protocol=https` and a host with a stored gitboy agent token (`agent: true` and a `gba_` prefix), with `username=x-token` and `password=<token>`; `store` and `erase` do nothing. The token never appears in argv, the remote URL or a log.
 

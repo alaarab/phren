@@ -1,0 +1,32 @@
+import { describe, expect, it } from "vitest";
+// @ts-expect-error plain browser module
+import { reviewLabel, sendWords, verdicts } from "../ui/sections/review-request.js";
+
+const look = { own: false, changesNeedWords: false }, draft = { verdict: "comment", body: "", notes: [] as object[] };
+const note = { id: "n", path: "a.ts", line: 3, body: "x" };
+
+describe("what a review offers and says", () => {
+  it("gives a verdict in the host's words, and none on one's own request", () => {
+    expect(verdicts(look, { kind: "github" }).map((item: string[]) => item[1])).toEqual(["Comment", "Approve", "Ask for changes"]);
+    expect(verdicts(look, { kind: "gitlab" }).at(-1)).toEqual(["changes", "Request changes"]);
+    expect(verdicts({ ...look, own: true }, { kind: "github" })).toEqual([]);
+    expect(sendWords({ ...draft, notes: [note] }, { ...look, own: true }, { kind: "gitlab" }).why).toContain("This merge request is yours");
+  });
+  it("names the button after what goes out, and stays shut while there is nothing to say", () => {
+    expect(sendWords(draft, look)).toMatchObject({ title: "Review · no comments", button: "Send review", disabled: true });
+    expect(sendWords({ ...draft, verdict: "approve" }, look)).toMatchObject({ button: "Approve", disabled: false });
+    expect(sendWords({ ...draft, notes: [note, note] }, look)).toMatchObject({ title: "Review · 2 comments", button: "Send review", disabled: false });
+    expect(sendWords({ ...draft, verdict: "changes", notes: [{ ...note, sent: true }, note] }, look)).toMatchObject({ title: "Review · 1 comment", button: "Send the rest", disabled: false });
+  });
+  it("knows a sending whose answer was lost, even when no comment is known to have arrived", () => {
+    expect(sendWords({ ...draft, notes: [note], sending: { known: [] } }, look)).toMatchObject({ button: "Send the rest", disabled: false });
+  });
+  it("asks for the sentence GitHub wants with a request for changes", () => {
+    const wanting = { ...look, changesNeedWords: true }, asked = { ...draft, verdict: "changes", notes: [note] };
+    expect(sendWords(asked, wanting, { kind: "github" })).toMatchObject({ disabled: true, why: "GitHub wants a sentence with it: say what should change." });
+    expect(sendWords({ ...asked, body: "See below." }, wanting, { kind: "github" }).disabled).toBe(false);
+  });
+  it("calls the list's button by what waits", () => {
+    expect([reviewLabel(0, false), reviewLabel(2, false), reviewLabel(0, true)]).toEqual(["Review", "Go on", "View"]);
+  });
+});
