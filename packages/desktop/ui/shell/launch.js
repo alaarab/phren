@@ -2,7 +2,7 @@ import { repositories } from "./resources.js";
 import { placeOfCopy, projectCopies, projectNames, storeDirectories } from "./store-projects.js";
 import { el } from "../dom.js";
 import { harnessLabel } from "../harness.js";
-import { exhausted, leftPercent } from "./usage-windows.js";
+import { agentOut, agentRoom, exhausted } from "./usage-windows.js";
 // The launch sheet: one modal to start any agent anywhere. Project, computer,
 // harness, model, effort, permission mode, worktree/branch, Claude account and
 // role (worker or conductor), with the least-loaded computer that has the
@@ -367,8 +367,8 @@ function renderComputers(ui) {
       if (disk) sub.append(el("span", null, disk));
       const working = profile.capacity?.working;
       if (typeof working === "number") sub.append(el("span", null, `${working} working`));
-      const room = accountRoom(profile.capacity?.usage);
-      if (room) sub.append(el("span", null, room));
+      const room = agentRoom(profile.capacity?.usage, state.harness, c.computer === state.computer ? state.account : "");
+      if (room) sub.append(el("span", null, `${harnessLabel(state.harness)} ${room}`));
     }
     main.append(sub);
     row.append(main);
@@ -391,6 +391,7 @@ function renderRole(ui) {
     rolePresentation(ui, value);
     ui.state.permission = "";
     if (value === "conductor" && ui.state.harness === "phren") ui.state.harness = firstUsable(ui, ui.state.computer);
+    renderComputers(ui);
     renderWorktree(ui);
     renderHarness(ui);
     renderPermission(ui);
@@ -436,6 +437,7 @@ function renderHarness(ui) {
     if (can && !conductorBlocked) usable++;
     const btn = el("button", "launch-seg", harnessLabel(kind));
     btn.type = "button";
+    if (agentOut(profile?.capacity?.usage, kind)) btn.append(" ", el("span", "launch-seg-out", "out of quota"));
     if (state.harness === kind && !disabled) btn.classList.add("selected");
     btn.disabled = disabled;
     if (conductorBlocked) btn.title = "Can\u2019t run as a conductor";
@@ -480,6 +482,7 @@ function renderAccount(ui) {
     ui.accountSelect.addEventListener("change", () => {
       state.account = ui.accountSelect.value;
       state.models.delete(`${state.computer}|${state.harness}|${state.account}`);
+      renderComputers(ui);
       void renderModel(ui);
     });
   }
@@ -602,21 +605,13 @@ function launchReady(ui) {
 function supportsModel(kind) { return ["codex", "claude", "copilot", "opencode"].includes(kind); }
 function supportsEffort(kind) { return ["codex", "claude", "copilot", "opencode", "phren"].includes(kind); }
 
-function accountRoom(usage) {
-  const rows = (usage ?? []).filter((row) => row && (leftPercent(row) !== null || exhausted(row)));
-  if (!rows.length) return "";
-  const min = rows.reduce((a, b) => ((a.leftPercent ?? 101) <= (b.leftPercent ?? 101) ? a : b));
-  if (exhausted(min)) return `${min.source} out of quota`;
-  return `${min.source} ${Math.round(leftPercent(min))}% left`;
-}
-
 function firstUsable(ui, computer) {
   if (ui.state.chat) return "phren";
   const profile = ui.state.profiles.get(computer);
   const harnesses = profile?.harnesses;
   const kinds = ui.state.role === "conductor" ? HARNESS_ORDER.filter((kind) => kind !== "phren") : HARNESS_ORDER;
   // Prefer a harness whose account still has quota on that computer.
-  const out = new Set((profile?.capacity?.usage ?? []).filter(exhausted).map((row) => String(row.source)));
+  const out = new Set(kinds.filter((kind) => agentOut(profile?.capacity?.usage, kind)));
   if (harnesses) {
     for (const kind of kinds) if (harnessUsable(harnesses, kind) && !out.has(kind)) return kind;
     for (const kind of kinds) if (harnessUsable(harnesses, kind)) return kind;

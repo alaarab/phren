@@ -992,8 +992,9 @@ the Hook browser modules and D1 brief define the port's contract.
 
 ### D2: phone chat sending parity
 
-`chat/pending-queue.js` owns the pending strip. The composer offers **Send now**
-and **After this turn** for an ordinary draft while working. The latter requires
+`chat/pending-queue.js` owns the strip of messages held until the turn ends. Enter and the
+Send button always send at once and keep the focus in the input. Right-click on Send while
+working offers **Send now** and **After this turn** for an ordinary draft. The latter requires
 `afterTurnQueue`, uses `POST /v1/prompt/after-turn { target, id, text }`, and lists
 with `/after-turn/list { target }`; edit/cancel use `/after-turn/edit` and
 `/after-turn/cancel { target, id, text? }`. Polls preserve unchanged nodes and
@@ -1002,8 +1003,9 @@ automatically. A retry of an uncertain enqueue retains its id and uploaded paths
 only the submitted draft and attachments are consumed on confirmation. Send now
 first requires a confirmed cancellation, then uses ordinary delivery with a fresh
 id. The replacement request survives closing the tab. Reopening the conversation follows that same delivery id.
-Claude's transcript `isQueued` rows appear separately: `queuedMessageActions`
-must include the target source before offering `/v1/prompt/queue { target,
+A sent message that waits is one bubble in the chat with a clock (`ct-waits`): the echo until
+Claude's transcript lists its `isQueued` row, then that row. Its menu acts on the agent's whole
+queue: `queuedMessageActions` must include the target source before offering `/v1/prompt/queue { target,
 action: "send-now" | "withdraw" }`. Edit withdraws before prepending the returned
 `messages` to the draft. Errors preserve the draft and show the Hook's reason.
 All transport uses `hookPost` through the daemon's `/hosts/<computer>` proxy.

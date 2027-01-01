@@ -70,6 +70,16 @@
 .ct-copy:hover { color: var(--accent); }
 @media (hover: none) { .ct-copy { opacity: .6; } }
 .ct-pending { opacity: .5; }
+/* A message that waits for the agent: a normal bubble with a small clock, as on the phone. */
+.ct-waiting { align-self: flex-end; display: inline-flex; padding: 5px; margin-bottom: 4px; border: none; border-radius: 6px; background: transparent; color: var(--muted); }
+button.ct-waiting { cursor: pointer; }
+button.ct-waiting:hover, button.ct-waiting:focus-visible { color: var(--accent); background: var(--raised); }
+.ct-waiting-files { color: var(--muted); font-size: 11.5px; overflow-wrap: anywhere; }
+.ct-phren-notes { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; font-family: var(--prose); line-height: 1.45; }
+.ct-phren-note-from { color: var(--muted); font-size: 11px; }
+.ct-phren-note-text { color: var(--text); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ct-lightbox-copy { position: absolute; top: 16px; right: 16px; padding: 7px 12px; border: none; border-radius: 8px; background: var(--raised); color: var(--text); font: 500 12px system-ui; cursor: pointer; }
+.ct-lightbox-copy:hover, .ct-lightbox-copy:focus-visible { color: var(--accent); }
 .ct-pending-note { max-width: 80%; margin-top: 4px; text-align: right; }
 .ct-pending-warning { color: var(--waiting); font-size: 11.5px; }
 .ct-pending-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 2px; }
@@ -277,16 +287,6 @@
 .ct-usage-reset { flex: none; min-width: 44px; text-align: right; color: var(--muted); }
 
 /* Background jobs tray ------------------------------------------------------ */
-.ct-jobs { position: sticky; top: 0; z-index: 2; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--card); overflow: hidden; }
-.ct-jobs-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; border: none; background: transparent; color: var(--text-2); font: 12px var(--mono); cursor: pointer; }
-.ct-jobs-title { font-weight: 600; color: var(--text); }
-.ct-jobs-count { margin-left: auto; color: var(--dim); }
-.ct-jobs-list { display: flex; flex-direction: column; gap: 6px; padding: 4px 10px 10px; }
-.ct-job { display: flex; flex-direction: column; gap: 3px; }
-.ct-job-top { display: flex; align-items: baseline; gap: 6px; font: 12px var(--mono); }
-.ct-job-title { flex: 1; min-width: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ct-job-status { color: var(--dim); }
-.ct-job-command { color: var(--muted); font: 11.5px var(--mono); }
 
 /* Live reply preview -------------------------------------------------------- */
 /* The reply still arriving: a soft bar ends the text, drawn here so it looks the same on every computer. */

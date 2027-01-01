@@ -59,8 +59,8 @@ export function createPendingQueue({ computer, target, sendNow, editDraft, onIte
   function draw() {
     if (destroyed) return;
     const visible = items.filter(item => !["delivered", "cancelled"].includes(item.state));
-    const next = JSON.stringify([visible, agentMessages, busy, editID]);
-    root.hidden = !visible.length && !agentMessages.length && !error.textContent;
+    const next = JSON.stringify([visible, busy, editID]);
+    root.hidden = !visible.length && !error.textContent;
     if (next === signature) return;
     const hadFocus = hasFocus();
     signature = next; controls = []; list.replaceChildren();
@@ -86,31 +86,34 @@ export function createPendingQueue({ computer, target, sendNow, editDraft, onIte
       }
       list.append(row);
     }
-    if (agentMessages.length) {
-      const row = el("div", "pc-held-row");
-      row.append(el("div", "pc-held-text", agentMessages.map(m => AgentQueuedMessages.shownText(m.text) || "[image]").join("\n\n")));
-      const files = agentMessages.map(m => attachmentsOf(m)?.join(", ") || countLabel(AgentQueuedMessages.attachmentCount(m.text))).filter(Boolean);
-      if (files.length) row.append(el("div", "pc-held-files", `Attached: ${files.join(", ")}`));
-      row.append(el("div", "pc-held-state", "Queued in the agent"));
-      // The agent gives back words only: a picture whose original is not known here would be lost.
-      const lost = agentMessages.some(m => !attachmentsOf(m) && /\[Image (#\d+|attachment)\]/.test(m.text));
-      if (agentCapable()) for (const action of ["Send now", "Edit", "Cancel"]) {
-        const count = agentMessages.length;
-        const label = count > 1 ? action === "Send now" ? `Send all ${count} now` : `${action} all ${count}` : action;
-        const control = button(label, async () => {
-          const affected = agentMessages.slice();
-          const reply = await hookPost(computer, "/v1/prompt/queue", { target, action: action === "Send now" ? "send-now" : "withdraw" });
-          if (action === "Edit") editDraft((reply.messages || []).join("\n\n"), affected);
-          onAgentAction(action === "Send now" ? "send-now" : "withdraw", affected);
-          for (const message of affected) withdrawn.add(message.id);
-          agentMessages = agentMessages.filter(message => !withdrawn.has(message.id));
-        });
-        if (action === "Edit" && lost) { control.disabled = true; control.title = "Its picture cannot be brought back from the agent"; }
-        row.append(control);
-      }
-      list.append(row);
-    }
     if (hadFocus) restoreFocus();
+  }
+  /** What can be done with the messages the agent holds: the menu on their bubbles in the chat. The agent
+   *  hands its whole queue over at once, so the words say how many that is. */
+  function agentActions() {
+    if (!agentCapable() || !agentMessages.length) return [];
+    // The agent gives back words only: a picture whose original is not known here would be lost.
+    const lost = agentMessages.some(m => !attachmentsOf(m) && /\[Image (#\d+|attachment)\]/.test(m.text));
+    const count = agentMessages.length;
+    return ["Send now", "Edit", "Cancel"].map(action => ({
+      id: `queued-${action.toLowerCase().replace(" ", "-")}`,
+      label: count > 1 ? action === "Send now" ? `Send all ${count} now` : `${action} all ${count}` : action,
+      enabled: !busy && !(action === "Edit" && lost),
+      run: () => void mutate(async () => {
+        const affected = agentMessages.slice();
+        if (!affected.length) return;
+        const reply = await hookPost(computer, "/v1/prompt/queue", { target, action: action === "Send now" ? "send-now" : "withdraw" });
+        for (const message of affected) withdrawn.add(message.id);
+        agentMessages = agentMessages.filter(message => !withdrawn.has(message.id));
+        if (action === "Edit") editDraft((reply.messages || []).join("\n\n"), affected);
+        onAgentAction(action === "Send now" ? "send-now" : "withdraw", affected);
+      }),
+    }));
+  }
+  /** A queued message's own words and files, without the footer that names the uploaded copies. */
+  function shown(message) {
+    return { text: AgentQueuedMessages.shownText(message.text),
+      files: attachmentsOf(message)?.join(", ") || countLabel(AgentQueuedMessages.attachmentCount(message.text)) };
   }
   async function loadCapabilities() {
     capabilities = await store.capabilities(computer);
@@ -120,7 +123,9 @@ export function createPendingQueue({ computer, target, sendNow, editDraft, onIte
   }
   void loadCapabilities();
   return {
-    el: root, capable, release,
+    el: root, capable, release, agentActions, shown,
+    /** Sent now, edited or cancelled here: its row in the agent's list is over. */
+    withdrawn: (message) => withdrawn.has(message.id),
     async enqueue(id, text) {
       if (!capable()) throw new Error(`Needs a newer Phren on ${computer}`);
       const token = ++revision;

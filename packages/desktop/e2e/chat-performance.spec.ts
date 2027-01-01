@@ -153,8 +153,8 @@ test("a repeated or barely changed status frame leaves the pane's elements alone
     result(3, "c1", "Command running in background with ID: b1"), reply(4, "Watching."),
   ], "Watching.");
   await expect(page.locator(".chat-context-ring svg")).toHaveCount(1);
-  await page.locator(".ct-jobs-head").click();
-  const time = await page.locator(".ct-job-status").innerText();
+  await page.locator(".pc-bg-head").click();
+  const time = await page.locator(".pc-bg-state").innerText();
   await page.evaluate(() => {
     const w = window as unknown as { changed: string[] };
     w.changed = [];
@@ -164,7 +164,7 @@ test("a repeated or barely changed status frame leaves the pane's elements alone
   for (let i = 0; i < 3; i++) status!.send(JSON.stringify(frame));
   status!.send(JSON.stringify({ ...frame, branch: "topic" }));
   // The running job's time still moves.
-  await expect(page.locator(".ct-job-status")).not.toHaveText(time);
+  await expect(page.locator(".pc-bg-state")).not.toHaveText(time);
   expect(await page.evaluate(() => (window as unknown as { changed: string[] }).changed)).toEqual([]);
   status!.send(JSON.stringify({ ...frame, contextPercent: 41, status: "idle" }));
   await expect(page.locator(".chat-context-ring")).toHaveAttribute("title", "41% of context used");
@@ -274,4 +274,31 @@ test("Latest returns from beyond the history limit, follows replies and exports 
   await expect(column).toContainText("One more answer");
   await expect(page.locator(".ct-jump")).toBeHidden();
   expect(await copy(5002)).toContain("One more answer");
+});
+
+test("the background list holds what still runs, and nothing once it has finished", async ({ page }) => {
+  const job = (line: number, id: string, description: string): Entry => ({ line, raw: { type: "assistant", uuid: `j${line}`, timestamp: new Date().toISOString(),
+    message: { role: "assistant", content: [{ type: "tool_use", id, name: "Bash", input: { command: "sleep 90", description, run_in_background: true } }] } } });
+  const ended = (line: number, id: string): Entry => ({ line, raw: { type: "user", uuid: `n${line}`, phrenBackground: true, message: { role: "user",
+    content: `<task-notification>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n<summary>Done</summary>\n</task-notification>` } } });
+  let socket: WebSocketRoute | undefined;
+  const entries = [user(1, "Go"), job(2, "c1", "First build"), result(3, "c1", "Command running in background with ID: b1"),
+    job(4, "c2", "Second build"), result(5, "c2", "Command running in background with ID: b2"), ended(6, "c1"), reply(7, "One of them is done.")];
+  await page.routeWebSocket("**/v1/transcripts?**", (ws) => { socket = ws;
+    ws.send(JSON.stringify({ type: "backlog", source: "claude", session: "one", entries, totalLines: 7, startLine: 0, hasMore: false, reset: true })); });
+  await start(page, entries, "One of them is done.");
+  const list = page.locator(".pc-background");
+  await expect(list.locator(".pc-bg-count")).toHaveText("1 running");
+  await list.locator(".pc-bg-head").click();
+  await expect(list.locator(".pc-bg-label")).toHaveText(["Second build"]);
+  socket!.send(JSON.stringify({ type: "append", source: "claude", session: "one", entries: [ended(8, "c2")], totalLines: 8 }));
+  await expect(list).toBeHidden();
+});
+
+test("a short last turn does not leave the view half empty while earlier ones are folded", async ({ page }) => {
+  const entries: Entry[] = [];
+  for (let turn = 0; turn < 30; turn += 1) entries.push(user(turn * 2 + 1, `Question ${turn}`), reply(turn * 2 + 2, `Answer ${turn}.`));
+  await start(page, entries, "Answer 29.");
+  await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>(".ct-column")!.offsetHeight >= document.querySelector(".ct-scroll")!.clientHeight)).toBe(true);
+  await expect(page.locator(".ct-fold")).toBeVisible(); // filled, not everything drawn
 });
