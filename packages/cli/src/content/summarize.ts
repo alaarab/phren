@@ -470,11 +470,20 @@ export async function summarizeProject(phrenPath: string, project: string, opts:
   }
   const stamp = (opts.now ?? (() => new Date()))().toISOString();
   const rendered = block(KNOWS_START, KNOWS_END, "## What phren knows", lines.join("\n"), stamp);
-  const existing = fs.existsSync(summaryPath) ? fs.readFileSync(summaryPath, "utf8") : `# ${project}\n`;
-  const next = upsertBlock(existing, KNOWS_START, KNOWS_END, rendered, "bottom");
   const stripStamp = (s: string) => s.replace(/ at=[^ ]+( hash=[0-9a-f]+)? -->/g, " -->");
-  const changed = stripStamp(next) !== stripStamp(existing);
-  if (changed) atomicWriteText(summaryPath, next);
+  const changed = withFileLock(summaryPath, () => {
+    const read = () => fs.existsSync(summaryPath) ? fs.readFileSync(summaryPath, "utf8") : `# ${project}\n`;
+    for (let attempt = 0; attempt < TOPIC_WRITE_ATTEMPTS; attempt++) {
+      const existing = read();
+      const next = upsertBlock(existing, KNOWS_START, KNOWS_END, rendered, "bottom");
+      if (stripStamp(next) === stripStamp(existing)) return false;
+      if (read() !== existing) continue;
+      atomicWriteText(summaryPath, next);
+      return true;
+    }
+    debugLog(`summarize: ${project} summary kept changing; left as it was`);
+    return false;
+  });
   return { project, topics: results, summaryPath, summaryUpdated: changed };
 }
 

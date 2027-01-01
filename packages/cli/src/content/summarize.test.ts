@@ -7,6 +7,8 @@ import { blockBody, inventedIdentifiers, KNOWS_END, KNOWS_START, NOW_END, NOW_ST
 import * as paths from "../phren-paths.js";
 import { writeRootManifest } from "../shared.js";
 
+vi.mock("fs", async importOriginal => ({ ...await importOriginal<typeof import("fs")>() }));
+
 // Lets one test stand in for the model; every other test reaches the real callLlm.
 const llm = vi.hoisted(() => ({ answer: null as null | (() => Promise<string>) }));
 vi.mock("./dedup.js", async (importOriginal) => {
@@ -103,7 +105,7 @@ async function writeUnderLock(file: string, content: string): Promise<{ exited: 
       clearInterval(poll);
       setTimeout(() => { fs.writeFileSync(file, content); fs.unlinkSync(file + ".lock"); }, 200);
     }, 5);
-  `, file, content, go], { stdio: "ignore" });
+  `, file, content, go], { stdio: "ignore", timeout: 10000 });
   const exited = new Promise((resolve) => child.on("exit", resolve));
   const deadline = Date.now() + 5000;
   while (!fs.existsSync(`${file}.lock`) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
@@ -227,6 +229,45 @@ describe("summarizeTopicFile with a model", () => {
 });
 
 describe("summarizeProject", () => {
+  it("rechecks the summary after an editor saves during the read", async () => {
+    const dir = tmp();
+    writeRootManifest(dir, { version: 1, installMode: "shared", syncMode: "managed-git" });
+    const file = path.join(dir, "demo", "summary.md");
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, "# demo\n");
+    const read = fs.readFileSync;
+    const spy = vi.spyOn(fs, "readFileSync").mockImplementation(((...args: Parameters<typeof read>) => {
+      const content = read(...args);
+      if (args[0] === file) {
+        spy.mockRestore();
+        fs.appendFileSync(file, "\nEditor saved.\n");
+      }
+      return content;
+    }) as typeof read);
+    try {
+      await summarizeProject(dir, "demo");
+    } finally {
+      spy.mockRestore();
+    }
+    const summary = fs.readFileSync(file, "utf8");
+    expect(summary).toContain("Editor saved.");
+    expect(summary).toContain("## What phren knows");
+  });
+
+  it("refreshes the generated block after a competing summary edit", async () => {
+    const dir = tmp();
+    writeRootManifest(dir, { version: 1, installMode: "shared", syncMode: "managed-git" });
+    const file = path.join(dir, "demo", "summary.md");
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, "# demo\n");
+    const { exited } = await writeUnderLock(file, "# demo\n\nNew paragraph.\n");
+    await summarizeProject(dir, "demo");
+    await exited;
+    const summary = fs.readFileSync(file, "utf8");
+    expect(summary).toContain("New paragraph.");
+    expect(summary).toContain("## What phren knows");
+  });
+
   it("writes What phren knows into summary.md and the hook can read it back", async () => {
     const dir = tmp();
     writeRootManifest(dir, { version: 1, installMode: "shared", syncMode: "managed-git" });
