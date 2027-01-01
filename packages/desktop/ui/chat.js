@@ -291,6 +291,7 @@ export function openChat(el, computerName, child, opts = {}) {
   let sudoHandle = null;
   let sudoSignature = null;
   let workPopover = null; // the list a button in the chat's box opens: { el, kind, drawn, times }
+  const drafts = new Map(); // helper id -> the message typed for it and not sent: its box comes and goes with the lists
   let workPane = null; // the same lists on the agent's Helpers tab, both kinds under each other
   const workViews = () => [workPopover, workPane].filter(Boolean);
   let childView = null;
@@ -663,6 +664,8 @@ export function openChat(el, computerName, child, opts = {}) {
     input.type = "text";
     input.placeholder = `Send to ${agent ? workTitle(agent) : "agent"}`;
     input.maxLength = 32768;
+    input.value = drafts.get(agent?.id) ?? "";
+    input.addEventListener("input", () => { if (input.value) drafts.set(agent.id, input.value); else drafts.delete(agent.id); });
     const button = node("button", "chat-work-send-btn", "Send");
     button.type = "button";
     const note = node("div", "chat-work-note");
@@ -682,7 +685,7 @@ export function openChat(el, computerName, child, opts = {}) {
       onSend(text, (state, message) => {
         note.className = state === "failed" ? "chat-work-note danger" : "chat-work-note";
         note.textContent = message;
-        if (state === "sent") input.value = "";
+        if (state === "sent") { input.value = ""; drafts.delete(agent.id); }
         setDisabled();
       });
     };
@@ -737,7 +740,7 @@ export function openChat(el, computerName, child, opts = {}) {
 
   function maybeFetchSubagents(force = false) {
     if (!isShown(el)) { subagentsSkipped = true; return; }
-    const interval = workPopover || workPane || childView ? 3000 : subagentsInterval;
+    const interval = workPopover || (workPane && isShown(workPane.el)) || childView ? 3000 : subagentsInterval;
     if (!force && Date.now() - lastSubagentsAt < interval) return;
     lastSubagentsAt = Date.now();
     const read = ++subagentsRead;
@@ -849,7 +852,7 @@ export function openChat(el, computerName, child, opts = {}) {
     workPane = view;
     drawWork(view);
     maybeFetchSubagents(true);
-    return { close() { if (workPane === view) workPane = null; into.classList.remove("chat-helpers"); into.replaceChildren(); } };
+    return { refresh() { maybeFetchSubagents(true); }, close() { if (workPane === view) workPane = null; into.classList.remove("chat-helpers"); into.replaceChildren(); } };
   }
 
   function syncClear(head, finished) {
@@ -908,6 +911,7 @@ export function openChat(el, computerName, child, opts = {}) {
   }
   function openChild(id, trail = []) {
     closeWork();
+    opts.onOpenHelper?.(); // it opens in this chat: whatever covers the chat makes room
     find.close?.();
     closeChildView();
     childTrail = trail;

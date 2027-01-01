@@ -10,6 +10,7 @@ import { el } from "../dom.js";
 // Opening a file at a line is done by handing the Agents section a file
 // document; see openAtLine below.
 
+import { placeKey, shownPlace } from "../shell/place.js";
 import { store, projectOf } from "../shell/store.js";
 import { showSection, sectionHandle } from "../shell/sections.js";
 import { hookGet, hookPost } from "../api.js";
@@ -225,6 +226,8 @@ export function mountCode(root, { scoped = false } = {}) {
     computer: null,
     projects: [],
     project: null,
+    store: "",         // the store the project is in, "" for the computer's main one
+    rows: null,        // the project's agents, when its page opened it
     segment: "changed",
     status: null,
     indexOff: false,
@@ -235,13 +238,17 @@ export function mountCode(root, { scoped = false } = {}) {
     usageKind: "",
     usageFile: "",
     notes: [],
-    reindexing: false,
-    disabling: false,
+    reindexing: new Set(), // places whose index is being rebuilt
+    disabling: new Set(),  // and turned off
     loadToken: 0, // guards every read of the open project's index and segments
     files: freshFiles(),
     generation: 0,
     loadedFor: null, // the computer whose projects were read last without failing
   };
+
+  // Every request names the store: a computer can have a project of this name in two.
+  const shown = shownPlace(() => state);
+  const ask = (at, more) => ({ project: at.project, ...(at.store ? { store: at.store } : {}), ...more });
 
   // ── Rail ───────────────────────────────────────────────────────────────
   let lastSig = null;
@@ -352,16 +359,17 @@ export function mountCode(root, { scoped = false } = {}) {
 
   function renderHead() {
     titleEl.textContent = state.project || "Code";
-    moreBtn.hidden = !hasIndex();
-    if (!hasIndex()) closeMenu();
     renderStatus();
     renderFilters();
   }
 
   function renderStatus() {
+    moreBtn.hidden = !hasIndex();
+    if (!hasIndex()) closeMenu();
     reindexBtn.hidden = !hasIndex();
-    reindexBtn.disabled = state.reindexing;
-    reindexBtn.textContent = state.reindexing ? "Rebuilding…" : "Reindex";
+    const reindexing = state.reindexing.has(shown.hold().key);
+    reindexBtn.disabled = reindexing;
+    reindexBtn.textContent = reindexing ? "Rebuilding…" : "Reindex";
     statusEl.classList.toggle("error", Boolean(state.statusError));
     if (state.statusError) { statusEl.textContent = state.statusError; return; }
     if (!hasIndex()) { statusEl.textContent = ""; return; }
@@ -371,7 +379,7 @@ export function mountCode(root, { scoped = false } = {}) {
     if (fns?.symbols) parts.push(`${fns.symbols.toLocaleString()} functions`);
     if (tys) parts.push(`${tys.toLocaleString()} types`);
     if (state.status.lastIndexedAt) parts.push(`updated ${age(state.status.lastIndexedAt)}`);
-    if (state.reindexing) parts.push("rebuilding…");
+    if (reindexing) parts.push("rebuilding…");
     statusEl.textContent = parts.join(" · ");
   }
 
@@ -393,7 +401,8 @@ export function mountCode(root, { scoped = false } = {}) {
 
   async function loadStatus() {
     if (!state.project) { renderStatus(); return; }
-    const { computer, project, loadToken } = state;
+    const at = shown.hold();
+    const { computer } = at, { loadToken } = state;
     const left = () => loadToken !== state.loadToken;
     state.statusError = null;
     let canCode = false;
@@ -409,7 +418,7 @@ export function mountCode(root, { scoped = false } = {}) {
     }
     state.gate = false;
     try {
-      const body = await hookGet(computer, "/v1/code/status", { project });
+      const body = await hookGet(computer, "/v1/code/status", ask(at));
       if (left()) return;
       state.status = body;
       state.indexOff = body.available !== true;
@@ -424,22 +433,21 @@ export function mountCode(root, { scoped = false } = {}) {
   }
 
   async function reindex() {
-    if (!state.project || state.reindexing) return;
-    const { computer, project } = state;
-    const here = () => state.project === project && state.computer === computer;
-    state.reindexing = true;
+    const at = shown.hold();
+    if (!at.project || state.reindexing.has(at.key)) return;
+    state.reindexing.add(at.key);
     renderStatus();
     try {
-      const body = await hookPost(computer, "/v1/code/reindex", { project });
-      if (!here()) return; // the index was rebuilt; another project is open now
+      const body = await hookPost(at.computer, "/v1/code/reindex", ask(at));
+      if (!at.here()) return; // the index was rebuilt; another project is open now
       if (body && typeof body === "object" && "available" in body) state.status = body;
       state.indexOff = false;
       state.statusError = null;
       await loadSegment();
     } catch (error) {
-      if (here()) state.statusError = error.message || "The index could not be rebuilt.";
+      if (at.here()) state.statusError = error.message || "The index could not be rebuilt.";
     } finally {
-      state.reindexing = false;
+      state.reindexing.delete(at.key);
       renderFilters();
       renderStatus();
     }
@@ -462,10 +470,11 @@ export function mountCode(root, { scoped = false } = {}) {
     const cancel = el("button", "cd-btn", "Cancel");
     cancel.type = "button";
     cancel.addEventListener("click", renderMenu);
-    const off = el("button", "cd-btn danger", state.disabling ? "Turning off…" : "Turn off");
+    const disabling = state.disabling.has(shown.hold().key);
+    const off = el("button", "cd-btn danger", disabling ? "Turning off…" : "Turn off");
     off.type = "button";
-    off.disabled = state.disabling;
-    off.addEventListener("click", () => void turnOffIndex());
+    off.disabled = disabling;
+    off.addEventListener("click", shown.action((at) => void turnOffIndex(at)));
     row.append(cancel, off);
     menuEl.append(row);
   }
@@ -479,14 +488,13 @@ export function mountCode(root, { scoped = false } = {}) {
     if (!menuEl.hidden && !menuEl.contains(ev.target) && ev.target !== moreBtn) closeMenu();
   });
 
-  async function turnOffIndex() {
-    if (!state.project || state.disabling) return;
-    const project = state.project;
-    state.disabling = true;
+  async function turnOffIndex(at) {
+    if (!at.project || state.disabling.has(at.key)) return;
+    state.disabling.add(at.key);
     renderConfirm();
     try {
-      await hookPost(state.computer, "/v1/code/disable", { project });
-      if (state.project !== project) return;
+      await hookPost(at.computer, "/v1/code/disable", ask(at));
+      if (!at.here()) return;
       state.indexOff = true;
       state.status = null;
       state.statusError = null;
@@ -494,13 +502,14 @@ export function mountCode(root, { scoped = false } = {}) {
       closeMenu();
       renderAll();
     } catch (error) {
-      state.disabling = false;
+      state.disabling.delete(at.key);
+      if (!at.here()) return;
       renderConfirm();
       setToast(error.status === 404
-        ? `Update Phren on ${state.computer} to turn the index off.`
+        ? `Update Phren on ${at.computer} to turn the index off.`
         : (error.message || "The index could not be turned off."));
     } finally {
-      state.disabling = false;
+      state.disabling.delete(at.key);
     }
   }
 
@@ -568,7 +577,7 @@ export function mountCode(root, { scoped = false } = {}) {
   async function loadChanged() {
     const token = ++state.loadToken;
     try {
-      const body = await hookGet(state.computer, "/v1/code/changed", { project: state.project });
+      const body = await hookGet(state.computer, "/v1/code/changed", ask(shown.hold()));
       if (token !== state.loadToken) return;
       state.changed = Array.isArray(body.files) ? body.files : [];
     } catch (error) { if (token === state.loadToken) showError(error); return; }
@@ -577,7 +586,7 @@ export function mountCode(root, { scoped = false } = {}) {
 
   async function loadUsage(offset = 0, end = false) {
     const token = ++state.loadToken;
-    const query = { project: state.project, offset: String(offset), limit: String(USAGE_LIMIT) };
+    const query = ask(shown.hold(), { offset: String(offset), limit: String(USAGE_LIMIT) });
     if (state.usageKind) query.kind = state.usageKind;
     if (state.usageFile) query.file = state.usageFile;
     if (end) query.end = "1";
@@ -592,9 +601,13 @@ export function mountCode(root, { scoped = false } = {}) {
   async function loadNotes() {
     const token = ++state.loadToken;
     try {
-      const body = await apiGet(state.computer, "/findings", { project: state.project });
+      // The desktop's own copy is the main store's; another store's memory is asked of the Hook.
+      const at = shown.hold();
+      const items = at.store
+        ? (await hookGet(at.computer, `/v1/projects/${encodeURIComponent(at.project)}/memory`, { store: at.store })).findings
+        : (await apiGet(at.computer, "/findings", { project: at.project })).items;
       if (token !== state.loadToken) return;
-      state.notes = (Array.isArray(body.items) ? body.items : [])
+      state.notes = (Array.isArray(items) ? items : [])
         .map((item) => ({ item, cite: citation(item) }))
         .filter((note) => note.cite && note.cite.file);
     } catch (error) { if (token === state.loadToken) showError(error); return; }
@@ -653,9 +666,10 @@ export function mountCode(root, { scoped = false } = {}) {
     card.append(el("div", "cd-off-text",
       "Turn it on to find functions and types, jump to where they are defined and see where they are used. Phren keeps it up to date as files change."));
     if (state.statusError) card.append(el("div", "cd-error", state.statusError));
-    const btn = el("button", "cd-btn accent", state.reindexing ? "Turning on…" : "Turn on");
+    const reindexing = state.reindexing.has(shown.hold().key);
+    const btn = el("button", "cd-btn accent", reindexing ? "Turning on…" : "Turn on");
     btn.type = "button";
-    btn.disabled = state.reindexing;
+    btn.disabled = reindexing;
     btn.addEventListener("click", () => void reindex());
     card.append(btn);
     inner.append(card);
@@ -791,7 +805,7 @@ export function mountCode(root, { scoped = false } = {}) {
   // editor at the line. A project with no live session cannot host one, so the
   // caller falls back to the copyable file:line.
   function matchingSession(computer, project) {
-    return store.sessions().find((row) => row.computer === computer && projectOf(row.child) === project) ?? null;
+    return (state.rows ?? store.sessions().filter((row) => projectOf(row.child) === project)).find((row) => row.computer === computer) ?? null;
   }
 
   function openAtLine(computer, project, file, line) {
@@ -949,18 +963,15 @@ export function mountCode(root, { scoped = false } = {}) {
 
   async function ensureDir(dir) {
     if (state.files.dirs.has(dir)) return;
-    const computer = state.computer;
-    const project = state.project;
+    const at = shown.hold();
     state.files.dirs.set(dir, { status: "loading", entries: [] });
     renderBody();
     try {
-      const query = { project };
-      if (dir) query.directory = dir;
-      const body = await hookGet(computer, "/v1/code/tree", query);
-      if (state.project !== project || state.computer !== computer) return;
+      const body = await hookGet(at.computer, "/v1/code/tree", ask(at, dir ? { directory: dir } : {}));
+      if (!at.here()) return;
       state.files.dirs.set(dir, { status: "ready", entries: Array.isArray(body.entries) ? body.entries : [] });
     } catch (error) {
-      if (state.project !== project || state.computer !== computer) return;
+      if (!at.here()) return;
       state.files.dirs.set(dir, { status: "error", entries: [], error });
     }
     if (state.segment === "files") renderBody();
@@ -969,7 +980,8 @@ export function mountCode(root, { scoped = false } = {}) {
 
   async function loadChangeCounts() {
     if (state.segment !== "files" || !hasIndex() || !state.project) return;
-    const project = state.project;
+    const at = shown.hold();
+    const { files } = state; // left and opened again, the project starts with a tree of its own
     const paths = [];
     for (const node of navNodes) {
       if (node.directory) continue;
@@ -978,18 +990,18 @@ export function mountCode(root, { scoped = false } = {}) {
       if (paths.length >= COUNT_BATCH) break;
     }
     if (!paths.length) return;
-    for (const p of paths) state.files.countsPending.add(p);
+    for (const p of paths) files.countsPending.add(p);
     let ok = false;
     try {
-      const body = await hookGet(state.computer, "/v1/code/change-counts", { project, paths: JSON.stringify(paths) });
-      if (state.project !== project) return;
-      for (const entry of (body.entries ?? [])) if (entry?.path) state.files.counts.set(entry.path, entry);
+      const body = await hookGet(at.computer, "/v1/code/change-counts", ask(at, { paths: JSON.stringify(paths) }));
+      if (!at.here()) return;
+      for (const entry of (body.entries ?? [])) if (entry?.path) files.counts.set(entry.path, entry);
       ok = true;
     } catch {
       // The chips are an extra; a failure leaves the tree usable without numbers.
     } finally {
-      for (const p of paths) state.files.countsPending.delete(p);
-      if (state.project === project) { for (const p of paths) applyCount(p); }
+      for (const p of paths) files.countsPending.delete(p);
+      if (at.here()) { for (const p of paths) applyCount(p); }
       if (ok && paths.length >= COUNT_BATCH) void loadChangeCounts();
     }
   }
@@ -1044,21 +1056,20 @@ export function mountCode(root, { scoped = false } = {}) {
     state.files.selected = path;
     state.files.outline = { path, entries: [], loading: true, error: null };
     renderBody();
-    const computer = state.computer;
-    const project = state.project;
+    const at = shown.hold();
     try {
-      const body = await hookGet(computer, "/v1/code/outline", { project, path });
-      if (state.files.outline?.path !== path || state.project !== project || state.computer !== computer) return;
+      const body = await hookGet(at.computer, "/v1/code/outline", ask(at, { path }));
+      if (state.files.outline?.path !== path || !at.here()) return;
       state.files.outline = { path, entries: Array.isArray(body.entries) ? body.entries : [], loading: false, error: null };
     } catch (error) {
-      if (state.files.outline?.path !== path || state.project !== project || state.computer !== computer) return;
+      if (state.files.outline?.path !== path || !at.here()) return;
       state.files.outline = { path, entries: [], loading: false, error };
     }
     if (state.segment === "files") renderBody();
   }
 
   // ── Dossier ────────────────────────────────────────────────────────────
-  const dossier = { open: false, name: null, definition: null, loading: false, error: null, selectedLine: null, note: "", sending: false, noteStatus: null, noteOk: false };
+  const dossier = { open: false, visit: 0, name: null, definition: null, loading: false, error: null, selectedLine: null, note: "", sending: false, noteStatus: null, noteOk: false };
   let dossierEl = null;
 
   function ensureDossier() {
@@ -1071,6 +1082,8 @@ export function mountCode(root, { scoped = false } = {}) {
 
   function openDossier(name) {
     dossier.open = true;
+    dossier.visit++; // an answer for the one shown before is dropped
+    dossier.sending = false;
     dossier.name = name;
     dossier.definition = null;
     dossier.loading = true;
@@ -1084,19 +1097,21 @@ export function mountCode(root, { scoped = false } = {}) {
 
   function closeDossier() {
     dossier.open = false;
+    dossier.visit++;
     if (dossierEl) dossierEl.hidden = true;
   }
 
   async function loadDossier() {
-    const name = dossier.name;
+    const { name, visit } = dossier;
+    const at = shown.hold();
     try {
-      const body = await hookGet(state.computer, "/v1/code/definition", { project: state.project, name });
-      if (dossier.name !== name || !dossier.open) return;
+      const body = await hookGet(at.computer, "/v1/code/definition", ask(at, { name }));
+      if (visit !== dossier.visit) return;
       dossier.definition = body.definition ?? null;
       if (!dossier.definition) dossier.error = "Nothing named that in this project.";
       dossier.selectedLine = dossier.definition?.symbol?.line ?? null;
     } catch (error) {
-      if (dossier.name !== name || !dossier.open) return;
+      if (visit !== dossier.visit) return;
       dossier.error = error.message || "The definition could not be loaded.";
     }
     dossier.loading = false;
@@ -1212,15 +1227,14 @@ export function mountCode(root, { scoped = false } = {}) {
     if (!def?.symbol || dossier.selectedLine == null) return;
     const text = dossier.note.trim();
     if (!text) return;
-    const name = dossier.name;
+    const { name, visit } = dossier;
+    const at = shown.hold();
     dossier.sending = true;
     dossier.noteStatus = null;
     renderDossier();
     try {
-      const body = await hookPost(state.computer, "/v1/code/note", {
-        project: state.project, name, file: def.symbol.file, line: dossier.selectedLine, text,
-      });
-      if (dossier.name !== name || !dossier.open) return;
+      const body = await hookPost(at.computer, "/v1/code/note", ask(at, { name, file: def.symbol.file, line: dossier.selectedLine, text }));
+      if (visit !== dossier.visit) return;
       if (!body.saved) { dossier.noteStatus = "The computer did not confirm it was remembered."; dossier.noteOk = false; }
       else {
         dossier.definition = { ...def, findings: body.findings ?? def.findings };
@@ -1230,7 +1244,9 @@ export function mountCode(root, { scoped = false } = {}) {
         if (state.segment === "notes") void loadNotes();
       }
     } catch (error) {
-      if (dossier.name === name && dossier.open) { dossier.noteStatus = error.message || "The note could not be saved."; dossier.noteOk = false; }
+      if (visit !== dossier.visit) return;
+      dossier.noteStatus = error.message || "The note could not be saved.";
+      dossier.noteOk = false;
     }
     dossier.sending = false;
     renderDossier();
@@ -1238,11 +1254,14 @@ export function mountCode(root, { scoped = false } = {}) {
 
   window.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && dossier.open) closeDossier(); });
 
-  /** Show another project (the Code tab of its page); the one shown already stays as it is. */
-  function open({ computer, project }) {
-    if (state.computer === computer && state.project === project) return;
+  /** Show another project (the Code tab of its page), with its agents in `rows`; the one shown already stays as it is. */
+  function open(next) {
+    state.rows = next.rows ?? null;
+    if (placeKey(state) === placeKey(next)) return;
     if (dossier.open) closeDossier();
-    state.computer = computer;
+    closeMenu();
+    const { computer, store: inStore, project } = next;
+    Object.assign(state, { computer, store: inStore ?? "" });
     resetForProject(project);
     renderHead();
     renderBody();

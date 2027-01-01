@@ -20,12 +20,20 @@ GitHub release notes, and the app shows them when that version is available.
 - **Projects lists each project of your store once**, however many computers hold a copy of that store. With more than one store each project names its own, so the same name in two stores is two projects. A computer's square means the code is checked out there or an agent works on it there. Search, **New agent** and Memory follow the same rule, and Memory asks for a store instead of a computer.
 - **A project's page** shows its agents on every computer, today, the open issues and what Phren remembers. Its **Pull requests** (those ready to merge first, and who ships the next version), **Checks** and **Code** are tabs beside it.
 - **Code, CI, Trains, Previews and Browsers have no row of their own any more.** They stand with the project, the agent or the computer they belong to: a computer's under **Open pages and browsers**. Search still opens each across everything.
+- **Conductor's Jobs** shows open jobs and the last day's. The older ones are behind **Show all**.
 - **Settings is one page**, and its list leads to each part. **Release rights** has what may be released without asking and what the conductor may do, which were tabs of Conductor. Recording for a bug report moved to Computers.
+- **Release rights name their computer**, and another can be picked there. From Conductor they open on the computer you were on.
+- **Keys**: ⌘1 to ⌘8 open the pages of the list in order, ⌘9 still opens Code, and ⌘, (Ctrl+, elsewhere) opens Settings. The arrow keys walk a project's tabs.
 - **The pane actions are one menu** in the corner of the tabs' row: Shell, Split, Zoom, Mirror tab. Their own row above the chat is gone.
 - **The key that hid the sidebar** folds the list to icons, so the pages stay in reach.
 
 ### Fixed
 
+- A button, a row or a late answer belongs to the computer, store and project it was made for. **Fix it**, **Merge**, **Confirm** and the code index no longer reach the one shown before, or another store's project of the same name.
+- Pull requests of two repositories with the same name are no longer mixed, and each one asks the computer that knows it.
+- **Runs** of a pull request goes on leading to it. The menu that turns a project's code index off is there again.
+- A message typed for a helper waits while you look at another agent. Opening a helper is no longer hidden behind the panel.
+- A web preview that opened after you left its page is closed again.
 - **Release rights that cannot be read** are no longer shown as "Everything is go".
 - **Every view of an agent that cannot load says why in plain words**, with **Try again** or the update command. An unreadable file list stayed empty, and unreadable memory claimed there were no findings.
 - **Key names fit your computer**: Linux and Windows show Ctrl where they showed the Mac's ⌘.

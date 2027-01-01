@@ -13,6 +13,7 @@ export function createDetail(ctx) {
 
   async function loadDetailFiles({ force = false } = {}) {
     const detail = state.detail;
+    const at = ctx.shown.hold(); // the page may be opened again meanwhile: the same place is still shown
     if (!detail) return;
     const entry = state.data.get(detail.computer);
     const project = entry?.projects.get(detail.ref);
@@ -49,7 +50,7 @@ export function createDetail(ctx) {
       project.filesError = err?.message ?? String(err);
     } finally {
       project.loadingFiles = false;
-      if (state.detail === detail) renderDetail();
+      if (at.here()) renderDetail();
     }
   }
 
@@ -87,7 +88,7 @@ export function createDetail(ctx) {
     add(left, "today", today);
 
     const forge = forgeBlock(project);
-    add(left, "forge", forge, project.forge?.data?.directory);
+    add(left, "forge", forge, [project.forge?.data?.directory, project.forge?.data?.current?.checkRuns]);
 
     add(right, "issues", issuesBlock(project), project.issues?.rows?.map((issue) => issue.url));
     add(right, "memory", memoryBlock(detail, project));

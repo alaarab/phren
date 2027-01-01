@@ -200,8 +200,8 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
   function renderDetail(c) {
     // Another computer, or this one gone: its pages close.
     if (pagesPane && (pagesPane.computer !== c?.computer || c.state !== "online")) closePages();
-    pages.hidden = !pagesPane;
-    detail.hidden = !c || Boolean(pagesPane);
+    // Set only when it changes: an update that says nothing new touches nothing.
+    for (const [node, hide] of [[pages, !pagesPane], [detail, !c || Boolean(pagesPane)]]) if (node.hidden !== hide) node.hidden = hide;
     if (!c) return;
     const online = c.state === "online";
     const version = hookVersion(c);

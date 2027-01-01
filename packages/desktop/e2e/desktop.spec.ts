@@ -1313,7 +1313,7 @@ test("⌘K continues the open session in another agent", async ({ page }) => {
   await expect(page.locator(".move-sheet .launch-seg.selected")).toHaveText("Codex");
 });
 
-test("⌘1–⌘9 open the list's pages in order", async ({ page }) => {
+test("⌘1–⌘8 open the list's pages in order, ⌘9 the code and ⌘, the settings", async ({ page }) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
   // Chromium keeps ⌘+digit for its own tabs, so press Ctrl, which the handler also takes.
   const mod = "Control";
@@ -1325,7 +1325,9 @@ test("⌘1–⌘9 open the list's pages in order", async ({ page }) => {
   await expect(page.locator(".section-projects")).toBeVisible();
   await page.keyboard.press(`${mod}+1`);
   await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-current", "page");
-  await page.keyboard.press(`${mod}+9`); // the ninth and last row
+  await page.keyboard.press(`${mod}+9`);
+  await expect(page.locator(".section-code")).toBeVisible();
+  await page.keyboard.press(`${mod}+,`);
   await expect(page.locator('.section-pill[data-section="settings"]')).toHaveAttribute("aria-current", "page");
   await page.keyboard.press(`${mod}+1`);
   await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-current", "page");

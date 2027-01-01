@@ -71,9 +71,13 @@ test("a computer's open pages and browsers stand on its page, every agent's, and
   await page.getByRole("button", { name: "Open pages and browsers" }).click();
   const pages = page.locator(".cm-pages");
   await expect(pages.locator(".pv-row")).toContainText("Shop");
+  await expect(pages.locator(".pv-stage")).toBeHidden(); // nothing open yet: the list has the whole width
   await expect(page.locator(".cm-detail")).toBeHidden();
   await pages.getByRole("tab", { name: "Browsers" }).click();
   await expect(pages.locator(".br-row strong")).toHaveText(["Checkout", "News"]);
+  await expect(pages.locator(".br-stage")).toBeHidden();
+  await pages.locator(".br-row", { hasText: "News" }).click();
+  await expect(pages.locator(".br-stage")).toBeVisible();
   await pages.getByRole("button", { name: "\u2039 This computer" }).click();
   await expect(page.locator(".cm-detail-name")).toHaveText("This computer");
   await expect(page.getByRole("button", { name: "Open pages and browsers" })).toBeFocused();

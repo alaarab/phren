@@ -10,7 +10,7 @@ beforeEach(async () => {
   vi.resetModules();
   ({ installSections, registerSection, showPillAt, showSection, setSectionBadge, setSectionNote } = await import("../ui/shell/sections.js"));
   for (const [id, label, place, parent] of [["home", "Home"], ["agents", "Agents", "agents"], ["projects", "Projects"], ["computers", "Computers"], ["settings", "Settings", "foot"], ["review", "Finished work", "none", "home"], ["code", "Code", "none", "projects"]]) {
-    registerSection(id, { label, icon: "<svg></svg>", badge: id === "home", ...(place ? { place } : {}), ...(parent ? { parent } : {}), mount() {} });
+    registerSection(id, { ...(id === "settings" ? { key: "," } : id === "code" ? { numbered: true } : {}), label, icon: "<svg></svg>", badge: id === "home", ...(place ? { place } : {}), ...(parent ? { parent } : {}), mount() {} });
   }
 });
 
@@ -65,7 +65,7 @@ it("names every row, and its shortcut, in the order of the list", () => {
     const button = row(id)!;
     expect(button.attributes["aria-label"]).toBe(label);
     expect(button.title).toContain(label);
-    expect(button.attributes["aria-keyshortcuts"]).toContain(String(i + 1));
+    expect(button.attributes["aria-keyshortcuts"]).toMatch(id === "settings" ? /\+,$/ : new RegExp(`\\+${i + 1}$`));
     expect(button.children[0].attributes["aria-hidden"]).toBe("true");
   }
 });
@@ -79,7 +79,10 @@ it("marks the open page's row: by shortcut, by address, and the parent of a page
   expect(open()).toEqual(["projects"]);
   showSection("review");
   expect(open()).toEqual(["home"]);
-  expect(showPillAt(5)).toBe(false); // five rows: pages without one have no shortcut
+  // Code lost its row and kept its number; the settings have a key of their own, and other pages without a row none.
+  expect(showPillAt(4)).toBe(true);
+  expect(location.hash).toBe("#/code");
+  expect(showPillAt(5)).toBe(false);
 });
 
 it("shows a count and a quiet note on a row, and takes them away again", () => {

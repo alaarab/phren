@@ -61,6 +61,10 @@
 .pv.scoped { container-type: inline-size; }
 .pv.scoped .pv-head, .pv.scoped .pv-computer { display: none; }
 .pv.scoped .pv-body { grid-template-columns: 280px minmax(0, 1fr); }
+/* Nothing open: the list has the whole width. */
+.pv.scoped:has(.pv-bar[hidden]) .pv-stage { display: none; }
+.pv.scoped:has(.pv-bar[hidden]) .pv-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.pv.scoped:has(.pv-bar[hidden]) .pv-rail { max-height: none; border: 0; }
 @container (max-width: 760px) {
   .pv.scoped .pv-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .pv.scoped .pv-rail { max-height: 260px; border-right: 0; border-bottom: 1px solid var(--border); }

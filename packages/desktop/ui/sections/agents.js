@@ -128,7 +128,17 @@ export function mountAgents(root) {
   /** The open chat of the panel's agent: it lists the agent's helpers. */
   const sessionChat = () => session && tabs.list().find((doc) => doc.kind === "chat" && doc.computer === session.computer && doc.child?.id === session.child.id)?.chat;
   /** Helpers is there only for an agent that has some. */
-  function syncHelpers() { segmentButtons.helpers.hidden = !sessionChat()?.hasHelpers(); }
+  function syncHelpers() {
+    const none = !sessionChat()?.hasHelpers();
+    if (segmentButtons.helpers.hidden !== none) segmentButtons.helpers.hidden = none;
+    if (!none || bench.pane !== "helpers") return;
+    // The last one is gone and its tab with it: the panel goes on with the result.
+    bench.pane = "changes";
+    bench.handles.helpers?.close();
+    delete bench.handles.helpers;
+    const focused = benchBody.contains(document.activeElement);
+    if (!sideEl.hidden) { showPane("changes"); if (focused) segmentButtons.result.focus(); }
+  }
   segmentButtons.helpers.hidden = true;
   for (const [key, label] of FILE_PANES) segment(fileSwitch, fileButtons, key, label, () => showPane(key));
   const maxBtn = iconButton("⤢", "Cover the chat", () => document.body.classList.toggle("bench-max"));
@@ -274,7 +284,7 @@ export function mountAgents(root) {
     const open = { changes: openChanges, files: openFileTree, search: openSearch, memory: openKnows,
       preview: (into, { computer, child }) => mountPagesPane(into, { computer, pane: child.target.pane }), helpers: (into) => sessionChat().helpers(into) }[shown];
     if (!bench.handles[shown]) bench.handles[shown] = open(el, benchContext());
-    else if (shown === "changes") bench.handles.changes.refresh?.();
+    else if (shown === "changes" || shown === "helpers") bench.handles[shown].refresh?.();
     if (shown === "changes") bench.handles.changes.showGroup?.(TAB_OF[key]);
     if (key === "search") bench.handles.search.focus?.();
   }
@@ -613,6 +623,10 @@ export function mountAgents(root) {
         ...(canEndAgent(child) ? [[["End agent\u2026", () => void endAgent(computer, doc.child)]]] : []),
       ],
       onHelpers() { syncHelpers(); },
+      onOpenHelper() {
+        document.body.classList.remove("bench-max");
+        if (panelOverlays() && !sideEl.hidden) closePanel();
+      },
       onInteractions(pending) { doc.quotaInteractionPending = pending; void quotaWarning.check(); },
     });
     doc.chat = chat;

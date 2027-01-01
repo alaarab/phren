@@ -119,7 +119,8 @@ Hook and Windows does not, the "This computer" row is left out.
 The list on the left has the pages, then your agents by project, and at the foot
 your computers, account limits and Settings. A project's code, pull requests and
 checks are tabs of its page; the same across all projects (Code, CI, Trains) and
-all computers (Previews, Browsers) opens from ⌘K. ⌘[ and ⌘] go back and forward.
+all computers (Previews, Browsers) opens from ⌘K. ⌘1 to ⌘8 open the pages of the list, ⌘9
+Code and ⌘, Settings. ⌘[ and ⌘] go back and forward.
 
 | Section | What it holds |
 |---|---|

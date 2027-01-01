@@ -89,7 +89,7 @@ test("one name in two stores is two rows with their stores, and a synced copy is
   await expect(page.locator(".pj-places")).toContainText("On no computer that is online.");
   expect(asked).toContain("bbbb2222");
   // Search lists each once too, and Memory names the store instead of a computer.
-  await page.keyboard.press("Control+k");
+  await page.keyboard.press("ControlOrMeta+k");
   await page.keyboard.type("notes");
   await expect(page.locator(".palette-row", { hasText: "Project" })).toHaveCount(1);
   await page.keyboard.press("Escape");

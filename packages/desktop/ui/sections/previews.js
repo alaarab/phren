@@ -182,15 +182,21 @@ export function mountPreviews(root, { scoped = false } = {}) {
 
   // ---- preview ---------------------------------------------------------
 
+  let opening = 0; // counts presses: a preview that comes back after another press, a close or the page's end is not wanted
+  const drop = (preview) => daemon("DELETE", `/api/previews/${encodeURIComponent(preview.id)}`).catch(() => undefined);
+
   async function openPreview(computer, port) {
+    const mine = ++opening;
     setError("");
     try {
       const preview = await daemon("POST", "/api/previews", { computer, port });
+      if (mine !== opening) { void drop(preview); return; }
+      if (state.preview) void drop(state.preview);
       state.preview = preview;
       showPreview(preview.url);
       render();
     } catch (err) {
-      setError(err?.message ?? String(err));
+      if (mine === opening) setError(err?.message ?? String(err));
     }
   }
 
@@ -211,6 +217,7 @@ export function mountPreviews(root, { scoped = false } = {}) {
   }
 
   async function closePreview() {
+    opening++;
     const preview = state.preview;
     state.preview = null;
     frame.src = "about:blank";
@@ -224,7 +231,7 @@ export function mountPreviews(root, { scoped = false } = {}) {
     backBtn.disabled = true;
     forwardBtn.disabled = true;
     render();
-    if (preview) await daemon("DELETE", `/api/previews/${encodeURIComponent(preview.id)}`).catch(() => undefined);
+    if (preview) await drop(preview);
   }
 
   // ---- mount lifecycle -------------------------------------------------
@@ -388,7 +395,7 @@ export function mountPreviews(root, { scoped = false } = {}) {
     open({ computer }) {
       if (only === computer) return;
       only = computer;
-      if (state.preview) void closePreview();
+      void closePreview(); // also one still opening
       if (state.visible) void refreshLists();
     },
     show() {
@@ -403,6 +410,6 @@ export function mountPreviews(root, { scoped = false } = {}) {
       listTimer.stop();
       screenTimer.stop();
     },
-    destroy() { listTimer.stop(); screenTimer.stop(); unsubscribe(); sized.disconnect(); if (state.preview) void closePreview(); },
+    destroy() { listTimer.stop(); screenTimer.stop(); unsubscribe(); sized.disconnect(); void closePreview(); },
   };
 }
