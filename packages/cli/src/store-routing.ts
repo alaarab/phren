@@ -108,7 +108,7 @@ export function projectPlace(root: string, options: PlaceOptions = {}): ProjectP
       }
       // A nested repository is no part of the repository around it. A plain folder that holds repositories is still their project.
       if (!match || !containsFolder(match, folder) || (boundary && !containsFolder(boundary, match) && checkoutLocation(match).boundary)) {
-        // Check existence only for a local checkout of this very name.
+        // This fallback matches a project name, not two paths. Only probe a source for that name.
         if (!boundary || path.basename(boundary).toLowerCase() !== name.toLowerCase() || (source && fs.existsSync(source))) continue;
         match = boundary;
       }

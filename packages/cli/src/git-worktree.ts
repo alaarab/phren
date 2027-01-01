@@ -31,16 +31,21 @@ function portable(folder: string): string {
   return folder.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
-export function containsFolder(root: string, folder: string): boolean {
-  const base = portable(root).toLowerCase();
-  const dir = portable(folder).toLowerCase();
+function comparisonPath(folder: string, platform: NodeJS.Platform): string {
+  const dir = portable(folder);
+  return platform === "win32" || platform === "darwin" ? dir.toLowerCase() : dir;
+}
+
+export function containsFolder(root: string, folder: string, platform = process.platform): boolean {
+  const base = comparisonPath(root, platform);
+  const dir = comparisonPath(folder, platform);
   return dir === base || dir.startsWith(base + "/");
 }
 
 /** Keep the package path inside a linked checkout. */
-export function checkoutPath(folder: string, worktree: string, repo: string): string {
+export function checkoutPath(folder: string, worktree: string, repo: string, platform = process.platform): string {
   const dir = portable(folder);
-  return containsFolder(worktree, dir) ? portable(repo) + dir.slice(portable(worktree).length) : dir;
+  return containsFolder(worktree, dir, platform) ? portable(repo) + dir.slice(portable(worktree).length) : dir;
 }
 
 export function realFolder(folder: string): string {
