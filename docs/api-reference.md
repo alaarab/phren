@@ -174,8 +174,10 @@ after CI passes. `wait` peeks with `POST /v1/dispatch/returns?peek=1`
 so a conductor's returns stay unread, reads
 `POST /v1/dispatch/workers` for live state, and acknowledges only this dispatch
 with `POST /v1/dispatch/returns/ack { "dispatch": "<uuid>" }`. Exit codes: 0
-`done`, 1 `failed` or `gone`, 124 `timeout` (no timeout by default, capped at 7
-days). Failures of any polled route count toward one 5-minute
+`done`, 1 `failed` or `gone`, 124 `timeout` (default and maximum of 7 days).
+After a worker resumes and stops, an unmatched return gets 30 seconds to
+resolve. The wait then fails with `lastReturn` (state and timestamp) and the
+known `workerState`, leaving that return unread. Failures of any polled route count toward one 5-minute
 continuous-unavailability deadline. A targetless or pending receipt keeps
 `running` until the Hook records a terminal outcome. If the receipt
 watch expires with a parked return still on record, `wait` ends `failed` with

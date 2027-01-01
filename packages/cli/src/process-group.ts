@@ -1,36 +1,122 @@
 import { execFileSync, type ChildProcess } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 
-/** A ticket can outlive its wrapper while the detached leader is still
- * running. After a known leader exit, a live PID instead means reuse. */
-export function groupRemaining(pid: number, includeLeader = false): boolean {
-  if (!Number.isInteger(pid) || pid <= 1 || process.platform === "win32") return false;
-  try { process.kill(-pid, 0); } catch { return false; }
-  if (process.platform === "linux") {
-    // Signal zero also finds unreaped zombies. Inspect the group in one
-    // snapshot so a zombie leader neither hides nor counts as live work.
-    try {
-      const rows = execFileSync("ps", ["-eo", "pid=,pgid=,stat="], { encoding: "utf8", timeout: 1000 });
-      let live = false;
-      for (const row of rows.trim().split("\n")) {
-        const [member, group, state] = row.trim().split(/\s+/);
-        if (Number(group) !== pid || !state || state.startsWith("Z")) continue;
-        if (Number(member) === pid && !includeLeader) return false;
+function output(command: string, args: string[], timeout = 1000) {
+  return execFileSync(command, args, { encoding: "utf8", timeout, killSignal: "SIGKILL", windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }).trim();
+}
+
+function procStat(pid: number) {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+  return { zombie: fields[0] === "Z", group: Number(fields[2]), start: fields[19] };
+}
+
+// Windows retains the creator PID after a parent exits. Query only the
+// command and its children, even when the command itself is already gone.
+function windowsProcesses(pid: number) {
+  const rows = output("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId=${pid} OR ParentProcessId=${pid}' | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToUniversalTime().Ticks)" }`], 3000);
+  return rows ? rows.split(/\r?\n/).map(row => {
+    const [id, parent, start] = row.split(" ");
+    return { pid: Number(id), parent: Number(parent), start };
+  }) : [];
+}
+
+export interface ProcessIdentity { boot?: string; start?: string }
+
+function probe(read: () => string | undefined) {
+  try { return read() || undefined; } catch { return undefined; }
+}
+
+// A boot cannot change during the reader's lifetime. Retry a failed probe.
+let boot: string | undefined;
+function bootIdentity() {
+  if (process.platform === "linux") return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  if (process.platform === "win32") return output("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks"], 3000);
+  return output("sysctl", ["-n", "kern.bootsessionuuid"]);
+}
+
+export function processStart(pid: number) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return;
+  return probe(() => {
+    if (process.platform === "linux") return procStat(pid).start;
+    if (process.platform === "win32") return windowsProcesses(pid).find(row => row.pid === pid)?.start;
+    return output("ps", ["-o", "lstart=", "-p", String(pid)]);
+  });
+}
+
+export function processIdentity(pid: number): ProcessIdentity {
+  boot ??= probe(bootIdentity);
+  return { boot, start: processStart(pid) };
+}
+
+function linuxGroup(pid: number, includeLeader: boolean) {
+  let live = false;
+  try {
+    const rows = output("ps", ["-eo", "pid=,pgid=,stat="]);
+    for (const row of rows.split("\n")) {
+      const [member, group, state] = row.trim().split(/\s+/);
+      if (!Number(member) || !Number(group) || !state) throw Error("Unsupported ps format");
+      if (Number(group) !== pid || state.startsWith("Z")) continue;
+      if (Number(member) === pid && !includeLeader) return false;
+      live = true;
+    }
+    return live;
+  } catch { /* Minimal ps or a timed-out snapshot. */ }
+  live = false;
+  let unknown = false;
+  try {
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const row = procStat(Number(name));
+        if (row.group !== pid || row.zombie) continue;
+        if (Number(name) === pid && !includeLeader) return false;
         live = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") unknown = true;
       }
-      return live;
-    } catch { /* Fall back to the POSIX probes when ps is unavailable. */ }
+    }
+  } catch { return undefined; }
+  return live || (unknown ? undefined : false);
+}
+
+/** Unknown is distinct from gone. Tickets can wait out an unreadable group,
+ * but signal forwarding needs positive evidence. */
+export function groupRemaining(pid: number, includeLeader = false, start?: string): boolean | undefined {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+  if (process.platform === "win32") {
+    try {
+      const rows = windowsProcesses(pid);
+      const leader = rows.find(row => row.pid === pid);
+      if (leader) return includeLeader && (!start || start === leader.start);
+      return rows.some(row => row.parent === pid && (!start || row.start >= start));
+    } catch { return undefined; }
   }
+  try { process.kill(-pid, 0); } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH" ? false : undefined;
+  }
+  if (includeLeader && start) {
+    const current = processStart(pid);
+    if (current && current !== start) return false;
+  }
+  if (process.platform === "linux") return linuxGroup(pid, includeLeader);
   if (includeLeader) return true;
   try { process.kill(pid, 0); return false; }
-  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH" ? true : undefined; }
 }
 
 /** For a child spawned detached on POSIX. The leader can exit before its
  * descendants, even when they no longer have any of its pipes open. */
-export function superviseGroup(child: ChildProcess, graceMs: number, onGroup?: (pid: number) => void) {
+export function superviseGroup(child: ChildProcess, graceMs: number, onGroup?: (pid: number) => void | (() => void)) {
   const group = process.platform !== "win32" ? child.pid : undefined;
-  if (group) onGroup?.(group);
+  if (child.pid) {
+    const exited = onGroup?.(child.pid);
+    if (exited) child.once("exit", exited);
+  }
   let escalation: ReturnType<typeof setTimeout> | undefined;
   let deadline = 0;
   const send = (signal: NodeJS.Signals) => {

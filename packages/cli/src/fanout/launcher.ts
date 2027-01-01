@@ -13,7 +13,7 @@ import { uuid, type LaunchOptions, type Provider } from "./adapters/types.js";
 import { LoopWatchdog, stderrRefusal } from "./watchdog.js";
 export const adapters = { codex, opencode, claude };
 const TERMINATION_GRACE_MS = 5_000;
-export interface JobOptions extends Omit<LaunchOptions, "job"> { onGroup?: (pid: number) => void; onOutput?: () => void; signal?: AbortSignal; store: string; provider: Provider; label: string; reason: string; prompt: string }
+export interface JobOptions extends Omit<LaunchOptions, "job"> { onGroup?: (pid: number) => void | (() => void); onOutput?: () => void; signal?: AbortSignal; store: string; provider: Provider; label: string; reason: string; prompt: string }
 export function jobsRoot(store: string): string { return path.join(store, ".runtime", "agent-fanouts"); }
 export function readJob(store: string, id: string): FanoutManifest {
   if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(id)) throw new Error("Invalid job id.");

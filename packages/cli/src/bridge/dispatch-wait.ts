@@ -22,7 +22,7 @@ export const WAIT_UNAVAILABLE_MS = 5 * 60_000;
 export const WAIT_MAX_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface DispatchWaitOptions {
-  /** No timeout by default. Capped at seven days. */
+  /** Defaults to seven days, also the maximum. */
   timeoutMs?: number;
   request?: typeof hookRequest;
   out?: (line: Json) => void;
@@ -42,9 +42,10 @@ function object(value: unknown): Json {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 }
 function completedTurn(worker: Json | undefined): string | undefined {
-  if (!worker || typeof worker.endedAt !== "string") return;
+  if (!worker) return;
   if (worker.state !== "done" && !(worker.state === "idle" && worker.completed === true)) return;
-  return workerTurnKey({ endedAt: worker.endedAt, stopSeq: typeof worker.stopSeq === "number" ? worker.stopSeq : undefined },
+  return workerTurnKey({ endedAt: typeof worker.endedAt === "string" ? worker.endedAt : undefined,
+    reply: typeof worker.reply === "string" ? worker.reply : undefined, stopSeq: typeof worker.stopSeq === "number" ? worker.stopSeq : undefined },
     typeof worker.error === "string" ? worker.error : undefined);
 }
 function reason(error: unknown): string {
@@ -73,9 +74,9 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
   const jitter = options.jitter ?? true;
   const grace = options.graceMs ?? WAIT_GRACE_MS;
   const unavailableLimit = options.unavailableMs ?? WAIT_UNAVAILABLE_MS;
-  const timeoutMs = options.timeoutMs === undefined ? undefined : Math.min(Math.max(0, options.timeoutMs), WAIT_MAX_MS);
+  const timeoutMs = Math.min(Math.max(0, options.timeoutMs ?? WAIT_MAX_MS), WAIT_MAX_MS);
   const started = now();
-  const deadline = started + (timeoutMs ?? Infinity);
+  const deadline = started + timeoutMs;
   const remaining = () => Math.max(0, deadline - now());
   const request = async (route: string, data?: Json) => {
     const budget = remaining();
@@ -86,6 +87,7 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
   let unknownSince: number | undefined;
   let failingSince: number | undefined;
   let lastWorkingAt: number | undefined;
+  let unmatchedSince: number | undefined;
   let displaced: { at: string; turn?: string; since?: string } | undefined;
   let attempt = 0;
 
@@ -191,6 +193,15 @@ export async function waitForDispatch(id: string, options: DispatchWaitOptions =
       final("gone");
       return 1;
     }
+    // Allow the collector a grace period to publish the next turn. Never
+    // acknowledge a displaced result we cannot tie to the completed worker.
+    if (terminal && displaced && workerState !== "working" && !workerError) {
+      unmatchedSince ??= now();
+      if (now() - unmatchedSince >= grace) {
+        final("failed", { error: "Could not match the worker to its last return.", lastReturn: { state, at: returned?.at }, workerState });
+        return 1;
+      }
+    } else unmatchedSince = undefined;
     // A live read can see the worker resume after the Hook stops collecting its returns.
     const legacyWait = state === "needs-you" && questionOf(returned)?.startsWith(WAIT_UNFINISHED_PREFIX);
     if ((state === "waiting" || legacyWait) && typeof receipt?.createdAt === "string" && !watched(receipt, now())) {

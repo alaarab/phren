@@ -113,8 +113,11 @@ place of a single shared `flock` (which made jobs wait over an hour). Up to
 `heavySlots` jobs run at once; waiting jobs start release work first, then in
 arrival order, and hold while memory or load is over budget and another job
 runs. The command's exit code is returned (75 when `--timeout <minutes>`
-passed before it started); messages go to stderr. A killed job's slot frees
-itself: tickets of processes that are gone are dropped by the next reader.
+passed before it started); messages go to stderr. Readers check the wrapper PID,
+process start time and boot identity. A mismatch frees the slot immediately.
+Surviving children can hold it for up to 10 minutes after command exit. If the
+wrapper dies or its identity is unreadable, readers use the last ticket update
+for that limit. The reader reports expiry on stderr.
 State lives in `~/.local/state/phren/slots/<pool>/` (`PHREN_SLOTS_DIR`).
 
 ### Heavy runs on another computer

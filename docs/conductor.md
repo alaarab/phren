@@ -463,7 +463,9 @@ deadline, then it ends `failed`. A targetless or pending receipt keeps
 watch expires with a parked return still on record, `wait` ends `failed` with
 an expiry message and leaves the worker open. An id the Hook does not know
 after a 30 s grace period ends `failed` with `error: "unknown dispatch"`. The
-timeout defaults to none and is capped at 7 days. Exit codes: 0 `done`, 1
+default and maximum timeout is 7 days. If a worker resumes and then stops
+without a matching return for 30 seconds, the wait fails with the last known
+return state and timestamp. It leaves the unmatched return unread. Exit codes: 0 `done`, 1
 `failed` or `gone`, 124 `timeout`. When the result is final it acknowledges only
 that dispatch's return (`POST /v1/dispatch/returns/ack`).
 

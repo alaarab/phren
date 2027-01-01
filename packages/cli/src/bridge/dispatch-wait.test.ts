@@ -345,3 +345,41 @@ it("finds a later page of unread returns and acknowledges only the requested res
   expect(pages).toHaveLength(2);
   expect(acknowledgements).toEqual([{ dispatch: id, at }]);
 });
+
+it.each([true, false])("bounds a displaced transcript completion (matching key %s)", async matches => {
+  let probes = 0, clock = Date.parse(at) + 1000;
+  const lines: Json[] = [], acknowledgements: Json[] = [];
+  const returned = { state: "done", at, reply: "finished", read: false, turn: workerTurnKey({ reply: "finished" }) };
+  const code = await waitForDispatch(id, {
+    now: () => clock, sleep: async ms => { clock += ms; if (clock > Date.parse(at) + 60_000) throw Error("wait exceeded one minute"); },
+    jitter: false, out: line => lines.push(line), request: async (route, data) => {
+      if (route.includes("?id=")) return { dispatches: [{ id, target, returned }] };
+      if (route.includes("peek")) return { returns: [] };
+      if (route.endsWith("/ack")) { acknowledgements.push(data!); return {}; }
+      return { workers: [++probes === 1 ? { state: "working" } : { state: "idle", completed: true, reply: matches ? "finished" : "different" }] };
+    },
+  });
+  expect(code).toBe(matches ? 0 : 1);
+  expect(acknowledgements).toEqual(matches ? [{ dispatch: id, at }] : []);
+  if (matches) expect(probes).toBe(2);
+  else expect(lines.at(-1)).toMatchObject({ final: true, state: "failed", lastReturn: { at, state: "done" } });
+});
+
+it("bounds a permanently working dispatch even without an explicit timeout", async () => {
+  let clock = 0;
+  const lines: Json[] = [];
+  const code = await waitForDispatch(id, {
+    now: () => clock, sleep: async () => {
+      if (clock) throw Error("wait exceeded seven days");
+      clock = 7 * 24 * 60 * 60 * 1000;
+    },
+    out: line => lines.push(line),
+    request: async route => {
+      if (route.includes("?id=")) return { dispatches: [{ id, target }] };
+      if (route.includes("peek")) return { returns: [] };
+      return { workers: [{ state: "working" }] };
+    },
+  });
+  expect(code).toBe(124);
+  expect(lines.at(-1)).toMatchObject({ final: true, state: "timeout" });
+});

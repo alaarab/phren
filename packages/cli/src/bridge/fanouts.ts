@@ -281,7 +281,7 @@ export async function livenessGone(jobRoot: string, manifest: FanoutManifest, en
   // Detached providers lead their group. Older launchers recorded only
   // the leader PID, which can disappear before its descendants.
   const group = sidecar.pgid ?? sidecar.childPid;
-  if (process.platform !== "win32" && group > 1 && groupRemaining(group)) return false;
+  if (process.platform !== "win32" && group > 1 && groupRemaining(group) !== false) return false;
   return !sidecar.nativePid || !sidecar.nativeStart || processGone(sidecar.nativePid, sidecar.nativeStart);
 }
 
