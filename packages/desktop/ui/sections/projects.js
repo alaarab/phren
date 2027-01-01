@@ -76,7 +76,9 @@ export function mountProjects(root) {
   // Overview is `body`; each other tab has a panel immediately, with contents mounted on first use.
   markPanel(body, { ids, id: "overview" });
   const panes = new Map(); // tab -> { el, handle, on }
-  const login = el("div", "pj-pane checks");
+  const login = el("div", "pj-pane pj-login");
+  login.setAttribute("role", "region");
+  login.setAttribute("aria-label", "Sign in");
   shell.append(header, tabBar, login, body);
   for (const [id] of TABS.slice(1)) {
     const panel = el("div", `pj-pane ${id}`);
@@ -470,7 +472,7 @@ export function mountProjects(root) {
       if (state.view === "detail" && state.detail) { void loadToday(); void loadIssues(); } // cache-respecting: a read only when stale or failed
       scheduleMidnight();
     },
-    hide() { state.visible = false; stopMidnight(); for (const pane of panes.values()) setOn(pane, false); },
+    hide() { state.visible = false; login.replaceChildren(); loginSource = null; stopMidnight(); for (const pane of panes.values()) setOn(pane, false); },
     /** Every project loaded so far, each once (⌘K lists them), with the computer whose copy of its store answers for it. */
     projects() {
       return projectList().map((p) => {

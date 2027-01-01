@@ -157,7 +157,7 @@
 .pj-tabs[hidden], .pj-pane[hidden] { display: none; }
 .pj-tabs .pj-count { margin-left: 6px; }
 .pj-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-.pj-pane.checks { overflow-y: auto; }
+.pj-pane.checks, .pj-pane.pj-login { overflow-y: auto; }
 .pj-checks-page { display: grid; gap: 24px; padding: 16px 20px 28px; max-width: 1100px; }
 .pj-checks-list { display: grid; gap: 20px; }
 .pj-check-run { padding: 4px 10px 4px 24px; color: var(--text-2); font: 12px var(--mono); }

@@ -108,5 +108,9 @@ export function homeHosts(block, repaint) {
     issues = [...new Map(results.flat().map(issue => [issue.url, issue])).values()].sort((a,b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     repaint();
   }
-  return { update, include, mark, load, renderIssues, get mixed() { return hosts.size > 1; } };
+  return {
+    update, include, mark, load, renderIssues,
+    get mixed() { return hosts.size > 1; },
+    get single() { return hosts.size === 1 ? hosts.values().next().value : null; },
+  };
 }

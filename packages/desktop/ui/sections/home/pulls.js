@@ -41,7 +41,7 @@ export function inboxRows(reads) {
       // The checked-out branch's own request is read in full; the list is thinner.
       const pull = current && current.number === listed.number ? { ...listed, ...current } : listed;
       const row = {
-        key: `${repo}#${pull.number}`, computer, project, directory, host, terms: hostTerms(host),
+        key: `${repo}#${pull.number}`, computer, project, directory, host, accountId: data.account?.id, terms: hostTerms(host),
         number: pull.number, title: String(pull.title ?? ""), author: String(pull.author ?? ""), url: String(pull.url ?? ""),
         checks: CHECKS.has(pull.checks) ? pull.checks : "", review: pull.reviewDecision ?? "", mergeState: pull.mergeState ?? "",
         conflicts: pull.conflicts === true || pull.mergeState === "DIRTY", behind: pull.mergeState === "BEHIND",
@@ -139,7 +139,7 @@ export function createPulls({ hosts, renderChecks, changed, block, computers, op
     const when = age(item.updated);
     if (when) meta.append(el("span", "home-age", when));
     shell.button.append(meta);
-    shell.button.addEventListener("click", () => openProject(item));
+    shell.button.addEventListener("click", () => { if (isVisible() && shell.button.isConnected) openProject(item); });
     return shell.button;
   }
 
@@ -154,7 +154,7 @@ export function createPulls({ hosts, renderChecks, changed, block, computers, op
     // Rows keep their place only within their group: one that needs you never lands below the rest,
     // and a failed refresh still ranks stale answers below current ones.
     rows.sort((a, b) => Number(a.stale) - Number(b.stale) || a.rank - b.rank);
-    const words = inboxWords(rows.length ? rows : [{ terms: hostTerms(null) }]);
+    const words = inboxWords(rows.length ? rows : [{ host: hosts?.single, terms: hostTerms(hosts?.single) }]);
     const loadingOnly = result.loading && !rows.length;
     const hidden = !(hosts?.mixed || rows.length || loadingOnly || result.failed);
     scope.classList.toggle?.("awaiting-work", loadingOnly);
@@ -168,7 +168,7 @@ export function createPulls({ hosts, renderChecks, changed, block, computers, op
         return;
       }
       const note = (text, tone = "") => cache.get("note", text, () => el("div", `home-empty${tone}`, text));
-      cache.place(list, result.failed ? [note("Could not read requests from your computers.", " danger"), paintFoot("")] : [note("Reading requests\u2026")]);
+      cache.place(list, result.failed ? [note(`Could not read ${words.plural} from your computers.`, " danger"), paintFoot("")] : [note(`Reading ${words.plural}\u2026`)]);
       return;
     }
     const shown = expanded ? rows : rows.slice(0, PULLS_SHOWN);

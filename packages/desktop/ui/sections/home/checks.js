@@ -23,7 +23,10 @@ export function createChecks({ block, openPrs, hosts }) {
       chip.title = `${checksWord(pull.checks, words(pull.host).checks.status) || "No checks"} · ${pull.ref}${pull.number} ${pull.title} · ${pull.computer}`;
       chip.append(el("span", "home-check-dot"), el("span", "home-check-ref", `${pull.ref}${pull.number}`),
         el("span", "home-check-title", pull.title), el("span", "home-project", pull.project));
-      chip.addEventListener("click", () => openPrs(pull.computer, store.find(pull.computer, pull.child.id)?.child ?? pull.child));
+      chip.addEventListener("click", () => {
+        const live = store.find(pull.computer, pull.child.id)?.child;
+        if (chip.isConnected && live && live.cwd === pull.child.cwd && live.target?.session === pull.child.target?.session) openPrs(pull.computer, live);
+      });
       return chip;
     })));
   }

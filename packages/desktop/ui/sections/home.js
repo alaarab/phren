@@ -142,7 +142,7 @@ export function mountHome(root, { openSession, openPulls } = {}) {
   function openPullProject(pull) {
     const rows = sessions(state.merged).filter((row) => row.computer === pull.computer && projectOf(row.child) === pull.project);
     const inside = sessionsForProject(sessions(state.merged), { name: pull.project, checkouts: new Map([[pull.computer, pull.directory ? [pull.directory] : []]]) });
-    const row = rows[0] ?? inside[0];
+    const row = inside[0] ?? (pull.directory ? undefined : rows[0]);
     if (row) { openPrs(pull.computer, row.child); return; }
     showSection("projects");
     const projects = sectionHandle("projects");
