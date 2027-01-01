@@ -2969,6 +2969,9 @@ URL, embedded credentials and local paths are never included. The field is
 absent for older Hooks, detached heads and other remotes. Phones use the
 repository and branch together to recognize the same store through a computer
 and GitHub; independent stores and branches remain separate.
+For an origin on any Git host it also returns
+`storeRemote: { host: "gitlab.com", repository: "owner/repo", branch: "main" }`,
+so a store read from GitHub, GitLab or gitboy is recognized the same way.
 
 `GET /v1/store/blob?sha=<sha>` reads blobs up to 4 MiB, matching the write
 limit. Larger blobs return HTTP 413 with `code: "store-file-too-large"`,
