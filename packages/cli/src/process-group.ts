@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 /** A detached POSIX child leads its own process group. Once reaped, its
  * PID must remain vacant: a new leader with that PID is not our group. */
-function groupRemaining(pid: number): boolean {
+export function groupRemaining(pid: number): boolean {
   try { process.kill(pid, 0); return false; }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return false; }
   try { process.kill(-pid, 0); return true; } catch { return false; }

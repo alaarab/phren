@@ -85,6 +85,35 @@ PATH=${JSON.stringify(process.env.PATH)} exec ps "$@"
   }
 }
 
+it.skipIf(process.platform === "win32")("keeps a surviving process group in the running count", async () => {
+  const { job, manifest, wrapper, pid, cleanup, env } = await startFakeWorker({ descendant: true });
+  try {
+    await vi.waitFor(() => {
+      expect(fs.existsSync(path.join(job, "liveness.json"))).toBe(true);
+      expect(fs.existsSync(path.join(env.PHREN_PATH, "descendant.pid"))).toBe(true);
+    }, { timeout: 5_000 });
+    wrapper.kill("SIGKILL");
+    await vi.waitFor(() => expect(wrapper.signalCode).toBe("SIGKILL"), { timeout: 2_000 });
+    process.kill(pid, "SIGKILL");
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" })), { timeout: 2_000 });
+    process.kill(-pid, 0);
+    const sidecar = JSON.parse(fs.readFileSync(path.join(job, "liveness.json"), "utf8"));
+    expect(sidecar).toMatchObject({ wrapperPid: wrapper.pid, childPid: pid, round: manifest.startedAt, computer: fs.readFileSync(path.join(env.PHREN_PATH, "computer-id"), "utf8").trim() });
+    expect(() => process.kill(wrapper.pid!, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+    expect(await runningJobs(fs.realpathSync(env.PHREN_PATH), env)).toMatchObject([{ id: manifest.id }]);
+    expect(fs.existsSync(path.join(job, "exit.txt"))).toBe(false);
+  } finally { await cleanup(); }
+}, 15_000);
+
+it("releases a failed manifest without an exit marker", async () => {
+  temp = makeTempDir("fanout-terminal-");
+  const store = temp.path;
+  const { job, manifest } = createJob({ store, provider: "codex", model: "test", label: "worker", worktree: store, prompt: "brief", reason: "test" });
+  fs.writeFileSync(path.join(job, "manifest.json"), JSON.stringify({ ...manifest, status: "failed", exitCode: 1 }));
+  expect(readJob(store, manifest.id).status).toBe("failed");
+  expect(await runningJobs(store)).toEqual([]);
+});
+
 it.skipIf(process.platform === "win32")("lets the Hook detect an abruptly killed launcher and provider", async () => {
   const { job, manifest, wrapper, pid, closed, cleanup, env, parent } = await startFakeWorker();
   try {

@@ -32,12 +32,16 @@ export function listJobs(store: string): FanoutManifest[] {
 /** Called under the launch lock. Only this computer's matching round can be retired. */
 export async function runningJobs(store: string, env: NodeJS.ProcessEnv = process.env) {
   const running: FanoutManifest[] = [];
-  for (const job of listJobs(store)) {
-    const directory = path.join(jobsRoot(store), job.id), exit = path.join(directory, "exit.txt");
+  const jobs = listJobs(store);
+  if (!jobs.length) return running;
+  const root = fs.realpathSync(jobsRoot(store));
+  for (const job of jobs) {
+    if (job.status !== "running" && job.status !== "queued") continue;
+    const directory = path.join(root, job.id), exit = path.join(directory, "exit.txt");
     if (fs.existsSync(exit)) continue;
     if (job.status === "running" && await livenessGone(directory, job, env)) {
       const fresh = readJob(store, job.id);
-      if (fs.existsSync(exit)) continue;
+      if (fs.existsSync(exit) || (fresh.status !== "running" && fresh.status !== "queued")) continue;
       if (fresh.startedAt === job.startedAt && fresh.status === "running") {
         const now = new Date().toISOString();
         writeManifest(directory, { ...fresh, status: "failed", exitCode: 1, finishedAt: now, updatedAt: now });

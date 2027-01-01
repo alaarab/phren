@@ -1,3 +1,4 @@
+import { groupRemaining } from "../process-group.js";
 import { sharedReads } from "./shared-reads.js";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -277,6 +278,10 @@ export async function livenessGone(jobRoot: string, manifest: FanoutManifest, en
   const sidecar = await localLiveness(jobRoot, manifest, env);
   if (!sidecar || !(await processGone(sidecar.wrapperPid, sidecar.wrapperStart))) return false;
   if (!(await processGone(sidecar.childPid, sidecar.childStart))) return false;
+  // Detached providers lead their group. Older launchers recorded only
+  // the leader PID, which can disappear before its descendants.
+  const group = sidecar.pgid ?? sidecar.childPid;
+  if (process.platform !== "win32" && group > 1 && groupRemaining(group)) return false;
   return !sidecar.nativePid || !sidecar.nativeStart || processGone(sidecar.nativePid, sidecar.nativeStart);
 }
 
