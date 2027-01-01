@@ -171,7 +171,7 @@ function loadStandaloneMonaco() {
       colors: {
         "editor.background": "#F7F5FA",
         "editor.foreground": "#34303D",
-        "editorLineNumber.foreground": "#8B8597",
+        "editorLineNumber.foreground": "#69637A",
         "editorLineNumber.activeForeground": "#6B43AE",
         "editor.selectionBackground": "#6B43AE33",
         "editor.lineHighlightBackground": "#EFECF4",

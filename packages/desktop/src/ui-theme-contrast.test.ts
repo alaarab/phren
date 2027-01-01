@@ -14,7 +14,7 @@ const contrast = (a: string, b: string) => { const [x, y] = [luminance(a), lumin
 
 describe("Daylight", () => {
   const day = themes.daylight;
-  const grounds = ["background", "sunken", "surface", "toolPanel", "card"];
+  const grounds = ["background", "sunken", "surface", "toolPanel", "card", "raised"];
 
   it("keeps every text colour readable (4.5) on every ground it is drawn on", () => {
     const weak = ["text", "secondary", "muted", "dim", "accent", "link", "stateWorking", "stateWaiting", "stateDone", "danger", "path", "branch"]

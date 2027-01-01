@@ -44,7 +44,7 @@ const charcoal = {
 // Daylight is Charcoal with each colour exchanged for its light-page one.
 const LIGHT: Record<string, string> = {
   "#141618": "#F7F5FA", "#1E1E1E": "#EFECF4", "#282A2C": "#F4F2F8", "#323437": "#EAE6F1", "#3C3F42": "#E3DEEC",
-  "#ECEDEE": "#34303D", "#5C6168": "#8B8597", "#8B9098": "#69637A", "#B994F4": "#6B43AE", "#C2AAFF": "#6B43AE",
+  "#ECEDEE": "#34303D", "#5C6168": "#69637A", "#8B9098": "#69637A", "#B994F4": "#6B43AE", "#C2AAFF": "#6B43AE",
   "#F28B82": "#B03434", "#EF9898": "#B63A3A", "#7FB6F0": "#1C62A8", "#F0A06E": "#A4501C", "#E8C07A": "#8A5600", "#8AC8AC": "#1A6E4C",
 };
 const daylight = {

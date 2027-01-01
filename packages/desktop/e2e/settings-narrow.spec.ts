@@ -86,3 +86,29 @@ test("Settings keeps its sidebar list at desktop width", async ({ page }) => {
   expect(nav!.width).toBeGreaterThan(150);
   expect(await page.evaluate(() => getComputedStyle(document.querySelector(".settings-nav")!).flexDirection)).toBe("column");
 });
+
+test("Appearance follows the computer and remembers the last dark theme", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto(h!.url, { waitUntil: "domcontentloaded" });
+  const settings = page.locator('.section-pill[data-section="settings"]');
+  await settings.click();
+  const selected = page.locator(".settings-theme.selected");
+  const follow = page.locator(".settings-toggle", { hasText: "Follow the computer" });
+  await page.getByRole("radio", { name: "Slate" }).click();
+  await expect(selected).toHaveText("Slate");
+  await follow.click();
+  await expect(selected).toHaveText("Daylight");
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await settings.click();
+  await expect(follow.locator("input")).toBeChecked();
+  await expect(page.locator("html")).toHaveAttribute("data-scheme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(selected).toHaveText("Slate");
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(selected).toHaveText("Daylight");
+  await page.getByRole("radio", { name: "Charcoal" }).click();
+  await expect(follow.locator("input")).not.toBeChecked();
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.emulateMedia({ colorScheme: "light" });
+  await expect(selected).toHaveText("Charcoal");
+});

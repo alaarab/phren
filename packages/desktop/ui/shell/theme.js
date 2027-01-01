@@ -97,8 +97,8 @@ export async function applyTheme(id) {
     if (theme[field]) set(cssVar, theme[field]);
   }
   const light = isLight(theme.chatCanvas);
-  set("--path", light ? PATH_LIGHT : theme.path ?? PATH_DARK);
-  set("--branch", light ? BRANCH_LIGHT : theme.branch ?? BRANCH_DARK);
+  set("--path", theme.path ?? (light ? PATH_LIGHT : PATH_DARK));
+  set("--branch", theme.branch ?? (light ? BRANCH_LIGHT : BRANCH_DARK));
   set("--border", light ? "rgba(0, 0, 0, 0.08)" : "rgba(255, 255, 255, 0.07)");
   set("--border-strong", light ? "rgba(0, 0, 0, 0.16)" : "rgba(255, 255, 255, 0.14)");
   if (data.density) {
