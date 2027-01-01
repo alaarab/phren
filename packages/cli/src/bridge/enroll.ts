@@ -103,7 +103,12 @@ export async function candidateRepos(activity: Json[], env: NodeJS.ProcessEnv = 
       const parent = path.dirname(existing); if (parent === existing) return undefined;
       existing = parent;
     }
-    try { countGit("enroll"); return (await exec("git", ["-C", existing, "rev-parse", "--show-toplevel"], { env: nonInteractiveGitEnv(), timeout: 5_000 })).stdout.trim() || undefined; } catch { return undefined; }
+    try {
+      countGit("enroll");
+      const root = (await exec("git", ["-C", existing, "rev-parse", "--show-toplevel"], { env: nonInteractiveGitEnv(), timeout: 5_000 })).stdout.trim();
+      // Spelled as the candidates are: git on Windows answers with forward slashes.
+      return root ? realpathSync.native(root) : undefined;
+    } catch { return undefined; }
   };
   // The journal repeats a few folders hundreds of times: one git call each.
   const roots = new Map<string, Promise<string | undefined>>();

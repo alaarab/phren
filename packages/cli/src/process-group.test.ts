@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import type { ChildProcess } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { expect, it, vi } from "vitest";
-import { groupRemaining, superviseGroup } from "./process-group.js";
+import { groupRemaining, processIdentity, superviseGroup } from "./process-group.js";
 
 vi.mock("node:fs", async original => ({ ...await original<typeof fs>(), readFileSync: vi.fn(), readdirSync: vi.fn() }));
 vi.mock("node:child_process", () => ({ execFileSync: vi.fn() }));
@@ -51,4 +51,22 @@ it("records the Windows command pid and counts a surviving child by parent pid",
     vi.mocked(execFileSync).mockReturnValue("44 41 12345\n");
     expect(groupRemaining(42)).toBe(false);
   } finally { Object.defineProperty(process, "platform", platform); }
+});
+
+it("reads a Windows process and the boot in one call, keeps the boot, and asks again after no answer", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const query = vi.mocked(execFileSync);
+  query.mockReset();
+  try {
+    query.mockImplementationOnce(() => { throw Error("timed out"); });
+    expect(processIdentity(42, 10_000)).toEqual({ boot: undefined, start: undefined });
+    expect(query.mock.calls[0][2]).toMatchObject({ timeout: 10_000 });
+    query.mockReturnValueOnce("boot 777\r\n42 41 12345\r\n43 42 12346\r\n");
+    expect(processIdentity(42)).toEqual({ boot: "777", start: "12345" });
+    expect(query).toHaveBeenCalledTimes(2);
+    query.mockReturnValueOnce("");
+    expect(processIdentity(44)).toEqual({ boot: "777", start: undefined });
+    expect(query.mock.calls[2][1]!.join(" ")).not.toContain("LastBootUpTime");
+  } finally { query.mockReset(); Object.defineProperty(process, "platform", platform); }
 });
