@@ -186,6 +186,18 @@ button, input, select, textarea { font-family: inherit; }
 .bench-bar .segments { padding: 0; gap: 16px; background: none; border-radius: 0; }
 .bench-bar .segment { padding: 9px 0 8px; border-radius: 0; border-bottom: 2px solid transparent; }
 .bench-bar .segment.selected { background: none; color: var(--text); border-bottom-color: var(--accent); }
+.bench-bar .segments { min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.bench-bar .segment { flex: none; }
+.bench-bar .segment[hidden] { display: none; }
+#side .bench-bar .segments { gap: 12px; }
+/* Open pages and browsers (sections/pages-pane.js). */
+.pages-pane { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.pages-pane[hidden], .pages-view[hidden] { display: none; }
+.pages-switch.segments { flex: none; align-self: flex-start; gap: 14px; margin: 8px 12px 6px; padding: 0; background: none; }
+.pages-switch .segment { padding: 4px 0; font-size: 12px; }
+.pages-switch .segment.selected { background: none; color: var(--text); font-weight: 600; }
+.pages-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pages-view > * { flex: 1; min-height: 0; }
 .bench-files-switch { flex: none; margin: 8px 12px 0; align-self: flex-start; }
 .bench-files-switch[hidden] { display: none; }
 .bench-files-switch.segments { padding: 0; gap: 14px; background: none; }
@@ -882,7 +894,7 @@ button.handoff-link:hover { color: var(--accent); }
 .list-new { flex: none; height: 25px; margin-left: 2px; padding: 0 10px; border: 0; border-radius: 6px; background: var(--accent-solid); color: #fff; font: 600 12.5px var(--prose); cursor: pointer; }
 .list-new:hover { background: var(--accent); color: #1E1E1E; }
 .list :is(button, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.section-pills, .list-more nav { display: grid; padding: 0 6px; }
+.section-pills { display: grid; padding: 0 6px; }
 .section-pill { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; height: 27px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-2); font: 13px var(--prose); text-align: left; white-space: nowrap; cursor: pointer; }
 .section-pill:hover { background: var(--surface); color: var(--text); }
 .section-pill.selected { background: var(--raised); color: var(--text); }
@@ -891,12 +903,6 @@ button.handoff-link:hover { color: var(--accent); }
 .section-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .section-note { flex: none; color: var(--muted); font-size: 11.5px; }
 .section-badge { flex: none; min-width: 18px; box-sizing: border-box; padding: 0 6px; border-radius: 999px; background: var(--waiting); color: #1E1E1E; font-size: 11.5px; font-weight: 700; line-height: 17px; text-align: center; }
-.list-more > summary { display: flex; align-items: center; height: 23px; margin: 0 6px; padding: 0 8px 0 32px; border-radius: 6px; color: var(--muted); font-size: 12px; list-style: none; cursor: pointer; }
-.list-more > summary::-webkit-details-marker { display: none; }
-.list-more > summary::after { content: "\203A"; margin-left: 6px; transform: rotate(90deg); }
-.list-more[open] > summary::after { transform: rotate(-90deg); }
-.list-more > summary:hover { background: var(--surface); color: var(--text); }
-.list-more .section-pill { height: 24px; padding-left: 32px; font-size: 12.5px; }
 .list-agents { flex: none; display: flex; align-items: center; margin-top: 6px; padding: 5px 6px 0; border-top: 1px solid var(--border); }
 .list-agents nav { flex: 1; min-width: 0; }
 .list-agents .section-pill { height: 24px; color: var(--muted); font-size: 12px; }
@@ -918,9 +924,6 @@ button.handoff-link:hover { color: var(--accent); }
 .list.strip .list-new { width: 30px; margin: 0; padding: 0; overflow: hidden; color: transparent; position: relative; }
 .list.strip .list-new::after { content: "+"; position: absolute; inset: 0; color: #fff; font: 600 16px/25px var(--prose); }
 .list.strip .section-pill { position: relative; justify-content: center; padding: 0; }
-.list.strip .list-more > summary { justify-content: center; padding: 0; font-size: 0; }
-.list.strip .list-more > summary::after { content: "\22EF"; margin: 0; transform: none; font-size: 15px; }
-.list:not(.strip) .list-more .section-symbol { display: none; }
 .list.strip .update-chip { position: relative; width: 30px; height: 24px; padding: 0; overflow: hidden; color: transparent; }
 .list.strip .update-chip::after { content: "\2191"; position: absolute; inset: 0; color: var(--accent); font: 600 14px/22px var(--prose); }
 .list.strip .section-badge { position: absolute; top: -2px; right: 2px; min-width: 14px; padding: 0 3px; font-size: 10px; line-height: 14px; }

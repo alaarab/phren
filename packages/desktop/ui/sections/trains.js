@@ -95,7 +95,12 @@ function normalizeChecks(raw) {
   return { state, counts, rc };
 }
 
-export function mountTrains(container) {
+/**
+ * Release trains. `scoped` is one project's own Pull requests tab: no list of repositories;
+ * `open({ computer, project, git })` says which project, `git` being its checkout's own read
+ * (`/v1/projects/<name>/git`), so its pull requests stand here with no agent in it too.
+ */
+export function mountTrains(container, { scoped = false } = {}) {
   ensureCss();
   container.innerHTML = `
     <div class="trains">
@@ -113,7 +118,10 @@ export function mountTrains(container) {
   const reposEl = container.querySelector("[data-repos]");
   const detailEl = container.querySelector("[data-detail]");
 
+  container.querySelector(".trains").classList.toggle("scoped", scoped);
+
   const state = {
+    scope: null,
     returns: new Map(),      // computer -> receipts[]
     pulls: new Map(),        // "computer\0project" -> { available, pulls, current, error }
     authority: new Map(),    // computer -> { source, byProject: Map, list }
@@ -180,7 +188,7 @@ export function mountTrains(container) {
       if (!isOnline(row.computer)) continue;
       const project = projectOf(row.child);
       const key = `${row.computer}\u0000${project}`;
-      if (!project || keys.has(key)) continue;
+      if (!project || keys.has(key) || (scoped && !inScope(project))) continue;
       keys.add(key);
       pullTargets.set(key, { computer: row.computer, target: row.child.target });
     }
@@ -197,6 +205,25 @@ export function mountTrains(container) {
   }
 
   // ---- grouping -------------------------------------------------------
+
+  const inScope = (name) => Boolean(name) && name.toLowerCase() === state.scope?.project.toLowerCase();
+
+  /** The scope's one repository: what each computer knows of it in one list, the chosen computer's word first. */
+  function scopedRepo(groups) {
+    const { computer, project, git } = state.scope;
+    const mine = groups.filter((group) => inScope(group.project) || inScope(repoBasename(group.repo)))
+      .sort((a, b) => Number(b.computer === computer) - Number(a.computer === computer));
+    const one = { key: `${computer}\u0000${project.toLowerCase()}`, computer, repo: mine.find((group) => group.repo.includes("/"))?.repo ?? project, project, prs: new Map() };
+    for (const group of mine) for (const [key, pr] of group.prs) {
+      const known = one.prs.get(key);
+      if (!known) one.prs.set(key, { ...pr });
+      else for (const [field, value] of Object.entries(pr)) if (!known[field] && value) known[field] = value;
+    }
+    for (const pull of git?.available === false ? [] : git?.pulls ?? []) if (pull?.number != null) mergePr(one, `#${pull.number}`, pull);
+    const current = git?.current;
+    if (current?.number != null && one.prs.has(`#${current.number}`)) mergePr(one, `#${current.number}`, { number: current.number, checks: current.checks });
+    return [one];
+  }
 
   function authorityFor(computer, project, repo) {
     const policy = state.authority.get(computer);
@@ -277,7 +304,7 @@ export function mountTrains(container) {
       }
     }
 
-    const list = [...groups.values()];
+    const list = scoped ? (state.scope ? scopedRepo([...groups.values()]) : []) : [...groups.values()];
     for (const group of list) {
       group.integrator = state.integrators.get(group.computer) ?? null;
       group.authority = authorityFor(group.computer, group.project, group.repo);
@@ -415,25 +442,49 @@ export function mountTrains(container) {
 
     const head = el("div", "trains-head");
     const top = el("div", "trains-head-top");
-    top.append(el("div", "trains-head-title", group.repo));
+    top.append(el("div", "trains-head-title", scoped ? "Next version" : group.repo));
     head.append(top);
     const meta = el("div", "trains-head-meta");
     meta.append(el("span", "trains-meta-label", "on"), el("span", "trains-row-host", group.computer));
-    if (group.project) meta.append(el("span", "trains-row-repo mono", group.project));
+    if (group.project && !scoped) meta.append(el("span", "trains-row-repo mono", group.project));
     meta.append(el("span", "trains-meta-label", "integrator"), el("span", "trains-integrator", integratorLabel(group)));
     head.append(meta);
     head.append(authorityLine(group));
 
+    const prs = [...group.prs.values()].sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
+    if (scoped) { renderScoped(group, head, prs); return; }
     const section = el("section");
     const label = el("h3", "trains-section-label");
     label.append(document.createTextNode("Pull requests"), el("span", "trains-section-count", String(group.prs.size)));
-    const prs = [...group.prs.values()].sort((a, b) => (b.number ?? 0) - (a.number ?? 0));
     const live = patchChildren(detailEl, [{ key: `head:${group.key}`, node: head }, { key: `prs:${group.key}`, node: section }]);
     const body = patchChildren(live.get(`prs:${group.key}`), [{ key: "label", node: label }, prs.length
       ? { key: "list", node: el("div", "trains-prs") }
       : { key: "none", node: el("div", "trains-note", "No open pull requests for this repository.") }]);
     // A row carries its own confirmation, so it is redrawn when that changes and left alone otherwise.
     if (prs.length) patchChildren(body.get("list"), prs.map((pr) => ({ key: pr.key, node: prRow(group, pr), data: group.authority?.project ?? group.project })));
+  }
+
+  /** A project's own pull requests: what can be merged, what the next version takes, what is still in work. */
+  function renderScoped(group, head, prs) {
+    const ready = prs.filter((pr) => !pr.draft && pr.checks?.state === "passing");
+    const list = (key, title, rows) => {
+      if (!rows.length) return [];
+      const section = el("section", `trains-set ${key}`);
+      const label = el("h3", "section-label", title);
+      label.append(el("span", "count", String(rows.length)));
+      const box = el("div", "trains-prs");
+      box.append(...rows.map((pr) => prRow(group, pr)));
+      section.append(label, box);
+      return [{ key, node: section, data: group.authority?.project ?? group.project }];
+    };
+    const unread = state.scope.git?.available === false ? state.scope.git.message : "";
+    patchChildren(detailEl, [
+      ...list("ready", "Ready to merge", ready),
+      ...(prs.length ? [] : [{ key: "none", node: el("div", "trains-note", unread || (state.settled ? "No open pull requests." : "Loading\u2026")) }]),
+      // Who ships it and what needs a yes: said only where a computer knows one of the two.
+      ...(group.authority || group.integrator ? [{ key: `head:${group.key}`, node: head }] : []),
+      ...list("work", "In work", prs.filter((pr) => !ready.includes(pr))),
+    ]);
   }
 
   function render() {
@@ -515,6 +566,13 @@ export function mountTrains(container) {
   });
 
   return {
+    /** The project shown (its page's Pull requests tab). */
+    open(scope) {
+      const other = state.scope?.project !== scope.project || state.scope?.computer !== scope.computer;
+      state.scope = scope;
+      if (other) state.confirm = null;
+      if (other && state.visible) void poll(); else render();
+    },
     show() { state.visible = true; timer.start(); void poll(); },
     hide() { state.visible = false; timer.stop(); },
     destroy() { paint.cancel(); timer.stop(); unsubscribe(); },

@@ -290,7 +290,9 @@ export function openChat(el, computerName, child, opts = {}) {
   let sideHandle = null;
   let sudoHandle = null;
   let sudoSignature = null;
-  let workPopover = null;
+  let workPopover = null; // the list a button in the chat's box opens: { el, kind, drawn, times }
+  let workPane = null; // the same lists on the agent's Helpers tab, both kinds under each other
+  const workViews = () => [workPopover, workPane].filter(Boolean);
   let childView = null;
   let childTrail = []; // the children opened before this one: a subagent can open its own
   let workNeedsNewer = false;
@@ -613,7 +615,7 @@ export function openChat(el, computerName, child, opts = {}) {
   function flagNewer() {
     if (workNeedsNewer) return;
     workNeedsNewer = true;
-    if (workPopover && workPopover.el) drawWork(workPopover.kind, workPopover.el);
+    for (const view of workViews()) drawWork(view);
     drawChildFoot();
   }
   function canMessage(agent) {
@@ -735,7 +737,7 @@ export function openChat(el, computerName, child, opts = {}) {
 
   function maybeFetchSubagents(force = false) {
     if (!isShown(el)) { subagentsSkipped = true; return; }
-    const interval = workPopover || childView ? 3000 : subagentsInterval;
+    const interval = workPopover || workPane || childView ? 3000 : subagentsInterval;
     if (!force && Date.now() - lastSubagentsAt < interval) return;
     lastSubagentsAt = Date.now();
     const read = ++subagentsRead;
@@ -746,21 +748,22 @@ export function openChat(el, computerName, child, opts = {}) {
       if (json === lastSubagentsJson) subagentsInterval = Math.min(30000, subagentsInterval * 2);
       else { subagentsInterval = 3000; lastSubagentsJson = json; }
       composer.setCounts(countWork(agentsTree));
+      tellHelpers();
       // Keep a redraw from wiping a message being typed or a "Clear N finished?" waiting for its answer.
-      const typing = !!workPopover && (!!workPopover.el.querySelector(".chat-work-input:focus, .chat-work-confirm")
-        || [...workPopover.el.querySelectorAll(".chat-work-input")].some((field) => field.value));
+      const typing = (view) => !!view.el.querySelector(".chat-work-input:focus, .chat-work-confirm")
+        || [...view.el.querySelectorAll(".chat-work-input")].some((field) => field.value);
       updateChild();
-      if (workPopover) {
+      for (const view of workViews()) {
         // The same tree only moves the running times.
-        if (workPopover.drawn === json) paintWorkTimes();
-        else if (!typing) drawWork(workPopover.kind, workPopover.el);
+        if (view.drawn === json) paintWorkTimes(view);
+        else if (!typing(view)) drawWork(view);
         else {
           // A draft can keep the list mounted. Refresh just the destructive action.
-          const head = workPopover.el.querySelector(".chat-pop-head");
+          const head = view.el.querySelector(".chat-pop-head");
           const finished = finishedWorkerIds();
           if (head && head.dataset.finished !== JSON.stringify(finished)) {
             syncClear(head, finished);
-            workPopover.drawn = null;
+            view.drawn = null;
           }
         }
       }
@@ -773,7 +776,7 @@ export function openChat(el, computerName, child, opts = {}) {
     pop.style.position = "fixed";
     document.body.append(pop);
     workPopover = { el: pop, kind };
-    drawWork(kind, pop);
+    drawWork(workPopover);
     positionPopover(pop, composer.el);
     maybeFetchSubagents(true);
     setTimeout(() => { if (workPopover?.el === pop) document.addEventListener("pointerdown", onWorkOutside, true); }, 0);
@@ -802,29 +805,52 @@ export function openChat(el, computerName, child, opts = {}) {
     if (workPopover && !workPopover.el.contains(event.target)) closeWork();
   }
 
-  function drawWork(kind, pop) {
-    if (!pop) return;
-    if (workPopover && workPopover.el === pop) {
-      workPopover.drawn = lastSubagentsJson; workPopover.times = [];
-    }
-    pop.replaceChildren();
+  function drawWork(view) {
+    view.drawn = lastSubagentsJson; view.times = [];
+    view.el.replaceChildren();
+    if (view.kind) { drawWorkKind(view, view.kind, true); return; }
+    // The Helpers tab: a kind with nobody in it takes no room.
+    const kinds = ["workers", "agents"].filter((kind) => workMembers(agentsTree, kind === "workers").length);
+    for (const [index, kind] of kinds.entries()) drawWorkKind(view, kind, index === 0);
+    if (!kinds.length) view.el.append(node("div", "chat-work-empty", "This agent has no helpers."));
+  }
+
+  function drawWorkKind(view, kind, clear) {
     const members = workMembers(agentsTree, kind === "workers");
     const head = node("div", "chat-pop-head");
     const title = node("div", "chat-pop-title");
     title.append(node("span", null, kind === "workers" ? "Workers" : "Subagents"), node("span", "chat-pop-count", String(members.length)));
     head.append(title);
-    syncClear(head, finishedWorkerIds());
-    pop.append(head);
+    if (clear) syncClear(head, finishedWorkerIds());
     const list = node("div", "chat-pop-list");
     if (members.length === 0) {
       list.append(node("div", "chat-work-empty", kind === "workers" ? "No workers running" : "No subagents running"));
     } else {
-      for (const member of members) list.append(workRow(member, pop));
+      for (const member of members) list.append(workRow(member, view));
     }
-    pop.append(list);
+    view.el.append(head, list);
   }
 
-  function paintWorkTimes() { for (const paint of workPopover?.times ?? []) paint(); }
+  function paintWorkTimes(view) { for (const paint of view.times ?? []) paint(); }
+
+  /** Whether this agent has helpers at all: its panel shows their tab only then. */
+  let toldHelpers = false;
+  function tellHelpers() {
+    const has = workMembers(agentsTree, true).length + workMembers(agentsTree, false).length > 0;
+    if (has === toldHelpers) return;
+    toldHelpers = has;
+    opts.onHelpers?.(has);
+  }
+
+  /** The lists on the agent's Helpers tab, kept up to date while it is open. */
+  function mountHelpers(into) {
+    into.classList.add("chat-helpers");
+    const view = { el: into };
+    workPane = view;
+    drawWork(view);
+    maybeFetchSubagents(true);
+    return { close() { if (workPane === view) workPane = null; into.classList.remove("chat-helpers"); into.replaceChildren(); } };
+  }
 
   function syncClear(head, finished) {
     head.dataset.finished = JSON.stringify(finished);
@@ -856,7 +882,7 @@ export function openChat(el, computerName, child, opts = {}) {
       if (!slot.isConnected) return;
       slot.replaceChildren(node("span", "chat-work-note", "Clearing\u2026"));
       hookPost(computerName, "/v1/subagents/archive-finished", { target }).then(() => {
-        if (workPopover) workPopover.drawn = null; // redraw even when nothing was left to archive
+        for (const view of workViews()) view.drawn = null; // redraw even when nothing was left to archive
         maybeFetchSubagents(true);
       }).catch((err) => {
         if (err && err.status === 404) { flagNewer(); return; }
@@ -936,7 +962,7 @@ export function openChat(el, computerName, child, opts = {}) {
     foot.append(sendBox(agent, (text, done) => sendToChild(agent, text, done)));
   }
 
-  function workRow({ agent, depth }, pop) {
+  function workRow({ agent, depth }, view) {
     const row = node("div", "chat-work-row");
     row.style.paddingLeft = `${12 + depth * 14}px`;
     const top = node("div", "chat-work-top");
@@ -947,7 +973,7 @@ export function openChat(el, computerName, child, opts = {}) {
     top.append(node("div", "chat-work-glyph", providerLetter(agent.provider)), main);
     const stateText = () => `${workStateText(agent)}${workElapsed(agent)}`;
     const state = node("div", `chat-work-state ${workStateClass(agent)}`, stateText());
-    if (workPopover?.el === pop) workPopover.times.push(() => { const text = stateText(); if (state.textContent !== text) state.textContent = text; });
+    view.times.push(() => { const text = stateText(); if (state.textContent !== text) state.textContent = text; });
     top.append(state);
     top.tabIndex = 0;
     top.setAttribute("role", "button");
@@ -1218,6 +1244,8 @@ export function openChat(el, computerName, child, opts = {}) {
     quotaHost,
     updateOverview,
     insert(text) { composer.insert(text); },
+    helpers: mountHelpers,
+    hasHelpers: () => toldHelpers,
     /** Add dropped Files to the composer's pending attachments. */
     attach(files) { composer.attach(files); },
     focus() { composer.focus(); },

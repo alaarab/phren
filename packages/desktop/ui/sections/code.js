@@ -163,7 +163,8 @@ function countTotals(entry) {
   return { functions: f, types: t, recent: f + t };
 }
 
-export function mountCode(root) {
+/** The code index. `scoped` is one project's own Code tab: no list of projects, `open({ computer, project })` says which. */
+export function mountCode(root, { scoped = false } = {}) {
   ensureCss();
   root.innerHTML = `
     <div class="cd">
@@ -211,6 +212,13 @@ export function mountCode(root) {
   const splitEl = root.querySelector("[data-split]");
   const moreBtn = root.querySelector("[data-more]");
   const menuEl = root.querySelector("[data-menu]");
+
+  if (scoped) {
+    root.querySelector(".cd").classList.add("scoped");
+    titleEl.hidden = true;
+    titleEl.after(statusEl);
+    menuEl.parentElement.before(reindexBtn);
+  }
 
   const state = {
     computers: [],
@@ -371,8 +379,10 @@ export function mountCode(root) {
 
   reindexBtn.addEventListener("click", () => void reindex());
 
-  store.subscribe(refreshComputers);
-  refreshComputers();
+  if (!scoped) {
+    store.subscribe(refreshComputers);
+    refreshComputers();
+  }
 
   // ── Index status ───────────────────────────────────────────────────────
   async function openProject() {
@@ -1228,6 +1238,17 @@ export function mountCode(root) {
 
   window.addEventListener("keydown", (ev) => { if (ev.key === "Escape" && dossier.open) closeDossier(); });
 
+  /** Show another project (the Code tab of its page); the one shown already stays as it is. */
+  function open({ computer, project }) {
+    if (state.computer === computer && state.project === project) return;
+    if (dossier.open) closeDossier();
+    state.computer = computer;
+    resetForProject(project);
+    renderHead();
+    renderBody();
+    void openProject();
+  }
+
   // Everything is drawn as it arrives, shown or not; only the index's age moves on by itself.
-  return { show: renderStatus, hide() {}, focus() {} };
+  return { open, show: renderStatus, hide() {}, focus() {} };
 }

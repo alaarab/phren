@@ -6,6 +6,9 @@
 .section-code { overflow: hidden; }
 
 .cd { display: flex; height: 100%; min-height: 0; }
+/* One project's Code tab: its page already names it. */
+.cd.scoped .cd-rail { display: none; }
+.cd.scoped .cd-head { padding: 8px 20px; gap: 6px; background: none; }
 
 /* ------------------------------------------------------------------ rail */
 .cd-rail {

@@ -8,6 +8,7 @@ import { hookDrift, hookVersion, updateCommand } from "../shell/hook-drift.js";
 import { hostColor } from "../shell/host-color.js";
 import { openLaunchSheet } from "../shell/launch.js";
 import { repositories } from "../shell/resources.js";
+import { mountPagesPane } from "./pages-pane.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { projectOf, sessionKind, sessions, store } from "../shell/store.js";
 import { renderJobs } from "./home/jobs.js";
@@ -84,8 +85,12 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
   const detail = el("section", "cm-detail");
   const parts = Object.fromEntries(["head", "notes", "agents", "most", "more"].map((name) => [name, el("div", `cm-${name}`)]));
   detail.append(...Object.values(parts));
+  // The chosen computer's open pages and browsers, in place of its details while open.
+  const pages = el("section", "cm-pages");
+  pages.hidden = true;
+  let pagesPane = null; // { computer, handle }
   const columns = el("div", "cm-columns");
-  columns.append(list, detail);
+  columns.append(list, detail, pages);
   page.append(head, form, columns);
   root.replaceChildren(page);
 
@@ -119,6 +124,23 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
     if (known) return known;
     const body = await repositories.read(name).catch(() => null);
     return homeIn((body?.repos ?? []).map((repo) => repo.directory)) ?? "/";
+  }
+
+  function openPages(computer) {
+    closePages();
+    const bar = el("div", "cm-pages-head");
+    bar.append(button(`\u2039 ${computer}`, () => { closePages(); render(); parts.head.querySelector(".cm-open-pages")?.focus(); }), el("h2", "cm-detail-name", "Open pages and browsers"));
+    const into = el("div", "cm-pages-body");
+    pages.append(bar, into);
+    pagesPane = { computer, handle: mountPagesPane(into, { computer }) };
+    render();
+    bar.querySelector("button").focus();
+  }
+
+  function closePages() {
+    pagesPane?.handle.close();
+    pagesPane = null;
+    pages.replaceChildren();
   }
 
   function renderCard(c) {
@@ -160,7 +182,10 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
   }
 
   function renderDetail(c) {
-    detail.hidden = !c;
+    // Another computer, or this one gone: its pages close.
+    if (pagesPane && (pagesPane.computer !== c?.computer || c.state !== "online")) closePages();
+    pages.hidden = !pagesPane;
+    detail.hidden = !c || Boolean(pagesPane);
     if (!c) return;
     const online = c.state === "online";
     const version = hookVersion(c);
@@ -171,8 +196,9 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
       const name = el("h2", "cm-detail-name", c.computer);
       const shell = button("Shell", async () => { const home = await homeOf(c.computer); showSection("agents"); sectionHandle("agents")?.openShell?.(c.computer, home); });
       const start = button("New agent", () => openLaunchSheet({ computer: c.computer }), " accent");
-      shell.disabled = start.disabled = !online;
-      return [mark(c.computer, online), name, el("span", "cm-facts", facts), el("span", "spacer"), shell, start];
+      const open = button("Open pages and browsers", () => openPages(c.computer), " cm-open-pages");
+      shell.disabled = start.disabled = open.disabled = !online;
+      return [mark(c.computer, online), name, el("span", "cm-facts", facts), el("span", "spacer"), open, shell, start];
     });
     const findings = online ? (c.resources?.health ?? []).filter((one) => one.severity !== "info").slice(0, 4) : [];
     const warnings = online && !findings.length ? c.resources?.warnings ?? [] : [];
@@ -278,6 +304,6 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
     hide() { visible = false; details.get(chosen)?.card.cancelHealth(); },
     /** Choose a computer; `add` opens the form for a new one. */
     open({ computer, add: adding } = {}) { if (computer) choose(computer); if (adding) showForm(true); render(); },
-    destroy() { unsubscribe(); for (const record of details.values()) record.card.cancelHealth(); },
+    destroy() { unsubscribe(); closePages(); for (const record of details.values()) record.card.cancelHealth(); },
   };
 }

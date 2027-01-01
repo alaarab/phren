@@ -607,8 +607,6 @@ test("Home reads and handles keys only while shown, including a hidden first mou
 test("the list opens every page, and Conductor shows the running conductor", async ({ page }) => {
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await expect(page.locator("#section-pills .section-name")).toHaveText(["Home", "Projects", "Computers", "Memory", "Schedules", "Studio", "Conductor"]);
-  await page.locator("#list-more > summary").click();
-  await expect(page.locator("#list-more .section-name")).toHaveText(["Code", "CI", "Trains", "Previews", "Browsers"]);
   await page.locator('.section-pill[data-section="conductor"]').click();
   await expect(page.locator(".conductor-run-title")).toHaveText("Conductor");
   await expect(page.getByText("No conductor is running")).toHaveCount(0);
@@ -1323,8 +1321,8 @@ test("⌘1–⌘9 open the list's pages in order", async ({ page }) => {
   await expect(page.locator(".section-projects")).toBeVisible();
   await page.keyboard.press(`${mod}+1`);
   await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-current", "page");
-  await page.keyboard.press(`${mod}+9`); // the ninth row stands under More: it opens and its row shows
-  await expect(page.locator('.section-pill[data-section="code"]')).toBeVisible();
+  await page.keyboard.press(`${mod}+9`); // the ninth and last row
+  await expect(page.locator('.section-pill[data-section="settings"]')).toHaveAttribute("aria-current", "page");
   await page.keyboard.press(`${mod}+1`);
   await expect(page.locator('.section-pill[data-section="home"]')).toHaveAttribute("aria-current", "page");
 });

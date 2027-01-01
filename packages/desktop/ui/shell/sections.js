@@ -4,15 +4,14 @@
 //
 // registerSection(id, { label, order, place?, parent?, icon?, badge?, mount(el, ctx) -> { show?(), hide?(), focus?() } })
 //
-// `place` is where its row stands: "list" (the default), "more" (folded under
-// More), "agents" (the heading of the agent list), "foot" (an icon at the
-// bottom) or "none" (no row: it is opened from `parent`, whose row it marks).
+// `place` is where its row stands: "list" (the default), "agents" (the
+// heading of the agent list), "foot" (an icon at the bottom) or "none" (no row: it is opened from `parent`, whose row it marks).
 
 import { el } from "../dom.js";
 
 const sections = new Map();
 let current = null;
-let places = null; // { list, more, agents, foot } -> the element its rows stand in
+let places = null; // { list, agents, foot } -> the element its rows stand in
 let hostEl = null;
 const changeListeners = new Set();
 
@@ -52,7 +51,7 @@ export function registerSection(id, def) {
   if (places) renderRows();
 }
 
-/** `rows` are the elements the rows stand in: { list, more, agents, foot }; `more` is a <details> with a nav inside. */
+/** `rows` are the elements the rows stand in: { list, agents, foot }. */
 export function installSections(rows, host) {
   places = rows;
   hostEl = host;
@@ -184,12 +183,9 @@ function makeRow(id, index) {
 }
 
 function renderRows() {
-  const into = { list: [], more: [], agents: [], foot: [] };
+  const into = { list: [], agents: [], foot: [] };
   for (const [index, id] of rowIds().entries()) into[sections.get(id).place]?.push(makeRow(id, index));
-  const more = places.more?.querySelector("nav");
   places.list.replaceChildren(...into.list);
-  more?.replaceChildren(...into.more);
-  if (places.more) places.more.hidden = !into.more.length;
   places.agents?.replaceChildren(...into.agents);
   places.foot?.replaceChildren(...into.foot);
   markSelected();
@@ -204,8 +200,6 @@ function markSelected() {
     row.classList.toggle("selected", on);
     if (on) row.setAttribute("aria-current", "page"); else row.removeAttribute("aria-current");
   }
-  // The open page's row is never out of sight.
-  if (open && places?.more && sections.get(open)?.place === "more") places.more.open = true;
 }
 
 function setRowText(id, name, text) {

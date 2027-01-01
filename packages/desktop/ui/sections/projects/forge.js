@@ -30,6 +30,19 @@ export function pullRow(pull, terms) {
   return row;
 }
 
+/** "Fix it" on the checkout's own pull request: a new agent on its branch with the failing checks. */
+export function fixButton(computer, project, { host, branch, current: pull }) {
+  const terms = hostTerms(host);
+  const failing = (pull.checkRuns || []).filter((run) => run.state === "failing");
+  const fix = el("button", "pj-btn pj-fixit", "Fix it");
+  fix.title = "Start a new agent on this branch with the failing checks";
+  fix.addEventListener("click", () => openLaunchSheet({
+    project: project.name, computer, title: `Fix ${terms.ref}${pull.number}`, label: `Fix ${terms.ref}${pull.number}`,
+    prompt: fixItPrompt({ ref: terms.ref, number: pull.number, title: pull.title, head: branch, url: pull.url, failing: failing.length ? failing : [{ name: "checks", url: pull.pipeline?.url }] }),
+  }));
+  return fix;
+}
+
 export function checksPill(checks) {
   if (!["passing", "failing", "pending"].includes(checks)) return "";
   return el("span", `pj-checks ${checks}`, checksWord(checks));
@@ -99,17 +112,7 @@ export function createForge(ctx) {
     const branch = el("div", "pj-forge-branch");
     branch.append(el("span", "pj-chip pj-mono", res.branch || "detached"));
     if (res.current) branch.append(el("span", "pj-row-sub", `${terms.ref}${res.current.number} ${res.current.state === "OPEN" || !res.current.state ? "open" : String(res.current.state).toLowerCase()}`), checksPill(res.current.checks));
-    const failing = (res.current?.checkRuns || []).filter((run) => run.state === "failing");
-    if (res.current?.checks === "failing" && res.branch) {
-      const fix = el("button", "pj-btn pj-fixit", "Fix it");
-      fix.title = "Start a new agent on this branch with the failing checks";
-      const pull = res.current;
-      fix.addEventListener("click", () => openLaunchSheet({
-        project: project.name, computer: state.detail.computer, title: `Fix ${terms.ref}${pull.number}`, label: `Fix ${terms.ref}${pull.number}`,
-        prompt: fixItPrompt({ ref: terms.ref, number: pull.number, title: pull.title, head: res.branch, url: pull.url, failing: failing.length ? failing : [{ name: "checks", url: pull.pipeline?.url }] }),
-      }));
-      branch.append(el("span", "pj-spacer"), fix);
-    }
+    if (res.current?.checks === "failing" && res.branch) branch.append(el("span", "pj-spacer"), fixButton(state.detail.computer, project, res));
     list.append(branch);
     if (res.available === false) {
       if (res.reason === "auth" && forge.projectHostToken && res.directory && tokenPage(host)) {
