@@ -1501,7 +1501,7 @@ test("a project page opens with Today: its chats, pull request and memory from t
   await expect(page).toHaveURL(/#\/memory$/);
   await expect(page.locator(".mem-row", { hasText: "caps findings at 500" })).toBeVisible();
 
-  await page.locator("button", { hasText: /^Projects$/ }).nth(1).click();
+  await page.locator('.section-pill[data-section="projects"]').click();
   await expect(page).toHaveURL(/#\/projects$/);
   // Back on the same project page; showing it again inside the five minute window reads nothing.
   await expect(today).toBeVisible();
@@ -1712,7 +1712,7 @@ test("crossing the narrow breakpoint restores the wide layout and closes the nar
 test("a narrow pane in a wide window gets the compact chat header and composer", async ({ page }) => {
   await openNarrowChat(page, 1280);
   await expect(page.locator(".chat-sub")).toBeVisible();
-  await page.locator("#side").evaluate((el) => { (el as HTMLElement).style.width = "900px"; }); // the chat pane is now ~320 px
+  await page.locator("#side").evaluate((el) => { (el as HTMLElement).style.width = "704px"; }); // the chat pane is now ~320 px
   await expect(page.locator(".chat-sub")).toBeHidden();
   await expect(page.locator(".chat-title")).toHaveAttribute("title", /phren/);
   const pane = (await page.locator(".session-doc").first().boundingBox())!;

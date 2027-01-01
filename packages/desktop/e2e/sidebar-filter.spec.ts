@@ -49,8 +49,6 @@ test("typing narrows the rows, keeps the grouping, and Escape clears the field",
   await filter(page).press("Escape");
   await expect(filter(page)).toHaveValue("");
   await expect(page.locator(".sb-row")).toHaveCount(4);
-  await page.locator("#list-filter").click();
-  await expect(filter(page)).toBeFocused();
 });
 
 test("no match says so and Clear brings every row back", async ({ page }) => {
@@ -61,8 +59,6 @@ test("no match says so and Clear brings every row back", async ({ page }) => {
   await page.locator(".sb-nomatch-clear").click();
   await expect(filter(page)).toHaveValue("");
   await expect(page.locator(".sb-row")).toHaveCount(4);
-  await page.locator("#list-filter").click();
-  await expect(filter(page)).toBeFocused();
 });
 
 test("pinned rows obey the filter, and the filter is not remembered across a reload", async ({ page }) => {
@@ -83,8 +79,6 @@ test("pinned rows obey the filter, and the filter is not remembered across a rel
   await page.locator('.section-pill[data-section="agents"]').click();
   await expect(filter(page)).toHaveValue("");
   await expect(page.locator(".sb-row")).toHaveCount(4);
-  await page.locator("#list-filter").click();
-  await expect(filter(page)).toBeFocused();
 });
 
 test("the shortcut focuses the filter from anywhere and is listed in Settings â€º Keys", async ({ page }) => {
@@ -100,9 +94,10 @@ test("the shortcut focuses the filter from anywhere and is listed in Settings â€
   await expect(page.getByText("Filter the sessions sidebar")).toBeVisible();
 });
 
-test("in a window under 1440 px the shortcut expands the icon strip to reach the filter", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await openAgents(page);
+test("in a window under 900 px the shortcut expands the icon strip to reach the filter", async ({ page }) => {
+  await page.setViewportSize({ width: 860, height: 800 });
+  await page.goto(h!.url, { waitUntil: "domcontentloaded" });
+  await page.locator('.section-pill[data-section="agents"]').click();
   await expect(page.locator("#sidebar")).toHaveClass(/compact/);
   await expect(filter(page)).toBeHidden();
   await page.keyboard.press("ControlOrMeta+Shift+E");

@@ -886,6 +886,7 @@ button.handoff-link:hover { color: var(--accent); }
 .list-agents { flex: none; display: flex; align-items: center; margin-top: 6px; padding: 5px 6px 0; border-top: 1px solid var(--border); }
 .list-agents nav { flex: 1; min-width: 0; }
 .list-agents .section-pill { height: 24px; color: var(--muted); font-size: 12px; }
+.list:not(.strip) .list-agents .section-symbol { display: none; }
 .list-agents .section-pill.selected { background: transparent; color: var(--text); }
 .list-agents .list-icon { width: 24px; height: 24px; }
 .list .sidebar { flex: 1; min-height: 0; }
@@ -897,7 +898,8 @@ button.handoff-link:hover { color: var(--accent); }
 
 /* The narrow strip: icons, and one state dot per agent. */
 .list.strip { width: 56px; }
-.list.strip :is(.wordmark, .section-name, .section-note, .list-more > summary, #list-filter, .conn, #list-agents) { display: none; }
+.list.strip :is(.wordmark, .section-name, .section-note, .list-more > summary, #list-filter, .conn) { display: none; }
+.list.strip .list-agents { padding: 5px 0 0; }
 .list.strip .list-head { flex-direction: column; gap: 6px; padding: 8px 0 6px; }
 .list.strip .list-new { width: 30px; margin: 0; padding: 0; overflow: hidden; color: transparent; position: relative; }
 .list.strip .list-new::after { content: "+"; position: absolute; inset: 0; color: #fff; font: 600 16px/25px var(--prose); }

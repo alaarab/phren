@@ -61,6 +61,7 @@ const openSession = (computer, child) => { showSection("agents"); agents().openS
 const ICON = (paths) => `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
 const ICONS = {
   home: ICON('<path d="M4 11l8-7 8 7v8.5a.5.5 0 0 1-.5.5H15v-6H9v6H4.5a.5.5 0 0 1-.5-.5z"/>'),
+  agents: ICON('<path d="M4 6.5A1.5 1.5 0 0 1 5.5 5h13A1.5 1.5 0 0 1 20 6.5v8a1.5 1.5 0 0 1-1.5 1.5H11l-4.5 4v-4h-1A1.5 1.5 0 0 1 4 14.5z"/>'),
   projects: ICON('<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h8A1.5 1.5 0 0 1 20 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-14A1.5 1.5 0 0 1 3 17.5z"/>'),
   computers: ICON('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>'),
   memory: ICON('<circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M11 7l-5 9M13 7l5 9M7.2 18h9.6"/>'),
@@ -73,7 +74,7 @@ registerSection("home", { label: "Home", order: 10, icon: ICONS.home, badge: tru
   openSession,
   openPulls(computer, child) { showSection("agents"); agents().openPulls(computer, child); },
 }) });
-registerSection("agents", { label: "Agents", order: 20, place: "agents", mount: (el) => mountAgents(el) });
+registerSection("agents", { label: "Agents", order: 20, place: "agents", icon: ICONS.agents, mount: (el) => mountAgents(el) });
 registerSection("projects", { label: "Projects", order: 30, icon: ICONS.projects, readAhead: true, mount: (el) => mountProjects(el) });
 registerSection("computers", { label: "Computers", order: 35, icon: ICONS.computers, mount: (el) => mountComputers(el, { openSession }) });
 registerSection("memory", { label: "Memory", order: 40, icon: ICONS.memory, readAhead: true, mount: (el) => mountMemory(el) });
