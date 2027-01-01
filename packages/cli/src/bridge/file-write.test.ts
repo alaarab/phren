@@ -1,4 +1,5 @@
-import { readdir, lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
+import { constants } from "node:fs";
+import { copyFile, readdir, lstat, mkdir, mkdtemp, open, readFile, rm, stat, symlink, writeFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,11 +14,12 @@ vi.mock("node:fs/promises", async original => {
   const resolve = (file: string) => slowRename.foldCase && path.basename(file) === "app.ts"
     ? path.join(path.dirname(file), "App.ts") : file;
   return {
+    ...actual,
     link: async (from: string, to: string) => {
       if (slowRename.noLinks) throw Object.assign(new Error("unsupported"), { code: "EPERM" });
       return actual.link(from, to);
     },
-    ...actual,
+    copyFile: vi.fn(actual.copyFile),
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       if (slowRename.full) vi.spyOn(handle, "writeFile").mockImplementationOnce(async () => {
@@ -57,6 +59,7 @@ describe("writeRepoFile", () => {
     slowRename.noLinks = noLinks;
     try {
       const result = await writeRepoFile(root, name, "complete");
+      if (noLinks) expect(copyFile).toHaveBeenCalledWith(expect.any(String), path.join(root, name), constants.COPYFILE_EXCL);
       expect(result.version).toBe(await versionOf(name));
       expect(await readFile(path.join(root, name), "utf8")).toBe("complete");
     } finally { slowRename.noLinks = false; }

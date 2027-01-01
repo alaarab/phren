@@ -260,7 +260,7 @@ export class PromptDeliveries {
     while (this.records.length > MAX_RECORDS) this.records.shift();
     while (this.queueCache.size > 64) this.queueCache.delete(this.queueCache.keys().next().value!);
   }
-  private save() {
+  private save(reserving = false) {
     if (!this.file) return;
     // A record without a phone id is kept once it claimed a transcript row, so after a restart that row is not offered to another message.
     const kept = this.records.filter(record => record.id || record.entry !== undefined || record.joined === "turn" || record.promptEntryId);
@@ -293,9 +293,17 @@ export class PromptDeliveries {
     }
     const file = this.file;
     this.writing = this.writing.then(async () => {
-      await atomicInPrivateDir(file, { records: rows, promptClaims, rowDigests, messageDigests });
-      await atomicInPrivateDir(landedFile(file), landed);
-      await atomicInPrivateDir(queueBindingsFile(file), queue);
+      // Publish a new reservation last, so an auxiliary stall cannot leave
+      // an unsent receipt. Keep primary-first persistence for settled messages.
+      const auxiliary = async () => {
+        await atomicInPrivateDir(landedFile(file), landed);
+        await atomicInPrivateDir(queueBindingsFile(file), queue);
+      };
+      if (reserving) await auxiliary();
+      // A queued snapshot may outlive a cancelled reservation.
+      const records = rows.filter((row, i) => row.state !== "typed" || this.records.includes(kept[i]));
+      await atomicInPrivateDir(file, { records, promptClaims, rowDigests, messageDigests });
+      if (!reserving) await auxiliary();
       this.unsaved = false;
     }).catch(error => {
       if (!this.unsaved) logger.warn("deliveries", `Message states could not be saved; a retry after a Hook restart may send one twice: ${error instanceof Error ? error.message : String(error)}`);
@@ -339,7 +347,7 @@ export class PromptDeliveries {
       session: target.session, ...(startingScope ? { startingScope } : {}), ...(sessionBound ? { sessionBound: true } : {}), ...(typeof terminal === "string" ? { terminal } : {}), state: "typed", at: this.now() };
     this.records.push(record);
     this.lengths.set(record, promptKey(text).length);
-    this.save();
+    this.save(!!id);
     // Started before the caller types the message (a stat, against typing, then the agent's own write), so
     // the row it makes lands past the cursor; a row stamped after registration counts too (`rowIsOwn`).
     if (record.session && (record.source === "codex" || record.source === "claude")) {

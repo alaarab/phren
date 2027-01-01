@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { request } from "node:http";
 import { tmpdir, userInfo } from "node:os";
 import { homeDir } from "../home-paths.js";
-import { copyFile, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { phrenStoreRoot } from "./transcripts.js";
 import { locateProject } from "./locate.js";
@@ -151,6 +151,15 @@ export async function gitHead(root: string): Promise<string | undefined> {
   }
 }
 
+// Include inode and change time so atomic replacements and same-size saves
+// invalidate a review without reading large files on every status poll.
+export async function fingerprint(root: string, file: string): Promise<string> {
+  const info = await lstat(path.join(root, file), { bigint: true }).catch(error => {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+  });
+  return info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("-") : "missing";
+}
+
 /** `git status` as the app lists it: one record per file, a staged and an
  * unstaged section where each has a patch. Limited to `pathspecs` when given. */
 async function statusFiles(root: string, pathspecs: string[] = []): Promise<{ files: Json[]; totalFiles: number; truncated: boolean }> {
@@ -163,6 +172,8 @@ async function statusFiles(root: string, pathspecs: string[] = []): Promise<{ fi
     const original = /[RC]/.test(code) ? status[++index] : undefined;
     totalFiles++;
     if (files.length >= 500) { truncated = true; continue; }
+    // Capture before Git reads the patch so a later save cannot authorize discarding it.
+    const stamp = code[1] !== " " && !file.endsWith("/") ? await fingerprint(root, file) : undefined;
     const sections: Json[] = [];
     for (const [kind, staged, column] of [["staged", true, 0], ["unstaged", false, 1]] as const) {
       if (code === "??" || code[column] === " ") continue;
@@ -178,7 +189,7 @@ async function statusFiles(root: string, pathspecs: string[] = []): Promise<{ fi
         remaining -= Math.min(patch.length, limit); truncated ||= clipped;
       }
     }
-    files.push({ path: file, status: code, ...(file.endsWith("/") ? { directory: true, countsComplete: false } : {}), sections });
+    files.push({ path: file, status: code, ...(stamp ? { fingerprint: stamp } : {}), ...(file.endsWith("/") ? { directory: true, countsComplete: false } : {}), sections });
   }
   return { files, totalFiles, truncated };
 }

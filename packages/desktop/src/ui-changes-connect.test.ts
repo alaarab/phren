@@ -72,3 +72,25 @@ it("submits the host shown by the visible Connect card while a refresh has newer
     expect(root.all().some(node => node.textContent === "Sends the token to api-b.example")).toBe(false);
   } finally { view.close(); }
 });
+
+it("shows reconciliation output after a successful commit", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", { createElement: (tag: string) => new Element(tag.toUpperCase()), getElementById: () => true, activeElement: null, visibilityState: "visible" });
+  vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
+  vi.stubGlobal("localStorage", { getItem: () => "Ready", removeItem() {} });
+  const output = "Committed, but could not merge hook changes into the index. Review staged files.";
+  hooks.post.mockImplementation(async (_computer, route) => {
+    if (route === "/v1/git/status") return { repository: "/repo", branch: "feature", files: [{ path: "a", status: "M", staged: true }] };
+    if (route === "/v1/git/commit") return { ok: true, short: "abc", output };
+    return {};
+  });
+  const root = new Element();
+  const view = openChanges(root, { computer: "Desk", child: { target: { source: "claude", session: "chat" } } });
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    root.all().find(node => node.textContent === "✓ Commit")!.onclick!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hooks.post.mock.calls.some(([, route]) => route === "/v1/git/commit")).toBe(true);
+    expect(root.all().some(node => node.textContent === output)).toBe(true);
+  } finally { view.close(); }
+});

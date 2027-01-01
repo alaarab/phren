@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import path from "node:path";
 import { BridgeError, type Json } from "./protocol.js";
-import { git, gitHead, gitRoot, withReviewIndex, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
+import { fingerprint, git, gitHead, gitRoot, withReviewIndex, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
 import { tokenDestination } from "./git-host-http.js";
 import { detectHost, providerFor, unknownHost } from "./git-hosts.js";
 import { hostCredentialIdentity } from "./git-host-auth.js";
@@ -112,15 +112,6 @@ export async function defaultBranch(root: string, remote = "origin", push?: stri
   if (push) return push.find(name => name === "main" || name === "master") ?? null;
   const branches = new Set((await git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")).split("\n").filter(Boolean));
   return branches.has("main") ? "main" : branches.has("master") ? "master" : null;
-}
-
-// Include inode and change time so atomic replacements and same-size saves
-// invalidate a review without reading large files on every status poll.
-async function fingerprint(root: string, file: string): Promise<string> {
-  const info = await lstat(path.join(root, file), { bigint: true }).catch(error => {
-    if (error.code !== "ENOENT") throw error;
-  });
-  return info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join("-") : "missing";
 }
 
 export interface GitStatusFile { fingerprint?: string; path: string; status: string; staged: boolean; additions: number; deletions: number; binary?: boolean; directory?: boolean; countsComplete?: boolean }

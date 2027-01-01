@@ -45,7 +45,7 @@ export function runCombined(command: string, args: string[], cwd: string, timeou
     const group = process.platform !== "win32";
     const launch = () => spawn(command, args, {
       cwd, stdio: ["ignore", "pipe", "pipe"], detached: group,
-      env: { ...checkoutGitEnv(), ...extraEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_EDITOR: "true", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
+      env: { ...checkoutGitEnv(), GIT_CONFIG_NOSYSTEM: "1", ...extraEnv, GIT_EDITOR: "true", GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
     });
     const child = command === "gh" && (args[0] === "--version" || (args[0] === "auth" && args[1] === "status"))
       ? startProbe(launch, killProbeGroup) : launch();
@@ -179,7 +179,8 @@ export async function gitPush(cwd: string, confirmDefault: unknown, review?: unk
   }
   const args = ["-C", root, "--no-pager", "push", "--porcelain", ...(tracked || pinned ? [] : ["--set-upstream"]), remote, `${source}:refs/heads/${destination}`];
   countGit("projects");
-  const run = await runCombined("git", args, root, PUSH_TIMEOUT_MS);
+  // Honor the same system URL rewrites as remote get-url during review.
+  const run = await runCombined("git", args, root, PUSH_TIMEOUT_MS, { GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM });
   invalidateTree(root);
   if (run.code !== 0) {
     return { ok: false, output: run.timedOut ? `${run.output}\n[git push did not finish within ${PUSH_TIMEOUT_MS / 1000} seconds]`.trim() : run.output || "git push failed." };

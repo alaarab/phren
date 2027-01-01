@@ -40,6 +40,24 @@ describe("git routes", () => {
     return { root, git };
   }
 
+  it("captures the pre-save fingerprint alongside the unstaged patch", async () => {
+    const { root } = await repository();
+    await writeFile(path.join(root, "root.txt"), "before");
+    const diff = await repositoryDiff(root) as { files: { fingerprint?: string }[] };
+    const stamp = diff.files[0].fingerprint;
+    expect(stamp).toBe((await gitStatus(root)).files[0].fingerprint);
+    await writeFile(path.join(root, "root.txt"), "later save");
+    expect(stamp).not.toBe((await gitStatus(root)).files[0].fingerprint);
+  });
+
+  it("lists the deleted child when a file replaces its directory", async () => {
+    const { root } = await repository();
+    await rm(path.join(root, "folder"), { recursive: true });
+    await writeFile(path.join(root, "folder"), "replacement");
+    expect((await gitStatus(root)).files).toContainEqual(expect.objectContaining({ path: "folder/inner.txt", fingerprint: "missing" }));
+    expect((await repositoryDiff(root)).files).toContainEqual(expect.objectContaining({ path: "folder/inner.txt" }));
+  });
+
   it("counts staged, unstaged and untracked work and shows both edits of one file", async () => {
     const { root, git } = await repository();
     // Exercise Windows-style conversion warnings on every platform.

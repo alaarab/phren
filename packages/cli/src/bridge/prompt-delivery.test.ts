@@ -125,6 +125,32 @@ describe("first prompt across Hook restarts", () => {
     expect(store.status(deliveryId, target).state).toBe("unknown");
   });
 
+  it("can retry after a restart during a stalled auxiliary reservation write", async () => {
+    const store = restart(), atomic = protocol.atomicInPrivateDir;
+    let release!: () => void;
+    const stall = new Promise<void>(resolve => { release = resolve; });
+    let recovered!: PromptDeliveries;
+    const deadline = setTimeout(release, 6000);
+    const write = vi.spyOn(protocol, "atomicInPrivateDir").mockImplementation(async (name, ...args) => {
+      if (name !== file) await stall;
+      await atomic(name, ...args);
+    });
+    try {
+      await expect(send(store)).rejects.toMatchObject({ status: 503, details: { promptNotSent: true } });
+      expect(prompt).not.toHaveBeenCalled();
+      recovered = restart();
+      expect(recovered.status(deliveryId, target).state).toBe("unknown");
+    } finally {
+      clearTimeout(deadline);
+      release();
+      await store.flush();
+      write.mockRestore();
+    }
+    await send(recovered);
+    await recovered.flush();
+    expect(prompt).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses to type when the reservation cannot be saved", async () => {
     const store = restart();
     await mkdir(file);

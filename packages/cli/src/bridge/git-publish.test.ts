@@ -131,6 +131,19 @@ describe("git publish routes", () => {
     expect(await git("ls-tree", "HEAD", "b")).toBe("");
   });
 
+  it("reports a hook conflict and keeps the concurrent staged edit", async () => {
+    const { root, git } = await clone();
+    const hook = path.join(root, ".git/hooks/pre-commit");
+    await writeFile(hook, "#!/bin/sh\necho fixed > a\ngit add a\necho later > a\nGIT_INDEX_FILE=.git/index git add a\n", { mode: 0o755 });
+    await writeFile(path.join(root, "a"), "before");
+    await git("add", "a");
+    expect(await gitCommit(root, "Format", (await gitStatus(root)).indexTree)).toMatchObject({
+      ok: true, output: expect.stringContaining("Review staged files."),
+    });
+    expect((await git("show", "HEAD:a")).trim()).toBe("fixed");
+    expect((await git("show", ":a")).trim()).toBe("later");
+  });
+
   it("rejects a changed staged snapshot without moving HEAD", async () => {
     const { root, git } = await clone();
     const head = await git("rev-parse", "HEAD");
@@ -197,6 +210,25 @@ describe("git publish routes", () => {
   async function pushReview(root: string) {
     return gitPush(root, undefined).then(() => { throw new Error("Expected confirmation"); }, (error: BridgeError) => error.details?.pushReview);
   }
+
+  it("pushes to the same system-rewritten destination it reviewed", async () => {
+    const { root, remote, git, remoteGit } = await clone();
+    const other = await clone();
+    await git("push", "--force", other.remote, "main");
+    const before = await remoteGit("rev-parse", "main");
+    await git("commit", "--allow-empty", "-qm", "pending");
+    const config = path.join(root, "system.config");
+    await git("config", "--file", config, `url.${other.remote}.pushInsteadOf`, remote);
+    vi.stubEnv("GIT_CONFIG_SYSTEM", config);
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
+    try {
+      const token = await pushReview(root);
+      expect(token).toBeTruthy();
+      expect(await gitPush(root, true, token)).toMatchObject({ ok: true });
+      expect(await remoteGit("rev-parse", "main")).toBe(before);
+      expect(await other.remoteGit("rev-parse", "main")).toBe(await git("rev-parse", "HEAD"));
+    } finally { vi.unstubAllEnvs(); }
+  });
 
   it.each(["master", "feature"])("guards master without a recorded remote HEAD from %s", async branch => {
     const { root, git, remoteGit } = await clone();

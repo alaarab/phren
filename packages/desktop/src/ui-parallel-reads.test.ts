@@ -46,3 +46,9 @@ it("requests the diff while status is pending and rejects a superseded checkout"
   await vi.advanceTimersByTimeAsync(5000);
   await done;
 });
+
+it("refuses an older patch when the save precedes the status fingerprint", async () => {
+  await expect(readChanges(async (route: string) => ({
+    indexTree: "same", files: [{ path: "a", fingerprint: route.endsWith("/status") ? "new" : "old" }],
+  }))).rejects.toThrow(/file changed/i);
+});

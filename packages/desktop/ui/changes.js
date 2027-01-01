@@ -469,6 +469,7 @@ export function openChanges(el, ctx) {
         // A late commit must not clear another checkout's message or a new edit.
         if (key === commitKey && state.draft === submitted) state.draft = "";
         try { if (localStorage.getItem(key) === submitted) localStorage.removeItem(key); } catch { /* storage unavailable */ }
+        if (res.output) state.notice = { title: "Commit output", message: res.output };
         state.landed = `Committed ${res.short || ""} ${res.subject || ""}`.trim();
       }
       state.error = ""; state.confirm = null;
