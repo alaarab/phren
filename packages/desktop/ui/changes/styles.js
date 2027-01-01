@@ -103,7 +103,7 @@ export const CHANGES_CSS = `
 .chg-card-note{text-align:center;font-size:12.5px;color:var(--muted)}.chg-card-note.done{color:var(--done);font-weight:600}
 .chg-card-menu{display:flex;flex-direction:column;padding:4px 0;border-block:1px solid var(--border)}
 .chg-card-item{border:0;border-radius:6px;background:none;color:var(--text);padding:7px 8px;text-align:left;font:13px system-ui,sans-serif;cursor:pointer}
-.chg-card-item[data-act="all"]{color:var(--accent)}.chg-card-item:hover:not(:disabled),.chg-card-item:focus-visible{background:var(--raised)}.chg-card-item:disabled{opacity:.4;cursor:default}
+.chg-card-hint{padding:7px 8px 5px;color:var(--dim);font-size:12px}.chg-card-item[data-act="all"]{color:var(--accent)}.chg-card-item:hover:not(:disabled),.chg-card-item:focus-visible{background:var(--raised)}.chg-card-item:disabled{opacity:.4;cursor:default}
 .chg-commit-files{display:flex;flex-direction:column;max-height:38vh;overflow:auto}
 .chg-commit-file{display:flex;align-items:center;gap:9px;padding:7px 2px;border-bottom:1px solid var(--border);cursor:pointer}
 .chg-commit-path{flex:1;min-width:0;overflow-wrap:anywhere}.chg-commit-path,.chg-commit-count{font:12px "JetBrains Mono",ui-monospace,Menlo,monospace;color:var(--text)}.chg-commit-count{color:var(--muted);white-space:nowrap}
