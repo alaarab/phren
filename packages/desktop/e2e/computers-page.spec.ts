@@ -112,3 +112,20 @@ test("the arrows go on from the chosen card, and Tab stops at the list once", as
   await expect(page.locator('.cm-card:not([tabindex="-1"])')).toBeFocused();
   await expect(card(page, "Devbox")).toHaveAttribute("aria-selected", "true");
 });
+
+test("a recording for a bug report starts at the chosen computer, and others can join", async ({ page }) => {
+  h = await start("computers-record", []);
+  const started: unknown[] = [];
+  await page.route("**/api/trace", (route) => route.fulfill({ json: { status: { recording: false }, traces: [] } }));
+  await page.route("**/api/trace/start", (route) => { started.push(route.request().postDataJSON()); return route.fulfill({ json: { file: "/tmp/one.trace" } }); });
+  await page.goto(`${h.url}#/computers`, { waitUntil: "domcontentloaded" });
+  await card(page, "Devbox").click();
+  await page.getByText("Record for a bug report").click();
+  await page.getByRole("button", { name: "Start recording" }).click();
+  await expect.poll(() => started).toEqual([{ computers: ["Devbox"] }]);
+  // Choosing another computer while it is open starts from that one.
+  await page.locator(".cm-card").first().click();
+  await page.locator(".cm-record-body").getByText("Devbox").click();
+  await page.getByRole("button", { name: "Start recording" }).click();
+  await expect.poll(() => started.at(-1)).toEqual({ computers: ["This computer", "Devbox"] });
+});

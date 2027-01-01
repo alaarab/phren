@@ -16,13 +16,9 @@ const CSS_ID = "conductor-css";
 const POLL_MS = 15_000;
 const MAX_DISPATCHES = 60;
 const HARNESSES = ["codex", "claude", "opencode"].map((source) => [source, HARNESS_LABELS[source]]);
-const TABS = [
-  ["dispatches", "Dispatches"],
-  ["inbox", "Inbox"],
-  ["grants", "Grants"],
-  ["sets", "Sets"],
-  ["authority", "Authority"],
-];
+const TABS = [["dispatches", "Jobs"], ["inbox", "Inbox"], ["sets", "Works across"]];
+// What it may do stands in Settings, Release rights: each as a part of its own.
+const PARTS = [...TABS, ["authority", "Release actions"], ["grants", "The conductor may"]];
 
 /** Add this section's stylesheet once (index.html does not load it). */
 function ensureCss() {
@@ -57,7 +53,8 @@ function scopeTitle(scope) {
 }
 
 
-export function mountConductor(root) {
+/** The Conductor page; with `only`, one of PARTS by itself inside another page. */
+export function mountConductor(root, { only = null } = {}) {
   ensureCss();
   root.innerHTML = `
     <div class="conductor">
@@ -85,7 +82,8 @@ export function mountConductor(root) {
   const cardEl = root.querySelector("[data-card]");
   const tabsEl = root.querySelector("[data-tabs]");
   const errorEl = root.querySelector("[data-error]");
-  const panels = new Map(TABS.map(([id]) => [id, root.querySelector(`[data-panel="${id}"]`)]));
+  root.querySelector(".conductor").classList.toggle("part", Boolean(only));
+  const panels = new Map(PARTS.map(([id]) => [id, root.querySelector(`[data-panel="${id}"]`)]));
 
   let grantFormOpen = false;
   const state = {
@@ -146,6 +144,7 @@ export function mountConductor(root) {
       renderTabs();
       if (load && state.visible && state.tab !== "dispatches") void loadActiveTab();
     }
+    if (only) return;
     if (state.conductor) renderRunning();
     else renderNone();
     updateSub();
@@ -296,14 +295,13 @@ export function mountConductor(root) {
   function tabCount(id) {
     if (id === "dispatches") return dispatchRows().length;
     if (id === "inbox") return state.inbox?.items?.length ?? 0;
-    if (id === "grants") return state.grants?.length ?? 0;
     if (id === "sets") return state.sets?.sets?.length ?? 0;
-    if (id === "authority") return state.authority?.projects?.length ?? 0;
     return 0;
   }
 
   function renderTabs() {
-    patchChildren(tabsEl, TABS.map(([id, label]) => {
+    if (only) return;
+    patchChildren(tabsEl, [...TABS.map(([id, label]) => {
       const tab = el("button", `conductor-tab${state.tab === id ? " selected" : ""}`);
       tab.setAttribute("role", "tab");
       tab.setAttribute("aria-selected", String(state.tab === id));
@@ -312,7 +310,7 @@ export function mountConductor(root) {
       if (count) tab.append(el("span", "conductor-tab-count", String(count)));
       tab.addEventListener("click", () => { selectTab(id); void loadActiveTab(); });
       return { key: id, node: tab };
-    }));
+    }), { key: "rights", node: button("What it may do", "conductor-tab", () => showSection("settings")?.open?.("rights")) }]);
   }
 
   function selectTab(id) {
@@ -324,6 +322,8 @@ export function mountConductor(root) {
   }
 
   const renderActiveTab = () => ({ dispatches: renderDispatches, inbox: renderInbox, grants: renderGrants, sets: renderSets, authority: renderAuthority })[state.tab]();
+  /** Nothing is known because the read failed: the error line says so, and no list claims to be empty. */
+  const unread = (tab, rows) => state.loadErrors.has(tab) && !rows?.length;
   const oneNote = (panel, text) => { patchChildren(panel, [{ key: "note", node: el("div", "conductor-empty", text) }]); };
 
   // ---- dispatch rows --------------------------------------------------
@@ -536,6 +536,7 @@ export function mountConductor(root) {
   function renderGrants() {
     const panel = panels.get("grants");
     if (!state.loaded.grants) { oneNote(panel, "Loading grants\u2026"); return; }
+    if (unread("grants", state.grants)) { patchChildren(panel, []); return; }
     const computer = activeComputer();
     const nodes = [];
     const head = el("div", "conductor-panel-head");
@@ -666,6 +667,7 @@ export function mountConductor(root) {
   function renderAuthority() {
     const panel = panels.get("authority");
     if (!state.loaded.authority) { oneNote(panel, "Loading release authority\u2026"); return; }
+    if (unread("authority", state.authority?.projects)) { patchChildren(panel, []); return; }
     const policy = state.authority ?? { projects: [], confirmations: [] };
     const nodes = [];
     const push = (key, node, data) => nodes.push({ key, node, data });
@@ -841,8 +843,9 @@ export function mountConductor(root) {
   async function poll() {
     setError("");
     conductorCard({ load: false });
-    const jobs = [loadDispatches(), loadConductorStatus()];
+    const jobs = only ? [] : [loadDispatches(), loadConductorStatus()];
     if (state.tab !== "dispatches") jobs.push(loadActiveTab());
+    if (only) { await loadActiveTab(); return; }
     await Promise.all(jobs);
     paint.flush();
   }
@@ -970,7 +973,7 @@ export function mountConductor(root) {
     else conductorCard();
   });
 
-  selectTab("dispatches");
+  selectTab(only ?? "dispatches");
   const ahead = readAhead(poll);
   // The first poll comes from show(), which the section shell calls right after
   // mounting a visible section (and a hidden one waits for it).

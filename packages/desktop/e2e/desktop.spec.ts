@@ -301,8 +301,8 @@ test("palette, settings and the three-segment tool panel", async ({ page }) => {
   await page.evaluate(() => localStorage.clear());
   await page.locator(".sb-row", { hasText: "Fix login" }).click();
 
-  // The right panel has exactly Changes · Files · Search; Extensions moved to Settings.
-  await expect(page.locator("#side .bench-bar .segment")).toHaveText(["Result", "Files", "History", "Memory"]);
+  // The panel of an agent without helpers; Extensions are in Settings.
+  await expect(page.locator("#side .bench-bar .segment:visible")).toHaveText(["Result", "Files", "History", "Memory", "Preview"]);
 
   // Key names follow the computer: the Mac's symbols there, Ctrl elsewhere.
   const mac = await page.evaluate(() => /mac/i.test(navigator.userAgent));

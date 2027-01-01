@@ -43,8 +43,8 @@ test("lists each computer's rules in words, with its own empty state, and has no
   await expect(mine.locator(".approval-dates").first()).toContainText("(3d ago) · No expiry");
   await expect(mine.locator(".approval-dates").nth(1)).toContainText("Expires");
   await expect(page.locator('.approval-computer[data-computer="build-box"] .approval-empty')).toHaveText("No standing approval rules on build-box.");
-  await expect(page.locator(".settings-page:not([hidden])")).toContainText("from the phone");
-  await expect(page.locator(".settings-page:not([hidden]) button")).toHaveText(["Refresh"]);
+  await expect(page.locator(".settings-page-approvals")).toContainText("from the phone");
+  await expect(page.locator(".settings-page-approvals button")).toHaveText(["Refresh"]);
 });
 
 test("one computer's error does not hide the other's rules; Refresh reads again and nothing polls", async ({ page }) => {
@@ -56,7 +56,7 @@ test("one computer's error does not hide the other's rules; Refresh reads again 
   expect(before).toBe(2);
   await page.waitForTimeout(1500);
   expect(reads()).toBe(before);
-  await page.locator(".settings-page:not([hidden]) button", { hasText: "Refresh" }).click();
+  await page.locator(".settings-page-approvals button", { hasText: "Refresh" }).click();
   await expect.poll(reads).toBe(before + 2);
 });
 
@@ -68,9 +68,13 @@ test("is not read until the page is shown", async ({ page }) => {
   expect(reads()).toBe(0);
   await page.locator('.section-pill[data-section="settings"]').click();
   await expect.poll(reads).toBe(2);
-  // Another page of Settings and back: one more read of each computer.
+  // Moving about in Settings reads nothing again; leaving and coming back reads each computer once more.
   await page.locator(".settings-tab", { hasText: "Appearance" }).click();
   await page.locator(".settings-tab", { hasText: "Approvals" }).click();
+  await page.waitForTimeout(300);
+  expect(reads()).toBe(2);
+  await page.locator('.section-pill[data-section="home"]').click();
+  await page.locator('.section-pill[data-section="settings"]').click();
   await expect.poll(reads).toBe(4);
 });
 
@@ -83,7 +87,7 @@ for (const width of [360, 420]) {
     const report = await page.evaluate(() => {
       const body = document.querySelector(".settings-body")!;
       const out: string[] = [];
-      for (const e of [...document.querySelectorAll(".settings-page:not([hidden]) button, .approval-rule")]) {
+      for (const e of [...document.querySelectorAll(".settings-page-approvals button, .approval-rule")]) {
         const r = (e as HTMLElement).getBoundingClientRect();
         if (r.width === 0) continue;
         if (r.left < -0.5 || r.right > innerWidth + 0.5) out.push(`${e.tagName}.${(e as HTMLElement).className} ${Math.round(r.left)}..${Math.round(r.right)}`);

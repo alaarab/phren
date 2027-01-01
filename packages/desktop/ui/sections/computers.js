@@ -9,6 +9,7 @@ import { hostColor } from "../shell/host-color.js";
 import { openLaunchSheet } from "../shell/launch.js";
 import { repositories } from "../shell/resources.js";
 import { mountPagesPane } from "./pages-pane.js";
+import { buildDiagnostics } from "./settings/diagnostics.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { projectOf, sessionKind, sessions, store } from "../shell/store.js";
 import { renderJobs } from "./home/jobs.js";
@@ -83,7 +84,7 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
   list.setAttribute("role", "listbox");
   list.setAttribute("aria-label", "Computers");
   const detail = el("section", "cm-detail");
-  const parts = Object.fromEntries(["head", "notes", "agents", "most", "more"].map((name) => [name, el("div", `cm-${name}`)]));
+  const parts = Object.fromEntries(["head", "notes", "agents", "most", "more", "record"].map((name) => [name, el("div", `cm-${name}`)]));
   detail.append(...Object.values(parts));
   // The chosen computer's open pages and browsers, in place of its details while open.
   const pages = el("section", "cm-pages");
@@ -112,6 +113,7 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
   function choose(name) {
     if (chosen !== name) details.get(chosen)?.card.cancelHealth();
     chosen = name;
+    if (fold.open) record(name);
     render();
     // A read that leaving it stopped starts again; one that is done stays.
     details.get(name)?.card.loadHealth(false);
@@ -124,6 +126,20 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
     if (known) return known;
     const body = await repositories.read(name).catch(() => null);
     return homeIn((body?.repos ?? []).map((repo) => repo.directory)) ?? "/";
+  }
+
+  // Recording for a bug report: folded, and read only while it is open.
+  let recorder = null; // { computer, refresh }
+  const fold = el("details", "cm-record-fold");
+  const into = el("div", "cm-record-body");
+  fold.append(el("summary", null, "Record for a bug report"), into);
+  parts.record.append(fold);
+  fold.addEventListener("toggle", () => { if (fold.open) record(chosen); else recorder?.refresh.hide(); });
+  function record(computer) {
+    if (recorder?.computer === computer) { recorder.refresh(); return; }
+    recorder?.refresh.hide();
+    into.replaceChildren();
+    recorder = { computer, refresh: buildDiagnostics(into, { computer }) };
   }
 
   function openPages(computer) {
@@ -300,10 +316,11 @@ export function mountComputers(root, { openSession = () => {} } = {}) {
       loadAddresses();
       render();
       again?.card.loadHealth(true);
+      if (fold.open) record(chosen);
     },
-    hide() { visible = false; details.get(chosen)?.card.cancelHealth(); },
+    hide() { visible = false; recorder?.refresh.hide(); details.get(chosen)?.card.cancelHealth(); },
     /** Choose a computer; `add` opens the form for a new one. */
     open({ computer, add: adding } = {}) { if (computer) choose(computer); if (adding) showForm(true); render(); },
-    destroy() { unsubscribe(); closePages(); for (const record of details.values()) record.card.cancelHealth(); },
+    destroy() { unsubscribe(); closePages(); recorder?.refresh.hide(); for (const record of details.values()) record.card.cancelHealth(); },
   };
 }

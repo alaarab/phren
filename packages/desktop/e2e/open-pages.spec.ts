@@ -78,3 +78,13 @@ test("a computer's open pages and browsers stand on its page, every agent's, and
   await expect(page.locator(".cm-detail-name")).toHaveText("This computer");
   await expect(page.getByRole("button", { name: "Open pages and browsers" })).toBeFocused();
 });
+
+test("release rights that cannot be read are not called unrestricted", async ({ page }) => {
+  h = await startHarness("open-pages-rights", { overviewFrames: [overviewFrame([])], routes: {
+    "GET /v1/authority": () => ({ status: 404, json: { error: "unknown route" } }), "GET /v1/conductor/grants": () => ({ json: { grants: [{ scope: "project:shop", actions: ["dispatch"] }] } }) } });
+  await page.goto(`${h.url}#/settings`, { waitUntil: "domcontentloaded" });
+  await page.locator(".settings-tab", { hasText: "Release rights" }).click();
+  await expect(page.locator(".settings-rights-authority")).toContainText("Release authority needs the conductor module");
+  await expect(page.locator(".settings-rights-authority")).not.toContainText("Everything is go");
+  await expect(page.locator(".settings-rights-grants .conductor-card-row")).toContainText("shop");
+});

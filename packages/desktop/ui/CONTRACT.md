@@ -20,8 +20,7 @@ so changes redraw the cards while identical status frames preserve typed answers
 registers sections and wires keys, badge and notifications; nothing else lives there.
 
 The list, from the top: search (the palette), New and the strip toggle; the pages
-(`#section-pills`); More (`#list-more`, closed until opened or until a page in it
-is shown); the agents (`#sidebar`, with `#list-filter` for the filter and the
+(`#section-pills`); the agents (`#sidebar`, with `#list-filter` for the filter and the
 grouping); the foot with one mark per computer (`#conn-count`, opens Computers),
 the usage rings and Settings (`#section-icons`). `shell/list.js` owns the strip
 below 900 px. The computers marks have screen-reader text "n/m computers
@@ -230,8 +229,9 @@ when needed. `sections/settings/ui.js` also re-exports `el` for settings pages.
 - Home's Needs you: a row whose agent is simply waiting (`agentStatus` `waiting`, no approval) gets a reply box under it that sends `/v1/prompt` through `sendReply` (`shell/needs-notify.js`). Drafts and the last "Sent" / error stay per session across re-renders, and the block does not redraw while a reply box is focused (it catches up on blur).
 - `shell/launch.js`: `openLaunchSheet({ project, computer, role, prompt, title, label, chat })`; `chat: true` is a quick chat (the phren harness with `mode: "chat"`, role, worktree and permission hidden, disabled with a reason when the computer's Hook lacks `quickChat`), opened from a project page's Quick chat and the ⌘K command, the launch sheet over `POST /v1/workspaces/launch`. `prompt` shows an editable First prompt sent as the launch's `brief` (`{id, text}`); Fix it on a failing request (Changes › PRs, the project page's Code block) opens it with `fixItPrompt` from `git-review.js`.
 - `shell/usage-rings.js`: `mountUsageRings(el)` over the daemon's `GET /api/usage` (merged across computers with the CLI's `mergeAccountUsage`)). The popover lays accounts out like the phone's Account usage cards: title by email (plus the plan when one email has two), plan line, computers and age, every window with its reset ("not started" for a 5-hour window without one), API credits as dollars with their expiry, and Codex credits. Its text helpers (`accountTitles`, `subscriptionSummary`, `metaLine`, `windowText`, `creditsValue`) are exported for `src/ui-usage.test.ts`.
-- `sections/settings.js`: the page list and `mountSettings`; each page is a module in `sections/settings/` (`computers.js`, shown by `sections/computers.js`: `linkForm` and `computerCard`, link and revoke via `POST /api/computers/link|revoke`, health, resources, peers, files; `approvals.js` (read-only standing approval rules per online computer from `GET /v1/approval-rules`; wording in `approval-rule-text.js`, exported for `src/ui-approval-rules.test.ts`; loads when shown, Refresh button, no polling); `keys.js` with the summon row; `appearance.js`; `notifications.js`; `diagnostics.js`; `about.js`), sharing `settings/ui.js` (DOM and request helpers, `toggleRow`) and `settings/prefs.js` (localStorage keys). It re-exports `notifyEnabled()`, `badgeEnabled()`, `ciNotifyEnabled()`, `prNotifyEnabled()` and `stallNotifyEnabled()` from `settings/prefs.js`.
+- `sections/settings.js`: one page with every part under each other and the list that leads to them (`mountSettings`; built when first shown, read again when shown again); each part is a module in `sections/settings/` (`computers.js`, shown by `sections/computers.js`: `linkForm` and `computerCard`, link and revoke via `POST /api/computers/link|revoke`, health, resources, peers, files; `approvals.js` (read-only standing approval rules per online computer from `GET /v1/approval-rules`; wording in `approval-rule-text.js`, exported for `src/ui-approval-rules.test.ts`; loads when shown, Refresh button, no polling); `keys.js` with the summon row; `appearance.js`; `notifications.js`; `diagnostics.js`, shown by `sections/computers.js`; `about.js`), and Release rights is `mountConductor(el, { only })` for `authority` and `grants`. They share `settings/ui.js` (DOM and request helpers, `toggleRow`) and `settings/prefs.js` (localStorage keys). It re-exports `notifyEnabled()`, `badgeEnabled()`, `ciNotifyEnabled()`, `prNotifyEnabled()` and `stallNotifyEnabled()` from `settings/prefs.js`.
 - `shell/store-projects.js`: which projects there are. A project belongs to its store (`GET /v1/store/directory`), and a store is the same on two computers when its `id` or its `remote` is; a computer's synced copy is not "has the project". `projectCopies` lists one computer's copies and adds checkouts from `GET /v1/projects/repos` (`project`, `worktree`); `joinStores` gives every copy its key, store and name; `projectKeyOf` finds an agent's project. A project that shares its name with one of the computer's main store is `shadowed`: only its memory can be asked for, with `?store=<id>`. Projects, the palette, New agent and Memory's picker (`mainStores`) all read from here.
+- A project's tabs: `projects.js` mounts `code.js`, `trains.js` and `projects/checks.js` with `{ scoped: true }` when first opened and tells them the project with `open({ computer, project })`. The same pages across all projects have no row (`place: "none"`, `parent`) and open by address or ⌘K.
 - `sections/projects.js`: the Projects section entry point (`mountProjects`, its only export: state, header, per-computer store reads, routing between grid and page, show/hide/open/destroy). Each feature is a factory in `sections/projects/` over a shared context: `data.js` (pure parsers, knobs YAML, store-tree readers), `grid.js` (the list), `detail.js` (the page: Agents, Today, Code, issues, memory, Summary, where it is checked out, Skills, Knobs), `today.js` (the Today block and its midnight rollover), `forge.js` (the Code block, pull request rows), `sheets.js` (modal sheet and form controls) and `dialogs.js` (connect a host, add a project, edit knobs).
 - `sections/settings/about.js`: last Settings page; desktop version from `window.phrenDesktop.version` (Electron's `app.getVersion()`, or browser mode), live computer states and Hook versions from the shared store, and Copy for a bug report using exported `aboutText` with platform and user agent; shows "Copied" for 2 seconds.
 
@@ -930,8 +930,10 @@ long identity text can wrap independently.
 
 ### D1 — Fleet Browsers
 
-`sections/browsers.js` registers the Browsers palette command and mounts the Fleet
-page next to Previews. It follows the shared overview store for online computers,
+`sections/browsers.js` registers the Browsers palette command and mounts the page of
+every computer's browsers. `sections/pages-pane.js` mounts it and `previews.js` with
+`scoped: true` inside an agent's Preview tab (`open({ computer, pane })`: only the browsers
+started in that pane) and the Computers page; out of sight it reads nothing. It follows the shared overview store for online computers,
 gates reads on each Hook's `browsers` capability, and polls only while shown (15 s).
 Live rows show page title/URL, session, age, help and control hints. Recordings show
 date, duration and navigation count. Older Hooks show a newer-Phren message.
@@ -1070,8 +1072,10 @@ without a Hook patch) cannot be marked reviewed or given a patch-bound note.
 
 ### D4 — Forge CI preview and missing Hook transport
 
-`sections/forge.js` registers the Projects group's CI page (`mountForge`,
-`openForge(scope)`, `runsButton(scope)`). Projects has a CI entry per project;
+`sections/forge.js` mounts the CI page (`mountForge`, `openForge(scope)`,
+`runsButton(scope)`). On a project's Checks tab (`sections/projects/checks.js`) it is
+`scoped`: it only leads to the host, with no samples. `openForge` opens that tab, or the
+page when no store has the project;
 Changes › PRs adds a Runs button to the current request and each other request,
 without changing `ui/changes/*`. Scope carries computer, project, optional PR,
 branch and host link. Existing Hooks expose checks but no runs/detail/log routes,

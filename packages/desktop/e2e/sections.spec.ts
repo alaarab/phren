@@ -85,7 +85,9 @@ test("Conductor keeps an open grant form, a pending confirm and unchanged rows t
   await watch(page, '[data-panel="dispatches"]');
   await nextPoll(page, "/v1/dispatch");
   expect(await churn(page)).toBe(0);
-  await page.locator(".conductor-tab", { hasText: "Grants" }).click();
+  // What it may do stands in Settings; the Conductor page leads there.
+  await page.locator(".conductor-tab", { hasText: "What it may do" }).click();
+  await expect(page.locator(".settings-tab.selected")).toHaveText("Release rights");
   await page.getByRole("button", { name: "Add grant" }).click();
   await page.getByPlaceholder(/Computers \(names/).fill("Devbox, Mac");
   await page.locator(".conductor-card-row").getByRole("button", { name: "Revoke" }).click();
@@ -95,7 +97,8 @@ test("Conductor keeps an open grant form, a pending confirm and unchanged rows t
   await expect(page.getByPlaceholder(/Computers \(names/)).toHaveValue("Devbox, Mac");
   await expect(page.getByPlaceholder(/Computers \(names/)).toBeFocused();
   await expect(page.locator(".conductor-ask")).toHaveText("Revoke?");
-  await page.locator(".conductor-tab", { hasText: "Sets" }).click();
+  await page.locator('.section-pill[data-section="conductor"]').click();
+  await page.locator(".conductor-tab", { hasText: "Works across" }).click();
   await page.getByPlaceholder("Set name").fill("Studio");
   await nextPoll(page, "/v1/sets");
   await expect(page.getByPlaceholder("Set name")).toHaveValue("Studio");

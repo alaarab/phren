@@ -3,6 +3,10 @@
 .conductor { height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
 
 /* Header: title, sub, refresh, then the conductor card. */
+/* One part of it inside another page (Settings, Release rights). */
+.conductor.part { height: auto; overflow: visible; background: none; --conductor-gutter: 0px; }
+.conductor.part .conductor-head, .conductor.part .conductor-tabs { display: none; }
+.conductor.part .conductor-panel { position: static; padding-left: 0; padding-right: 0; overflow: visible; }
 .conductor-head { flex: none; padding: 16px 20px 10px; }
 .conductor-headtop { display: flex; align-items: baseline; gap: 10px; }
 .conductor-title { margin: 0; color: var(--text); font: 600 16px system-ui; }
@@ -119,7 +123,7 @@
 .conductor-panel > * { flex: none; }
 
 /* One centred column like Home and Schedules; panels keep their scrollbar at the window edge. */
-.conductor { --conductor-gutter: max(20px, calc((100% - 1040px) / 2)); }
+.conductor:not(.part) { --conductor-gutter: max(20px, calc((100% - 1040px) / 2)); }
 .conductor-head, .conductor-panel { padding-left: var(--conductor-gutter); padding-right: var(--conductor-gutter); }
 .conductor-tabs, .conductor-error { margin-left: var(--conductor-gutter); margin-right: var(--conductor-gutter); }
 .conductor-error { align-self: stretch; }
