@@ -1,7 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import * as fs from "fs";
+import fsCjs from "fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as path from "path";
 import { makeTempDir, grantAdmin, writeFile } from "../test-helpers.js";
+import { appendTeamJournal, materializeTeamFindings } from "../finding/journal.js";
+import { readFindings } from "../data/access.js";
 import { register } from "../tools/data.js";
 import type { McpContext } from "../tools/types.js";
 
@@ -51,6 +56,89 @@ describe("mcp-data: export/import round-trip", () => {
     tmp.cleanup();
   });
 
+  it.each(["read-only", "another device", "writable with the same device number"])("stages inside the store when its parent is %s", async reason => {
+    const store = path.join(tmp.path, "store");
+    fs.mkdirSync(store);
+    register(server as any, makeCtx(store));
+    const storePath = fs.realpathSync(store);
+    const stat = fsCjs.statSync;
+    const device = vi.spyOn(fsCjs, "statSync").mockImplementation(((file, options) => {
+      const result = stat(file, options);
+      if (reason === "another device" && file === storePath && result) result.dev++;
+      return result;
+    }) as typeof stat);
+    const create = fsCjs.mkdtempSync;
+    const spy = vi.spyOn(fsCjs, "mkdtempSync").mockImplementation(prefix => {
+      if (reason === "read-only" && path.dirname(String(prefix)) === fs.realpathSync(tmp.path)) throw Object.assign(new Error("read-only parent"), { code: "EROFS" });
+      return create(prefix);
+    });
+    syncBuiltinESMExports();
+    try {
+      const data = JSON.stringify({ project: "demo", summary: "saved" });
+      expect(parseResult(await server.call("import_project", { data })).ok).toBe(true);
+      expect(fs.readFileSync(path.join(store, "demo", "summary.md"), "utf8")).toBe("saved");
+      expect(path.dirname(String(spy.mock.calls.at(-1)![0]))).toBe(fs.realpathSync(store));
+    } finally {
+      device.mockRestore();
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it.each([false, true])("keeps intervening writes when import fails (overwrite=%s)", async overwrite => {
+    const store = path.join(tmp.path, "store");
+    fs.mkdirSync(store);
+    const file = path.join(store, "sample", "FINDINGS.md");
+    if (overwrite) writeFile(file, "previous");
+    register(server as any, makeCtx(store, {
+      rebuildIndex: async () => {
+        execFileSync(process.execPath, ["-e", "require('fs').appendFileSync(process.argv[1], 'saved')", file], { timeout: 5000 });
+        throw new Error("busy");
+      },
+    }));
+    const data = JSON.stringify({ project: "sample", overwrite, findingsRaw: "initial", summary: "temporary" });
+    const result = parseResult(await server.call("import_project", { data }));
+    expect(fs.readFileSync(file, "utf8")).toBe("initialsaved");
+    expect(fs.existsSync(path.join(store, "sample", "summary.md"))).toBe(false);
+    expect(result.error).toMatch(/incomplete rollback/i);
+    const recovery = /Recovery files retained in (.+)\.$/.exec(result.error)![1];
+    expect(path.dirname(recovery)).toBe(fs.realpathSync(store));
+    if (overwrite) {
+      const backup = path.join(recovery, "previous", "FINDINGS.md");
+      expect(fs.readFileSync(backup, "utf8")).toBe("previous");
+      const options = { cwd: tmp.path, timeout: 5000 };
+      execFileSync("git", ["init", "-q"], options);
+      execFileSync("git", ["check-ignore", "-q", "--", path.relative(fs.realpathSync(tmp.path), backup)], options);
+    }
+  });
+
+  it.each([
+    [false, "- Keep old backups"],
+    [true, "- Keep old backups"],
+    [true, "-  Keep old backups"],
+  ] as const)("round-trips team entries once (materialized=%s, bullet=%j)", async (materialized, bullet) => {
+    const team = path.join(tmp.path, "team-store");
+    writeFile(path.join(tmp.path, "stores.yaml"), JSON.stringify({ version: 1, stores: [
+      { id: "aaaaaaaa", name: "personal", path: tmp.path, role: "primary", sync: "managed-git" },
+      { id: "bbbbbbbb", name: "team", path: team, role: "team", sync: "managed-git" },
+    ] }));
+    const entry = appendTeamJournal(team, "demo", "Rotate backups weekly", "tester", "fixture");
+    if (!entry.ok) throw new Error(entry.error);
+    const raw = fs.readFileSync(path.join(team, "demo", "journal", entry.data), "utf8");
+    const stableId = raw.match(/fid:([a-f0-9]+)/)![1];
+    fs.appendFileSync(path.join(team, "demo", "journal", entry.data), `${bullet}\n`);
+    writeFile(path.join(team, "demo", "journal", entry.data.replace("-tester.md", "-zoe.md")), "- Keep old backups\n");
+    if (materialized) expect(materializeTeamFindings(team, "demo").ok).toBe(true);
+    register(server as any, makeCtx(tmp.path));
+    const backup = parseResult(await server.call("export_project", { project: "team/demo" }));
+    expect(backup.ok).toBe(true);
+    const expected = [{ stableId, text: "Rotate backups weekly", actor: "tester", machine: "fixture" }, { text: "Keep old backups", actor: "tester" }, { text: "Keep old backups", actor: "zoe" }];
+    expect(backup.data.learnings).toMatchObject(expected);
+    const data = JSON.stringify({ ...backup.data, project: "restored" });
+    expect(parseResult(await server.call("import_project", { data })).ok).toBe(true);
+    expect(readFindings(tmp.path, "restored")).toMatchObject({ ok: true, data: expected });
+  });
+
   it("exports a project with findings and summary", async () => {
     const projectDir = path.join(tmp.path, "test-proj");
     fs.mkdirSync(projectDir, { recursive: true });
@@ -74,6 +162,23 @@ describe("mcp-data: export/import round-trip", () => {
     expect(res.data.summary).toContain("A test project.");
     expect(res.data.claudeMd).toContain("Use vitest");
     expect(res.data.findingsRaw).toContain("Always use WAL mode");
+  });
+
+  it("restores explicit empty files and leaves omitted ones alone", async () => {
+    register(server as any, makeCtx(tmp.path));
+    const files = ["summary.md", "AGENTS.md", "FINDINGS.md"];
+    for (const file of files) writeFile(path.join(tmp.path, "demo", file), "");
+    const backup = parseResult(await server.call("export_project", { project: "demo" }));
+    for (const file of files) writeFile(path.join(tmp.path, "demo", file), "old");
+    const restore = async (fields: object) => {
+      const data = JSON.stringify({ ...fields, project: "demo", overwrite: true });
+      expect(parseResult(await server.call("import_project", { data })).ok).toBe(true);
+    };
+    const contents = () => files.map(file => fs.readFileSync(path.join(tmp.path, "demo", file), "utf8"));
+    await restore({});
+    expect(contents()).toEqual(["old", "old", "old"]);
+    await restore(backup.data);
+    expect(contents()).toEqual(["", "", ""]);
   });
 
   it("import recreates project files from exported JSON", async () => {
