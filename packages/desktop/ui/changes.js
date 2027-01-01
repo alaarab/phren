@@ -397,7 +397,7 @@ export function openChanges(el, ctx) {
     // A closed file's text is read when it opens, so an old one is not kept.
     state.choiceData = data; state.choiceStamp = stamp; state.addedText = Object.fromEntries(texts);
   }
-  const needsText = (f) => state.choice !== "commit" && isAdded(f) && !hasHunks(f) && !f.binary && !f.redacted && !f.sections.length;
+  const needsText = (f) => state.choice !== "commit" && !f.directory && isAdded(f) && !hasHunks(f) && !f.binary && !f.redacted && !f.sections.length;
 
   function choose(choice, picked = null) {
     state.choiceMenu = false; state.noteMenu = null; state.sheet = null;
@@ -474,7 +474,11 @@ export function openChanges(el, ctx) {
 
   // What stands in a new folder nobody staged, one level at a time.
   async function readFolder(read, path) {
-    try { return (await read("/v1/git/status", { untrackedPath: path.replace(/\/$/, "") })).files || []; }
+    try {
+      const { files = [], totalFiles = 0 } = await read("/v1/git/status", { untrackedPath: path.replace(/\/$/, "") });
+      // The Hook lists so many entries of one folder and says how many there are.
+      return totalFiles > files.length ? Object.assign(files, { total: totalFiles }) : files;
+    }
     catch (e) { if (e === SUPERSEDED) throw e; return e.message || String(e); }
   }
   // The opened folders again, a folder inside another after it; one that is gone or staged drops out.
@@ -858,11 +862,12 @@ export function openChanges(el, ctx) {
     head.append(name, stat);
     const commit = state.choiceData;
     if (state.choice === "commit") head.appendChild(icon("⇄", "Open side-by-side diff", () => openHere(f.path, { commit: { sha: commit.sha, short: commit.short, parent: (commit.parents || [])[0] || null, oldPath: f.oldPath || f.path } })));
-    else if (f.status !== "D") head.appendChild(icon("↗", "Open file", () => openHere(f.path)));
+    else if (f.status !== "D" && !f.directory) head.appendChild(icon("↗", "Open file", () => openHere(f.path)));
     card.appendChild(head);
     if (!open) return card;
     const wrap = div("chg-diff");
     if (f.redacted) wrap.appendChild(div("chg-diff-label", "Patch hidden: this looks like a secrets file."));
+    else if (f.directory) wrap.appendChild(div("chg-diff-label", "A new folder. This branch has too many new files to list one by one."));
     else if (f.binary) wrap.appendChild(div("chg-diff-label", "Binary file"));
     else if (needsText(f)) renderAdded(wrap, f.path);
     else for (const sec of f.sections) {
@@ -1163,7 +1168,10 @@ export function openChanges(el, ctx) {
     else if (!f.directory && state.expanded && state.expanded.path === f.path && state.expanded.staged === !!f.staged) sec.appendChild(renderDiff(f));
     if (!f.directory || !(f.path in state.folders)) return;
     const rows = state.folders[f.path], list = div("chg-folder-files");
-    if (Array.isArray(rows) && rows.length) for (const row of rows) addFile(list, row, true);
+    if (Array.isArray(rows) && rows.length) {
+      for (const row of rows) addFile(list, row, true);
+      if (rows.total) list.appendChild(div("chg-note", `Showing ${rows.length} of ${rows.total} entries in this folder.`));
+    }
     else list.appendChild(div("chg-note", rows === null ? "Loading…" : typeof rows === "string" ? rows : "No files to show in this folder."));
     sec.appendChild(list);
   }

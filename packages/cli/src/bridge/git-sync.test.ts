@@ -179,6 +179,38 @@ describe("git commit detail, branches and sync", () => {
     expect(diff.files.find(file => file.path === "small.txt")!.sections[0]).toMatchObject({ patch: expect.stringContaining("+small"), truncated: false });
   });
 
+  it("answers with folder rows when a new folder holds more files than one Git answer, and says so", async () => {
+    const { root, git } = await clone();
+    await git("switch", "-qc", "topic");
+    await writeFile(path.join(root, "README.md"), "changed\n"); await writeFile(path.join(root, "beside.txt"), "one\n");
+    // Long names reach the 4 MiB with few files.
+    const deep = path.join(root, "data", ...Array.from({ length: 4 }, () => "d".repeat(200)));
+    await mkdir(deep, { recursive: true });
+    for (let start = 0; start < 4500; start += 500) await Promise.all(Array.from({ length: 500 }, (_, i) => writeFile(path.join(deep, `${start + i}-${"f".repeat(180)}`), "")));
+    await mkdir(path.join(root, "nested")); await git("-C", "nested", "init", "-q"); await writeFile(path.join(root, "nested", "own.txt"), "own\n");
+    const diff = await gitBranchDiff(root) as unknown as Show & { files: { path: string; directory?: boolean }[] };
+    expect(diff.files.map(file => [file.path, file.directory === true])).toEqual([["README.md", false], ["beside.txt", false], ["data/", true]]);
+    expect(diff).toMatchObject({ truncated: true, totalFiles: 3 });
+    expect(diff.files[0].sections[0].patch).toContain("+changed");
+  });
+
+  it("reads no patch past the room an answer has", async () => {
+    const { root, git } = await clone();
+    await git("switch", "-qc", "topic");
+    // Few lines but long ones: together over Git's limit, and 50 of them fill the 1 MB.
+    for (let i = 0; i < 300; i++) await writeFile(path.join(root, `icon-${String(i).padStart(3, "0")}.svg`), `${"x".repeat(20_000)}\n`);
+    await git("add", "."); await git("commit", "-qm", "Icons");
+    const gitCalls = () => (hookMetrics.snapshot() as unknown as { git: { projects: { total: number } } }).git.projects.total;
+    for (const read of [() => gitBranchDiff(root), async () => gitShow(root, (await git("rev-parse", "HEAD")).trim())]) {
+      const before = gitCalls(), diff = await read() as unknown as Show;
+      expect(gitCalls() - before).toBeLessThan(75);
+      expect(diff).toMatchObject({ totalFiles: 300, truncated: true });
+      expect(diff.files).toHaveLength(300);
+      expect(diff.files[10].sections[0]).toMatchObject({ truncated: false, patch: expect.stringContaining("+xxx") });
+      expect(diff.files[299].sections[0]).toMatchObject({ truncated: true, patch: "" });
+    }
+  });
+
   it("answers no base for a branch that shares nothing with one", async () => {
     const { root, git } = await clone();
     await git("switch", "-q", "--orphan", "alone");

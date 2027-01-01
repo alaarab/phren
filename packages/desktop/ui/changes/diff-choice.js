@@ -27,7 +27,7 @@ export function choiceDiff(choice, data) {
       sections: f.edits.map((edit, i) => ({ key: edit.toolUseId, patch: edit.patch, truncated: !!edit.truncated, label: f.edits.length > 1 ? `Edit ${i + 1} of ${f.edits.length}` : "" })) })),
   };
   const files = data.files.map(f => ({ ...f, sections: (f.sections || []).map(s => ({ ...s, key: s.kind, label: "" })) }));
-  const cut = data.truncated ? `Showing ${files.length} of ${countOf(data.totalFiles, "file")}; long patches are cut short.` : "";
+  const cut = !data.truncated ? "" : files.some(f => f.directory) ? "New folders are one row each: together they hold too many files to list." : `Showing ${files.length} of ${countOf(data.totalFiles, "file")}; long patches are cut short.`;
   return choice === "branch"
     ? { known: !!data.base, title: data.base ? `Since ${data.base.branch}` : "", note: cut, total: data.totalFiles, files }
     : { known: true, title: data.subject || data.short, note: cut, total: data.totalFiles, files };

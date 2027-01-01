@@ -134,14 +134,14 @@ test('a new folder nobody staged opens to its files, which can be read and comme
   const folder = (path: string) => ({path,status:'?',staged:false,directory:true,additions:0,deletions:0,countsComplete:false});
   const file = (path: string) => ({path,status:'?',staged:false,additions:2,deletions:0,countsComplete:true,fingerprint:path});
   const inside: Record<string, object[]> = {fresh:[file('fresh/a.ts'),folder('fresh/deep/')],'fresh/deep':[file('fresh/deep/b.ts')]};
-  let gone = false;
+  let gone = false, many = false;
   h = await startHarness('new-folder', {files:{'fresh/a.ts':'one\ntwo\n','fresh/deep/b.ts':'deep\n'}, routes:{
     'POST /v1/git/status': (_req, body) => {
       const under = (body as {untrackedPath?: string}).untrackedPath;
-      return {json:{repository:'/repo',branch:'feature',defaultBranch:'main',base:{branch:'main',commits:0,additions:0,deletions:0},files:under ? inside[under] : gone ? [] : [folder('fresh/')]}};
+      return {json:{repository:'/repo',branch:'feature',defaultBranch:'main',base:{branch:'main',commits:0,additions:0,deletions:0},...(under === 'fresh/deep' && many ? {totalFiles:731,truncated:true} : {}),files:under ? inside[under] : gone ? [] : [folder('fresh/')]}};
     },
     'POST /v1/diff': () => ({json:{root:'/repo',files:[]}}),
-    'POST /v1/git/branch-diff': () => ({json:{base:{branch:'main',sha:'a'},branch:'feature',totalFiles:1,additions:2,deletions:0,truncated:false,files:[{...file('fresh/a.ts'),sections:[]}]}}),
+    'POST /v1/git/branch-diff': () => many ? {json:{base:{branch:'main',sha:'a'},branch:'feature',totalFiles:1,additions:0,deletions:0,truncated:true,files:[{...folder('fresh/'),sections:[]}]}} : ({json:{base:{branch:'main',sha:'a'},branch:'feature',totalFiles:1,additions:2,deletions:0,truncated:false,files:[{...file('fresh/a.ts'),sections:[]}]}}),
   }});
   await page.goto(h.url,{waitUntil:'domcontentloaded'});
   await page.locator('.section-pill[data-section="agents"]').click();
@@ -177,9 +177,20 @@ test('a new folder nobody staged opens to its files, which can be read and comme
   await page.waitForTimeout(1100);
   await refresh();
   await expect.poll(branch).toBeGreaterThan(once);
+  // More new files than one answer holds: the folder is a row that says so, and nothing tries to read it.
+  many = true;
+  await page.waitForTimeout(1100);
+  await refresh();
+  const row = page.locator('.chg-file');
+  await expect(row).toContainText('fresh/');
+  if (await row.getByRole('button',{name:/fresh/}).getAttribute('aria-expanded') !== 'true') await row.getByRole('button',{name:/fresh/}).click();
+  await expect(row).toContainText('too many new files to list one by one');
+  await expect(row.getByTitle('Open file')).toHaveCount(0);
+  await expect(page.getByText('Could not read this file.')).toHaveCount(0);
 
   await page.locator('.chg-choice').click(); await page.locator('[data-choice="open"]').click();
   await expect(names.first()).toHaveText('fresh/');
+  await expect(page.locator('.chg-folder-files')).toContainText(['Showing 1 of 731 entries in this folder.']);
   gone = true;
   await refresh();
   await expect(names).toHaveCount(0);

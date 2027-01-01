@@ -174,22 +174,37 @@ export function gitBranchDiff(cwd: string): Promise<Json> {
     if (!fork) return { base: null, files: [], totalFiles: 0, additions: 0, deletions: 0, truncated: false };
     const [names, counts, untracked] = await Promise.all([
       git(root, ...NO_DIFF, "-M", "--name-status", "-z", fork, "--"), git(root, ...NO_DIFF, "-M", "--numstat", "-z", fork, "--"),
-      git(root, "ls-files", "--others", "--exclude-standard", "--full-name", "-z"),
+      newFiles(root),
     ]);
     const changed = await rangeFiles(root, [fork], names, counts, "branch");
-    // A nested repository is named with a slash at its end; its files are not this branch's.
-    const fresh = untracked.split("\0").filter(file => file && !file.endsWith("/"));
+    const fresh = untracked.files;
     const files = [...changed.files];
     let additions = changed.additions, budget = MAX_FRESH_BYTES;
     for (const file of fresh.slice(0, Math.max(0, MAX_SHOW_FILES - files.length))) {
+      if (file.endsWith("/")) { files.push({ path: file, status: "?", directory: true, ...UNKNOWN_COUNTS, binary: false, sections: [] }); continue; }
       const count = await freshCounts(root, file, budget);
       budget -= count.read; additions += count.additions;
       files.push({ path: file, status: "?", additions: count.additions, deletions: 0, binary: count.binary, countsComplete: count.countsComplete, sections: [] });
     }
     const totalFiles = changed.totalFiles + fresh.length;
     return { base: { branch: baseBranch, sha: fork }, branch, files, totalFiles, additions, deletions: changed.deletions,
-      truncated: changed.truncated || files.length < totalFiles };
+      truncated: changed.truncated || untracked.folders || files.length < totalFiles };
   });
+}
+
+/** The new files nobody staged. With more of them than one answer holds, as in a
+ * build or data folder nobody ignored, each new folder is one row ending in a slash. */
+async function newFiles(root: string): Promise<{ files: string[]; folders: boolean }> {
+  const list = async (...options: string[]) => (await git(root, "ls-files", "--others", "--exclude-standard", "--full-name", "-z", ...options)).split("\0").filter(Boolean);
+  try {
+    // A nested repository is named with a slash at its end; its files are not this branch's.
+    return { files: (await list()).filter(file => !file.endsWith("/")), folders: false };
+  } catch (error) {
+    if (!tooLong(error)) throw error;
+    const rows = await list("--directory", "--no-empty-directory");
+    const nested = await Promise.all(rows.map(row => row.endsWith("/") ? lstat(path.join(root, row, ".git")).then(() => true, () => false) : false));
+    return { files: rows.filter((_, index) => !nested[index]), folders: true };
+  }
 }
 
 const MAX_FRESH_BYTES = 50_000_000;
@@ -766,6 +781,8 @@ async function emptyTree(root: string): Promise<string> {
 
 const MAX_SHOW_FILES = 300, MAX_SHOW_PATCH = 1_000_000, MAX_FILE_PATCH = 200_000;
 
+const tooLong = (error: unknown) => error instanceof BridgeError && error.details?.code === "git-output-limit";
+
 interface PatchWanted { file: string; oldPath?: string; lines: number }
 const pathspecs = ({ file, oldPath }: PatchWanted) => [file, ...(oldPath ? [oldPath] : [])].map(name => `:(literal)${name}`);
 
@@ -779,11 +796,12 @@ function quoted(name: string): string {
 /** The patches of many files, by path, from as few Git calls as possible: hundreds
  * of calls do not finish within a read's time limit. A call is kept small enough for
  * its output limit and a Windows command line. A file it cannot answer, one whose name
- * Git quotes or whose patch is over the limit, is asked for alone; null is still too long. */
+ * Git quotes or whose patch is over the limit, is asked for alone; null is still too long. What no answer has room for is left out. */
 async function patchesOf(root: string, range: string[], wanted: PatchWanted[]): Promise<Map<string, string | null>> {
   const found = new Map<string, string | null>();
-  const tooLong = (error: unknown) => error instanceof BridgeError && error.details?.code === "git-output-limit";
-  for (let next = 0; next < wanted.length;) {
+  // What an answer still has room for, counted as rangeFiles does: past it nobody sees a patch, so none is read.
+  let room = MAX_SHOW_PATCH;
+  for (let next = 0; next < wanted.length && room > 0;) {
     const group: PatchWanted[] = [];
     for (let lines = 0, chars = 0; next < wanted.length; next++) {
       lines += wanted[next].lines; chars += pathspecs(wanted[next]).join(" ").length + 1;
@@ -800,9 +818,12 @@ async function patchesOf(root: string, range: string[], wanted: PatchWanted[]): 
       }
     } catch (error) { if (!tooLong(error)) throw error; }
     for (const item of group) {
-      if (found.has(item.file)) continue;
-      try { found.set(item.file, await git(root, ...NO_DIFF, "-M", ...range, "--", ...pathspecs(item))); }
-      catch (error) { if (!tooLong(error)) throw error; found.set(item.file, null); }
+      if (room <= 0) break;
+      if (!found.has(item.file)) {
+        try { found.set(item.file, await git(root, ...NO_DIFF, "-M", ...range, "--", ...pathspecs(item))); }
+        catch (error) { if (!tooLong(error)) throw error; found.set(item.file, null); }
+      }
+      room -= Math.min(found.get(item.file)?.length ?? 0, MAX_FILE_PATCH);
     }
   }
   return found;
