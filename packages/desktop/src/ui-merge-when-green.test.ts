@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { automaticDecision, mergeDecision } from "../ui/shell/merge-when-green.js";
+import { describe, expect, it, vi } from "vitest";
+import { armMerge, automaticDecision, disarmMerge, isArmed, mergeDecision, startMergeWhenGreen } from "../ui/shell/merge-when-green.js";
 
 const arm = { number: 42, headSha: "abc1234" };
 const pull = (over: Record<string, unknown> = {}) => ({ number: 42, state: "OPEN", headSha: "abc1234", checks: "passing", mergeState: "CLEAN", ...over });
@@ -59,4 +59,29 @@ describe("a merge nobody looks at again", () => {
     expect(automaticDecision(fresh(), look(0, { base: "release/1" }))).toEqual({ stop: "it goes into release/1 now" });
     expect(automaticDecision(fresh(), look(0, { headSha: "def5678" }))).toHaveProperty("stop");
   });
+});
+
+it("goes on watching when the Hook finds the request changed right before the merge", async () => {
+  vi.useFakeTimers();
+  let minute = 0;
+  const answers = ["not-ready", "merged"], merges: unknown[] = [], told: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: { body: string }) => {
+    if (url.endsWith("/pr/merge")) {
+      merges.push(JSON.parse(init.body));
+      return new Response(JSON.stringify(answers.shift() === "merged" ? { ok: true } : { ok: false, reason: "not-ready" }));
+    }
+    return new Response(JSON.stringify({ repository: "/w", remote: "r", mergeAllowed: true, readAt: 1 + minute * 60_000, current: pull({ base: "main", checkRuns: [{ name: "unit", state: "passing" }] }) }));
+  });
+  const watch = startMergeWhenGreen({ notify: (title: string) => told.push(title) });
+  try {
+    armMerge({ computer: "desk", scope: {}, number: 42, method: "merge", headSha: "abc1234", repository: "/w", remote: "r", automatic: true, base: "main" });
+    await vi.advanceTimersByTimeAsync(0);
+    for (minute = 1; minute <= 3; minute++) {
+      await vi.advanceTimersByTimeAsync(60_000);
+      if (minute === 1) { expect(merges).toHaveLength(1); expect(isArmed("desk", "/w", 42)).toBe(true); expect(told).toEqual([]); }
+    }
+    expect(merges).toHaveLength(2);
+    expect(merges[1]).toMatchObject({ automatic: true, expectedHeadSha: "abc1234", expectedRemote: "r", expectedRepository: "/w" });
+    expect(told).toEqual([expect.stringContaining("merged")]);
+  } finally { disarmMerge("desk", "/w", 42); watch.stop(); vi.useRealTimers(); vi.unstubAllGlobals(); }
 });

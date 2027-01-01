@@ -11,6 +11,9 @@ import { gitPulls, gitStatus } from "./git.js";
 import { gitHostToken, gitMergeRequest, gitPullRequest } from "./git-publish.js";
 import { listHostTokens } from "./git-host-auth.js";
 
+const rule = vi.hoisted(() => ({ allowed: true }));
+vi.mock("./git-merge-rule.js", () => ({ automaticMergeAllowed: async () => rule.allowed }));
+
 const execFileAsync = promisify(execFile);
 
 /** One request the fake host saw. */
@@ -150,6 +153,32 @@ describe("GitLab and gitboy providers", () => {
       expect(host.seen[2].body).toEqual({ squash: false, should_remove_source_branch: true });
       refuse = true;
       expect(await gitMergeRequest(repo, { number: 12 })).toMatchObject({ ok: false, reason: "blocked", message: "Branch cannot be merged" });
+    });
+
+    it("reads the host once more before a merge nobody clicked, never the cache", async () => {
+      let job = "success", sha = "abc1234", merges = 0;
+      host = await fakeHost(({ method, path: p }) => {
+        if (method === "PUT" && p.endsWith("/merge_requests/12/merge")) { merges++; return { json: { ...mr, state: "merged" } }; }
+        if (p.includes("state=opened")) return { json: [] };
+        if (p.includes("source_branch=feature")) return { json: [mr] };
+        if (p.endsWith("/merge_requests/12")) return { json: { ...mr, state: "opened", sha, detailed_merge_status: "mergeable", head_pipeline: { id: 77, sha, status: "success" } } };
+        if (p.includes("/pipelines/77/jobs")) return { json: [{ name: "lint", status: job }] };
+        return undefined;
+      });
+      const repo = await repository("git@gitlab.example.com:team/app.git", "gitlab.example.com", `${host.origin}/api/v4`);
+      process.env.GITLAB_HOST = "gitlab.example.com"; process.env.GITLAB_TOKEN = "glpat-test";
+      const ask = () => gitMergeRequest(repo, { number: 12, automatic: true, expectedHeadSha: "abc1234", expectedRemote: "gitlab.example.com/team/app" });
+      expect(await gitPulls(repo)).toMatchObject({ current: { checks: "passing" } });
+      job = "failed";
+      expect(await ask()).toMatchObject({ ok: false, reason: "not-ready" });
+      job = "success"; sha = "def5678";
+      expect(await ask()).toMatchObject({ ok: false, reason: "not-ready" });
+      sha = "abc1234"; rule.allowed = false;
+      expect(await ask()).toMatchObject({ ok: false, reason: "not-allowed" });
+      expect(merges).toBe(0);
+      rule.allowed = true;
+      expect(await ask()).toMatchObject({ ok: true, state: "MERGED" });
+      await expect(gitMergeRequest(repo, { number: 12, automatic: true })).rejects.toMatchObject({ status: 400 });
     });
 
     it("merges only in the repository the card was reviewed in", async () => {

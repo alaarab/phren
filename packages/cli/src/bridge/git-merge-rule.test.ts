@@ -54,6 +54,11 @@ it("is no when a second project of the repository does not say yes, or nothing c
   await project("shop-admin", "work/admin", "sam/shop");
   await rights({ shop: { actions: { merge: "go" } }, "shop-admin": { actions: { merge: "ask" } } });
   expect(await automaticMergeAllowed(SHOP)).toBe(false);
+  // Its folder is gone here, but the store still names the repository.
+  await writeFile(path.join(root, "store/shop-admin/phren.project.yaml"), "sourcePath: /nowhere/admin\nremote: git@gitlab.example:sam/shop.git\n");
+  expect(await automaticMergeAllowed(SHOP)).toBe(false);
+  await rights({ shop: { actions: { merge: "ask" } }, "shop-admin": { actions: { merge: "go" } } });
+  expect(await automaticMergeAllowed(SHOP)).toBe(false);
   await rights({ gone: { actions: { merge: "go" } } });
   expect(await automaticMergeAllowed(SHOP)).toBe(false);
   await writeFile(path.join(root, "bridge/authority.yaml"), "projects: [", { mode: 0o600 });

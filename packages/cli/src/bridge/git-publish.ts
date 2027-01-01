@@ -4,7 +4,7 @@ import { automaticMergeAllowed } from "./git-merge-rule.js";
 import { BridgeError, type Json } from "./protocol.js";
 import { checkoutGitEnv, git, gitRoot, stagedFingerprint } from "./projects.js";
 import { countGit } from "./metrics.js";
-import { defaultBranch, invalidatePulls, invalidateTree, normalizeRemote, remoteIdentity } from "./git.js";
+import { defaultBranch, gitPulls, invalidatePulls, invalidateTree, normalizeRemote, remoteIdentity } from "./git.js";
 import { z } from "zod";
 import { detectHost, providerFor, unknownHost, type MergeRequest, type RequestFields } from "./git-hosts.js";
 import { writeHostToken } from "./git-host-auth.js";
@@ -267,6 +267,14 @@ export async function gitMergeRequest(cwd: string, data: unknown): Promise<Json>
     }
     if (automatic && !await automaticMergeAllowed(current)) {
       return { ok: false, reason: "not-allowed", message: "This project's release rights do not allow merging by itself.", host };
+    }
+    if (automatic) {
+      // The looks that led here may have come from the cache; the last one never does.
+      invalidatePulls(root);
+      const { current: pull } = await gitPulls(root) as { current?: Json | null };
+      const ready = pull?.number === request.number && pull.state === "OPEN" && pull.headSha === request.expectedHeadSha && pull.checks === "passing"
+        && pull.checksCurrent !== false && pull.draft !== true && ["CLEAN", "HAS_HOOKS"].includes(String(pull.mergeState));
+      if (!ready) return { ok: false, reason: "not-ready", message: "The request or its checks changed just before the merge. Nothing was merged.", host };
     }
     merge.repository = current;
   }

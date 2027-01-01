@@ -94,6 +94,8 @@ export function startMergeWhenGreen({ notify }) {
       expectedHeadSha: arm.headSha, ...(arm.remote ? { expectedRemote: arm.remote } : {}),
       expectedRepository: arm.repository, ...(arm.automatic ? { automatic: true } : {}),
     }).catch((e) => ({ ok: false, message: e?.message, lost: noAnswer(e) }));
+    // Something changed between the two looks and the call: watch on from there.
+    if (res?.reason === "not-ready") { if (!armed.has(arm.key)) { arm.seen = null; armed.set(arm.key, arm); changed(); } return; }
     if (res?.lost) { tell(arm, "may be merged: no answer came back. Look at it before trying again"); return; }
     tell(arm, res && res.ok ? "merged" : `not merged: ${(res && res.message) || "the host refused it"}`);
   }

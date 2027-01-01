@@ -105,6 +105,20 @@ describe("all steps in one go", () => {
     await gone.go({ stopped: () => true });
     expect(gone.run.note).toContain("this panel was closed or switched");
   });
+  it.each(["status", "log"])("a stop while the %s is read pushes nothing, and the run can go on", async (at) => {
+    let halt = () => {};
+    const t = setup({ onPost: route => { if (route.endsWith("/" + at)) halt(); } });
+    halt = () => { t.run.stop = true; };
+    await t.go({ head: "before the commit" });
+    expect(t.routes()).toEqual(["status"]);
+    expect(t.run).toMatchObject({ ended: "stopped", more: true, head: "abc", note: "You stopped it here. Nothing was pushed." });
+  });
+  it("remembers the commit it made when stopped right after it", async () => {
+    const t = setup();
+    t.run.stop = true;
+    await t.go({ head: "before the commit" });
+    expect(t.run.head).toBe("abc");
+  });
   it("leaves a request into another branch alone", async () => {
     const t = setup({ current: [pull({ base: "release", checks: "passing", mergeState: "CLEAN" })] });
     await t.go({ target: "main" });
