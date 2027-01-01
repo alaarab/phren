@@ -6,6 +6,8 @@ GitHub release notes, and the app shows them when that version is available.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-31
+
 ### Added
 
 - **End a shell or an agent.** × on a plain shell ends it, and asks first when a command is running. × on an agent closes the tab, says that the agent goes on, and offers **End agent**. That is also in the tab's and the sidebar's menu. On a computer with an older Hook, × on a shell always asks.
