@@ -183,10 +183,10 @@ describe("git commit detail, branches and sync", () => {
     const { root, git } = await clone();
     await git("switch", "-qc", "topic");
     await writeFile(path.join(root, "README.md"), "changed\n"); await writeFile(path.join(root, "beside.txt"), "one\n");
-    // Long names reach the 4 MiB with few files.
-    const deep = path.join(root, "data", ...Array.from({ length: 4 }, () => "d".repeat(200)));
+    // Long names reach the 4 MiB with few files; the whole path stays under the 1,024 a Mac allows.
+    const deep = path.join(root, "data", ...Array.from({ length: 3 }, () => "d".repeat(200)));
     await mkdir(deep, { recursive: true });
-    for (let start = 0; start < 4500; start += 500) await Promise.all(Array.from({ length: 500 }, (_, i) => writeFile(path.join(deep, `${start + i}-${"f".repeat(180)}`), "")));
+    for (let start = 0; start < 6000; start += 500) await Promise.all(Array.from({ length: 500 }, (_, i) => writeFile(path.join(deep, `${start + i}-${"f".repeat(180)}`), "")));
     await mkdir(path.join(root, "nested")); await git("-C", "nested", "init", "-q"); await writeFile(path.join(root, "nested", "own.txt"), "own\n");
     const diff = await gitBranchDiff(root) as unknown as Show & { files: { path: string; directory?: boolean }[] };
     expect(diff.files.map(file => [file.path, file.directory === true])).toEqual([["README.md", false], ["beside.txt", false], ["data/", true]]);
