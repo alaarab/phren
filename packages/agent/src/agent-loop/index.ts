@@ -565,6 +565,7 @@ export async function runAgent(task: string, config: AgentConfig): Promise<Agent
   const result = await runTurn(task, session, config, config.hooks);
   return {
     finalText: result.text,
+    stopReason: result.stopReason,
     turns: result.turns,
     toolCalls: result.toolCalls,
     totalCost: config.costTracker?.formatCost(),

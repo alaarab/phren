@@ -556,3 +556,12 @@ describe("plan approval gates", () => {
     expect(result.messages.some((message) => message.content === "Plan approved. Proceed with execution.")).toBe(false);
   });
 });
+
+it("reports the turn cap to the caller", async () => {
+  const { runAgent } = await import("../agent-loop.js");
+  const result = await runAgent("task", {
+    provider: { name: "mock", async chat() { return { content: [], stop_reason: "max_tokens" }; } },
+    systemPrompt: "", registry: new ToolRegistry(), maxTurns: 1, verbose: false,
+  });
+  expect(result).toMatchObject({ stopReason: "max_turns" });
+});
