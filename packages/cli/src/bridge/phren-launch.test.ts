@@ -197,6 +197,31 @@ describe("launching phren's own agent", () => {
     return { main, team, store };
   }
 
+  it("keeps the pin in a linked worktree and ignores it in another project with an inherited environment", () => {
+    const { main } = namesakes();
+    const linked = path.join(home, "linked");
+    const other = path.join(home, "other");
+    mkdirSync(linked);
+    writeFileSync(path.join(linked, ".git"), `gitdir: ${path.join(cwd, ".git/worktrees/linked")}\n`);
+    mkdirSync(other);
+    mkdirSync(path.join(main, "warehouse"));
+    writeFileSync(path.join(main, "warehouse/phren.project.yaml"), JSON.stringify({ sourcePath: other }));
+    writeFileSync(path.join(main, "warehouse/FINDINGS.md"), "# Findings\n\n- Warehouse shipments require the inventory audit before loading trucks.\n");
+    const prompt = (dir: string, text: string) => {
+      const result = spawnSync(process.execPath, [path.resolve("packages/cli/dist/index.js"), "hook-prompt"], {
+        cwd: dir, input: JSON.stringify({ prompt: text, cwd: dir, session_id: path.basename(dir) }),
+        env: { ...process.env, PHREN_PATH: main, PHREN_LAUNCH_PROJECT: "shared/shop", PHREN_PROFILE: "", PHREN_FEATURE_AUTO_EXTRACT: "0" },
+        encoding: "utf8", timeout: 15_000,
+      });
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout;
+    };
+    expect(prompt(linked, "how do I deploy shop releases")).toContain("team-deploy");
+    const reply = prompt(other, "how do warehouse shipments handle inventory before loading trucks");
+    expect(reply).toContain("inventory audit");
+    expect(reply).not.toContain("team-summary");
+  }, 35_000);
+
   it("pins launched prompt memory without moving the main store", () => {
     const { main } = namesakes();
     const result = spawnSync(process.execPath, [path.resolve("packages/cli/dist/index.js"), "hook-prompt"], {
