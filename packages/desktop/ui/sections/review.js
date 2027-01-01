@@ -1,3 +1,4 @@
+import { checked, RECENT_MS, returnFiles, returnKey } from "../shell/checked.js";
 import { dispatches } from "../shell/resources.js";
 import { el } from "../dom.js";
 // Review: the review station. Every finished worker return across the online
@@ -10,7 +11,6 @@ import { sessions, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { additionHunks, parsePatch } from "../patch.js";
 import { renderMarkdown } from "../chat/markdown.js";
-import { mountTrains } from "./trains.js";
 import { readAhead } from "../shell/read-ahead.js";
 import { countOf } from "../text.js";
 import { createPaint, stableOrder, createPoll, createReads, patchChildren, setText } from "./refresh.js";
@@ -19,10 +19,8 @@ const CSS_ID = "review-css";
 const POLL_MS = 15_000;
 const MAX_ITEMS = 100;
 const PREFETCH = 3;
-const RECENT_MS = 3 * 86_400_000;
 // A reply that names a pull request ("PR #17", ".../pull/17").
 const PR_RE = /\bPR\s*#\d+|\/pull\/\d+/i;
-const REVIEWED_KEY = "phren.desktop.review.reviewed";
 const VIEWED_KEY = "phren.desktop.review.viewed";
 const VIEWED_CAP = 2000;
 const TRAY_HINT = "Click a line or + to comment · ⌘-click opens the file · v marks viewed · j/k items · n/p files";
@@ -35,14 +33,6 @@ function ensureCss() {
   link.rel = "stylesheet";
   link.href = "./sections/review.css";
   document.head.append(link);
-  // The Queue | Trains switch and the Trains view share trains.css.
-  if (!document.getElementById("trains-css")) {
-    const trains = document.createElement("link");
-    trains.id = "trains-css";
-    trains.rel = "stylesheet";
-    trains.href = "./sections/trains.css";
-    document.head.append(trains);
-  }
 }
 
 /** A short age: "now", "5m", "3h", "2d". */
@@ -58,17 +48,6 @@ function age(iso) {
   return `${Math.round(hours / 24)}d`;
 }
 
-
-function loadReviewed() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(REVIEWED_KEY) ?? "[]");
-    return new Set(Array.isArray(raw) ? raw : []);
-  } catch { return new Set(); }
-}
-
-function saveReviewed(set) {
-  try { localStorage.setItem(REVIEWED_KEY, JSON.stringify([...set].slice(-500))); } catch { /* storage is best effort */ }
-}
 
 /** A short stable string hash (djb2) of a file's diff text. */
 function hashText(text) {
@@ -105,11 +84,6 @@ function stamp(receipt) {
   return Number.isFinite(value) ? value : 0;
 }
 
-/** One return's stable key: its receipt and the moment it returned. */
-function keyOf(receipt) {
-  return `${receipt.id}@${receipt.returned?.at ?? ""}`;
-}
-
 /** The report text a return carries, in the order the phone shows it. */
 function reportText(receipt) {
   const r = receipt.returned ?? {};
@@ -122,12 +96,8 @@ export function mountReview(root) {
     <div class="review">
       <aside class="review-queue">
         <div class="review-queue-head">
-          <span class="review-title">Review</span>
+          <span class="review-title">Finished work</span>
           <span class="review-sub" data-sub></span>
-        </div>
-        <div class="segments review-switch" data-mode role="tablist">
-          <button class="segment selected" role="tab" aria-selected="true" data-mode="queue">Queue</button>
-          <button class="segment" role="tab" aria-selected="false" data-mode="trains">Trains</button>
         </div>
         <div class="review-queue-list" data-queue></div>
       </aside>
@@ -136,12 +106,8 @@ export function mountReview(root) {
         <div class="review-detail-body" data-body></div>
         <div class="review-tray" data-tray></div>
       </section>
-      <section class="review-trains" data-trains hidden></section>
     </div>`;
 
-  const reviewEl = root.querySelector(".review");
-  const modeEl = root.querySelector("[data-mode]");
-  const trainsEl = root.querySelector("[data-trains]");
   const subEl = root.querySelector("[data-sub]");
   const queueEl = root.querySelector("[data-queue]");
   const headEl = root.querySelector("[data-head]");
@@ -153,7 +119,6 @@ export function mountReview(root) {
     items: [],             // [{ receipt, computer, key, group }]
     selected: null,        // item key
     comments: new Map(),   // item key -> [{ path, line, side, text, comment }]
-    reviewed: loadReviewed(),
     viewed: loadViewed(),  // Set of `${item.key}|${path}|${hash}` marked viewed
     folded: new Map(),     // `${item.key}|${path}` -> body collapsed
     hint: null,            // transient tray hint, over the default
@@ -168,8 +133,6 @@ export function mountReview(root) {
     detailSig: null,       // the return the detail pane was drawn for; null before the first draw
     headSig: "",           // what the detail head was drawn from
     error: "",
-    mode: "queue",         // "queue" | "trains"
-    trains: null,          // the Trains view's handle once mounted
   };
 
   const onlineComputers = () => (store.merged?.computers ?? []).filter((c) => c.state === "online");
@@ -181,7 +144,7 @@ export function mountReview(root) {
   // nothing to look at goes straight to Done. Older returns are Done too: a
   // pane's working tree has moved on by then, so its diff says nothing.
   function groupOf(item) {
-    if (state.reviewed.has(item.key)) return "done";
+    if (checked.has(item.key)) return "done";
     const returned = item.receipt.returned ?? {};
     const s = String(returned.state ?? "");
     if (s === "failed" || s === "gone") return "failed";
@@ -207,9 +170,9 @@ export function mountReview(root) {
     for (const list of state.receipts.values()) {
       for (const entry of list) {
         const r = entry.receipt;
-        if (!r?.returned || !r.id || seen.has(keyOf(r))) continue;
-        seen.add(keyOf(r));
-        const item = { receipt: r, computer: entry.computer, key: keyOf(r) };
+        if (!r?.returned || !r.id || seen.has(returnKey(r))) continue;
+        seen.add(returnKey(r));
+        const item = { receipt: r, computer: entry.computer, key: returnKey(r) };
         item.group = groupOf(item);
         items.push(item);
       }
@@ -327,7 +290,6 @@ export function mountReview(root) {
   });
 
   async function poll() {
-    if (state.mode !== "queue") return;
     const online = onlineComputers().map((c) => c.computer);
     for (const computer of [...state.receipts.keys()]) if (!online.includes(computer)) state.receipts.delete(computer);
     if (!online.length || !state.items.length) render();
@@ -349,8 +311,7 @@ export function mountReview(root) {
     if (!target) { entry.loading = false; entry.error = "This return has no worker target."; }
     else {
       try {
-        const body = await hookPost(item.computer, "/v1/diff", { target });
-        entry.files = Array.isArray(body.files) ? body.files : [];
+        entry.files = await returnFiles(item.computer, item.receipt);
         await Promise.all(entry.files.map(async (file) => {
           if (!String(file.status ?? "").includes("?") || (file.sections ?? []).length) return;
           try {
@@ -403,6 +364,7 @@ export function mountReview(root) {
     // A computer dropping out for a moment does not take away the return being commented on.
     if (open && state.editor && !state.items.some((i) => i.key === open.key)) state.items.push(open);
     if (state.selected && !state.items.some((i) => i.key === state.selected)) state.selected = null;
+    if (state.wanted && state.items.some((i) => i.key === state.wanted)) { const key = state.wanted; state.wanted = null; select(key); }
     const first = state.items.find((i) => i.group === "review");
     if (!state.selected && first) {
       state.selected = first.key;
@@ -419,7 +381,7 @@ export function mountReview(root) {
   }
 
   const detailSigOf = (item) => (item ? item.key : `none:${state.items.length > 0}`);
-  const headSigOf = (item) => JSON.stringify([item.key, age(item.receipt.returned?.at), state.reviewed.has(item.key),
+  const headSigOf = (item) => JSON.stringify([item.key, age(item.receipt.returned?.at), checked.has(item.key),
     Boolean(overviewChild(item.receipt.target))]);
 
   function renderDetail() {
@@ -450,7 +412,7 @@ export function mountReview(root) {
     top.append(el("div", "review-head-title", r.label || r.project || r.id || "Worker"));
     const actions = el("div", "review-head-actions");
     const good = el("button", "review-btn accent", "Looks good");
-    good.disabled = state.reviewed.has(item.key);
+    good.disabled = checked.has(item.key);
     good.addEventListener("click", () => looksGood(item));
     actions.append(good);
     const match = overviewChild(r.target);
@@ -913,19 +875,13 @@ export function mountReview(root) {
   }
 
   function looksGood(item) {
-    state.reviewed.add(item.key);
-    saveReviewed(state.reviewed);
-    state.items = buildItems();
-    renderQueue();
-    renderHead(item);
-    updateSub();
+    checked.add(item.key); // the subscription below redraws
   }
 
   // ---- keyboard -------------------------------------------------------
 
   function onKeydown(event) {
     if (!state.visible) return;
-    if (state.mode !== "queue") return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const tag = (document.activeElement?.tagName || "").toUpperCase();
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
@@ -960,31 +916,6 @@ export function mountReview(root) {
     }
   }
 
-  // ---- mode switch ----------------------------------------------------
-
-  function setMode(mode) {
-    if (state.mode === mode) return;
-    state.mode = mode;
-    reviewEl.classList.toggle("trains-mode", mode === "trains");
-    for (const button of modeEl.querySelectorAll(".segment")) {
-      const active = button.dataset.mode === mode;
-      button.classList.toggle("selected", active);
-      button.setAttribute("aria-selected", String(active));
-    }
-    trainsEl.hidden = mode !== "trains";
-    if (mode === "trains") {
-      if (!state.trains) state.trains = mountTrains(trainsEl);
-      state.trains?.show?.();
-    } else {
-      state.trains?.hide?.();
-      void poll();
-    }
-  }
-
-  for (const button of modeEl.querySelectorAll(".segment")) {
-    button.addEventListener("click", () => setMode(button.dataset.mode));
-  }
-
   // ---- wiring ---------------------------------------------------------
 
   const timer = createPoll(poll, POLL_MS);
@@ -997,18 +928,31 @@ export function mountReview(root) {
     if (sig !== onlineSig) { onlineSig = sig; if (state.visible) void poll(); }
   });
 
+  const unsubscribeChecked = checked.subscribe(() => {
+    regroup();
+    renderQueue();
+    const item = selectedItem();
+    if (item) renderHead(item);
+    updateSub();
+  });
+
   document.addEventListener("keydown", onKeydown);
 
   return {
-    prefetch() { if (state.mode !== "trains") ahead.prefetch(); },
+    /** Show one return's report and changes. */
+    openReturn(key) {
+      if (!state.items.some((item) => item.key === key)) state.items = buildItems();
+      if (state.items.some((item) => item.key === key)) { renderQueue(); select(key); queueEl.querySelector(".review-row.selected")?.scrollIntoView({ block: "nearest" }); }
+      else state.wanted = key; // its computer has not answered here yet
+    },
+    prefetch() { ahead.prefetch(); },
     show() {
       state.visible = true;
       timer.start();
-      if (state.mode === "trains") state.trains?.show?.();
-      else ahead.show();
+      ahead.show();
     },
-    hide() { state.visible = false; timer.stop(); closeComment(); state.trains?.hide?.(); },
-    focus() { if (state.mode === "trains") state.trains?.focus?.(); else queueEl.querySelector(".review-row.selected")?.focus(); },
-    destroy() { diffPaint.cancel(); paint.cancel(); timer.stop(); unsubscribe(); document.removeEventListener("keydown", onKeydown); closeComment(); clearTimeout(state.hintTimer); state.trains?.destroy?.(); },
+    hide() { state.visible = false; timer.stop(); closeComment(); },
+    focus() { queueEl.querySelector(".review-row.selected")?.focus(); },
+    destroy() { diffPaint.cancel(); paint.cancel(); timer.stop(); unsubscribe(); document.removeEventListener("keydown", onKeydown); closeComment(); clearTimeout(state.hintTimer); unsubscribeChecked(); },
   };
 }

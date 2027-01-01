@@ -1,4 +1,4 @@
-// Phren desktop's UI entry: the titlebar, the section registry and the
+// Phren desktop's UI entry: the list on the left, the section registry and the
 // overview store. Sections live in ./sections, shared plumbing in ./shell.
 import { el } from "./dom.js";
 import { renderComputerCount } from "./shell/titlebar.js";
@@ -6,7 +6,9 @@ import { installKeys } from "./keys.js";
 import { hookPost } from "./api.js";
 import { confirmEditorQuit, warmEditor } from "./editor.js";
 import { connectStore, store } from "./shell/store.js";
-import { canGoBack, canGoForward, currentSection, goBack, goForward, installSections, onSectionChange, onTrailChange, registerSection, sectionHandle, sectionLabel, setSectionBadge, showPillAt, showSection } from "./shell/sections.js";
+import { currentSection, goBack, goForward, installSections, onSectionChange, registerSection, sectionHandle, sectionLabel, setSectionBadge, showPillAt, showSection } from "./shell/sections.js";
+import { startList } from "./shell/list.js";
+import { openPalette } from "./shell/palette.js";
 import { openLaunchSheet } from "./shell/launch.js";
 import { mountAgents } from "./sections/agents.js";
 import { mountHome } from "./sections/home.js";
@@ -19,6 +21,8 @@ import { mountBrowsers } from "./sections/browsers.js";
 import { mountMemory } from "./sections/memory.js";
 import { mountConductor } from "./sections/conductor.js";
 import { mountReview } from "./sections/review.js";
+import { mountTrains } from "./sections/trains.js";
+import { mountComputers } from "./sections/computers.js";
 import { mountCode } from "./sections/code.js";
 import "./shell/launch.js"; // registers "New agent…" in the palette
 import "./chat/find-command.js"; // registers "Find in chat" in the palette
@@ -42,7 +46,6 @@ import { snoozes } from "./shell/snooze.js";
 import { startAway } from "./shell/away.js";
 import { startUpdateChip } from "./shell/update-chip.js";
 import { startWindowTitle } from "./shell/window-title.js";
-import { startWarm } from "./shell/warm.js";
 
 // The Electron shell exposes window.phrenDesktop; in a browser it is absent.
 const shell = window.phrenDesktop;
@@ -51,54 +54,65 @@ void initTheme();
 if (shell) document.documentElement.classList.add("electron", `platform-${shell.platform}`);
 
 const countEl = document.getElementById("conn-count");
-const needsEl = document.getElementById("needs-pill");
 
 const agents = () => sectionHandle("agents");
 const openSession = (computer, child) => { showSection("agents"); agents().openSession(computer, child); };
 
-const GEAR = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6Zm0 4.2a1.4 1.4 0 1 1 0-2.8 1.4 1.4 0 0 1 0 2.8Zm6.1-2.3-1.2-.2a5 5 0 0 0-.5-1.2l.7-1a.7.7 0 0 0-.1-.9l-.8-.8a.7.7 0 0 0-.9-.1l-1 .7a5 5 0 0 0-1.2-.5L8.9 1.9A.7.7 0 0 0 8.2 1.3H7.8a.7.7 0 0 0-.7.6l-.2 1.2a5 5 0 0 0-1.2.5l-1-.7a.7.7 0 0 0-.9.1l-.8.8a.7.7 0 0 0-.1.9l.7 1a5 5 0 0 0-.5 1.2l-1.2.2a.7.7 0 0 0-.6.7v.4c0 .3.3.6.6.7l1.2.2c.1.4.3.8.5 1.2l-.7 1a.7.7 0 0 0 .1.9l.8.8c.2.2.6.3.9.1l1-.7c.4.2.8.4 1.2.5l.2 1.2c.1.3.4.6.7.6h.4c.3 0 .6-.3.7-.6l.2-1.2c.4-.1.8-.3 1.2-.5l1 .7c.3.2.7.1.9-.1l.8-.8c.2-.2.3-.6.1-.9l-.7-1c.2-.4.4-.8.5-1.2l1.2-.2c.3-.1.6-.4.6-.7v-.4a.7.7 0 0 0-.6-.7Z"/></svg>';
-registerSection("home", { label: "Home", order: 10, badge: true, mount: (el) => mountHome(el, {
+const ICON = (paths) => `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+const ICONS = {
+  home: ICON('<path d="M4 11l8-7 8 7v8.5a.5.5 0 0 1-.5.5H15v-6H9v6H4.5a.5.5 0 0 1-.5-.5z"/>'),
+  projects: ICON('<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h8A1.5 1.5 0 0 1 20 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-14A1.5 1.5 0 0 1 3 17.5z"/>'),
+  computers: ICON('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>'),
+  memory: ICON('<circle cx="12" cy="5" r="2.2"/><circle cx="5" cy="18" r="2.2"/><circle cx="19" cy="18" r="2.2"/><path d="M11 7l-5 9M13 7l5 9M7.2 18h9.6"/>'),
+  schedules: ICON('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
+  studio: ICON('<rect x="3" y="4.5" width="18" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-4 4 3 3-3 5 4"/>'),
+  conductor: ICON('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>'),
+  settings: ICON('<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'),
+};
+registerSection("home", { label: "Home", order: 10, icon: ICONS.home, badge: true, mount: (el) => mountHome(el, {
   openSession,
   openPulls(computer, child) { showSection("agents"); agents().openPulls(computer, child); },
 }) });
-registerSection("agents", { label: "Agents", order: 20, mount: (el) => mountAgents(el) });
-registerSection("review", { label: "Review", order: 22, readAhead: true, mount: (el) => mountReview(el) });
-registerSection("conductor", { label: "Conductor", order: 70, group: "fleet", groupLabel: "Fleet", readAhead: true, mount: (el) => mountConductor(el) });
-registerSection("projects", { label: "Projects", order: 30, group: "work", groupLabel: "Projects", readAhead: true, mount: (el) => mountProjects(el) });
-registerSection("forge", { label: "CI", order: 48, group: "work", mount: (el) => mountForge(el) });
-registerSection("memory", { label: "Memory", order: 45, group: "work", readAhead: true, mount: (el) => mountMemory(el) });
-registerSection("code", { label: "Code", order: 47, group: "work", readAhead: true, mount: (el) => mountCode(el) });
-registerSection("schedules", { label: "Schedules", order: 72, group: "fleet", readAhead: true, mount: (el) => mountSchedules(el) });
-registerSection("previews", { label: "Previews", order: 74, group: "fleet", mount: (el) => mountPreviews(el) });
-registerSection("studio", { label: "Studio", order: 74.5, group: "fleet", mount: (el) => mountStudio(el) });
-registerSection("browsers", { label: "Browsers", order: 75, group: "fleet", mount: (el) => mountBrowsers(el) });
-registerSection("settings", { label: "Settings", order: 90, icon: GEAR, mount: (el) => mountSettings(el) });
+registerSection("agents", { label: "Agents", order: 20, place: "agents", mount: (el) => mountAgents(el) });
+registerSection("projects", { label: "Projects", order: 30, icon: ICONS.projects, readAhead: true, mount: (el) => mountProjects(el) });
+registerSection("computers", { label: "Computers", order: 35, icon: ICONS.computers, mount: (el) => mountComputers(el, { openSession }) });
+registerSection("memory", { label: "Memory", order: 40, icon: ICONS.memory, readAhead: true, mount: (el) => mountMemory(el) });
+registerSection("schedules", { label: "Schedules", order: 50, icon: ICONS.schedules, readAhead: true, mount: (el) => mountSchedules(el) });
+registerSection("studio", { label: "Studio", order: 60, icon: ICONS.studio, mount: (el) => mountStudio(el) });
+registerSection("conductor", { label: "Conductor", order: 70, icon: ICONS.conductor, readAhead: true, mount: (el) => mountConductor(el) });
+// These move into the project, agent and computer pages; until then they stand folded under More.
+registerSection("code", { label: "Code", order: 80, place: "more", readAhead: true, mount: (el) => mountCode(el) });
+registerSection("forge", { label: "CI", order: 81, place: "more", mount: (el) => mountForge(el) });
+registerSection("trains", { label: "Trains", order: 82, place: "more", mount: (el) => mountTrains(el) });
+registerSection("previews", { label: "Previews", order: 83, place: "more", mount: (el) => mountPreviews(el) });
+registerSection("browsers", { label: "Browsers", order: 84, place: "more", mount: (el) => mountBrowsers(el) });
+registerSection("settings", { label: "Settings", order: 90, place: "foot", icon: ICONS.settings, mount: (el) => mountSettings(el) });
+// One finished job's report and changes, opened from Home's "Finished, please check".
+registerSection("review", { label: "Finished work", order: 95, place: "none", parent: "home", readAhead: true, mount: (el) => mountReview(el) });
 
-installSections(document.getElementById("section-pills"), document.getElementById("sections"), {
-  sub: document.getElementById("section-sub"),
-  icons: document.getElementById("section-icons"),
-});
+installSections({
+  list: document.getElementById("section-pills"),
+  more: document.getElementById("list-more"),
+  agents: document.getElementById("list-agents"),
+  foot: document.getElementById("section-icons"),
+}, document.getElementById("sections"));
+startList(document.getElementById("list"));
 mountUsageRings(document.getElementById("usage-rings"));
 
-// Titlebar status: computers online and the needs-you count, redrawn when they change.
-let needsShown = null;
+// The list's status: a mark per computer and the needs-you count, redrawn when they change.
+countEl.addEventListener("click", () => showSection("computers"));
 store.subscribe((merged) => {
-  const computers = merged?.computers ?? [];
-  renderComputerCount(countEl, computers);
-  const needs = store.needsYou().length;
-  if (needs === needsShown) return;
-  needsShown = needs;
-  needsEl.hidden = !needs;
-  const needsLabel = `${needs} need${needs === 1 ? "s" : ""} you`;
-  needsEl.replaceChildren(el("span", "", String(needs)), el("span", "status-long", ` need${needs === 1 ? "s" : ""} you`));
-  needsEl.title = needsLabel;
-  needsEl.setAttribute("aria-label", needsLabel);
-  setSectionBadge("home", needs);
+  renderComputerCount(countEl, merged?.computers ?? []);
+  setSectionBadge("home", store.needsYou().length);
 });
-needsEl.addEventListener("click", () => {
-  const [first] = store.needsYou();
-  if (first) openSession(first.computer, first.child);
-});
+
+// Search and New, at the top of the list.
+const searchBtn = document.getElementById("list-search");
+searchBtn.innerHTML = ICON('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>');
+searchBtn.title = "Search and commands";
+searchBtn.addEventListener("click", () => openPalette());
+document.getElementById("list-filter").innerHTML = ICON('<path d="M4 6h16M7 12h10M10 18h4"/>');
+document.getElementById("list-new").addEventListener("click", () => document.dispatchEvent(new CustomEvent("phren:new-agent")));
 
 // The window title: needs-you count, then the active chat's title or the section's name (shell/window-title.js).
 const windowTitle = startWindowTitle(() => {
@@ -149,8 +163,7 @@ startTray(shell);
 snoozes.start(); // wakes snoozed Home rows on time, also after sleep
 
 startAway();
-startUpdateChip(shell, document.getElementById("usage-rings"));
-startWarm();
+startUpdateChip(shell, document.getElementById("conn-count"));
 connectStore();
 // Mount Agents first (keys.js binds to its sidebar), then open the section the
 // URL names, else Home: the window opens on what needs you.
@@ -189,14 +202,7 @@ document.addEventListener("phren:new-agent", () => openLaunchSheet({ computer: a
 // The menu bar icon's New agent… opens the same sheet.
 shell?.onNewAgent?.(() => document.dispatchEvent(new CustomEvent("phren:new-agent")));
 
-// Back and forward through visited sections: the titlebar arrows and ⌘[ / ⌘].
-const backBtn = document.getElementById("nav-back");
-const forwardBtn = document.getElementById("nav-forward");
-function syncArrows() { backBtn.disabled = !canGoBack(); forwardBtn.disabled = !canGoForward(); }
-backBtn.addEventListener("click", goBack);
-forwardBtn.addEventListener("click", goForward);
-onTrailChange(syncArrows);
-syncArrows();
+// Back and forward through visited sections: ⌘[ / ⌘].
 window.addEventListener("keydown", (ev) => {
   if (!(ev.metaKey || ev.ctrlKey) || ev.shiftKey || ev.altKey || (ev.key !== "[" && ev.key !== "]")) return;
   // Editors and terminals keep ⌘[ / ⌘] (outdent and indent).
@@ -205,7 +211,7 @@ window.addEventListener("keydown", (ev) => {
   if (ev.key === "[") goBack(); else goForward();
 });
 
-// ⌘1–⌘9 (Ctrl+1–9 elsewhere) open the titlebar's pills in order. Editors and
+// ⌘1–⌘9 (Ctrl+1–9 elsewhere) open the list's pages in order. Editors and
 // terminals keep the keys while they have focus.
 window.addEventListener("keydown", (ev) => {
   if (!(ev.metaKey || ev.ctrlKey) || ev.shiftKey || ev.altKey || !/^[1-9]$/.test(ev.key)) return;

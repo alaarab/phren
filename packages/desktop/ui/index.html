@@ -11,23 +11,30 @@
   <link rel="stylesheet" href="/vendor/xterm/xterm.css">
 </head>
 <body>
-  <header class="topbar titlebar">
-    <span class="wordmark">Phren</span>
-    <span class="nav-arrows">
-      <button class="nav-arrow" id="nav-back" title="Back (⌘[)" aria-label="Back">‹</button>
-      <button class="nav-arrow" id="nav-forward" title="Forward (⌘])" aria-label="Forward">›</button>
-    </span>
-    <div class="section-nav">
-      <nav class="section-pills" id="section-pills" aria-label="Sections"></nav>
-      <nav class="section-subs" id="section-sub" aria-label="Pages" hidden></nav>
-    </div>
-    <span class="spacer"></span>
-    <div id="usage-rings"></div>
-    <button class="needs-pill" id="needs-pill" hidden></button>
-    <span class="conn" id="conn-count"></span>
-    <span class="section-icons" id="section-icons"></span>
-  </header>
-  <div class="sections" id="sections"></div>
+  <div class="app">
+    <aside class="list" id="list">
+      <header class="list-head">
+        <span class="wordmark">Phren</span>
+        <button class="list-icon doc-sidebar-toggle" type="button" aria-label="Make the list narrow">◧</button>
+        <button class="list-icon list-search" id="list-search" type="button" aria-label="Search and commands"></button>
+        <button class="list-new" id="list-new" type="button" title="Start an agent on any computer">+ New</button>
+      </header>
+      <nav class="section-pills" id="section-pills" aria-label="Pages"></nav>
+      <details class="list-more" id="list-more"><summary>More</summary><nav aria-label="More pages"></nav></details>
+      <div class="list-agents">
+        <nav id="list-agents" aria-label="Agents"></nav>
+        <button class="list-icon" id="list-filter" type="button" title="Filter and group" aria-label="Filter and group agents" aria-expanded="false"></button>
+      </div>
+      <div class="sidebar" id="sidebar"></div>
+      <footer class="list-foot">
+        <button class="conn" id="conn-count" type="button"></button>
+        <span class="spacer"></span>
+        <div id="usage-rings"></div>
+        <span class="section-icons" id="section-icons"></span>
+      </footer>
+    </aside>
+    <div class="sections" id="sections"></div>
+  </div>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

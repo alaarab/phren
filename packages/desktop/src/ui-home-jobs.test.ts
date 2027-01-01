@@ -15,7 +15,7 @@ vi.mock("../ui/shell/store.js", async (importOriginal) => ({
   store: { subscribe: (fn: (value: unknown) => void) => { hooks.publish = fn; fn(hooks.merged); return () => {}; }, find: () => null },
   needsYou: () => [],
 }));
-vi.mock("../ui/shell/sections.js", () => ({ showSection: hooks.showSection }));
+vi.mock("../ui/shell/sections.js", () => ({ setSectionNote: () => {}, showSection: hooks.showSection }));
 vi.mock("../ui/shell/approvals.js", () => ({ approvals: { approval: () => null, answerKey: vi.fn(), subscribe: () => () => {} } }));
 vi.mock("../ui/shell/ci-watch.js", () => ({ checksStrip: () => [], followChecks: () => () => {} }));
 vi.mock("../ui/shell/away.js", () => ({ away: { current: () => null, subscribe: () => () => {}, dismiss: () => {} } }));
@@ -24,7 +24,7 @@ vi.mock("../ui/shell/quota-warn-prefs.js", () => ({ loadQuotaState: async () => 
 vi.mock("../ui/shell/quota-warn-sheet.js", () => ({ openQuotaSwitch: vi.fn() }));
 vi.mock("../ui/shell/needs-notify.js", () => ({ sendReply: vi.fn() }));
 // @ts-expect-error plain ESM without declarations
-import { mountHome } from "../ui/sections/home.js";
+import { mountComputers } from "../ui/sections/computers.js";
 
 // Home's mount needs only these DOM operations. Focus follows the DOM's rule:
 // replacing a list's children blurs a focused child, even one put back.
@@ -82,7 +82,8 @@ function setup() {
   const root = new FakeNode();
   const list = root.querySelector('[data-block="computers"]').querySelector(".home-list");
   const openSession = vi.fn();
-  const home = mountHome(root, { openSession });
+  const home = mountComputers(root, { openSession });
+  home.show();
   return { list, home, openSession };
 }
 const jobsOf = (list: FakeNode, index = 0) => list.children[index].children[1];

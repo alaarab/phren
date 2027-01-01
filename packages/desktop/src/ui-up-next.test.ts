@@ -20,7 +20,7 @@ vi.mock("../ui/shell/store.js", () => ({
   store: { can: hooks.can, subscribe: (fn: (value: unknown) => void) => { hooks.publish = fn; fn(hooks.merged); return () => {}; }, find: () => null },
   sessions: () => [], needsYou: () => [], projectOf: () => "project",
 }));
-vi.mock("../ui/shell/sections.js", () => ({ showSection: hooks.showSection }));
+vi.mock("../ui/shell/sections.js", () => ({ setSectionNote: () => {}, showSection: hooks.showSection }));
 vi.mock("../ui/shell/approvals.js", () => ({ approvals: { approval: () => null, answerKey: vi.fn(), subscribe: () => () => {} } }));
 vi.mock("../ui/shell/ci-watch.js", () => ({ checksStrip: () => [], followChecks: () => () => {} }));
 vi.mock("../ui/shell/away.js", () => ({ away: { current: () => null, subscribe: () => () => {}, dismiss: () => {} } }));

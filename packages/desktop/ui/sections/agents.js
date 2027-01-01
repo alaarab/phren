@@ -16,9 +16,8 @@ import { noteActiveSession } from "../shell/recent.js";
 import { sessionBinding, sameBinding } from "../shell/session-binding.js";
 import { createTiles } from "../shell/tiles.js";
 import { createClosedStack } from "../shell/closed-tabs.js";
-import { openLaunchSheet } from "../shell/launch.js";
 import { layoutTree } from "../shell/herdr-layout.js";
-import { showSection } from "../shell/sections.js";
+import { sectionHandle, showSection } from "../shell/sections.js";
 import { canEndAgent, endAgent, endPaneShell, mayEndOwnShell, reopened, sayGoesOn } from "../shell/end-session.js";
 
 const PANES = [["changes", "Changes"], ["files", "Files"], ["search", "Search"]];
@@ -30,9 +29,6 @@ const SIDE_MIN = 300;
 const TERM_HEIGHT_KEY = "phren.desktop.terminal-height";
 const TERM_DEFAULT = 280;
 const TERM_MIN = 120;
-// Below this width the sidebar collapses to rings; below 1200 CSS overlays the
-// right panel over the centre (see the media query in theme.css).
-const SIDEBAR_COLLAPSE = 1440;
 
 // Below this width (the titlebar's own breakpoint) pane actions collapse into a
 // menu and the right panel starts closed; keep in step with theme.css.
@@ -53,11 +49,8 @@ function writeSize(key, value) {
 export function mountAgents(root) {
   root.innerHTML = `
     <div class="columns">
-      <aside id="sidebar" class="sidebar"></aside>
       <main id="main" class="main">
         <div class="layout-bar">
-          <button class="doc-sidebar-toggle" type="button" aria-label="Collapse sidebar">\u25e7</button>
-          <button class="layout-btn layout-new" data-act="launch" type="button" title="Start an agent on any computer">+ New agent</button>
           <span class="spacer"></span>
           <button class="layout-btn layout-panel" data-act="panel" type="button" title="Show or hide the Changes panel" aria-label="Show or hide the Changes panel" aria-expanded="false">Changes</button>
           <button class="layout-btn layout-more" data-act="more" type="button" title="More pane actions" aria-label="More pane actions" aria-haspopup="menu" aria-expanded="false">\u22ef</button>
@@ -82,7 +75,7 @@ export function mountAgents(root) {
       </main>
       <section id="side" class="side" hidden></section>
     </div>`;
-  const sidebarEl = root.querySelector("#sidebar");
+  const sidebarEl = document.getElementById("sidebar"); // the list on the left, outside this section;
   const sideEl = root.querySelector("#side");
   const mainEl = root.querySelector("#main");
   const tilesRoot = root.querySelector(".tiles-root");
@@ -90,7 +83,6 @@ export function mountAgents(root) {
   const termHandle = root.querySelector(".terminal-handle");
   const termTitle = root.querySelector(".terminal-title");
   const termBody = root.querySelector(".terminal-body");
-  const sidebarToggle = root.querySelector(".doc-sidebar-toggle");
   const layoutBar = root.querySelector(".layout-bar");
   const moreBtn = layoutBar.querySelector(".layout-more");
   const panelBtn = layoutBar.querySelector(".layout-panel");
@@ -100,23 +92,6 @@ export function mountAgents(root) {
   let activeDoc = null; // the active chat tab; carries its own `panelOpen` while narrow
   let widePanelOpen = true; // the panel's state at wide widths, kept across tabs and restarts
   try { widePanelOpen = localStorage.getItem(PANEL_OPEN_KEY) !== "0"; } catch { /* private window */ }
-
-  // ------------------------------------------------------------ sidebar
-  // Auto-collapse below SIDEBAR_COLLAPSE; the toggle pins a choice either way.
-  let sidebarPinned = false;
-  let sidebarCompact = window.innerWidth < SIDEBAR_COLLAPSE;
-  function renderSidebarState() {
-    sidebarEl.classList.toggle("compact", sidebarCompact);
-    const title = sidebarCompact ? "Expand sidebar" : "Collapse sidebar";
-    sidebarToggle.title = title;
-    sidebarToggle.setAttribute("aria-label", title);
-  }
-  sidebarToggle.addEventListener("click", () => {
-    sidebarPinned = true;
-    sidebarCompact = !sidebarCompact;
-    renderSidebarState();
-  });
-  renderSidebarState();
 
   // ------------------------------------------------------------ right panel
   const bench = { pane: null, handles: {}, bodies: {}, sessionKey: null };
@@ -366,7 +341,7 @@ export function mountAgents(root) {
   let bulkClose = false; // Mirror tab closes every tile at once; that is not the owner closing chats
   const tabs = createTiles(tilesRoot, {
     // The tab menu closes through the same paths as the close button: a file with unsaved changes asks first.
-    requestClose(id, opts) { const handle = tabs.handle(id); if (handle?.tryClose) handle.tryClose(opts); else tabs.close(id); },
+    requestClose: requestCloseDoc,
     isDirty: (id) => tabs.handle(id)?.isDirty?.() === true,
     onNotice: (text) => toastNotice(text),
     menuExtras(doc) {
@@ -502,7 +477,6 @@ export function mountAgents(root) {
     else if (act === "split-down") tabs.split("down");
     else if (act === "zoom") tabs.zoom();
     else if (act === "terminal") openTerminalDoc();
-    else if (act === "launch") openLaunchSheet({ computer: session?.computer });
     else if (act === "mirror") void mirrorHerdrTab();
   });
 
@@ -729,6 +703,9 @@ export function mountAgents(root) {
   }
 
   /** A terminal tile: a login shell in a project folder, or a whole Herdr/tmux server. */
+  /** Close a tab the way its document wants: a running shell asks first. */
+  function requestCloseDoc(id, opts) { const handle = tabs.handle(id); if (handle?.tryClose) handle.tryClose(opts); else tabs.close(id); }
+
   function terminalDoc(computer, { server, folder }) {
     const name = folder ? folder.split("/").filter(Boolean).pop() || folder : server;
     const id = `terminal:${computer}/${folder ?? server}/${Date.now().toString(36)}`;
@@ -795,11 +772,28 @@ export function mountAgents(root) {
     return tabs.open(doc, options);
   }
 
+  // A shell opened or closed: the list names it at once.
+  document.addEventListener("phren:tabs-changed", () => { if (store.merged) renderSidebar(sidebarEl, store.merged, handlers); });
+
   const handlers = {
-    onOpenChat: (computer, child) => openSession(computer, child),
+    onOpenChat: (computer, child) => { showSection("agents"); openSession(computer, child); },
     // tabs.open mounts synchronously and returns that session's own chat, so the files can't land in another one.
-    onDropFiles: (computer, child, files) => { openSession(computer, child)?.attach?.(files); },
-    onOpenTerminal: (computer, server) => showPane("terminal", { computer, server }),
+    onDropFiles: (computer, child, files) => { showSection("agents"); openSession(computer, child)?.attach?.(files); },
+    onOpenTerminal: (computer, server) => { showSection("agents"); showPane("terminal", { computer, server }); },
+    onOpenProject(name) {
+      showSection("projects");
+      const row = store.sessions().find((r) => projectOf(r.child) === name);
+      if (row) sectionHandle("projects")?.open?.({ computer: row.computer, name });
+    },
+    // The shells open in this window, listed under their project; the \u00d7 asks first when a command still runs.
+    shells: () => tabs.list().filter((doc) => doc.kind === "terminal" || doc.kind === "console").map((doc) => ({
+      id: doc.id,
+      title: doc.title,
+      computer: doc.computer ?? doc.subtitle,
+      project: doc.persist?.folder?.split("/").filter(Boolean).pop() ?? "",
+      open() { showSection("agents"); tabs.activate(doc.id); },
+      close() { showSection("agents"); tabs.activate(doc.id); requestCloseDoc(doc.id); },
+    })),
   };
 
   // Rebuild last run's tiles once every computer they name has reported in.
@@ -845,10 +839,6 @@ export function mountAgents(root) {
   });
 
   window.addEventListener("resize", () => {
-    if (!sidebarPinned) {
-      sidebarCompact = window.innerWidth < SIDEBAR_COLLAPSE;
-      renderSidebarState();
-    }
     const width = Math.min(parseFloat(sideEl.style.width) || SIDE_DEFAULT, window.innerWidth * 0.5);
     sideEl.style.width = `${Math.max(width, SIDE_MIN)}px`;
   });

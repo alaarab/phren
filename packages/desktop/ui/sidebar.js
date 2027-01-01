@@ -26,7 +26,12 @@ import { store, projectOf, sessions, sessionKind as kindOf } from "./shell/store
 import { countOf } from "./text.js";
 import { endAgent } from "./shell/end-session.js";
 import { isShown } from "./shown.js";
+import { hostColor } from "./shell/host-color.js";
+import { stableOrder } from "./sections/refresh.js";
 
+const MODES = [["project", "Project"], ["status", "Status"], ["computer", "Computer"]];
+// A list longer than this folds the chats that are idle; a shorter one shows everything.
+const FOLD_OVER = 14;
 const GROUP_KEY = "phren.desktop.sidebar.group";
 const PULL_TTL_MS = 60_000;
 const SEEN_KEY = "phren.desktop.sidebar.seen";
@@ -43,15 +48,13 @@ const GLYPHS = {
   copilot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="8" cy="12" r="3.4"/><circle cx="16" cy="12" r="3.4"/><path d="M2.5 11h2.1M19.4 11h2.1" stroke-linecap="round"/></svg>',
   phren: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="5" r="2.1"/><circle cx="5" cy="17.5" r="2.1"/><circle cx="19" cy="17.5" r="2.1"/><path d="M10.7 6.9L6.3 15.5M13.3 6.9l4.4 8.6M7.1 17.5h9.8"/></svg>',
 };
+const STATE_WORDS = { needs: "Needs you", working: "Working", done: "Finished", error: "Error", unknown: "Unknown", idle: "Idle" };
 const BADGE = { needs: "!", working: "\u25CF", done: "\u2713", error: "!", unknown: "?", idle: "\u00B7" };
+
+const SHELL_SVG = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7l5 5-5 5M12 17h7"/></svg>';
 
 // Compact project-group header glyph.
 const FOLDER_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4l2 2.5h7A1.5 1.5 0 0 1 19 9v8.5A1.5 1.5 0 0 1 17.5 19h-13A1.5 1.5 0 0 1 3 17.5z"/></svg>';
-
-// Six Phren-palette hues for the stable per-computer colour.
-// Not the accent purple (projects) or the status colours; by link order, so
-// the first few computers never share a colour.
-const HOST_HUES = ["#7FB6F0", "#F0A06E", "#6FD0D8", "#E79BD0", "#C8C27A", "#A5B4FC"];
 
 // The phone's OfflineReason wording (docs/phren-hook.md "Offline reasons").
 const OFFLINE_LABELS = {
@@ -74,13 +77,6 @@ function basename(p) {
   return parts[parts.length - 1] || String(p || "");
 }
 
-function hostColor(name) {
-  const index = (store.merged?.computers ?? []).findIndex((c) => c.computer === name);
-  if (index >= 0) return HOST_HUES[index % HOST_HUES.length];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-  return HOST_HUES[hash % HOST_HUES.length];
-}
 
 function offlineReason(co) {
   const raw = String(co.error || "").trim();
@@ -98,7 +94,7 @@ function rowId(computer, child) { return `r:${keyOf(computer, child)}`; }
 const newestFirst = (a, b) => (Date.parse(b.child.lastChangedAt) || 0) - (Date.parse(a.child.lastChangedAt) || 0);
 
 function readMode() {
-  try { return localStorage.getItem(GROUP_KEY) === "computer" ? "computer" : "status"; } catch { return "status"; }
+  try { const mode = localStorage.getItem(GROUP_KEY); return MODES.some(([id]) => id === mode) ? mode : "project"; } catch { return "project"; }
 }
 function writeMode(mode) { try { localStorage.setItem(GROUP_KEY, mode); } catch { /* storage unavailable */ } }
 
@@ -169,6 +165,7 @@ function folderGlyph() {
 function stateOf(el) {
   if (!el.__sb) {
     el.__sb = {
+      unfolded: new Set(), rowOrder: stableOrder(), projectOrder: stableOrder(),
       el, mode: readMode(), rows: readRows(), pinned: [], seen: {},
       merged: null, handlers: {}, filter: "", rowsListener: null, rowDrop: createRowDrop(),
       nodes: new Map(), prCache: new Map(), prInflight: new Set(),
@@ -225,6 +222,7 @@ function buildModel(sb) {
     return desired;
   }
 
+  if (sb.mode === "project") return buildProjectModel(sb, rows, filtering);
   if (sb.rows === "compact") return buildCompactModel(sb, rows);
 
   const groups = { needs: [], working: [], error: [], unknown: [], idle: [], done: [] };
@@ -294,6 +292,50 @@ function buildCompactModel(sb, rows) {
   return desired;
 }
 
+// The default: one block per project, its agents one line each, then its open shells.
+// What needs you, is finished or works comes first; a long list folds the idle ones.
+const RANK = { needs: 0, error: 1, done: 2, working: 3, unknown: 4, idle: 5 };
+function buildProjectModel(sb, rows, filtering) {
+  const desired = [];
+  const open = (id) => sb.unfolded.has(id);
+  // Rows and projects keep their place between updates: only a change of state moves one.
+  const ordered = sb.rowOrder([...rows].sort(newestFirst), (row) => keyOf(row.computer, row.child));
+  const pinned = ordered.filter((row) => isPinned(sb, row.computer, row.child));
+  if (pinned.length) {
+    desired.push(header("pinned", "Pinned", pinned.length));
+    for (const row of pinned) desired.push(rowDesc(sb, row));
+  }
+  const projects = new Map();
+  const at = (name) => { if (!projects.has(name)) projects.set(name, { name, rows: [], shells: [] }); return projects.get(name); };
+  for (const row of ordered) if (!pinned.includes(row)) at(projectOf(row.child) || "Chats").rows.push(row);
+  if (!filtering) for (const shell of sb.handlers.shells?.() ?? []) at(shell.project || "Terminals").shells.push(shell);
+  const fold = !filtering && rows.length > FOLD_OVER;
+  const active = document.querySelector("#sidebar .sb-row.sb-active")?.dataset.session;
+  const quiet = (row) => fold && kindOf(row.child) === "idle" && !(row.child.completion?.id && row.child.completion.id !== row.child.seenCompletion) && keyOf(row.computer, row.child) !== active;
+  const list = sb.projectOrder([...projects.values()], (p) => p.name);
+  const still = [];
+  for (const project of list) {
+    const shown = project.rows.filter((row) => !quiet(row));
+    if (!shown.length && !project.shells.length) still.push(project);
+    else pushProject(project);
+  }
+  if (still.length) {
+    const idle = still.reduce((n, p) => n + p.rows.length, 0);
+    desired.push({ id: "fold:projects", kind: "fold", fold: "projects", open: open("projects"), text: `${countOf(still.length, "quiet project")}, ${idle} idle` });
+    if (open("projects")) for (const project of still) pushProject(project, true);
+  }
+  return desired;
+
+  function pushProject(project, all = false) {
+    const unfolded = all || open(project.name);
+    const mine = [...project.rows].sort((a, b) => RANK[kindOf(a.child)] - RANK[kindOf(b.child)]);
+    const idle = all ? 0 : mine.filter(quiet).length;
+    desired.push({ id: `proj:${project.name}`, kind: "project", text: project.name, idle, open: unfolded });
+    for (const row of mine) if (unfolded || !quiet(row)) desired.push(rowDesc(sb, row));
+    for (const shell of project.shells) desired.push({ id: `shell:${shell.id}`, kind: "shell", shell });
+  }
+}
+
 // ---------------------------------------------------------------- reconcile
 function nodeFor(sb, desc) {
   const hit = sb.nodes.get(desc.id);
@@ -327,7 +369,32 @@ function makeNode(sb, desc) {
   if (desc.kind === "subhead") return el("div", "sb-subhead");
   if (desc.kind === "project") {
     const node = el("div", "sb-project-head");
-    node.append(folderGlyph(), el("span", "sb-project-name"));
+    const name = el("button", "sb-project-name");
+    name.type = "button";
+    name.addEventListener("click", () => sb.handlers.onOpenProject?.(node.__sig.text));
+    const idle = el("button", "sb-idle");
+    idle.type = "button";
+    idle.addEventListener("click", () => toggleFold(sb, node.__sig.text));
+    node.append(folderGlyph(), name, idle);
+    return node;
+  }
+  if (desc.kind === "fold") {
+    const node = el("button", "sb-fold");
+    node.type = "button";
+    node.addEventListener("click", () => toggleFold(sb, desc.fold));
+    return node;
+  }
+  if (desc.kind === "shell") {
+    const node = el("div", "sb-shell");
+    const open = el("button", "sb-shell-open");
+    open.type = "button";
+    open.innerHTML = SHELL_SVG;
+    open.append(el("span", "sb-shell-name"));
+    open.addEventListener("click", () => node.__shell.open());
+    const close = el("button", "sb-shell-close", "\u00d7");
+    close.type = "button";
+    close.addEventListener("click", () => node.__shell.close());
+    node.append(open, close);
     return node;
   }
   if (desc.kind === "nomatch") {
@@ -381,7 +448,32 @@ function updateNode(sb, node, desc) {
     return;
   }
   if (desc.kind === "project") {
-    if (node.__sig !== desc.text) { node.__sig = desc.text; node.lastChild.textContent = desc.text; }
+    const old = node.__sig;
+    if (old?.text === desc.text && old.idle === desc.idle && old.open === desc.open) return;
+    node.__sig = { text: desc.text, idle: desc.idle, open: desc.open };
+    const [, name, idle] = node.children;
+    name.textContent = desc.text;
+    name.title = `Open ${desc.text}`;
+    idle.hidden = !desc.idle;
+    idle.textContent = desc.idle ? `${desc.idle} idle` : "";
+    idle.setAttribute("aria-expanded", String(Boolean(desc.open)));
+    return;
+  }
+  if (desc.kind === "fold") {
+    if (node.textContent !== desc.text) node.textContent = desc.text;
+    node.setAttribute("aria-expanded", String(desc.open));
+    return;
+  }
+  if (desc.kind === "shell") {
+    node.__shell = desc.shell;
+    const text = `${desc.shell.title}|${desc.shell.computer}`;
+    if (node.__sig === text) return;
+    node.__sig = text;
+    node.title = `${desc.shell.title}\n${desc.shell.computer}`;
+    node.querySelector(".sb-shell-name").textContent = desc.shell.title;
+    const close = node.lastChild;
+    close.title = `Close ${desc.shell.title}`;
+    close.setAttribute("aria-label", close.title);
     return;
   }
   if (desc.kind === "computer") { updateComputer(node, desc); return; }
@@ -485,7 +577,7 @@ function rowHandoff(sb, desc) {
 function rowSig(sb, desc) {
   const c = desc.child;
   return [hostColor(desc.computer), c.label, c.target.source, desc.computer, c.id, kindOf(c), c.title, c.cwd, c.branch, c.lastChangedAt, c.statusSince, c.lastReply ?? "", c.stalled ? c.stalledSince : "", c.backgroundTasks ?? "",
-    JSON.stringify(rowHandoff(sb, desc)), c.approvalPending === true, desc.pr, sb.rows,
+    JSON.stringify(rowHandoff(sb, desc)), c.approvalPending === true, desc.pr, sb.rows, sb.mode,
     isPinned(sb, desc.computer, c) ? "p" : "",
     isUnread(sb, desc.computer, c, kindOf(c)) ? "u" : "",
     snoozes.until({ key: keyOf(desc.computer, c), child: c }) ?? "",
@@ -528,7 +620,9 @@ function updateRow(sb, node, desc) {
   const sig = rowSig(sb, desc);
   if (node.__sig === sig) { tickAge(node); return; }
   node.__sig = sig;
-  node.title = desc.child.title || basename(desc.child.cwd) || desc.child.label || "";
+  const name = desc.child.title || basename(desc.child.cwd) || desc.child.label || "";
+  // One line by project: the computer and the branch are on the hover.
+  node.title = sb.mode === "project" ? [name, [desc.computer, desc.child.branch].filter(Boolean).join(" \u00b7 ")].join("\n") : name;
   node.classList.toggle("handed-off", rowHandoff(sb, desc).dimmed);
   placeChildren(node, [...rowContent(sb, node, desc), node.__term, node.__actions, node.__menu]);
 }
@@ -553,6 +647,7 @@ function keptMark(node, key, make) {
 }
 
 function rowContent(sb, node, desc) {
+  if (sb.mode === "project") return lineRowContent(sb, node, desc);
   if (sb.rows === "compact") return compactRowContent(sb, node, desc);
 
   const { computer, child } = desc;
@@ -607,6 +702,34 @@ function rowContent(sb, node, desc) {
     main.append(reply);
   }
   out.push(main);
+  return out;
+}
+
+// By project: a state dot, the title and the age; what is unusual gets its mark.
+function lineRowContent(sb, node, desc) {
+  const { computer, child } = desc;
+  const kind = kindOf(child);
+  const unread = isUnread(sb, computer, child, kind);
+  const out = [];
+  node.__age = null;
+  // Hidden bars keep keys.js's needs query working.
+  if (kind === "needs" || kind === "working") out.push(el("span", "sb-bar " + kind));
+  out.push(keptMark(node, `dot|${kind}`, () => {
+    const dot = el("span", "sb-state " + kind);
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", STATE_WORDS[kind] ?? kind);
+    return dot;
+  }));
+  out.push(el("span", "sb-title" + (unread ? " unread" : "") + (kind === "needs" ? " needs" : ""), child.title || basename(child.cwd) || child.label || ""));
+  const stalled = stalledMinutes(child);
+  if (muted.has(keyOf(computer, child))) out.push(mutedMark("sb-muted"));
+  const snooze = snoozeMark(desc);
+  if (snooze) out.push(snooze);
+  const draft = draftMark(sb, computer, child);
+  if (draft) out.push(draft);
+  out.push(stalled !== null
+    ? ageMark(node, "sb-stalled", (c) => stallLabel(stalledMinutes(c) ?? stalled))
+    : ageMark(node, "sb-cage", (c) => age((kind === "needs" && c.statusSince) || c.lastChangedAt, "")));
   return out;
 }
 
@@ -775,6 +898,11 @@ function syncMenu(sb, node) {
   else menu.__mark.remove();
 }
 
+function toggleFold(sb, name) {
+  if (sb.unfolded.has(name)) sb.unfolded.delete(name); else sb.unfolded.add(name);
+  requestRender(sb);
+}
+
 function hideMenus() { for (const menu of document.querySelectorAll(".sb-menu.on")) menu.classList.remove("on"); }
 function showMenu(node) {
   const menu = node.querySelector(".sb-menu");
@@ -895,6 +1023,7 @@ export function renderSidebar(element, merged, handlers = {}) {
   sb.drafted = draftedRows(merged);
   if (!element.classList.contains("sb-root")) element.classList.add("sb-root");
   element.classList.toggle("rows-compact", sb.rows === "compact");
+  element.classList.toggle("by-project", sb.mode === "project");
   if (!sb.rowsListener) {
     sb.rowsListener = () => { sb.rows = readRows(); requestRender(sb); };
     document.addEventListener("phren:sidebar-rows", sb.rowsListener);
@@ -910,11 +1039,11 @@ export function renderSidebar(element, merged, handlers = {}) {
   let mode = element.querySelector(":scope > .sb-mode");
   if (!mode) {
     mode = el("div", "sb-mode");
-    for (const id of ["status", "computer"]) {
-      const b = el("button", null, id === "status" ? "Status" : "Computer");
+    for (const [id, label] of MODES) {
+      const b = el("button", null, label);
       b.type = "button";
       b.dataset.group = id;
-      b.addEventListener("click", () => { sb.mode = id; writeMode(id); requestRender(sb); });
+      b.addEventListener("click", () => { sb.mode = id; writeMode(id); element.classList.toggle("by-project", id === "project"); requestRender(sb); });
       mode.append(b);
     }
     element.append(mode);

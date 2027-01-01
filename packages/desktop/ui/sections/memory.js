@@ -1,3 +1,4 @@
+import { createSavedToday } from "./home/saved-today.js";
 import { el, placeChildren } from "../dom.js";
 import { shortDate } from "../time.js";
 import { citationData, freshnessChip, isStale, staleCount } from "../citation-freshness.js";
@@ -140,6 +141,10 @@ export function mountMemory(root) {
         </div>
         <div class="mem-projects" data-projects></div>
         <div class="mem-rail-note" data-note hidden></div>
+        <details class="mem-today"><summary>Saved today</summary>
+          <div class="home-empty" role="status">Reading\u2026</div>
+          <div data-block="saved-today" hidden><span class="count" hidden></span><div class="home-list"></div></div>
+        </details>
       </aside>
       <section class="mem-main">
         <div class="mem-head">
@@ -899,16 +904,42 @@ export function mountMemory(root) {
   window.addEventListener("keydown", onKey);
   store.subscribe(() => refreshComputers());
 
+  // Saved today reads every project's findings, so it starts when it is opened, not before.
+  const todayEl = root.querySelector(".mem-today");
+  const todayNote = todayEl.querySelector(".home-empty");
+  const todayScope = todayEl.querySelector('[data-block="saved-today"]');
+  const today = { merged: null };
+  let onScreen = false;
+  let reading = false;
+  const drawToday = (read = true) => {
+    today.merged = store.merged;
+    savedToday.render();
+    todayNote.hidden = !todayScope.hidden;
+    todayNote.textContent = read ? "Nothing saved today." : "Reading\u2026";
+  };
+  const savedToday = createSavedToday({ block: () => todayScope, state: today, changed: () => drawToday() });
+  function syncToday() {
+    const on = onScreen && todayEl.open;
+    if (on === reading) return;
+    reading = on;
+    if (!on) { savedToday.hide(); return; }
+    drawToday(false);
+    savedToday.show();
+  }
+  todayEl.addEventListener("toggle", syncToday);
+
   renderSegments();
   refreshComputers();
 
   return {
     show() {
+      onScreen = true;
+      syncToday();
       if (!state.computer) { refreshComputers(); return; }
       if (state.segment === "graph" && !state.graph.mounted) void loadSegment();
     },
     // Bumping the token also drops a graph still loading, which would otherwise start its renderer behind another section.
-    hide() { if (state.segment === "graph") { segToken++; destroyGraph(); } },
+    hide() { onScreen = false; syncToday(); if (state.segment === "graph") { segToken++; destroyGraph(); } },
     focus() { /* the rail owns first focus */ },
     reload() { void loadProjects(); },
     /** Show one project's findings (or another segment) filtered to `search`. */
