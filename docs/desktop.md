@@ -124,19 +124,28 @@ Code and ⌘, Settings. ⌘[ and ⌘] go back and forward.
 
 | Section | What it holds |
 |---|---|
-| Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open pull requests, the scheduled prompts due in the next 12 hours (Next) |
+| Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open requests, outstanding checks, issues, the scheduled prompts due in the next 12 hours (Next) |
 | Agents | In the list: sessions by project, status or computer. On the page: centre tiles, the panel on the right (Result, Files, History, Memory, Preview, and Helpers when it has some), a bottom terminal |
 | Computers | A card per computer with its agents, CPU, memory, disk and graphics cards; the chosen one with its agents, health, connections, activity and files, its open pages and browsers, and recording for a bug report |
 | Finished work | Opens from a finished row on Home: reports and diffs, line comments sent back as one prompt |
 | Trains | Open pull requests per repository with checks and release authority |
 | Conductor | The running conductor, dispatches and returns, the owner inbox, and the computers it works across |
-| Projects | Every project of your stores, once each, with its agents and the computers it is checked out on; its page has an overview (today, issues, memory, skills, knobs), its pull requests with the next version, its checks and its code |
+| Projects | Every project of your stores, once each, with its agents and the computers it is checked out on; its page has an overview (today, issues, memory, skills, knobs), its pull or merge requests with the next version, its checks and its code |
 | Memory | What was saved today, findings, the review queue (approve, reject, edit), notes, truths, topics and the 3D graph, for any computer's store |
 | Code | What changed, most used and code notes from the code index |
 | Schedules | Scheduled prompts, the next runs, history, run now, edit |
 | Previews | Every computer's local web servers and simulators |
 | Studio | Phren Studio from one of your computers over Tailscale, in a view of its own |
 | Settings | One page: appearance, notifications, approvals, release rights and what the conductor may do, keys, extensions, Studio |
+
+On Home, **All** filters requests, checks and issues together when you use several
+servers. The marks identify each server. A GitLab project shows **Merge requests**
+and **Pipelines**. Checks lists running and failed checks only when the visible
+request does not already show their state. Open an issue to read it on its server.
+
+Home reads issues from computers that support them when it sees multiple servers
+or a server other than GitHub. A GitHub-only workspace keeps its usual reads.
+Older computers can still show requests without an issue list.
 
 In **Settings › Appearance**, choose **Daylight** for a light workspace or turn on
 **Follow the computer**. Phren switches to Daylight in light mode and returns to
@@ -161,6 +170,22 @@ work, the app asks before a reload, another address or quitting lets it go, and
 a page that does not answer is closed only when you say so. In the desktop app
 it opens there; in a browser it says to use the app.
 
+Result starts with a Git card: the computer, the branch, the lines changed
+against the base branch (committed or not, counted by the Hook; an older Hook
+gives only the uncommitted ones) and the checks. Its one button is the next
+step, in the Git host's own words: Commit, Push, Open pull request, Fix it,
+Merge, or Merge when checks pass. **⋯** holds the rest. Commit opens a window
+with the files to tick; the checkout is read again before the commit, and a
+change since the list was shown comes back for another look. **Do all steps in
+one go** runs commit, push, open and merge in order, never on the default
+branch. It publishes only the commit you saw: another commit or branch there stops it.
+It merges only when the release rights of this repository's project say `go`
+for merging in writing, asked again right before the merge, and only after the
+same checks, at least one of them a real success, were green in two reads a
+minute apart. The steps and the target branch
+are listed first and asked about once. Stopping or a failure keeps the steps
+already done, and **Continue** goes on from there.
+
 Changes shows a **Phren remembers** card over the changed files, like
 gitboy's pull request card: the findings that cite those files or a function
 in them, with a count on each file that has some. A citation opens the file at
@@ -170,6 +195,16 @@ put the failure and the finding in the chat. **Fix it** (there and on the
 project page's Code block) opens the launch sheet for a new agent with a first
 prompt you can edit: the request, its branch, each failing check with its
 message and link, and what Phren remembers about them.
+
+**Watch** is a switch on the branch's open request. While it is on, the Hook
+looks at the request about once a minute and wakes this chat's agent when a
+check fails, the branch conflicts, or somebody who may write to the repository
+reviews or comments. Comments by others never wake it, and no comment's text is
+put in the message. The chat shows the wake as a card with its cause; an eye in
+the agent list and on the Git card marks a watched agent. After three wakes
+Watch stops until you switch it on again, which allows three more. It also ends
+when the request is merged or closed, or its agent is gone. **Fix it** is left
+out while Watch is on, so that two agents do not work on the same failure.
 
 The desktop also notifies you when the pull request of a working (or recently
 active) session's branch turns failing or passing. It asks each project's Hook

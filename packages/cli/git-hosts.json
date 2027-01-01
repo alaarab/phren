@@ -59,7 +59,7 @@
   },
   "gitlab": {
     "name": "GitLab",
-    "mark": "<path d=\"M12 21.2 3.3 13.6l1.6-7.9 2.6 6.1h9l2.6-6.1 1.6 7.9z\" stroke=\"none\"/>",
+    "mark": "<path d=\"M12 23 1 13 3 1l4 8h10l4-8 2 12z\" stroke=\"none\"/>",
     "request": {
       "long": "merge request",
       "short": "MR",

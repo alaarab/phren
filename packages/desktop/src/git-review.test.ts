@@ -134,9 +134,9 @@ describe("change navigation", () => {
 describe("host terms", () => {
   it("names requests the way the remote's host does, and stays generic until it is known", () => {
     expect(hostTerms({ kind: "gitlab", name: "GitLab", terms: { short: "MR", long: "merge request", ref: "!" }, supported: false }))
-      .toEqual({ short: "MR", long: "merge request", ref: "!", name: "GitLab", supported: false });
+      .toEqual({ checks: "Pipeline", short: "MR", long: "merge request", ref: "!", name: "GitLab", supported: false });
     expect(hostTerms({ kind: "github", name: "GitHub", terms: { short: "PR", long: "pull request", ref: "#" }, supported: true }).name).toBe("GitHub");
-    expect(hostTerms(undefined)).toEqual({ short: "PR", long: "pull request", ref: "#", name: "the git host", supported: false });
+    expect(hostTerms(undefined)).toEqual({ checks: "Checks", short: "PR", long: "pull request", ref: "#", name: "the git host", supported: false });
     expect(hostTerms({ kind: null, name: "the git host", terms: { short: "PR", long: "pull request", ref: "#" } }).name).toBe("the git host");
     expect(capitalize("merge request")).toBe("Merge request");
   });

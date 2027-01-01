@@ -153,3 +153,10 @@ describe("OpenAI-compatible socket drops", () => {
     expect(tracker.totalInputTokens).toBe(40);
   });
 });
+
+it.each(["batch", "stream"])("Ollama %s reports length as max_tokens", async (mode) => {
+  const p = new OllamaProvider("llama3", "http://127.0.0.1:1");
+  vi.stubGlobal("fetch", async () => body(JSON.stringify({ message: { content: "cut" }, done: true, done_reason: "length" }) + "\n"));
+  const result = mode === "batch" ? await p.chat("s", user, []) : (await drain(p.chatStream("s", user, []))).at(-1);
+  expect(result).toMatchObject({ stop_reason: "max_tokens" });
+});

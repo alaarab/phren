@@ -178,8 +178,9 @@ export function stepChange(changes, line, delta) {
  * unknown or not yet loaded host reads as a generic "pull request" on "the
  * git host", never as any one product. */
 export function hostTerms(host) {
-  const terms = words(host).request;
+  const { request: terms, checks } = words(host);
   return {
+    checks: checks.status,
     short: terms.short,
     long: terms.long,
     ref: terms.ref,

@@ -61,11 +61,12 @@ export async function produceStructuredOutput(
   tools: AgentToolDef[],
   json: { schema: Record<string, unknown>; validate: ValidateFunction },
   opts: { costTracker?: CostTracker | null; signal?: AbortSignal } = {},
-): Promise<{ value: unknown } | { error: string }> {
+): Promise<{ value: unknown } | { error: string; stopReason?: "budget" }> {
   const exchange: LlmMessage[] = [...messages, { role: "user", content: instruction(json.schema) }];
   let problem = "";
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (opts.signal?.aborted) return { error: "cancelled" };
+    if (opts.costTracker?.isOverBudget()) return { error: "budget exceeded", stopReason: "budget" };
     const response = await provider.chat(systemPrompt, exchange, tools, opts.signal);
     if (response.usage && opts.costTracker) recordTokenUsage(opts.costTracker, response.usage);
     const text = response.content

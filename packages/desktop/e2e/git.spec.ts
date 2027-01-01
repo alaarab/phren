@@ -61,7 +61,7 @@ test.beforeEach(async ({}, info) => {
   process.env.PHREN_BRIDGE_HOME = dir;
   // A test titled "on GitLab" runs against a GitLab remote, not yet connected.
   git = createFakeGit({ host: /on GitLab/.test(info.title) ? "gitlab" : "github", directory: /remote branch checks out/.test(info.title) });
-  hook = await startFakeHook({ dir, routes: { ...git.routes, ...MEMORY_ROUTES }, files: { "src/app.ts": FAKE_GIT_WORKING_APP } });
+  hook = await startFakeHook({ dir, routes: { ...git.routes, ...MEMORY_ROUTES }, files: { "src/app.ts": FAKE_GIT_WORKING_APP, "README.md": "# phren\n\nNotes.\n" } });
   hub = createOverviewHub([LOCAL], hookWebSocket);
   const ready = new Promise<void>((resolve) => { hub.on("change", (merged: MergedOverview) => { if (merged.computers[0]?.overview) resolve(); }); });
   hub.start();
@@ -100,6 +100,12 @@ async function openSession(page: Page): Promise<string[]> {
   await page.locator(".sb-row", { hasText: "Fix login" }).click();
   await expect(page.locator(".chg-branchbar")).toBeVisible();
   return errors;
+}
+
+/** One of the Git card's further actions. */
+async function gitMenu(page: Page, act: string) {
+  await page.getByRole("button", { name: "More Git actions" }).click();
+  return page.locator(`.chg-card-menu [data-act="${act}"]`);
 }
 
 const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(name) });
@@ -194,13 +200,14 @@ test("the branch bar fetches, then pulls what arrived", async ({ page }) => {
   const bar = page.locator(".chg-branchbar");
   await expect(bar).toContainText("main");
   await expect(bar).toContainText("↑1");
-  await bar.locator('[data-act="fetch"]').click();
-  await expect(bar.locator('[data-act="pull"]')).toHaveText("Pull 2");
+  await (await gitMenu(page, "fetch")).click();
   await expect(bar).toContainText("↓2");
   await shot(page, "branchbar-behind.png");
-  await bar.locator('[data-act="pull"]').click();
+  const pull = await gitMenu(page, "pull");
+  await expect(pull).toHaveText("Pull 2");
+  await pull.click();
   await expect(page.locator(".chg-note")).toHaveText("Pulled 2 commits");
-  await expect(bar.locator('[data-act="fetch"]')).toBeVisible();
+  await expect(bar).not.toContainText("↓");
   expect(errors).toEqual([]);
 });
 
@@ -255,7 +262,7 @@ test("branches switch with a confirmation, carry edits only when told, and a new
   await shot(page, "pr-checks.png");
 
   // A new branch: Git's naming rules are checked while typing.
-  await page.locator('[data-act="new-branch"]').click();
+  await (await gitMenu(page, "new-branch")).click();
   const input = page.locator(".chg-sheet input[data-key=name]");
   await input.fill("bad name");
   await expect(page.locator(".chg-sheet .chg-error")).toHaveText("A branch name cannot contain spaces.");
@@ -290,7 +297,7 @@ test("Stage all refuses a truncated 501-file listing", async ({ page }) => {
     await route.fulfill({ response, json: { ...status, files, truncated: true, totalFiles: 501, staged: 0, unstaged: 501, untracked: 0 } });
   });
   const errors = await openSession(page);
-  await page.getByRole("button", { name: "Stage all 500", exact: true }).click();
+  await (await gitMenu(page, "stage-all")).click();
   await expect(page.locator(".chg")).toContainText("1 more file exists");
   await expect(page.locator(".chg-stage-confirm")).toHaveCount(0);
   expect(git.calls.filter((call) => call.route === "stage")).toHaveLength(0);
@@ -312,7 +319,7 @@ test("stale Stage all review names a replacement directory before authorizing it
     await route.fulfill({ response, json: { ...status, files, truncated: false, totalFiles: files.length, staged: 0, unstaged: 101, untracked: replaced ? 1 : 0 } });
   });
   const errors = await openSession(page);
-  await page.getByRole("button", { name: "Stage all 101", exact: true }).click();
+  await (await gitMenu(page, "stage-all")).click();
   const confirmation = page.locator(".chg-stage-confirm");
   await expect(confirmation).toContainText("Stage 101 paths?");
   await expect(confirmation).not.toContainText("Folders and their contents");
@@ -339,7 +346,7 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
   await staged.hover();
   await staged.locator('.chg-icon[title="Unstage"]').click();
   await expect.poll(() => git.staged()).toBe(0);
-  await page.getByRole("button", { name: "Stage all 3", exact: true }).click();
+  await (await gitMenu(page, "stage-all")).click();
   const confirmation = page.locator(".chg-stage-confirm");
   await expect(confirmation).toContainText("Stage 3 paths?");
   await expect(confirmation).toContainText("Folders and their contents: assets/");
@@ -348,7 +355,7 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
   await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(confirmation).toHaveCount(0);
   expect(git.calls.filter((call) => call.route === "stage")).toHaveLength(1);
-  await page.getByRole("button", { name: "Stage all 3", exact: true }).click();
+  await (await gitMenu(page, "stage-all")).click();
   await confirmation.getByRole("button", { name: "Stage", exact: true }).click();
   await expect(confirmation).toHaveCount(0);
   await expect.poll(() => git.staged()).toBe(2);
@@ -367,16 +374,151 @@ test("a remote branch checks out as a tracking local branch", async ({ page }) =
   });
 
   await page.locator("#side .bench-bar .segment", { hasText: "Result" }).click();
-  await page.getByRole("button", { name: "Create PR", exact: true }).click();
+  await (await gitMenu(page, "open")).click();
+  const form = page.locator(".chg-sheet");
+  await form.locator('[data-key="title"]').fill("Read the parser's own words");
+  await form.locator('[data-key="body"]').fill("Two lines.");
+  await form.locator('[data-key="base"]').fill("release/1");
+  await page.route("**/v1/git/pr", route => route.fulfill({ json: { ok: false, reason: "failed", message: "release/1 is not on GitHub." } }), { times: 1 });
+  await page.getByRole("button", { name: "Open as draft", exact: true }).click();
+  // Refused: the reason stands in the form and nothing typed is lost.
+  await expect(form.getByRole("alert")).toContainText("release/1 is not on GitHub.");
+  await expect(form.locator('[data-key="title"]')).toHaveValue("Read the parser's own words");
   await page.getByRole("button", { name: "Open as draft", exact: true }).click();
   await expect(page.locator(".chg-notice")).toContainText("Pull request opened");
   expect(git.calls.find((c) => c.route === "pr")?.body).toMatchObject({
-    draft: true, expectedRepository: "/Users/you/phren", head: "agent/parser",
+    draft: true, expectedRepository: "/Users/you/phren", expectedBranch: "agent/parser",
+    title: "Read the parser's own words", body: "Two lines.", base: "release/1",
   });
+});
+
+test("one choice above the diff: last turn, not committed, whole branch or one commit", async ({ page }) => {
+  const errors = await openSession(page);
+  const choice = page.locator(".chg-choice"), menu = page.getByRole("menu", { name: "Changes to show" }), files = page.locator(".chg-file-name");
+  await expect(choice).toContainText("Not committed");
+  await expect(choice).toContainText("2 files");
+  await choice.click();
+  await expect(menu.getByRole("menuitemradio")).toHaveText(["Last turn", "Not committed✓", "Whole branch", "One commit"]);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(choice).toBeFocused();
+
+  await choice.click(); await menu.getByText("Last turn").click();
+  await expect(page.locator(".chg-choice-line")).toHaveText("Since your last message");
+  await expect(files).toHaveText(["›src/app.ts"]);
+  // Only the later of the two edits this agent made to the file.
+  await expect(page.locator(".chg-line.add, .chg-line.del")).toHaveText([/return app;$/, /toUpperCase/]);
+
+  await choice.click(); await menu.getByText("Whole branch").click();
+  await expect(page.locator(".chg-choice-line")).toHaveText("Since main");
+  await expect(files).toHaveText(["›src/app.ts", "›src/login.ts", "›README.md"]);
+  // A new file nobody staged has no patch; its own text stands there.
+  await expect(page.locator('.chg-file[data-path="README.md"] .chg-line')).not.toHaveCount(0);
+  await files.first().click();
+  await expect(page.locator('.chg-file[data-path="src/app.ts"] .chg-line')).toHaveCount(0);
+
+  await choice.click(); await menu.getByText("One commit").click();
+  const picker = page.getByRole("dialog", { name: "Choose a commit" });
+  await expect(picker.getByRole("radio")).toHaveCount(3);
+  await picker.getByText("Wire the login form to the session store").click();
+  await expect(choice).toContainText("One commit");
+  await expect(page.locator(".chg-choice-fact")).toHaveText(/^[0-9a-f]{7}$/);
+  await expect(page.locator(".chg-choice-title")).toHaveText("Wire the login form to the session store");
+  await expect(files).toHaveText(["›src/login.ts", "›src/session.ts", "›assets/logo.png"]);
+  await shot(page, "one-commit.png");
+  // Away to the requests and back: the choice stands.
+  await page.locator('.chg-seg[data-view="pulls"]').click();
+  await choice.click();
+  await expect(page.locator(".chg-choice-title")).toHaveText("Wire the login form to the session store");
+  expect(errors).toEqual([]);
+});
+
+test("a slow answer for the whole branch never lands under a commit, and an unchanged branch is read once", async ({ page }) => {
+  const errors = await openSession(page);
+  const choice = page.locator(".chg-choice"), title = page.locator(".chg-choice-title");
+  const reads = () => hook.calls.filter((c) => c.path === "/v1/git/branch-diff").length;
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new CustomEvent("phren:git-changed", { detail: { computer: "This computer", session: "sess-fix-login" } })));
+  const status = () => hook.calls.filter((c) => c.path === "/v1/git/status").length;
+  await choice.click(); await page.locator('[data-choice="branch"]').click();
+  await expect(title).toHaveText("Since main");
+  const before = status();
+  await refresh();
+  await expect.poll(status).toBeGreaterThan(before);
+  await page.waitForTimeout(300);
+  expect(reads()).toBe(1);
+
+  await choice.click(); await page.locator('[data-choice="open"]').click();
+  await expect(page.locator(".chg-review-bar")).toBeVisible();
+  // The new file's text is still on its way when a commit is chosen.
+  let release = () => {}; const held = new Promise<void>((resolve) => { release = resolve; }); let asked = false;
+  await page.route(/files(%2F|\/)range/, async (route) => { asked = true; await held; await route.continue(); });
+  await choice.click(); await page.locator('[data-choice="branch"]').click();
+  await expect.poll(() => asked).toBe(true);
+  await choice.click(); await page.locator('[data-choice="commit"]').click();
+  await page.locator(".chg-pick").first().click();
+  await expect(title).toHaveText("Wire the login form to the session store");
+  release();
+  await page.waitForTimeout(500);
+  await expect(title).toHaveText("Wire the login form to the session store");
+  await expect(page.locator(".chg-file-name")).toHaveText(["›src/login.ts", "›src/session.ts", "›assets/logo.png"]);
+  expect(errors).toEqual([]);
+});
+
+test("comments from two choices go to the agent as one message that names both", async ({ page }) => {
+  const errors = await openSession(page);
+  const choice = page.locator(".chg-choice"), dialog = page.getByRole("dialog", { name: "Comment on diff line" }), cards = page.locator(".chg-note-card"), tray = page.locator(".chg-notes-tray");
+  const comment = async (line: string, text: string) => {
+    await page.getByRole("button", { name: line, exact: true }).first().click();
+    await dialog.getByRole("textbox").fill(text);
+    await dialog.getByRole("button", { name: "Save comment" }).click();
+  };
+  await choice.click(); await page.locator('[data-choice="commit"]').click();
+  await page.locator(".chg-pick").first().click();
+  await comment("Add comment on src/login.ts:4 (new side)", "Is the user checked before this?");
+  await comment("Add comment on src/login.ts:5 (new side)", "Return the session instead.");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toContainText("Line 4");
+  await expect(page.locator(".chg-line", { hasText: "session.set(user)" }).locator("xpath=following-sibling::*[1]")).toHaveText(/Is the user checked/);
+  await expect(tray).toHaveText("2 commentsOne messageSend to the agent");
+  // One filled button at a time: the comments come first, the card's step stands back.
+  const filled = () => page.locator(".chg button").evaluateAll((all) => {
+    const probe = document.body.appendChild(document.createElement("i")); probe.style.background = "var(--accent-solid)";
+    const solid = getComputedStyle(probe).backgroundColor; probe.remove();
+    return all.filter((b) => getComputedStyle(b).backgroundColor === solid).map((b) => b.textContent);
+  });
+  expect(await filled()).toEqual(["Send to the agent"]);
+  await shot(page, "two-comments.png");
+  // Change one, take one back.
+  await cards.nth(1).getByRole("button", { name: "More for the comment on line 5" }).click();
+  await cards.nth(1).getByRole("button", { name: "Edit comment" }).click();
+  await dialog.getByRole("textbox").fill("Return the session here.");
+  await dialog.getByRole("button", { name: "Save comment" }).click();
+  await expect(cards.nth(1)).toContainText("Return the session here.");
+  await cards.first().getByRole("button", { name: "More for the comment on line 4" }).click();
+  await cards.first().getByRole("button", { name: "Remove comment" }).click();
+  await expect(cards).toHaveCount(1);
+
+  await choice.click(); await page.locator('[data-choice="branch"]').click();
+  await expect(page.locator(".chg-choice-title")).toHaveText("Since main");
+  // The commit's line looks the same here, but the comment belongs to the commit.
+  await expect(cards).toHaveCount(0);
+  await expect(tray).toContainText("src/login.ts:5 · One commit ·");
+  await comment("Add comment on README.md:1 (new side)", "Name the project.");
+  await page.reload();
+  await expect(tray).toContainText("2 comments");
+  await page.getByRole("button", { name: "Send to the agent" }).click();
+  await expect(tray).toBeEmpty();
+  expect(await filled()).toEqual(["Commit"]);
+  const prompts = hook.calls.filter((c) => c.path === "/v1/prompt");
+  expect(prompts).toHaveLength(1);
+  const text = (prompts[0].body as { text: string }).text;
+  expect(text).toMatch(/^Notes on the code:\n\nOne commit · [0-9a-f]{7}\n\n1\. `src\/login\.ts:5 \(new side\)`[\s\S]*Return the session here\.\n\nWhole branch\n\n2\. `README\.md:1 \(new side\)`[\s\S]*Name the project\.$/);
+  expect(errors).toEqual([]);
 });
 
 test("\"This agent\" lists what this agent changed, edit by edit", async ({ page }) => {
   const errors = await openSession(page);
+  await page.locator("#side .bench-bar .segment", { hasText: "History" }).click();
   await page.locator(".chg-seg", { hasText: "This agent" }).click();
   await expect(page.locator(".chg-session-sum")).toHaveText("3 tool calls changed 2 files · +6 −2");
   const row = page.locator(".chg-row", { hasText: "app.ts" });
@@ -394,7 +536,6 @@ test("\"This agent\" lists what this agent changed, edit by edit", async ({ page
 test("on GitLab, Connect checks the token, then the merge request shows its pipeline by stage and merges at the head it showed", async ({ page }) => {
   const errors = await openSession(page);
   await expect(page.locator('.chg-seg[data-view="pulls"]')).toHaveText("MRs");
-  await expect(page.locator(".chg-actions-row")).toContainText("Create MR");
   await page.locator('.chg-seg[data-view="pulls"]').click();
 
   // No token yet: the pane offers Connect, and a token GitLab refuses is not kept.
@@ -427,7 +568,7 @@ test("on GitLab, Connect checks the token, then the merge request shows its pipe
   expect(errors).toEqual([]);
 });
 
-test("on GitLab, When checks pass arms the merge request while its pipeline runs, and Cancel disarms it", async ({ page }) => {
+test("on GitLab, When the pipeline passes arms the merge request while its pipeline runs, and Cancel disarms it", async ({ page }) => {
   const errors = await openSession(page);
   await page.locator('.chg-seg[data-view="pulls"]').click();
   const connect = page.locator(".chg-connect");
@@ -438,14 +579,14 @@ test("on GitLab, When checks pass arms the merge request while its pipeline runs
   await expect(card.locator(".chg-pipe-word")).toHaveText("Pipeline running");
   await shot(page, "merge-when-green-before.png");
   await card.locator(".chg-merge-method").selectOption("squash");
-  await card.getByRole("button", { name: "Merge when checks pass" }).click();
-  await expect(card.locator(".chg-merge-armed")).toHaveText("Squash and merge when checks pass");
+  await card.getByRole("button", { name: "Merge when the pipeline passes" }).click();
+  await expect(card.locator(".chg-merge-armed")).toHaveText("Squash and merge when the pipeline passes");
   await shot(page, "merge-when-green-armed.png");
   // Running checks wait; nothing is merged yet.
   expect(git.calls.some((c) => c.route === "pr/merge")).toBe(false);
 
   await card.getByRole("button", { name: "Cancel" }).click();
-  await expect(card.getByRole("button", { name: "Merge when checks pass" })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Merge when the pipeline passes" })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

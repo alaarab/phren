@@ -83,6 +83,22 @@ function listJournalFiles(phrenPath: string, project?: string): string[] {
   return files.sort();
 }
 
+/** Under the append lock, separate a torn tail from the next complete record. */
+function appendRecords(file: string, records: string): void {
+  const size = fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0;
+  if (size) {
+    const fd = fs.openSync(file, "r");
+    try {
+      const tail = Buffer.alloc(1);
+      fs.readSync(fd, tail, 0, 1, size - 1);
+      if (tail[0] !== 10) records = "\n" + records;
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  fs.appendFileSync(file, records);
+}
+
 export function appendFindingJournal(
   phrenPath: string,
   project: string,
@@ -113,7 +129,7 @@ export function appendFindingJournal(
   try {
     withFileLock(filePath, () => {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.appendFileSync(filePath, JSON.stringify(entry) + "\n");
+      appendRecords(filePath, JSON.stringify(entry) + "\n");
     });
     return phrenOk(filePath);
   } catch (err: unknown) {
@@ -144,11 +160,16 @@ export function compactFindingJournals(phrenPath: string, project?: string): Fin
     result.filesProcessed += 1;
     const lines = fs.readFileSync(claimed, "utf8").split("\n").filter(Boolean);
     const retry: string[] = [];
+    const invalid: string[] = [];
     let busy = false;
     for (const line of lines) {
       let entry: FindingJournalEntry | null;
-      try { entry = JSON.parse(line) as FindingJournalEntry; } catch { continue; }
-      if (!entry?.project || !entry.text) continue;
+      try { entry = JSON.parse(line) as FindingJournalEntry; } catch { entry = null; }
+      if (!entry?.project || !entry.text) {
+        invalid.push(line);
+        result.failed += 1;
+        continue;
+      }
       // Another process holds the findings file: waiting out the lock once is enough.
       if (busy) { retry.push(line); continue; }
       result.entriesProcessed += 1;
@@ -175,7 +196,10 @@ export function compactFindingJournals(phrenPath: string, project?: string): Fin
     }
     // Entries go back to the journal before their claim goes; a claim that cannot be handed back is found again later.
     try {
-      if (retry.length) withFileLock(filePath, () => fs.appendFileSync(filePath, retry.join("\n") + "\n"));
+      if (invalid.length || retry.length) withFileLock(filePath, () => {
+        if (invalid.length) appendRecords(filePath + ".invalid", invalid.join("\n") + "\n");
+        if (retry.length) appendRecords(filePath, retry.join("\n") + "\n");
+      });
       fs.unlinkSync(claimed);
     } catch (err: unknown) {
       debugLog(`finding journal: left ${path.basename(claimed)} for a later run: ${errorMessage(err)}`);

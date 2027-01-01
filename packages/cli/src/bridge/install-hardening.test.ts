@@ -123,7 +123,7 @@ it.skipIf(process.platform === "win32")("leaves the Hook alone when init or link
   const store = path.join(state.home, "store"), scratch = path.join(state.home, "scratch");
   vi.stubEnv("PHREN_PATH", store);
   initializeModules(store); setModuleEnabled(store, "hook", true);
-  await install("0.2.14", true);
+  await install("0.2.14");
   expect(JSON.parse(await readFile(path.join(process.env.PHREN_BRIDGE_HOME!, "installed.json"), "utf8")).store).toBe(store);
   const settings = await readFile(claudeSettings(), "utf8");
   // A scratch store has no Hook module: before, this stopped the real service.
@@ -135,7 +135,7 @@ it.skipIf(process.platform === "win32")("leaves the Hook alone when init or link
   // The Hook's own store still turns it off.
   setModuleEnabled(store, "hook", false);
   await reconcileModuleHooks(store);
-  expect(state.exec).toHaveBeenCalledWith("systemctl", ["--user", "stop", "phren-hook.service"]);
+  expect(state.exec).toHaveBeenCalledWith("systemctl", ["--user", "stop", "phren-hook.service"], { timeout: 30_000, killSignal: "SIGKILL" });
 });
 
 it.skipIf(process.platform === "win32")("names the Codex workers a restart would stop and waits for their running turns", async () => {
@@ -815,4 +815,132 @@ it("checks systemd before changing files and explains rollback on a fresh machin
   await expect(install("0.2.14")).rejects.toThrow(/systemd user manager.*--no-service/);
   await expect(stat(process.env.PHREN_BRIDGE_HOME!)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(rollback()).rejects.toThrow(/No Phren Hook installation/);
+});
+
+it.skipIf(process.platform === "win32").each([false, true])("recovers rollback after death at activation (reinstall %s)", async reinstall => {
+  const root = process.env.PHREN_BRIDGE_HOME!;
+  const receipt = path.join(root, "installed.json");
+  const live = { value: "0.2.13" };
+  liveVersion(live);
+  await install(live.value);
+  const before = await readFile(receipt);
+  live.value = "0.2.14";
+  await install(live.value);
+  // Recreate the disk boundary after current switched but before the final receipt.
+  await writeFile(receipt, before);
+  await writeFile(path.join(root, "pending.json"), JSON.stringify({ version: live.value, previous: "0.2.13" }));
+  if (reinstall) await install(live.value);
+  live.value = "0.2.13";
+  await rollback();
+  expect(path.basename(await readlink(path.join(root, "current")))).toBe(live.value);
+  expect(JSON.parse(await readFile(receipt, "utf8")).version).toBe(live.value);
+});
+
+it.skipIf(process.platform === "win32")("uninstalls a service-free Hook without systemctl", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  await mkdir(path.dirname(claudeSettings()), { recursive: true });
+  await writeFile(claudeSettings(), JSON.stringify({ theme: "light" }));
+  await install("0.2.14", true);
+  state.exec.mockRejectedValue(Object.assign(new Error("spawn systemctl ENOENT"), { code: "ENOENT" }));
+  await uninstall();
+  const settings = await readFile(claudeSettings(), "utf8");
+  expect(JSON.parse(settings).theme).toBe("light");
+  expect(settings).not.toContain("claude-hook.mjs");
+  await expect(stat(path.join(process.env.PHREN_BRIDGE_HOME!, "askpass"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(path.join(state.home, ".config/opencode/plugins/phren-transcript.js"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.skipIf(process.platform === "win32")("rolls back a service-free Hook without service commands", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  await install("0.2.13", true);
+  await install("0.2.14", true);
+  state.exec.mockClear().mockRejectedValue(new Error("spawn systemctl ENOENT"));
+  await rollback();
+  expect(state.exec).not.toHaveBeenCalled();
+  expect(path.basename(await readlink(path.join(process.env.PHREN_BRIDGE_HOME!, "current")))).toBe("0.2.13");
+});
+
+it.skipIf(process.platform === "win32")("bounds a stalled systemctl stop and releases the install lock", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const { execFile } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+  state.exec.mockImplementation(async (file: string, args: string[], options?: { timeout?: number; killSignal?: NodeJS.Signals }) => {
+    if (file === "systemctl" && args.includes("stop")) {
+      // Scale down the supplied deadline. Without one the fixture exits on its own.
+      const timeout = options?.timeout && options.timeout <= 30_000 ? 100 : 0;
+      return promisify(execFile)(process.execPath, ["-e", "setTimeout(() => {}, 1500)"], { ...options, timeout });
+    }
+    return { stdout: "", stderr: "" };
+  });
+  await expect(install("0.2.14", false, true)).rejects.toThrow(/systemctl.*stop.*timed out/i);
+  await install("0.2.14", true);
+});
+
+it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)("retains managed service across --no-service updates on %s", async platform => {
+  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  await install("0.2.14");
+  await install("0.2.15", true);
+  state.health.mockClear();
+  await rollback();
+  expect.soft(state.health).toHaveBeenCalled();
+  state.exec.mockImplementation(async (command: string, args: string[]) => {
+    if (command === "launchctl" && args[0] === "print") throw Object.assign(new Error("absent"), { stderr: "Could not find service" });
+    return { stdout: "LoadState=loaded\nActiveState=inactive", stderr: "" };
+  });
+  await uninstall();
+  const file = platform === "linux" ? ".config/systemd/user/phren-hook.service" : "Library/LaunchAgents/com.phren.hook.plist";
+  await expect(stat(path.join(state.home, file))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.skipIf(process.platform === "win32").each([false, true])("disables a service-free Hook without systemctl (legacy: %s)", async legacy => {
+  const { reconcileModuleHooks } = await import("./install.js");
+  const { initializeModules, setModuleEnabled } = await import("../modules/config.js");
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const store = process.env.PHREN_PATH!;
+  initializeModules(store);
+  setModuleEnabled(store, "hook", true);
+  await install("0.2.14", true);
+  if (legacy) {
+    const file = path.join(process.env.PHREN_BRIDGE_HOME!, "installed.json");
+    const receipt = JSON.parse(await readFile(file, "utf8"));
+    delete receipt.noService;
+    await writeFile(file, JSON.stringify(receipt));
+  }
+  setModuleEnabled(store, "hook", false);
+  state.exec.mockClear().mockRejectedValue(new Error("spawn systemctl ENOENT"));
+  await reconcileModuleHooks(store);
+  expect(state.exec).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform === "win32").each(["indented", "entities", "numeric", "unknown", "foreign"])("checks %s plist ownership on uninstall", async format => {
+  await install("0.2.14");
+  const file = path.join(state.home, "Library/LaunchAgents/com.phren.hook.plist");
+  const xml = await readFile(file, "utf8");
+  let formatted = xml.replaceAll("><", ">\n  <");
+  if (format === "entities") formatted = xml.replaceAll("'", "&apos;");
+  if (format === "numeric") formatted = formatted.replaceAll("'s", "&#39;&#x73;");
+  if (format === "unknown") formatted = xml.replace(/<key>PHREN_BRIDGE_HOME<\/key><string>.*?<\/string>/, "<key>PHREN_BRIDGE_HOME</key><false/>");
+  if (format === "foreign") formatted = formatted.replaceAll("bridge's folder", "another&apos;s folder");
+  await writeFile(file, formatted);
+  state.exec.mockImplementation(async (command: string, args: string[]) => {
+    if (command === "launchctl" && args[0] === "print") throw Object.assign(new Error("absent"), { stderr: "Could not find service" });
+    return { stdout: "", stderr: "" };
+  });
+  await uninstall();
+  if (format === "foreign") expect(await readFile(file, "utf8")).toBe(formatted);
+  else await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it.skipIf(process.platform === "win32").each(["linux", "darwin"] as const)("leaves another Hook's service installed on %s", async platform => {
+  vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+  await install("0.2.14");
+  const file = path.join(state.home, platform === "linux" ? ".config/systemd/user/phren-hook.service" : "Library/LaunchAgents/com.phren.hook.plist");
+  const original = await readFile(file, "utf8");
+  const second = path.join(state.home, "second");
+  vi.stubEnv("PHREN_BRIDGE_HOME", second);
+  await install("0.2.15", true);
+  expect.soft(JSON.parse(await readFile(path.join(second, "installed.json"), "utf8")).noService).toBe(true);
+  state.exec.mockClear();
+  await uninstall();
+  expect(state.exec).not.toHaveBeenCalled();
+  expect(await readFile(file, "utf8")).toBe(original);
 });

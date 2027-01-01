@@ -13,13 +13,15 @@ import { claudeHoldsText } from "./claude-composer.js";
 import { claudeInputMatches, claudeSubagentView } from "./claude-suggestion.js";
 import type { DialogAnswer, DialogQuestion } from "./claude-question-dialog.js";
 import { claudeQuestionLeft } from "./claude-question-lifecycle.js";
-import { gitBranches, gitDiscard, gitLog, gitPulls, gitShow, gitStage, gitStatus, gitTree, gitUnstage } from "./git.js";
+import { gitBranchDiff, gitBranches, gitDiscard, gitLog, gitPulls, gitShow, gitStage, gitStatus, gitTree, gitUnstage } from "./git.js";
 import { fanoutWorktrees } from "./fanouts.js";
 import { gitWorktrees, resolveWorktree, type WorktreeWorker } from "./git-worktrees.js";
 import { previewWorktreeRemoval, removeWorktree, type WorktreeRemovalLiveSession } from "./git-worktree-remove.js";
-import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush } from "./git-publish.js";
+import { gitCommit, gitHostToken, gitMergeRequest, gitPullRequest, gitPush, publishExpectation, requestFields } from "./git-publish.js";
+import { automaticMergeAllowed } from "./git-merge-rule.js";
+import type { PullWatches } from "./pull-watch.js";
 import { gitCheckout, gitFetch, gitPull } from "./git-sync.js";
-import { gitApply, gitFile, sessionChanges } from "./git-review.js";
+import { gitApply, gitFile, lastTurn, sessionChanges } from "./git-review.js";
 import { findPane, paneAgentName, paneChatState, paneIdentity, serversStrict, snapshot, startingPane, trustedDirectory, validateStartingTarget, validateTarget } from "./herdr.js";
 import { agentNotReady, terminalKind, terminalProvider } from "./terminal.js";
 import { AppServerRpcError } from "./codex-app-server.js";
@@ -29,7 +31,7 @@ import { PERMISSION_MODE_VALUES, refuseAgentOrigin, type PermissionModeSwitcher 
 import { ownerRequest } from "./request-origin.js";
 import type { SettingsSwitcher } from "./settings-switch.js";
 import { sessionWebServers } from "./session-servers.js";
-import { codexQueueReady, idleClaudeDialog, type PromptGuards, takesHandOff, takesPrompt } from "./session-activity.js";
+import { codexQueueReady, idleClaudeDialog, paneTurnRecord, type PromptGuards, takesHandOff, takesPrompt } from "./session-activity.js";
 import { gitRoot, repositoryDiff, withGitReadDeadline } from "./projects.js";
 import { BridgeError, type Json, MAX_FRAME, object, objects, serverName, type StartingTarget, startingTargetSchema, type Target, targetSchema } from "./protocol.js";
 import type { CodexQuestions } from "./questions.js";
@@ -50,6 +52,7 @@ import { claudeQueueAction, transcriptTail } from "./claude-queue.js";
 
 export interface PaneRouteContext {
   turnQueue?: TurnQueue;
+  pullWatches?: PullWatches;
   gitWrites?: GitWriteDiagnostics;
   agentHooks: AgentHooks;
   modelSwitcher: ModelSwitcher;
@@ -374,6 +377,7 @@ export function retryAfterSubagentView(agentHooks: AgentHooks, target: Target, t
     process.stderr.write(`phren hook: retrying phone message ${id} in the conversation after leaving the subagent view\n`);
     const refused = new AbortController();
     const expected = agentHooks.deliveries.expect(target, text, 1_500, refused.signal, id, typeof terminal === "string" ? terminal : undefined);
+    await agentHooks.deliveries.requireReservation(refused);
     try { await promptPane(target, terminal, text); }
     catch (error) {
       if (error instanceof BridgeError && error.details?.promptNotSent === true) refused.abort();
@@ -605,12 +609,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     if (id) {
       void agentHooks.deliveries.expect(destination, text, 0, refused.signal, id,
         typeof pane.terminal_id === "string" ? pane.terminal_id : undefined, false, promptScope(target, text));
-      try { await agentHooks.deliveries.requireReservation(); }
-      catch (error) {
-        refused.abort();
-        await agentHooks.deliveries.flush();
-        throw error;
-      }
+      await agentHooks.deliveries.requireReservation(refused);
     }
     let writing = false;
     const begin = async () => { await typing(); writing = true; };
@@ -620,7 +619,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         if (id) {
           if (served.delivered === true) agentHooks.deliveries.confirmStarting(id, destination);
           else agentHooks.deliveries.queue(id, destination);
-          await agentHooks.deliveries.flush();
+          await agentHooks.deliveries.flushForPrompt();
         }
         return served;
       }
@@ -643,7 +642,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       if (id) {
         if (unsent) refused.abort();
         else agentHooks.deliveries.queue(id, destination);
-        await agentHooks.deliveries.flush();
+        await agentHooks.deliveries.flushForPrompt();
       }
       if (unsent && error instanceof BridgeError) throw new BridgeError(error.status, error.message, { ...error.details, promptNotSent: true });
       throw error;
@@ -758,7 +757,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       async reserve() {
         if (!servedId || !text) return;
         void agentHooks.deliveries.expect(target, text, 0, notSent.signal, servedId, typeof pane.terminal_id === "string" ? pane.terminal_id : undefined, sessionTerminal !== undefined);
-        await agentHooks.deliveries.flush();
+        await agentHooks.deliveries.requireReservation(notSent);
       },
       cancel: () => notSent.abort(),
     });
@@ -809,6 +808,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       // running one takes the text only after its current step.
       const delivery = [target, text, owned.activeTurn ? 300 : 4_000, refused.signal, id, typeof pane.terminal_id === "string" ? pane.terminal_id : undefined] as const;
       const taken = sessionTerminal === undefined ? agentHooks.deliveries.expect(...delivery) : agentHooks.deliveries.expect(...delivery, true);
+      if (id) await agentHooks.deliveries.requireReservation(refused);
       try {
         const { turnId } = activeTurn ? await codexServers.steerActive(owned, target.session, activeTurn, text)
           : sessionTerminal === undefined && !handOff ? await codexServers.send(owned, text) : await codexServers.send(owned, text, target.session);
@@ -841,6 +841,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       const refused = new AbortController();
       const expected = agentHooks.deliveries.expect(target, text, busy && target.source !== "claude" ? 300 : 1_500, refused.signal, deliveryId,
         typeof pane.terminal_id === "string" ? pane.terminal_id : undefined);
+      if (deliveryId) await agentHooks.deliveries.requireReservation(refused);
       let typed = false;
       try {
         await typing();
@@ -1083,18 +1084,28 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
     else if (url.pathname === "/v1/git/worktrees") result = await gitWorktrees(cwd, await worktreeWorkers(target));
     else if (url.pathname === "/v1/git/log") result = await gitLog(cwd, z.coerce.number().int().min(1).max(200).optional().parse(data.limit) ?? 60, z.string().min(1).max(512).optional().parse(data.ref));
     else if (url.pathname === "/v1/git/branches") result = await gitBranches(cwd);
-    else if (url.pathname === "/v1/git/pulls") result = await gitPulls(cwd);
+    else if (url.pathname === "/v1/git/pulls") {
+      const own = await gitPulls(cwd), current = own.current as Json | null;
+      const pulls = ctx.pullWatches && current ? { ...own, watch: await ctx.pullWatches.view(own.remote, current.number, target).catch(() => undefined) } : own;
+      result = data.mergeRule === true ? { ...pulls, mergeAllowed: await automaticMergeAllowed(pulls.remote) } : pulls;
+    }
     else if (url.pathname === "/v1/git/tree") result = await gitTree(cwd, z.string().max(4096).optional().parse(data.path) ?? "", z.boolean().optional().parse(data.ignored) ?? false);
     else if (url.pathname === "/v1/git/stage") result = await gitStage(cwd, data.paths, z.boolean().optional().parse(data.confirmBulk) ?? false);
     else if (url.pathname === "/v1/git/unstage") result = await gitUnstage(cwd, data.paths);
-    else if (url.pathname === "/v1/git/discard") result = await gitDiscard(cwd, data.paths);
-    else if (url.pathname === "/v1/git/commit") result = await gitCommit(cwd, data.message);
-    else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault);
-    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft, data.expectedAccount);
+    else if (url.pathname === "/v1/git/discard") result = await gitDiscard(cwd, data.paths, data.fingerprints);
+    else if (url.pathname === "/v1/git/commit") result = await gitCommit(cwd, data.message, data.indexTree);
+    else if (url.pathname === "/v1/git/push") result = await gitPush(cwd, data.confirmDefault, data.pushReview, publishExpectation(data));
+    else if (url.pathname === "/v1/git/pr") result = await gitPullRequest(cwd, data.draft, publishExpectation(data), requestFields(data), data.expectedAccount);
     else if (url.pathname === "/v1/git/pr/merge") result = await gitMergeRequest(cwd, data);
+    else if (url.pathname === "/v1/git/pr/watch") {
+      if (!ctx.pullWatches) throw new BridgeError(404, "Watch is not available on this computer.");
+      const asked = z.object({ number: z.number().int().positive(), on: z.boolean(), expectedRemote: z.string().min(1).max(1024) }).parse({ number: data.number, on: data.on, expectedRemote: data.expectedRemote });
+      result = { ok: true, watch: await ctx.pullWatches.set(cwd, target, pane.terminal_id, { number: asked.number, on: asked.on, remote: asked.expectedRemote }) };
+    }
     else if (url.pathname === "/v1/git/pr/feedback") result = await gitFeedback(cwd, data);
     else if (url.pathname === "/v1/git/host-token") result = await gitHostToken(cwd, data);
     else if (url.pathname === "/v1/git/show") result = await gitShow(cwd, data.sha);
+    else if (url.pathname === "/v1/git/branch-diff") result = await gitBranchDiff(cwd);
     else if (url.pathname === "/v1/git/checkout") result = await gitCheckout(cwd, data);
     else if (url.pathname === "/v1/git/fetch") result = await gitFetch(cwd);
     else if (url.pathname === "/v1/git/pull") result = await gitPull(cwd);
@@ -1104,7 +1115,11 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       // This conversation's own recorded edits, in the repository the route resolved.
       const root = await gitRoot(cwd);
       if (!root) throw new BridgeError(409, "This pane is not in a Git repository.", { code: "git-not-repository" });
-      result = sessionChanges(root, await agentHooks.changes.history(`${target.source}:${target.session}`));
+      const history = await agentHooks.changes.history(`${target.source}:${target.session}`);
+      if (data.lastTurn === true) {
+        const record = await paneTurnRecord(target.server, pane, target.session), rows = lastTurn(history, record?.prompt?.at);
+        result = { ...sessionChanges(root, rows ?? []), turnStartedAt: rows ? record!.prompt!.at : null };
+      } else result = sessionChanges(root, history);
     }
     else throw new BridgeError(404, "Unknown Phren Hook route.");
   }

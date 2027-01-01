@@ -8,6 +8,13 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Added
 
+- **A Git card beside every agent** shows the computer, the branch, the lines changed against its base and the checks, with one button for the next step: Commit, Push, Open pull request, Merge. The words follow your Git host. Fetch, pull, branches and worktrees are in its **⋯** menu. The line count needs an updated Hook on that computer.
+- **Commit** opens a window with the changed files to tick and the chat's title as the first message. Files that change while it is open are shown again before anything is committed.
+- **Do all steps in one go** commits, pushes and opens the request. It merges only if the project's release rights allow merging and the checks pass. Stop after any step: what is done stays done.
+- **One choice above an agent's changes**: the last turn, what is not committed, the whole branch, or one commit you pick. New files show their text before anyone stages them, and a new folder opens to its files.
+- **Comment on any line** in all four. Comments stand under their line as drafts and go to the agent as one message, which names the turn, branch or commit each belongs to. What you have not sent survives a restart of the app.
+- **Watch** on a pull request or merge request: a failed check, a review, a comment or a conflict wakes the agent you switched it on for, with the cause in the chat. An eye marks a watched agent in the list. It is off until you switch it on, and after three wakes it stops until you switch it on again.
+- See requests, checks and issues together on Home. When you use more than one server, choose **All** to filter the lists. GitLab projects show merge requests and pipelines.
 - Choose **Daylight** in **Settings › Appearance** for a light workspace. Turn on **Follow the computer** to switch to Daylight when your computer goes light and return to your last dark theme when it goes dark.
 - Theme changes carry across windows and keep your editor settings. Choose **Same as the app** in **Settings › Extensions** to have the editor follow your theme again.
 
@@ -20,7 +27,7 @@ GitHub release notes, and the app shows them when that version is available.
 - **Computers is a page of its own.** A card per computer shows its agents, and CPU, memory, disk and each graphics card as bars. The chosen one shows what runs there, what uses the most, and its health, connections, activity and files, which were in Settings. Adding and revoking a computer is here too. Saved today moved from Home to Memory, and the conductor's card to Conductor.
 - **A calmer start**: Home reads only what it shows, and pull requests first for projects with a recent session. The other projects follow a minute later, or at once with **Refresh**.
 - **In a window under 1200 px** the panel on the right no longer opens over the chat by itself. **Result** opens it, and a press outside closes it.
-- **An agent's page has five tabs**: **Result** (uncommitted changes, what this agent changed, its pull request), **Files** with the search, **History** (commits, branches, workers) and **Memory**, what Phren knows about the project, and **Preview**: the web pages and simulators open on its computer, at phone, tablet or full width, and its own browser with recordings. An agent with helpers has a **Helpers** tab too. Under a finished agent's Result stand **Looks good**, **Send back** and the next finished job.
+- **An agent's page has five tabs**: **Result** (its changes and its pull request), **Files** with the search, **History** (commits, every edit this agent made, branches, workers) and **Memory**, what Phren knows about the project, and **Preview**: the web pages and simulators open on its computer, at phone, tablet or full width, and its own browser with recordings. An agent with helpers has a **Helpers** tab too. Under a finished agent's Result stand **Looks good**, **Send back** and the next finished job.
 - **Terminal** and **End agent** are buttons at the top of a chat. In a narrow pane the title keeps its room, then the project; branch and computer stand under the message box.
 - **All look good** says how many jobs it means and asks first.
 - **Projects lists each project of your store once**, however many computers hold a copy of that store. With more than one store each project names its own, so the same name in two stores is two projects. A computer's square means the code is checked out there or an agent works on it there. Search, **New agent** and Memory follow the same rule, and Memory asks for a store instead of a computer.
@@ -35,6 +42,7 @@ GitHub release notes, and the app shows them when that version is available.
 
 ### Fixed
 
+- Title, body and base typed in the form for a new pull or merge request are used. They were dropped without a word. When the host refuses, the form stays open with the reason and your text. An older Hook is not asked for them.
 - The Pull requests tab waits for the selected checkout. Trains separates hosts and closes a confirmation when the request changes source or head. Fix it uses the latest pipeline link.
 - Helper boxes share drafts and keep edits made during a send. Clearing the last helper returns keyboard focus to Result. Tabs identify their panels during loading, and linking stays on the computer that started it.
 - A button, a row or a late answer belongs to the computer, store and project it was made for. **Fix it**, **Merge**, **Confirm** and the code index no longer reach the one shown before, or another store's project of the same name.

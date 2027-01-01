@@ -18,6 +18,9 @@ const INDEX_ONE = "export const app = \"new\";\nexport const ready = true;\n\nex
 
 const SHA = ["a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432", "0c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5"];
 
+/** What `/v1/git/pulls` says about the Watch of the branch's own request. */
+export interface FakeWatch { on: boolean; wakes: number; limit: number; stopped?: string; mine?: boolean; error?: boolean; last?: { at: string; number: number; cause: string; sha: string } }
+
 export interface FakeGit {
   routes: Record<string, FakeHookHandler>;
   /** Which hunks of src/app.ts are staged (0, 1 or 2 of them, in order). */
@@ -28,21 +31,23 @@ export interface FakeGit {
 
 /** The host the fake remote is on: GitHub (fully answered) or a stubbed
  * GitLab, as the Hook's providers answer them. */
-export function createFakeGit(options: { host?: "github" | "gitlab"; directory?: boolean } = {}): FakeGit {
+export function createFakeGit(options: { host?: "github" | "gitlab"; directory?: boolean; branch?: string; watch?: FakeWatch } = {}): FakeGit {
   const host = options.host === "gitlab"
     ? { kind: "gitlab", name: "GitLab", domain: "gitlab.example.com", webUrl: "https://gitlab.example.com/team/phren", remote: "origin", source: "remote-override", terms: { short: "MR", long: "merge request", ref: "!" }, supported: true }
     : { kind: "github", name: "GitHub", domain: "github.com", webUrl: "https://github.com/sam/phren", remote: "origin", source: "url", terms: { short: "PR", long: "pull request", ref: "#" }, supported: true };
   let stagedHunks = 0;
   let gitlabConnected = false;
+  let watch: FakeWatch = options.watch ?? { on: false, wakes: 0, limit: 3 };
   let gitlabMerged = false;
   let readmeStaged = false;
   let directoryStaged = false;
-  let branch = "main";
+  let branch = options.branch ?? "main";
   const branches = new Map<string, { upstream?: string; ahead: number; behind: number }>([
     ["main", { upstream: "origin/main", ahead: 1, behind: 0 }],
     ["feat/login", { upstream: "origin/feat/login", ahead: 0, behind: 0 }],
   ]);
   let fetched = false;
+  let opened = "", made: typeof commits[number] | null = null;
   const calls: FakeGit["calls"] = [];
   const now = Date.now();
   const ago = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
@@ -65,6 +70,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       totalFiles: options.directory ? 3 : 2, branch, upstream: t.upstream ?? null, ahead: t.ahead, behind: t.behind,
       staged: files.filter((f) => f.staged).length, unstaged: files.filter((f) => !f.staged && f.status !== "?").length,
       untracked: readmeStaged ? 0 : 1, additions: 5, deletions: 2, defaultBranch: "main", files,
+      base: { branch: "main", commits: t.ahead + (branch === "main" ? 0 : 2), additions: 28, deletions: 6 },
     };
   }
 
@@ -152,6 +158,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       const message = String(((body ?? {}) as { message?: string }).message ?? "");
       stagedHunks = 0; readmeStaged = false;
       const t = branches.get(branch); if (t) t.ahead++;
+      made = { sha: "f".repeat(40), short: "fffffff", subject: message.split("\n")[0] ?? "", author: "sam", date: ago(0), refs: [], parents: [] };
       return ok({ ok: true, sha: "f".repeat(40), short: "fffffff", subject: message.split("\n")[0], branch });
     },
     "POST /v1/git/push": (_req, body) => {
@@ -162,7 +169,7 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       const t = branches.get(branch); if (t) { t.ahead = 0; t.upstream ??= `origin/${branch}`; }
       return ok({ ok: true, branch, remote: "origin", upstream: `origin/${branch}`, setUpstream: false, output: "" });
     },
-    "POST /v1/git/log": () => ok({ commits: branch === "main" ? commits : commits.slice(1), uncommitted: { files: 2, additions: 5, deletions: 2 } }),
+    "POST /v1/git/log": () => ok({ commits: [...(made ? [made] : []), ...(branch === "main" ? commits : commits.slice(1))], uncommitted: { files: 2, additions: 5, deletions: 2 } }),
     "POST /v1/git/show": (_req, body) => {
       record("show", body);
       const sha = String(((body ?? {}) as { sha?: string }).sha ?? "");
@@ -214,7 +221,13 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
     },
     "POST /v1/git/pr": (_req, body) => {
       record("pr", body);
+      opened = branch;
       return ok({ ok: true, host, url: "https://github.com/sam/phren/pull/50" });
+    },
+    "POST /v1/git/pr/watch": (_req, body) => {
+      record("pr/watch", body);
+      watch = { on: (body as { on?: boolean }).on === true, wakes: 0, limit: 3, mine: true };
+      return ok({ ok: true, watch });
     },
     "POST /v1/git/pr/merge": (_req, body) => {
       record("pr/merge", body);
@@ -241,7 +254,8 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
         }),
       },
     }) : ok({
-      available: true, branch, host, repository: "/Users/you/phren",
+      available: true, branch, host, repository: "/Users/you/phren", remote: "github.com/sam/phren",
+      ...(branch === "feat/login" || opened === branch ? { watch } : {}),
       pulls: [
         { number: 42, title: "Login: keep the signed-in user", head: "feat/login", base: "main", author: "sam", url: "https://github.com/sam/phren/pull/42", draft: false, state: "OPEN", updated: ago(1) },
         { number: 37, title: "Draft: parser rewrite", head: "agent/parser", base: "main", author: "codex", url: "https://github.com/sam/phren/pull/37", draft: true, state: "OPEN", updated: ago(5) },
@@ -255,21 +269,38 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
           { name: "lint", workflow: "CI", state: "passing", url: "https://github.com/sam/phren/actions/runs/3" },
           { name: "docs", workflow: "Pages", state: "skipped" },
         ],
+      } : opened === branch ? {
+        number: 50, title: "Wire the login form to the session store", url: "https://github.com/sam/phren/pull/50", head: branch, base: "main",
+        draft: false, state: "OPEN", checks: "pending", mergeState: "BLOCKED", headSha: "f".repeat(40), checkRuns: [{ name: "unit", workflow: "CI", state: "pending" }],
       } : null,
     }),
     "POST /v1/git/worktrees": () => ok({ worktrees: [] }),
-    "POST /v1/git/session-changes": () => ok({
-      root: "/Users/you/phren", calls: 3, totalFiles: 2, others: 0, additions: 6, deletions: 2,
+    "POST /v1/git/branch-diff": () => ok({
+      base: { branch: "main", sha: SHA[1] }, branch, totalFiles: 3, additions: 10, deletions: 4, truncated: false,
       files: [
-        { path: APP, status: "M", added: 3, removed: 2, redacted: false, binary: false, edits: [
-          { toolUseId: "toolu_1", status: "M", added: 2, removed: 1, patch: HEADER + HUNK_ONE },
-          { toolUseId: "toolu_3", status: "M", added: 1, removed: 1, patch: HEADER + HUNK_TWO },
-        ] },
-        { path: README, status: "A", added: 3, removed: 0, redacted: false, binary: false, edits: [
-          { toolUseId: "toolu_2", status: "A", added: 3, removed: 0, patch: `diff --git a/${README} b/${README}\nnew file mode 100644\n--- /dev/null\n+++ b/${README}\n@@ -0,0 +1,3 @@\n+# phren\n+\n+Notes.\n` },
-        ] },
+        { path: APP, status: "M", additions: 3, deletions: 2, binary: false, countsComplete: true, sections: [{ id: `branch:${APP}`, kind: "branch", loadState: "loaded", patch: HEADER + HUNK_ONE + HUNK_TWO }] },
+        commitFiles[SHA[0]].files[0],
+        { path: README, status: "?", additions: 3, deletions: 0, binary: false, countsComplete: true, sections: [] },
       ],
     }),
+    "POST /v1/git/session-changes": (_req, body) => {
+      const all = {
+        root: "/Users/you/phren", calls: 3, totalFiles: 2, others: 0, additions: 6, deletions: 2,
+        files: [
+          { path: APP, status: "M", added: 3, removed: 2, redacted: false, binary: false, edits: [
+            { toolUseId: "toolu_1", status: "M", added: 2, removed: 1, patch: HEADER + HUNK_ONE },
+            { toolUseId: "toolu_3", status: "M", added: 1, removed: 1, patch: HEADER + HUNK_TWO },
+          ] },
+          { path: README, status: "A", added: 3, removed: 0, redacted: false, binary: false, edits: [
+            { toolUseId: "toolu_2", status: "A", added: 3, removed: 0, patch: `diff --git a/${README} b/${README}\nnew file mode 100644\n--- /dev/null\n+++ b/${README}\n@@ -0,0 +1,3 @@\n+# phren\n+\n+Notes.\n` },
+          ] },
+        ],
+      };
+      if (!((body ?? {}) as { lastTurn?: boolean }).lastTurn) return ok(all);
+      // The last turn holds the later edit of one file alone.
+      const [app] = all.files;
+      return ok({ ...all, turnStartedAt: ago(0), calls: 1, totalFiles: 1, additions: 1, deletions: 1, files: [{ ...app, added: 1, removed: 1, edits: app.edits.slice(1) }] });
+    },
   };
   return { routes, staged: () => stagedHunks, branch: () => branch, calls };
 }

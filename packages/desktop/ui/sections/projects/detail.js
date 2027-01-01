@@ -88,7 +88,7 @@ export function createDetail(ctx) {
     add(left, "today", today);
 
     const forge = forgeBlock(project);
-    add(left, "forge", forge, [project.forge?.data?.directory, project.forge?.fix]);
+    add(left, "forge", forge, [project.forge?.data?.directory, project.forge?.data?.host, project.forge?.fix]);
 
     add(right, "issues", issuesBlock(project), project.issues?.rows?.map((issue) => issue.url));
     add(right, "memory", memoryBlock(detail, project));

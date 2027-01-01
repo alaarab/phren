@@ -54,6 +54,21 @@ describe("session-end mining and session notes", () => {
     expect(notes.data ?? []).toHaveLength(0);
   });
 
+  it("counts reflection and skips it once the budget is spent", async () => {
+    const { createCostTracker } = await import("../cost.js");
+    const costTracker = createCostTracker("gpt-4o", 1e-8);
+    let calls = 0;
+    const provider: LlmProvider = { name: "mock", async chat() {
+      calls++;
+      return { content: [], stop_reason: "end_turn", usage: { input_tokens: 12, output_tokens: 4 } };
+    } };
+    const opts = { sessionId: "s", costTracker };
+    await evolveProjectContext(ctx(), provider, [], opts);
+    await evolveProjectContext(ctx(), provider, [], opts);
+    expect(calls).toBe(1);
+    expect(costTracker).toMatchObject({ totalInputTokens: 12, totalOutputTokens: 4 });
+  });
+
   it("evolveProjectContext appends bullets and routes knowledge by confidence", async () => {
     const reflectionResponse = `- The wasm loader requires node 20\n- Tests must run from the repo root\n\n## Knowledge\n\`\`\`json\n{"items":[{"text":"The auth token refresh uses the OLD refresh token, not the access token","confidence":0.9,"kind":"gotcha"},{"text":"The retry helper might be duplicating backoff behaviour","confidence":0.6,"kind":"finding"}]}\n\`\`\``;
     const provider: LlmProvider = {

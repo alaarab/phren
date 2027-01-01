@@ -130,6 +130,12 @@ export async function gitApply(cwd: string, rawPatch: unknown, reverse: unknown)
   }
 }
 
+/** The edits since the owner's last message. Null when that moment, or an edit's own, is not known. */
+export function lastTurn<T extends { at?: number }>(history: T[], promptAt: string | undefined): T[] | null {
+  const since = promptAt === undefined ? NaN : Date.parse(promptAt);
+  return Number.isFinite(since) ? history.filter(row => row.at !== undefined && row.at >= since) : null;
+}
+
 /** One session's recorded edits, oldest first, folded by file: how often each
  * file changed, the lines added and removed across those edits, and each
  * edit's patch. Only edits inside `root` (the session's repository) count;

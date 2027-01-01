@@ -15,13 +15,16 @@ function procStat(pid: number) {
 
 // Windows retains the creator PID, so this finds immediate children after
 // command exit but misses grandchildren once the intermediate process exits.
-function windowsProcesses(pid: number) {
-  const rows = output("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    `$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId=${pid} OR ParentProcessId=${pid}' | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToUniversalTime().Ticks)" }`], 3000);
-  return rows ? rows.split(/\r?\n/).map(row => {
+function windowsProcesses(pid: number, timeout = 3000, withBoot = false) {
+  const lines = output("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `$ErrorActionPreference='Stop'; ${
+    withBoot ? `"boot $((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks)"; ` : ""
+  }Get-CimInstance Win32_Process -Filter 'ProcessId=${pid} OR ParentProcessId=${pid}' | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToUniversalTime().Ticks)" }`], timeout)
+    .split(/\r?\n/).filter(Boolean);
+  const boot = withBoot ? lines.shift()?.split(" ")[1] : undefined;
+  return { boot, rows: lines.map(row => {
     const [id, parent, start] = row.split(" ");
     return { pid: Number(id), parent: Number(parent), start };
-  }) : [];
+  }) };
 }
 
 export interface ProcessIdentity { boot?: string; start?: string }
@@ -34,8 +37,6 @@ function probe(read: () => string | undefined) {
 let boot: string | undefined;
 function bootIdentity() {
   if (process.platform === "linux") return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-  if (process.platform === "win32") return output("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
-    "(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().Ticks"], 3000);
   return output("sysctl", ["-n", "kern.bootsessionuuid"]);
 }
 
@@ -43,12 +44,23 @@ export function processStart(pid: number) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return;
   return probe(() => {
     if (process.platform === "linux") return procStat(pid).start;
-    if (process.platform === "win32") return windowsProcesses(pid).find(row => row.pid === pid)?.start;
+    if (process.platform === "win32") return windowsProcesses(pid).rows.find(row => row.pid === pid)?.start;
     return output("ps", ["-o", "lstart=", "-p", String(pid)]);
   });
 }
 
-export function processIdentity(pid: number): ProcessIdentity {
+/** `timeout` is for Windows, where one PowerShell reads both parts: its first
+ * start on a computer can take several seconds. */
+export function processIdentity(pid: number, timeout = 3000): ProcessIdentity {
+  if (process.platform === "win32") {
+    let start: string | undefined;
+    if (Number.isSafeInteger(pid) && pid > 0) probe(() => {
+      const read = windowsProcesses(pid, timeout, !boot);
+      boot ??= read.boot;
+      return start = read.rows.find(row => row.pid === pid)?.start;
+    });
+    return { boot, start };
+  }
   boot ??= probe(bootIdentity);
   return { boot, start: processStart(pid) };
 }
@@ -90,7 +102,7 @@ export function groupRemaining(pid: number, includeLeader = false, start?: strin
   if (!Number.isSafeInteger(pid) || pid <= 1) return false;
   if (process.platform === "win32") {
     try {
-      const rows = windowsProcesses(pid);
+      const { rows } = windowsProcesses(pid);
       const leader = rows.find(row => row.pid === pid);
       if (leader) return includeLeader && (!start || start === leader.start);
       return rows.some(row => row.parent === pid && (!start || row.start >= start));

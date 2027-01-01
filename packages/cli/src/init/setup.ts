@@ -819,7 +819,7 @@ export function updateMachinesYaml(phrenPath: string, machine?: string, profile?
   }
 
   // Passive init/link refreshes should keep an existing mapping; explicit overrides can remap.
-  if (hasExistingMapping && !machine && !profile) return;
+  if (hasExistingMapping && !profile?.trim()) return;
   const mapping = setMachineProfile(phrenPath, machineName, profileName);
   if (!mapping.ok) logger.debug("setup", `updateMachinesYaml setMachineProfile: ${mapping.error}`);
 }

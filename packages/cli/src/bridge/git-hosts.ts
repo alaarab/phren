@@ -7,6 +7,7 @@ import { execProbe as exec } from "./probe-processes.js";
 import type { Json } from "./protocol.js";
 import { git } from "./projects.js";
 import { runCombined } from "./git-publish.js";
+import { trustNews, watchedChecks, watchedConflict, type WatchLook, type WatchNews, type WatchRequest } from "./git-host-watch.js";
 import { gitboy } from "./git-host-gitboy.js";
 import { gitlab } from "./git-host-gitlab.js";
 import { mergeableWord, type ForgeItem } from "../forge/links.js";
@@ -51,6 +52,9 @@ export interface RequestList { available: boolean; reason?: string; message?: st
   /** The hosted repository the requests were listed from, when the host's tool chose it (see `repository`). */
   repository?: string }
 
+/** What a person typed for a new request. */
+export interface RequestFields { title?: string; body?: string; base?: string }
+
 export interface GitHostProvider {
   readonly kind: HostKind;
   readonly name: string;
@@ -59,7 +63,8 @@ export interface GitHostProvider {
   /** Open requests and the checked-out branch's own (any state) with its checks. */
   list(root: string, branch: string, host: GitHost): Promise<RequestList>;
   /** Open a request from `branch` into the default branch, titled from its commits. */
-  open(root: string, branch: string, draft: boolean, host: GitHost): Promise<Json>;
+  /** Title, body and base come from `fields` where given, else from the commits and the host's default branch. */
+  open(root: string, branch: string, draft: boolean, host: GitHost, fields?: RequestFields): Promise<Json>;
   /** Merge request `number`, only while its head is still `expectedHeadSha`
    * when one is given. The host's own refusal (checks, approvals, conflicts)
    * comes back as `{ ok: false, reason: "blocked", message }`. */
@@ -71,6 +76,9 @@ export interface GitHostProvider {
   /** One pull request or issue by number, now: state, title, and for a pull
    * request its checks and mergeability. Throws when the host can't say. */
   item?(root: string, kind: "pull" | "issue", number: number, host: GitHost): Promise<ForgeItem>;
+  /** One open request as Watch needs it (pull-watch.ts): its checks, whether it
+   * conflicts, and who reviewed or commented. Throws when the host can't say. */
+  watch?(root: string, request: WatchRequest, host: GitHost): Promise<WatchLook>;
   /** The newest pull requests (any state) with their head branch and body, for
    * finding the ones that name a task. Throws when the host can't say. */
   recent?(root: string, host: GitHost): Promise<RecentPull[]>;
@@ -282,7 +290,7 @@ const github: GitHostProvider = {
     }
   },
 
-  async open(root, branch, draft, host) {
+  async open(root, branch, draft, host, fields = {}) {
     const api = enterprise(host);
     const env = ghEnv(host);
     const run = (args: string[], timeout: number) => runCombined("gh", args, root, timeout, env);
@@ -294,7 +302,9 @@ const github: GitHostProvider = {
     if (!currentAccount.getStore() && (await run(["auth", "status", ...(host.domain ? ["--hostname", host.domain] : [])], 15_000)).code !== 0) {
       return { ok: false, reason: "auth", message: "The GitHub CLI is not signed in on this computer. Run gh auth login there." };
     }
-    const result = await run(["pr", "create", "--fill", "--head", branch, ...(draft ? ["--draft"] : [])], 60_000);
+    const result = await run(["pr", "create", "--fill", "--head", branch, ...(draft ? ["--draft"] : []),
+      // Typed values win over --fill. One argument each, so a leading dash stays text.
+      ...(fields.title ? [`--title=${fields.title}`] : []), ...(fields.body ? [`--body=${fields.body}`] : []), ...(fields.base ? [`--base=${fields.base}`] : [])], 60_000);
     result.output = hostRedactor(currentAccount.getStore()?.token)(result.output);
     if (/must first push the current branch/i.test(result.output)) return { ok: false, reason: "failed", message: "Push the current branch first." };
     const url = PULL_URL.exec(result.output)?.[0];
@@ -335,6 +345,44 @@ const github: GitHostProvider = {
         ...(state === "open" ? { mergeable: mergeableWord(value.mergeStateStatus, draft) } : {}),
         ...(typeof value.headRefName === "string" ? { head: value.headRefName } : {}),
         ...(typeof value.mergedAt === "string" && value.mergedAt ? { mergedAt: value.mergedAt } : {}) } : {}) };
+  },
+
+  async watch(root, request, host) {
+    const repo = request.repository.replace(/^github\.com\//, ""), slug = repo.split("/").slice(-2).join("/");
+    const gh = async (args: string[]) => (await exec("gh", args, { cwd: root, timeout: 15_000, maxBuffer: 4_194_304, env: ghEnv(host) })).stdout;
+    const value = JSON.parse(await gh(["pr", "view", String(request.number), "--repo", repo, "--json", "number,url,state,headRefOid,baseRefName,isCrossRepository,statusCheckRollup,mergeStateStatus,updatedAt"]) || "null") as Json | null;
+    if (!value || value.number !== request.number) throw new Error(`gh did not return pull ${request.number}.`);
+    const updated = String(value.updatedAt ?? "");
+    const look: WatchLook = { state: ghState(value.state), url: String(value.url ?? ""), base: String(value.baseRefName ?? ""), headSha: String(value.headRefOid ?? ""), updated,
+      checks: checkRollup(value.statusCheckRollup) as WatchLook["checks"], ...watchedChecks(checkRuns(value.statusCheckRollup)), fork: value.isCrossRepository !== false, conflict: watchedConflict(value.mergeStateStatus) };
+    if (look.state !== "open" || (request.known && request.known === updated)) return look;
+    // The texts are not asked for: a line per row, only who, when and what kind.
+    const rows = async (route: string, at: string, extra = "") => (await gh(["api", "--paginate", `repos/${slug}/${route}?per_page=100`, "--jq",
+      `.[] | {id, at: .${at}, who: .user.login, bot: (.user.type == "Bot")${extra}} | tojson`])).split("\n").filter(Boolean).map(line => JSON.parse(line) as Json);
+    const [viewer, reviews, comments, lines] = await Promise.all([
+      gh(["api", "user", "--jq", ".login"]).then(text => text.trim().toLowerCase()),
+      rows(`pulls/${request.number}/reviews`, "submitted_at", ", state, said: ((.body // \"\") != \"\")"),
+      rows(`issues/${request.number}/comments`, "created_at"), rows(`pulls/${request.number}/comments`, "created_at", ", review: .pull_request_review_id")]);
+    const news = (kind: WatchNews["kind"], prefix: string, row: Json): WatchNews => ({ id: `${prefix}${row.id}`, kind, author: String(row.who ?? ""), at: String(row.at ?? ""),
+      own: !!viewer && String(row.who ?? "").toLowerCase() === viewer, trusted: row.bot !== true,
+      ...(row.state === "CHANGES_REQUESTED" ? { changes: true } : {}) });
+    const sentAt = new Map(reviews.map(row => [row.id, row.at]));
+    // An approval asks for nothing, and a review without words of its own is the frame around its line comments.
+    const told = [...reviews.filter(row => row.at && (row.state === "CHANGES_REQUESTED" || (row.state === "COMMENTED" && row.said === true))).map(row => news("review", "r", row)),
+      ...comments.map(row => news("comment", "c", row)),
+      // A line comment carries the time it was drafted; what counts is when its review was sent.
+      // One whose review is not in this answer yet comes with the next look.
+      ...lines.map(row => row.review ? { ...row, at: sentAt.get(row.review) } : row).filter(row => row.at).map(row => news("comment", "l", row))];
+    // `author_association` also names people who may only read, so each author's right is asked for.
+    look.news = await trustNews(told, request.seen, async author => {
+      try { return ["admin", "write"].includes((await gh(["api", `repos/${slug}/collaborators/${encodeURIComponent(author)}/permission`, "--jq", ".permission"])).trim()); }
+      catch (error) {
+        const said = String((error as { stderr?: unknown }).stderr ?? "");
+        if (/HTTP 40[34]/.test(said) && !/rate limit/i.test(said)) return false;
+        throw error;
+      }
+    });
+    return look;
   },
 
   async recent(root, host) {

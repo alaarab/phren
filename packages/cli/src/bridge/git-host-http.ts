@@ -22,6 +22,12 @@ function checkedUrl(raw: string) {
   return url;
 }
 
+/** For a question whose refusal is an answer: a 403 or 404 is "nothing there", any other failure stays one. */
+export function notThere(error: unknown): { json: unknown } {
+  if (error instanceof HostApiError && (error.status === 403 || error.status === 404)) return { json: null };
+  throw error;
+}
+
 /** The API root for a domain: `git config --global phren.<domain>.api` when
  * set (a self-hosted server on another port or path), else the host's
  * default. Only the user's global config counts: a repository's own config is

@@ -210,16 +210,42 @@ export function launchCommands(domain: string, plist: string): string[] {
 }
 
 const launchAgentPlist = () => path.join(homedir(), "Library/LaunchAgents", `${label}.plist`);
+async function serviceCommand(file: "launchctl" | "systemctl", args: string[], timeout = 30_000) {
+  try {
+    return await exec(file, args, { timeout, killSignal: "SIGKILL" });
+  } catch (error) {
+    if ((error as { killed?: boolean }).killed) {
+      throw new Error(`${file} ${args.join(" ")} timed out after ${timeout} ms`, { cause: error });
+    }
+    throw error;
+  }
+}
+
+const missingLaunchJob = /Could not find (?:specified )?(service|domain)|Boot-out failed: 3: No such process/i;
+const missingUnit = /Unit phren-hook\.service (?:not loaded|not found|does not exist)/i;
+
 async function guiSession(uid: number): Promise<boolean> {
-  return exec("launchctl", ["print", `gui/${uid}`]).then(() => true, () => false);
+  return serviceCommand("launchctl", ["print", `gui/${uid}`], 5000).then(() => true, error => {
+    if (error.cause?.killed) throw error;
+    return false;
+  });
 }
 
 async function stopService() {
   if (process.platform === "darwin") {
     // Either domain may hold the job from an earlier install.
-    for (const gui of [true, false]) await exec("launchctl", ["bootout", `${launchDomain(process.getuid!(), gui)}/${label}`]).catch(() => {});
+    for (const gui of [true, false]) {
+      try { await serviceCommand("launchctl", ["bootout", `${launchDomain(process.getuid!(), gui)}/${label}`]); }
+      catch (error) {
+        if (!missingLaunchJob.test(String((error as { stderr?: string }).stderr))) throw error;
+      }
+    }
+  } else {
+    try { await serviceCommand("systemctl", ["--user", "stop", unit]); }
+    catch (error) {
+      if (!missingUnit.test(String((error as { stderr?: string }).stderr))) throw error;
+    }
   }
-  else await exec("systemctl", ["--user", "stop", unit]).catch(() => {});
 }
 async function startService(): Promise<string | undefined> {
   if (process.platform === "darwin") {
@@ -228,7 +254,7 @@ async function startService(): Promise<string | undefined> {
     // immediate bootstrap can transiently fail with EIO during an update.
     for (let attempt = 0; attempt <= 5; attempt++) {
       try {
-        await exec("launchctl", ["bootstrap", domain, launchAgentPlist()]);
+        await serviceCommand("launchctl", ["bootstrap", domain, launchAgentPlist()]);
         break;
       } catch (error) {
         const stderr = String((error as { stderr?: string }).stderr ?? "");
@@ -238,18 +264,18 @@ async function startService(): Promise<string | undefined> {
         // (one still being released, or loaded by the retry before). The
         // kickstart and the version check below are the real proof, so a
         // loaded job goes on to them instead of a failure the Hook disproves.
-        if (busy && await exec("launchctl", ["print", `${domain}/${label}`]).then(() => true, () => false)) break;
+        if (busy && await serviceCommand("launchctl", ["print", `${domain}/${label}`]).then(() => true, () => false)) break;
         throw new Error(`launchctl could not start the Phren Hook in ${domain}: ${launchctlReason(stderr) || (error as Error).message}\nTo start it by hand:\n  ${launchCommands(domain, launchAgentPlist()).join("\n  ")}`);
       }
     }
     // RunAtLoad does not always fire for a job bootstrapped from an SSH login.
     // A failed kickstart is only fatal if the version check below also fails.
-    const kickstartError = await exec("launchctl", ["kickstart", `${domain}/${label}`]).then(() => undefined, error =>
+    const kickstartError = await serviceCommand("launchctl", ["kickstart", `${domain}/${label}`]).then(() => undefined, error =>
       String((error as { stderr?: string }).stderr || (error as Error).message).trim());
     if (!gui) console.log(`No one is logged in at this Mac's screen, so the Phren Hook runs in ${domain}. After a screen login, run phren bridge install again to move it into gui/${uid}.`);
     return kickstartError;
   }
-  else { await exec("systemctl", ["--user", "daemon-reload"]); await exec("systemctl", ["--user", "enable", "--now", unit]); }
+  else { await serviceCommand("systemctl", ["--user", "daemon-reload"]); await serviceCommand("systemctl", ["--user", "enable", "--now", unit]); }
 }
 
 /** How long install waits for Codex turns that would stop with the Hook. */
@@ -306,7 +332,10 @@ async function startAndVerify(version: string) {
 async function withInstallLock(work: () => Promise<void>) {
   const release = tryFileLock(path.join(bridgeRoot(), "installed.json"));
   if (!release) throw new Error("A Hook installation change is already in progress.");
-  try { await work(); } finally { release(); }
+  try {
+    await reconcilePendingSwitch();
+    await work();
+  } finally { release(); }
 }
 
 const helperVersion = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/;
@@ -324,6 +353,49 @@ async function currentVersion(root: string): Promise<string | undefined> {
   return version;
 }
 
+function serviceDefinition() {
+  return process.platform === "darwin" ? launchAgentPlist() : path.join(homedir(), ".config/systemd/user", unit);
+}
+
+// Older --no-service updates recorded the flag even when they left a service installed.
+async function serviceFree(flag: unknown) {
+  const definition = await missingFile(readFile(serviceDefinition(), "utf8"));
+  if (definition === undefined) return flag === true;
+  // The service name is shared by all bridge homes. Only claim our own definition.
+  if (process.platform === "darwin") {
+    const value = /<key>PHREN_BRIDGE_HOME<\/key>\s*<string>([^<]*)<\/string>/.exec(definition)?.[1];
+    if (!value) return false;
+    const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+    const owner = value.replace(/&(amp|lt|gt|quot|apos|#\d+|#x[\da-fA-F]+);|&/g, (_, entity?: string) => {
+      if (!entity) return "\0";
+      if (entity in entities) return entities[entity];
+      const code = Number(entity.slice(1).replace(/^x/, "0x"));
+      return code <= 0x10ffff ? String.fromCodePoint(code) : "\0";
+    });
+    return !owner.includes("\0") && owner !== bridgeRoot();
+  }
+  const home = systemdQuote("PHREN_BRIDGE_HOME=" + bridgeRoot());
+  return !definition.includes(home) && (flag === true || definition.includes("PHREN_BRIDGE_HOME"));
+}
+
+// A process can die after renaming current but before committing installed.json.
+// Only complete the recorded transition when both ends still match.
+async function reconcilePendingSwitch() {
+  const root = bridgeRoot(), pending = path.join(root, "pending.json");
+  const text = await missingFile(readFile(pending, "utf8"));
+  if (!text) return;
+  const change = object(JSON.parse(text));
+  const file = path.join(root, "installed.json");
+  const receipt = await missingFile(readFile(file, "utf8"));
+  if (receipt && change.version === await currentVersion(root)) {
+    const config = object(JSON.parse(receipt));
+    if (config.version === change.previous && typeof change.previous === "string" && helperVersion.test(change.previous)) {
+      await atomic(file, JSON.stringify({ ...config, noService: await serviceFree(change.noService), version: change.version, previous: change.previous }) + "\n");
+    }
+  }
+  await unlink(pending);
+}
+
 async function switchVersion(version: string, previous: string | undefined, edits: SettingsEdit[], options: {
   noService?: boolean;
   files?: string[];
@@ -331,6 +403,7 @@ async function switchVersion(version: string, previous: string | undefined, edit
   finish: () => Promise<void>;
 }) {
   const current = path.join(bridgeRoot(), "current");
+  const pending = previous && previous !== version ? path.join(bridgeRoot(), "pending.json") : undefined;
   const saved: { file: string; backup?: string; keep?: boolean }[] = [];
   let prepared = false, stopped = false, activated = false, editing = false;
   try {
@@ -351,6 +424,7 @@ async function switchVersion(version: string, previous: string | undefined, edit
       stopped = true;
       await stopService();
     }
+    if (pending) await atomic(pending, JSON.stringify({ version, previous, noService: options.noService === true }));
     await activate(version);
     activated = true;
     if (!options.noService) await startAndVerify(version);
@@ -380,6 +454,7 @@ async function switchVersion(version: string, previous: string | undefined, edit
     if (failures.length) throw new Error(`${error}\nHook recovery failed: ${failures.join("\n")}`, { cause: error });
     throw error;
   } finally {
+    if (pending) await missingFile(unlink(pending)).catch(error => console.warn(`Could not remove ${pending}: ${error}`));
     for (const { backup, keep } of saved) {
       if (backup && !keep) await missingFile(unlink(backup)).catch(error => console.warn(`Could not remove ${backup}: ${error}`));
     }
@@ -393,7 +468,7 @@ export async function install(version: string, noService = false, force = false)
   if (!modules.has("hook")) throw new Error(disabledHint("hook"));
   // Check the service manager before staging a bundle or replacing any files.
   if (process.platform === "linux" && !noService) {
-    try { await exec("systemctl", ["--user", "show", "--property=Version"], { timeout: 5000 }); }
+    try { await serviceCommand("systemctl", ["--user", "show", "--property=Version"], 5000); }
     catch {
       throw new Error("Phren Hook needs a running systemd user manager. Check systemctl --user status or use phren bridge install --no-service to install without starting it.");
     }
@@ -427,7 +502,7 @@ async function installLocked(version: string, noService: boolean, force: boolean
   const gateway = await detectGateway();
   const shimDirectory = path.join(destination, "bridge/browser-shim");
   const shim = path.join(shimDirectory, "phren-playwright.cjs");
-  const serviceFile = process.platform === "darwin" ? launchAgentPlist() : path.join(homedir(), ".config/systemd/user", unit);
+  const serviceFile = serviceDefinition();
   if (!noService && !force) await waitForCodexWorkers();
   const files = [
     path.join(root, "dispatch"), path.join(root, "enroll"), scopedGatewayPath(root), askpassPath(), path.join(root, "installed.json"),
@@ -480,7 +555,7 @@ async function installLocked(version: string, noService: boolean, force: boolean
       }
       console.log(`Updated ${after.changed} Phren iPhone key(s); other keys were preserved.`);
     }
-    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, previous: previous === version ? priorVersion : previous, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
+    await atomic(path.join(root, "installed.json"), JSON.stringify({ version, noService: await serviceFree(noService), previous: previous === version ? priorVersion : previous, node: process.execPath, gateway, store: modules.store }, null, 2) + "\n");
     // Last, so a failed install restores hooks.json without leaving trust for entries it no longer has.
     await carryCodexHookTrust(program, codexHooksBefore(hookEdits));
     console.log("Agent hooks installed. In Codex, review the new Phren entries in /hooks. Existing agents may need to resume before new hooks load.");
@@ -497,10 +572,10 @@ async function installLocked(version: string, noService: boolean, force: boolean
 async function removeService() {
   if (process.platform === "darwin") {
     const launchctl = async (command: "bootout" | "print", job: string) => {
-      try { await exec("launchctl", [command, job], { timeout: 5000 }); return true; }
+      try { await serviceCommand("launchctl", [command, job], 5000); return true; }
       catch (error) {
         const stderr = String((error as { stderr?: string }).stderr ?? "");
-        if (/Could not find (?:specified )?(service|domain)|Boot-out failed: 3: No such process/i.test(stderr)) return false;
+        if (missingLaunchJob.test(stderr)) return false;
         throw error;
       }
     };
@@ -518,11 +593,11 @@ async function removeService() {
     await missingFile(unlink(launchAgentPlist()));
     return;
   }
-  const systemctl = (...args: string[]) => exec("systemctl", ["--user", ...args], { timeout: 30_000 });
+  const systemctl = (...args: string[]) => serviceCommand("systemctl", ["--user", ...args]);
   let absent = false;
   try { await systemctl("stop", unit); }
   catch (error) {
-    if (!/Unit phren-hook\.service (?:not loaded|not found|does not exist)/i.test(String((error as { stderr?: string }).stderr))) throw error;
+    if (!missingUnit.test(String((error as { stderr?: string }).stderr))) throw error;
     absent = true;
   }
   const status = await systemctl("show", "--property=LoadState", "--property=ActiveState", unit)
@@ -545,12 +620,17 @@ export async function uninstall() {
 }
 
 async function uninstallLocked() {
-  await removeService();
+  const receipt = await missingFile(readFile(path.join(bridgeRoot(), "installed.json"), "utf8"));
+  let noService = false;
+  try { noService = !!receipt && object(JSON.parse(receipt)).noService === true; }
+  catch { /* Without a reliable receipt, check the manager as before. */ }
+  noService = await serviceFree(noService);
+  if (!noService) await removeService();
   await applyAgentHooks(await planAgentHooks(path.join(bridgeRoot(), "current/bridge-hook.mjs"), true));
   await applyOpencodePlugin(true);
   await removeAskpass();
   // Preserve journal, settings, uploaded images, rollback version and SSH backups.
-  console.log("Phren Hook stopped and its background service removed. Remove phren-iphone, phren-android, phren-computer, phren-gitboy, phren-gitboy-write and phren-gitboy-ci keys from authorized_keys to revoke device access. Local data remains in " + bridgeRoot());
+  console.log((noService ? "Phren Hook integrations removed." : "Phren Hook stopped and its background service removed.") + " Remove phren-iphone, phren-android, phren-computer, phren-gitboy, phren-gitboy-write and phren-gitboy-ci keys from authorized_keys to revoke device access. Local data remains in " + bridgeRoot());
 }
 
 interface SettingsEdit { file: string; before?: string; after: string; mode?: number }
@@ -699,7 +779,7 @@ export async function rollback() {
 async function rollbackLocked() {
   const installed = await missingFile(readFile(path.join(bridgeRoot(), "installed.json"), "utf8"));
   if (installed === undefined) throw new Error("No Phren Hook installation to roll back. Run phren bridge install first.");
-  const config = JSON.parse(installed) as { version: string; previous?: string; store?: string };
+  const config = JSON.parse(installed) as { version: string; previous?: string; store?: string; noService?: boolean };
   if (!config.previous || !helperVersion.test(config.previous)) throw new Error("No previous helper version is available.");
   // Looked for while the running Hook still serves: a rollback to a version that is gone would leave none.
   const bundle = path.join(bridgeRoot(), "versions", config.previous, "bridge-hook.mjs");
@@ -712,6 +792,7 @@ async function rollbackLocked() {
   const program = path.join(bridgeRoot(), "current/bridge-hook.mjs");
   const edits = await planAgentHooks(program, false, moduleSnapshot(config.store ?? defaultPhrenPath(), undefined, true), await hasFastHook(target), await hasFastStatusLine(target));
   await switchVersion(config.previous, config.version, edits, {
+    noService: await serviceFree(config.noService),
     async finish() {
       await atomic(path.join(bridgeRoot(), "installed.json"), JSON.stringify({ ...config, version: config.previous, previous: config.version }) + "\n");
       await carryCodexHookTrust(program, codexHooksBefore(edits));
@@ -728,12 +809,14 @@ export async function reconcileModuleHooks(store: string, profile?: string): Pro
   // The Hook serves the store it was installed with. `phren init` or `link`
   // on another store (a scratch store, a test's) must not stop it or rewrite
   // its agent hooks: a test run inside a Hook-launched worker did exactly that.
-  const served = (() => { try { return object(JSON.parse(installed)).store; } catch { return undefined; } })();
+  const receipt = (() => { try { return object(JSON.parse(installed)); } catch { return undefined; } })();
+  const served = receipt?.store;
   if (typeof served === "string" && path.resolve(served) !== path.resolve(store)) return;
   const program = path.join(root, "current/bridge-hook.mjs");
   const edits = await planAgentHooks(program, false, modules, await hasFastHook(path.dirname(program)), await hasFastStatusLine(path.dirname(program)));
   await applyAgentHooks(edits);
   await carryCodexHookTrust(program, codexHooksBefore(edits));
   await applyOpencodePlugin(!modules.has("hook"));
-  if (!modules.has("hook")) await stopService();
+  // Legacy receipts omitted noService. Without a definition there is nothing to disable.
+  if (!modules.has("hook") && !await serviceFree(receipt?.noService ?? true)) await stopService();
 }

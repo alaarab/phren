@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { checkRollup, gitPulls, gitStatus, invalidatePulls } from "./git.js";
-import { gitCommit, gitPullRequest, gitPush, runCombined } from "./git-publish.js";
+import { gitCommit, gitPullRequest, gitPush, requestFields, runCombined } from "./git-publish.js";
 import { BridgeError } from "./protocol.js";
 
 const execFileAsync = promisify(execFile);
@@ -96,6 +96,119 @@ describe("git publish routes", () => {
     expect((error as BridgeError).message).toMatch(text);
   }
 
+  it("publishes in the selected checkout despite inherited repository variables", async () => {
+    const { root, git, remoteGit } = await clone();
+    const other = await clone();
+    await writeFile(path.join(root, "a"), "ours");
+    await git("add", "a");
+    const { indexTree } = await gitStatus(root);
+    vi.stubEnv("GIT_DIR", path.join(other.root, ".git"));
+    try {
+      expect(await gitCommit(root, "Selected", indexTree)).toMatchObject({ ok: true, subject: "Selected" });
+      expect(await gitPush(root, true, await pushReview(root))).toMatchObject({ ok: true });
+    } finally { vi.unstubAllEnvs(); }
+    expect((await remoteGit("log", "-1", "--format=%s")).trim()).toBe("Selected");
+    expect((await other.git("log", "-1", "--format=%s")).trim()).toBe("start");
+  });
+
+  it("accepts legacy commits and confirmed pushes", async () => {
+    const { root, git } = await clone();
+    await writeFile(path.join(root, "a"), "legacy");
+    await git("add", "a");
+    expect(await gitCommit(root, "Legacy")).toMatchObject({ ok: true });
+    expect(await gitPush(root, true)).toMatchObject({ ok: true });
+  });
+
+  it("keeps hook fixes in sync with the live index", async () => {
+    const { root, git } = await clone();
+    const hook = path.join(root, ".git/hooks/pre-commit");
+    await writeFile(hook, "#!/bin/sh\necho fixed > a\ngit add a\n", { mode: 0o755 });
+    await writeFile(path.join(root, ".git/hooks/post-commit"), "#!/bin/sh\necho later > b\ngit add b\n", { mode: 0o755 });
+    await writeFile(path.join(root, "a"), "before");
+    await git("add", "a");
+    expect(await gitCommit(root, "Format", (await gitStatus(root)).indexTree)).toMatchObject({ ok: true });
+    expect((await git("show", "HEAD:a")).trim()).toBe("fixed");
+    expect((await git("diff", "--cached", "--name-only")).trim()).toBe("b");
+    expect(await git("ls-tree", "HEAD", "b")).toBe("");
+  });
+
+  it("reports hook output and keeps a subsequent staged edit", async () => {
+    const { root, git } = await clone();
+    const hook = path.join(root, ".git/hooks/pre-commit");
+    await writeFile(hook, "#!/bin/sh\necho fixed > a\ngit add a\n", { mode: 0o755 });
+    await writeFile(path.join(root, ".git/hooks/post-commit"), "#!/bin/sh\necho later > a\ngit add a\ngit diff --cached --name-status\n", { mode: 0o755 });
+    await writeFile(path.join(root, "a"), "before");
+    await git("add", "a");
+    expect(await gitCommit(root, "Format", (await gitStatus(root)).indexTree)).toMatchObject({
+      ok: true, output: expect.stringContaining("M\ta"),
+    });
+    expect((await git("show", "HEAD:a")).trim()).toBe("fixed");
+    expect((await git("show", ":a")).trim()).toBe("later");
+  });
+
+  it.each(["branch", "HEAD"])("refuses a changed %s despite identical index contents", async change => {
+    const { root, git } = await clone();
+    await writeFile(path.join(root, "a"), "staged");
+    await git("add", "a");
+    const { indexTree } = await gitStatus(root);
+    if (change === "branch") await git("checkout", "-qb", "other");
+    else await git("commit", "--allow-empty", "--only", "-qm", "new base");
+    const head = await git("rev-parse", "HEAD");
+    await rejects(gitCommit(root, "stale", indexTree), 409, /review/i);
+    expect(await git("rev-parse", "HEAD")).toBe(head);
+    expect(await git("show", ":a")).toBe("staged");
+  });
+
+  it.each(["a", "b"])("commits pre-commit edits to %s through the same live index", async file => {
+    const { root, git } = await clone();
+    const hook = path.join(root, ".git/hooks/pre-commit");
+    await writeFile(hook, `#!/bin/sh
+echo fixed > a
+git add a
+echo later > ${file}
+GIT_INDEX_FILE=.git/index git add ${file}
+`, { mode: 0o755 });
+    await writeFile(path.join(root, "a"), "before");
+    await git("add", "a");
+    expect(await gitCommit(root, "Format", (await gitStatus(root)).indexTree)).toMatchObject({ ok: true });
+    expect((await git("show", "HEAD:a")).trim()).toBe(file === "a" ? "later" : "fixed");
+    expect((await git("show", `HEAD:${file}`)).trim()).toBe("later");
+    expect((await git("show", `:${file}`)).trim()).toBe("later");
+    expect(await git("diff", "--cached", "--name-only")).toBe("");
+  });
+
+  it("uses the checkout index for a reviewed commit", async () => {
+    const { root, git } = await clone();
+    await writeFile(path.join(root, ".git/hooks/pre-commit"), '#!/bin/sh\ntest "$GIT_INDEX_FILE" -ef .git/index\n', { mode: 0o755 });
+    await writeFile(path.join(root, "a"), "staged");
+    await git("add", "a");
+    expect(await gitCommit(root, "live", (await gitStatus(root)).indexTree)).toMatchObject({ ok: true });
+  });
+
+  it("reports a successful push even when the fetch refspec excludes its upstream", async () => {
+    const { root, git, remoteGit } = await clone();
+    await git("branch", "--unset-upstream");
+    await git("update-ref", "-d", "refs/remotes/origin/main");
+    await git("config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other");
+    await git("commit", "--allow-empty", "-qm", "pushed");
+    expect(await gitPush(root, true, await pushReview(root))).toMatchObject({
+      ok: true, setUpstream: false, output: expect.stringMatching(/could not set.*upstream/i),
+    });
+    expect(await remoteGit("rev-parse", "main")).toBe(await git("rev-parse", "HEAD"));
+  });
+
+  it("rejects a changed staged snapshot without moving HEAD", async () => {
+    const { root, git } = await clone();
+    const head = await git("rev-parse", "HEAD");
+    await writeFile(path.join(root, "a"), "reviewed");
+    await git("add", "a");
+    const { indexTree } = await gitStatus(root);
+    await writeFile(path.join(root, "b"), "unrelated");
+    await git("add", "b");
+    await expect(gitCommit(root, "Only A", indexTree)).rejects.toMatchObject({ status: 409 });
+    expect(await git("rev-parse", "HEAD")).toBe(head);
+  });
+
   it("commits only what is staged and needs a message and a staged change", async () => {
     const { root, git } = await clone();
     await rejects(gitCommit(root, "Nothing yet"), 409, /Nothing is staged/);
@@ -104,7 +217,7 @@ describe("git publish routes", () => {
     await git("add", "staged.txt");
     await rejects(gitCommit(root, "   "), 400, /commit message/);
     await rejects(gitCommit(root, 42), 400, /commit message/);
-    const result = await gitCommit(root, "Add the staged file\n\nWith a body.");
+    const result = await gitCommit(root, "Add the staged file\n\nWith a body.", (await gitStatus(root)).indexTree);
     expect(result).toMatchObject({ ok: true, subject: "Add the staged file", branch: "main" });
     expect(String(result.sha)).toMatch(/^[0-9a-f]{40}$/);
     expect(await git("show", "--name-only", "--format=%B", "HEAD")).toContain("With a body.");
@@ -120,13 +233,13 @@ describe("git publish routes", () => {
     await chmod(hook, 0o755);
     await writeFile(path.join(root, "a.ts"), "x\n");
     await git("add", "a.ts");
-    const refused = await gitCommit(root, "Should not land");
+    const refused = await gitCommit(root, "Should not land", (await gitStatus(root)).indexTree);
     expect(refused).toEqual({ ok: false, output: "lint: 2 problems\n  src/a.ts:1  missing semicolon" });
     expect((await git("log", "--format=%s")).trim()).toBe("start");
     // Still staged, so the person can fix and try again.
     expect((await git("diff", "--cached", "--name-only")).trim()).toBe("a.ts");
     await writeFile(hook, "#!/bin/sh\nexit 0\n");
-    expect(await gitCommit(root, "Lands")).toMatchObject({ ok: true, subject: "Lands" });
+    expect(await gitCommit(root, "Lands", (await gitStatus(root)).indexTree)).toMatchObject({ ok: true, subject: "Lands" });
   });
 
   it("pushes a new branch to origin and sets its upstream, then pushes to that upstream", async () => {
@@ -134,7 +247,7 @@ describe("git publish routes", () => {
     await git("checkout", "-q", "-b", "feature/finish");
     await writeFile(path.join(root, "b.txt"), "b\n");
     await git("add", "b.txt");
-    await gitCommit(root, "Feature work");
+    await gitCommit(root, "Feature work", (await gitStatus(root)).indexTree);
     const first = await gitPush(root, undefined);
     expect(first).toMatchObject({ ok: true, branch: "feature/finish", remote: "origin", upstream: "origin/feature/finish", setUpstream: true });
     expect((await git("rev-parse", "--abbrev-ref", "feature/finish@{upstream}")).trim()).toBe("origin/feature/finish");
@@ -142,9 +255,59 @@ describe("git publish routes", () => {
     expect((await gitStatus(root)).ahead).toBe(0);
     await writeFile(path.join(root, "b.txt"), "b\nc\n");
     await git("add", "b.txt");
-    await gitCommit(root, "More work");
+    await gitCommit(root, "More work", (await gitStatus(root)).indexTree);
     expect(await gitPush(root, undefined)).toMatchObject({ ok: true, setUpstream: false, upstream: "origin/feature/finish" });
     expect((await remoteGit("rev-parse", "feature/finish")).trim()).toBe((await git("rev-parse", "HEAD")).trim());
+  });
+
+  async function pushReview(root: string) {
+    return gitPush(root, undefined).then(() => { throw new Error("Expected confirmation"); }, (error: BridgeError) => error.details?.pushReview);
+  }
+
+  it("pushes to the same system-rewritten destination it reviewed", async () => {
+    const { root, remote, git, remoteGit } = await clone();
+    const other = await clone();
+    await git("push", "--force", other.remote, "main");
+    const before = await remoteGit("rev-parse", "main");
+    await git("commit", "--allow-empty", "-qm", "pending");
+    const config = path.join(root, "system.config");
+    await git("config", "--file", config, `url.${other.remote}.pushInsteadOf`, remote);
+    vi.stubEnv("GIT_CONFIG_SYSTEM", config);
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
+    try {
+      const token = await pushReview(root);
+      expect(token).toBeTruthy();
+      expect(await gitPush(root, true, token)).toMatchObject({ ok: true });
+      expect(await remoteGit("rev-parse", "main")).toBe(before);
+      expect(await other.remoteGit("rev-parse", "main")).toBe(await git("rev-parse", "HEAD"));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each(["master", "feature"])("guards master without a recorded remote HEAD from %s", async branch => {
+    const { root, git, remoteGit } = await clone();
+    await remoteGit("branch", "master", "main");
+    await remoteGit("symbolic-ref", "HEAD", "refs/heads/master");
+    await git("remote", "set-head", "origin", "--delete");
+    await git("checkout", "-qb", "master");
+    if (branch !== "master") {
+      await git("checkout", "-qb", branch);
+      await git("config", "branch.feature.remote", "origin");
+      await git("config", "branch.feature.merge", "refs/heads/master");
+    }
+    await git("commit", "--allow-empty", "-qm", "Pending");
+    const before = await remoteGit("show-ref");
+    await expect(gitPush(root, undefined)).rejects.toMatchObject({ status: 409, details: { defaultBranch: "master" } });
+    expect(await remoteGit("show-ref")).toBe(before);
+  });
+
+  it("rejects a stale push confirmation after switching branches", async () => {
+    const { root, git, remoteGit } = await clone();
+    const before = await remoteGit("show-ref");
+    const review = await pushReview(root);
+    await git("checkout", "-qb", "feature");
+    await git("commit", "--allow-empty", "-qm", "Unpublished");
+    await expect(gitPush(root, true, review)).rejects.toMatchObject({ status: 409 });
+    expect(await remoteGit("show-ref")).toBe(before);
   });
 
   it("refuses the default branch unless confirmed, and never forces a rejected push", async () => {
@@ -152,10 +315,10 @@ describe("git publish routes", () => {
     expect((await gitStatus(root)).defaultBranch).toBe("main");
     await writeFile(path.join(root, "c.txt"), "c\n");
     await git("add", "c.txt");
-    await gitCommit(root, "On main");
+    await gitCommit(root, "On main", (await gitStatus(root)).indexTree);
     await rejects(gitPush(root, undefined), 409, /main is the default branch/);
     await rejects(gitPush(root, "yes"), 409, /default branch/);
-    expect(await gitPush(root, true)).toMatchObject({ ok: true, branch: "main", upstream: "origin/main" });
+    expect(await gitPush(root, true, await pushReview(root))).toMatchObject({ ok: true, branch: "main", upstream: "origin/main" });
 
     // Someone else moves the remote; our diverged commit is rejected, not forced.
     const other = path.join(path.dirname(root), "other");
@@ -167,8 +330,8 @@ describe("git publish routes", () => {
     const theirs = (await execFileAsync("git", ["-C", other, "rev-parse", "HEAD"])).stdout.trim();
     await writeFile(path.join(root, "e.txt"), "e\n");
     await git("add", "e.txt");
-    await gitCommit(root, "Ours");
-    const rejected = await gitPush(root, true);
+    await gitCommit(root, "Ours", (await gitStatus(root)).indexTree);
+    const rejected = await gitPush(root, true, await pushReview(root));
     expect(rejected.ok).toBe(false);
     expect(String(rejected.output)).toMatch(/rejected/);
     expect((await execFileAsync("git", ["--git-dir", remote, "rev-parse", "main"])).stdout.trim()).toBe(theirs);
@@ -184,6 +347,31 @@ describe("git publish routes", () => {
   });
 
   // The fake gh is a /bin/sh script, which Windows cannot execute.
+  it.skipIf(process.platform === "win32")("publishes only the branch and commit the client looked at", async () => {
+    const { root, git, remoteGit } = await clone();
+    await git("checkout", "-q", "-b", "feature/seen");
+    await git("commit", "-q", "--allow-empty", "-m", "Seen");
+    const head = (await git("rev-parse", "HEAD")).trim();
+    await git("commit", "-q", "--allow-empty", "-m", "Nobody saw this");
+    await expect(gitPush(root, undefined, undefined, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-head-changed" } });
+    await git("reset", "-q", "--hard", head);
+    await git("checkout", "-q", "-b", "feature/other");
+    await expect(gitPush(root, undefined, undefined, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-branch-changed" } });
+    await expect(gitPullRequest(root, false, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-branch-changed" } });
+    expect((await remoteGit("branch", "--list", "feature/*")).trim()).toBe("");
+
+    await git("checkout", "-q", "feature/seen");
+    await expect(gitPullRequest(root, false, { branch: "feature/seen", head })).rejects.toMatchObject({ status: 409, details: { code: "git-head-changed" } });
+    expect(await gitPush(root, undefined, undefined, { branch: "feature/seen", head })).toMatchObject({ ok: true, setUpstream: true, upstream: "origin/feature/seen" });
+    expect((await remoteGit("rev-parse", "feature/seen")).trim()).toBe(head);
+    expect((await git("rev-parse", "--abbrev-ref", "feature/seen@{upstream}")).trim()).toBe("origin/feature/seen");
+    // Past both checks: gh is asked, and is not signed in.
+    expect(await gitPullRequest(root, false, { branch: "feature/seen", head })).toMatchObject({ ok: false, reason: "auth" });
+    await git("checkout", "-q", "main");
+    await git("commit", "-q", "--allow-empty", "-m", "On main");
+    await expect(gitPush(root, undefined, undefined, { branch: "main", head: (await git("rev-parse", "HEAD")).trim() })).rejects.toMatchObject({ status: 409, details: { defaultBranch: "main" } });
+  });
+
   it.skipIf(process.platform === "win32")("reports a missing or signed-out gh, and opens or finds the branch's pull request", async () => {
     const { root, git } = await clone();
     await git("checkout", "-q", "-b", "feature/pr");
@@ -198,6 +386,12 @@ describe("git publish routes", () => {
     expect(await gitPullRequest(root, true)).toMatchObject({ ok: true, url: "https://github.com/sam/phren/pull/51", branch: "feature/pr", draft: true,
       host: { kind: "github", name: "GitHub", source: "remote-override", terms: { short: "PR" } } });
     expect(await readFile(path.join(stub, "calls.log"), "utf8")).toContain("pr create --fill --head feature/pr --draft");
+
+    await gitPullRequest(root, false, {}, requestFields({ title: " -x: typed ", body: "My words", base: "release/1" }));
+    expect(await readFile(path.join(stub, "calls.log"), "utf8")).toContain("pr create --fill --head feature/pr --title=-x: typed --body=My words --base=release/1");
+    await rejects(gitPullRequest(root, false, {}, { base: "feature/pr" }), 400, /into itself/);
+    expect(requestFields({ title: " ", body: "", base: "" })).toEqual({});
+    for (const bad of [{ title: "two\nlines" }, { base: "--web" }, { base: "a b" }, { base: "a..b" }, { title: 4 }]) expect(() => requestFields(bad)).toThrow();
 
     await writeFile(path.join(stub, "create.out"), "a pull request for branch \"feature/pr\" into branch \"main\" already exists:\nhttps://github.com/sam/phren/pull/51\n");
     await writeFile(path.join(stub, "create.code"), "1");
