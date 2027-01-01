@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createRun, runAll } from "../ui/changes/run-all.js";
+import { createRun, runAll, runPlan } from "../ui/changes/run-all.js";
 import { commitFiles, commitMoves, commitPicks, stagedMatches } from "../ui/changes/git-card.js";
 
 const github = { kind: "github", name: "GitHub" };
@@ -16,7 +16,7 @@ function setup({ status = {}, current = [null, pull()] as (object | null)[], may
   };
   const arm = vi.fn(), commit = vi.fn(async () => ({ ok: true, short: "b4f28d1" }));
   const run = createRun({ commit: true, host: github });
-  const go = (extra = {}) => runAll(run, { post, commit, repository: "/w", branch: "topic", mayMerge: async () => may, arm, stopped: () => false, changed: () => {}, wait: async () => {}, ...extra });
+  const go = ({ run: other, ...extra }: Record<string, unknown> = {}) => runAll((other ?? run) as typeof run, { post, commit, repository: "/w", branch: "topic", mayMerge: async () => may, arm, stopped: () => false, changed: () => {}, wait: async () => {}, ...extra });
   const routes = () => calls.map(([route]) => route.replace("/v1/git/", "")).filter(route => route !== "log");
   const states = () => run.steps.map(s => s.state);
   return { run, go, routes, states, arm, commit, calls };
@@ -70,6 +70,31 @@ describe("all steps in one go", () => {
     expect(t.run.ended).toBe("stopped");
     expect(t.states().filter(s => s === "done").length).toBe(at === "commit" ? 1 : at === "push" ? 2 : 3);
     expect(t.states()).not.toContain("busy");
+  });
+  it("says what it will do and where it goes before it starts", () => {
+    const plan = { commit: true, branch: "topic", target: "main", host: github };
+    expect(runPlan({ ...plan, may: true })).toEqual([["Commit", "on topic"], ["Push", "topic"], ["Open pull request", "into main"], ["Merge", "into main, when checks pass"]]);
+    expect(runPlan({ ...plan, commit: false, may: false }).map(row => row[1])).toEqual(["topic", "into main", "stays with you"]);
+  });
+  it("says why it stopped and goes on without repeating the commit", async () => {
+    const t = setup();
+    t.run.stop = true;
+    await t.go();
+    expect(t.run).toMatchObject({ ended: "stopped", more: true, note: "You stopped it here. The commit is on this computer; nothing was pushed." });
+    const again = setup();
+    const rest = createRun({ commit: false, host: github, done: t.run.steps.filter(s => s.state === "done") });
+    await again.go({ run: rest, commit: null });
+    expect(again.commit).not.toHaveBeenCalled();
+    expect(rest.steps.map(s => s.state)).toEqual(["done", "done", "done", "waiting"]);
+    const gone = setup();
+    await gone.go({ stopped: () => true });
+    expect(gone.run.note).toContain("this panel was closed or switched");
+  });
+  it("leaves a request into another branch alone", async () => {
+    const t = setup({ current: [pull({ base: "release", checks: "passing", mergeState: "CLEAN" })] });
+    await t.go({ target: "main" });
+    expect(t.arm).not.toHaveBeenCalled();
+    expect(t.run.note).toContain("goes into release, not main");
   });
   it("stops when the checkout moved, and before the main branch", async () => {
     const moved = setup({ status: { branch: "other" } });

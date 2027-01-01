@@ -7,20 +7,34 @@ import { isDefaultBranch } from "./util.js";
 
 const CHECK_LOOKS = 10;
 
-export function createRun({ commit, host }) {
+/** What a run will do, in order, before anything starts. `may` is the project's answer about merging, undefined until known. */
+export function runPlan({ commit, branch, target, host, may }) {
   const term = hostTerms(host);
-  return { stop: false, ended: "", note: "", at: null, url: "", steps: [
+  return [...(commit ? [["Commit", `on ${branch}`]] : []), ["Push", branch], [`Open ${term.long}`, `into ${target}`],
+    ["Merge", may === true ? `into ${target}, when checks pass` : may === false ? "stays with you" : "only if this project allows it"]];
+}
+
+/** `done` holds the steps an earlier, stopped run has finished. */
+export function createRun({ commit, host, done = [] }) {
+  const term = hostTerms(host);
+  const run = { stop: false, ended: "", note: "", at: null, url: "", more: false, steps: [
     { key: "commit", label: "Commit", state: commit ? "" : "skipped", text: commit ? "" : "Nothing to commit" },
     { key: "push", label: "Push", state: "", text: "" }, { key: "open", label: `Open ${term.long}`, state: "", text: "" },
     { key: "merge", label: "Merge", state: "", text: "" } ] };
+  for (const old of done) if (old.key === "commit") Object.assign(run.steps[0], { state: "done", text: old.text });
+  return run;
 }
 
 /** `post(route, body)` is bound to one checkout for the whole run. */
-export async function runAll(run, { post, commit, repository, branch, mayMerge, arm, stopped, changed, wait = ms => new Promise(r => setTimeout(r, ms)) }) {
+export async function runAll(run, { post, commit, repository, branch, target, mayMerge, arm, stopped, changed, wait = ms => new Promise(r => setTimeout(r, ms)) }) {
   const step = key => run.steps.find(row => row.key === key);
   const set = (key, state, text) => { Object.assign(step(key), { state, text }); run.at = state === "busy" ? key : null; changed(); };
   const end = (kind, note) => { run.ended = kind; run.note = note; run.at = null; changed(); return run; };
-  const halted = after => (run.stop || stopped()) && end("stopped", `Stopped after ${after}.`);
+  const halted = (left) => {
+    if (!run.stop && !stopped()) return false;
+    run.more = true;
+    return end("stopped", `${run.stop ? "You stopped it here." : "It stopped because this panel was closed or switched to another checkout."} ${left}`);
+  };
   let current = "commit";
   const begin = (key, text) => { current = key; set(key, "busy", text); };
   const refuse = (text) => { set(current, "failed", "Not done"); return end("failed", text); };
@@ -30,7 +44,7 @@ export async function runAll(run, { post, commit, repository, branch, mayMerge, 
       const made = await commit();
       if (!made?.ok) return refuse(made?.message || "The commit was refused.");
       set("commit", "done", `Committed${made.short ? ` · ${made.short}` : ""}`);
-      if (halted("the commit")) return run;
+      if (halted("The commit is on this computer; nothing was pushed.")) return run;
     }
     const status = await post("/v1/git/status", {});
     if (status.repository !== repository || status.branch !== branch) return end("failed", "The checkout moved to another branch. Nothing more was done.");
@@ -44,7 +58,7 @@ export async function runAll(run, { post, commit, repository, branch, mayMerge, 
       if (sent?.ok === false) return refuse(sent.output || "The push was refused.");
     }
     set("push", "done", "Pushed");
-    if (halted("the push")) return run;
+    if (halted("The branch is pushed; nothing was opened or merged.")) return run;
 
     begin("open", "Looking…");
     let pulls = await post("/v1/git/pulls", {});
@@ -58,7 +72,7 @@ export async function runAll(run, { post, commit, repository, branch, mayMerge, 
       run.url = made.url || "";
     }
     set("open", "done", "Open");
-    if (halted(`opening the ${term.long}`)) return run;
+    if (halted(`The ${term.long} is open; nothing was merged.`)) return run;
 
     begin("merge", "Looking…");
     if (!await mayMerge()) {
@@ -68,9 +82,13 @@ export async function runAll(run, { post, commit, repository, branch, mayMerge, 
     // A new request has no checks for a moment. No checks is never taken for green.
     for (let look = 0; ; look++) {
       if (look || !open()) pulls = await post("/v1/git/pulls", {});
-      if (halted(`opening the ${term.long}`)) { set("merge", "", ""); return run; }
+      if (halted(`The ${term.long} is open; nothing was merged.`)) { set("merge", "", ""); return run; }
       // Right after a push the host may still describe the commit before it.
       const pull = open()?.headSha === head ? open() : null;
+      if (pull?.base && target && pull.base !== target) {
+        set("merge", "skipped", "Yours to do");
+        return end("done", `This ${term.long} goes into ${pull.base}, not ${target}, so merging stays with you.`);
+      }
       if (pull?.draft || pull?.conflicts || pull?.mergeState === "DIRTY") return refuse(pull.draft ? "It is still a draft." : "Resolve the conflicts first.");
       if (pull?.checks === "failing") return refuse("A check failed.");
       if (pull?.headSha && (pull.checks === "passing" || pull.checks === "pending")) {

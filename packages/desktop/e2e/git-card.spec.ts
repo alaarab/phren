@@ -90,7 +90,11 @@ test("all steps in one go end before the merge unless the project says yes", asy
   await page.getByRole("button", { name: "More Git actions" }).click();
   await shot(page, "card-menu");
   await page.locator('.chg-card-menu [data-act="all"]').click();
-  await page.getByRole("button", { name: "Commit 2 files and go on" }).click();
+  await expect(page.locator(".chg-run-plan")).toContainText("into main");
+  await expect(page.locator(".chg-run-plan")).toContainText("stays with you");
+  await shot(page, "card-plan");
+  expect(routes()).not.toContain("commit");
+  await page.getByRole("button", { name: "Do all steps with 2 files" }).click();
   const run = page.locator(".chg-run");
   await expect(run).toContainText("3 of 4 done");
   await expect(run).toContainText("Merging stays with you");
@@ -102,7 +106,7 @@ test("all steps in one go end before the merge unless the project says yes", asy
 test("with the project's yes the merge waits for the checks", async ({ page }) => {
   await open(page, { branch: "fix/tides", go: ["merge"] });
   await menu(page, "all");
-  await page.getByRole("button", { name: "Commit 2 files and go on" }).click();
+  await page.getByRole("button", { name: "Do all steps with 2 files" }).click();
   await expect(page.locator(".chg-run-step.waiting")).toContainText("When checks pass");
   expect(routes()).not.toContain("pr/merge");
   await page.locator(".chg-run").getByRole("button", { name: "Close" }).click();
@@ -114,15 +118,42 @@ test("stopping keeps what is done", async ({ page }) => {
   const held = new Promise<void>(resolve => { release = resolve; });
   await page.route("**/v1/git/push", async route => { await held; await route.continue(); });
   await menu(page, "all");
-  await page.getByRole("button", { name: "Commit 2 files and go on" }).click();
+  await page.getByRole("button", { name: "Do all steps with 2 files" }).click();
   await page.getByRole("button", { name: "Stop after the push" }).click();
   await shot(page, "card-run-stopping");
   release();
-  await expect(page.locator(".chg-run")).toContainText("Stopped after the push.");
+  await expect(page.locator(".chg-run")).toContainText("You stopped it here. The branch is pushed; nothing was opened or merged.");
   await expect(page.locator(".chg-run")).toContainText("2 of 4 done");
   expect(routes()).not.toContain("pr");
   await shot(page, "card-run-stopped");
+  await page.locator(".chg-run").getByRole("button", { name: "Continue" }).click();
+  await expect(page.locator(".chg-run")).toContainText("3 of 4 done");
+  expect(routes().filter(r => r === "commit")).toHaveLength(1);
+  expect(routes()).toContain("pr");
   await page.locator(".chg-run").getByRole("button", { name: "Close" }).click();
+});
+
+test("with nothing to commit the steps are listed and asked about once", async ({ page }) => {
+  await open(page, { branch: "fix/tides" });
+  await page.route("**/v1/git/status", async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), files: [], totalFiles: 0 } });
+  });
+  await menu(page, "fetch");
+  await expect(next(page)).toHaveText("Push");
+  await menu(page, "all");
+  await expect(page.locator(".chg-run-plan .chg-run-step")).toHaveCount(3);
+  await shot(page, "card-plan-push");
+  expect(routes()).not.toContain("push");
+  await page.getByRole("button", { name: "Do all steps", exact: true }).click();
+  await expect(page.locator(".chg-run")).toContainText("Merging stays with you");
+  expect(routes()).not.toContain("commit");
+});
+
+test("the line about what just happened leaves by itself", async ({ page }) => {
+  await open(page, { branch: "fix/tides" });
+  await expect(page.locator(".chg-note")).toContainText("Created and switched to fix/tides");
+  await expect(page.locator(".chg-note")).toHaveCount(0, { timeout: 9000 });
 });
 
 const GITLAB = { kind: "gitlab", name: "GitLab", term: "merge request" };

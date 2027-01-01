@@ -179,8 +179,9 @@ with the files to tick; the checkout is read again before the commit, and a
 change since the list was shown comes back for another look. **Do all steps in
 one go** runs commit, push, open and merge in order, never on the default
 branch. It merges only when the project lists `merge` under `go` in its release
-rights, and then only after the checks pass. Stopping or a failure keeps the
-steps already done.
+rights, and then only after the checks pass. The steps and the target branch
+are listed first and asked about once. Stopping or a failure keeps the steps
+already done, and **Continue** goes on from there.
 
 Changes shows a **Phren remembers** card over the changed files, like
 gitboy's pull request card: the findings that cite those files or a function

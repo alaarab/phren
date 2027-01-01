@@ -22,7 +22,7 @@ import { openLaunchSheet } from "./shell/launch.js";
 import { armMerge, disarmMerge, isArmed, onArmedChange } from "./shell/merge-when-green.js";
 import { createStaging } from "./changes/stage.js";
 import { branchPull, cardChecks, cardCounts, commitFiles, commitMoves, commitPicks, nextStep, stagedMatches, statusStamp } from "./changes/git-card.js";
-import { createRun, runAll } from "./changes/run-all.js";
+import { createRun, runAll, runPlan } from "./changes/run-all.js";
 import { age } from "./time.js";
 import { CHANGES_CSS } from "./changes/styles.js";
 import { basename, button as makeButton, dirname, div as makeDiv, escapeHtml, hostMark, hunkHeader, icon, isDefaultBranch, planPublish, span, stagePlan, tileClass } from "./changes/util.js";
@@ -459,7 +459,8 @@ export function openChanges(el, ctx) {
     if (!status?.repository || state.busy) return;
     state.gitMenu = false;
     state.sheet = { kind: "commit", all, status, stamp: statusStamp(status), picks: commitPicks(status),
-      message: state.draft || ctx.child?.title || "", error: "", plan: null };
+      message: state.draft || ctx.child?.title || "", error: "", plan: null, steps: all ? planRun(status) : null };
+    state.landed = "";
     render();
     el.querySelector(".chg-sheet .chg-msg")?.focus();
   }
@@ -507,7 +508,7 @@ export function openChanges(el, ctx) {
       if (sheet.all) {
         state.busy = null;
         // The panel moved on meanwhile: the commit stands, and nothing more happens in another checkout.
-        if (state.sheet === sheet && JSON.stringify(scopeBody()) === JSON.stringify(scope)) await startRun({ ...res, ok: true });
+        if (state.sheet === sheet && JSON.stringify(scopeBody()) === JSON.stringify(scope)) await startRun(sheet.steps, sheet.status, { made: { ...res, ok: true } });
         return;
       }
       if (state.sheet === sheet) state.sheet = null;
@@ -526,15 +527,26 @@ export function openChanges(el, ctx) {
     return !!project && !!body?.projects?.some?.(row => row.project === project && row.listed !== false && row.go?.includes?.("merge"));
   }
 
-  /** `made` is a commit the sheet has just finished. */
-  async function startRun(made = null) {
-    if (state.busy || !state.status?.repository) return;
-    const scope = scopeBody(), worktree = state.worktree, { repository, branch } = state.sheet?.status ?? state.status;
-    const run = createRun({ commit: !!made, host: state.pulls?.host });
-    state.sheet = { kind: "run", run, branch }; state.gitMenu = false; state.landed = ""; state.busy = "run";
+  /** Where a run's request goes, and whether the project lets it merge; the answer arrives while the list is being read. */
+  function planRun(status) {
+    const pull = branchPull(status, state.pulls);
+    const plan = { branch: status.branch, target: (pull?.state === "OPEN" && pull.base) || status.defaultBranch || status.base?.branch || "the default branch", may: undefined };
+    void mayMerge().then(may => { plan.may = may; if (state.sheet?.steps === plan) render(); });
+    return plan;
+  }
+
+  /** `made` is a commit the sheet has just finished; `from` a stopped run to go on with. */
+  async function startRun(steps, status, { made = null, from = null } = {}) {
+    if (state.busy || !status?.repository) return;
+    const scope = scopeBody(), worktree = state.worktree, { repository, branch } = status;
+    const run = createRun({ commit: !!made, host: state.pulls?.host, done: from?.steps.filter(step => step.state === "done") });
+    const sheet = { kind: "run", run, steps, status, worktree };
+    state.sheet = sheet; state.gitMenu = false; state.landed = ""; state.busy = "run";
     render();
     const stopped = () => !visible || state.worktree !== worktree;
-    await runAll(run, { repository, branch, commit: made && (async () => made), stopped, changed: render, mayMerge,
+    await runAll(run, { repository, branch, target: steps.target, commit: made && (async () => made), stopped, changed: render,
+      // The list that was agreed to said "stays with you": a later yes does not change that.
+      mayMerge: async () => steps.may !== false && mayMerge(),
       post: (route, body) => hookPost(computer, route, { ...body, ...scope }),
       arm: ({ pull, pulls, method }) => armMerge({ computer, scope, number: pull.number, method, headSha: pull.headSha, repository, remote: pulls.remote,
         ref: hostTerms(pulls.host).ref, title: pull.title || "", project: projectOf(ctx.child) }) });
@@ -543,6 +555,24 @@ export function openChanges(el, ctx) {
     announce();
     await refresh();
     render();
+  }
+
+  function openPlan(status) {
+    if (state.busy) return;
+    state.sheet = { kind: "plan", status, worktree: state.worktree, steps: planRun(status) };
+    render();
+    el.querySelector(".chg-sheet .chg-btn.commit")?.focus();
+  }
+
+  /** A line about what just happened leaves by itself. */
+  let landedShown = "", landedTimer = null;
+  function landedLine() {
+    if (state.landed !== landedShown) {
+      clearTimeout(landedTimer);
+      landedShown = state.landed;
+      if (landedShown) landedTimer = setTimeout(() => { if (state.landed === landedShown) { state.landed = ""; render(); } }, 6000);
+    }
+    return state.landed && div("chg-note", state.landed);
   }
 
   async function doPush(confirmDefault) {
@@ -698,7 +728,7 @@ export function openChanges(el, ctx) {
     const track = trackingText(s);
     if (track) name.appendChild(span("chg-bb-track" + (s.upstream ? "" : " unpushed"), track));
     head.appendChild(name);
-    const more = button("⋯", "chg-card-more", () => { state.gitMenu = !state.gitMenu; render(); el.querySelector(state.gitMenu ? ".chg-card-menu button" : ".chg-card-more")?.focus(); });
+    const more = button("⋯", "chg-card-more", () => { state.landed = ""; state.gitMenu = !state.gitMenu; render(); el.querySelector(state.gitMenu ? ".chg-card-menu button" : ".chg-card-more")?.focus(); });
     more.title = "More Git actions"; more.setAttribute("aria-label", "More Git actions");
     more.setAttribute("aria-expanded", String(!!state.gitMenu));
     head.appendChild(more);
@@ -723,7 +753,8 @@ export function openChanges(el, ctx) {
       row.appendChild(button("Cancel", "chg-btn stage", () => { state.confirm = null; render(); }));
       card.appendChild(row);
     } else renderStep(card, s, pull);
-    if (state.landed) card.appendChild(div("chg-note", state.landed));
+    const landed = landedLine();
+    if (landed) card.appendChild(landed);
     return card;
   }
 
@@ -735,6 +766,7 @@ export function openChanges(el, ctx) {
     if (!step.label) return;
     const busy = { commit: "Committing…", push: "Pushing…", pull: "Pulling…", pr: "Opening…", merge: "Merging…", run: "Running all steps…" }[state.busy];
     const act = button(busy || step.label, step.quiet ? "chg-card-go quiet" : "chg-btn commit chg-card-go", () => {
+      state.landed = "";
       if (step.kind === "commit") openCommitSheet();
       else if (step.kind === "push") doPush(false);
       else if (step.kind === "pull") sync("pull");
@@ -759,7 +791,7 @@ export function openChanges(el, ctx) {
       menu.appendChild(b);
     };
     const files = s.files || [], open = files.filter(f => !f.staged), staged = files.filter(f => f.staged);
-    if (s.branch && !isDefaultBranch(s) && !["done", "merge"].includes(nextStep(s, state.pulls)?.kind)) item("Do all steps in one go", "all", () => files.length ? openCommitSheet(true) : startRun());
+    if (s.branch && !isDefaultBranch(s) && !["done", "merge"].includes(nextStep(s, state.pulls)?.kind)) item("Do all steps in one go", "all", () => files.length ? openCommitSheet(true) : openPlan(s));
     const plan = planPublish(s, branchPull(s, state.pulls)), next = nextStep(s, state.pulls)?.kind;
     if (plan.push && next !== "push") item("Push", "push", () => doPush(false));
     if (plan.pull?.open && next !== "open") item(`Open ${terms().long}…`, "open", () => openPrSheet(s));
@@ -1703,7 +1735,7 @@ export function openChanges(el, ctx) {
     try {
       const res = await hookPost(computer, "/v1/git/pr/merge", scopeBody({ number: p.number, method: m.method, ...(p.headSha ? { expectedHeadSha: p.headSha } : {}),
         ...(remote ? { expectedRemote: remote } : {}), expectedRepository: repository }));
-      if (res && res.ok) { state.merge = null; noteOwnAction({ number: p.number, url: p.url, project: projectOf(ctx.child) }); toast(`Merged ${terms().ref}${p.number}`); state.landed = `merged-${p.number}`; }
+      if (res && res.ok) { state.merge = null; noteOwnAction({ number: p.number, url: p.url, project: projectOf(ctx.child) }); toast(`Merged ${terms().ref}${p.number}`); }
       else state.notice = { title: res && res.reason === "blocked" ? `${terms().ref}${p.number} can't be merged yet` : "The merge was refused", message: (res && res.message) || "The host refused the merge." };
       m.confirm = false;
       acceptPulls(await hookPost(computer, "/v1/git/pulls", scopeBody()));
@@ -1871,12 +1903,12 @@ export function openChanges(el, ctx) {
     sheet.onclick = (e) => { if (e.target === sheet) close(); };
     card.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
     const rows = commitFiles(s.status), count = () => countOf(s.picks.length, "file");
-    card.append(div("chg-sheet-h", "Commit changes"), div("chg-log-meta", [computer, ctx.child && projectOf(ctx.child), s.status.branch].filter(Boolean).join(" · ")));
+    card.append(div("chg-sheet-h", s.all ? "Do all steps in one go" : "Commit changes"), div("chg-log-meta", [computer, ctx.child && projectOf(ctx.child), s.status.branch].filter(Boolean).join(" · ")));
     const text = document.createElement("textarea");
     text.className = "chg-msg"; text.rows = 2; text.value = s.message; text.placeholder = "Commit message"; text.setAttribute("aria-label", "Commit message");
     renderRefs.commit = text;
     const go = button("", "chg-btn commit", doCommit);
-    const label = () => { go.textContent = state.busy ? "Committing…" : `Commit ${count()}${s.all ? " and go on" : ""}`; go.disabled = !s.message.trim() || !s.picks.length || !!state.busy; };
+    const label = () => { go.textContent = state.busy ? "Committing…" : `${s.all ? "Do all steps with" : "Commit"} ${count()}`; go.disabled = !s.message.trim() || !s.picks.length || !!state.busy; };
     text.addEventListener("input", () => { s.message = text.value; setDraft(text.value); autosize(text); label(); });
     text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); doCommit(); } });
     card.append(text);
@@ -1892,6 +1924,7 @@ export function openChanges(el, ctx) {
       list.append(line);
     }
     card.append(list);
+    if (s.steps) card.append(renderPlan(s.steps, true));
     if (s.plan) {
       const { directories, binary, unknown, paths } = s.plan, more = div("chg-commit-review");
       more.append(div("", "Look at this before it is committed:"));
@@ -1910,27 +1943,50 @@ export function openChanges(el, ctx) {
     return sheet;
   }
 
+  function renderPlan(steps, commit) {
+    const list = div("chg-run-plan");
+    for (const [label, text] of runPlan({ ...steps, commit, host: state.pulls?.host })) {
+      const row = div("chg-run-step");
+      row.append(span("", label), span("chg-run-state", text));
+      list.append(row);
+    }
+    return list;
+  }
+
+  function renderPlanSheet(s) {
+    const sheet = div("chg-sheet"), card = div("chg-sheet-card chg-run");
+    card.dataset.ownEscape = "";
+    const close = () => { state.sheet = null; render(); };
+    sheet.onclick = (e) => { if (e.target === sheet) close(); };
+    card.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+    card.append(div("chg-sheet-h", "Do all steps in one go"), div("chg-log-meta", [computer, ctx.child && projectOf(ctx.child)].filter(Boolean).join(" · ")), renderPlan(s.steps, false));
+    const actions = div("chg-sheet-actions");
+    actions.append(button("Cancel", "chg-btn stage", close), button("Do all steps", "chg-btn commit", () => startRun(s.steps, s.status)));
+    card.append(actions); sheet.append(card);
+    return sheet;
+  }
+
   function renderRun(s) {
     const { run } = s;
     const sheet = div("chg-sheet"), card = div("chg-sheet-card chg-run");
     const done = run.steps.filter(step => step.state === "done").length;
     const head = div("chg-run-head");
     head.append(span("chg-sheet-h", !run.ended ? "Running all steps" : run.ended === "done" ? "Done" : run.ended === "stopped" ? "Stopped" : "A step failed"), span("chg-log-meta", `${done} of ${run.steps.length} done`));
-    card.append(head, div("chg-log-meta", [computer, ctx.child && projectOf(ctx.child), s.branch].filter(Boolean).join(" · ")));
+    card.append(head, div("chg-log-meta", [computer, ctx.child && projectOf(ctx.child), s.status.branch].filter(Boolean).join(" · ")));
     for (const step of run.steps) {
       const row = div("chg-run-step " + (step.state || "idle"));
       row.append(span("", step.label), span("chg-run-state", step.text || "Not started"));
       card.append(row);
     }
-    const note = div("chg-log-meta", run.ended ? run.note : run.stop ? "Stopping after this step." : "It merges only if this project allows that and its checks pass.");
+    const note = div("chg-log-meta", run.ended ? run.note : run.stop ? "Stopping after this step." : s.steps.may === false ? "It stops before the merge." : "It merges only if this project allows that and its checks pass.");
     note.setAttribute("role", "status");
     card.append(note);
     const actions = div("chg-sheet-actions");
     if (run.ended) {
-      const next = run.ended === "stopped" && !state.busy && state.status?.branch === s.branch && nextStep(state.status, state.pulls);
-      const go = next && { push: () => doPush(false), open: () => openPrSheet(state.status) }[next.kind];
+      const go = run.more && state.worktree === s.worktree;
       actions.append(button("Close", go ? "chg-btn stage" : "chg-btn commit", () => { state.sheet = null; render(); }));
-      if (go) actions.append(button(next.label, "chg-btn commit", () => { state.sheet = null; go(); }));
+      if (go) actions.append(button("Continue", "chg-btn commit", () => startRun(s.steps, s.status, { from: run })));
+      if (go && state.busy) actions.lastChild.disabled = true;
       sheet.onclick = (e) => { if (e.target === sheet) { state.sheet = null; render(); } };
     } else {
       const at = run.steps.find(step => step.key === run.at);
@@ -1946,6 +2002,7 @@ export function openChanges(el, ctx) {
     const s = state.sheet;
     if (s.kind === "commit") return renderCommitSheet(s);
     if (s.kind === "run") return renderRun(s);
+    if (s.kind === "plan") return renderPlanSheet(s);
     if (s.kind === "branch") {
       const sheet = div("chg-sheet");
       sheet.onclick = (e) => { if (e.target === sheet) { state.sheet = null; render(); } };
@@ -2000,7 +2057,7 @@ export function openChanges(el, ctx) {
     showView: selectView,
     showGroup,
     inWorktree: () => Boolean(state.worktree),
-    close() { visible = false; stopNotes(); stopLive(); clearInterval(deferredLive); stopTimer(); stopWatchingShown(); window.removeEventListener("phren:git-changed", onGitChanged); stopArmedChange(); el.innerHTML = ""; },
+    close() { visible = false; stopNotes(); stopLive(); clearInterval(deferredLive); clearTimeout(landedTimer); stopTimer(); stopWatchingShown(); window.removeEventListener("phren:git-changed", onGitChanged); stopArmedChange(); el.innerHTML = ""; },
   };
 }
 
