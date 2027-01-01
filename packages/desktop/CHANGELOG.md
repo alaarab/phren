@@ -22,6 +22,7 @@ GitHub release notes, and the app shows them when that version is available.
 ### Changed
 
 - New agent, Quick chat and Fix it use the project’s store. Projects with unique names still launch on older Hooks. Release rights keep the offline warning when an earlier request finishes.
+- **The agents’ list shows who asks for you.** Those agents have a second line with the branch and why: a question, an error or a new result. Working agents keep one line, with the branch where it fits. Everything done and looked at is in one line at the foot, **12 done**, and comes back when something happens. Snoozed agents and those on an offline computer no longer count as needing you there, as on Home.
 - **One list on the left** replaces the title bar and the sidebar: the pages, your agents by project, and at the foot your computers, account limits and Settings. Each agent is one line. Idle agents and quiet projects fold when the list is long, and projects keep their place. The filter button also groups by status or computer, as before.
 - **Home shows what is new, in one place**: who needs you, **Finished, please check**, who is working, what runs next. **Looks good** puts a finished piece away; **Send back** returns it to its agent with your words. Work older than a day is not in the list, and opens from the line under it.
 - **Review has no tab any more.** A finished piece opens its report and changes from Home. Pull requests across repositories are a search away: Trains.

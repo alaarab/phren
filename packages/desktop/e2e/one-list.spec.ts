@@ -19,35 +19,97 @@ const receipt = (id: string, label: string, minutesAgo: number) => ({
 });
 const finished = (page: Page) => page.locator('[data-block="finished"]');
 
-test("the list groups agents by project, folds idle ones when it is long, and keeps projects in place", async ({ page }) => {
+const SEEN = "phren.desktop.sidebar.seen";
+/** The app as somebody left it who has opened these chats since they last changed. */
+const seen = (page: Page, ids: string[]) => page.addInitScript(([key, all]) => { if (!localStorage.getItem(key!)) localStorage.setItem(key!, all!); },
+  [SEEN, JSON.stringify(Object.fromEntries(ids.map((id) => [`This computer/${id}`, new Date(START + 60_000).toISOString()])))]);
+
+test("agents that ask for you have two lines, working ones one, and what is done stands in one line at the foot", async ({ page }) => {
+  const more = (row: object, fields: object) => ({ ...row, ...fields });
   const rows = [
-    chat("fix", "Fix login", "shop", "working", 9), chat("ask", "Pick a colour", "shop", "waiting", 20),
-    chat("docs", "Tidy the docs", "website", "working", 3),
-    ...Array.from({ length: 10 }, (_, i) => chat(`i${i}`, `Idle in shop ${i}`, "shop", "idle", 60 + i)),
-    ...Array.from({ length: 4 }, (_, i) => chat(`q${i}`, `Quiet ${i}`, "archive", "idle", 600 + i)),
+    more(chat("fix", "Fix login", "shop", "working", 9), { branch: "fix/login" }),
+    more(chat("long", "Explain in the guide why the login asks twice", "shop", "working", 8), { branch: "docs/login-asks-twice" }),
+    more(chat("ask", "Pick a colour", "shop", "waiting", 20), { branch: "colours", lastReply: "Two fit the brand. Shall I take the blue one?" }),
+    more(chat("new", "Tidy the docs", "website", "done", 3), { branch: "docs" }),
+    chat("stop", "Load the prices", "website", "error", 4),
+    ...Array.from({ length: 4 }, (_, i) => chat(`i${i}`, `Idle in shop ${i}`, "shop", "idle", 60 + i)),
+    ...Array.from({ length: 2 }, (_, i) => chat(`q${i}`, `Quiet ${i}`, "archive", "done", 600 + i)),
   ];
+  await seen(page, ["i0", "i1", "i2", "i3", "q0", "q1"]);
   h = await startHarness("one-list", { overviewFrames: [overviewFrame(rows)] });
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
-  const list = page.locator("#sidebar");
-  await expect(list.locator(".sb-row")).toHaveCount(3);
-  await expect(list.getByText("10 idle")).toBeVisible();
-  const places = () => list.evaluate((node) => {
-    const text = node.textContent ?? "";
-    return [...["shop", "website"]].sort((a, b) => text.indexOf(a) - text.indexOf(b));
-  });
-  const before = await places();
+  const list = page.locator("#sidebar"), row = (title: string) => list.locator(".sb-row", { hasText: title });
+  await expect(list.locator(".sb-row")).toHaveCount(5);
+  await expect(list.locator(".sb-row.sb-calls")).toHaveCount(3);
+  await expect(row("Pick a colour")).toContainText("coloursShall I take the blue one?");
+  await expect(row("Tidy the docs")).toContainText("Done, not looked at");
+  await expect(row("Load the prices")).toContainText("Stopped with an error");
+  await expect(list.locator(".sb-project-name")).toHaveText(["website", "shop"]); // the newest first
+  // A branch stands beside its title whole or not at all.
+  const shown = (title: string) => row(title).locator(".sb-beside").evaluate((n) => n.getBoundingClientRect().top < n.parentElement!.getBoundingClientRect().bottom);
+  expect(await shown("Fix login")).toBe(true);
+  expect(await shown("Explain in the guide")).toBe(false);
+  expect((await row("Fix login").boundingBox())!.height).toBe(23);
 
-  // Quiet projects stand in one line, and open from it.
-  const quiet = list.getByText("1 quiet project, 4 idle");
-  await quiet.click();
-  await expect(list.locator(".sb-row", { hasText: "Quiet" })).toHaveCount(4);
-  await quiet.click();
-  await expect(list.locator(".sb-row", { hasText: "Quiet" })).toHaveCount(0);
+  const fold = list.getByRole("button", { name: "6 done" });
+  await fold.click();
+  await expect(row("Quiet")).toHaveCount(2);
+  await expect(row("Quiet 0")).toContainText("archive");
+  await fold.click();
+  await expect(row("Quiet")).toHaveCount(0);
 
-  // News in the lower project does not move it up.
-  h.hook.pushOverview(overviewFrame(rows.map((row) => (row as { id: string }).id === "fix" ? { ...row, title: "Fix login again", lastChangedAt: iso(0) } : row)));
-  await expect(list.locator(".sb-row", { hasText: "Fix login again" })).toBeVisible();
-  expect(await places()).toEqual(before);
+  // A row comes back by itself when something happens, and projects keep their place.
+  const again = (changed: Record<string, object>) => h!.hook.pushOverview(overviewFrame(rows.map((one) => ({ ...one, ...changed[(one as { id: string }).id] }))));
+  again({ q0: { agentStatus: "waiting", lastReply: "Which folder?" }, fix: { title: "Fix login again", lastChangedAt: iso(0) } });
+  await expect(row("Quiet 0")).toContainText("Which folder?");
+  await expect(list.getByRole("button", { name: "5 done" })).toBeVisible();
+  await expect(row("Fix login again")).toBeVisible();
+  const names = await list.locator(".sb-project-name").allTextContents();
+  expect(names.indexOf("website")).toBeLessThan(names.indexOf("shop"));
+});
+
+test("looked at, a result goes to the foot; a pinned, drafted or open chat stays", async ({ page }) => {
+  const rows = [chat("one", "First result", "shop", "done", 3), chat("two", "Second result", "shop", "done", 4), chat("good", "Third result", "shop", "done", 5), chat("kept", "Kept close", "shop", "idle", 90)];
+  await seen(page, ["kept"]);
+  await page.addInitScript(() => localStorage.setItem("phren.desktop.sidebar.pinned", JSON.stringify(["This computer/kept"])));
+  h = await startHarness("one-list-seen", { overviewFrames: [overviewFrame(rows)] });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  const list = page.locator("#sidebar"), row = (title: string) => list.locator(".sb-row", { hasText: title });
+  await expect(list.locator(".sb-calls")).toHaveCount(3);
+  await page.getByRole("button", { name: "Third result: looks good" }).click(); // found good on Home
+  await expect(list.locator(".sb-calls")).toHaveCount(2);
+  await expect(list.getByRole("button", { name: "1 done" })).toBeVisible();
+  await row("First result").click();
+  await expect(row("First result")).not.toHaveClass(/sb-calls/); // open: one line, in its place
+  await row("Second result").click();
+  await expect(list.getByRole("button", { name: "2 done" })).toBeVisible();
+  await expect(row("First result")).toHaveCount(0);
+  await expect(row("Second result")).toBeVisible();
+  await expect(row("Kept close")).toBeVisible();
+  // The icon strip keeps them in reach.
+  await page.setViewportSize({ width: 860, height: 800 });
+  await expect(list).toHaveClass(/compact/);
+  await list.getByRole("button", { name: "2 done" }).click();
+  await expect(list.locator(".sb-row")).toHaveCount(4);
+});
+
+test("Home's number, its heading and the list count the same agents, also while one is snoozed or a computer is offline", async ({ page }) => {
+  const mine = [chat("a", "Pick a colour", "shop", "waiting"), chat("b", "Name the page", "website", "waiting", 8), chat("c", "Write the intro", "website", "working")];
+  h = await startHarness("one-list-count", { overviewFrames: [overviewFrame(mine)], peer: { name: "Devbox", options: { overviewFrames: [overviewFrame([chat("p", "Choose a font", "shop", "waiting", 12)])] } } });
+  await page.goto(h.url, { waitUntil: "domcontentloaded" });
+  const same = async (count: number) => {
+    await expect(page.locator("#sidebar .sb-row .sb-why.needs")).toHaveCount(count);
+    await expect(page.locator('.section-pill[data-section="home"]')).toContainText(String(count));
+    await expect(page.locator('[data-block="needs"] .home-row-title')).toHaveCount(count);
+    await expect(page.locator('[data-block="needs"]')).toContainText(`Needs you ${count}`);
+  };
+  await same(3);
+  await page.evaluate(async () => { const { snoozes } = await import("/shell/snooze.js" as string), { needsYou } = await import("/shell/store.js" as string);
+    snoozes.snooze(needsYou().find((row: { key: string }) => row.key.endsWith("/b")), Date.now() + 3_600_000); });
+  await same(2);
+  await expect(page.locator("#sidebar .sb-row", { hasText: "Name the page" })).toBeVisible(); // still there, quietly
+  await h.peerHook!.close();
+  await same(1);
 });
 
 test("finished work stays on Home until it is checked, and a check holds after a restart", async ({ page }) => {
