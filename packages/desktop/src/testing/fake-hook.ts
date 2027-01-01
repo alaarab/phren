@@ -368,7 +368,7 @@ export async function startFakeHook(options: FakeHookOptions): Promise<FakeHook>
   const calls: FakeHookCall[] = [];
   const moves = new Map<string, unknown>();
   const overviewSockets = new Set<WebSocket>();
-  const transcriptSockets = new Set<{ ws: WebSocket; session: string }>();
+  const transcriptSockets = new Set<{ ws: WebSocket; session: string; child: boolean }>();
   const statusSockets = new Set<WebSocket>();
   let streamsHeld = false;
   let streamFlapMs: number | null = null;
@@ -567,7 +567,7 @@ export async function startFakeHook(options: FakeHookOptions): Promise<FakeHook>
     const url = new URL(req.url ?? "/", "http://phren.local");
     calls.push({ method: "GET", path: req.url ?? "/", body: undefined, headers: req.headers });
     if (streamsHeld && (url.pathname === "/v1/transcripts" || url.pathname === "/v1/status")) { socket.destroy(); return; }
-    wss.handleUpgrade(req, socket, head, (ws) => {
+    wss.handleUpgrade(req, socket, head, async (ws) => {
       if (streamFlapMs !== null && (url.pathname === "/v1/transcripts" || url.pathname === "/v1/status")) {
         // Accepted, silent, then closed: the daemon's browser socket when the Hook behind it is unreachable.
         const timer = setTimeout(() => ws.close(), streamFlapMs);
@@ -601,13 +601,20 @@ export async function startFakeHook(options: FakeHookOptions): Promise<FakeHook>
         ws.on("close", () => overviewSockets.delete(ws));
         for (const frame of overviewFrames) send(ws, frame);
       } else if (url.pathname === "/v1/transcripts") {
-        const entry = { ws, session: url.searchParams.get("session") ?? "" };
+        // A child's stream opens with what its transcript route answers.
+        const child = url.searchParams.get("child");
+        const entry = { ws, session: child ?? url.searchParams.get("session") ?? "", child: child !== null };
         transcriptSockets.add(entry);
         ws.on("close", () => transcriptSockets.delete(entry));
         // The real Hook's backlog shape (packages/cli/src/bridge/transcripts.ts): numbered
         // entries, the harness source and the session, so clients parse it as they do live.
         const source = url.searchParams.get("source") ?? "claude";
         const backlog = { type: "backlog", source, session: url.searchParams.get("session") ?? "", ...transcriptPage(), reset: true };
+        if (child !== null) {
+          const answer = await handlers["GET /v1/subagents/transcript"]?.(req, undefined, url);
+          if (answer) send(ws, answer.json); else ws.close(1008, "unknown child");
+          return;
+        }
         const delay = options.transcriptDelayMs ?? 0;
         const sendBacklog = () => { send(ws, backlog); backlogs += 1; };
         if (delay > 0) { const timer = setTimeout(sendBacklog, delay); ws.once("close", () => clearTimeout(timer)); }
@@ -650,7 +657,7 @@ export async function startFakeHook(options: FakeHookOptions): Promise<FakeHook>
     pushTranscript(target, frame): void {
       const session = typeof target === "string" ? target : target?.session;
       for (const entry of transcriptSockets) {
-        if (!session || entry.session === session) send(entry.ws, frame);
+        if (session ? entry.session === session : !entry.child) send(entry.ws, frame);
       }
     },
     async close(): Promise<void> {

@@ -18,6 +18,13 @@ GitHub release notes, and the app shows them when that version is available.
 - **A queued message is shown once**, above the input with its actions. It stood in the conversation twice and above the input twice. Attached pictures and files are named there, and Edit brings them back.
 - **A queued message cannot be sent twice.** Send now on one that is already on its way says so, a queue request that got no answer is taken back before the same words are sent, and a message that certainly still goes no longer has a × that only hid it.
 - A picture or file that did not upload stops the send. The message went without it before.
+### Changed
+
+- **A subagent's conversation reads like a chat.** It opens in place of the chat with the same bubbles and folded tool calls, its name, model and state, and Back (or Esc) to return. New lines arrive by themselves, and its report stands at the end as its reply. It was plain text in a small box before.
+
+### Fixed
+
+- **Open on an agent's card** opens that agent. It always said the transcript could not be read.
 
 ## [0.2.1] - 2026-12-31
 
