@@ -103,12 +103,13 @@ async function collect(root: string) {
 /** The remote's default branch as its `HEAD` records it. With no recorded
  * `HEAD`, `main` and `master` are treated as default so the guard errs on the
  * side of asking. */
-export async function defaultBranch(root: string, remote = "origin"): Promise<string | null> {
+export async function defaultBranch(root: string, remote = "origin", push?: string[]): Promise<string | null> {
   const head = (await git(root, "symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`).catch(error => {
     if (error instanceof BridgeError && error.details?.exitCode === "1") return "";
     throw error;
   })).trim();
   if (head.startsWith(remote + "/")) return head.slice(remote.length + 1);
+  if (push) return push.find(name => name === "main" || name === "master") ?? null;
   const branches = new Set((await git(root, "for-each-ref", "--format=%(refname:short)", "refs/heads")).split("\n").filter(Boolean));
   return branches.has("main") ? "main" : branches.has("master") ? "master" : null;
 }

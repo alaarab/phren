@@ -163,6 +163,23 @@ describe("git publish routes", () => {
     return gitPush(root, undefined).then(() => { throw new Error("Expected confirmation"); }, (error: BridgeError) => error.details?.pushReview);
   }
 
+  it.each(["master", "feature"])("guards master without a recorded remote HEAD from %s", async branch => {
+    const { root, git, remoteGit } = await clone();
+    await remoteGit("branch", "master", "main");
+    await remoteGit("symbolic-ref", "HEAD", "refs/heads/master");
+    await git("remote", "set-head", "origin", "--delete");
+    await git("checkout", "-qb", "master");
+    if (branch !== "master") {
+      await git("checkout", "-qb", branch);
+      await git("config", "branch.feature.remote", "origin");
+      await git("config", "branch.feature.merge", "refs/heads/master");
+    }
+    await git("commit", "--allow-empty", "-qm", "Pending");
+    const before = await remoteGit("show-ref");
+    await expect(gitPush(root, undefined)).rejects.toMatchObject({ status: 409, details: { defaultBranch: "master" } });
+    expect(await remoteGit("show-ref")).toBe(before);
+  });
+
   it("rejects a stale push confirmation after switching branches", async () => {
     const { root, git, remoteGit } = await clone();
     const before = await remoteGit("show-ref");

@@ -157,7 +157,7 @@ export async function gitPush(cwd: string, confirmDefault: unknown, review?: unk
     throw new BridgeError(409, tracked ? `The upstream remote ${remote} is not configured.` : "This branch has no upstream and the repository has no origin remote.");
   }
   const destination = tracked ? merge!.slice("refs/heads/".length) : branch;
-  const fallback = await defaultBranch(root, remote);
+  const fallback = await defaultBranch(root, remote, [destination, branch]);
   let source = `refs/heads/${branch}`;
   if (confirmDefault === true || destination === fallback || branch === fallback) {
     const urls = await git(root, "remote", "get-url", "--push", "--all", remote);
