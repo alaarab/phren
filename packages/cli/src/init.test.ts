@@ -1175,6 +1175,13 @@ describe("init edge cases", () => {
     expect(output).toContain("hooks-mode on");
   });
 
+  it("keeps the durable entry in a Windows launcher during npx init", async () => {
+    const { keepsWrapperEntry } = await import("./hooks.js");
+    const entry = "C:\\Program Files\\phren\\dist\\index.js";
+    const wrapper = `@echo off\r\nrem PHREN_CLI_WRAPPER — managed by phren init; safe to delete\r\nif not defined PHREN_PATH set "PHREN_PATH=C:\\store"\r\nif exist "${entry}" (node "${entry}" %*) else (npx -y @phren/cli %*)\r\n`;
+    expect(keepsWrapperEntry(wrapper, "C:\\cache\\_npx\\abc\\dist\\index.js", file => file === entry)).toBe(false);
+  });
+
   it("never lets an npx copy repoint a wrapper that runs a lasting install", async () => {
     const { keepsWrapperEntry } = await import("./hooks.js");
     const wrapper = "# PHREN_CLI_WRAPPER\nif [ -f '/home/sam/phren/packages/cli/dist/index.js' ]; then\n  exec node '/home/sam/phren/packages/cli/dist/index.js' \"$@\"\nfi\n";
