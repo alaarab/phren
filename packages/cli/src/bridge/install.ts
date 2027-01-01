@@ -727,7 +727,7 @@ export async function rollback() {
 async function rollbackLocked() {
   const installed = await missingFile(readFile(path.join(bridgeRoot(), "installed.json"), "utf8"));
   if (installed === undefined) throw new Error("No Phren Hook installation to roll back. Run phren bridge install first.");
-  const config = JSON.parse(installed) as { version: string; previous?: string; store?: string };
+  const config = JSON.parse(installed) as { version: string; previous?: string; store?: string; noService?: boolean };
   if (!config.previous || !helperVersion.test(config.previous)) throw new Error("No previous helper version is available.");
   // Looked for while the running Hook still serves: a rollback to a version that is gone would leave none.
   const bundle = path.join(bridgeRoot(), "versions", config.previous, "bridge-hook.mjs");
@@ -740,6 +740,7 @@ async function rollbackLocked() {
   const program = path.join(bridgeRoot(), "current/bridge-hook.mjs");
   const edits = await planAgentHooks(program, false, moduleSnapshot(config.store ?? defaultPhrenPath(), undefined, true), await hasFastHook(target), await hasFastStatusLine(target));
   await switchVersion(config.previous, config.version, edits, {
+    noService: config.noService === true,
     async finish() {
       await atomic(path.join(bridgeRoot(), "installed.json"), JSON.stringify({ ...config, version: config.previous, previous: config.version }) + "\n");
       await carryCodexHookTrust(program, codexHooksBefore(edits));

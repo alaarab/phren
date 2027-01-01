@@ -849,3 +849,13 @@ it.skipIf(process.platform === "win32")("uninstalls a service-free Hook without 
   await expect(stat(path.join(process.env.PHREN_BRIDGE_HOME!, "askpass"))).rejects.toMatchObject({ code: "ENOENT" });
   await expect(stat(path.join(state.home, ".config/opencode/plugins/phren-transcript.js"))).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it.skipIf(process.platform === "win32")("rolls back a service-free Hook without service commands", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  await install("0.2.13", true);
+  await install("0.2.14", true);
+  state.exec.mockClear().mockRejectedValue(new Error("spawn systemctl ENOENT"));
+  await rollback();
+  expect(state.exec).not.toHaveBeenCalled();
+  expect(path.basename(await readlink(path.join(process.env.PHREN_BRIDGE_HOME!, "current")))).toBe("0.2.13");
+});
