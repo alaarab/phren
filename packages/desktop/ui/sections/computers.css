@@ -50,7 +50,7 @@
 .cm-agent.idle .cm-agent-title { color: var(--text-2); }
 .cm-agent-title { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cm-agent-says { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.cm-agent-project { color: var(--link); white-space: nowrap; }
+.cm-agent-project { color: var(--project-label); white-space: nowrap; }
 .cm-agent .cm-age { text-align: right; }
 .cm-empty { padding: 6px 4px; color: var(--muted); font-size: 12.5px; }
 .cm-most .home-jobs { display: grid; gap: 0; padding: 0; }

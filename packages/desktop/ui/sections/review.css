@@ -100,7 +100,7 @@
 .review-report-text .ct-md-list li { line-height: 1.5; }
 .review-report-text .ct-md-code { padding: 1px 5px; border-radius: 5px; background: var(--sunken); color: var(--accent); font: 12px var(--mono); }
 .review-report-text .ct-md-pre { margin: 8px 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--sunken); }
-.review-report-text .ct-md-pre-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: color-mix(in srgb, var(--text) 3%, transparent); border-bottom: 1px solid var(--border); }
+.review-report-text .ct-md-pre-bar { display: flex; align-items: center; gap: 8px; padding: 4px 8px; background: color-mix(in srgb, var(--tint-neutral) 3%, transparent); border-bottom: 1px solid var(--border); }
 .review-report-text .ct-md-lang { color: var(--muted); font: 11px var(--mono); }
 .review-report-text .ct-md-copy { margin-left: auto; border: 0; background: transparent; color: var(--muted); font: 11px system-ui; cursor: pointer; }
 .review-report-text .ct-md-pre pre { margin: 0; padding: 10px 12px; overflow-x: auto; }
@@ -148,15 +148,15 @@
 .review-viewed.on .review-viewed-box { border-color: transparent; background: var(--accent-solid); }
 .review-viewed.on .review-viewed-box::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid var(--text); border-width: 0 2px 2px 0; transform: rotate(45deg); }
 
-.review-hunk { padding: 3px 10px; color: var(--accent); font: 11.5px var(--mono); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.review-hunk { padding: 3px 10px; color: var(--accent); font: 11.5px var(--mono); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--tint-accent) 6%, transparent); }
 .review-line { position: relative; display: flex; align-items: baseline; min-width: max-content; padding: 0 10px; font: 12.5px var(--mono); line-height: 1.5; cursor: pointer; }
-.review-line:hover { background: color-mix(in srgb, var(--text) 3%, transparent); }
+.review-line:hover { background: color-mix(in srgb, var(--tint-neutral) 3%, transparent); }
 .review-line.add { background: color-mix(in srgb, var(--done) 14%, transparent); }
 .review-line.del { background: color-mix(in srgb, var(--danger) 14%, transparent); }
 .review-old, .review-new { flex: none; width: 42px; padding-right: 8px; text-align: right; color: var(--dim); user-select: none; }
 .review-code { white-space: pre; color: var(--text-2); }
 .review-line.add .review-code { color: var(--text); }
-.review-line.focused { box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.review-line.focused { box-shadow: inset 3px 0 0 var(--accent); background: color-mix(in srgb, var(--tint-accent) 14%, transparent); }
 .review-line.commented { box-shadow: inset 3px 0 0 var(--waiting); }
 
 /* A hover/focus gutter + at the line's left edge (Codex-style). */

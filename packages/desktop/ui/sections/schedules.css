@@ -48,7 +48,7 @@
 .sch-chip { padding: 2px 8px; border-radius: 999px; font-size: 11px; background: var(--raised); color: var(--muted); }
 .sch-chip.ok { background: color-mix(in srgb, var(--done) 16%, transparent); color: var(--done); }
 .sch-chip.failed { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
-.sch-chip.running { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--working); }
+.sch-chip.running { background: color-mix(in srgb, var(--tint-accent) 16%, transparent); color: var(--working); }
 .sch-chip.blocked, .sch-chip.needs { background: color-mix(in srgb, var(--waiting) 16%, transparent); color: var(--waiting); }
 .sch-age { color: var(--dim); }
 

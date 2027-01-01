@@ -60,7 +60,7 @@
 .conductor-tab { border: 0; background: transparent; color: var(--muted); font: 500 12.5px system-ui; padding: 5px 14px; border-radius: 999px; cursor: pointer; transition: background .18s ease, color .18s ease; }
 .conductor-tab:hover { color: var(--text-2); }
 .conductor-tab.selected { background: var(--card); color: var(--accent); }
-.conductor-tab-count { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text-2); font-size: 10.5px; }
+.conductor-tab-count { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--tint-neutral) 8%, transparent); color: var(--text-2); font-size: 10.5px; }
 
 .conductor-error { flex: none; margin: 0 20px 10px; padding: 8px 12px; border-radius: 10px; background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); font-size: 12.5px; }
 
@@ -85,10 +85,10 @@
 .conductor-chip.done { background: color-mix(in srgb, var(--done) 16%, transparent); color: var(--done); }
 .conductor-chip.needs { background: color-mix(in srgb, var(--waiting) 16%, transparent); color: var(--waiting); }
 .conductor-chip.failed { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
-.conductor-chip.working { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--working); }
+.conductor-chip.working { background: color-mix(in srgb, var(--tint-accent) 16%, transparent); color: var(--working); }
 .conductor-chip.gone { background: var(--raised); color: var(--dim); }
-.conductor-chip.action { color: var(--text-2); background: color-mix(in srgb, var(--text) 6%, transparent); }
-.conductor-chip.host { color: var(--muted); background: color-mix(in srgb, var(--text) 4%, transparent); }
+.conductor-chip.action { color: var(--text-2); background: color-mix(in srgb, var(--tint-neutral) 6%, transparent); }
+.conductor-chip.host { color: var(--muted); background: color-mix(in srgb, var(--tint-neutral) 4%, transparent); }
 .conductor-chip.lead, .conductor-chip.local { color: var(--accent); }
 
 .conductor-empty { padding: 12px; color: var(--muted); font-size: 12.5px; }

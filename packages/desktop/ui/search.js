@@ -50,7 +50,7 @@ function injectStyle() {
 .search-row:hover, .search-row:focus { background:var(--surface); }
 .search-line { flex:none; min-width:34px; text-align:right; color:var(--dim); }
 .search-text { overflow:hidden; text-overflow:ellipsis; color:var(--text-2); }
-.search-hit { background:color-mix(in srgb, var(--accent) 28%, transparent); color:var(--text); border-radius:3px; }
+.search-hit { background:color-mix(in srgb, var(--tint-accent) 28%, transparent); color:var(--text); border-radius:3px; }
 .search [hidden] { display:none !important; }
 `;
   document.head.append(style);

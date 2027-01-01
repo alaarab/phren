@@ -77,7 +77,7 @@
   border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 10px; font-weight: 700; line-height: 15px; text-align: center;
 }
 .pc-talk {
-  width: 34px; height: 34px; border: none; border-radius: 999px; background: var(--text); color: var(--bg);
+  width: 34px; height: 34px; border: none; border-radius: 999px; background: var(--tint-neutral); color: var(--on-accent);
   cursor: pointer; display: flex; align-items: center; justify-content: center;
 }
 .pc-talk:hover { background: var(--text-2); }

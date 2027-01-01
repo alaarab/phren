@@ -183,7 +183,7 @@ export const CHANGES_CSS = `
 .chg-host-link:hover{color:var(--danger)}
 .chg-host-btn{border:1px solid var(--border);background:none;color:var(--text-2);font:12px system-ui,sans-serif;border-radius:999px;padding:4px 10px;cursor:pointer;white-space:nowrap}
 .chg-host-btn:hover{color:var(--text);border-color:var(--border-strong)}
-.chg-connect{margin-top:12px;padding:14px;border:1px solid var(--border-strong);border-radius:14px;background:radial-gradient(120% 140% at 0% 0%,color-mix(in srgb, var(--accent) 10%, transparent),transparent 60%),var(--surface)}
+.chg-connect{margin-top:12px;padding:14px;border:1px solid var(--border-strong);border-radius:14px;background:radial-gradient(120% 140% at 0% 0%,color-mix(in srgb, var(--tint-accent) 10%, transparent),transparent 60%),var(--surface)}
 .chg-connect-h{display:flex;gap:12px;align-items:center}
 .chg-connect-title{font-size:15px;font-weight:650;color:var(--text)}
 .chg-connect-sub{font-size:12px;color:var(--muted);margin-top:2px}
@@ -204,7 +204,7 @@ export const CHANGES_CSS = `
 .chg-req-state{font:600 11px system-ui,sans-serif;border-radius:999px;padding:2px 9px}
 .chg-req-state.open{background:color-mix(in srgb, var(--done) 16%, transparent);color:var(--done)}
 .chg-req-state.draft{background:var(--raised);color:var(--muted)}
-.chg-req-state.merged{background:color-mix(in srgb, var(--accent) 18%, transparent);color:var(--accent)}
+.chg-req-state.merged{background:color-mix(in srgb, var(--tint-accent) 18%, transparent);color:var(--accent)}
 .chg-req-state.closed{background:color-mix(in srgb, var(--danger) 14%, transparent);color:var(--danger)}
 .chg-req-num{font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;color:var(--muted);font-size:12px}
 .chg-req-age{margin-left:auto;font-size:11.5px;color:var(--muted)}
