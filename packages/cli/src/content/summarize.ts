@@ -301,7 +301,9 @@ export function splitTopicFile(filePath: string, maxBullets = TOPIC_SPLIT_AT): s
   // from it): read and rewrite it under its lock, always taken after the topic's.
   withFileLock(olderPath, () => {
     const prior = fs.existsSync(olderPath) ? fs.readFileSync(olderPath, "utf8").trimEnd() + "\n\n" : `${title} (older archive)\n\nSections moved here from ${path.basename(filePath)} once it passed ${maxBullets} bullets. Still indexed; still searchable.\n\n`;
-    atomicWriteText(olderPath, prior + moved.map((sec) => sec.join("\n").trimEnd()).join("\n\n") + "\n");
+    const sectionsToMove = moved.map((sec) => sec.join("\n").trimEnd()).join("\n\n");
+    // A previous pass may have published the archive before the source write failed.
+    if (!prior.endsWith("\n" + sectionsToMove + "\n\n")) atomicWriteText(olderPath, prior + sectionsToMove + "\n");
   });
   atomicWriteText(filePath, [...head, ...keep.flat()].join("\n").trimEnd() + "\n");
   return olderPath;

@@ -4,6 +4,7 @@ import * as os from "os";
 import * as path from "path";
 import { spawn } from "child_process";
 import { blockBody, inventedIdentifiers, KNOWS_END, KNOWS_START, NOW_END, NOW_START, digestTopic, mostMentioned, parseTopicBullets, readKnowsBlock, setTopicSummary, splitTopicFile, structuralNow, summarizeProject, summarizeTopicFile, upsertBlock } from "./summarize.js";
+import * as paths from "../phren-paths.js";
 import { writeRootManifest } from "../shared.js";
 
 // Lets one test stand in for the model; every other test reaches the real callLlm.
@@ -144,6 +145,25 @@ describe("topic writes under another writer's lock", () => {
     expect(older).toContain("Still wanted");
     expect(older).toContain("- [pattern] a");
   });
+});
+
+it("retries a split after the source write fails without duplicating IDs", () => {
+  const file = path.join(tmp(), "api.md");
+  const original = topicDoc([["2026-01-01", ["- Old <!-- fid:aaaaaaaa -->"]], ["2026-02-01", ["- New <!-- fid:bbbbbbbb -->"]]]);
+  fs.writeFileSync(file, original);
+  const write = paths.atomicWriteText;
+  const spy = vi.spyOn(paths, "atomicWriteText").mockImplementation((target, content) => {
+    if (target === file) throw new Error("interrupted");
+    write(target, content);
+  });
+  try {
+    expect(() => splitTopicFile(file, 1)).toThrow("interrupted");
+  } finally {
+    spy.mockRestore();
+  }
+  const older = splitTopicFile(file, 1)!;
+  const combined = fs.readFileSync(older, "utf8") + fs.readFileSync(file, "utf8");
+  expect(combined.match(/fid:\w+/g)).toEqual(original.match(/fid:\w+/g));
 });
 
 describe("splitTopicFile", () => {
