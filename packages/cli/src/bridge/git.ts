@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, open, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { BridgeError, type Json } from "./protocol.js";
 import { fingerprint, git, gitHead, gitRoot, withReviewIndex, withGitReadDeadline, withIndependentGitReadDeadline, withoutGitReadDeadline } from "./projects.js";
@@ -162,23 +162,49 @@ async function baseChanges(root: string, remote: string, base: string | null, un
 }
 
 /** Everything the branch changed since it left its base, committed or not, in
- * the shape a commit has. A new file nobody staged is listed without a patch. */
+ * the shape a commit has. A new file nobody staged is listed without a patch,
+ * each by itself also when its whole folder is new. */
 export function gitBranchDiff(cwd: string): Promise<Json> {
   return withGitReadDeadline(async () => {
-    const root = await repository(cwd), status = await readGitStatus(root);
-    const remote = status.upstream?.split("/")[0] || "origin";
-    const fork = await forkPoint(root, remote, status.defaultBranch ?? null);
+    const root = await repository(cwd);
+    const branch = (await git(root, "branch", "--show-current")).trim();
+    const upstream = branch ? (await git(root, "for-each-ref", "--format=%(upstream:short)", `refs/heads/${branch}`)).trim() : "";
+    const remote = upstream.split("/")[0] || "origin", baseBranch = await defaultBranch(root, remote);
+    const fork = await forkPoint(root, remote, baseBranch);
     if (!fork) return { base: null, files: [], totalFiles: 0, additions: 0, deletions: 0, truncated: false };
-    const [names, counts] = await Promise.all([
+    const [names, counts, untracked] = await Promise.all([
       git(root, ...NO_DIFF, "-M", "--name-status", "-z", fork, "--"), git(root, ...NO_DIFF, "-M", "--numstat", "-z", fork, "--"),
+      git(root, "ls-files", "--others", "--exclude-standard", "--full-name", "-z"),
     ]);
     const changed = await rangeFiles(root, [fork], names, counts, "branch");
-    const fresh = status.files.filter(file => file.status === "?");
-    const files = [...changed.files, ...fresh.slice(0, Math.max(0, MAX_SHOW_FILES - changed.files.length)).map(file => ({ ...file, sections: [] }))];
-    return { base: { branch: status.defaultBranch, sha: fork }, branch: status.branch, ...changed, files, totalFiles: changed.totalFiles + fresh.length,
-      additions: changed.additions + fresh.reduce((total, file) => total + file.additions, 0),
-      truncated: changed.truncated || status.truncated || files.length < changed.totalFiles + fresh.length };
+    // A nested repository is named with a slash at its end; its files are not this branch's.
+    const fresh = untracked.split("\0").filter(file => file && !file.endsWith("/"));
+    const files = [...changed.files];
+    let additions = changed.additions, budget = MAX_FRESH_BYTES;
+    for (const file of fresh.slice(0, Math.max(0, MAX_SHOW_FILES - files.length))) {
+      const count = await freshCounts(root, file, budget);
+      budget -= count.read; additions += count.additions;
+      files.push({ path: file, status: "?", additions: count.additions, deletions: 0, binary: count.binary, countsComplete: count.countsComplete, sections: [] });
+    }
+    const totalFiles = changed.totalFiles + fresh.length;
+    return { base: { branch: baseBranch, sha: fork }, branch, files, totalFiles, additions, deletions: changed.deletions,
+      truncated: changed.truncated || files.length < totalFiles };
   });
+}
+
+const MAX_FRESH_BYTES = 50_000_000;
+/** A new file's lines counted here: a Git call for each of hundreds would use up the time a read has. */
+async function freshCounts(root: string, file: string, budget: number): Promise<Counts & { read: number }> {
+  const unknown = { additions: 0, deletions: 0, binary: false, countsComplete: false, read: 0 };
+  const info = await lstat(path.join(root, file)).catch(() => undefined);
+  if (!info?.isFile() || info.size > Math.min(5_000_000, budget)) return unknown;
+  const bytes = await readFile(path.join(root, file)).catch(() => undefined);
+  if (!bytes) return unknown;
+  const read = bytes.length;
+  if (bytes.subarray(0, 8000).includes(0)) return { ...unknown, binary: true, read };
+  let lines = 0;
+  for (let at = bytes.indexOf(10); at >= 0; at = bytes.indexOf(10, at + 1)) lines++;
+  return { ...unknown, additions: lines + (read && bytes[read - 1] !== 10 ? 1 : 0), countsComplete: true, read };
 }
 
 /** Working-tree status, one record per section: a file edited in both the index
@@ -740,35 +766,72 @@ async function emptyTree(root: string): Promise<string> {
 
 const MAX_SHOW_FILES = 300, MAX_SHOW_PATCH = 1_000_000, MAX_FILE_PATCH = 200_000;
 
+interface PatchWanted { file: string; oldPath?: string; lines: number }
+const pathspecs = ({ file, oldPath }: PatchWanted) => [file, ...(oldPath ? [oldPath] : [])].map(name => `:(literal)${name}`);
+
+const ESCAPES: Record<number, string> = { 7: "\\a", 8: "\\b", 9: "\\t", 10: "\\n", 11: "\\v", 12: "\\f", 13: "\\r", 34: "\\\"", 92: "\\\\" };
+/** A path as Git writes it in a patch: quoted when it holds a control, quote or non-ASCII character. */
+function quoted(name: string): string {
+  if (/^[ !#-[\]-~]*$/.test(name)) return name;
+  return '"' + [...Buffer.from(name)].map(byte => ESCAPES[byte] ?? (byte < 32 || byte > 126 ? "\\" + byte.toString(8).padStart(3, "0") : String.fromCharCode(byte))).join("") + '"';
+}
+
+/** The patches of many files, by path, from as few Git calls as possible: hundreds
+ * of calls do not finish within a read's time limit. A call is kept small enough for
+ * its output limit and a Windows command line. A file it cannot answer, one whose name
+ * Git quotes or whose patch is over the limit, is asked for alone; null is still too long. */
+async function patchesOf(root: string, range: string[], wanted: PatchWanted[]): Promise<Map<string, string | null>> {
+  const found = new Map<string, string | null>();
+  const tooLong = (error: unknown) => error instanceof BridgeError && error.details?.code === "git-output-limit";
+  for (let next = 0; next < wanted.length;) {
+    const group: PatchWanted[] = [];
+    for (let lines = 0, chars = 0; next < wanted.length; next++) {
+      lines += wanted[next].lines; chars += pathspecs(wanted[next]).join(" ").length + 1;
+      if (group.length && (lines > 20_000 || chars > 16_000)) break;
+      group.push(wanted[next]);
+    }
+    const headers = new Map(group.map(item => [`diff --git ${quoted(`a/${item.oldPath ?? item.file}`)} ${quoted(`b/${item.file}`)}`, item.file]));
+    try {
+      const out = await git(root, ...NO_DIFF, "--src-prefix=a/", "--dst-prefix=b/", "-M", ...range, "--", ...group.flatMap(pathspecs));
+      // Inside a patch every line starts with a mark, so this opens a file. A file that became a link has two parts.
+      for (const part of ("\n" + out).split("\ndiff --git ").slice(1)) {
+        const text = "diff --git " + part, file = headers.get(text.slice(0, text.indexOf("\n")));
+        if (file !== undefined) found.set(file, (found.get(file) ?? "") + text + (text.endsWith("\n") ? "" : "\n"));
+      }
+    } catch (error) { if (!tooLong(error)) throw error; }
+    for (const item of group) {
+      if (found.has(item.file)) continue;
+      try { found.set(item.file, await git(root, ...NO_DIFF, "-M", ...range, "--", ...pathspecs(item))); }
+      catch (error) { if (!tooLong(error)) throw error; found.set(item.file, null); }
+    }
+  }
+  return found;
+}
+
 /** Each file between `range` (one commit: up to the working tree) with its counts and patch, within one budget. */
 async function rangeFiles(root: string, range: string[], names: string, counts: string, kind: "commit" | "branch") {
-  const stats = parseNumstat(counts);
-  const tokens = names.split("\0");
-  const files: Json[] = [];
+  const stats = parseNumstat(counts), tokens = names.split("\0");
+  const rows: { file: string; oldPath?: string; status: string; count: Counts }[] = [];
   let totalFiles = 0, truncated = false, remaining = MAX_SHOW_PATCH, additions = 0, deletions = 0;
   for (let index = 0; index < tokens.length; index++) {
     const code = tokens[index]; if (!code) continue;
-    const renamed = /^[RC]/.test(code);
-    const oldPath = renamed ? tokens[++index] : undefined, file = tokens[++index];
+    const oldPath = /^[RC]/.test(code) ? tokens[++index] : undefined, file = tokens[++index];
     if (!file) break;
     totalFiles++;
     const count = stats.get(file) ?? { additions: 0, deletions: 0, binary: false, countsComplete: false };
     additions += count.additions; deletions += count.deletions;
-    if (files.length >= MAX_SHOW_FILES) { truncated = true; continue; }
-    const status = statusLetter(code);
-    let section: Json;
-    if (remaining <= 0 || count.binary) {
-      section = { id: `${kind}:${file}`, kind, binary: count.binary, loadState: "loaded", patch: "", truncated: !count.binary };
-      truncated ||= !count.binary;
-    } else {
-      const patch = await git(root, ...NO_DIFF, "-M", ...range, "--", ...[file, ...(oldPath ? [oldPath] : [])].map(name => `:(literal)${name}`));
-      const limit = Math.min(MAX_FILE_PATCH, remaining), clipped = patch.length > limit;
-      section = { id: `${kind}:${file}`, kind, binary: /^(?:Binary files |GIT binary patch)/m.test(patch), loadState: "loaded", patch: patch.slice(0, limit), truncated: clipped };
-      remaining -= Math.min(patch.length, limit); truncated ||= clipped;
-    }
-    files.push({ path: file, ...(oldPath ? { oldPath } : {}), status, additions: count.additions, deletions: count.deletions,
-      binary: count.binary, countsComplete: count.countsComplete, sections: [section] });
+    if (rows.length < MAX_SHOW_FILES) rows.push({ file, oldPath, status: statusLetter(code), count }); else truncated = true;
   }
+  const patches = await patchesOf(root, range, rows.filter(row => !row.count.binary)
+    .map(({ file, oldPath, count }) => ({ file, oldPath, lines: count.additions + count.deletions })));
+  const files: Json[] = rows.map(({ file, oldPath, status, count }) => {
+    const patch = count.binary ? "" : patches.get(file) ?? null, limit = Math.min(MAX_FILE_PATCH, remaining);
+    const clipped = patch === null || patch.length > limit;
+    remaining -= Math.min(patch?.length ?? 0, limit); truncated ||= clipped;
+    const section = { id: `${kind}:${file}`, kind, binary: count.binary || /^(?:Binary files |GIT binary patch)/m.test(patch ?? ""), loadState: "loaded", patch: (patch ?? "").slice(0, limit), truncated: clipped };
+    return { path: file, ...(oldPath ? { oldPath } : {}), status, additions: count.additions, deletions: count.deletions,
+      binary: count.binary, countsComplete: count.countsComplete, sections: [section] };
+  });
   return { files, totalFiles, additions, deletions, truncated };
 }
 

@@ -20,6 +20,7 @@ export const CHANGES_CSS = `
 .chg-file-h{display:flex;align-items:center;gap:8px;padding:0 8px 0 0;background:var(--card)}.chg-file-h .chg-stat{flex:none}.chg-file-h .chg-icon{opacity:1}
 .chg-file-name{flex:1;min-width:0;display:flex;gap:8px;padding:9px 4px 9px 10px;border:0;background:none;color:var(--text);font:12.5px "JetBrains Mono",ui-monospace,Menlo,monospace;text-align:left;overflow-wrap:anywhere;cursor:pointer}.chg-file-chev{color:var(--muted);transition:transform .15s}.chg-file-name[aria-expanded="true"] .chg-file-chev{transform:rotate(90deg)}
 .chg:has(.chg-notes-send) :is(.chg-top,.chg-body) :is(.chg-btn.commit,.chg-btn.merge.ready){background:none;box-shadow:inset 0 0 0 1px var(--border-strong);color:var(--text);animation:none}
+.chg-folder-files{margin-left:16px;padding-left:6px;border-left:1px solid var(--border)}
 .chg-pick-list{display:flex;flex-direction:column}.chg-pick{display:flex;align-items:baseline;gap:10px;padding:10px 4px;border:0;border-bottom:1px solid var(--border);background:none;color:var(--text);font:13px system-ui,sans-serif;text-align:left;cursor:pointer}.chg-pick:last-child{border-bottom:0}.chg-pick:hover,.chg-pick:focus-visible{background:var(--raised)}.chg-pick-subject{flex:1;min-width:0;overflow-wrap:anywhere}
 .chg-seg.sel{color:var(--text);font-weight:600}
 .chg-sub{margin-top:7px;font-family:"JetBrains Mono",ui-monospace,Menlo,monospace;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
