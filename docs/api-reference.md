@@ -2559,7 +2559,25 @@ host reports them: `reviewDecision` (`APPROVED`, `REVIEW_REQUIRED` or `CHANGES_R
 | Route | Body | Answer |
 | --- | --- | --- |
 | `POST /v1/git/pr/merge` | `number`, `method?` (`merge`, `squash` or `rebase`; default `merge`), `expectedHeadSha?`, `deleteBranch?`, `expectedRepository`, `expectedRemote?`, `automatic?` | `{ok: true, number, method, ...}`, or `{ok: false, reason, message}`. `reason: "blocked"` is the host's own refusal: failing checks, missing approvals, conflicts, or a head that moved past `expectedHeadSha`. `expectedRemote` is the pulls listing's `remote` the card came from; when the checkout's remote now names another repository, the merge is refused with 409 `git-remote-changed` before the host is asked (and the cached listing dropped, so a refresh reads it again); when the host's tool cannot say which repository it would merge in (gh signed out or offline), the answer is `{ok: false, reason: "failed"}` and nothing is merged. GitHub merges with `gh pr merge --match-head-commit` and never deletes the local branch; GitLab merges by the project's own method (squash per request). |
+| `POST /v1/git/pr/watch` | `target`, `number`, `on`, `expectedRepository`, `expectedRemote` | `{ok: true, watch}`. Switches Watch on or off for one open request, for the agent in `target`. Capability `pullWatch`. A request of another repository than `expectedRemote` is refused. |
 | `POST /v1/git/host-token` | `token` (empty disconnects), `expectedRepository` | `{ok, kind, domain, user?, agent?}`. Connects this repository's GitLab or gitboy host: the token is checked against the host's current-user API, then stored with that account in the Hook's `git-hosts.json` (mode 600, never the store). A gitboy `gba_` agent token also reports `agent_token: {name, repo_ids, expires_at}`; `agent: true` is stored and returned. A token the host refuses is `{ok: false, reason: "auth"}`; GitHub answers `reason: "unsupported"` (it uses `gh auth login`). |
+
+With the `pullWatch` capability, `/v1/git/pulls` answers `watch` for the current request: `{on, wakes,
+limit, stopped?, last?, mine?, error?}`. `limit` is 3; `stopped` is `limit`, `merged`, `closed` or `gone`
+(the agent is no longer there); `last` is `{at, number, cause, sha}`; `mine` says whether it wakes the
+agent that asks; `error` is set while the host does not answer. The Hook looks about once a minute, waits
+until the checks have finished (at most ten minutes after the first failure) and until the agent can take
+a message, and then sends one. Its first line is fixed, so a chat can draw it as a card: `Watch woke you
+(1 of 3) · Pull request #82 · Check "Date tests" failed · b4f28d1`, then the request's address, then what
+to do. The message never carries what somebody wrote, and a check's name stands in quotes; for a branch from
+a fork, whose author names the checks, only their number is told (`2 checks failed`).
+Only people who may write to the repository can wake an agent, by the host's own answer: GitHub's permission
+of a collaborator (`write` or `admin`), GitLab's access level (30 or more), gitboy's list of collaborators
+(`access_mode`) with the repository's owner and the signed-in account. Whoever cannot be checked does not
+wake: GitHub and gitboy tell another person's rights only to an account with enough rights of its own, and
+gitboy's list leaves out rights that come from a team. After an error the Hook waits twice as long each time,
+at most 15 minutes, before it asks the host about that request again. The number of wakes survives a restart (`<bridge>/pull-watch.json`). An overview row whose agent is
+watched carries `watching: {number, ref, wakes}`.
 
 `phren bridge git-host [list | set <domain> gitlab|gitboy | remove <domain>]` does the same from a shell, reading the token from stdin. A gitboy agent token prints `Connected <domain> (gitboy agent token as @<user>, expires <date>)` and `list` marks it `agent token`.
 

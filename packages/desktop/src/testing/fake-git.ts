@@ -18,6 +18,9 @@ const INDEX_ONE = "export const app = \"new\";\nexport const ready = true;\n\nex
 
 const SHA = ["a1b2c3d4e5f60718293a4b5c6d7e8f9012345678", "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432", "0c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5"];
 
+/** What `/v1/git/pulls` says about the Watch of the branch's own request. */
+export interface FakeWatch { on: boolean; wakes: number; limit: number; stopped?: string; mine?: boolean; error?: boolean; last?: { at: string; number: number; cause: string; sha: string } }
+
 export interface FakeGit {
   routes: Record<string, FakeHookHandler>;
   /** Which hunks of src/app.ts are staged (0, 1 or 2 of them, in order). */
@@ -28,16 +31,17 @@ export interface FakeGit {
 
 /** The host the fake remote is on: GitHub (fully answered) or a stubbed
  * GitLab, as the Hook's providers answer them. */
-export function createFakeGit(options: { host?: "github" | "gitlab"; directory?: boolean } = {}): FakeGit {
+export function createFakeGit(options: { host?: "github" | "gitlab"; directory?: boolean; branch?: string; watch?: FakeWatch } = {}): FakeGit {
   const host = options.host === "gitlab"
     ? { kind: "gitlab", name: "GitLab", domain: "gitlab.example.com", webUrl: "https://gitlab.example.com/team/phren", remote: "origin", source: "remote-override", terms: { short: "MR", long: "merge request", ref: "!" }, supported: true }
     : { kind: "github", name: "GitHub", domain: "github.com", webUrl: "https://github.com/sam/phren", remote: "origin", source: "url", terms: { short: "PR", long: "pull request", ref: "#" }, supported: true };
   let stagedHunks = 0;
   let gitlabConnected = false;
+  let watch: FakeWatch = options.watch ?? { on: false, wakes: 0, limit: 3 };
   let gitlabMerged = false;
   let readmeStaged = false;
   let directoryStaged = false;
-  let branch = "main";
+  let branch = options.branch ?? "main";
   const branches = new Map<string, { upstream?: string; ahead: number; behind: number }>([
     ["main", { upstream: "origin/main", ahead: 1, behind: 0 }],
     ["feat/login", { upstream: "origin/feat/login", ahead: 0, behind: 0 }],
@@ -220,6 +224,11 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
       opened = branch;
       return ok({ ok: true, host, url: "https://github.com/sam/phren/pull/50" });
     },
+    "POST /v1/git/pr/watch": (_req, body) => {
+      record("pr/watch", body);
+      watch = { on: (body as { on?: boolean }).on === true, wakes: 0, limit: 3, mine: true };
+      return ok({ ok: true, watch });
+    },
     "POST /v1/git/pr/merge": (_req, body) => {
       record("pr/merge", body);
       if (options.host === "gitlab") { gitlabMerged = true; return ok({ ok: true, number: 12, method: (body as { method?: string }).method, state: "MERGED", host }); }
@@ -245,7 +254,8 @@ export function createFakeGit(options: { host?: "github" | "gitlab"; directory?:
         }),
       },
     }) : ok({
-      available: true, branch, host, repository: "/Users/you/phren",
+      available: true, branch, host, repository: "/Users/you/phren", remote: "github.com/sam/phren",
+      ...(branch === "feat/login" || opened === branch ? { watch } : {}),
       pulls: [
         { number: 42, title: "Login: keep the signed-in user", head: "feat/login", base: "main", author: "sam", url: "https://github.com/sam/phren/pull/42", draft: false, state: "OPEN", updated: ago(1) },
         { number: 37, title: "Draft: parser rewrite", head: "agent/parser", base: "main", author: "codex", url: "https://github.com/sam/phren/pull/37", draft: true, state: "OPEN", updated: ago(5) },

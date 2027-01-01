@@ -13,6 +13,7 @@ GitHub release notes, and the app shows them when that version is available.
 - **Do all steps in one go** commits, pushes and opens the request. It merges only if the project's release rights allow merging and the checks pass. Stop after any step: what is done stays done.
 - **One choice above an agent's changes**: the last turn, what is not committed, the whole branch, or one commit you pick. New files show their text before anyone stages them, and a new folder opens to its files.
 - **Comment on any line** in all four. Comments stand under their line as drafts and go to the agent as one message, which names the turn, branch or commit each belongs to. What you have not sent survives a restart of the app.
+- **Watch** on a pull request or merge request: a failed check, a review, a comment or a conflict wakes the agent you switched it on for, with the cause in the chat. An eye marks a watched agent in the list. It is off until you switch it on, and after three wakes it stops until you switch it on again.
 - See requests, checks and issues together on Home. When you use more than one server, choose **All** to filter the lists. GitLab projects show merge requests and pipelines.
 - Choose **Daylight** in **Settings › Appearance** for a light workspace. Turn on **Follow the computer** to switch to Daylight when your computer goes light and return to your last dark theme when it goes dark.
 - Theme changes carry across windows and keep your editor settings. Choose **Same as the app** in **Settings › Extensions** to have the editor follow your theme again.

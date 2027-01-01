@@ -23,6 +23,7 @@ import { armMerge, disarmMerge, isArmed, onArmedChange } from "./shell/merge-whe
 import { createStaging } from "./changes/stage.js";
 import { branchPull, cardChecks, cardCounts, commitFiles, commitMoves, commitPicks, nextStep, stagedMatches, statusStamp } from "./changes/git-card.js";
 import { choiceDiff, choiceScope, offeredChoices, openByDefault } from "./changes/diff-choice.js";
+import { eye, WATCH_CSS, watchWords } from "./pull-watch.js";
 import { createRun, runAll, runPlan } from "./changes/run-all.js";
 import { age } from "./time.js";
 import { CHANGES_CSS } from "./changes/styles.js";
@@ -960,6 +961,7 @@ export function openChanges(el, ctx) {
       const text = pull ? button("", "chg-card-checks chg-bb-pr " + checks.state, () => selectView("pulls")) : span("chg-card-checks", "");
       if (pull) { const t = terms(); text.append(span("chg-card-ref", `${t.ref}${pull.number}`)); text.title = `${capitalize(t.long)} ${t.ref}${pull.number}`; }
       text.append(span("", checks.text));
+      if (pull?.state === "OPEN" && watchOf(pull)?.on) text.prepend(eye("chg-card-watch", watchWords(watchOf(pull)).title));
       facts.appendChild(text);
     }
     card.appendChild(facts);
@@ -1765,6 +1767,43 @@ export function openChanges(el, ctx) {
     finally { state.busy = null; render(); }
   }
 
+  // ---- Watch: a failed check, a review, a comment or a conflict wakes the agent ----
+  const watchOf = (p) => store.can(computer, "pullWatch") && state.pulls?.current?.number === p.number ? state.pulls.watch : null;
+
+  function watchSwitch(p, watch) {
+    const b = button("", "chg-watch", () => setWatch(p, !watch.on));
+    b.setAttribute("role", "switch"); b.setAttribute("aria-checked", String(watch.on)); b.setAttribute("aria-label", "Watch");
+    b.title = watch.on ? "Stop waking the agent" : `Wake the agent when something happens on this ${terms().long}`;
+    b.disabled = state.busy === "watch";
+    b.append(span("", "Watch"), span("chg-watch-track", ""));
+    return b;
+  }
+
+  function watchNote(watch) {
+    const words = watchWords(watch, { request: terms().long, working: ctx.child?.agentStatus === "working" });
+    const note = div("chg-watch-note " + words.state);
+    if (words.title) {
+      const title = div("chg-watch-title");
+      if (words.state === "on") title.appendChild(eye("chg-watch-eye"));
+      title.appendChild(span("", words.title));
+      note.appendChild(title);
+    }
+    for (const line of words.lines) note.appendChild(div("", line));
+    return note;
+  }
+
+  async function setWatch(p, on) {
+    const { repository, remote } = state.pulls;
+    if (state.busy || !repository || !remote) return;
+    state.busy = "watch"; render();
+    try {
+      const res = await hookPost(computer, "/v1/git/pr/watch", scopeBody({ number: p.number, on, expectedRepository: repository, expectedRemote: remote }));
+      // A read that finished meanwhile may hold another branch's request.
+      if (state.pulls?.current?.number === p.number && state.pulls.remote === remote) state.pulls = { ...state.pulls, watch: res.watch };
+    } catch (e) { toast(e?.message || "Watch could not be changed."); }
+    finally { state.busy = null; render(); el.querySelector(".chg-watch")?.focus(); }
+  }
+
   function renderCurrentPull(p, host) {
     const t = terms();
     const card = div("chg-req " + (p.checks || "none"));
@@ -1772,6 +1811,8 @@ export function openChanges(el, ctx) {
     top.appendChild(span("chg-req-state " + reqState(p), reqStateLabel(p)));
     top.appendChild(span("chg-req-num", `${t.ref}${p.number}`));
     if (p.updated) top.appendChild(span("chg-req-age", age(p.updated)));
+    const watch = p.state === "OPEN" ? watchOf(p) : null;
+    if (watch) top.appendChild(watchSwitch(p, watch));
     card.appendChild(top);
     const title = div("chg-req-title", p.title || "");
     title.title = p.url || "";
@@ -1785,7 +1826,8 @@ export function openChanges(el, ctx) {
     if (typeof p.ahead === "number" && p.ahead) route.appendChild(span("chg-req-by", `${p.ahead} ahead`));
     if (typeof p.behind === "number" && p.behind) route.appendChild(span("chg-req-by", `${p.behind} behind`));
     card.appendChild(route);
-    card.appendChild(runsButton({ computer, project: projectOf(ctx.child), branch: p.head, pull: p.number, host, webUrl: p.url }, "chg-btn"));
+    if (watch) card.appendChild(watchNote(watch));
+    card.appendChild(runsButton({ computer, project: projectOf(ctx.child), branch: p.head, pull: p.number, host, webUrl: p.url }, "chg-btn stage"));
 
     const chips = div("chg-req-chips");
     const review = { APPROVED: ["Approved", "ok"], CHANGES_REQUESTED: ["Changes requested", "bad"], REVIEW_REQUIRED: ["Review required", "wait"] }[p.reviewDecision];
@@ -1818,7 +1860,7 @@ export function openChanges(el, ctx) {
     const label = span("chg-pipe-word " + (p.checks || ""), word);
     if (p.pipeline && p.pipeline.url) { label.classList.add("link"); label.onclick = () => window.open(p.pipeline.url, "_blank", "noopener"); label.title = p.pipeline.url; }
     head.appendChild(label);
-    if (runs.length) head.appendChild(span("chg-pipe-sum", checksSummary(runs)));
+    if (runs.length) head.appendChild(span("chg-pipe-sum", checksSummary(runs).replace(/(\d) /g, "$1\u00a0")));
     box.appendChild(head);
     const bar = div("chg-pipe-bar");
     for (const seg of pipelineSegments(runs)) {
@@ -1848,7 +1890,8 @@ export function openChanges(el, ctx) {
     const failing = runs.filter((r) => r.state === "failing");
     if (failing.length) {
       void loadSeen(p, failing);
-      if (ctx.child && p.head) box.appendChild(renderFixIt(p, failing));
+      // A watched request wakes its own agent: no second one for the same failure.
+      if (ctx.child && p.head && !watchOf(p)?.on) box.appendChild(renderFixIt(p, failing));
       if (state.seen.results.length) box.appendChild(renderSeen(failing));
     }
     return box;
@@ -1885,7 +1928,7 @@ export function openChanges(el, ctx) {
   }
   function renderFixIt(p, failing) {
     const row = div("chg-fixit");
-    const go = button("Fix it", "chg-btn commit", () => fixIt(p, failing));
+    const go = button("Fix it", "chg-btn stage", () => fixIt(p, failing));
     go.title = "Start a new agent on this branch with the failing checks";
     row.append(go, span("chg-fixit-sub", `Start a new agent on ${p.head} with ${failing.length === 1 ? "the failure" : `the ${failing.length} failures`}${state.seen.results.length ? " and what Phren remembers" : ""}`));
     return row;
@@ -2016,7 +2059,7 @@ export function openChanges(el, ctx) {
     if (p.updated) meta.appendChild(span("chg-req-by", age(p.updated)));
     mid.appendChild(meta);
     row.appendChild(mid);
-    row.appendChild(runsButton({ computer, project: projectOf(ctx.child), branch: p.head, pull: p.number, host: state.pulls?.host, webUrl: p.url }, "chg-btn"));
+    row.appendChild(runsButton({ computer, project: projectOf(ctx.child), branch: p.head, pull: p.number, host: state.pulls?.host, webUrl: p.url }, "chg-btn stage"));
     row.title = p.url || "";
     row.onclick = () => { if (p.url) window.open(p.url, "_blank", "noopener"); };
     return row;
@@ -2328,7 +2371,7 @@ function injectStyle() {
   if (document.getElementById("changes-style")) return;
   const style = document.createElement("style");
   style.id = "changes-style";
-  style.textContent = CHANGES_CSS;
+  style.textContent = CHANGES_CSS + WATCH_CSS;
   document.head.appendChild(style);
 }
 

@@ -43,6 +43,18 @@
   color: var(--text); font-family: var(--prose); line-height: 1.5; overflow-wrap: anywhere;
 }
 .ct-user-bubble .ct-md > * + * { margin-top: 8px; }
+/* A wake of Watch: sent to the agent by Phren, not written by the person. */
+.ct-watch {
+  display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 10px; font-family: var(--prose); line-height: 1.45; overflow-wrap: anywhere;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent); background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--text);
+}
+.ct-watch-head { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.ct-watch-eye { display: inline-flex; width: 16px; height: 16px; flex: none; color: var(--accent); }
+.ct-watch-eye svg { width: 100%; height: 100%; }
+.ct-watch-link { color: inherit; }
+.ct-watch-count, .ct-watch-more { color: var(--muted); font-size: .92em; }
+.ct-watch-more summary { cursor: pointer; }
+.ct-watch-told { margin-top: 6px; white-space: pre-wrap; }
 /* Prose in a reading face (owner, 2026-10-10, after the Codex app); code,
    paths, commands and tool cards stay monospace. */
 .ct-assistant-row { display: block; font-family: var(--prose); font-size: calc(var(--transcript-size, 13px) + 1.5px); }

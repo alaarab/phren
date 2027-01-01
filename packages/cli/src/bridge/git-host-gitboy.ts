@@ -1,8 +1,9 @@
 import hosts from "../../git-hosts.json" with { type: "json" };
 import type { GitHost, GitHostProvider, HostTerms, MergeRequest, RequestList } from "./git-hosts.js";
+import { trustNews, watchedChecks, watchedConflict, type WatchLook, type WatchNews, type WatchRequest } from "./git-host-watch.js";
 import { resolveHostToken } from "./git-host-auth.js";
 import { fillFromCommits } from "./git-host-gitlab.js";
-import { apiRoot, HostApiError, hostJson, safeLink } from "./git-host-http.js";
+import { apiRoot, HostApiError, hostJson, notThere, safeLink } from "./git-host-http.js";
 import type { Json } from "./protocol.js";
 import { git } from "./projects.js";
 import { mergeableWord } from "../forge/links.js";
@@ -186,8 +187,11 @@ async function currentRequest(ctx: Ctx, branch: string): Promise<Json | null> {
     .sort((a, b) => Number(stateOf(b) === "OPEN") - Number(stateOf(a) === "OPEN") || String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")))[0];
   const index = mine?.index ?? mine?.number;
   if (index === undefined) return null;
-  const { json: detail } = await call<Json>(ctx, `/pulls/${index}`);
-  const pull = obj(detail);
+  return requestDetail(ctx, obj((await call<Json>(ctx, `/pulls/${index}`)).json));
+}
+
+/** A request as its page shows it, from gitboy's full answer. */
+async function requestDetail(ctx: Ctx, pull: Json): Promise<Json> {
   const { runs: jobs, pipeline } = await jobsFor(ctx, pull);
   const checkRuns = jobs.length ? jobs : statusRuns(pull);
   const reviewDecision = gitboyReviewDecision(pull);
@@ -203,6 +207,74 @@ async function currentRequest(ctx: Ctx, branch: string): Promise<Json | null> {
     ...(typeof pull.commits_behind === "number" ? { behind: pull.commits_behind } : {}),
     ...(typeof pull.commits_ahead === "number" ? { ahead: pull.commits_ahead } : {}),
     ...(conflicted ? { conflicts: true } : {}) };
+}
+
+/** Who may write here by gitboy's own list: the owner, the account that asks when it may, and the
+ * collaborators who can push. The list is for administrators; where it is refused, and for rights that
+ * come from a team, nothing says so and the answer is no. */
+async function writersOf(ctx: Ctx, viewer: string): Promise<(name: string) => boolean> {
+  const repository = obj((await call<Json>(ctx, "")).json), pushes = (row: Json) => row.access_mode === "write" || row.access_mode === "admin";
+  const { json } = await call<unknown>(ctx, "/collaborators").catch(notThere);
+  const names = new Set([repository.owner_username, ...(pushes(repository) ? [viewer] : []), ...rows(json).filter(row => pushes(row) && row.is_restricted !== true).map(row => row.username)]
+    .filter(name => typeof name === "string" && name).map(name => String(name).toLowerCase()));
+  return name => names.has(name.toLowerCase());
+}
+
+/** The comments on lines. A discussion's own times do not change when somebody answers in it, only its
+ * count does, so a discussion is read again when that moved. Newest count and comments, by discussion. */
+const discussions = new Map<string, { count: number; comments: Json[] }>();
+const MAX_DISCUSSIONS = 1_000;
+
+async function lineComments(ctx: Ctx, number: number): Promise<Json[]> {
+  const paged = async (route: string, key: string): Promise<Json[]> => {
+    const all: Json[] = [];
+    for (let page = 0, cursor = ""; page < 10; page++) {
+      const answer = obj((await call<Json>(ctx, `${route}?limit=50${cursor && `&cursor=${encodeURIComponent(cursor)}`}`)).json);
+      all.push(...rows(answer[key]));
+      if (typeof answer.next_cursor !== "string" || !answer.next_cursor) break;
+      cursor = answer.next_cursor;
+    }
+    return all;
+  };
+  const threads = await paged(`/pulls/${number}/discussions`, "items").catch(error => {
+    if (error instanceof HostApiError && error.status === 404) return []; // a gitboy from before line comments
+    throw error;
+  });
+  const found: Json[] = [];
+  for (const thread of threads) {
+    const key = `${ctx.api} ${ctx.repo} ${String(thread.id)}`, count = Number(thread.comment_count);
+    let known = discussions.get(key);
+    if (!known || known.count !== count) {
+      known = { count, comments: (await paged(`/pulls/${number}/discussions/${encodeURIComponent(String(thread.id))}/comments`, "comments"))
+        .map(({ id, author_username, created_at }) => ({ id, author_username, created_at })) };
+      if (discussions.size >= MAX_DISCUSSIONS) discussions.delete(discussions.keys().next().value!);
+    }
+    discussions.delete(key); discussions.set(key, known);
+    found.push(...known.comments);
+  }
+  return found;
+}
+
+async function watchRequest(ctx: Ctx, number: number, seen?: WatchRequest["seen"]): Promise<WatchLook> {
+  const pull = obj((await call<Json>(ctx, `/pulls/${number}`)).json);
+  const detail = await requestDetail(ctx, pull), state = stateOf(pull).toLowerCase() as WatchLook["state"], updated = String(pull.updated_at ?? "");
+  const look: WatchLook = { state, url: pullUrl(ctx, pull), base: String(pull.base_branch ?? ""), headSha: String(pull.head_sha ?? ""), updated,
+    checks: detail.checks as WatchLook["checks"], ...watchedChecks(rows(detail.checkRuns)), fork: !pull.head_repository || !sameRepository(ctx, pull), conflict: watchedConflict(detail.mergeState) };
+  if (state !== "open") return look;
+  // Neither a review nor a comment on a line moves the request's `updated_at`, so they are looked at every time.
+  const reviews = rows(pull.reviews).filter(row => row.created_at && !row.imported_source && (row.state === "changes_requested" || (row.state === "commented" && String(row.body ?? "").trim())));
+  // What happened to the request stands among its comments as `event`.
+  const comments = rows(pull.comments).filter(row => row.created_at && row.kind === "comment" && !row.imported_source);
+  const lines = (await lineComments(ctx, number)).filter(row => row.created_at);
+  if (!reviews.length && !comments.length && !lines.length) { look.news = []; return look; }
+  const viewer = ctx.account.user ?? String(obj((await hostJson<Json>(`${ctx.api}/user`, { token: ctx.token, scheme: "bearer" })).json).username ?? "");
+  // An agent token speaks for an agent, whoever it belongs to.
+  const news = (kind: WatchNews["kind"], prefix: string, row: Json, author: string): WatchNews => ({ id: `${prefix}${row.id}`, kind, author, at: String(row.created_at),
+    own: !!viewer && author.toLowerCase() === viewer.toLowerCase(), trusted: !row.agent_token_id, ...(row.state === "changes_requested" ? { changes: true } : {}) });
+  let writers: Promise<(name: string) => boolean> | undefined;
+  look.news = await trustNews([...reviews.map(row => news("review", "r", row, String(row.reviewer_username ?? ""))), ...comments.map(row => news("comment", "c", row, String(row.author_username ?? ""))),
+    ...lines.map(row => news("comment", "l", row, String(row.author_username ?? "")))], seen, async author => (await (writers ??= writersOf(ctx, viewer)))(author));
+  return look;
 }
 
 function failed(error: unknown, domain: string): RequestList {
@@ -287,6 +359,12 @@ export const gitboy: GitHostProvider = {
       const result = failed(error, ctx.domain);
       return { ok: false, reason: result.reason ?? "failed", message: result.message ?? "gitboy refused the merge." };
     }
+  },
+
+  async watch(root, request, host) {
+    const ctx = await context(root, host);
+    if (!("api" in ctx)) throw new Error(String(ctx.message));
+    return watchRequest(ctx, request.number, request.seen);
   },
 
   async item(root, kind, number, host) {
