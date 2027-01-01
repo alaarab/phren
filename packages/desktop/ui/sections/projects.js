@@ -67,10 +67,17 @@ export function mountProjects(root) {
   tabKeys(tabRow);
   tabBar.append(tabRow);
   const body = el("div", "pj-body");
-  // Overview is `body`; the other tabs are pages of their own, made when first opened and kept.
+  // Overview is `body`; each other tab has a panel immediately, with contents mounted on first use.
   markPanel(body, { ids, id: "overview" });
   const panes = new Map(); // tab -> { el, handle, on }
   shell.append(header, tabBar, body);
+  for (const [id] of TABS.slice(1)) {
+    const panel = el("div", `pj-pane ${id}`);
+    markPanel(panel, { ids, id });
+    panel.hidden = true;
+    shell.append(panel);
+    panes.set(id, { el: panel, handle: null, on: false });
+  }
   root.replaceChildren(shell);
 
   function openInAgents(computer, child) {
@@ -222,13 +229,13 @@ export function mountProjects(root) {
       setOn(pane, false);
     }
     if (!open) return;
-    const { tab } = state;
+
     const pulls = copyAt(state.detail)?.forge?.data?.pulls?.length;
     patchChildren(tabRow, TABS.map(([id, label]) => {
-      const button = el("button", `segment${id === tab ? " selected" : ""}`, label);
+      const button = el("button", `segment${id === page ? " selected" : ""}`, label);
       button.type = "button";
       button.dataset.tab = id;
-      markTab(button, { ids, id, on: id === tab });
+      markTab(button, { ids, id, on: id === page });
       if (id === "pulls" && pulls) button.append(el("span", "pj-count", String(pulls)));
       button.addEventListener("click", () => openTab(id));
       return { key: id, node: button };
@@ -237,21 +244,17 @@ export function mountProjects(root) {
 
   function openTab(id) {
     state.tab = id;
-    panes.get(id)?.handle.home?.();
+    panes.get(id)?.handle?.home?.();
     render();
     tabRow.querySelector(`[data-tab="${id}"]`)?.focus();
   }
 
   /** The open tab other than Overview, told which project and computer it is about. */
   function renderPane() {
-    let pane = panes.get(state.tab);
-    if (!pane) {
-      const node = el("div", `pj-pane ${state.tab}`);
-      markPanel(node, { ids, id: state.tab });
-      shell.append(node);
-      const handle = state.tab === "code" ? mountCode(node, { scoped: true }) : state.tab === "pulls" ? mountTrains(node, { scoped: true }) : mountChecks(node, ctx);
-      pane = { el: node, handle, on: false };
-      panes.set(state.tab, pane);
+    const pane = panes.get(state.tab);
+    if (!pane.handle) {
+      const node = pane.el;
+      pane.handle = state.tab === "code" ? mountCode(node, { scoped: true }) : state.tab === "pulls" ? mountTrains(node, { scoped: true }) : mountChecks(node, ctx);
     }
     const project = copyAt(state.detail);
     // It is told its project before it is shown: showing it starts its reads.
@@ -433,9 +436,9 @@ export function mountProjects(root) {
       if (!projectKeyOf(allCopies(), scope.computer, { project: scope.project, inside: insideCheckout })) return false;
       showSection("projects");
       openPage({ computer: scope.computer, name: scope.project, tab: "checks" });
-      panes.get("checks")?.handle.openRuns(scope);
+      panes.get("checks")?.handle?.openRuns(scope);
       return true;
     },
-    destroy() { for (const pane of panes.values()) pane.handle.destroy?.(); paint.cancel(); unsubscribe(); closeSheet(); },
+    destroy() { for (const pane of panes.values()) pane.handle?.destroy?.(); paint.cancel(); unsubscribe(); closeSheet(); },
   };
 }
