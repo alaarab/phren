@@ -17,6 +17,18 @@ export function address(raw: string): string {
 }
 
 type Choice = HostKind | "later";
+
+// The lookup cache is shared by many consumers. Claim a prompt on delivery,
+// never while populating the cache. An unanswered prompt can recur on restart.
+const asked = new Set<string>();
+export function claimHostQuestion(domain: string): boolean {
+  const key = choiceFile(domain);
+  if (asked.has(key)) return false;
+  if (asked.size >= 1024) asked.delete(asked.keys().next().value!);
+  asked.add(key);
+  return true;
+}
+
 function choiceFile(domain: string) {
   return path.join(bridgeRoot(), "git-domains", encodeURIComponent(address(domain)) + ".json");
 }
@@ -40,6 +52,7 @@ export async function hostChoice(domain: string): Promise<Choice | undefined> {
 export async function discoverHost(domain: string) {
   const saved = await hostChoice(domain);
   if (saved) return { kind: saved === "later" ? null : saved, ask: false };
+  if (asked.has(choiceFile(domain))) return { kind: null, ask: false };
   const url = "https://" + address(domain) + "/";
   try {
     const res = await fetch(url, { method: "HEAD", redirect: "manual", credentials: "omit", signal: AbortSignal.timeout(2500) });

@@ -89,3 +89,25 @@ describe("git hosts", () => {
   });
 
 });
+
+it("asks for a domain only once across cached pulls and remembers Not now", async () => {
+  const { vi } = await import("vitest");
+  const { accountRoute } = await import("./git-accounts.js");
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "phren-domain-")));
+  try {
+    vi.stubEnv("PHREN_BRIDGE_HOME", path.join(root, "bridge"));
+    vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "global"));
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 401 }));
+    await execFileAsync("git", ["init", "-q", "-b", "main", root], { timeout: 5000 });
+    await execFileAsync("git", ["-C", root, "remote", "add", "origin", "https://code.example/team/app"], { timeout: 5000 });
+    expect(await gitPulls(root)).toMatchObject({ ask: true });
+    expect(await gitPulls(root)).toMatchObject({ ask: false });
+    await accountRoute("host", { domain: "code.example", kind: "later" });
+    expect(await gitPulls(root)).toMatchObject({ ask: false, reason: "unknown-host" });
+    await accountRoute("host", { domain: "code.example", kind: "gitlab" });
+    expect(await gitPulls(root)).toMatchObject({ host: { kind: "gitlab" }, reason: "auth" });
+  } finally {
+    vi.unstubAllGlobals(); vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
+});
