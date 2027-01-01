@@ -56,7 +56,7 @@ export function fixButton(shown, { source, title, prompt }) {
 
 export function checksPill(checks, terms) {
   if (!["passing", "failing", "pending"].includes(checks)) return "";
-  return el("span", `pj-checks ${checks}`, checksWord(checks, terms?.ref === "!" ? "Pipeline" : "Checks"));
+  return el("span", `pj-checks ${checks}`, checksWord(checks, terms?.checks));
 }
 
 export function createForge(ctx) {

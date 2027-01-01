@@ -95,8 +95,11 @@ export function homeHosts(block, repaint) {
     expires = Date.now() + 300000;
     const mine = ++generation;
     if (!online.length) return;
+    let failed = false;
     const results = await Promise.all(online.map(async computer => {
       const data = await hookGet(computer, "/v1/issues", { state: "open", limit: 20 }).catch(() => null);
+      // A computer that did not answer keeps its rows and is asked again soon.
+      if (!data) { failed = true; return issues.filter(issue => issue.computer === computer); }
       return (Array.isArray(data?.issues) ? data.issues : []).flatMap(issue => {
         if (typeof issue?.repo !== "string" || !webUrl(issue.url)) return [];
         const url = new URL(issue.url);
@@ -104,6 +107,7 @@ export function homeHosts(block, repaint) {
       });
     }));
     if (mine !== generation) return;
+    if (failed) expires = Math.min(expires, Date.now() + 30000);
     issues = [...new Map(results.flat().map(issue => [issue.url, issue])).values()].sort((a,b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
     repaint();
   }

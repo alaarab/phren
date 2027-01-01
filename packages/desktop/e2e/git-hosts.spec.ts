@@ -25,13 +25,13 @@ async function start(page: Page, kinds: Kind[], mode = "") {
       lastReply: ["Which map scale should open first?", "Checking the route list", "Tests passed"][i],
     })));
   if (mode !== "old") Object.assign(frame.phren.capabilities, { issues: 1 });
-  const calls = { issues: 0, projects: 0, pulls: 0 };
+  const calls = { issues: 0, projects: 0, pulls: 0, failIssues: mode === "issues fail" };
   const byProject = new Map<string, () => { json: object }>();
   const routes: Record<string, FakeHookHandler> = {
     ...createFakeGit({ host: "github" }).routes,
     "GET /v1/projects/repos": () => ({ json: { repos } }),
     "POST /v1/git/pulls": (_, body) => byProject.get((body as { target: { session: string } }).target.session)!(),
-    "GET /v1/issues": () => { calls.issues++; return ({ json: { issues: kinds.length === 1 ? [] : kinds.map((kind, i) => ({
+    "GET /v1/issues": () => { calls.issues++; return calls.failIssues ? { status: 500, json: { error: "busy" } } : ({ json: { issues: kinds.length === 1 ? [] : kinds.map((kind, i) => ({
       repo: domains[kind] + "/team/" + names[i], number: 17 + i, title: ["Sort notes by date", "Keep the last route", "Fix joystick tools"][i],
       url: "https://" + domains[kind] + "/team/" + names[i] + "/issues/" + (17 + i), updatedAt: at, state: "open",
     })) } }); },
@@ -56,9 +56,9 @@ async function start(page: Page, kinds: Kind[], mode = "") {
   await page.goto(h.url, { waitUntil: "domcontentloaded" });
   return calls;
 }
-async function project(page: Page) {
+async function project(page: Page, name = "tide-notes") {
   await page.locator('.section-pill[data-section="projects"]').click();
-  await page.locator('.pj-card[data-project="tide-notes"]').click();
+  await page.locator('.pj-card[data-project="' + name + '"]').click();
   await page.locator('.segment[data-tab="pulls"]').click();
 }
 for (const kind of ["github", "gitlab"] as const) test(kind + " alone", async ({ page }) => {
@@ -66,7 +66,7 @@ for (const kind of ["github", "gitlab"] as const) test(kind + " alone", async ({
   await expect(page.locator(".home-pull")).toHaveCount(5);
   await expect(page.locator(".home-pull .chg-mark, .host-filter")).toHaveCount(0);
   await expect.poll(() => calls.pulls).toBe(1);
-  if (kind === "github") expect(calls).toEqual({ projects: 1, pulls: 1, issues: 0 });
+  if (kind === "github") expect(calls).toMatchObject({ projects: 1, pulls: 1, issues: 0 });
   await shot(page, "words-home-" + kind);
   await project(page);
   await expect(page.locator(".trains-pr-number").first()).toHaveText(kind === "github" ? "#74" : "!74");
@@ -108,4 +108,26 @@ test("quiet Home starts requests on the left on an older Hook", async ({ page })
   await expect(first).toBeVisible();
   expect((await first.boundingBox())!.x).toBeLessThan(600);
   await shot(page, "words-home-quiet");
+});
+test("a failed issue read keeps the list and is tried again soon", async ({ page }) => {
+  await page.clock.install();
+  const calls = await start(page, ["github", "gitlab"], "issues fail");
+  const issues = page.locator('[data-block="issues"] .home-row');
+  await expect.poll(() => calls.issues).toBeGreaterThan(0);
+  calls.failIssues = false;
+  await expect(async () => { await page.clock.fastForward(31_000); await expect(issues).toHaveCount(2, { timeout: 500 }); }).toPass({ timeout: 15_000 });
+  expect(await page.evaluate(() => performance.now())).toBeLessThan(290_000);
+  calls.failIssues = true;
+  const before = calls.issues;
+  await page.locator(".home-refresh").click();
+  await expect.poll(() => calls.issues).toBeGreaterThan(before);
+  await expect(page.locator(".home-refresh")).not.toHaveAttribute("aria-busy", "true");
+  await expect(issues).toHaveCount(2);
+});
+test("a gitboy project says pipeline where Home does", async ({ page }) => {
+  await start(page, ["github", "gitlab", "gitboy"]);
+  await expect(page.locator(".home-pull", { hasText: "boy-guide" })).toContainText("Pipeline running");
+  await page.locator('.section-pill[data-section="projects"]').click();
+  await page.locator('.pj-card[data-project="boy-guide"]').click();
+  await expect(page.locator(".pj-checks").first()).toHaveText("Pipeline running");
 });
