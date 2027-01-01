@@ -278,11 +278,12 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
         const current = objects(state.panes).find(row => row.pane_id === pane);
         const shell = processes?.shellPid;
         const atShell = processes !== undefined && shell !== undefined && processes.foregroundPids.length > 0 && processes.foregroundPids.every(pid => pid === shell);
-        if (processes && !atShell && current?.agent === "codex") ran = true;
-        if (atShell) {
+        const empty = processes?.foregroundPids.length === 0;
+        if (processes && !empty && !atShell && current?.agent === "codex") ran = true;
+        if (atShell || empty) {
           const screen = await screenText();
           const exitMessage = screen !== before && /please restart codex|codex exited(?: at start)?/i.test(screen);
-          if (ran || exitMessage) {
+          if ((atShell && ran) || exitMessage) {
             // A screen or process observation cannot cancel a pending start.
             // Wait for it, then observe again: it might still launch Codex.
             if (!settledBeforeRead) { await starting; continue; }
@@ -293,7 +294,11 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
         }
         if (result && "error" in result) throw result.error;
         if (result) {
-          if (!processes || ["idle", "working", "blocked", "waiting"].includes(String(current?.agent_status)) || Date.now() >= deadline) return;
+          // A stale ready status can outlast the process. An empty list
+          // proves neither a successful start nor a reason to launch twice.
+          if (empty) {
+            if (Date.now() >= deadline) throw new BridgeError(504, "Could not confirm Codex started in the pane.");
+          } else if (!processes || ["idle", "working", "blocked", "waiting"].includes(String(current?.agent_status)) || Date.now() >= deadline) return;
           await new Promise(resolve => setTimeout(resolve, 250));
         } else if (Date.now() >= deadline) { await starting; }
       }

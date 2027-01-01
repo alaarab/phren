@@ -106,6 +106,25 @@ describe("launching in a permission mode", () => {
     } finally { undo(); }
   });
 
+  it.each([true, false])("rechecks empty foreground before accepting startup (exited %s)", async exited => {
+    let attempts = 0, reads = 0;
+    const undo = setTerminalProvider({
+      kind: "fake",
+      startAgent: async () => { attempts++; },
+      processes: async () => ({ shellPid: 10, foregroundPids: ++reads === 1 || exited ? [] : [11] }),
+      snapshot: async () => ({ panes: [{ pane_id: "w1:p1", agent: "codex", agent_status: "idle" }] }),
+      readScreen: async () => exited && attempts ? `Attempt ${attempts}\nPlease restart Codex` : "$ ",
+    } as unknown as TerminalProvider);
+    try {
+      const start = launchSession("default", { cwd, label: "New", kind: "codex" },
+        { into: { workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p1" } });
+      if (exited) await expect(start).rejects.toThrow("Codex exited at start");
+      else await expect(start).resolves.toMatchObject({ ok: true });
+      expect(attempts).toBe(exited ? 2 : 1);
+      expect(reads).toBeGreaterThan(1);
+    } finally { undo(); }
+  });
+
   it("discards a shell observation that overlaps a successful start", async () => {
     let attempts = 0, running = false;
     let finish!: () => void;
