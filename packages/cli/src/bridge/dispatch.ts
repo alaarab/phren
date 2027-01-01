@@ -515,7 +515,7 @@ function launchFailureOutcome(error: unknown): "not-started" | "ambiguous" {
   if (error.status >= 400 && error.status < 500) {
     const code = typeof error.details?.code === "string" ? error.details.code : undefined;
     if (code === "harness_unavailable" || code === "account_unavailable" || code === "outside_set" || code === "account_pool") return "not-started";
-    if ([400, 401, 403, 404, 422].includes(error.status)) return "not-started";
+    if ([400, 401, 403, 404, 422, 429].includes(error.status)) return "not-started";
     return "ambiguous";
   }
   return "ambiguous";

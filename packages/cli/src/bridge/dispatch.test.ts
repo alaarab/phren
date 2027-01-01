@@ -945,6 +945,16 @@ describe("a brief that went with the launch", () => {
     expect((await dispatchStatus())[0].error).toBeUndefined();
   });
 
+  it("fails a rate-limited launch before any worker starts", async () => {
+    vi.mocked(peerRequest).mockImplementation(async (_peer, route) => {
+      if (route === "/v1/dispatch/capacity") return { product: "phren-hook", protocol: 1, computer: { id: remoteID }, servers: ["default"], working: 0 };
+      if (route.startsWith("/v1/workspaces/launch")) throw new BridgeError(429, "Workspace launches are busy.");
+      throw new Error(route);
+    });
+    expect(await new DispatchService().dispatch({ ...brief, computer: "Desk" }))
+      .toMatchObject({ state: "failed", launchOutcome: "not-started", error: "Workspace launches are busy." });
+  });
+
   it("collects a launched worker after the launch reply times out", async () => {
     let launches = 0;
     vi.mocked(peerRequest).mockImplementation(async (_peer, route) => {
