@@ -87,6 +87,7 @@ import { GitWatch } from "./git-watch.js";
 import { PullWatches, WATCH_TICK_MS } from "./pull-watch.js";
 import { RequestReviews } from "./request-review.js";
 import { OwnerPresses } from "./owner-press.js";
+import { PhoneAdmission, PhoneKeys } from "./phone-keys.js";
 import { transcriptStreams } from "./server-stream.js";
 import { launchSession } from "./server-launch.js";
 import { copyClaudeConversation, SessionMover, transcriptTail } from "./session-move.js";
@@ -398,6 +399,9 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     takesPrompt: (target, pane) => takesPrompt(target.server, pane, target.session, promptGuards(agentHooks, target)) }) : undefined;
   const limitContinues = new LimitContinues({ guards: target => promptGuards(agentHooks, target) });
   // One workspaces reader for the overview stream and the housekeeping inventory's sessions.
+  const phoneAdmission = new PhoneAdmission({ keys: new PhoneKeys(), hold: (card, route) => agentHooks.ownerConfirms.hold(card, route) });
+  // The phones paired so far count; each later one waits for a yes.
+  void phoneAdmission.look();
   const ownerPresses = new OwnerPresses({ phones: () => new OwnerProof().phones(), hold: (card, route, closed) => agentHooks.ownerConfirms.hold(card, route, closed) });
   const requestReviews = modules.has("git") ? new RequestReviews({ press: ownerPresses }) : undefined;
   const overviewMemory = new OverviewMemory(workspacesReader({ modules, info, agentHooks, journal, tabActivity, contextUsage, turnQueue, pullWatches, limitContinues }), overviewEvidence(agentHooks));
@@ -414,20 +418,22 @@ export async function serve(version: string, options: { modelCatalog?: ModelCata
     resources: async () => { const value = await resources.watched(); const badge = await overviewBadge(); return badge ? { ...value, housekeeping: badge } : value; },
     sudo: agentHooks.sudo,
     secrets: agentHooks.secrets,
-    ownerConfirms: agentHooks.ownerConfirms,
+    // A phone that can show a card is there: the moment to ask about another one.
+    ownerConfirms: { list: () => agentHooks.ownerConfirms.list(), subscribe: listener => { void phoneAdmission.look(); return agentHooks.ownerConfirms.subscribe(listener); } },
     ...(inboxActions ? { inboxActions } : {}),
   });
   const gitWatch = new GitWatch();
   // 256 KiB: gitboy's /memory/files asks about up to 500 paths in one query string.
   const http = createServer({ maxHeaderSize: 256 * 1024 }, createRouteHandler({ version, modules, info, computerID, scheduleStore, scheduler, dispatches, agentHooks,
     journal, tabActivity, contextUsage, modelCatalog, modelSwitcher, settingsSwitcher, permissionModeSwitcher, sideQuestions, accountUsage, overviewMemory, resources, housekeeper, codexQuestions, launches, locatedDirectories,
-    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser, studio, pullWatches, limitContinues, requestReviews, ownerPresses }));
+    fanoutMessages, canary, streams, returns, handOffs, inbox, inboxActions, mover, succession, storePulls, gitboyWebhooks, turnQueue, browsers, browserHost, ownerBrowser, studio, pullWatches, limitContinues, requestReviews, ownerPresses, phoneAdmission }));
   http.requestTimeout = 20_000; http.headersTimeout = 10_000; http.maxHeadersCount = 32;
   const ws = new WebSocketServer({ noServer: true, maxPayload: 65_536, perMessageDeflate: false });
   // A paste into a watched browser arrives as one message.
   const browserWs = new WebSocketServer({ noServer: true, maxPayload: MAX_BROWSER_SOCKET_MESSAGE, perMessageDeflate: false });
   const socketPools = new SocketBudget<WebSocket>();
   const streamProof = new OwnerProof();
+  streamProof.newPhone = raw => { void phoneAdmission.look(raw); };
   let stopping = false;
   http.on("upgrade", async (request, socket, head) => {
     socket.on("error", () => socket.destroy());

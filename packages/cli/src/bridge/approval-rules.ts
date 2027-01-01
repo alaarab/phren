@@ -5,8 +5,8 @@ import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { hostname } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { homeDir } from "../home-paths.js";
 import { tryFileLock } from "../governance/locks.js";
+import { PhoneKeys } from "./phone-keys.js";
 import { atomic, BridgeError, bridgeRoot, object } from "./protocol.js";
 // Each context needs at most two reads; slow Git falls back to ordinary approval.
 async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -39,18 +39,9 @@ const policySchema = z.object({ operations: z.array(envelopeSchema).max(2048) })
 const policyPath = (root: string) => path.join(root, "approval-rules.json");
 const forbidden = () => new BridgeError(403, "Confirm this change with the paired iPhone's signing key.");
 
-/** Restricted phone keys only; dispatch keys and arbitrary SSH keys cannot sign policy. */
-async function ownerKeys(): Promise<Set<string>> {
-  const keys = await readFile(path.join(homeDir(), ".ssh", "authorized_keys"), "utf8");
-  const result = new Set<string>();
-  for (const line of keys.split("\n")) {
-    const match = /^restrict,pty,command="sh ~\/\.local\/share\/phren\/bridge\/dispatch" ssh-ed25519 ([A-Za-z0-9+/]+={0,2}) phren-iphone\s*$/.exec(line);
-    if (!match) continue;
-    const wire = Buffer.from(match[1], "base64");
-    // SSH string("ssh-ed25519"), string(32-byte key).
-    if (wire.length === 51 && wire.readUInt32BE(0) === 11 && wire.subarray(4, 15).toString() === "ssh-ed25519" && wire.readUInt32BE(15) === 32) result.add(wire.subarray(19).toString("base64"));
-  }
-  return result;
+/** iPhones that count (phone-keys.ts); dispatch keys and arbitrary SSH keys cannot sign policy. */
+async function ownerKeys(root: string): Promise<Set<string>> {
+  return new Set((await new PhoneKeys({ root }).read()).trusted.filter(key => key.device === "iPhone").map(key => key.raw));
 }
 function verified(envelope: z.infer<typeof envelopeSchema>, keys: Set<string>) {
   const raw = Buffer.from(envelope.publicKey, "base64"), signature = Buffer.from(envelope.signature, "base64"), payload = Buffer.from(envelope.payload, "base64");
@@ -68,7 +59,7 @@ async function privateJSON(file: string, fallback: unknown, max = 2_097_152): Pr
 }
 async function readPolicy(root: string) {
   const policy = policySchema.parse(await privateJSON(policyPath(root), { operations: [] }));
-  const keys = policy.operations.length ? await ownerKeys() : new Set<string>();
+  const keys = policy.operations.length ? await ownerKeys(root) : new Set<string>();
   const rules = new Map<string, ApprovalRule>(), nonces = new Set<string>();
   for (const envelope of policy.operations) {
     const { operation, owner } = verified(envelope, keys);
@@ -104,7 +95,7 @@ export async function listApprovalRules(root = bridgeRoot(), pairedKey?: string)
 }
 /** The signed operations remain on disk and are verified again at every decision. */
 export async function changeApprovalRule(input: unknown, method: "POST" | "DELETE", root = bridgeRoot()) {
-  const envelope = envelopeSchema.parse(input), proof = verified(envelope, await ownerKeys());
+  const envelope = envelopeSchema.parse(input), proof = verified(envelope, await ownerKeys(root));
   if ((method === "DELETE" ? proof.operation.operation !== "revoke" : proof.operation.operation === "revoke") || !Number.isFinite(Date.parse(proof.operation.at)) || Math.abs(Date.now() - Date.parse(proof.operation.at)) > 300_000) throw forbidden();
   return locked(root, async () => {
     const { policy, rules, nonces } = await readPolicy(root);
