@@ -44,6 +44,7 @@ GitHub release notes, and the app shows them when that version is available.
 - A web preview that opened after you left its page is closed again.
 - **Release rights that cannot be read** are no longer shown as "Everything is go", and the offline warning stays until they have been read again.
 - **Every view of an agent that cannot load says why in plain words**, with **Try again** or the update command. An unreadable file list stayed empty, and unreadable memory claimed there were no findings.
+- **A newer draft is kept** when the disk was full and its copy could not be written.
 - **Key names fit your computer**: Linux and Windows show Ctrl where they showed the Mac's ⌘.
 
 ## [0.2.2] - 2026-12-31
