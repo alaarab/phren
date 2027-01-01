@@ -44,7 +44,7 @@ Open). Or clear the quarantine flag:
 Updates: the AppImage and the Windows install download a new release in the
 background and install it when you restart. The macOS app checks every six hours and offers the
 download; it will update itself once the builds are signed. A new version
-shows as a chip in the titlebar: click it for What's new (that version's
+shows as a chip in the list on the left: click it for What's new (that version's
 section of `packages/desktop/CHANGELOG.md`) and Download or Restart to update.
 `PHREN_DESKTOP_UPDATES=off` turns the check off.
 
@@ -116,16 +116,20 @@ Hook and Windows does not, the "This computer" row is left out.
 
 ## Sections
 
-The titlebar pills:
+The list on the left has the pages, then your agents by project, and at the foot
+your computers, account limits and Settings. Code, CI, Trains, Previews and
+Browsers are under More. ⌘[ and ⌘] go back and forward.
 
 | Section | What it holds |
 |---|---|
-| Home | The conductor (open or start one), who needs you (Enter approves, P allows for this project, D denies, O opens), working agents, recent worker returns, the scheduled prompts due in the next 12 hours (Up next), each computer's load |
-| Agents | Sessions by status or by computer, centre tiles, the right tool panel (Changes, Files, Search), a bottom terminal |
-| Review | Worker returns with reports and diffs, line comments sent back as one prompt; Trains: open pull requests per repository with checks and release authority |
+| Home | Who needs you (Enter approves, P allows for this project, D denies, O opens), finished work to check (Looks good, or Send back with your words), working agents, open pull requests, the scheduled prompts due in the next 12 hours (Next) |
+| Agents | In the list: sessions by project, status or computer. On the page: centre tiles, the right tool panel (Changes, Files, Search), a bottom terminal |
+| Computers | Each computer's load, Hook version and state |
+| Finished work | Opens from a finished row on Home: reports and diffs, line comments sent back as one prompt |
+| Trains | Open pull requests per repository with checks and release authority |
 | Conductor | The running conductor, dispatches and returns, the owner inbox, standing grants, computer sets, release authority |
 | Projects | Every project with its summary and counts; skills, knobs, add a project, launch an agent there |
-| Memory | Findings, the review queue (approve, reject, edit), notes, truths, topics and the 3D graph, for any computer's store |
+| Memory | What was saved today, findings, the review queue (approve, reject, edit), notes, truths, topics and the 3D graph, for any computer's store |
 | Code | What changed, most used and code notes from the code index |
 | Schedules | Scheduled prompts, the next runs, history, run now, edit |
 | Previews | Every computer's local web servers and simulators |
@@ -180,7 +184,7 @@ minute or more away and Home's "Since you left" lists the turns agents
 finished meanwhile, the pull requests whose checks passed or failed and accounts
 whose limits reset. The same feed collects while another section is open.
 Recovered accounts show two-line titles and an underlined Usage tag that opens
-account usage. Hand-offs stay on their existing session row without an extra item. Dismiss clears these entries together. Home's Computers rows show each Hook's version and flag
+account usage. Hand-offs stay on their existing session row without an extra item. Dismiss clears these entries together. The Computers page shows each Hook's version and flag
 one older than the newest seen, with its update command to copy. A working
 session that has shown no output for five minutes reads "stalled" on Home and
 in the sidebar, with a notification. Settings › Notifications sets quiet
