@@ -33,6 +33,13 @@ describe("remembered terminal permissions", () => {
     await hooks.syncTerminalDialog(target, false, "working");
     expect(hooks.terminalPrompt(target)?.toolName).toBe("Bash");
   });
+
+  it.each([false, true])("expires unseen requests before a direct read or late blocked sweep (sweep %s)", async sweep => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 30_001);
+    if (sweep) await hooks.syncTerminalDialog(target, true, "blocked");
+    expect(hooks.terminalPrompt(target)).toBeUndefined();
+  });
 });
 
 describe("verified terminal menu navigation", () => {

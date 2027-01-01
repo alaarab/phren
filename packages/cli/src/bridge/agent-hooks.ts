@@ -226,7 +226,7 @@ export class AgentHooks {
   private questionBoundaries = new Map<string, number>();
   questionResolution(target: Target): number | undefined { return this.questionBoundaries.get(targetKey(target)); }
   confirmedTerminalDialog(target: Target): boolean {
-    const key = targetKey(target), entry = this.terminalPrompts.get(key);
+    const key = targetKey(target), entry = this.livePrompt(key);
     return !!entry && (entry.dialog ? this.dialogObservations.get(key)?.confirmed === true : entry.dialogSeenAt !== undefined);
   }
   private dialogReads = new Map<string, number>();
@@ -646,24 +646,41 @@ export class AgentHooks {
     const questions = tool === "AskUserQuestion" ? terminalQuestions(body.input) : undefined;
     const choice = questions ? questionChoice(questions, 0) : terminalChoice(body.input);
     const summary = approvalSummary({ tool, input: body.input, question: tool === "AskUserQuestion" });
-    this.terminalPrompts.set(targetKey(target), { tool, input: body.input, dialogSeenAt, toolUseId: typeof body.toolUseId === "string" ? body.toolUseId : undefined,
+    this.terminalPrompts.set(targetKey(target), { tool, input: body.input, dialogSeenAt,
+      ...(target.source === "codex" && !questions ? { waitingSeen: false } : {}),
+      toolUseId: typeof body.toolUseId === "string" ? body.toolUseId : undefined,
       message: JSON.stringify(body.input || {}, null, 2).slice(0, 32_768), ...(choice ? { choice } : {}),
       ...summary,
       ...(questions ? { questions, questionIndex: 0 } : {}), at: Date.now() });
-    while (this.terminalPrompts.size > 64) this.terminalPrompts.delete(this.terminalPrompts.keys().next().value!);
+    while (this.terminalPrompts.size > 64) this.discardPermission(this.terminalPrompts.keys().next().value!);
   }
-  /** The request the agent is showing in its terminal, if one fell through
-   * in the last fifteen minutes; the caller only asks while the pane waits. */
+  private discardPermission(key: string) {
+    this.terminalPrompts.delete(key);
+    this.promptIds.note(key, undefined);
+    const released = this.releasedHolds.get(key);
+    if (released) { this.dropPushBindings(released.action); this.releasedHolds.delete(key); }
+    this.dropDialogPush(key);
+    this.dropForwardedDialog(key);
+  }
+  private livePrompt(key: string) {
+    const entry = this.terminalPrompts.get(key);
+    if (!entry) return;
+    // An unseen permission may already have been answered in the terminal.
+    if (entry.waitingSeen !== false || Date.now() - entry.at < 30_000) return entry;
+    this.discardPermission(key);
+  }
   terminalPrompt(target: Target): Json | undefined {
-    const key = targetKey(target), entry = this.terminalPrompts.get(key);
+    const key = targetKey(target), entry = this.livePrompt(key);
     if (!entry) return undefined;
-    if (Date.now() - entry.at > 900_000) { this.terminalPrompts.delete(key); return undefined; }
+    if (Date.now() - entry.at > 900_000) { this.discardPermission(key); return undefined; }
     return { toolName: entry.tool, message: entry.message, ...(entry.request ? { request: entry.request } : {}), ...(entry.choice ? { choice: entry.choice } : {}),
       ...(entry.questions?.length ? { questions: entry.questions, questionIndex: entry.questionIndex ?? 0 } : {}), at: new Date(entry.at).toISOString() };
   }
   clearTerminalPrompt(target: Target) {
     const key = targetKey(target);
-    this.terminalPrompts.delete(key); this.dialogObservations.delete(key);
+    if (target.source === "codex") this.discardPermission(key);
+    else this.terminalPrompts.delete(key);
+    this.dialogObservations.delete(key);
     this.dialogEpochs.delete(key);
   }
   /** True while the pane's own terminal is reading a password. */
@@ -671,7 +688,7 @@ export class AgentHooks {
   /** The id of the one prompt `target` shows, for its status frame. `shown` is what that frame publishes. */
   promptId(target: Target, shown: { approval?: Json; questions?: unknown; prompt?: Json; password?: boolean }): string | undefined {
     if (typeof shown.approval?.actionId === "string") return shown.approval.actionId;
-    const key = targetKey(target), entry = this.terminalPrompts.get(key);
+    const key = targetKey(target), entry = this.livePrompt(key);
     const asked = Array.isArray(shown.questions) && shown.questions.length ? shown.questions : undefined;
     if (target.source === "opencode" && typeof shown.prompt?.actionId === "string") {
       const id = shown.prompt.actionId;
@@ -704,8 +721,9 @@ export class AgentHooks {
     const key = targetKey(target), approval = this.approval(target);
     if (approval) { if (approval.actionId !== promptId) throw changed(); return; }
     if (target.source === "opencode") this.checkServedPrompt(target, promptId);
-    if (this.promptIds.current(key)?.id !== promptId) throw changed();
-    const prompt = this.promptIds.current(key)!, entry = this.terminalPrompts.get(key);
+    const entry = this.livePrompt(key);
+    const prompt = this.promptIds.current(key);
+    if (prompt?.id !== promptId) throw changed();
     // Only choices read from the screen can be compared with it. A question's own walk reads
     // its dialog before every key, and a served or queued one is answered by its id.
     if (prompt.kind !== "password" && !entry?.dialog && !entry?.released) return;
@@ -729,15 +747,16 @@ export class AgentHooks {
    * read notes whether the terminal is reading a password. */
   async syncTerminalDialog(target: Target, active: boolean, status?: string): Promise<void> {
     const key = targetKey(target);
-    const entry = this.terminalPrompts.get(key);
+    const entry = this.livePrompt(key);
     // The permission callback can beat Herdr's first blocked snapshot. Only
     // a return to working after that snapshot means the pane resumed.
-    if (target.source === "codex" && entry && !entry.dialog && !entry.released && !entry.questions) {
-      if (status === "blocked" || status === "waiting") entry.waitingSeen = true;
-      // Answered before any snapshot saw it waiting, it must not linger.
-      else if (!active && status === "working" && !entry.waitingSeen && Date.now() - entry.at < 30_000) return;
+    if (entry?.waitingSeen === false) {
+      if (status === "blocked" || status === "waiting") {
+        entry.waitingSeen = true;
+        this.dialogReads.delete(key); // A working-turn read may predate this dialog.
+      } else if (!active && status === "working") return;
     }
-    if (!active) this.clearTerminalPrompt(target);
+    if (!active || (entry?.waitingSeen && status === "working")) this.clearTerminalPrompt(target);
     const running = this.dialogFlights.get(key);
     if (running) return running;
     const work = this.readTerminalDialog(target, active);
@@ -745,7 +764,7 @@ export class AgentHooks {
     try { await work; } finally { if (this.dialogFlights.get(key) === work) this.dialogFlights.delete(key); }
   }
   private async readTerminalDialog(target: Target, active: boolean): Promise<void> {
-    const key = targetKey(target), entry = this.terminalPrompts.get(key), epoch = {};
+    const key = targetKey(target), entry = this.livePrompt(key), epoch = {};
     this.dialogEpochs.set(key, epoch);
     while (this.dialogEpochs.size > 128) this.dialogEpochs.delete(this.dialogEpochs.keys().next().value!);
     // A served OpenCode pane lists its asks over its API; its screen is not read.
@@ -868,12 +887,12 @@ export class AgentHooks {
     this.terminalPrompts.set(key, { tool: "Question", message: dialog.title,
       ...approvalSummary({ tool: "Question", message: dialog.title }),
       choice: dialog, dialog: true, ...(target.source === "claude" ? { dialogSeenAt: now } : {}), at: now });
-    while (this.terminalPrompts.size > 64) this.terminalPrompts.delete(this.terminalPrompts.keys().next().value!);
+    while (this.terminalPrompts.size > 64) this.discardPermission(this.terminalPrompts.keys().next().value!);
   }
   /** Resolve a phone option identifier. Real shortcuts retain their key path;
    * keyless rows are reached and verified before returning Enter to the route. */
   async dialogAnswerKeys<K extends string>(target: Target, keys: readonly K[]): Promise<(K | "Enter")[]> {
-    const entry = this.terminalPrompts.get(targetKey(target));
+    const entry = this.livePrompt(targetKey(target));
     const choice = entry?.choice;
     const option = choice?.options.find(option => keys.includes(option.key as K));
     if (choice && option?.hasKey === false) {
@@ -937,7 +956,7 @@ export class AgentHooks {
   /** The AskUserQuestion this pane waits on as the Hook saw it asked: held, or left to the terminal. */
   askedQuestion(target: Target): { toolUseId?: string; input: unknown } | undefined {
     const key = targetKey(target);
-    const held = [...this.pending.values()].find(entry => entry.tool === "AskUserQuestion" && targetKey(entry.target) === key) ?? this.terminalPrompts.get(key);
+    const held = [...this.pending.values()].find(entry => entry.tool === "AskUserQuestion" && targetKey(entry.target) === key) ?? this.livePrompt(key);
     return held?.tool === "AskUserQuestion" ? { ...(held.toolUseId ? { toolUseId: held.toolUseId } : {}), input: held.input } : undefined;
   }
   /** Answers a question the Hook still holds, which the pane does not draw yet. False when it holds none. */
@@ -981,7 +1000,7 @@ export class AgentHooks {
    * the same verified steps and submit after the last. False when the
    * prompt is not a remembered question, so the keys take the usual path. */
   async answerReleasedQuestion(target: Target, keys: readonly string[]): Promise<boolean> {
-    const key = targetKey(target), entry = this.terminalPrompts.get(key);
+    const key = targetKey(target), entry = this.livePrompt(key);
     if (target.source !== "claude" || !entry?.questions?.length) return false;
     const digits = keys.filter(value => /^[1-9]$/.test(value));
     if (!digits.length) return false;
@@ -1051,7 +1070,7 @@ export class AgentHooks {
       if (Date.now() >= deadline) {
         const message = lines.trim().slice(0, 32_768) || "The terminal is still waiting for an answer.";
         this.terminalPrompts.set(key, { tool: "Permissions", message, ...(choice ? { choice } : {}), at: Date.now() });
-        while (this.terminalPrompts.size > 64) this.terminalPrompts.delete(this.terminalPrompts.keys().next().value!);
+        while (this.terminalPrompts.size > 64) this.discardPermission(this.terminalPrompts.keys().next().value!);
         return { menuClosed: false, waiting: { message, ...(choice ? { choice } : {}) } };
       }
       await new Promise(resolve => setTimeout(resolve, 150));
@@ -1095,8 +1114,9 @@ export class AgentHooks {
       return reported.kind !== "id" || (reported.agent === p.target.source && reported.value === p.target.session);
     })).map(p => p.target.pane));
     // A permission or dialog the pane still draws after its hook let go.
-    for (const [key, entry] of this.terminalPrompts) {
-      if (!entry.choice || entry.questions?.length || Date.now() - entry.at > 900_000) continue;
+    for (const key of this.terminalPrompts.keys()) {
+      const entry = this.livePrompt(key);
+      if (!entry?.choice || entry.questions?.length || Date.now() - entry.at > 900_000) continue;
       const target = JSON.parse(key) as Target;
       if (target.server !== server) continue;
       if (panes.some(pane => pane.pane_id === target.pane && pane.workspace_id === target.workspace && pane.tab_id === target.tab
@@ -1269,7 +1289,7 @@ export class AgentHooks {
     if (released && !this.dialogActions.has(action)) {
       const target = JSON.parse(released[0]) as Target;
       await this.syncTerminalDialog(target, true).catch(() => {});
-      const entry = this.terminalPrompts.get(released[0]);
+      const entry = this.livePrompt(released[0]);
       if (entry?.choice?.title) this.adoptReleasedHold(released[0], target, entry.choice, entry.choice.title);
     }
     return this.dialogActions.has(action);
@@ -1310,7 +1330,7 @@ export class AgentHooks {
       // tab as needing permission from it, and the phone answers it there.
       await this.syncTerminalDialog(target, true, String(pane.agent_status)).catch(() => {});
       if (!this.push.available || [...this.pending.values()].some(held => targetKey(held.target) === key)) continue;
-      const entry = this.terminalPrompts.get(key);
+      const entry = this.livePrompt(key);
       const title = entry?.dialog || entry?.released ? entry.choice?.title : undefined;
       if (!entry?.choice || !title) { this.dropDialogPush(key); continue; }
       const shown = this.dialogPushes.get(key);
@@ -1389,7 +1409,7 @@ export class AgentHooks {
       return { actionId, tool: clip(held.toolName, 200) ?? "action", ...(title ? { title } : {}), ...(request ? { request } : {}),
         ...(pending ? { requestKind: pending.requestKind } : {}), ...(expiresAt ? { expiresAt } : {}), ...(conductor ? { conductor } : {}), ...(pushed ? { pushed: true as const } : {}) };
     }
-    const key = targetKey(target), entry = this.terminalPrompts.get(key);
+    const key = targetKey(target), entry = this.livePrompt(key);
     const title = entry && (entry.dialog || entry.released) ? entry.choice?.title : undefined;
     if (!entry?.choice || !title) return undefined;
     // The ask was offered while held: keep offering it under the same id.
@@ -1513,7 +1533,7 @@ export class AgentHooks {
       clearTimeout(held.timer); this.pending.delete(action); this.pushedHolds.delete(action); this.dropPushBindings(action);
       if (!held.response.destroyed) held.response.end("{}");
     }
-    const hold = this.releasedHolds.get(key), remembered = this.terminalPrompts.get(key);
+    const hold = this.releasedHolds.get(key), remembered = this.livePrompt(key);
     if (remembered && settled({ tool: remembered.tool, input: remembered.input, toolUseId: remembered.toolUseId })) {
       this.terminalPrompts.delete(key);
       if (hold) { this.dropPushBindings(hold.action); this.releasedHolds.delete(key); }
@@ -1747,7 +1767,10 @@ export class AgentHooks {
           res.end(JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: "Denied by an owner approval rule." } } }));
           return;
         }
-        if (body.event === "PermissionRequest") this.terminalPrompts.delete(targetKey(target));
+        if (body.event === "PermissionRequest") {
+          if (target.source === "codex") this.clearTerminalPrompt(target);
+          else this.terminalPrompts.delete(targetKey(target));
+        }
         if (body.event === "PermissionRequest" && ruleEffect !== "always-ask") {
           const conductor = conductorCall(String(body.tool || "action"), body.input);
           if (conductor) {
