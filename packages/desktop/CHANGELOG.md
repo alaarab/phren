@@ -25,6 +25,7 @@ GitHub release notes, and the app shows them when that version is available.
 ### Fixed
 
 - **Every view of an agent that cannot load says why in plain words**, with **Try again** or the update command. An unreadable file list stayed empty, and unreadable memory claimed there were no findings.
+- **Key names fit your computer**: Linux and Windows show Ctrl where they showed the Mac's ⌘.
 
 ## [0.2.2] - 2026-12-31
 

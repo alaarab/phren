@@ -9,6 +9,7 @@ import { createTabs } from "./tabs.js";
 import { placeChildren } from "../dom.js";
 import { closeTargets, keptNotice, planClose, tabMenuItems } from "./tab-close.js";
 import { openTabMenu } from "./tab-menu.js";
+import { keyText } from "./key-text.js";
 
 const LAYOUT_KEY = "phren.desktop.layout";
 const MIN_RATIO = 0.12;
@@ -45,7 +46,7 @@ export function createTiles(rootEl, { onActivate, onBlank, onEmpty, onClose, req
     emptyTitle.textContent = "What should we work on?";
     const emptyHint = document.createElement("div");
     emptyHint.className = "tile-empty-hint";
-    emptyHint.textContent = "Open a session from the left, press \u2318K to search, or start a new agent.";
+    emptyHint.textContent = `Open a session from the left, press ${keyText("cmd+k")} to search, or start a new agent.`;
     const emptyBtn = document.createElement("button");
     emptyBtn.type = "button";
     emptyBtn.className = "tile-empty-btn";

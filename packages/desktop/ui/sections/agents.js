@@ -21,6 +21,7 @@ import { createClosedStack } from "../shell/closed-tabs.js";
 import { layoutTree } from "../shell/herdr-layout.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { canEndAgent, endAgent, endPaneShell, mayEndOwnShell, reopened, sayGoesOn } from "../shell/end-session.js";
+import { keyText } from "../shell/key-text.js";
 
 // The right panel's tabs, and the panes under each. Result and History are two
 // halves of the same Changes component; Files holds the tree and the search.
@@ -65,8 +66,8 @@ export function mountAgents(root) {
           <div class="layout-actions" role="menu" aria-label="Pane actions">
             <button class="layout-btn" role="menuitem" tabindex="-1" data-act="mirror" type="button" title="Arrange tiles like this session's Herdr tab">Mirror tab</button>
             <button class="layout-btn" role="menuitem" tabindex="-1" data-act="terminal" type="button" title="A shell in this project, in a new tile">Shell</button>
-            <button class="layout-btn" role="menuitem" tabindex="-1" data-act="split-right" type="button" title="Split side by side (\u2318\\)">Split \u2192</button>
-            <button class="layout-btn" role="menuitem" tabindex="-1" data-act="split-down" type="button" title="Split top and bottom (\u2318\u21e7\\)">Split \u2193</button>
+            <button class="layout-btn" role="menuitem" tabindex="-1" data-act="split-right" type="button" title="Split side by side (${keyText("cmd+\\")})">Split \u2192</button>
+            <button class="layout-btn" role="menuitem" tabindex="-1" data-act="split-down" type="button" title="Split top and bottom (${keyText("cmd+shift+\\")})">Split \u2193</button>
             <button class="layout-btn" role="menuitem" tabindex="-1" data-act="zoom" type="button" title="Zoom the focused tile">Zoom</button>
           </div>
         </div>
@@ -395,7 +396,7 @@ export function mountAgents(root) {
       noteGoesOn(doc);
       closedChats.push({ computer: doc.computer, id: doc.child.id, tile: where?.tile, index: where?.index, after: where?.after, mode: doc.persist?.mode });
     },
-    emptyText: "Pick a session, or press \u2318K.",
+    emptyText: `Pick a session, or press ${keyText("cmd+k")}.`,
     onActivate(doc) {
       // The focused tab of the focused tile, whatever its kind: the window title's source (shell/window-title.js).
       focusedDoc = doc;
