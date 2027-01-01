@@ -762,9 +762,17 @@ describeAll.skipIf(process.platform === "win32")("standalone Phren service", () 
     // A new Hook loads its bundle before it answers, which takes seconds on a
     // loaded CI runner: wait until it answers or exits, not a fixed 2 s.
     const started = hook;
+    // The public health route starts listening before the callback socket.
+    // Wait for both listeners without submitting a permission request twice.
+    const callbacksReady = () => new Promise<boolean>(resolve => {
+      const socket = createConnection(path.join(root, "bridge/agent.sock"));
+      socket.once("connect", () => { socket.end(); resolve(true); });
+      socket.once("error", () => resolve(false));
+      socket.setTimeout(HOOK_START_MS, () => { socket.destroy(); resolve(false); });
+    });
     let ready = false;
     await waitFor(async () => started.exitCode !== null || started.signalCode !== null
-      || (ready = await api("/v1/health").then(r => r.status === 200, () => false)), HOOK_START_MS);
+      || (ready = await callbacksReady() && await api("/v1/health").then(r => r.status === 200, () => false)), HOOK_START_MS);
     expect(ready, log).toBe(true);
   }
   /** SIGTERM, then SIGKILL when a Hook still has not exited three seconds later. */
