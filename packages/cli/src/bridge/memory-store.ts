@@ -71,7 +71,7 @@ export function githubStoreRepository(remote: string): string | undefined {
 
 /** The remote a store syncs with, on any Git host: how two computers know they hold the same store. Never its credentials. */
 export function storeRemoteAddress(remote: string): { host: string; repository: string } | undefined {
-  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):(?!\/\/)([^\s]+)$/.exec(remote.trim());
+  const scp = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]{2,}):(?!\/\/)([^\s]+)$/.exec(remote.trim());
   let host: string, pathname: string;
   if (scp) [, host, pathname] = scp;
   else {
@@ -98,10 +98,18 @@ export async function storeRepositoryIdentity(store: string): Promise<{ reposito
   return repository && branch.trim() ? { repository, branch: branch.trim() } : undefined;
 }
 
+/** The store's repository on whatever Git host it syncs with, and its branch: what a phone that reads
+ * the same repository directly needs to see that both are one store. */
+async function storeSource(store: string): Promise<{ host: string; repository: string; branch: string } | undefined> {
+  const [remote, branch] = await Promise.all([storeRemote(store),
+    git(store, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => "")]);
+  return remote && branch.trim() ? { ...remote, branch: branch.trim() } : undefined;
+}
+
 const unusedStoreFile = (relative: string) => /^[^/]+\/tasks\.md$/i.test(relative);
 
 /** A tree sha for the store's current working tree, written through a private index. */
-export function storeHead(store: string, indexFile = path.join(bridgeRoot(), "store-snapshot.index")): Promise<{ sha: string; repositoryIdentity?: { repository: string; branch: string } }> {
+export function storeHead(store: string, indexFile = path.join(bridgeRoot(), "store-snapshot.index")): Promise<{ sha: string; repositoryIdentity?: { repository: string; branch: string }; storeRemote?: { host: string; repository: string; branch: string } }> {
   return serialized(async () => {
     if (!await isRepository(store)) throw new BridgeError(409, "This computer's phren store is not a git repository. Run phren init.");
     await mkdir(path.dirname(indexFile), { recursive: true, mode: 0o700 });
@@ -112,8 +120,8 @@ export function storeHead(store: string, indexFile = path.join(bridgeRoot(), "st
     }
     await git(store, ["add", "--all", "--", ".", EXCLUDE_STORE_LOCKS, ":(exclude,glob,icase)*/tasks.md"], env);
     const sha = (await git(store, ["write-tree"], env)).trim();
-    const repositoryIdentity = await storeRepositoryIdentity(store);
-    return { sha, ...(repositoryIdentity ? { repositoryIdentity } : {}) };
+    const [repositoryIdentity, storeRemote] = await Promise.all([storeRepositoryIdentity(store), storeSource(store)]);
+    return { sha, ...(repositoryIdentity ? { repositoryIdentity } : {}), ...(storeRemote ? { storeRemote } : {}) };
   });
 }
 
