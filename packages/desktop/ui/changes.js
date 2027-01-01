@@ -56,6 +56,8 @@ export function openChanges(el, ctx) {
     commit: null, session: null, sessionOpen: null,
     // The diff's choice, its answer, the picked commit, and the files opened or closed by hand.
     choice: "open", choiceData: null, choiceStamp: null, picked: null, folds: {}, choiceMenu: false, noteMenu: null,
+    // New folders opened under "Not committed": path to the rows in it; null while read, a text when it could not be.
+    folders: {},
     connect: null, merge: null,
     // Phren findings about the changed files: `key` is the project and paths asked for.
     knows: { key: "", findings: [], open: false, file: null, full: null },
@@ -277,7 +279,7 @@ export function openChanges(el, ctx) {
 
   // Everything read for one checkout; the next one starts empty.
   function clearScope() {
-    state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {}; items = []; diffTruncated = false;
+    state.status = null; state.expanded = null; state.diffs = {}; state.addedText = {}; state.folders = {}; items = []; diffTruncated = false;
     state.choice = "open"; state.choiceData = null; state.picked = null; state.folds = {}; state.choiceMenu = false; state.noteMenu = null;
     state.log = null; state.branches = null; state.pulls = null; state.merge = null; state.worktrees = null;
     state.error = ""; pullsRequested = false;
@@ -361,13 +363,17 @@ export function openChanges(el, ctx) {
     const checkout = reviewCheckout(res.repository);
     const reviewed = await Promise.all((res.files || []).map(async f => ({ path: f.path, staged: !!f.staged, ...await reviewItem(checkout,f,
       diffs[f.path]?.sections?.find(s => s.kind === (f.staged ? 'staged' : 'unstaged')),truncated) })));
-    const open = state.expanded && (res.files || []).find((x) => x.path === state.expanded.path && !!x.staged === state.expanded.staged);
+    const asked = Object.keys(state.folders), folders = await readFolders(read, res.files || []);
+    const rows = [...(res.files || []), ...Object.values(folders).filter(Array.isArray).flat()];
+    const open = state.expanded && rows.find((x) => x.path === state.expanded.path && !!x.staged === state.expanded.staged);
     const text = open && isAdded(open) && !hasHunks(diffs[open.path]) ? await readAdded(open) : undefined;
     if (!current()) throw SUPERSEDED;
     // One step, so nothing drawn meanwhile pairs new rows with old patches.
     state.status = res; bindDrafts(); state.diffs = diffs; diffTruncated = truncated; items = reviewed;
+    // A folder opened while this was being read keeps what it has.
+    state.folders = Object.fromEntries(Object.entries(state.folders).filter(([path]) => path in folders || !asked.includes(path)).map(([path, old]) => [path, folders[path] ?? old]));
     if (text !== undefined) state.addedText[open.path] = text;
-    if (state.expanded && !(res.files || []).some((x) => x.path === state.expanded.path && !!x.staged === state.expanded.staged)) state.expanded = null;
+    if (state.expanded && !rows.some((x) => x.path === state.expanded.path && !!x.staged === state.expanded.staged)) state.expanded = null;
     loadPullsQuiet();
     loadKnowsQuiet();
   }
@@ -378,7 +384,8 @@ export function openChanges(el, ctx) {
     const { choice, picked } = state;
     const status = await read("/v1/git/status");
     state.status = status; bindDrafts();
-    const stamp = choice === "branch" && !status.truncated ? JSON.stringify([statusStamp(status), status.base]) : null;
+    // The status does not look inside a new folder, so it cannot vouch for one.
+    const stamp = choice === "branch" && !status.truncated && !(status.files || []).some(f => f.directory) ? JSON.stringify([statusStamp(status), status.base]) : null;
     if (state.choiceData && (choice === "commit" || (stamp && stamp === state.choiceStamp))) return;
     const data = choice === "commit" ? await read("/v1/git/show", { sha: picked.sha })
       : choice === "turn" ? await read("/v1/git/session-changes", { lastTurn: true }) : await read("/v1/git/branch-diff");
@@ -390,7 +397,7 @@ export function openChanges(el, ctx) {
     // A closed file's text is read when it opens, so an old one is not kept.
     state.choiceData = data; state.choiceStamp = stamp; state.addedText = Object.fromEntries(texts);
   }
-  const needsText = (f) => state.choice !== "commit" && isAdded(f) && !hasHunks(f) && !f.binary && !f.redacted && !f.sections.length;
+  const needsText = (f) => state.choice !== "commit" && !f.directory && isAdded(f) && !hasHunks(f) && !f.binary && !f.redacted && !f.sections.length;
 
   function choose(choice, picked = null) {
     state.choiceMenu = false; state.noteMenu = null; state.sheet = null;
@@ -463,6 +470,43 @@ export function openChanges(el, ctx) {
   async function readAdded(f) {
     try { return (await readRepoFile(computer, state.worktree ? {...target,worktree:state.worktree} : target, f.path)).text || ""; }
     catch { return null; }
+  }
+
+  // What stands in a new folder nobody staged, one level at a time.
+  async function readFolder(read, path) {
+    try {
+      const { files = [], totalFiles = 0 } = await read("/v1/git/status", { untrackedPath: path.replace(/\/$/, "") });
+      // The Hook lists so many entries of one folder and says how many there are.
+      return totalFiles > files.length ? Object.assign(files, { total: totalFiles }) : files;
+    }
+    catch (e) { if (e === SUPERSEDED) throw e; return e.message || String(e); }
+  }
+  // The opened folders again, a folder inside another after it; one that is gone or staged drops out.
+  async function readFolders(read, files) {
+    const folders = {};
+    let known = files;
+    for (const path of Object.keys(state.folders).sort((a, b) => a.length - b.length)) {
+      if (!known.some(f => f.directory && f.path === path)) continue;
+      folders[path] = await readFolder(read, path);
+      if (Array.isArray(folders[path])) known = [...known, ...folders[path]];
+    }
+    return folders;
+  }
+  async function toggleFolder(f) {
+    state.rowMenu = null;
+    if (f.path in state.folders) {
+      for (const path of Object.keys(state.folders)) if (path.startsWith(f.path)) delete state.folders[path];
+      if (state.expanded?.path.startsWith(f.path)) state.expanded = null;
+      render();
+      return;
+    }
+    state.folders[f.path] = null;
+    render();
+    try {
+      const rows = await readFolder(reader(), f.path);
+      if (state.folders[f.path] === null) state.folders[f.path] = rows;
+    } catch (e) { if (e !== SUPERSEDED) throw e; return; }
+    render();
   }
 
   async function loadDiff(f) {
@@ -818,11 +862,12 @@ export function openChanges(el, ctx) {
     head.append(name, stat);
     const commit = state.choiceData;
     if (state.choice === "commit") head.appendChild(icon("⇄", "Open side-by-side diff", () => openHere(f.path, { commit: { sha: commit.sha, short: commit.short, parent: (commit.parents || [])[0] || null, oldPath: f.oldPath || f.path } })));
-    else if (f.status !== "D") head.appendChild(icon("↗", "Open file", () => openHere(f.path)));
+    else if (f.status !== "D" && !f.directory) head.appendChild(icon("↗", "Open file", () => openHere(f.path)));
     card.appendChild(head);
     if (!open) return card;
     const wrap = div("chg-diff");
     if (f.redacted) wrap.appendChild(div("chg-diff-label", "Patch hidden: this looks like a secrets file."));
+    else if (f.directory) wrap.appendChild(div("chg-diff-label", "A new folder. This branch has too many new files to list one by one."));
     else if (f.binary) wrap.appendChild(div("chg-diff-label", "Binary file"));
     else if (needsText(f)) renderAdded(wrap, f.path);
     else for (const sec of f.sections) {
@@ -1112,26 +1157,39 @@ export function openChanges(el, ctx) {
     head.appendChild(span("", title));
     head.appendChild(span("chg-pill", String(files.length)));
     sec.appendChild(head);
-    for (const f of files) {
-      sec.appendChild(renderFileRow(f));
-      if (state.confirm && state.confirm.kind === "discard" && state.confirm.path === f.path) sec.appendChild(renderDiscardConfirm(f));
-      else if (state.expanded && state.expanded.path === f.path && state.expanded.staged === !!f.staged) sec.appendChild(renderDiff(f));
-    }
+    for (const f of files) addFile(sec, f);
     return sec;
   }
 
-  function renderFileRow(f) {
+  // `inside`: a row of a new folder. It is read and commented on; the folder's own row stages it all.
+  function addFile(sec, f, inside = false) {
+    sec.appendChild(renderFileRow(f, inside));
+    if (state.confirm && state.confirm.kind === "discard" && state.confirm.path === f.path) sec.appendChild(renderDiscardConfirm(f));
+    else if (!f.directory && state.expanded && state.expanded.path === f.path && state.expanded.staged === !!f.staged) sec.appendChild(renderDiff(f));
+    if (!f.directory || !(f.path in state.folders)) return;
+    const rows = state.folders[f.path], list = div("chg-folder-files");
+    if (Array.isArray(rows) && rows.length) {
+      for (const row of rows) addFile(list, row, true);
+      if (rows.total) list.appendChild(div("chg-note", `Showing ${rows.length} of ${rows.total} entries in this folder.`));
+    }
+    else list.appendChild(div("chg-note", rows === null ? "Loading…" : typeof rows === "string" ? rows : "No files to show in this folder."));
+    sec.appendChild(list);
+  }
+
+  function renderFileRow(f, inside = false) {
     const row = div("chg-row");
     row.dataset.reviewRow = `${f.path}\x01${!!f.staged}`;
     // Keep the name opening the centre diff; Preview offers inline review.
     row.onclick = () => {
-      if (f.status === '?' || f.status === 'D') toggleDiff(f);
+      if (f.directory) toggleFolder(f);
+      else if (f.status === '?' || f.status === 'D') toggleDiff(f);
       else openHere(f.path, { diff: true });
     };
     row.appendChild(div("chg-tile " + tileClass(f.status), f.status === "?" ? "?" : f.status));
     const main = div("chg-main");
-    main.appendChild(div("chg-name", basename(f.path)));
-    const dir = dirname(f.path);
+    const path = f.path.replace(/\/$/, "");
+    main.appendChild(div("chg-name", basename(path) + (f.directory ? "/" : "")));
+    const dir = inside ? "" : dirname(path);
     if (dir) main.appendChild(div("chg-folder", dir));
     row.appendChild(main);
     const stat = div("chg-stat");
@@ -1151,10 +1209,14 @@ export function openChanges(el, ctx) {
     mark.setAttribute('aria-label',reviewed ? 'Mark file unreviewed' : 'Mark file reviewed');
     mark.setAttribute('aria-pressed', String(reviewed)); mark.disabled = !item?.fingerprint;
     mark.title = item?.fingerprint ? (reviewed ? 'Mark file unreviewed' : 'Mark file reviewed') : 'Cannot mark reviewed without a complete patch';
-    row.appendChild(mark);
-    actions.appendChild(icon('≡', 'Preview diff and add comments', () => toggleDiff(f)));
-    actions.appendChild(icon("↗", "Open file", () => openHere(f.path)));
+    if (!inside) row.appendChild(mark);
+    if (f.directory) actions.appendChild(icon('≡', f.path in state.folders ? 'Close this folder' : 'Show the files in this folder', () => toggleFolder(f)));
+    else {
+      actions.appendChild(icon('≡', 'Preview diff and add comments', () => toggleDiff(f)));
+      actions.appendChild(icon("↗", "Open file", () => openHere(f.path)));
+    }
     if (f.status !== "?" && f.status !== "D") actions.appendChild(icon("⇄", "Open side-by-side diff", () => openHere(f.path, { diff: true })));
+    if (inside) { row.appendChild(actions); return row; }
     if (f.staged) actions.appendChild(icon("−", "Unstage", () => doUnstage(f)));
     else {
       actions.appendChild(icon("+", "Stage", () => doStage(f)));
@@ -1174,7 +1236,7 @@ export function openChanges(el, ctx) {
 
   function renderDiscardConfirm(f) {
     const row = div("chg-confirm");
-    row.appendChild(span("", `Discard changes to ${basename(f.path)}? This cannot be undone.`));
+    row.appendChild(span("", `Discard changes to ${basename(f.path.replace(/\/$/, ""))}? This cannot be undone.`));
     row.appendChild(button("Discard", "chg-btn danger", doDiscard));
     row.appendChild(button("Cancel", "chg-btn stage", () => { state.confirm = null; render(); }));
     return row;
@@ -1299,6 +1361,8 @@ export function openChanges(el, ctx) {
 
   async function toggleDiff(f) {
     state.rowMenu = null;
+    // Next unreviewed stops at a new folder too, and shows what is in it.
+    if (f.directory) { state.expanded = { path: f.path, staged: false }; if (f.path in state.folders) render(); else await toggleFolder(f); return; }
     const same = state.expanded && state.expanded.path === f.path && state.expanded.staged === !!f.staged;
     if (same) { state.expanded = null; render(); return; }
     state.expanded = { path: f.path, staged: !!f.staged };

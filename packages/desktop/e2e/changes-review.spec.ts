@@ -129,3 +129,69 @@ test('commit and review drafts survive a reload only in their session and checko
   await openCommit();
   await expect(commit).toHaveValue('Worker commit');
 });
+
+test('a new folder nobody staged opens to its files, which can be read and commented on', async ({page}) => {
+  const folder = (path: string) => ({path,status:'?',staged:false,directory:true,additions:0,deletions:0,countsComplete:false});
+  const file = (path: string) => ({path,status:'?',staged:false,additions:2,deletions:0,countsComplete:true,fingerprint:path});
+  const inside: Record<string, object[]> = {fresh:[file('fresh/a.ts'),folder('fresh/deep/')],'fresh/deep':[file('fresh/deep/b.ts')]};
+  let gone = false, many = false;
+  h = await startHarness('new-folder', {files:{'fresh/a.ts':'one\ntwo\n','fresh/deep/b.ts':'deep\n'}, routes:{
+    'POST /v1/git/status': (_req, body) => {
+      const under = (body as {untrackedPath?: string}).untrackedPath;
+      return {json:{repository:'/repo',branch:'feature',defaultBranch:'main',base:{branch:'main',commits:0,additions:0,deletions:0},...(under === 'fresh/deep' && many ? {totalFiles:731,truncated:true} : {}),files:under ? inside[under] : gone ? [] : [folder('fresh/')]}};
+    },
+    'POST /v1/diff': () => ({json:{root:'/repo',files:[]}}),
+    'POST /v1/git/branch-diff': () => many ? {json:{base:{branch:'main',sha:'a'},branch:'feature',totalFiles:1,additions:0,deletions:0,truncated:true,files:[{...folder('fresh/'),sections:[]}]}} : ({json:{base:{branch:'main',sha:'a'},branch:'feature',totalFiles:1,additions:2,deletions:0,truncated:false,files:[{...file('fresh/a.ts'),sections:[]}]}}),
+  }});
+  await page.goto(h.url,{waitUntil:'domcontentloaded'});
+  await page.locator('.section-pill[data-section="agents"]').click();
+  await page.locator('.sb-row',{hasText:'Fix login'}).click();
+  const names = page.locator('.chg-row .chg-name');
+  await expect(names).toHaveText(['fresh/']);
+  await names.first().click();
+  await expect(names).toHaveText(['fresh/','a.ts','deep/']);
+  await names.nth(2).click();
+  await expect(names).toHaveText(['fresh/','a.ts','deep/','b.ts']);
+  await names.nth(1).click();
+  await expect(page.locator('.chg-diff')).toContainText('two');
+  // The open folders and the open file stay through a refresh.
+  const refresh = () => page.evaluate(() => window.dispatchEvent(new CustomEvent('phren:git-changed',{detail:{computer:'This computer',session:'sess-fix-login'}})));
+  const reads = () => h.hook.calls.filter(c => c.path === '/v1/git/status' && (c.body as {untrackedPath?: string}).untrackedPath === 'fresh/deep').length;
+  const before = reads();
+  await refresh();
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(names).toHaveText(['fresh/','a.ts','deep/','b.ts']);
+  await expect(page.locator('.chg-diff')).toContainText('two');
+  await page.getByRole('button',{name:'Add comment on fresh/a.ts:2 (new side)'}).click();
+  await page.getByRole('dialog').getByRole('textbox').fill('Say what two is.');
+  await page.getByRole('button',{name:'Save comment'}).click();
+  await expect(page.locator('.chg-note-card')).toContainText('Say what two is.');
+  // Only the folder's own row can stage.
+  await expect(page.locator('.chg-row').getByTitle('Stage',{exact:true})).toHaveCount(1);
+  await expect(page.getByText('Could not read this file.')).toHaveCount(0);
+
+  // The status cannot see into a new folder, so the whole branch is read again each time.
+  await page.locator('.chg-choice').click(); await page.locator('[data-choice="branch"]').click();
+  await expect(page.locator('.chg-file')).toContainText('two');
+  const branch = () => h.hook.calls.filter(c => c.path === '/v1/git/branch-diff').length, once = branch();
+  await page.waitForTimeout(1100);
+  await refresh();
+  await expect.poll(branch).toBeGreaterThan(once);
+  // More new files than one answer holds: the folder is a row that says so, and nothing tries to read it.
+  many = true;
+  await page.waitForTimeout(1100);
+  await refresh();
+  const row = page.locator('.chg-file');
+  await expect(row).toContainText('fresh/');
+  if (await row.getByRole('button',{name:/fresh/}).getAttribute('aria-expanded') !== 'true') await row.getByRole('button',{name:/fresh/}).click();
+  await expect(row).toContainText('too many new files to list one by one');
+  await expect(row.getByTitle('Open file')).toHaveCount(0);
+  await expect(page.getByText('Could not read this file.')).toHaveCount(0);
+
+  await page.locator('.chg-choice').click(); await page.locator('[data-choice="open"]').click();
+  await expect(names.first()).toHaveText('fresh/');
+  await expect(page.locator('.chg-folder-files')).toContainText(['Showing 1 of 731 entries in this folder.']);
+  gone = true;
+  await refresh();
+  await expect(names).toHaveCount(0);
+});
