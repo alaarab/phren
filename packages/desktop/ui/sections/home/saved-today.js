@@ -23,6 +23,10 @@ function recent(findings) {
     .map((f) => ({ id: String(f.id), text: String(f.text ?? "").replace(/\s+/g, " ").trim(), created: f.created }));
 }
 
+const LATEST = 12;
+/** The newest findings of the last read, however old: a project's page shows them. */
+export const latestFindings = (computer, project) => reads.get(readKey(computer, project))?.latest ?? [];
+
 export function loadFindings(computer, project, { fetchStale, force = false }) {
   const key = readKey(computer, project);
   const cached = reads.get(key);
@@ -32,7 +36,9 @@ export function loadFindings(computer, project, { fetchStale, force = false }) {
   entry.promise = hookGet(computer, `/v1/projects/${encodeURIComponent(project)}/memory`).then((body) => {
     entry.pending = false;
     entry.at = Date.now();
-    entry.value = recent(Array.isArray(body?.findings) ? body.findings : []);
+    const all = Array.isArray(body?.findings) ? body.findings : [];
+    entry.value = recent(all);
+    entry.latest = all.filter((f) => f?.text).sort((a, b) => String(b.created ?? "").localeCompare(String(a.created ?? ""))).slice(0, LATEST);
     return entry.value;
   }, (error) => {
     if (reads.get(key) === entry) { if (cached) reads.set(key, cached); else reads.delete(key); }

@@ -181,6 +181,32 @@ export function applyKnobs(yaml, values) {
 
 // ------------------------------------------------------------- computer data
 
+/**
+ * The projects of every computer, each name once: which computers have it, its
+ * sessions there, and the newest facts. `sessionsFor(computer, name)` gives rows.
+ */
+export function mergeProjects(projects, sessionsFor) {
+  const merged = new Map();
+  for (const project of projects) {
+    const one = merged.get(project.name) ?? { name: project.name, computers: [], copies: [], sessions: [], findings: 0, summaryLine: "", last: "" };
+    merged.set(project.name, one);
+    const sessions = sessionsFor(project.computer, project.name);
+    one.computers.push(project.computer);
+    one.copies.push(project);
+    one.sessions.push(...sessions);
+    one.findings = Math.max(one.findings, project.counts?.findings ?? 0);
+    one.summaryLine ||= project.summaryLine ?? "";
+    for (const at of [project.lastSeen, ...sessions.map((row) => row.child.lastChangedAt)]) if (at && at > one.last) one.last = at;
+  }
+  return [...merged.values()];
+}
+
+/** The copy a project's page opens on: where its newest agent is, else a checkout, else any. */
+export function mainCopy(project) {
+  const newest = [...project.sessions].sort((a, b) => String(b.child.lastChangedAt ?? "").localeCompare(String(a.child.lastChangedAt ?? "")))[0];
+  return newest?.computer ?? (project.copies.find((copy) => copy.directory) ?? project.copies[0]).computer;
+}
+
 /** The store-tree nodes under one project: its blob paths by relative name. */
 export function projectFiles(tree, name) {
   const files = new Map();

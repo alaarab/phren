@@ -1,8 +1,8 @@
 import { repositories } from "../shell/resources.js";
 import { openForge } from "./forge.js";
 import { el } from "../dom.js";
-// Projects: every project across the computers as a grid of cards. Each card
-// opens a detail page with the project's memory (summary, open work, live
+// Projects: every project once, whichever computers have it. Each row
+// opens a page with the project's memory (summary, open work, live
 // sessions, skills, knobs). Add a repository to a computer, or launch an agent
 // straight into a project. The store routes read a computer's phren store;
 // the phone's Projects screen is the base, drawn with the desktop's variables.
@@ -11,13 +11,15 @@ import { openLaunchSheet } from "../shell/launch.js";
 import { sessions as allSessions, projectOf, store } from "../shell/store.js";
 import { sectionHandle, showSection } from "../shell/sections.js";
 import { storeBlobText, storeTree } from "../store-cache.js";
-import { countActiveFindings, firstLine, parseKnows, projectFiles } from "./projects/data.js";
+import { countActiveFindings, firstLine, mainCopy, mergeProjects, parseKnows, projectFiles } from "./projects/data.js";
 import { createSheets } from "./projects/sheets.js";
 import { createDialogs } from "./projects/dialogs.js";
 import { createForge } from "./projects/forge.js";
 import { createToday } from "./projects/today.js";
 import { createDetail } from "./projects/detail.js";
-import { createGrid } from "./projects/grid.js";
+import { computerMarks, createGrid } from "./projects/grid.js";
+import { createIssues } from "./projects/issues.js";
+import { hostColor } from "../shell/host-color.js";
 import { createPaint, patchChildren } from "./refresh.js";
 
 const STYLE_ID = "projects-styles";
@@ -175,26 +177,47 @@ export function mountProjects(root) {
       const back = el("button", "pj-back", "\u2039 Projects");
       back.addEventListener("click", () => { state.view = "grid"; state.detail = null; render(); });
       const title = el("h1", "pj-title", state.detail.name);
-      const host = el("span", "pj-host", state.detail.computer);
+      // Where its folder, branch and pull requests are read: one of the computers that have it.
+      const copies = copiesOf(state.detail.name);
+      const host = el("span", "pj-copies");
+      host.setAttribute("role", "group");
+      host.setAttribute("aria-label", "Computer");
+      for (const copy of copies) {
+        const on = copy.computer === state.detail.computer;
+        const button = el("button", `pj-host${on ? " selected" : ""}`, copy.computer);
+        button.type = "button";
+        button.style.setProperty("--host-color", hostColor(copy.computer));
+        button.setAttribute("aria-pressed", String(on));
+        button.addEventListener("click", () => openPage({ computer: copy.computer, name: state.detail.name }));
+        host.append(button);
+      }
       const spacer = el("span", "pj-spacer");
       const launch = el("button", "pj-btn accent", "New agent");
       launch.addEventListener("click", () => openLaunchSheet({ project: state.detail.name, computer: state.detail.computer, title: `New agent in ${state.detail.name}` }));
-      const start = [back, title, host, spacer];
+      const line = el("span", "pj-line", copies.find((copy) => copy.summaryLine)?.summaryLine ?? "");
+      const start = [back, title, line, spacer, host];
+      const folder = state.data.get(state.detail.computer)?.projects.get(state.detail.name)?.directory;
+      const shellBtn = el("button", "pj-btn", "Shell");
+      shellBtn.disabled = !folder;
+      shellBtn.title = folder ? `A shell in ${folder}` : "This computer has no folder of the project.";
+      shellBtn.addEventListener("click", () => { const { computer } = state.detail; showSection("agents"); sectionHandle("agents")?.openShell?.(computer, folder); });
       const knobsBtn = el("button", "pj-btn", "Knobs");
       knobsBtn.addEventListener("click", () => openKnobs(state.detail));
       // Ask phren about this project from its memory, without tools.
       const chat = el("button", "pj-btn", "Quick chat");
       chat.addEventListener("click", () => openLaunchSheet({ chat: true, project: state.detail.name, computer: state.detail.computer, title: `Quick chat about ${state.detail.name}` }));
-      const ci = el("button", "pj-btn", "CI");
+      const ci = el("button", "pj-btn", "Checks");
       ci.addEventListener("click", () => {
         const detail = state.detail;
         const data = state.data.get(detail.computer)?.projects.get(detail.name)?.forge?.data;
         openForge({ computer: detail.computer, project: detail.name, host: data?.host, webUrl: data?.host?.webUrl });
       });
-      drawHeader([...start, ci, knobsBtn, chat, launch]);
+      drawHeader([...start, ci, knobsBtn, shellBtn, chat, launch]);
       return;
     }
     const title = el("h1", "pj-title", "Projects");
+    const loaded = onlineComputers().flatMap((c) => [...(state.data.get(c.computer)?.projects.keys() ?? [])]);
+    const count = el("span", "pj-line", loaded.length ? String(new Set(loaded).size) : "");
     const spacer = el("span", "pj-spacer");
     const search = document.createElement("input");
     search.type = "search";
@@ -203,38 +226,55 @@ export function mountProjects(root) {
     search.setAttribute("aria-label", "Filter projects");
     search.value = state.query;
     search.addEventListener("input", () => { state.query = search.value; renderGrid(); });
-    const filter = document.createElement("select");
-    filter.className = "pj-select";
-    filter.setAttribute("aria-label", "Computer");
-    const all = el("option", null, "All computers");
-    all.value = "all";
-    filter.append(all);
-    for (const c of onlineComputers()) {
-      const option = el("option", null, c.computer);
-      option.value = c.computer;
-      filter.append(option);
-    }
     if (state.computer !== "all" && !onlineComputers().some((c) => c.computer === state.computer)) state.computer = "all";
-    filter.value = state.computer;
-    filter.addEventListener("change", () => { state.computer = filter.value; renderGrid(); });
+    // Which colour is which computer; a press shows that computer's projects only.
+    const filter = el("span", "pj-copies");
+    filter.setAttribute("role", "group");
+    filter.setAttribute("aria-label", "Show one computer");
+    if (onlineComputers().length > 1) for (const { computer } of onlineComputers()) {
+      const on = state.computer === computer;
+      const button = el("button", `pj-host${on ? " selected" : ""}`, computer);
+      button.type = "button";
+      button.style.setProperty("--host-color", hostColor(computer));
+      button.setAttribute("aria-pressed", String(on));
+      button.addEventListener("click", () => { state.computer = on ? "all" : computer; render(); });
+      filter.append(button);
+    }
     const add = el("button", "pj-btn", "Add project");
     add.addEventListener("click", openAddProject);
     const refresh = el("button", "pj-icon", "\u21bb");
     refresh.title = "Refresh";
     refresh.setAttribute("aria-label", "Refresh projects");
     refresh.addEventListener("click", () => ensureLoaded({ force: true }));
-    drawHeader([title, spacer, search, filter, add, refresh]);
+    drawHeader([title, count, spacer, filter, search, add, refresh]);
   }
 
   // Each feature is a factory over this context; every one adds what the next needs.
-  const ctx = { state, body, onlineComputers, sessionsFor, openInAgents, loadComputer, render, renderDetail: () => ctx.detail.renderDetail() };
+  const copiesOf = (name) => onlineComputers().map((c) => state.data.get(c.computer)?.projects.get(name)).filter(Boolean);
+  const merged = (name) => mergeProjects(copiesOf(name), sessionsFor)[0];
+  /** One project's page. Without a computer it opens where the project is worked on. */
+  function openPage({ computer, name }) {
+    const project = merged(name);
+    // A computer that lacks it (an agent's folder can carry the name) leads to one that has it.
+    const at = computer && (!project || project.computers.includes(computer)) ? computer : project ? mainCopy(project) : computer;
+    state.view = "detail";
+    state.detail = { computer: at, name };
+    state.todayOpen.clear();
+    ctx.loadDetailFiles();
+    ctx.loadForge();
+    void ctx.loadToday();
+    void ctx.loadIssues();
+    render();
+  }
+
+  const ctx = { state, body, copiesOf, computerMarks, open: openPage, onlineComputers, sessionsFor, openInAgents, loadComputer, render, renderDetail: () => ctx.detail.renderDetail() };
   ctx.sheets = createSheets();
   Object.assign(ctx, createDialogs(ctx));
-  Object.assign(ctx, createForge(ctx), createToday(ctx));
+  Object.assign(ctx, createForge(ctx), createToday(ctx), createIssues(ctx));
   ctx.detail = createDetail(ctx);
   Object.assign(ctx, ctx.detail);
   const { renderGrid } = createGrid(ctx);
-  const { renderDetail, loadToday, scheduleMidnight, stopMidnight, loadForge, loadDetailFiles } = ctx;
+  const { renderDetail, loadToday, loadIssues, scheduleMidnight, stopMidnight } = ctx;
   const { openKnobs, openAddProject } = ctx;
   const { closeSheet } = ctx.sheets;
 
@@ -253,7 +293,7 @@ export function mountProjects(root) {
       state.visible = true;
       ensureLoaded();
       render();
-      if (state.view === "detail" && state.detail) void loadToday(); // cache-respecting: a read only when stale or failed
+      if (state.view === "detail" && state.detail) { void loadToday(); void loadIssues(); } // cache-respecting: a read only when stale or failed
       scheduleMidnight();
     },
     hide() { state.visible = false; stopMidnight(); },
@@ -266,15 +306,7 @@ export function mountProjects(root) {
       return Promise.all(onlineComputers().filter((c) => !state.data.has(c.computer)).map((c) => loadComputer(c.computer)));
     },
     /** Open one project's page. */
-    open({ computer, name }) {
-      state.view = "detail";
-      state.detail = { computer, name };
-      loadDetailFiles();
-      loadForge();
-      state.todayOpen.clear();
-      loadToday();
-      render();
-    },
+    open: openPage,
     destroy() { paint.cancel(); unsubscribe(); closeSheet(); },
   };
 }
