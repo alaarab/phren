@@ -98,7 +98,7 @@ export async function prepareKeyedGitboy(cwd: string, options: KeyedGitboyOption
 /** A git credential request for a host with a stored gitboy token, answered for `get` only. */
 export async function gitCredentialAnswer(request: string): Promise<{ username: string; password: string } | undefined> {
   const protocol = /(?:^|\n)protocol=(.+)/.exec(request)?.[1]?.trim().toLowerCase();
-  const host = /(?:^|\n)host=(.+)/.exec(request)?.[1]?.trim().toLowerCase().replace(/\.$/, "").replace(/:\d+$/, "");
+  const host = /(?:^|\n)host=(.+)/.exec(request)?.[1]?.trim().toLowerCase().replace(/\.$/, "").replace(/:443$/, "");
   if (protocol !== "https" || !host) return undefined;
   const stored = await resolveAgentToken(host);
   if (!stored) return undefined;

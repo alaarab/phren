@@ -11,6 +11,7 @@ import { askpass } from "./sudo.js";
 import { object, objects, provider, socketPath, type Json } from "./protocol.js";
 import { apnsSetupSteps } from "./push.js";
 import { speechKeyFile, speechKeyStatus, writeSpeechKey } from "./speech-key.js";
+import { address } from "./git-discovery.js";
 import { gitHostsFile, listHostTokens, writeHostToken } from "./git-host-auth.js";
 import { gitCredentialCommand } from "./git-credential.js";
 import { hostInfo, PROVIDERS } from "./git-hosts.js";
@@ -153,8 +154,8 @@ export async function runBridge(args: string[], version: string): Promise<number
         // The token comes from stdin, never argv, so it stays out of ps and shell history.
         const token = (await readSecret(`${kind === "gitlab" ? "GitLab" : "gitboy"} token for ${domain}: `)).trim();
         if (!token) throw new Error("No token given.");
-        const host = hostInfo(kind, { domain: domain.toLowerCase(), webUrl: null, remote: null, source: "none" });
-        const identity = await PROVIDERS[kind].whoami!(process.cwd(), host, token);
+        const host = hostInfo(kind, { domain: address(domain), webUrl: null, remote: null, source: "none" });
+        const identity = await PROVIDERS[kind].whoami!(process.cwd(), host, token, `https://${host.domain}/api/${kind === "gitlab" ? "v4" : "v1"}`);
         const user = identity.user;
         const agent = identity.agent ?? identity.agent_token;
         await writeHostToken(domain, kind, token, user || undefined, undefined, !!agent);

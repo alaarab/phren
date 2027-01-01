@@ -79,19 +79,19 @@ function projectPath(host: GitHost): string | null {
 const SIGN_IN = (domain: string) =>
   `Phren has no GitLab token for ${domain}. Connect it from the desktop's Changes pane, run phren bridge git-host set ${domain} gitlab on this computer, or sign in with glab auth login.`;
 
-interface Ctx { base: string; token: string; project: string; domain: string; account: { source: string; user?: string } }
+interface Ctx { base: string; oauth?: boolean; token: string; project: string; domain: string; account: { source: string; user?: string } }
 
 async function context(root: string, host: GitHost): Promise<Ctx | RequestList> {
   const path = projectPath(host);
   if (!host.domain || !path) return { available: false, reason: "unknown-host", message: "This repository has no GitLab remote.", pulls: [], current: null };
-  const token = await resolveHostToken("gitlab", host.domain);
-  if (!token) return { available: false, reason: "auth", message: SIGN_IN(host.domain), pulls: [], current: null };
   const base = await apiRoot(root, host.domain, `https://${host.domain}/api/v4`);
-  return { base, token: token.token, project: encodeURIComponent(path), domain: host.domain, account: { source: token.source, ...(token.user ? { user: token.user } : {}) } };
+  const token = await resolveHostToken("gitlab", host.domain, { origin: new URL(base).origin });
+  if (!token) return { available: false, reason: "auth", message: SIGN_IN(host.domain), pulls: [], current: null };
+  return { base, oauth: token.oauth, token: token.token, project: encodeURIComponent(path), domain: host.domain, account: { source: token.source, ...(token.user ? { user: token.user } : {}) } };
 }
 
 function call<T = unknown>(ctx: Ctx, path: string, init: { method?: "GET" | "POST" | "PUT"; body?: Json } = {}) {
-  return hostJson<T>(`${ctx.base}/projects/${ctx.project}${path}`, { token: ctx.token, scheme: "private-token", ...init });
+  return hostJson<T>(`${ctx.base}/projects/${ctx.project}${path}`, { token: ctx.token, scheme: ctx.oauth ? "bearer" : "private-token", ...init });
 }
 
 function listed(mr: Json): Json {

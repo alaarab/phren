@@ -12,6 +12,16 @@ export class HostApiError extends Error {
   constructor(public reason: HostFailure, message: string, public status = 0, public body: unknown = null) { super(message); }
 }
 
+function checkedUrl(raw: string) {
+  let url;
+  try { url = new URL(raw); } catch { throw new HostApiError("failed", "Invalid git host API address."); }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (url.username || url.password || url.hash || (url.protocol !== "https:" && !(local && url.protocol === "http:"))) {
+    throw new HostApiError("failed", "Invalid git host API address.");
+  }
+  return url;
+}
+
 /** The API root for a domain: `git config --global phren.<domain>.api` when
  * set (a self-hosted server on another port or path), else the host's
  * default. Only the user's global config counts: a repository's own config is
@@ -19,7 +29,12 @@ export class HostApiError extends Error {
  * a stored token to another server. */
 export async function apiRoot(root: string, domain: string, fallback: string): Promise<string> {
   const configured = (await git(root, "config", "--global", "--get", `phren.${domain}.api`).catch(() => "")).trim();
-  return (configured || fallback).replace(/\/+$/, "");
+  let resolved;
+  try { resolved = new URL(configured || fallback); } catch { throw new HostApiError("failed", "Invalid git host API address."); }
+  resolved.username = resolved.password = "";
+  const api = checkedUrl(resolved.href);
+  if (api.search) throw new HostApiError("failed", "Invalid git host API address.");
+  return api.href.replace(/\/+$/, "");
 }
 
 /** Resolve the exact endpoint once, so Connect can check and use the same URL.
@@ -28,7 +43,6 @@ export async function tokenDestination(root: string, host: { kind: string | null
   if (!host.domain || (host.kind !== "gitlab" && host.kind !== "gitboy")) return { api: null, apiHost: host.domain };
   const api = await apiRoot(root, host.domain, `https://${host.domain}/api/${host.kind === "gitlab" ? "v4" : "v1"}`);
   const url = new URL(api);
-  if (!["https:", "http:"].includes(url.protocol) || !url.host) throw new HostApiError("failed", "Invalid git host API address.");
   return { api, apiHost: url.host.toLowerCase() };
 }
 
@@ -42,6 +56,7 @@ export interface HostRequest {
 }
 
 export async function hostJson<T = unknown>(url: string, request: HostRequest): Promise<{ status: number; json: T; headers: Headers }> {
+  checkedUrl(url);
   const headers: Record<string, string> = { accept: "application/json", "user-agent": "phren-hook" };
   if (request.token) {
     if (request.scheme === "private-token") headers["PRIVATE-TOKEN"] = request.token;
@@ -60,9 +75,16 @@ export async function hostJson<T = unknown>(url: string, request: HostRequest): 
     throw new HostApiError("unreachable", timedOut ? `${new URL(url).host} did not answer within ${Math.round((request.timeoutMs ?? 15_000) / 1000)} seconds.` : `Could not reach ${new URL(url).host}.`);
   }
   if (response.status >= 300 && response.status < 400) throw new HostApiError("failed", `${new URL(url).host} redirected the API call; set its API address with git config phren.<domain>.api <url>.`, response.status);
-  const text = await response.text();
+  const text = await response.text().catch(() => { throw new HostApiError("unreachable", "Incomplete host response."); });
   let json: unknown = null;
-  try { json = text ? JSON.parse(text) : null; } catch { json = null; }
+  // A host can echo a submitted credential in any field, including errors.
+  try {
+    json = text ? JSON.parse(text, (key, value) => {
+      if (!request.token) return value;
+      if (key.includes(request.token)) return undefined;
+      return typeof value === "string" ? value.replaceAll(request.token, "[redacted]") : value;
+    }) : null;
+  } catch { json = null; }
   if (response.status === 401) throw new HostApiError("auth", "The host refused the token: it is missing, expired or revoked.", 401);
   if (response.status === 403) throw new HostApiError("auth", "The token cannot read this repository; it needs read access to its code, requests and pipelines.", 403);
   if (response.status === 404) throw new HostApiError("not-found", "The host has no such repository, or the token cannot see it.", 404);
