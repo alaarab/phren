@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Hook:** Ask glab only about hosts it is signed in to.
+- **Hook:** Use an Enterprise key only for its own host.
+
 ## [0.4.19] - 2027-01-01
 
 ### Added
@@ -19,7 +24,6 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 
-- **Hook:** Ask glab only about hosts it is signed in to.
 - Cancelling a message that waits for the end of the turn answers with the state it had (`from`), so an app does not send again what may already have been typed.
 - **Windows:** starting a program such as `pnpm` waits up to 30 seconds for Windows to find it, and says so when the search does not finish. On a busy computer it gave up after 5 seconds and failed with `spawnSync pnpm ENOENT`.
 - **Windows:** `phren heavy` recognises the process that holds a slot even when Windows is slow to answer the first time.
