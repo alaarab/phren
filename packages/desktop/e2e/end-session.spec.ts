@@ -14,10 +14,10 @@ test.beforeAll(() => { unlinkUi = linkUi(); });
 test.afterAll(() => { unlinkUi(); });
 test.afterEach(async ({ page }) => { await page.close(); await h?.close(); h = undefined; });
 
-async function start(page: Page, { shellClose = true, layout }: { shellClose?: boolean; layout?: unknown } = {}) {
+async function start(page: Page, { hook = { shellClose: 1, shellJobs: 1 }, layout }: { hook?: object; layout?: unknown } = {}) {
   closes = []; stops = []; refuseStop = false; shellReply = () => ({ json: { ok: true } });
   const frame = overviewFrame([chatRow("alpha", "Alpha chat", "working", { cwd: "/tmp" }), chatRow("bravo", "Bravo chat", "idle", { cwd: "/tmp" })]);
-  Object.assign(frame.phren.capabilities, shellClose ? { shellClose: 1 } : {});
+  Object.assign(frame.phren.capabilities, hook);
   h = await startHarness("end-session", {
     overviewFrames: [frame],
     attachShell: (_c, _folder, cols, rows) => attachShell(LOCAL, "/tmp", cols, rows),
@@ -107,10 +107,10 @@ test("a shell with a running command asks once: Cancel stays, Keep running close
   expect(closes.map((c) => (c.body as { shell: string }).shell)).toEqual(["idle", "idle", "any"]);
 });
 
-test("an older Hook, which cannot tell, is never asked to close before the person says so", async ({ page }) => {
-  await start(page, { shellClose: false, layout: consoleTab("p7") });
+for (const [name, hook] of [["an older Hook, which cannot tell,", {}], ["a Hook that takes a paused job for idle", { shellClose: 1 }]] as const) test(`${name} is never asked to close before the person says so`, async ({ page }) => {
+  await start(page, { hook, layout: consoleTab("p7") });
   await closeTab(page, "Pane p7");
-  await expect(dialog(page)).toContainText("cannot tell whether a command is running");
+  await expect(dialog(page)).toContainText("cannot tell whether something still runs");
   expect(closes).toEqual([]);
   await dialog(page).getByRole("button", { name: "Keep running" }).click();
   await expect(tabs(page)).toHaveCount(0);
