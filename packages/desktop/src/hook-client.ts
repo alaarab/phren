@@ -16,6 +16,40 @@ const MAX_BODY = 16 * 1024 * 1024;
 const REQUEST_TIMEOUT = 60_000;
 const HANDSHAKE_TIMEOUT = 20_000;
 
+/** Open pipes to other computers that carry no request now, by computer. A new one costs an SSH channel and a
+ * process over there, several times what most answers take, so the next request takes one of these. */
+const idlePipes = new Map<string, Duplex[]>();
+/** When each of them is closed: a second before the Hook would. */
+const idleTimers = new WeakMap<Duplex, ReturnType<typeof setTimeout>>();
+/** Kept per computer: as many as one click asks at once. Each holds a channel of the pool. */
+const MAX_IDLE_PIPES = 8;
+
+function takeIdlePipe(key: string): Duplex | undefined {
+  const pipe = idlePipes.get(key)?.pop();
+  if (pipe) clearTimeout(idleTimers.get(pipe));
+  return pipe;
+}
+
+/** Keep `pipe` for the next request, for as long as the Hook keeps it (`seconds`, from its Keep-Alive header). */
+function keepIdlePipe(key: string, pipe: Duplex, seconds: number): void {
+  const list = idlePipes.get(key) ?? [];
+  if (pipe.destroyed || seconds < 2 || list.length >= MAX_IDLE_PIPES) { pipe.destroy(); return; }
+  idlePipes.set(key, list);
+  if (!idleTimers.has(pipe)) {
+    pipe.once("close", () => {
+      clearTimeout(idleTimers.get(pipe));
+      const at = list.indexOf(pipe);
+      if (at >= 0) list.splice(at, 1);
+    });
+    pipe.once("end", () => pipe.destroy());
+    pipe.on("error", () => undefined); // it may break while nobody asks anything of it
+  }
+  const timer = setTimeout(() => pipe.destroy(), (seconds - 1) * 1000);
+  timer.unref();
+  idleTimers.set(pipe, timer);
+  list.push(pipe);
+}
+
 export const openHookPipe: OpenHookPipe = c => openPipe(c);
 
 function openPipe(c: Computer, signal?: AbortSignal, persistent = true): Promise<Duplex> {
@@ -110,7 +144,8 @@ async function requestOnce(c: Computer, method: string, requestPath: string, bod
     pipe?.destroy(controller.signal.reason);
   }, REQUEST_TIMEOUT);
   try {
-    pipe = await openPipe(c, controller.signal, false);
+    const key = c.local ? "" : masterKey(c);
+    pipe = (key && takeIdlePipe(key)) || await openPipe(c, controller.signal, false);
     controller.signal.throwIfAborted();
     const connection = pipe;
     return await new Promise<HookResponse>((resolve, reject) => {
@@ -123,7 +158,7 @@ async function requestOnce(c: Computer, method: string, requestPath: string, bod
         path: requestPath,
         headers: {
           Host: "phren.local",
-          Connection: "close",
+          Connection: key ? "keep-alive" : "close",
           "X-Phren-Client": "desktop",
           ...(payload === undefined ? {} : { "Content-Type": "application/json", "Content-Length": payload.byteLength }),
         },
@@ -136,6 +171,8 @@ async function requestOnce(c: Computer, method: string, requestPath: string, bod
           else chunks.push(chunk);
         });
         response.on("error", fail);
+        if (key && response.headers.connection !== "close") connection.once("free", () =>
+          keepIdlePipe(key, connection, Number(/timeout=(\d+)/.exec(String(response.headers["keep-alive"]))?.[1]) || 0));
         response.on("end", () => resolve({ status: response.statusCode ?? 0, headers: lowerHeaders(response.headers), body: Buffer.concat(chunks) }));
       });
       req.on("error", fail);

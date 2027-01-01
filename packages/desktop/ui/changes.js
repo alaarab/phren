@@ -44,6 +44,15 @@ const KNOWS_MAX_PATHS = 200;
 // The pulls label follows the remote's host ("MRs" on GitLab) once /v1/git/pulls answers.
 
 
+// The last answer of each Git route, per computer, checkout and question, across tabs and chats.
+const answers = new Map();
+const MAX_ANSWERS = 48;
+function keepAnswer(key, answer) {
+  answers.delete(key);
+  answers.set(key, answer);
+  if (answers.size > MAX_ANSWERS) answers.delete(answers.keys().next().value);
+}
+
 export function openChanges(el, ctx) {
   const computer = ctx.computer;
   const target = ctx.child && ctx.child.target;
@@ -320,12 +329,22 @@ export function openChanges(el, ctx) {
   // Read a git route for the checkout (and, given one, the run) that asked. A
   // late answer for another throws SUPERSEDED instead of being stored.
   const SUPERSEDED = {};
+  const MISSING = {};
+  const answerKey = (route, extra) => JSON.stringify([computer, route, scopeBody(extra)]);
+  // What a route answered last time, for a first look while the same is read again.
+  const keptReader = async (route, extra) => {
+    const kept = answers.get(answerKey(route, extra));
+    if (!kept) throw MISSING;
+    return kept;
+  };
   function reader(mine = null) {
     const scope = state.worktree;
     return async (route, extra) => {
       const current = () => visible && scope === state.worktree && (mine == null || mine === run);
       try {
+        const key = answerKey(route, extra);
         const res = await hookPost(computer, route, scopeBody(extra));
+        keepAnswer(key, res);
         if (current()) return res;
       } catch (e) { if (current()) throw e; }
       throw SUPERSEDED;
@@ -334,18 +353,25 @@ export function openChanges(el, ctx) {
 
   async function refreshOnce(mine) {
     if (!target) { state.error = "This session has no target."; render(); return; }
-    const read = reader(mine);
+    const read = reader(mine), current = () => mine === run && visible;
+    const readView = {
+      changes: (from) => state.choice !== "open" ? loadChoice(from, current) : loadChanges(from, current),
+      history: async (from) => { state.log = await from("/v1/git/log", { limit: 60, ...(state.logRef ? { ref: state.logRef } : {}) }); },
+      session: async (from) => { state.session = await from("/v1/git/session-changes"); },
+      branches: async (from) => { state.branches = await from("/v1/git/branches"); },
+      pulls: async (from) => acceptPulls(await from("/v1/git/pulls")),
+      worktrees: async (from) => { state.worktrees = await from("/v1/git/worktrees"); },
+    }[state.view];
+    const drawn = { changes: state.choice !== "open" ? state.choiceData : state.status && state.diffs, history: state.log }[state.view] ?? state[state.view];
     try {
-      if (state.view === "changes" && state.choice !== "open") await loadChoice(read, () => mine === run && visible);
-      else if (state.view === "changes") await loadChanges(read, () => mine === run && visible);
-      else if (state.view === "history") {
-        state.log = await read("/v1/git/log", { limit: 60, ...(state.logRef ? { ref: state.logRef } : {}) });
-        if (state.commit && !state.commit.data) await loadCommit(state.commit.sha);
+      if (!drawn && readView) {
+        try { await readView(keptReader); if (current()) render(); }
+        catch { /* not asked before: "Loading…" stays until the answer is here */ }
+        if (!current()) return;
       }
-      else if (state.view === "session") { state.session = await read("/v1/git/session-changes"); if (!state.status) await loadStatusQuiet(); }
-      else if (state.view === "branches") { state.branches = await read("/v1/git/branches"); await loadStatusQuiet(); }
-      else if (state.view === "pulls") { acceptPulls(await read("/v1/git/pulls")); await loadStatusQuiet(); }
-      else if (state.view === "worktrees") state.worktrees = await read("/v1/git/worktrees");
+      await readView?.(read);
+      if (state.view === "history" && state.commit && !state.commit.data) await loadCommit(state.commit.sha);
+      if (["branches", "pulls"].includes(state.view) || (state.view === "session" && !state.status)) await loadStatusQuiet();
       if (mine !== run) return;
       state.error = "";
       loadPullsQuiet();

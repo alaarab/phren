@@ -161,7 +161,7 @@ export const sshArgs: SshArgs = (c, remoteCommand, opts) => {
       renameSync(temporary, knownHosts);
     } finally { rmSync(temporary, { force: true }); }
   }
-  const socketPath = WINDOWS ? undefined : path.join(controlSocketDir(), `${identity}-${opts?.slot ?? 0}`);
+  const socketPath = WINDOWS ? undefined : controlSocket(identity, opts?.slot ?? 0);
   if (socketPath) {
     const owner = masterOwner(c);
     const opened = masters.get(owner) ?? new Map<string, string[]>();
@@ -250,7 +250,12 @@ export function masterKey(c: Computer): string {
  * pinned host key and destination isolates changed credentials; the slot index lets
  * the channel pool spread concurrent channels over several connections. */
 function controlPath(c: Computer, slot: number): string {
-  return path.join(controlSocketDir(), `${masterKey(c)}-${slot}`);
+  return controlSocket(masterKey(c), slot);
+}
+
+/** A running app has masters of its own: it ends them when it quits, and another copy's terminals would go with them. */
+function controlSocket(identity: string, slot: number): string {
+  return path.join(controlSocketDir(), `${identity}-${process.pid}-${slot}`);
 }
 
 /** Unix socket paths are capped at 104 bytes on macOS, and ssh appends a

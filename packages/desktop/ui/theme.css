@@ -72,8 +72,22 @@
   --space-section: 24px;
 }
 
+/* Code in the chat, in the phone's colors (CodeHighlighting.swift). */
+:root { --cc-comment: #8B949E; --cc-string: #A5D6FF; --cc-number: #79C0FF; --cc-keyword: #FF7B72; --cc-type: #FFA657; --cc-function: #D2A8FF; --cc-attribute: #7EE787; --cc-punctuation: #A9AEB6; }
+.cc-comment { color: var(--cc-comment); } .cc-string { color: var(--cc-string); } .cc-number { color: var(--cc-number); } .cc-keyword { color: var(--cc-keyword); }
+.cc-type { color: var(--cc-type); } .cc-function { color: var(--cc-function); font-weight: 600; } .cc-attribute { color: var(--cc-attribute); } .cc-punctuation { color: var(--cc-punctuation); }
+.cc-step { padding-left: 1.4em; text-indent: -1.4em; } .cc-step + .cc-step { margin-top: 2px; }
+
 /* What a light theme turns round. shell/theme.js marks the page; the theme's own colours are in tokens.json. */
 :root[data-scheme="light"] {
+  --cc-comment: #59636E;
+  --cc-string: #0A3069;
+  --cc-number: #0550AE;
+  --cc-keyword: #B3202B;
+  --cc-type: #953800;
+  --cc-function: #7340B8;
+  --cc-attribute: #116329;
+  --cc-punctuation: #555A62;
   --project-label: var(--link);
   --tint-accent: var(--accent);
   --tint-neutral: var(--text);
@@ -223,6 +237,10 @@ button, input, select, textarea { font-family: inherit; }
 /* Dark in every theme: programs and agents choose their colours for a dark terminal. */
 .term-host { flex: 1; min-height: 0; padding: 6px 8px; background: #121416; }
 .term-host .xterm { height: 100%; }
+:has(> .term-notice) { position: relative; }
+.term-notice { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 3; display: flex; align-items: center; gap: 12px; max-width: calc(100% - 32px); padding: 8px 8px 8px 14px; border-radius: 10px; background: var(--raised); color: var(--text); font: 13px var(--prose); box-shadow: 0 4px 18px rgba(0, 0, 0, .35); }
+.term-notice[hidden] { display: none; }
+.term-notice button { height: 28px; padding: 0 12px; border: 0; border-radius: 7px; background: var(--accent-solid); color: var(--on-accent); font: 600 12.5px var(--prose); cursor: pointer; white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
@@ -1021,6 +1039,15 @@ button.handoff-link:hover { color: var(--accent); }
 .by-project .sb-act { height: 18px; padding: 0 6px; }
 .by-project .sb-more { width: 20px; padding: 0; }
 .by-project .sb-header { padding: 7px 8px 2px; }
+.sb-row.sb-conductor { height: auto; min-height: 46px; margin: 2px 0 6px; padding: 5px 8px 5px 10px; gap: 10px; background: var(--card); align-items: center; }
+.sb-row.sb-conductor:is(:hover, .sb-active) { background: var(--raised); }
+.sb-crown { color: var(--accent); background: var(--sunken); }
+.sb-crown.working::after { animation-duration: 1.6s; }
+.sb-conductor-name { flex: 1 1 auto; min-width: 0; color: var(--text); font-size: 13px; font-weight: 600; }
+.sb-conductor .sb-why { flex: none; color: var(--muted); line-height: 16px; }
+.sb-conductor .sb-why.needs { color: var(--needs-text); }
+.sb-conductor .sb-why.error { color: var(--danger); }
+.sb-conductor .sb-cage { color: var(--dim); font-size: 11.5px; }
 .sb-state { flex: none; box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
 .sb-state.needs { background: var(--waiting); }
 .sb-state.done { background: var(--done); }

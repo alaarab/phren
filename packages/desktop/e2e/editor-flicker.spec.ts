@@ -252,6 +252,27 @@ test("a terminal resized while it connects reports its size once open", async ({
   expect(sent[0]!.cols).toBeLessThan(asked);
 });
 
+test("a terminal whose connection breaks comes back by itself", async ({ page }) => {
+  await mountTerminal(page);
+  await page.evaluate(() => { const w = window as any; w.first = w.pty; w.pty.accept(); w.pty.dispatchEvent(new MessageEvent("message", { data: "before" })); });
+  await expect(page.locator(".term-notice")).toBeHidden();
+  await page.evaluate(() => { const w = window as any; w.pty.readyState = 3; w.pty.dispatchEvent(new CloseEvent("close", { code: 4255 })); });
+  await expect(page.locator(".term-notice")).toContainText("Connection lost");
+  await expect.poll(() => page.evaluate(() => (window as any).pty !== (window as any).first)).toBe(true);
+  await page.evaluate(() => { const w = window as any; w.pty.accept(); w.pty.dispatchEvent(new MessageEvent("message", { data: "after" })); });
+  await expect(page.locator(".term-notice")).toBeHidden();
+});
+
+test("a terminal whose program ended says so and opens again on one press", async ({ page }) => {
+  await mountTerminal(page);
+  await page.evaluate(() => { const w = window as any; w.first = w.pty; w.pty.accept(); w.pty.dispatchEvent(new MessageEvent("message", { data: "bye" })); });
+  await page.evaluate(() => { const w = window as any; w.pty.readyState = 3; w.pty.dispatchEvent(new CloseEvent("close", { code: 1000 })); });
+  await expect(page.locator(".term-notice")).toContainText("has ended");
+  expect(await page.evaluate(() => (window as any).pty === (window as any).first)).toBe(true);
+  await page.locator(".term-notice button").click();
+  await expect.poll(() => page.evaluate(() => (window as any).pty !== (window as any).first)).toBe(true);
+});
+
 test("a terminal that loses its WebGL context draws again without it", async ({ page }) => {
   await mountTerminal(page);
   const lost = await page.evaluate(() => {
