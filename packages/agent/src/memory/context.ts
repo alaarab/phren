@@ -46,9 +46,8 @@ export function readTruths(phrenPath: string, project: string): string[] {
   try {
     // Store-aware: upsertCanonical writes via storeAwareProjectPath, so team-store
     // truths live under the store root, not necessarily <phrenPath>/<project>/.
-    const truthsPath = storeAwareProjectPath(phrenPath, project, "truths.md")
-      ?? path.join(phrenPath, project, "truths.md");
-    if (!fs.existsSync(truthsPath)) return [];
+    const truthsPath = storeAwareProjectPath(phrenPath, project, "truths.md");
+    if (!truthsPath || !fs.existsSync(truthsPath)) return [];
     const content = fs.readFileSync(truthsPath, "utf-8");
     return content.split("\n").filter((line) => line.startsWith("- "));
   } catch {
