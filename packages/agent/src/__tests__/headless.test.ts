@@ -152,19 +152,24 @@ describe.skipIf(!fs.existsSync(AGENT_BIN))("headless binary (replay)", () => {
     expect(next.stderr).toContain("No previous session to resume");
   }, 90_000);
 
-  it("allows an explicit session in another folder and resumes its child there", async () => {
+  it.each([[undefined, undefined], ["first", undefined], ["first", "second"]])("resumes a named project session in a different folder (%s to %s)", async (source, project) => {
     const env = { PHREN_PATH: storeDir, HOME: workDir, USERPROFILE: workDir };
     const args = ["--yolo", "--no-subagents", "--output-format", "json", "next"];
-    const first = await run(args, workDir, env);
+    if (source) fs.mkdirSync(path.join(storeDir, source));
+    if (project) fs.mkdirSync(path.join(storeDir, project));
+    const destination = project ? ["--project", project, ...args] : args;
+    const first = await run(source ? ["--project", source, ...args] : args, workDir, env);
     const parent = JSON.parse(first.stdout).session_id;
+    expect(loadEventLog(eventLogPath(storeDir, parent)).header.project).toBe(source);
     const other = path.join(workDir, "other");
     fs.mkdirSync(other);
-    const named = await run(["--session", parent, ...args], other, env);
+    const named = await run(["--session", parent, ...destination], other, env);
     const child = JSON.parse(named.stdout).session_id;
     const header = loadEventLog(eventLogPath(storeDir, child)).header;
     expect(header.parentSession).toBe(parent);
     expect(header.cwd).toBe(other);
-    const resumed = await run(["--resume", ...args], other, env);
+    expect(header.project).toBe(project);
+    const resumed = await run(["--resume", ...destination], other, env);
     expect(loadEventLog(eventLogPath(storeDir, JSON.parse(resumed.stdout).session_id)).header.parentSession).toBe(child);
   }, 90_000);
 

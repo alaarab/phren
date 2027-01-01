@@ -522,7 +522,7 @@ export async function runAgentCli(raw: string[]) {
           );
         }
         // A failure to write the child must not select a different conversation.
-        return persistFork(sessionRoot, parent, logSessionId, streamInput, cwd);
+        return persistFork(sessionRoot, parent, logSessionId, streamInput, { cwd, project: phrenCtx?.project ?? undefined });
       }
     }
     // Legacy snapshots have no cwd to match outside a known project.
