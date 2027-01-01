@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import fsCjs from "fs";
 import { syncBuiltinESMExports } from "module";
@@ -9,6 +9,8 @@ import { makeTempDir, writeFile, grantAdmin, resetTestPhrenPath } from "./test-h
 import { writeProjectTopics } from "./project-topics.js";
 import {
   buildIndex,
+  updateFileInIndex,
+  flushEmbeddingQueue,
   buildSourceDocKey,
   queryRows,
   resolveImports,
@@ -27,6 +29,111 @@ import { getProjectSourcePath, readProjectConfig, recordProjectSourcePath } from
 
 let tmpDir: string;
 let tmpCleanup: (() => void) | undefined;
+
+it("replaces an embedding when the indexed text changes at the same path", async () => {
+  const model = await import("./shared/ollama.js");
+  const { getEmbeddingCache } = await import("./shared/embedding-cache.js");
+  const root = makePhren();
+  const file = path.join(root, "alpha", "reference", "guide.md");
+  vi.spyOn(model, "getEmbeddingModel").mockReturnValue("fixture");
+  vi.spyOn(model, "embedText").mockImplementation(async text => text.includes("Deploy") ? [1, 0] : [0, 1]);
+  try {
+    for (const [text, expected] of [["Deploy", [1, 0]], ["Accounting", [0, 1]]] as const) {
+      makeProject(root, "alpha", { "reference/guide.md": text });
+      (await buildIndex(root)).close();
+      await flushEmbeddingQueue();
+      expect(getEmbeddingCache(root).get(file, "fixture")).toEqual(expected);
+    }
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+it("keeps the index queue's newer vector when startup finishes last", async () => {
+  const { backgroundEmbedMissingDocs } = await import("./startup-embedding.js");
+  const { getEmbeddingCache } = await import("./shared/embedding-cache.js");
+  const model = await import("./shared/ollama.js");
+  const root = makePhren();
+  const file = path.join(root, "alpha", "reference", "guide.md");
+  makeProject(root, "alpha", { "reference/guide.md": "Deploy" });
+  const db = await buildIndex(root);
+  try {
+    await flushEmbeddingQueue();
+    vi.spyOn(model, "getEmbeddingModel").mockReturnValue("fixture");
+    vi.spyOn(model, "embedText").mockResolvedValue([0, 1]);
+    const cache = getEmbeddingCache(root);
+    let queued: number[] | null = null;
+    await backgroundEmbedMissingDocs(db, cache, {
+      getOllamaUrl: () => "fixture", checkOllamaAvailable: async () => true,
+      getEmbeddingModel: () => "fixture", sleep: async () => {},
+      embedText: async text => {
+        if (!text.includes("Deploy")) return null;
+        writeFile(file, "Accounting");
+        updateFileInIndex(db, file, root);
+        await flushEmbeddingQueue();
+        queued = cache.get(file, "fixture");
+        return [1, 0];
+      },
+    });
+    expect(queued).toEqual([0, 1]);
+    expect(cache.get(file, "fixture")).toEqual([0, 1]);
+  } finally {
+    vi.restoreAllMocks();
+    db.close();
+  }
+});
+
+it("skips a later document refreshed while startup embeds the first", async () => {
+  const { backgroundEmbedMissingDocs } = await import("./startup-embedding.js");
+  const { EmbeddingCache } = await import("./shared/embedding-cache.js");
+  const root = makePhren();
+  makeProject(root, "alpha", { "reference/a.md": "Deploy", "reference/b.md": "Billing" });
+  const db = await buildIndex(root);
+  try {
+    await flushEmbeddingQueue();
+    const cache = new EmbeddingCache(root);
+    const rows = queryRows(db, "SELECT path, content FROM docs", [])!;
+    expect(rows).toHaveLength(2);
+    const second = String(rows[1][0]);
+    const embedText = vi.fn(async () => {
+      if (embedText.mock.calls.length === 1) cache.set(second, "fixture", [0, 1], "Accounting");
+      return [1, 0];
+    });
+    await backgroundEmbedMissingDocs(db, cache, {
+      getOllamaUrl: () => "fixture", checkOllamaAvailable: async () => true,
+      getEmbeddingModel: () => "fixture", embedText, sleep: async () => {},
+    });
+    expect(cache.get(second, "fixture", "Accounting")).toEqual([0, 1]);
+    expect(embedText).toHaveBeenCalledOnce();
+  } finally {
+    db.close();
+  }
+});
+
+it("drops stale embeddings from memory and disk when startup cannot refresh them", async () => {
+  const { backgroundEmbedMissingDocs } = await import("./startup-embedding.js");
+  const { EmbeddingCache } = await import("./shared/embedding-cache.js");
+  const root = makePhren();
+  makeProject(root, "alpha", { "reference/guide.md": "Accounting" });
+  const file = path.join(root, "alpha", "reference", "guide.md");
+  const cache = new EmbeddingCache(root);
+  const db = await buildIndex(root);
+  try {
+    await flushEmbeddingQueue();
+    cache.set(file, "fixture", [1, 0], "Deploy");
+    await cache.flush();
+    await backgroundEmbedMissingDocs(db, cache, {
+      getOllamaUrl: () => "fixture", checkOllamaAvailable: async () => true,
+      getEmbeddingModel: () => "fixture", embedText: async () => null, sleep: async () => {},
+    });
+    expect(cache.getAllEntries().some(entry => entry.path === file)).toBe(false);
+    const reopened = new EmbeddingCache(root);
+    await reopened.load();
+    expect(reopened.get(file, "fixture")).toBeNull();
+  } finally {
+    db.close();
+  }
+});
 
 function makePhren(): string {
   ({ path: tmpDir, cleanup: tmpCleanup } = makeTempDir("phren-index-test-"));

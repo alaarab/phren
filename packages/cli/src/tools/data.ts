@@ -4,8 +4,11 @@ import { z } from "zod";
 import * as fs from "fs";
 import * as path from "path";
 import { isValidProjectName, errorMessage, safeProjectPath } from "../utils.js";
-import { readFindings, FINDINGS_FILENAME } from "../data/access.js";
+import { buildSourceComment } from "../content/citation.js";
+import { parseFindingId } from "../content/metadata.js";
+import { parseFindingsContent, FINDINGS_FILENAME } from "../data/access.js";
 import { debugLog, findArchivedProjectNameCaseInsensitive, findProjectNameCaseInsensitive, normalizeProjectNameForCreate } from "../shared.js";
+import { withFileLock } from "../governance/locks.js";
 import { logger } from "../logger.js";
 
 
@@ -41,10 +44,12 @@ export function register(server: McpServer, ctx: McpContext): void {
       // Resolve store-qualified project names (e.g. "team-shared/web")
       let resolvedPhrenPath: string;
       let project: string;
+      let team: boolean;
       try {
         const resolved = resolveStoreForProject(ctx, projectInput, "read");
         resolvedPhrenPath = resolved.phrenPath;
         project = resolved.project;
+        team = resolved.storeRole === "team";
       } catch (err: unknown) {
         return mcpResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }
@@ -59,10 +64,32 @@ export function register(server: McpServer, ctx: McpContext): void {
       const summaryPath = safeProjectPath(projectDir, "summary.md");
       if (summaryPath && fs.existsSync(summaryPath)) exported.summary = fs.readFileSync(summaryPath, "utf8");
 
-      const learningsResult = readFindings(resolvedPhrenPath, project);
-      if (learningsResult.ok) exported.learnings = learningsResult.data;
       const findingsPath = safeProjectPath(projectDir, FINDINGS_FILENAME);
-      if (findingsPath && fs.existsSync(findingsPath)) exported.findingsRaw = fs.readFileSync(findingsPath, "utf8");
+      let raw = findingsPath && fs.existsSync(findingsPath) ? fs.readFileSync(findingsPath, "utf8") : undefined;
+      const journal = team && safeProjectPath(projectDir, "journal");
+      if (journal && fs.existsSync(journal)) {
+        const seen = new Set((raw ?? "").split("\n").map(line => parseFindingId(line) ?? line.trim()));
+        for (const file of fs.readdirSync(journal).sort()) {
+          const [, date, actor] = /^(\d{4}-\d{2}-\d{2})-(.+)\.md$/.exec(file) ?? [];
+          const source = safeProjectPath(journal, file);
+          if (!date || !source) continue;
+          // Materialization adds this attribution to legacy bullets without a source.
+          const attribution = buildSourceComment({ source: "human", actor });
+          const entries: string[] = [];
+          for (const line of fs.readFileSync(source, "utf8").split("\n")) {
+            if (!line.startsWith("- ")) continue;
+            const entry = line.slice(2).trim();
+            const attributed = /<!--\s*source:.*?-->/.test(entry) ? `- ${entry}` : `- ${entry} ${attribution}`;
+            const id = parseFindingId(line);
+            if (seen.has(id ?? attributed)) continue;
+            if (id) seen.add(id);
+            entries.push(attributed);
+          }
+          if (entries.length) raw = `${raw ?? `# ${project} findings`}\n\n## ${date}\n\n${entries.join("\n")}\n`;
+        }
+      }
+      exported.learnings = parseFindingsContent(raw ?? "");
+      if (raw !== undefined) exported.findingsRaw = raw;
 
       const agentsPath = safeProjectPath(projectDir, "AGENTS.md");
       const legacyPath = safeProjectPath(projectDir, "CLAUDE.md");
@@ -141,16 +168,32 @@ export function register(server: McpServer, ctx: McpContext): void {
         const backupDir = path.join(stagingRoot, "previous");
         const replaced = new Map<string, boolean>();
         let createdProject = false;
+        const installed = new Map<string, Buffer>();
         const restore = () => {
-          if (createdProject) {
-            fs.rmSync(projectDir, { recursive: true, force: true });
-            return;
+          try {
+            for (const [name, backedUp] of replaced) {
+              const destination = path.join(projectDir, name);
+              withFileLock(destination, () => {
+                const current = fs.lstatSync(destination, { throwIfNoEntry: false });
+                if (current) {
+                  if (!current.isFile() || !fs.readFileSync(destination).equals(installed.get(name)!)) return;
+                  fs.unlinkSync(destination);
+                } else if (!fs.existsSync(path.join(stagedProjectDir, name))) {
+                  return; // Deleted after installation.
+                }
+                if (backedUp) fs.renameSync(path.join(backupDir, name), destination);
+                installed.delete(name);
+              });
+            }
+            if (createdProject) fs.rmdirSync(projectDir);
+            if (![...replaced.keys()].some(name => installed.has(name))) {
+              cleanupDir(stagingRoot);
+              return "";
+            }
+          } catch (err) {
+            logger.debug("data", `import_project backupRestore: ${errorMessage(err)}`);
           }
-          for (const [name, backedUp] of replaced) {
-            const destination = path.join(projectDir, name);
-            fs.rmSync(destination, { force: true });
-            if (backedUp) fs.renameSync(path.join(backupDir, name), destination);
-          }
+          return ` Incomplete rollback. Recovery files retained in ${stagingRoot}.`;
         };
         const imported: string[] = [];
 
@@ -170,25 +213,28 @@ export function register(server: McpServer, ctx: McpContext): void {
         };
 
         try {
+          // Keep recovery out of Git even in stores without a managed ignore file.
+          fs.writeFileSync(path.join(stagingRoot, ".gitignore"), "*\n");
           fs.mkdirSync(stagedProjectDir, { recursive: true });
 
-          if (parsed.summary) {
+          if (typeof parsed.summary === "string") {
             fs.writeFileSync(path.join(stagedProjectDir, "summary.md"), parsed.summary);
             imported.push("summary.md");
           }
 
           const instructions = parsed.agentsMd ?? parsed.claudeMd;
-          if (instructions) {
+          if (typeof instructions === "string") {
             fs.writeFileSync(path.join(stagedProjectDir, "AGENTS.md"), instructions);
             imported.push("AGENTS.md");
           }
 
           const findingsContent = typeof parsed.findingsRaw === "string" ? parsed.findingsRaw : buildFindingsContent();
-          if (findingsContent) {
+          if (typeof findingsContent === "string") {
             fs.writeFileSync(path.join(stagedProjectDir, FINDINGS_FILENAME), findingsContent);
             imported.push(FINDINGS_FILENAME);
           }
 
+          for (const name of imported) installed.set(name, fs.readFileSync(path.join(stagedProjectDir, name)));
           try {
             if (overwrite && fs.existsSync(projectDir)) {
               fs.mkdirSync(backupDir);
@@ -202,13 +248,13 @@ export function register(server: McpServer, ctx: McpContext): void {
             } else {
               fs.renameSync(stagedProjectDir, projectDir);
               createdProject = true;
+              for (const name of imported) replaced.set(name, false);
             }
           } catch (error) {
-            try { restore(); cleanupDir(stagingRoot); }
-            catch (err) { logger.debug("data", `import_project backupRestore: ${errorMessage(err)}`); }
+            const rollback = restore();
             return mcpResponse({
               ok: false,
-              error: error instanceof Error ? `Failed to finalize import: ${error.message}` : "Failed to finalize import.",
+              error: (error instanceof Error ? `Failed to finalize import: ${error.message}` : "Failed to finalize import.") + rollback,
               errorCode: "INTERNAL_ERROR",
             });
           }
@@ -225,11 +271,10 @@ export function register(server: McpServer, ctx: McpContext): void {
         try {
           await rebuildIndex();
         } catch (indexError) {
-          try { restore(); cleanupDir(stagingRoot); }
-          catch (err) { logger.debug("data", `import_project backupRestore: ${errorMessage(err)}`); }
+          const rollback = restore();
           return mcpResponse({
             ok: false,
-            error: indexError instanceof Error ? `Index rebuild failed after import: ${indexError.message}` : "Index rebuild failed after import.",
+            error: (indexError instanceof Error ? `Index rebuild failed after import: ${indexError.message}` : "Index rebuild failed after import.") + rollback,
             errorCode: "INTERNAL_ERROR",
           });
         }

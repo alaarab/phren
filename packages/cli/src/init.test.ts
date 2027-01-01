@@ -63,6 +63,96 @@ describe("mcp mode configuration", () => {
     expect(parseMcpMode("")).toBeUndefined();
   });
 
+  it("honors the walkthrough profile for an existing custom store", async () => {
+    fs.mkdirSync(path.join(phrenPath, "global"));
+    const walkthrough = await import("./init/init-walkthrough.js");
+    fs.mkdirSync(path.join(phrenPath, "profiles"));
+    for (const name of ["personal", "work"]) fs.writeFileSync(path.join(phrenPath, "profiles", name + ".yaml"), `name: ${name}\nprojects: [global]\n`);
+    fs.writeFileSync(path.join(phrenPath, "machines.yaml"), "laptop: personal\n");
+    vi.stubEnv("PHREN_PATH", path.join(tmpRoot, "unused"));
+    const prompt = vi.spyOn(walkthrough, "runWalkthrough").mockResolvedValue({
+      storageChoice: "custom", storagePath: phrenPath, machine: "laptop", profile: "work",
+    } as Awaited<ReturnType<typeof walkthrough.runWalkthrough>>);
+    const cwd = process.cwd();
+    try {
+      process.chdir(homeDir);
+      await runInit({ express: true, managementPreset: "manual" });
+      expect(fs.readFileSync(path.join(phrenPath, "machines.yaml"), "utf8")).toContain("laptop: work");
+    } finally {
+      process.chdir(cwd);
+      prompt.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("preserves a cloned mapping when the walkthrough supplies personal", async () => {
+    const walkthrough = await import("./init/init-walkthrough.js");
+    const destination = path.join(tmpRoot, "clone");
+    fs.mkdirSync(path.join(phrenPath, "profiles"));
+    for (const name of ["personal", "work"]) fs.writeFileSync(path.join(phrenPath, "profiles", name + ".yaml"), `name: ${name}\nprojects: [global]\n`);
+    fs.writeFileSync(path.join(phrenPath, "machines.yaml"), "laptop: work\n");
+    for (const args of [["init"], ["add", "."], ["-c", "user.name=fixture", "-c", "user.email=test@example.org", "commit", "-m", "fixture"]]) {
+      execFileSync("git", args, { cwd: phrenPath, timeout: 5000, stdio: "ignore" });
+    }
+    vi.stubEnv("PHREN_PATH", destination);
+    const prompt = vi.spyOn(walkthrough, "runWalkthrough").mockResolvedValue({
+      cloneUrl: phrenPath, machine: "laptop", profile: "personal", storagePath: destination,
+    } as Awaited<ReturnType<typeof walkthrough.runWalkthrough>>);
+    const cwd = process.cwd();
+    try {
+      process.chdir(homeDir);
+      await runInit({ express: true, managementPreset: "manual" });
+      expect(fs.readFileSync(path.join(destination, "machines.yaml"), "utf8")).toContain("laptop: work");
+    } finally {
+      process.chdir(cwd);
+      prompt.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("plans a clone without running git clone or creating the store", async () => {
+    const destination = path.join(tmpRoot, "clone");
+    execFileSync("git", ["init", "--bare", phrenPath], { timeout: 5000 });
+    const trace = path.join(tmpRoot, "git.trace");
+    vi.stubEnv("GIT_TRACE", trace);
+    vi.stubEnv("PHREN_PATH", destination);
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      await runInit({ dryRun: true, yes: true, _walkthroughCloneUrl: phrenPath });
+      expect(fs.existsSync(destination)).toBe(false);
+      if (fs.existsSync(trace)) expect(fs.readFileSync(trace, "utf8")).not.toContain("git clone");
+      expect(output.mock.calls.flat().join("")).toContain(`Would clone into ${destination}`);
+    } finally {
+      output.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([true, false])("honors explicit identity on an existing store (machines file %s)", async mapped => {
+    const profiles = path.join(phrenPath, "profiles");
+    fs.mkdirSync(profiles);
+    fs.mkdirSync(path.join(phrenPath, ".config"));
+    fs.mkdirSync(path.join(phrenPath, "global"));
+    for (const name of ["default", "work"]) fs.writeFileSync(path.join(profiles, name + ".yaml"), `name: ${name}\nprojects: [global]\n`);
+    const machines = path.join(phrenPath, "machines.yaml");
+    if (mapped) fs.writeFileSync(machines, "other: default\nlaptop: default\n");
+    const cwd = process.cwd();
+    vi.stubEnv("PHREN_PATH", phrenPath);
+    try {
+      process.chdir(homeDir);
+      await runInit({ yes: true, machine: "laptop", profile: "work", managementPreset: "manual" });
+      const script = `import { resolveActiveProfile } from "${new URL("../dist/profile-store.js", import.meta.url)}";
+        import { getMachineName } from "${new URL("../dist/machine-identity.js", import.meta.url)}";
+        console.log(JSON.stringify([getMachineName(), resolveActiveProfile(process.env.PHREN_PATH).data]));`;
+      const result = execFileSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 5000 });
+      expect(JSON.parse(result)).toEqual(["laptop", "work"]);
+      if (mapped) expect(fs.readFileSync(machines, "utf8")).toContain("other: default");
+    } finally {
+      process.chdir(cwd);
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("supports init --dry-run without creating files", async () => {
     const dryRunPath = path.join(tmpRoot, "dry-run-phren");
     process.env.PHREN_PATH = dryRunPath;
@@ -1155,6 +1245,13 @@ describe("init edge cases", () => {
     const output = chunks.join("");
     expect(output).toContain("Hooks are disabled by preference");
     expect(output).toContain("hooks-mode on");
+  });
+
+  it("keeps the durable entry in a Windows launcher during npx init", async () => {
+    const { keepsWrapperEntry } = await import("./hooks.js");
+    const entry = "C:\\Program Files\\phren\\dist\\index.js";
+    const wrapper = `@echo off\r\nrem PHREN_CLI_WRAPPER — managed by phren init; safe to delete\r\nif not defined PHREN_PATH set "PHREN_PATH=C:\\store"\r\nif exist "${entry}" (node "${entry}" %*) else (npx -y @phren/cli %*)\r\n`;
+    expect(keepsWrapperEntry(wrapper, "C:\\cache\\_npx\\abc\\dist\\index.js", file => file === entry)).toBe(false);
   });
 
   it("never lets an npx copy repoint a wrapper that runs a lasting install", async () => {

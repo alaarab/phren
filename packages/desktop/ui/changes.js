@@ -70,6 +70,7 @@ export function openChanges(el, ctx) {
     const key = changeDraftKey("commit", computer, target, state.worktree, repository);
     if (key === commitKey) return;
     commitKey = key;
+    state.draftTree = state.status?.indexTree;
     state.draft = "";
     try { state.draft = localStorage.getItem(key) || ""; } catch { /* storage unavailable */ }
     stopNotes();
@@ -78,6 +79,7 @@ export function openChanges(el, ctx) {
   }
 
   function setDraft(text) {
+    if (!state.draft) state.draftTree = state.status?.indexTree;
     state.draft = text;
     try {
       if (text) localStorage.setItem(commitKey, text);
@@ -448,19 +450,26 @@ export function openChanges(el, ctx) {
   const doUnstage = (f) => write(() => hookPost(computer, "/v1/git/unstage", scopeBody({ paths: [f.path], expectedRepository: repo() })));
   const doStageAll = () => staging.stageAll();
 
-  const doDiscard = () => write(() => hookPost(computer, "/v1/git/discard", scopeBody({ paths: [state.confirm.path], expectedRepository: repo() })));
+  const doDiscard = () => write(() => hookPost(computer, "/v1/git/discard", scopeBody({ paths: [state.confirm.path], fingerprints: [state.confirm.fingerprint], expectedRepository: repo() })));
 
   async function doCommit() {
     if (state.busy) return;
+    if (state.draftTree !== state.status.indexTree) {
+      state.draftTree = state.status.indexTree;
+      state.notice = { title: "The staged files changed", message: "Review the staged changes before committing again." };
+      render();
+      return;
+    }
     state.busy = "commit";
     const key = commitKey, submitted = state.draft;
     try {
-      const res = await hookPost(computer, "/v1/git/commit", scopeBody({ message: submitted.trim(), expectedRepository: repo() }));
+      const res = await hookPost(computer, "/v1/git/commit", scopeBody({ message: submitted.trim(), indexTree: state.status.indexTree, expectedRepository: repo() }));
       if (res && res.ok === false) { state.notice = { title: "The commit was refused", message: res.output || "git commit failed." }; }
       else {
         // A late commit must not clear another checkout's message or a new edit.
         if (key === commitKey && state.draft === submitted) state.draft = "";
         try { if (localStorage.getItem(key) === submitted) localStorage.removeItem(key); } catch { /* storage unavailable */ }
+        if (res.output) state.notice = { title: "Commit output", message: res.output };
         state.landed = `Committed ${res.short || ""} ${res.subject || ""}`.trim();
       }
       state.error = ""; state.confirm = null;
@@ -473,13 +482,13 @@ export function openChanges(el, ctx) {
     if (state.busy) return;
     state.busy = "push";
     try {
-      const res = await hookPost(computer, "/v1/git/push", scopeBody({ expectedRepository: repo(), ...(confirmDefault ? { confirmDefault: true } : {}) }));
+      const res = await hookPost(computer, "/v1/git/push", scopeBody({ expectedRepository: repo(), ...(confirmDefault ? { confirmDefault: true, pushReview: state.confirm.pushReview } : {}) }));
       if (res && res.ok === false) { state.notice = { title: "The push was refused", message: res.output || "git push failed." }; }
       else { state.landed = `Pushed to ${res.upstream || "origin"}`; state.confirm = null; }
       state.error = "";
       await refresh();
     } catch (e) {
-      if (e.status === 409 && e.body && e.body.defaultBranch) { state.confirm = { kind: "push", branch: e.body.defaultBranch }; state.error = ""; }
+      if (e.status === 409 && e.body && e.body.defaultBranch) { state.confirm = { kind: "push", branch: e.body.defaultBranch, pushReview: e.body.pushReview }; state.error = ""; }
       else state.notice = { title: "Could not push", message: e.message || String(e) };
     } finally { state.busy = null; render(); }
   }
@@ -787,7 +796,7 @@ export function openChanges(el, ctx) {
   function renderRowMenu(f) {
     const menu = div("chg-row-menu");
     menu.onclick = (e) => e.stopPropagation();
-    menu.appendChild(button("Discard", "chg-row-item danger", () => { state.rowMenu = null; state.confirm = { kind: "discard", path: f.path }; render(); }));
+    menu.appendChild(button("Discard", "chg-row-item danger", () => { state.rowMenu = null; state.confirm = { kind: "discard", path: f.path, fingerprint: f.fingerprint }; render(); }));
     return menu;
   }
 

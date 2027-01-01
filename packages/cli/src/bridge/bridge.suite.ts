@@ -3182,8 +3182,8 @@ schedules:
     it("uses the usual checkout for a unique store project but refuses it for namesakes", async () => {
       const { registerStoreIdentity, addStoreToRegistry } = await import("../store-registry.js");
       const main = path.join(root, ".phren"), team = path.join(root, "team");
-      const cwd = path.join(root, "Projects/shop");
-      await mkdir(path.join(cwd, ".git"), { recursive: true });
+      await mkdir(path.join(root, "Projects/shop/.git"), { recursive: true });
+      const cwd = realpathSync(path.join(root, "Projects/shop"));
       await mkdir(path.join(team, "shop"), { recursive: true });
       await mkdir(main, { recursive: true });
       const store = registerStoreIdentity(team);
