@@ -176,7 +176,7 @@ export function createPulls({ changed, block, computers, openProject, isVisible,
   function schedule() {
     clearTimeout(timer);
     // Past the cadence a project is read at, so the round finds it due: 5 minutes focused, 15 without focus.
-    timer = setTimeout(() => { void feed.read().then(() => { if (timer !== null) schedule(); }); }, feed.cadence() + 1000);
+    timer = setTimeout(() => { void feed.read().then(() => { if (timer !== null) schedule(); }); }, feed.nextIn() + 1000);
   }
   const onVisibility = () => { if (isVisible() && document.visibilityState !== "hidden") void feed.read(); };
   const onFocus = () => { if (isVisible()) { void feed.read(); schedule(); } };
