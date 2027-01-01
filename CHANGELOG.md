@@ -12,6 +12,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/).
 - **Hook:** `POST /v1/prompt/when-back` lets an agent that ran into its usage limit continue by itself when the limit ends, once.
 - **Hook:** `/v1/git/accounts/*` lists, adds, checks and removes accounts on GitHub, GitLab and gitboy, also on servers of your own. The paired phone says yes to each one added or removed, also from `phren bridge git-host`. The capability is `gitAccounts`.
 - **Hook:** a phone you pair while another is paired confirms things for you once you say yes to it on the earlier phone. Phones paired so far stay as they are.
+- **Hook:** when a card waits for a yes, the paired phone gets a notice, "<computer> asks for your yes". It never says what the card is about.
 
 ## [0.4.20] - 2027-01-01
 

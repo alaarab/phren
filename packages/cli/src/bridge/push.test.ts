@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { approvalPushCapability, approvalPushPayload, ApprovalPushService, ownerInboxPushBody, ownerInboxPushPayload,
+import { approvalPushCapability, approvalPushPayload, ApprovalPushService, ownerConfirmPushPayload, ownerInboxPushBody, ownerInboxPushPayload,
   RELAY_MAX_CIPHERTEXT, relayCiphertext, relaySignature, scheduleCollapseId, schedulePushPayload, sendThroughRelay, upsertPushDevice } from "./push.js";
 import { PushBindingStore } from "./agent-hooks.js";
 import { approvalPushCheck } from "./command.js";
@@ -374,6 +374,29 @@ describe("owner inbox push delivery", () => {
     await push.forgetAll();
     expect(await push.notifyOwnerInbox(item, deviceID)).toBe(false);
     expect(hits).toBe(1);
+  });
+});
+
+describe("owner confirm push", () => {
+  const view = { id: "5b0e6a3e-6f53-4b4c-9d1a-0d7c1c1b2a11", computer: "Mini", expiresAt: "2026-11-28T11:06:00.000Z" };
+
+  it("names only the computer, never what the card is about", () => {
+    const full = { ...view, title: "Approve !42 in team/app as @sam", detail: "3 comments", route: "POST /v1/git/review" };
+    expect(ownerConfirmPushPayload(full, "73d445d1-4b31-43fc-9185-65b60c6f7125")).toEqual({
+      aps: { alert: { title: "Phren", body: "Mini asks for your yes" }, sound: "default", category: "PHREN_CONFIRM", "interruption-level": "time-sensitive" },
+      phren: { version: 1, kind: "ownerConfirm", id: view.id, host: "73d445d1-4b31-43fc-9185-65b60c6f7125", computer: "Mini", expiresAt: view.expiresAt },
+    });
+  });
+
+  it("goes out while the owner is at the desk, only to phones that take approvals", async () => {
+    const push = new ApprovalPushService(), sent: unknown[][] = [];
+    const phone = (kinds: string[]) => ({ hostID: kinds[0], kinds, relay: {} });
+    Object.assign(push, { devices: [phone(["approval"]), phone(["scheduleFailed"])], send: async (...args: unknown[]) => { sent.push(args); return true; } });
+    push.markDesk(60_000);
+    expect(await push.notifyOwnerConfirm(view)).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]![0]).toMatchObject({ hostID: "approval" });
+    expect(sent[0]![2]).toEqual({ expiration: String(Date.parse(view.expiresAt) / 1000), collapseId: "confirm-approval" });
   });
 });
 
