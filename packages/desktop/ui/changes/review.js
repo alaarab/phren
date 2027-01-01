@@ -51,6 +51,15 @@ export function createLedger(storage) {
 }
 
 // Both requests use the same generation- and checkout-bound reader.
-export function readChanges(read) {
-  return Promise.all([read("/v1/git/status"), read("/v1/diff")]);
+export async function readChanges(read) {
+  const [status, diff] = await Promise.all([read("/v1/git/status"), read("/v1/diff")]);
+  if (status.indexTree !== diff.indexTree) throw new Error("The staged files changed. Refresh to review them again.");
+  const stamps = new Map((diff.files || []).map(file => [file.path, file.fingerprint]));
+  for (const file of status.files || []) {
+    const stamp = stamps.get(file.path);
+    if (!file.staged && stamp !== undefined && stamp !== file.fingerprint) {
+      throw new Error("A file changed. Refresh to review it again.");
+    }
+  }
+  return [status, diff];
 }

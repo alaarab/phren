@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -85,7 +85,7 @@ it("pins launched OpenCode memory while the Hook still finds plugin logs and app
     await asked;
     vi.stubEnv("PHREN_PATH", main);
     expect(request?.id).toBe("per_1");
-    expect(await transcriptPath("opencode", sessionID)).toBe(path.join(main, ".runtime/sessions/opencode-ses_launched.events.jsonl"));
+    expect(await transcriptPath("opencode", sessionID)).toBe(path.join(await realpath(main), ".runtime/sessions/opencode-ses_launched.events.jsonl"));
   } finally { vi.useRealTimers(); }
 });
 

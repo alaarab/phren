@@ -8,22 +8,48 @@ try {
   // Once per window: after a reload this page's own storage is the newest, even if no copy of it could be written.
   const copied = sessionStorage.getItem("phren.page-state") ? null : ipcRenderer.sendSync("phren:page-state");
   sessionStorage.setItem("phren.page-state", "1");
+  // A preference edit must not promote a stale draft. Older copies have one
+  // revision for the whole page. Track subsequent changes (including removals) by key.
+  const revisions = "phren.page-revisions";
+  const clocks = (page) => Object.assign(Object.create(null), JSON.parse(page[revisions] || "{}"));
+  const revision = (page, times, key) => Number(times[key] ?? page["phren.page-revision"]) || 0;
+  const keys = (...pages) => new Set(pages.flatMap(Object.keys));
+  let saved = entries();
+  const times = clocks(saved);
   if (copied) {
-    localStorage.clear();
-    for (const [key, value] of Object.entries(copied)) localStorage.setItem(key, value);
+    const incoming = clocks(copied);
+    for (const key of keys(saved, copied, times, incoming)) {
+      if (key === revisions || key === "phren.page-revision") continue;
+      const local = revision(saved, times, key), remote = revision(copied, incoming, key);
+      if (remote < local) continue;
+      if (Object.hasOwn(copied, key)) localStorage.setItem(key, copied[key]);
+      else localStorage.removeItem(key);
+      times[key] = remote;
+    }
+    localStorage.setItem(revisions, JSON.stringify(times));
+    saved = entries();
   }
-  let saved = "";
-  const save = () => {
-    const now = entries(), text = JSON.stringify(now);
-    if (text === saved) return;
-    saved = text;
-    ipcRenderer.send("phren:save-page-state", now);
+  const save = (closing = false) => {
+    const now = entries();
+    let changed = false;
+    for (const key of keys(saved, now)) {
+      if (saved[key] === now[key] || key === revisions) continue;
+      times[key] = Math.max(Date.now(), revision(saved, times, key) + 1);
+      changed = true;
+    }
+    if (changed) {
+      now[revisions] = JSON.stringify(times);
+      localStorage.setItem(revisions, now[revisions]);
+      saved = now;
+      if (!closing) ipcRenderer.send("phren:save-page-state", now);
+    }
+    if (closing) ipcRenderer.sendSync("phren:save-page-state", now);
   };
-  save();
+  ipcRenderer.send("phren:save-page-state", saved);
   setInterval(save, 2000);
-  document.addEventListener("visibilitychange", save);
+  document.addEventListener("visibilitychange", () => save());
   // The window may be closing: wait until the shell has it.
-  window.addEventListener("pagehide", () => ipcRenderer.sendSync("phren:save-page-state", entries()));
+  window.addEventListener("pagehide", () => save(true));
 } catch { /* no storage on this page (an error page) */ }
 
 // Tell the shell the theme's background each time the UI applies one (it sets

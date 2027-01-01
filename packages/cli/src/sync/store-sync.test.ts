@@ -72,6 +72,33 @@ function stores() {
   return { root, remote, mini, macbook: clone("macbook") };
 }
 
+it.each([false, true])("excludes legacy import backups from auto-save (team=%s)", async team => {
+  const { mini } = stores();
+  writeFile(path.join(mini, ".phren-import-demo-old", "previous", "FINDINGS.md"), "private");
+  writeFile(path.join(mini, "demo", "summary.md"), "updated");
+  await syncStore(mini, { team, git: runPollGit });
+  expect(git(mini, "show", "HEAD:demo/summary.md")).toBe("updated");
+  expect(git(mini, "ls-files")).not.toContain(".phren-import-");
+});
+
+it.each(["add", "reset"])("stops team sync on a failed %s", async operation => {
+  const { mini: store } = stores();
+  writeFile(path.join(store, "demo", "journal", "entry.md"), "- New finding\n");
+  writeFile(path.join(store, "demo", "summary.md"), "# Updated\n");
+  const result = await syncStore(store, {
+    team: true,
+    git: async (cwd, args) => {
+      if (args[0] === operation && (operation === "reset" || args.includes("*/journal/*"))) {
+        return { ok: false, output: "", error: "staging failed" };
+      }
+      return runPollGit(cwd, args);
+    },
+  });
+  expect(result.status).toBe("error");
+  expect(result.detail).toContain("staging failed");
+  expect(git(store, "log", "-1", "--format=%s")).toBe("initial");
+});
+
 function commitAll(repo: string, message: string): void {
   git(repo, "add", ".");
   git(repo, "commit", "-m", message);
