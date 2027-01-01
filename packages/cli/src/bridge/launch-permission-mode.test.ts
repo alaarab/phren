@@ -128,6 +128,29 @@ describe("launching in a permission mode", () => {
     } finally { undo(); }
   });
 
+  it("looks again when the recheck after an overlapping exit cannot read the processes", async () => {
+    let attempts = 0, reads = 0;
+    let finish!: () => void;
+    const started = new Promise<void>(resolve => { finish = resolve; });
+    const undo = setTerminalProvider({
+      kind: "fake",
+      startAgent: async () => { attempts++; await started; },
+      processes: async () => {
+        reads++;
+        finish();
+        if (reads === 2) throw new Error("unavailable");
+        return { shellPid: 10, foregroundPids: [attempts < 2 ? 10 : 11] };
+      },
+      snapshot: async () => ({ panes: [{ pane_id: "w1:p1", agent: "codex", agent_status: "idle" }] }),
+      readScreen: async () => reads ? "Codex exited at start" : "$ ",
+    } as unknown as TerminalProvider);
+    try {
+      await expect(launchSession("default", { cwd, label: "Exited", kind: "codex" },
+        { into: { workspaceId: "w1", tabId: "w1:t1", paneId: "w1:p1" } })).resolves.toMatchObject({ ok: true });
+      expect(attempts).toBe(2);
+    } finally { undo(); }
+  });
+
   it("waits for a delayed Codex start without retrying it", async () => {
     vi.useFakeTimers();
     let attempts = 0, running = false;

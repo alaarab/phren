@@ -264,6 +264,7 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
     const before = await screenText();
     const deadline = Date.now() + agent.timeoutMs;
     let ran = false;
+    let recheck = false;
     let result: { error?: unknown } | undefined;
     const starting = startWhenShellReady(server, pane, agent, beforeStart).then(
       () => { result = {}; ran = true; }, error => { result = { error }; });
@@ -285,7 +286,7 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
           if (ran || exitMessage) {
             // A screen or process observation cannot cancel a pending start.
             // Wait for it, then observe again: it might still launch Codex.
-            if (!settledBeforeRead) { await starting; continue; }
+            if (!settledBeforeRead) { await starting; recheck = true; continue; }
             if (attempt === 0) break;
             const last = screen.split(/\r?\n/).map(line => line.trim()).filter(Boolean).at(-1);
             throw new BridgeError(409, `Codex exited at start: ${last || "process returned to its shell"}`);
@@ -293,7 +294,9 @@ async function startCodex(server: string, pane: string, agent: AgentStart, befor
         }
         if (result && "error" in result) throw result.error;
         if (result) {
-          if (!processes || ["idle", "working", "blocked", "waiting"].includes(String(current?.agent_status)) || Date.now() >= deadline) return;
+          // After a reading that may have shown a real exit, a failed one proves nothing.
+          const unproven = !processes && recheck;
+          if (Date.now() >= deadline || (!unproven && (!processes || ["idle", "working", "blocked", "waiting"].includes(String(current?.agent_status))))) return;
           await new Promise(resolve => setTimeout(resolve, 250));
         } else if (Date.now() >= deadline) { await starting; }
       }
