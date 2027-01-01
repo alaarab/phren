@@ -1,3 +1,4 @@
+import { folderName } from "./folders.js";
 // The Agents sidebar's filter box: which session rows a typed query keeps. Pure, so the sidebar,
 // the unit test and any future caller share one rule.
 
@@ -9,7 +10,7 @@ export function filterWords(query) {
 /** What a row can be found by: title, project (folder and label), branch, computer name and harness. */
 export function filterText(row) {
   const child = row.child ?? {};
-  const folder = String(child.cwd ?? "").split("/").filter(Boolean).pop() ?? "";
+  const folder = folderName(child.cwd);
   return [child.title, folder, child.label, child.branch, row.computer, child.agent, child.target?.source]
     .filter((part) => typeof part === "string" && part).join("\n").toLowerCase();
 }
