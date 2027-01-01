@@ -27,6 +27,7 @@ const unverifiedReasons: ReadonlySet<string> = new Set(Object.values(UNVERIFIED)
 export const unverifiedReason = (reason: string | undefined): boolean => reason !== undefined && unverifiedReasons.has(reason);
 /** A turn is taken apart into at most this many messages typed into one input box. */
 const JOINED_MAX_PARTS = 8;
+const PROMPT_FLUSH_MS = 2_000;
 
 export type DeliveryOutcome = "delivered" | "pending";
 /** What a phone message is known to have become. `queued`: typed into the
@@ -305,12 +306,23 @@ export class PromptDeliveries {
   /** Settled writes, for tests and an orderly shutdown. */
   flush(): Promise<void> { return this.writing; }
 
+  /** A stalled queue must not hold a prompt response indefinitely. */
+  async flushForPrompt(deadline = performance.now() + PROMPT_FLUSH_MS): Promise<boolean> {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) return false;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), remaining); });
+    try { return await Promise.race([this.flush().then(() => !this.unsaved), timeout]); }
+    finally { clearTimeout(timer); }
+  }
+
   /** An ID must survive a restart before any transport accepts the prompt. */
   async requireReservation(refused: AbortController): Promise<void> {
-    await this.flush();
-    if (!this.unsaved) return;
+    const deadline = performance.now() + PROMPT_FLUSH_MS;
+    if (await this.flushForPrompt(deadline)) return;
     refused.abort();
-    await this.flush();
+    // Abort queues removal. Give it only the time left in the same budget.
+    await this.flushForPrompt(deadline);
     throw new BridgeError(503, "Could not save the message's delivery ID. Nothing was sent.", { promptNotSent: true });
   }
 

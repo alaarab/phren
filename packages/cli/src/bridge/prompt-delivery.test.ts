@@ -133,6 +133,27 @@ describe("first prompt across Hook restarts", () => {
     expect(store.status(deliveryId, target).state).toBe("unknown");
   });
 
+  it("returns a definite refusal even when saving the cancellation stalls", async () => {
+    const store = restart();
+    let release!: () => void;
+    const stalled = new Promise<void>(resolve => { release = resolve; });
+    prompt.mockImplementationOnce(async () => {
+      vi.spyOn(store, "flush").mockReturnValue(stalled);
+      throw new BridgeError(409, "refused", { promptNotSent: true });
+    });
+    const fallback = vi.fn(release);
+    const deadline = setTimeout(fallback, 5000);
+    try {
+      await expect(send(store)).rejects.toThrow("refused");
+      expect(fallback).not.toHaveBeenCalled();
+    } finally {
+      clearTimeout(deadline);
+      release();
+      vi.restoreAllMocks();
+      await store.flush();
+    }
+  });
+
   it("allows one retry after a definite refusal and one after a recorded failure", async () => {
     prompt.mockRejectedValueOnce(new BridgeError(409, "refused", { promptNotSent: true }));
     await expect(send(restart())).rejects.toThrow("refused");

@@ -614,7 +614,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
         if (id) {
           if (served.delivered === true) agentHooks.deliveries.confirmStarting(id, destination);
           else agentHooks.deliveries.queue(id, destination);
-          await agentHooks.deliveries.flush();
+          await agentHooks.deliveries.flushForPrompt();
         }
         return served;
       }
@@ -637,7 +637,7 @@ export async function paneRouteOnce(ctx: PaneRouteContext, url: URL, data: Json,
       if (id) {
         if (unsent) refused.abort();
         else agentHooks.deliveries.queue(id, destination);
-        await agentHooks.deliveries.flush();
+        await agentHooks.deliveries.flushForPrompt();
       }
       if (unsent && error instanceof BridgeError) throw new BridgeError(error.status, error.message, { ...error.details, promptNotSent: true });
       throw error;
