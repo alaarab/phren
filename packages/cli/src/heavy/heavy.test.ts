@@ -508,3 +508,39 @@ it("keeps live idle slots but reclaims a dead holder before admitting a waiter",
   expect(fs.existsSync(file)).toBe(false);
   next.release();
 });
+
+it.skipIf(process.platform === "win32").each(["normal", "killed"])("keeps the computer slot through %s wrapper exit", async mode => {
+  const { take } = pool();
+  const root = temp!.path, ready = path.join(root, "ready"), finish = path.join(root, "finish");
+  const command = new URL("./command.ts", import.meta.url).href;
+  const child = `
+    const fs = require("node:fs");
+    const end = Date.now() + 14000;
+    setInterval(() => {
+      if (fs.existsSync(${JSON.stringify(finish)}) || Date.now() >= end) process.exit();
+    }, 25);
+    fs.writeFileSync(${JSON.stringify(ready)}, "");
+  `;
+  const leader = `const descendant = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { stdio: "ignore" });
+    if (${mode === "normal"}) descendant.unref();`;
+  const wrapper = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { runHeavy } from ${JSON.stringify(command)};
+    process.exitCode = await runHeavy(["--slots", "1", "--timeout", "0", "--", process.execPath, "-e", ${JSON.stringify(leader)}]);
+  `], { env: { ...process.env, PHREN_SLOTS_DIR: root }, stdio: "ignore", timeout: 12_000 });
+  try {
+    await vi.waitFor(() => expect(fs.existsSync(ready)).toBe(true), { timeout: 5000 });
+    if (mode === "killed") {
+      wrapper.kill("SIGKILL");
+      await vi.waitFor(() => expect(wrapper.signalCode).toBe("SIGKILL"), { timeout: 2000 });
+    }
+    await expect(take("next", { timeoutMs: 0 })).rejects.toThrow(QueueTimeout);
+    if (mode === "normal") {
+      await vi.waitFor(() => expect(wrapper.exitCode).toBe(0), { timeout: 7500 });
+      await expect(take("after grace", { timeoutMs: 0 })).rejects.toThrow(QueueTimeout);
+    }
+    fs.writeFileSync(finish, "");
+    await vi.waitFor(() => expect(poolStatus("heavy", root)).toEqual([]), { timeout: 3000 });
+  } finally {
+    fs.writeFileSync(finish, "");
+  }
+}, 18000);

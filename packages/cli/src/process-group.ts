@@ -28,8 +28,9 @@ export function groupRemaining(pid: number, includeLeader = false): boolean {
 
 /** For a child spawned detached on POSIX. The leader can exit before its
  * descendants, even when they no longer have any of its pipes open. */
-export function superviseGroup(child: ChildProcess, graceMs: number) {
+export function superviseGroup(child: ChildProcess, graceMs: number, onGroup?: (pid: number) => void) {
   const group = process.platform !== "win32" ? child.pid : undefined;
+  if (group) onGroup?.(group);
   let escalation: ReturnType<typeof setTimeout> | undefined;
   let deadline = 0;
   const send = (signal: NodeJS.Signals) => {
@@ -46,10 +47,16 @@ export function superviseGroup(child: ChildProcess, graceMs: number) {
       escalation = setTimeout(() => send("SIGKILL"), graceMs);
     },
     async finished() {
+      // Give descendants time to finish normally. Cancellation during this
+      // window still gets its own grace period and escalation.
+      if (group && !escalation) {
+        const end = Date.now() + graceMs;
+        for (; !escalation && Date.now() < end && groupRemaining(group);) await sleep(100);
+      }
       if (!escalation) return;
       if (group) {
         // Allow time for the OS to reap killed processes after escalation.
-        for (let left = deadline + 1_000 - Date.now(); left > 0 && groupRemaining(group); left -= 25) await sleep(25);
+        for (; Date.now() < deadline + 1_000 && groupRemaining(group);) await sleep(25);
       }
       clearTimeout(escalation);
     },

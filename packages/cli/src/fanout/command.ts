@@ -87,6 +87,6 @@ export async function runFanout(args: string[], ctx: CliContext): Promise<number
       const options = { ...chosen, store, label, worktree, prompt, review: tier === "review", resume: previous?.session, variant: flags.variant, extra };
       return { options, reservation: createJob(options) };
     });
-    return await launch({ ...reserved.options, onOutput: monitor.output }, reserved.reservation);
+    return await launch({ ...reserved.options, onOutput: monitor.output, onGroup: held.setGroup }, reserved.reservation);
   } finally { monitor.stop(); held.release(); }
 }

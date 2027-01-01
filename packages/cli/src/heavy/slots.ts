@@ -1,3 +1,4 @@
+import { groupRemaining } from "../process-group.js";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
@@ -10,8 +11,8 @@ import { type Budget, type Pressure, pressureReason } from "./budget.js";
  * waiting or running job, ordered by priority and then arrival. Any shell on
  * the computer joins it through `phren heavy`, and `phren fanout run` through
  * its `workers` pool, so agents in different panes, harnesses and stores share
- * one count. A ticket whose process is gone is dropped by the next reader, so
- * a killed job never holds its slot.
+ * one count. The next reader drops a ticket once both its wrapper and any
+ * detached job it started are gone.
  */
 export const PRIORITIES = { release: 2, normal: 1, low: 0 } as const;
 export type PriorityName = keyof typeof PRIORITIES;
@@ -58,14 +59,21 @@ export function slotsRoot(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 function alive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+  try { process.kill(pid, 0); } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+  if (process.platform === "linux") {
+    try {
+      const row = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      return row[row.lastIndexOf(") ") + 2] !== "Z";
+    } catch { /* Retain a holder we cannot inspect. */ }
+  }
+  return true;
 }
 
 export function priorityName(priority: number): PriorityName {
   return (Object.keys(PRIORITIES) as PriorityName[]).find(name => PRIORITIES[name] === priority) ?? "normal";
 }
 
-type QueueTicket = Ticket & { lease?: { token: string; until: number; budget: Budget; pool: string } };
+type QueueTicket = Ticket & { pgid?: number; groupOnly?: boolean; lease?: { token: string; until: number; budget: Budget; pool: string } };
 
 /** Tickets of a pool, with dead holders' and waiters' tickets removed. */
 export function readTickets(dir: string, isAlive: (pid: number) => boolean = alive): QueueTicket[] {
@@ -76,7 +84,9 @@ export function readTickets(dir: string, isAlive: (pid: number) => boolean = ali
     const file = path.join(dir, name);
     try {
       const ticket = JSON.parse(fs.readFileSync(file, "utf8")) as QueueTicket;
-      if ((ticket.lease && ticket.lease.until <= Date.now()) || !Number.isInteger(ticket.pid) || !isAlive(ticket.pid)) { fs.rmSync(file, { force: true }); continue; }
+      const held = !ticket.groupOnly && Number.isInteger(ticket.pid) && isAlive(ticket.pid)
+        || ticket.state === "running" && ticket.pgid !== undefined && groupRemaining(ticket.pgid, !ticket.groupOnly);
+      if ((ticket.lease && ticket.lease.until <= Date.now()) || !held) { fs.rmSync(file, { force: true }); continue; }
       tickets.push(ticket);
     } catch { /* Partly written or removed meanwhile. */ }
   }
@@ -137,7 +147,7 @@ export interface AcquireOptions {
   worker?: WorkerTag;
 }
 
-export interface Held { setIdle: (idle: boolean) => void; id: string; release: () => void; waitedMs: number }
+export interface Held { setGroup: (pid: number) => void; setIdle: (idle: boolean) => void; id: string; release: () => void; waitedMs: number }
 
 /** Waits for a slot. Throws `QueueTimeout` after `timeoutMs`; the ticket is removed either way. */
 export async function acquire(options: AcquireOptions): Promise<Held> {
@@ -159,7 +169,14 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
       fs.renameSync(tmp, target);
     }
   };
+  const setGroup = (pid: number) => { ticket.pgid = pid; write(); };
   const release = () => {
+    // A descendant can outlast even the bounded supervision window.
+    if (ticket.pgid && groupRemaining(ticket.pgid)) {
+      ticket.groupOnly = true;
+      write();
+      return;
+    }
     fs.rmSync(file, { force: true });
     if (paired) fs.rmSync(mirror, { force: true });
   };
@@ -247,7 +264,7 @@ export async function acquire(options: AcquireOptions): Promise<Held> {
         if (decision.start) {
           const waited = now() - began;
           options.report(`${decision.warning ? `warning: ${decision.warning}. ` : ""}started${waited >= 1_000 ? ` after waiting ${minutes(waited)}` : ""}`);
-          return { id, release, waitedMs: waited, setIdle(idle) { ticket.idle = idle || undefined; write(); } };
+          return { id, release, setGroup, waitedMs: waited, setIdle(idle) { ticket.idle = idle || undefined; write(); } };
         }
         if (decision.reason !== said) { said = decision.reason; options.report(`queued: ${decision.reason}`); }
       }

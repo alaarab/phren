@@ -94,7 +94,7 @@ export async function runHeavy(args: string[]): Promise<number> {
       child.stdout?.on("data", monitor.output).pipe(process.stdout, { end: false });
       child.stderr?.on("data", monitor.output).pipe(process.stderr, { end: false });
       // Pass the person's or agent's interrupt on and keep the slot until the job is gone.
-      const group = superviseGroup(child, 5_000);
+      const group = superviseGroup(child, 5_000, held.setGroup);
       const forward = (signal: NodeJS.Signals) => () => group.stop(signal);
       const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(signal => [signal, forward(signal)] as const);
       for (const [signal, handler] of handlers) process.on(signal, handler);
