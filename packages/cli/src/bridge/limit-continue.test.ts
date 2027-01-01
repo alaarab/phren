@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CONTINUE_AFTER_MS, CONTINUE_LATE_MS, LimitContinues } from "./limit-continue.js";
+import type { ServerResponse } from "node:http";
+import { paneRoute, type PaneRouteContext } from "./server-pane-routes.js";
 import type { TurnFault } from "./turn-fault.js";
 
 const target = { server: "one", workspace: "w1", tab: "w1:t1", pane: "p1", source: "claude" as const, session: "019a0000-0000-7000-8000-000000000001" };
@@ -63,5 +65,16 @@ describe("continue when the limit ends", () => {
     fault = { reason: "server", at: AT }; await expect(ask()).rejects.toMatchObject({ status: 409 });
     fault = { reason: "usage-limit", at: AT }; await expect(ask()).rejects.toMatchObject({ status: 409 });
     await expect(hooks.set({ target, at: AT, on: true, until: UNTIL, text: "anything" })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it("is asked for by the owner alone, and refused by a Hook that cannot", async () => {
+    const limitContinues = hook(), url = new URL("http://localhost/v1/prompt/when-back");
+    const call = (context: object, headers = {}, more = {}) => paneRoute(context as PaneRouteContext, url, { target, at: AT, on: true, ...more }, {} as ServerResponse, headers);
+    await expect(call({ limitContinues }, { "x-phren-origin": "peer" })).rejects.toMatchObject({ status: 403 });
+    await expect(call({ limitContinues }, { "x-phren-origin": "agent" })).rejects.toMatchObject({ status: 403 });
+    await expect(call({ limitContinues }, {}, { origin: { pane: "p2" } })).rejects.toMatchObject({ status: 403 });
+    await expect(call({})).rejects.toMatchObject({ status: 404 });
+    expect(await limitContinues.due(target, fault!)).toBeUndefined();
+    await expect(call({ limitContinues })).resolves.toEqual({ ok: true, continueAt: UNTIL });
   });
 });

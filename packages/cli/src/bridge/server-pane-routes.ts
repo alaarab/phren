@@ -535,6 +535,8 @@ export async function paneRoute(ctx: PaneRouteContext, url: URL, data: Json, res
   }
   if (url.pathname === "/v1/prompt/when-back") {
     if (!ctx.limitContinues) throw new BridgeError(404, "This Hook cannot let an agent continue later.");
+    // It goes out later in the owner's name, so neither another computer nor an agent may ask for it.
+    if (!ownerRequest({ headers }, data)) throw new BridgeError(403, "Only the owner lets an agent continue later.");
     return ctx.limitContinues.set(data);
   }
   // A linked computer reaches this Hook through its peer key, and no Hook-to-Hook

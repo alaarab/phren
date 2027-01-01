@@ -299,6 +299,10 @@ test("an agent whose turn broke off says why in fixed words, in the list and on 
   await expect(page.locator("body")).not.toContainText("raw words of the error");
   if (process.env.ROWS_SHOTS) await page.screenshot({ path: `${process.env.ROWS_SHOTS}/agent-stopped-why.png` });
   const item = (title: string) => needs.locator(".home-reply-row", { hasText: title });
+  // The selection's frame holds the whole card, with its message field.
+  const frame = (part: string) => needs.locator(part).first().evaluate((n) => getComputedStyle(n).boxShadow);
+  expect(await frame(".home-reply-row")).toContain("inset");
+  expect(await frame(".home-row.selected")).toBe("none");
   // A server fault: one press, one message.
   const again = item("Load sizes").getByRole("button", { name: "Try again" });
   await again.dblclick();

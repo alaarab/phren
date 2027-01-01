@@ -2703,7 +2703,7 @@ Show a `reason` you do not know as `other`.
 usage limit go on by itself: a minute after `until` the Hook sends it `continue`,
 once. `at` is the `stopped.at` the person saw; 409 when the agent moved on since or
 the record names no time. The reply and then the row's `stopped` carry `continueAt`.
-`on: false` takes it back. Nothing is sent if somebody wrote to the agent meanwhile,
+`on: false` takes it back. Another computer or an agent gets 403. Nothing is sent if somebody wrote to the agent meanwhile,
 its chat is gone, or the computer slept a day past the time.
 A tab whose turn ended carries `lastReply` when the Hook has its final message.
 The Hook uses the Stop reply or the final transcript reply when the Stop has
